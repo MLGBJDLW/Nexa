@@ -152,7 +152,11 @@ The status window appears at the top center of the target monitor's work area,
 including negative monitor origins and mixed scaling. Only `computer_control`
 starts this indicator; standalone observation and Browser Workspace operations
 never announce desktop takeover. It remains available across desktop readback,
-and hides when the run switches to other tools, pauses, waits for user input,
+read-only helper calls, and the interval before the next input. A phase change
+updates the existing surface in place. If the next click would hit Stop, the
+panel moves out of the way and stays there on that monitor. A subsequent target
+on another monitor gets its own placement. It hides when the run switches to
+other mutating tools, pauses, waits for user input,
 fails, finishes or stops its desktop session. Stop closes only that turn's
 Computer Use scope: it cancels pending observations/input, denies pending desktop
 permissions and blocks later desktop calls in the same turn. The model receives a

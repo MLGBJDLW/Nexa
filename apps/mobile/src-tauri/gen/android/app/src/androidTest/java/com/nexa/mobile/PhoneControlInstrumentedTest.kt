@@ -275,6 +275,17 @@ class PhoneControlInstrumentedTest {
         val clicked = call(args(result, "click").put("nodeId", node(result, "Apply message").getInt("nodeId")))
         assertTrue(clicked.toString(), clicked.optBoolean("actionAccepted"))
         assertEquals("Applied 1", node(clicked, "Applied 1").getString("text"))
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            fun glow() = android.view.inspector.WindowInspector.getGlobalWindowViews().singleOrNull {
+                (it.layoutParams as? android.view.WindowManager.LayoutParams)?.title == "Nexa phone control status" && it.isShown
+            }
+            lateinit var shown: android.view.View
+            instrumentation.runOnMainSync { shown = requireNotNull(glow()) }
+            call(JSONObject().put("action", "observe"))
+            instrumentation.runOnMainSync {
+                assertSame("Input and verification share the same visible status surface", shown, glow())
+            }
+        }
     }
 
     @Test fun nativeEditorFallbackReplacesUnicodeTextAcrossSuccessiveActions() {

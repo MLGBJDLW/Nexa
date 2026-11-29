@@ -132,7 +132,9 @@ impl Projection {
         // never the redacted token or typed input, and grants no input rights.
         let route = nexa_core::tools::unified_control::route_receipt_str(tool_name, arguments);
         let execution_tool = route.as_ref().map_or(tool_name, |route| route.tool_name);
-        if execution_tool == "computer_observe" {
+        if execution_tool == "computer_observe"
+            || (execution_tool != "computer_control" && run["capabilities"]["readOnly"] == true)
+        {
             return false;
         }
         if execution_tool != "computer_control" {
@@ -151,9 +153,10 @@ impl Projection {
             }
             return false;
         }
-        if self.active.len() >= 64 && !self.active.contains_key(&event.run_id) {
-            return false;
-        }
+        let previous = self
+            .active
+            .get(&event.run_id)
+            .and_then(|scope| scope.pending.iter().find(|call| call.call_id == call_id));
         let legacy_arguments = if route.is_none() {
             arguments.and_then(|args| serde_json::from_str::<serde_json::Value>(args).ok())
         } else {
@@ -166,7 +169,9 @@ impl Projection {
         let activity = DesktopControlActivity {
             conversation_id: conversation_id.into(),
             run_id: event.run_id.clone(),
-            turn_id: (!event.turn_id.is_empty()).then(|| event.turn_id.clone()),
+            turn_id: (!event.turn_id.is_empty())
+                .then(|| event.turn_id.clone())
+                .or_else(|| previous.and_then(|call| call.turn_id.clone())),
             call_id: call_id.into(),
             // The indicator is an internal native-control projection; the
             // original ToolRun event continues to identify computer_use.
@@ -178,15 +183,13 @@ impl Projection {
                 Some("moving") => DesktopControlPhase::Moving,
                 Some("committing") => DesktopControlPhase::Committing,
                 Some("waiting") => DesktopControlPhase::Verifying,
-                _ => self
-                    .active
-                    .get(&event.run_id)
-                    .filter(|scope| scope.current.call_id == call_id)
-                    .map(|scope| scope.current.phase.clone())
+                _ => previous
+                    .map(|call| call.phase.clone())
                     .unwrap_or(DesktopControlPhase::Controlling),
             },
             window_id: arguments
-                .and_then(|args| args.get("window_id").and_then(serde_json::Value::as_u64)),
+                .and_then(|args| args.get("window_id").and_then(serde_json::Value::as_u64))
+                .or_else(|| previous.and_then(|call| call.window_id)),
         };
         if let Some(scope) = self.active.get_mut(&event.run_id) {
             let was_idle = scope.pending.is_empty();
@@ -272,15 +275,36 @@ fn target_center(_window_id: Option<u64>) -> Option<(f64, f64)> {
     None
 }
 
-fn place_status(window: &tauri::WebviewWindow, window_id: Option<u64>) {
+fn place_status(window: &tauri::WebviewWindow, window_id: Option<u64>, visible: bool) {
+    let current = visible
+        .then(|| window.current_monitor().ok().flatten())
+        .flatten();
     let monitor = target_center(window_id)
         .and_then(|(x, y)| window.monitor_from_point(x, y).ok().flatten())
+        .or_else(|| current.clone())
         .or_else(|| window.primary_monitor().ok().flatten());
     if let Some(monitor) = monitor {
         let size = PhysicalSize::new(
             (350.0 * monitor.scale_factor()).round() as u32,
             (76.0 * monitor.scale_factor()).round() as u32,
         );
+        // A phase change must not snap the panel back over the next click.
+        if current
+            .as_ref()
+            .is_some_and(|here| here.position() == monitor.position())
+            && window.outer_size().ok() == Some(size)
+            && window.outer_position().ok().is_some_and(|position| {
+                let area = monitor.work_area();
+                position.x >= area.position.x
+                    && position.y >= area.position.y
+                    && i64::from(position.x) + i64::from(size.width)
+                        <= i64::from(area.position.x) + i64::from(area.size.width)
+                    && i64::from(position.y) + i64::from(size.height)
+                        <= i64::from(area.position.y) + i64::from(area.size.height)
+            })
+        {
+            return;
+        }
         let _ = window.set_size(size);
         let _ = window.set_position(top_center(
             monitor.work_area(),
@@ -380,14 +404,20 @@ fn publish_status(app: &AppHandle) {
                 .collect::<Vec<_>>(),
         );
         let _ = window.emit(EVENT_NAME, &activities);
+        let visible = window.is_visible().unwrap_or(false);
         if activities.is_empty() {
-            let _ = window.hide();
+            if visible {
+                let _ = window.hide();
+            }
         } else {
             place_status(
                 &window,
                 activities.first().and_then(|activity| activity.window_id),
+                visible,
             );
-            let _ = window.show();
+            if !visible {
+                let _ = window.show();
+            }
         }
     }) {
         log::warn!("Could not update computer-use status window: {error}");
@@ -578,6 +608,15 @@ mod tests {
             control.payload["run"]["status"] = serde_json::json!("completed");
             assert!(state.apply("chat", &control));
             assert_eq!(state.snapshot()[0].phase, DesktopControlPhase::Waiting);
+            let mut read = event(
+                "run",
+                AgentRunEventKind::ToolStarted,
+                "context",
+                "read_file",
+            );
+            read.payload["run"]["capabilities"] = serde_json::json!({"readOnly":true});
+            assert!(!state.apply("chat", &read));
+            assert_eq!(state.snapshot()[0].window_id, Some(42));
             control.kind = AgentRunEventKind::Done;
             assert!(state.apply("chat", &control));
             assert!(state.snapshot().is_empty());
