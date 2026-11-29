@@ -20,6 +20,22 @@ pub trait PhoneControlHost: Send + Sync {
 }
 pub struct PhoneControlTool(pub Arc<dyn PhoneControlHost>);
 
+pub(crate) const PHONE_ACTIONS: &[&str] = &[
+    "list_devices",
+    "status",
+    "list_apps",
+    "observe",
+    "screenshot",
+    "tap",
+    "click",
+    "set_text",
+    "scroll_forward",
+    "scroll_backward",
+    "back",
+    "home",
+    "open_app",
+];
+
 pub(crate) fn is_phone_mutation(args: &Value) -> bool {
     matches!(
         args["action"].as_str(),
@@ -158,7 +174,7 @@ impl Tool for PhoneControlTool {
     }
     fn parameters_schema(&self) -> Value {
         json!({"type":"object","properties":{
-            "action":{"type":"string","enum":["list_devices","status","list_apps","observe","screenshot","tap","click","set_text","scroll_forward","scroll_backward","back","home","open_app"]},
+            "action":{"type":"string","enum":PHONE_ACTIONS},
             "deviceId":{"type":"string","description":"Exact ID from list_devices, including local for this phone."},
             "observationId":{"type":"string"},"nodeId":{"type":"integer"},"packageName":{"type":"string"},"text":{"type":"string"},
             "query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"}
@@ -189,25 +205,9 @@ impl Tool for PhoneControlTool {
     }
     async fn execute(&self, context: ToolExecutionContext<'_>) -> Result<ToolResult, CoreError> {
         let arguments: Value = serde_json::from_str(context.arguments)?;
-        if !arguments.is_object()
-            || !matches!(
-                arguments["action"].as_str(),
-                Some(
-                    "list_devices"
-                        | "status"
-                        | "list_apps"
-                        | "observe"
-                        | "screenshot"
-                        | "tap"
-                        | "click"
-                        | "set_text"
-                        | "scroll_forward"
-                        | "scroll_backward"
-                        | "back"
-                        | "home"
-                        | "open_app"
-                )
-            )
+        if !arguments["action"]
+            .as_str()
+            .is_some_and(|action| PHONE_ACTIONS.contains(&action))
         {
             return Err(CoreError::InvalidInput(
                 "Provide an object with a supported phone action.".into(),

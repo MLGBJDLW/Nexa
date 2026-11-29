@@ -165,7 +165,18 @@ pub fn audit_safe_arguments(tool_name: &str, arguments: &Value) -> Value {
     }
     if tool_name.trim().eq_ignore_ascii_case("phone_control") {
         let mut fields = serde_json::Map::new();
-        for key in ["action", "deviceId", "packageName"] {
+        if let Some(action) = arguments.get("action") {
+            let known = action
+                .as_str()
+                .filter(|name| crate::tools::phone_control_tool::PHONE_ACTIONS.contains(name));
+            fields.insert(
+                "action".into(),
+                known
+                    .map(|name| json!(name))
+                    .unwrap_or_else(|| redacted_invalid_value("action", action)),
+            );
+        }
+        for key in ["deviceId", "packageName"] {
             if let Some(value) = arguments[key].as_str() {
                 fields.insert(key.into(), json!(value));
             }
@@ -779,6 +790,11 @@ mod tests {
                 "press",
                 json!({"key":"Control+unified-secret"}),
             ),
+            (
+                json!({"kind":"phone","device_id":"local","package_name":"app.example"}),
+                "set_text",
+                json!({"text":"unified-secret"}),
+            ),
         ] {
             let mut arguments = input;
             arguments["action"] = json!(action);
@@ -802,6 +818,14 @@ mod tests {
         )
         .to_string()
         .contains("invalid-secret"));
+        for tool in ["computer_use", "phone_control"] {
+            assert!(!audit_safe_arguments(
+                tool,
+                &json!({"target":{"kind":"phone","device_id":"local"},"action":"invalid-secret"})
+            )
+            .to_string()
+            .contains("invalid-secret"));
+        }
     }
 
     #[test]
