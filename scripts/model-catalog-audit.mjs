@@ -9,6 +9,7 @@ import {
   googleCatalogMethod,
   normalizeCatalogModel,
   normalizeGoogleCatalog,
+  siliconFlowCatalogSubtype,
   supportsCatalogOperation,
   summarizeSpeechInventory,
   summarizeTranscriptionInventory,
@@ -179,13 +180,15 @@ async function probeEndpoint(endpoint) {
   // A known operation path is also authoritative with credentials. The flag
   // controls anonymous access, not which operation contract gets queried.
   const publicPath = publicCatalogPaths.get(endpoint.endpointId);
+  const siliconFlowSubtype = siliconFlowCatalogSubtype(endpoint);
+  const catalogPath = publicPath ?? (siliconFlowSubtype ? `/models?sub_type=${siliconFlowSubtype}` : undefined);
   const google = endpoint.provider === 'google' && endpoint.baseUrl.includes('generativelanguage.googleapis.com');
   const anthropic = endpoint.provider === 'anthropic';
-  if ((google && !googleCatalogMethod(endpoint)) || !supportsCatalogOperation(endpoint, publicPath)) {
+  if ((google && !googleCatalogMethod(endpoint)) || !supportsCatalogOperation(endpoint, catalogPath)) {
     return { endpointId: endpoint.endpointId, status: 'skipped', reason: 'operation_catalog_not_supported' };
   }
   if (!endpoint.baseUrl || endpoint.baseUrl.includes('example.com')
-    || (!publicPath && !google && !anthropic && (!String(endpoint.apiStyle).startsWith('openai')
+    || (!catalogPath && !google && !anthropic && (!String(endpoint.apiStyle).startsWith('openai')
       || ['vertex', 'bedrock', 'github_copilot_api', 'ollama', 'lm_studio'].includes(endpoint.provider)))) {
     return { endpointId: endpoint.endpointId, status: 'skipped', reason: 'discovery_not_supported' };
   }
@@ -194,7 +197,7 @@ async function probeEndpoint(endpoint) {
   }
 
   try {
-    const rows = await fetchCatalogPages(`${endpoint.baseUrl}${publicPath ?? '/models'}`, {
+    const rows = await fetchCatalogPages(`${endpoint.baseUrl}${catalogPath ?? '/models'}`, {
       headers: credential ? google ? { 'x-goog-api-key': credential }
         : anthropic ? { 'x-api-key': credential, 'anthropic-version': '2023-06-01' }
           : { Authorization: `Bearer ${credential}` } : undefined,
@@ -202,7 +205,7 @@ async function probeEndpoint(endpoint) {
     const liveModels = google ? normalizeGoogleCatalog(endpoint, rows) : rows;
     const comparison = compareCatalogInventory({
       ...endpoint,
-      operationSpecific: Boolean(publicPath) && endpoint.endpointId !== 'embedding:jina',
+      operationSpecific: Boolean(catalogPath) && endpoint.endpointId !== 'embedding:jina',
     }, liveModels);
     return {
       endpointId: endpoint.endpointId,

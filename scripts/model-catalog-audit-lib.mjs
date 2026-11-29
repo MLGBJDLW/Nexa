@@ -117,23 +117,30 @@ export function compareEndpointModels(endpoint, liveModels) {
 /** Project explicit catalog evidence only; absent metadata is not a negative. */
 export function normalizeDiscoveredModel(endpointId, model) {
   const surface = endpointId.split(':')[0];
+  const deepseek = endpointId === 'text:deepseek';
+  const context = deepseek ? model.context_window : model.context_length;
+  const output = deepseek ? model.max_output_tokens : model.top_provider?.max_completion_tokens;
+  const advertised = deepseek ? model.effort && {
+    supported_efforts: stringArray(model.effort.supported_levels),
+    default_effort: model.effort.default_level,
+  } : model.reasoning;
   const parameters = stringArray(model.supported_parameters);
   const inputModalities = stringArray(model.architecture?.input_modalities ?? model.input_modalities);
   const outputModalities = stringArray(model.architecture?.output_modalities ?? model.output_modalities)
     ?.map(value => value === 'embeddings' ? 'embedding' : value);
   const reasoningParameters = parameters?.some(parameter =>
     parameter.startsWith('reasoning') || ['include_reasoning', 'thinking', 'thinking_budget'].includes(parameter));
-  const reasoningEvidence = model.reasoning?.mandatory === true || model.reasoning?.supports_max_tokens === true
-    || stringArray(model.reasoning?.supported_efforts)?.length > 0
-    || (parameters == null && typeof model.reasoning?.default_enabled === 'boolean');
+  const reasoningEvidence = advertised?.mandatory === true || advertised?.supports_max_tokens === true
+    || stringArray(advertised?.supported_efforts)?.length > 0
+    || (parameters == null && (typeof advertised?.default_enabled === 'boolean' || typeof advertised?.default_effort === 'string'));
   const reasoningUnsupported = parameters && !reasoningParameters && !reasoningEvidence;
-  const reasoning = (reasoningParameters || reasoningEvidence) && model.reasoning && typeof model.reasoning === 'object' && !Array.isArray(model.reasoning) ? {
-    ...(typeof model.reasoning.mandatory === 'boolean' ? { mode: model.reasoning.mandatory ? 'always' : 'optional' } : {}),
-    ...(typeof model.reasoning.default_enabled === 'boolean' ? { defaultEnabled: model.reasoning.default_enabled }
-      : model.reasoning.mandatory === true ? { defaultEnabled: true } : {}),
-    ...(Array.isArray(model.reasoning.supported_efforts) ? { effortLevels: normalizedValues(model.reasoning.supported_efforts) } : {}),
-    ...(typeof model.reasoning.default_effort === 'string' ? { defaultEffort: model.reasoning.default_effort } : {}),
-    ...(typeof model.reasoning.supports_max_tokens === 'boolean' ? { thinkingBudget: { enabled: model.reasoning.supports_max_tokens } } : {}),
+  const reasoning = (reasoningParameters || reasoningEvidence) && advertised && typeof advertised === 'object' && !Array.isArray(advertised) ? {
+    ...(typeof advertised.mandatory === 'boolean' ? { mode: advertised.mandatory ? 'always' : 'optional' } : {}),
+    ...(typeof advertised.default_enabled === 'boolean' ? { defaultEnabled: advertised.default_enabled }
+      : advertised.mandatory === true ? { defaultEnabled: true } : {}),
+    ...(Array.isArray(advertised.supported_efforts) ? { effortLevels: normalizedValues(advertised.supported_efforts) } : {}),
+    ...(typeof advertised.default_effort === 'string' ? { defaultEffort: advertised.default_effort } : {}),
+    ...(typeof advertised.supports_max_tokens === 'boolean' ? { thinkingBudget: { enabled: advertised.supports_max_tokens } } : {}),
   } : reasoningUnsupported ? null : undefined;
   return {
     ...model,
@@ -154,8 +161,8 @@ export function normalizeDiscoveredModel(endpointId, model) {
     },
     limits: {
       ...(model.limits ?? {}),
-      ...(model.context_length ? { contextTokens: model.context_length } : {}),
-      ...(surface === 'text' && model.top_provider?.max_completion_tokens ? { maxOutputTokens: model.top_provider.max_completion_tokens } : {}),
+      ...(Number.isSafeInteger(context) && context > 0 ? { contextTokens: context } : {}),
+      ...(surface === 'text' && Number.isSafeInteger(output) && output > 0 ? { maxOutputTokens: output } : {}),
     },
   };
 }
@@ -163,6 +170,18 @@ export function normalizeDiscoveredModel(endpointId, model) {
 /** Gemini model-list methods identify the operation, not just the vendor. */
 export function googleCatalogMethod(endpoint) {
   return { text: 'generateContent', embedding: 'embedContent' }[endpoint.endpointId.split(':')[0]] ?? null;
+}
+
+// SiliconFlow returns ordinary model IDs. The authenticated query identifies the operation.
+export function siliconFlowCatalogSubtype(endpoint) {
+  const [surface, preset] = endpoint.endpointId.split(':');
+  const expectedBaseUrl = {
+    siliconflow: 'https://api.siliconflow.cn/v1',
+    'siliconflow-cn': 'https://api.siliconflow.cn/v1',
+    'siliconflow-international': 'https://api.siliconflow.com/v1',
+  }[preset];
+  if (endpoint.provider !== 'siliconflow' || !expectedBaseUrl || endpoint.baseUrl !== expectedBaseUrl) return null;
+  return { text: 'chat', embedding: 'embedding', speech_to_text: 'speech-to-text' }[surface] ?? null;
 }
 
 /** Untyped OpenAI-compatible /models inventories do not identify operations. */
@@ -193,6 +212,11 @@ export function normalizeGoogleCatalog(endpoint, rows) {
 /** New IDs are review candidates, not automatic support or retirement claims. */
 export function compareCatalogInventory(endpoint, rows) {
   const surface = endpoint.endpointId.split(':')[0];
+  const subtype = siliconFlowCatalogSubtype(endpoint);
+  if (subtype && rows.some(model => typeof model?.id !== 'string' || !model.id.trim()
+    || (model.sub_type != null && model.sub_type !== subtype))) {
+    throw new Error('invalid_catalog');
+  }
   const expectedModality = { text: 'text', image: 'image', embedding: 'embeddings', decision: 'decisions', video: 'video', speech_to_text: 'transcription', text_to_speech: 'speech' }[surface];
   const live = rows.filter(model => {
     // ColBERT emits token-level multi-vectors; Nexa's embedding operation
