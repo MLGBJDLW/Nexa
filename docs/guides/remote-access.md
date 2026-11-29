@@ -33,6 +33,17 @@ Android skips JPEG encoding for unchanged pixels. Hidden viewers suspend polling
 Both directions support fit and native-size zoom. Older Windows hosts and
 clients continue to use full frames.
 
+On Android, the saved route gets the first health probe. If it stalls, other
+configured routes are checked concurrently. The mobile app verifies the
+computer identity before sending a paired request and displays the connected
+route's LAN, tunnel or SSH designation.
+
+The Android status notification provides Stop throughout an authorized control
+session. After input, the non-intercepting edge indicator stays attached through
+verification. A local task owns it until the task ends. For a paired viewer,
+the indicator closes after a short idle interval. Evidence capture temporarily
+hides the indicator and floating controls.
+
 Native desktop window sharing/control currently requires Windows. Other desktop
 hosts can share through the system screen picker where supported and can view an
 authorized Android phone. Android screenshots require Android 11+, accessibility
