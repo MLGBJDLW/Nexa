@@ -110,6 +110,17 @@ assert(interactionPresentation({ ...action, toolName: 'browser_session', artifac
 assert(interactionPresentation({ ...action, toolName: 'browser_session', artifacts: browserWait('completed', true) })?.tone === 'success', 'browser wait evidence can establish the requested condition');
 assert(interactionPresentation({ ...action, toolName: 'browser_session', artifacts: browserWait('timed_out', false) })?.tone === 'danger', 'a timed-out browser wait cannot remain a completed green call');
 const unifiedAction = { ...action, toolName: 'computer_use' };
+const phoneArgs = (action: string) => JSON.stringify({ action, target: { kind: 'phone', device_id: 'paired' } });
+assert(interactionOperation('computer_use', phoneArgs('set_text'))?.targetKind === 'phone', 'phone actions retain their target in a chat title');
+assert(interactionOperation('computer_use', phoneArgs('navigate')) === null, 'a phone title only accepts phone actions');
+const phoneState = (action: string, result: object, error = false, sideEffect = 'not_started') => interactionPresentation({
+  ...unifiedAction, arguments: phoneArgs(action), isError: error, artifacts: { kind: 'phoneObservation', sideEffect, result },
+});
+assert(phoneState('observe', { observationId: 'current' })?.labelKey === 'chat.interactionObserved', 'a fresh phone capture is observable');
+assert(phoneState('set_text', { verified: true, textMatched: true })?.labelKey === 'chat.interactionMatched', 'phone text readback verifies the requested value');
+assert(phoneState('click', { actionAccepted: true })?.labelKey === 'chat.interactionPending', 'an accepted phone click alone does not establish the goal');
+assert(phoneState('click', { actionPerformed: false, actionReceiptId: 'existing' }, true)?.labelKey === 'chat.interactionNotDispatched', 'an explicit native refusal remains visible');
+assert(phoneState('click', {}, true, 'may_have_occurred')?.labelKey === 'chat.interactionUncertain', 'an uncertain phone receipt survives the public tool projection');
 const publicWindowArgs = JSON.stringify({ target: { kind: 'window', window_id: 42 }, action: 'type', text: 'never show this in a title' });
 const auditedWindowArgs = JSON.stringify({ targetKind: 'window', action: 'type_text', text: { redacted: true } });
 assert(JSON.stringify(interactionOperation('computer_use', publicWindowArgs)) === JSON.stringify(interactionOperation('computer_use', auditedWindowArgs)), 'public and persisted unified calls retain the same backend action label');

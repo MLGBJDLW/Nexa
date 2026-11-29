@@ -2817,11 +2817,14 @@ mod tests {
     fn select_tools_uses_unified_browser_route_for_browser_tasks() {
         let registry = default_tool_registry();
         let defs = registry.select_tools("Open this website in my browser", false);
-        let control = defs.iter().find(|def| def.name == "computer_use").unwrap();
-        assert_eq!(
-            control.parameters["properties"]["target"]["properties"]["kind"]["enum"],
-            serde_json::json!(["browser"])
-        );
+        let control = defs.iter().find(|def| def.name == "computer_use");
+        assert_eq!(control.is_some(), cfg!(feature = "headless-browser"));
+        if let Some(control) = control {
+            assert_eq!(
+                control.parameters["properties"]["target"]["properties"]["kind"]["enum"],
+                serde_json::json!(["browser"])
+            );
+        }
         let names: Vec<String> = defs.into_iter().map(|def| def.name).collect();
 
         assert!(!names.iter().any(|name| unified_control::is_backend(name)));
@@ -2840,9 +2843,15 @@ mod tests {
                 .into_iter()
                 .map(|definition| definition.name)
                 .collect::<Vec<_>>();
-            assert!(names.iter().any(|name| name == "computer_use"));
+            assert_eq!(
+                names.iter().any(|name| name == "computer_use"),
+                cfg!(feature = "headless-browser")
+            );
             assert!(!names.iter().any(|name| unified_control::is_backend(name)));
-            assert!(names.iter().any(|name| name == "browser_evidence_capture"));
+            assert_eq!(
+                names.iter().any(|name| name == "browser_evidence_capture"),
+                cfg!(feature = "headless-browser")
+            );
         }
     }
 
@@ -2855,8 +2864,12 @@ mod tests {
             .map(|definition| definition.name)
             .collect::<Vec<_>>();
 
-        for required in ["run_shell", "browser_evidence_capture", "computer_use"] {
-            assert!(names.iter().any(|name| name == required));
+        assert!(names.iter().any(|name| name == "run_shell"));
+        for visual in ["browser_evidence_capture", "computer_use"] {
+            assert_eq!(
+                names.iter().any(|name| name == visual),
+                cfg!(feature = "headless-browser")
+            );
         }
     }
 

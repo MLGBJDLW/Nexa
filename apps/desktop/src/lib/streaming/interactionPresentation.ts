@@ -1,7 +1,7 @@
 import type { ToolCallEvent } from './protocol';
 import { isPendingToolCallStatus, isUnsuccessfulToolCallStatus } from './toolStatus';
 
-const INTERACTION_TOOLS = new Set(['computer_use', 'computer_observe', 'computer_control', 'desktop_automation', 'browser_session', 'browser_evidence_capture']);
+const INTERACTION_TOOLS = new Set(['computer_use', 'computer_observe', 'computer_control', 'phone_control', 'desktop_automation', 'browser_session', 'browser_evidence_capture']);
 export const isInteractionTool = (name: string): boolean => INTERACTION_TOOLS.has(name);
 
 const presentations = {
@@ -30,16 +30,19 @@ const INTERACTION_ACTIONS = new Set([
   'navigate', 'go_back', 'go_forward', 'reload', 'select', 'set_checked', 'wait_for', 'close_tab', 'close_session', 'move', 'hover', 'upload_files',
 ]);
 const WINDOW_ACTION_LABELS: Record<string, string> = { observe: 'capture_window', type: 'type_text', press: 'key', move: 'move_mouse' };
+const PHONE_READS = new Set(['list_devices', 'status', 'list_apps', 'observe', 'screenshot']);
+const PHONE_ACTIONS = new Set([...PHONE_READS, 'tap', 'click', 'set_text', 'scroll_forward', 'scroll_backward', 'back', 'home', 'open_app']);
 
 /** Public requests and durable audit projections keep the same target kind.
  * Read only known routing fields; typed text and keys never belong in a title. */
-export function interactionOperation(toolName: string, argumentsJson?: string): { targetKind: 'browser' | 'window'; action: string } | null {
+export function interactionOperation(toolName: string, argumentsJson?: string): { targetKind: 'browser' | 'window' | 'phone'; action: string } | null {
   if (toolName !== 'computer_use') return null;
   try {
     const args = record(JSON.parse(argumentsJson ?? '{}'));
     if (!args) return null;
     const targetKind = args.targetKind ?? record(args.target)?.kind;
     const action = args.action;
+    if (targetKind === 'phone') return typeof action === 'string' && PHONE_ACTIONS.has(action) ? { targetKind, action } : null;
     if ((targetKind !== 'browser' && targetKind !== 'window')
       || typeof action !== 'string' || !INTERACTION_ACTIONS.has(action)) return null;
     return { targetKind, action: targetKind === 'window' ? WINDOW_ACTION_LABELS[action] ?? action : action };
@@ -92,6 +95,18 @@ export function interactionPresentation(tool: ToolInput, parentRunActive = true)
   if (records.some(value => value.kind === 'browserOpenReceipt' && value.observationPending === true
     || typeof value.observationError === 'string' && value.observationError.length > 0
     || value.effect === 'unverifiable' || value.effect === 'delivered_unverified')) return presentations.pending;
+  let action = '';
+  try { action = String(JSON.parse(tool.arguments ?? '{}').action ?? ''); } catch { /* Streaming/legacy arguments can be incomplete. */ }
+  const operation = interactionOperation(tool.toolName, tool.arguments);
+  const phone = operation?.targetKind === 'phone' || tool.toolName === 'phone_control';
+  if (phone) {
+    const result = record(records.find(value => value.kind === 'phoneObservation')?.result);
+    if (failed && records.some(value => value.sideEffect === 'may_have_occurred')) return presentations.uncertain;
+    if (failed && result?.actionPerformed === false && typeof result.actionReceiptId === 'string') return presentations.notDispatched;
+    if (!failed && action === 'set_text' && result?.verified === true && result.textMatched === true) return presentations.matched;
+    if (!failed && result?.observationPending === true) return presentations.pending;
+    if (!failed && ['observe', 'screenshot'].includes(action) && typeof result?.observationId === 'string') return presentations.observed;
+  }
   if (failed) return tool.status === 'cancelled' ? presentations.cancelled
     : tool.status === 'declined' ? presentations.declined : presentations.error;
 
@@ -110,10 +125,8 @@ export function interactionPresentation(tool: ToolInput, parentRunActive = true)
   if (records.some(value => value.effect === 'observed_change' || value.changed === true)) return presentations.changed;
   if (records.some(value => value.effect === 'window_closed' || value.kind === 'computerWindowClosure')) return presentations.targetClosed;
   if (records.some(value => ['computerObservation', 'browserObservation', 'browserEvidenceCapture'].includes(String(value.kind)))) return presentations.observed;
-  let action = '';
-  try { action = String(JSON.parse(tool.arguments ?? '{}').action ?? ''); } catch { /* Streaming/legacy arguments can be incomplete. */ }
-  const operation = interactionOperation(tool.toolName, tool.arguments);
   const legacyReadOnly = tool.toolName === 'computer_observe' || tool.toolName === 'browser_evidence_capture'
+    || phone && PHONE_READS.has(action)
     || tool.toolName === 'browser_session' && ['observe', 'list_sessions', 'list_tabs'].includes(action)
     || operation?.targetKind === 'browser' && ['observe', 'list_sessions', 'list_tabs'].includes(operation.action)
     || operation?.targetKind === 'window' && ['observe', 'capture_window', 'list_windows'].includes(operation.action);

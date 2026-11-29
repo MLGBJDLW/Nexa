@@ -541,7 +541,7 @@ impl LocalRuntime {
         {
             config.native_search_plan = Default::default();
         }
-        config.volatile_system_sections.push(format!("You run on the user's Android phone. Files are confined to {}. Only advertise the registered tools. phone_control observes Android accessibility UI and acts only on a fresh observation. The user must explicitly enable accessibility. After any phone action observe and verify its result. Do not infer success from dispatch alone. Ask in chat when more user input is needed.", self.workspace.roots[0]));
+        config.volatile_system_sections.push(format!("You run on the user's Android phone. Files are confined to {}. Only advertise the registered tools. Use computer_use with target.kind=phone and target.device_id=local for Android accessibility. The user must explicitly enable accessibility. Use the current observation and package for targeted input, then verify the result. Ask in chat when more user input is needed.", self.workspace.roots[0]));
         config
             .volatile_system_sections
             .push(options.tool_approval_mode.prompt_guidance().into());

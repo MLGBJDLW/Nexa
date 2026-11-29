@@ -2111,9 +2111,7 @@ impl ExternalToolSession {
         // live callback gets the same approved, bounded evidence as a local model.
         let interactive_text = execution_calls
             .first()
-            .filter(|c| {
-                crate::tools::unified_control::is_backend(&c.name) || c.name == "phone_control"
-            })
+            .filter(|c| crate::tools::unified_control::is_backend(&c.name))
             .and_then(|_| {
                 messages
                     .iter()

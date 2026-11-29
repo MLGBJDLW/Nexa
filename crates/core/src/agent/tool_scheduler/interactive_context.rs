@@ -226,6 +226,7 @@ fn project_phone_nodes(content: &str, budget: usize) -> Option<String> {
             matches!(
                 key.as_str(),
                 "observationId"
+                    | "deviceId"
                     | "packageName"
                     | "nodes"
                     | "truncated"
@@ -236,6 +237,9 @@ fn project_phone_nodes(content: &str, budget: usize) -> Option<String> {
                     | "actionAccepted"
                     | "actionPerformed"
                     | "actionOutcomeUnknown"
+                    | "observationPending"
+                    | "verified"
+                    | "textMatched"
                     | "effectMayHaveOccurred"
                     | "code"
                     | "retryable"
@@ -444,10 +448,13 @@ mod tests {
         let nodes = (0..40)
             .map(|id| json!({"nodeId":id,"focused":id==39,"text":"屏幕🙂".repeat(100)}))
             .collect::<Vec<_>>();
-        let input = json!({"observationId":"obs", "packageName":"app.test", "sensitiveFieldsOmitted":true, "truncated":false, "nodes":nodes}).to_string();
+        let input = json!({"observationId":"obs", "deviceId":"chosen-phone", "packageName":"app.test", "sensitiveFieldsOmitted":true, "truncated":false, "nodes":nodes, "diagnostic":"d".repeat(3000)}).to_string();
         let projected = super::project_observation("phone_control", &input, 2400).unwrap();
         assert!(projected.len() <= 2400);
         let result: Value = serde_json::from_str(&projected).unwrap();
+        assert_eq!(result["deviceId"], "chosen-phone");
+        assert_eq!(result["packageName"], "app.test");
+        assert_eq!(result["contextProjection"]["metadataOmitted"], true);
         assert_eq!(result["nodes"][0]["nodeId"], 39);
         assert_eq!(result["nodes"][0]["text"], "屏幕🙂".repeat(100));
         assert_eq!(result["sensitiveFieldsOmitted"], true);

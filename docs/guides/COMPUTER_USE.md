@@ -89,6 +89,22 @@ same conversation. Capture start order also applies to overlapping reads. An
 older unexpired token can still identify the window for a separately approved
 read. The 30-minute retention limit is checked on lookup and claim.
 
+## Choosing a browser or phone on macOS and Linux
+
+The desktop agent can use the Browser Workspace and a paired Android phone. For a browser, use `list_sessions` and `list_tabs` with `target.kind=browser`, then observe the selected session and tab. Use a DOM `target_ref` from that observation for a click or text entry. macOS captures the WebView with WKWebView and Linux uses WebKitGTK. These operations stay within the selected browser tab. Windows also offers separate native desktop and window targets. [Nexa browser host](../../apps/desktop/src-tauri/src/browser/webview_host.rs) · [WKWebView snapshots](https://developer.apple.com/documentation/webkit/wkwebview/takesnapshot%28with%3Acompletionhandler%3A%29) · [WebKitGTK snapshots](https://webkitgtk.org/reference/webkit2gtk/stable/method.WebView.get_snapshot.html)
+
+For Android, first pair the phone and enable **Allow this computer to control this phone** on the device. In `computer_use`, send `{"action":"list_devices","target":{"kind":"phone"}}` and choose an entry with `connected` and `controlEnabled`. The local Android host instead returns the device ID `local`. To inspect one specific app, send the following using the selected device ID and an app package from `list_apps` or a previous observation. [Paired device inventory](../../crates/remote/src/server.rs) · [Local Android host](../../apps/mobile/src-tauri/src/phone_host.rs)
+
+```json
+{"action":"observe","target":{"kind":"phone","device_id":"<device id>","package_name":"<app package>"}}
+```
+
+`observe` returns accessibility nodes. `screenshot` requests a frame under the phone's existing approval rules. If the active app differs from the requested package, Nexa discards the tree and image before building the model result. A targeted input carries the same device and package, the fresh `observation_id` and, for a node click, its `node_id`. Input uses the registered phone host and its durable action receipt. [Unified routing](../../crates/core/src/tools/unified_control.rs) · [Phone observations and input receipts](../../crates/core/src/tools/phone_control_tool.rs)
+
+cc-haha's mobile composer reads the connected desktop's Computer Use status and can open its Mac permission card. Nexa's phone target selects the Android device that will execute the accessibility operation. This target is independent of a desktop screen shared with a paired viewer. [cc-haha mobile implementation](https://github.com/NanmiCoder/cc-haha/blob/b374c9ef2628844ce8d283eb38b6bc07972a2bab/mobile/src/core/computerUse.ts#L33-L53) · [Android AccessibilityService](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService) · [Paired viewer](remote-access.md#paired-screens)
+
+On November 29, 2026, a Windows loopback run connected Nexa's tool registry to its authenticated pairing server. A simulated Android peer enabled control, returned an app observation, acknowledged one text input, and revoked control. The same run checked that a duplicate input stayed undelivered and another app's frame stayed out of the result. Three Edge tests exercised Nexa's browser page script with real form controls, including selection and observation references after screenshot confirmation. The macOS and Linux capture paths were reviewed in source. [Phone routing tests](../../crates/core/src/tools/unified_control.rs) · [Pairing protocol test](../../crates/remote/tests/remote_protocol.rs) · [Browser runtime tests](../../apps/desktop/e2e/browser-agent-interaction-runtime.spec.ts)
+
 ## Coordinates and recovery
 
 Windows `expand` and `collapse` target one observed element that advertises the
