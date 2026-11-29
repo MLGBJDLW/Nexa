@@ -7,8 +7,10 @@ test.beforeEach(async ({ page }) => {
     const listeners = new Map<number, { event: string; handler: number }>();
     let next = 1; let nextListener = 1; let delay = false; let rejectStart: ((error: Error) => void) | undefined;
     const calls: { cmd: string; args: Record<string, unknown> }[] = [];
+    let grantSequence = 0;
+    let share: {deviceId: string; sessionId: string; source: string; control: boolean; active: true} | null = null;
     const status = { enabled: false, preparing: false, manifest: null as unknown, devices: [] as { id: string; name: string; createdAt: string }[], warning: null, certificatePath: null, tunnelRunning: false, connectedDeviceIds: [] as string[], pairingDeviceId: null as string | null };
-    const changed = () => { for (const [id, listener] of listeners) if (listener.event === 'remote:status-changed') callbacks.get(listener.handler)?.({ event: listener.event, id, payload: null }); };
+    const changed = (event = 'remote:status-changed') => { for (const [id, listener] of listeners) if (listener.event === event) callbacks.get(listener.handler)?.({ event, id, payload: null }); };
     const invoke = async (cmd: string, args: Record<string, unknown> = {}) => {
       if (cmd.startsWith('remote_') || cmd.includes('_remote_')) calls.push({ cmd, args });
       switch (cmd) {
@@ -18,6 +20,16 @@ test.beforeEach(async ({ page }) => {
         case 'plugin:event|unlisten': listeners.delete(Number(args.eventId)); return null;
         case 'get_wizard_state_cmd': return { completed: true, completedAt: new Date().toISOString() };
         case 'remote_status_cmd': return structuredClone(status);
+        case 'remote_screen_status_cmd': return share ? [structuredClone(share)] : [];
+        case 'remote_screen_share_cmd': {
+          if (typeof args.source === 'string') {
+            share = {deviceId: String(args.deviceId), sessionId: `remote-screen:${++grantSequence}`, source: args.source, control: args.control === true, active: true};
+          } else if (share && share.deviceId === args.deviceId && (args.sessionId == null || args.sessionId === share.sessionId)) {
+            share = null;
+          }
+          changed('remote:screen-changed');
+          return share ? {active: true, sessionId: share.sessionId, control: share.control} : {active: false};
+        }
         case 'start_remote_cmd': status.preparing = true; changed(); if (delay) await new Promise<void>((_, reject) => { rejectStart = reject; }); status.preparing = false; status.enabled = true; status.tunnelRunning = true; status.manifest = { serverId: 'desktop', endpoints: [{ kind: 'lan', url: 'https://192.168.1.8:8791' }, { kind: 'tunnel', url: 'https://sample.trycloudflare.com' }] }; changed(); return structuredClone(status);
         case 'stop_remote_cmd': status.enabled = false; status.preparing = false; status.manifest = null; status.devices = []; status.connectedDeviceIds = []; status.pairingDeviceId = null; rejectStart?.(new Error('Remote setup was cancelled')); changed(); return null;
         case 'remote_pairing_cmd': status.pairingDeviceId = null; changed(); return { pairing: { code: '483921', expiresAt: new Date(Date.now() + 180000).toISOString() }, url: 'https://sample.trycloudflare.com/#pair=483921&server=desktop', qrSvg: '<svg xmlns="http://www.w3.org/2000/svg" width="280" height="280"><rect width="280" height="280" fill="white"/><path fill="black" d="M20 20h80v80H20zm160 0h80v80h-80zM20 180h80v80H20zm105-50h35v35h-35zm55 50h25v80h-25zm40 0h40v25h-40zm0 40h40v40h-40z"/></svg>' };
@@ -68,16 +80,18 @@ test('paired desktop shares the primary or selected display without choosing an 
   const lastGrant = () => page.evaluate(() => (window as any).__remoteSetupCalls.filter((call: {cmd: string}) => call.cmd === 'remote_screen_share_cmd').at(-1)?.args);
   await expect(source).toHaveValue('monitor:primary');
   await share.click();
-  await expect.poll(lastGrant).toEqual({deviceId: 'phone-1', source: 'monitor:primary', control: false});
-  await page.getByRole('button', {name: '停止共享'}).click();
+  await expect.poll(lastGrant).toEqual({deviceId: 'phone-1', source: 'monitor:primary', control: false, sessionId: null});
+  await page.getByTestId('remote-settings').getByRole('button', {name: '停止共享'}).click();
+  await expect.poll(lastGrant).toEqual({deviceId: 'phone-1', source: null, control: false, sessionId: 'remote-screen:1'});
   await source.selectOption('monitor:secondary');
   await share.click();
-  await expect.poll(lastGrant).toEqual({deviceId: 'phone-1', source: 'monitor:secondary', control: false});
-  await page.getByRole('button', {name: '停止共享'}).click();
+  await expect.poll(lastGrant).toEqual({deviceId: 'phone-1', source: 'monitor:secondary', control: false, sessionId: null});
+  await page.getByRole('status').getByRole('button', {name: '停止共享'}).click();
+  await expect.poll(lastGrant).toEqual({deviceId: 'phone-1', source: null, control: false, sessionId: 'remote-screen:2'});
   await source.selectOption('editor');
   await page.getByRole('checkbox', {name: '开启鼠标和键盘控制'}).check();
   await share.click();
-  await expect.poll(lastGrant).toEqual({deviceId: 'phone-1', source: 'editor', control: true});
+  await expect.poll(lastGrant).toEqual({deviceId: 'phone-1', source: 'editor', control: true, sessionId: null});
 });
 test('connection preparation can be cancelled and does not show a stale QR code', async ({ page }) => {
   await page.goto('/remote');
@@ -98,11 +112,12 @@ test('the system picker supplies a view-only JPEG on demand and releases the tra
     (window as any).__TAURI_INTERNALS__.invoke = async (cmd: string, args: Record<string, any>) => {
       if (cmd === 'list_desktop_monitors_cmd') return [];
       if (cmd === 'list_desktop_windows_cmd') return {supported: false, windows: []};
+      const response = await original(cmd, args);
       if (cmd === 'remote_screen_share_cmd' && args.pickerEvents) {
         channel = args.pickerEvents;
         channel!.onmessage('first-frame');
-      } else if (cmd === 'remote_screen_share_cmd' && args.source === null) channel?.onmessage(null);
-      return original(cmd, args);
+      } else if (cmd === 'remote_screen_share_cmd' && args.source === null && !response.active) channel?.onmessage(null);
+      return response;
     };
     navigator.mediaDevices.getDisplayMedia = async () => {
       const canvas = document.createElement('canvas');
@@ -121,6 +136,6 @@ test('the system picker supplies a view-only JPEG on demand and releases the tra
     const reply = (window as any).__remoteSetupCalls.find((call: {cmd: string}) => call.cmd === 'remote_screen_picker_reply_cmd');
     return reply && [reply.args.requestId, reply.args.image?.width, reply.args.image?.height, reply.args.image?.base64.startsWith('/9j/')];
   })).toEqual(['first-frame', 64, 32, true]);
-  await page.getByRole('button', {name: '停止共享'}).click();
+  await page.getByTestId('remote-settings').getByRole('button', {name: '停止共享'}).click();
   await expect.poll(() => page.evaluate(() => (window as any).__pickerTrack.readyState)).toBe('ended');
 });
