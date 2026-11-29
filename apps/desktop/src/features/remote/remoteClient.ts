@@ -409,6 +409,7 @@ export class RemoteClient {
             this.lost();
           }
           if (retryable && attempt === 0) continue;
+          if (method === 'screen.input') throw new RemoteNetworkError('Screen input delivery is uncertain. Inspect the screen after reconnecting before acting again.');
           throw new RemoteNetworkError(
             "The connection changed. Reconnect and retry this operation.",
           );

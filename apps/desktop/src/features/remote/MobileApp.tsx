@@ -6,7 +6,7 @@ import { LiveWorkspace } from '../live/LiveWorkspace';
 import { RemoteClient, remoteRouteHeaders, type PairedRemote, type RemoteConnection } from './remoteClient';
 import { remoteLiveTransport } from './remoteLiveTransport';
 import { RemoteChat } from './RemoteChat';
-import { RemoteScreen } from './RemoteScreen';
+import { RemoteScreen, supportsRemoteScreen } from './RemoteScreen';
 import { remoteButton, remoteField } from './remoteUi';
 import { ThemeBackdrop } from '../../components/ThemeBackdrop';
 import { THEMES } from '../../lib/theme';
@@ -269,7 +269,7 @@ export function MobileApp() {
             className="mx-auto flex w-full max-w-3xl flex-wrap gap-2 px-4 pt-4"
             aria-label={t('remote.navigation')}
           >
-            {(['chat', 'live', ...(client.paired.manifest.capabilities?.includes('screen-control-v1') ? ['screen'] as const : [])] as const).map((value) => (
+            {(['chat', 'live', ...(supportsRemoteScreen(client.paired.manifest.capabilities) ? ['screen'] as const : [])] as const).map((value) => (
               <button
                 key={value}
                 className={`${remoteButton} ${tab === value ? '!border-accent/30 !bg-accent/10 text-accent' : 'text-text-secondary'}`}

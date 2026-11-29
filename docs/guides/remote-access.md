@@ -13,15 +13,25 @@ selected source in its Screen tab. Full-display and system-picker shares are vie
 For mouse and keyboard control, select a Windows application window and enable
 control before sharing. The desktop's global sharing banner remains available
 across navigation and provides Stop. Disconnect, revocation and app restart remove
-the grant, including pending starts.
+the grant, including pending starts. Current desktop hosts advertise screen viewing
+to both the mobile app and paired browser. The host's selected source determines
+whether pointer and keyboard input can be enabled. Changing the source clears the
+viewer's control selection. Stop applies to the share displayed by that viewer.
 
 The same panel offers **View phone screen** for an Android phone that enabled this
 computer's phone control. The viewer supports tap, focused text entry, scrolling,
 Back and Home. Stop, collapse and disconnect cancel the viewer and pending input.
-Desktop window controls also provide Focus, Enter, Tab and Escape. Images refresh
-about once per second after each capture completes, pause when hidden and offer
-fit/native-size zoom. This is deliberate screen interaction, not a video-streaming
-or continuous-drag implementation. Actions are never automatically replayed.
+Desktop window controls also provide Focus, Enter, Tab and Escape. The viewer
+shows when input was delivered and when the device verified a text change. If a
+connection drops mid-action, inspect a fresh screen before deciding what to do.
+Reconnecting clears the previous screen and control selection.
+
+Changed screens refresh about a second after each completed capture. Current
+peers reuse the last image on a static screen and gradually poll less often,
+up to three seconds apart. Each response still carries current input evidence.
+Android skips JPEG encoding for unchanged pixels. Hidden viewers suspend polling.
+Both directions support fit and native-size zoom. Older Windows hosts and
+clients continue to use full frames.
 
 Native desktop window sharing/control currently requires Windows. Other desktop
 hosts can share through the system screen picker where supported and can view an

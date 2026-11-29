@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const MODEL_CONNECTION_SYNC_CAPABILITY: &str = "model-connection-sync-v1";
+pub const SCREEN_VIEW_CAPABILITY: &str = "screen-view-v2";
 
 #[derive(Deserialize)]
 #[serde(
@@ -16,10 +17,17 @@ pub enum RemoteCommand {
     ScreenStatus,
     #[serde(rename = "screen.frame")]
     ScreenFrame,
+    #[serde(rename = "screen.pull")]
+    ScreenPull { known_frame_id: Option<String> },
     #[serde(rename = "screen.input")]
-    ScreenInput { input: Value },
+    ScreenInput {
+        input: Value,
+        session_id: Option<String>,
+    },
     #[serde(rename = "screen.stop")]
     ScreenStop,
+    #[serde(rename = "screen.release")]
+    ScreenRelease { session_id: String },
     #[serde(rename = "device.control.result")]
     PhoneControlResult {
         request_id: String,

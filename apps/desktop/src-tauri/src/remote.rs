@@ -48,6 +48,7 @@ pub struct RemoteStatus {
     enabled: bool,
     preparing: bool,
     connected_device_ids: Vec<String>,
+    phone_control_enabled_ids: Vec<String>,
     pairing_device_id: Option<String>,
     manifest: Option<ConnectionManifest>,
     devices: Vec<Device>,
@@ -137,6 +138,7 @@ impl RemoteState {
                 enabled: false,
                 preparing,
                 connected_device_ids: vec![],
+                phone_control_enabled_ids: vec![],
                 pairing_device_id: None,
                 manifest: None,
                 devices: vec![],
@@ -149,6 +151,7 @@ impl RemoteState {
                 enabled: true,
                 preparing,
                 connected_device_ids: runtime.server.connected_device_ids(),
+                phone_control_enabled_ids: runtime.server.phone_control_enabled_ids(),
                 pairing_device_id: runtime.server.pairing_device_id(),
                 manifest: Some(runtime.server.manifest()),
                 devices: runtime.server.devices(),
@@ -443,6 +446,7 @@ impl RemoteHost for DesktopHost {
         vec![
             MODEL_CONNECTION_SYNC_CAPABILITY.into(),
             PHONE_CONTROL_CAPABILITY.into(),
+            SCREEN_VIEW_CAPABILITY.into(),
             #[cfg(windows)]
             "screen-control-v1".into(),
             "chat-schedules-v1".into(),
@@ -476,9 +480,11 @@ impl RemoteHost for DesktopHost {
         }
         match command {
             ScreenStatus => Ok(app.state::<crate::remote_screen::RemoteScreenState>().status(owner)),
-            ScreenFrame => crate::remote_screen::frame(app, owner).await,
-            ScreenInput { input } => crate::remote_screen::input(app, owner, input).await,
-            ScreenStop => { app.state::<crate::remote_screen::RemoteScreenState>().stop_share(owner); crate::app_events::emit_main_window_event(app, "remote:screen-changed", &()); Ok(json!({"active":false})) },
+            ScreenFrame => crate::remote_screen::frame(app, owner, false, None).await,
+            ScreenPull { known_frame_id } => crate::remote_screen::frame(app, owner, true, known_frame_id.as_deref()).await,
+            ScreenInput { input, session_id } => crate::remote_screen::input(app, owner, input, session_id.as_deref()).await,
+            ScreenStop => Ok(crate::remote_screen::release(app, owner, None)),
+            ScreenRelease { session_id } => Ok(crate::remote_screen::release(app, owner, Some(&session_id))),
             PhoneControlResult { .. } => Err("Phone results are owned by the authenticated transport.".into()),
             PreviewHtml { html } => value(app.state::<RemoteState>().server()?.create_html_preview(owner, html)?),
             ReleasePreview { id } => { app.state::<RemoteState>().server()?.release_html_preview(owner, &id); value(()) },
@@ -698,6 +704,14 @@ impl RemoteHost for DesktopHost {
         crate::app_events::emit_main_window_event(&self.app, "remote:screen-changed", &());
         self.app.state::<LiveState>().manager.stop_owner(owner);
         commands::remote_voice::stop_owner(&self.app, owner).await;
+    }
+    fn phone_control_changed(&self, owner: &str, enabled: bool) {
+        if !enabled {
+            self.app
+                .state::<crate::remote_screen::RemoteScreenState>()
+                .stop_phone_views(owner);
+        }
+        crate::app_events::emit_main_window_event(&self.app, "remote:status-changed", &());
     }
     async fn connection_changed(&self, owner: &str, connected: bool) {
         if !connected {

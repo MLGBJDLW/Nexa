@@ -375,7 +375,9 @@ pub async fn rpc(
         }))
         .send()
         .await
-        .map_err(|_| "The connection changed. Retry to recover the task.")?;
+        .map_err(|_| if method == "screen.input" {
+            "Screen input delivery is uncertain. Inspect the screen after reconnecting before acting again."
+        } else { "The connection changed. Retry to recover the task." })?;
     if reply.status() == reqwest::StatusCode::UNAUTHORIZED {
         emit_revoked(app, id);
     }

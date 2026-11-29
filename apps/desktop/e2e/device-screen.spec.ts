@@ -44,6 +44,27 @@ test('desktop scrolling targets the shared image center before a point is select
   expect((await state(page)).inputs[0]).toMatchObject({action:'scroll',scroll_y:-3,x:640,y:360});
 });
 
+test('static shares reuse pixels with fresh input evidence and replacement clears control', async ({ page }) => {
+  await page.goto('/e2e/fixtures/device-screen.html?conditional');
+  const screen = page.getByRole('img', {name:'Device screen'});
+  await expect(screen).toBeVisible();
+  await page.getByRole('checkbox').check();
+  await expect.poll(() => page.evaluate(() => (window as any).__screenFixture.knownFrames)).toContain('share-1-pixels');
+  await screen.click({position:{x:10,y:10}});
+  await expect.poll(async () => (await state(page)).inputs.length).toBe(1);
+  const input = (await state(page)).inputs[0];
+  expect(input.sessionId).toBe('share-1');
+  expect(Number(input.observation_id.split(':')[1])).toBeGreaterThan(1);
+  expect(await page.evaluate(() => (window as any).__screenFixture.sentImages)).toBe(1);
+  await expect(page.getByRole('status')).toHaveText('Input delivered.');
+  await page.evaluate(() => { (window as any).__screenFixture.session = 'share-2'; });
+  await expect(page.getByRole('checkbox')).not.toBeChecked();
+  await expect(screen).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__screenFixture.sentImages)).toBe(2);
+  await screen.click({position:{x:10,y:10}});
+  expect((await state(page)).inputs).toHaveLength(1);
+});
+
 test('stop suppresses late frames and never replays queued input', async ({ page }) => {
   await open(page);
   await page.getByRole('checkbox').check();
