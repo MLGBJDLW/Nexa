@@ -541,9 +541,9 @@ or preview model does not select it automatically.
   native Z.ai reasoning controls into Mistral's route or download local weights.
 - Updated [Qwen Image 3.0](https://help.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference)
   in Beijing and Singapore for the existing synchronous, single-image text-to-image
-  tool. Added [MiniMax H3 Max](https://platform.minimax.io/docs/api-reference/video-generation-v2)
+  tool. Added [MiniMax H3 Max](https://platform.minimax.io/docs/api-reference/video-generation-v2-create)
   with its own 480P/768P, 5–15 second limits and
-  [output/reference pricing](https://platform.minimax.io/docs/guides/pricing-paygo).
+  [output/reference pricing](https://platform.minimax.io/docs/pricing/overview).
 - Added Cohere Embed v5 Pro/Fast and Qwen3.7 Embedding Flash; see
   [embedding providers](EMBEDDING_PROVIDERS.md). Speech and Live models continue
   to use their dedicated protocols, rather than appearing as chat completions.

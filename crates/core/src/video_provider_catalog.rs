@@ -107,9 +107,13 @@ pub struct VideoModelPricing {
 #[serde(rename_all = "camelCase")]
 pub struct VideoPriceTier {
     pub resolution: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<MediaOperation>,
     pub duration_seconds: Option<u32>,
     pub amount_micros: Option<u64>,
     pub micros_per_second: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub additional_reference_image_micros: Option<u64>,
 }
 
 const VIDEO_PROVIDER_PRESETS_JSON: &str =

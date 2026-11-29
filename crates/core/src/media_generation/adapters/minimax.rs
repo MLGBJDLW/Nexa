@@ -6,11 +6,12 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{
-    common_validation, find_capabilities, http, invalid_request_error, issue, pricing_estimate,
-    provider_source, submission_error, submission_response_error, CancellationResult, CostEstimate,
-    DownloadedAsset, NormalizedProviderError, NormalizedVideoRequest, ProviderBilledUsage,
-    ProviderCancellationRequest, ProviderJobResult, ProviderJobState, ProviderJobStatus,
-    ProviderOutputLocator, SubmittedJob, ValidationResult, VideoGenerationAdapter, VideoInputRole,
+    common_validation, find_capabilities, http, invalid_request_error, issue, output_cost,
+    output_tier, provider_source, submission_error, submission_response_error, CancellationResult,
+    CostEstimate, DownloadedAsset, NormalizedProviderError, NormalizedVideoRequest,
+    ProviderBilledUsage, ProviderCancellationRequest, ProviderJobResult, ProviderJobState,
+    ProviderJobStatus, ProviderOutputLocator, SubmittedJob, ValidationResult,
+    VideoGenerationAdapter, VideoInputRole,
 };
 use crate::media_generation::MediaOperation;
 use crate::video_provider_catalog::VideoModelManifest;
@@ -19,6 +20,9 @@ const PROVIDER_ID: &str = "minimax";
 const OFFICIAL_BASE_URL: &str = "https://api.minimax.io";
 const MODEL_ID: &str = "MiniMax-H3";
 const MAX_MODEL_ID: &str = "MiniMax-H3-Max";
+const MAX_TURBO_MODEL_ID: &str = "MiniMax-H3-Max-Turbo";
+const MG_MODEL_ID: &str = "MiniMax-H3-MG";
+const NC_MODEL_ID: &str = "MiniMax-H3-NC";
 const HIGHSPEED_MODEL_ID: &str = "MiniMax-H3-Highspeed";
 const LITE_MODEL_ID: &str = "MiniMax-H3-Lite";
 
@@ -133,15 +137,21 @@ impl VideoGenerationAdapter for MiniMaxVideoAdapter {
             ));
         }
         let model = request.model_id.as_str();
-        let max_model = model == MAX_MODEL_ID;
+        let max_model = matches!(model, MAX_MODEL_ID | MAX_TURBO_MODEL_ID);
         if !matches!(
             model,
-            MODEL_ID | MAX_MODEL_ID | HIGHSPEED_MODEL_ID | LITE_MODEL_ID
+            MODEL_ID
+                | MAX_MODEL_ID
+                | MAX_TURBO_MODEL_ID
+                | HIGHSPEED_MODEL_ID
+                | LITE_MODEL_ID
+                | MG_MODEL_ID
+                | NC_MODEL_ID
         ) {
             issues.push(issue(
                 "modelId",
                 "unsupported_model",
-                "MiniMax V2 supports MiniMax-H3, MiniMax-H3-Max, MiniMax-H3-Highspeed, and MiniMax-H3-Lite",
+                "Unknown MiniMax video generation V2 model",
             ));
         }
         if !(if max_model { 5 } else { 4 }..=15).contains(&request.duration_seconds) {
@@ -155,20 +165,17 @@ impl VideoGenerationAdapter for MiniMaxVideoAdapter {
                 },
             ));
         }
-        let supports_480p = matches!(model, MAX_MODEL_ID | HIGHSPEED_MODEL_ID | LITE_MODEL_ID);
-        if !(if supports_480p {
-            matches!(request.resolution.as_str(), "480P" | "768P")
-        } else {
-            matches!(request.resolution.as_str(), "768P" | "2K")
-        }) {
+        let valid_resolution = match request.resolution.as_str() {
+            "480P" => model != MG_MODEL_ID,
+            "768P" => true,
+            "2K" => matches!(model, MODEL_ID | MG_MODEL_ID),
+            _ => false,
+        };
+        if !valid_resolution {
             issues.push(issue(
                 "resolution",
                 "unsupported_resolution",
-                if supports_480p {
-                    "The selected MiniMax H3 model requires 480P or 768P"
-                } else {
-                    "MiniMax H3 resolution must be 768P or 2K"
-                },
+                "The selected MiniMax H3 model does not support this resolution",
             ));
         }
         if !matches!(
@@ -211,11 +218,14 @@ impl VideoGenerationAdapter for MiniMaxVideoAdapter {
         let reference_audio = count_role(request, VideoInputRole::ReferenceAudio);
         let keyframe_mode = first_frames + last_frames > 0;
         let reference_mode = reference_images + reference_videos + reference_audio > 0;
-        if model == LITE_MODEL_ID && reference_mode && request.aspect_ratio == "adaptive" {
+        if matches!(model, LITE_MODEL_ID | NC_MODEL_ID)
+            && reference_mode
+            && request.aspect_ratio == "adaptive"
+        {
             issues.push(issue(
                 "aspectRatio",
                 "concrete_ratio_required",
-                "MiniMax H3 Lite reference-to-video requires a concrete aspect ratio",
+                "The selected MiniMax H3 model requires a concrete reference-to-video aspect ratio",
             ));
         }
         if first_frames > 1
@@ -744,11 +754,11 @@ fn validate_visual_dimensions(
 fn h3_cost_estimate(
     request: &NormalizedVideoRequest,
 ) -> Result<CostEstimate, NormalizedProviderError> {
-    let mut estimate = pricing_estimate(PROVIDER_ID, request)?;
     let manifest = find_capabilities(PROVIDER_ID)
         .into_iter()
         .find(|model| model.model_id == request.model_id)
         .ok_or_else(|| configuration_error("Missing video pricing manifest"))?;
+    let mut estimate = output_cost(&manifest.pricing, request);
     let Some(per_second) = manifest
         .pricing
         .input_video_tiers
@@ -773,6 +783,10 @@ fn h3_cost_estimate(
     let additional_images = image_count
         .saturating_sub(manifest.pricing.free_reference_images.unwrap_or(0) as usize)
         as u64;
+    let image_rate = output_tier(&manifest.pricing, request)
+        .and_then(|tier| tier.additional_reference_image_micros)
+        .or(manifest.pricing.additional_reference_image_micros)
+        .unwrap_or(0);
     let mut missing_video_duration = false;
     let mut input_video_seconds = 0_u64;
     for asset in request.input_assets.iter().filter(|asset| {
@@ -790,14 +804,7 @@ fn h3_cost_estimate(
     }
     if let Some(amount) = estimate.amount_micros {
         estimate.amount_micros = amount
-            .checked_add(
-                additional_images.saturating_mul(
-                    manifest
-                        .pricing
-                        .additional_reference_image_micros
-                        .unwrap_or(0),
-                ),
-            )
+            .checked_add(additional_images.saturating_mul(image_rate))
             .and_then(|amount| amount.checked_add(input_video_seconds.saturating_mul(per_second)));
     }
     if missing_video_duration {
@@ -1001,14 +1008,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn h3_highspeed_and_lite_use_v2_with_variant_limits_and_pricing() {
-        for (model, per_second) in [(HIGHSPEED_MODEL_ID, 60_000), (LITE_MODEL_ID, 40_000)] {
+    async fn h3_variants_use_v2_with_their_own_limits_and_prices() {
+        // Expected costs include output alone, then output plus a two-second reference video.
+        for (model, resolution, duration, text_cost, reference_cost) in [
+            (HIGHSPEED_MODEL_ID, "768P", 4, 240_000, 360_000),
+            (LITE_MODEL_ID, "768P", 4, 160_000, 240_000),
+            (MAX_TURBO_MODEL_ID, "480P", 5, 125_000, 330_000),
+            (MG_MODEL_ID, "2K", 4, 400_000, 720_000),
+            (NC_MODEL_ID, "768P", 4, 120_000, 180_000),
+            (NC_MODEL_ID, "480P", 4, 88_000, 132_000),
+            (MODEL_ID, "480P", 4, 152_000, 228_000),
+        ] {
             let (base_url, captured) = serve_once(r#"{"task_id":"h3-123"}"#).await;
             let adapter = MiniMaxVideoAdapter::for_test(&base_url);
             let mut input = request();
             input.model_id = model.into();
-            input.duration_seconds = 4;
-            input.resolution = "768P".into();
+            input.resolution = resolution.into();
+            input.duration_seconds = duration - 1;
+            assert!(!adapter.validate(&input).valid);
+            input.duration_seconds = duration;
+            assert_eq!(
+                adapter.estimate_cost(&input).await.unwrap().amount_micros,
+                Some(text_cost)
+            );
             input.operation = MediaOperation::VideoToVideo;
             input.input_assets.push(VideoInputAsset {
                 role: VideoInputRole::ReferenceVideo,
@@ -1023,20 +1045,43 @@ mod tests {
                 video_codec: Some("h264".into()),
             });
             input.aspect_ratio = "adaptive".into();
-            assert_eq!(adapter.validate(&input).valid, model == HIGHSPEED_MODEL_ID);
+            assert_eq!(
+                adapter.validate(&input).valid,
+                !matches!(model, LITE_MODEL_ID | NC_MODEL_ID)
+            );
             input.aspect_ratio = "16:9".into();
 
             let submitted = adapter.submit(&input).await.unwrap();
-            assert_eq!(submitted.estimated_cost.amount_micros, Some(6 * per_second));
+            assert_eq!(submitted.estimated_cost.amount_micros, Some(reference_cost));
             let raw = captured.lock().unwrap().clone();
             assert!(raw.starts_with("POST /v2/video_generation HTTP/1.1"));
             let body: Value = serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
             assert_eq!(body["model"], model);
-            assert_eq!(body["duration"], 4);
-            assert_eq!(body["resolution"], "768P");
+            assert_eq!(body["duration"], duration);
+            assert_eq!(body["resolution"], resolution);
             assert_eq!(body["content"][1]["role"], "reference_video");
 
-            input.resolution = "2K".into();
+            if model == NC_MODEL_ID {
+                let image = VideoInputAsset {
+                    role: VideoInputRole::ReferenceImage,
+                    uri: "https://cdn.example.com/input.png".into(),
+                    media_type: "image/png".into(),
+                    duration_ms: None,
+                    ..input.input_assets[0].clone()
+                };
+                input.input_assets.extend(vec![image; 6]);
+                let extra_image = if resolution == "480P" { 11_000 } else { 15_000 };
+                assert_eq!(
+                    adapter.estimate_cost(&input).await.unwrap().amount_micros,
+                    Some(reference_cost + extra_image)
+                );
+            }
+            input.resolution = match model {
+                MG_MODEL_ID => "480P",
+                MODEL_ID => "1080P",
+                _ => "2K",
+            }
+            .into();
             assert!(!adapter.validate(&input).valid);
         }
     }
