@@ -725,6 +725,37 @@ mod tests {
     }
 
     #[test]
+    fn compatible_catalogs_use_the_configured_or_provider_owned_address() {
+        let mut config = provider().config;
+        for (kind, expected) in [
+            (ProviderType::OpenAi, "https://api.openai.com/v1"),
+            (ProviderType::OpenRouter, "https://openrouter.ai/api/v1"),
+            (ProviderType::Moonshot, "https://api.moonshot.ai/v1"),
+            (ProviderType::LmStudio, "http://127.0.0.1:1234/v1"),
+        ] {
+            config.provider_type = kind;
+            config.base_url = None;
+            assert_eq!(
+                OpenAiProvider::new(config.clone()).unwrap().base_url(),
+                expected
+            );
+        }
+        for kind in [ProviderType::Custom, ProviderType::AzureOpenAi] {
+            config.provider_type = kind;
+            config.base_url = None;
+            assert!(
+                matches!(OpenAiProvider::new(config.clone()), Err(CoreError::InvalidInput(message)) if message.contains("API base URL"))
+            );
+            let tenant = "https://tenant.example/v1";
+            config.base_url = Some(tenant.into());
+            assert_eq!(
+                OpenAiProvider::new(config.clone()).unwrap().base_url(),
+                tenant
+            );
+        }
+    }
+
+    #[test]
     fn native_shutdown_dates_apply_only_to_the_reporting_account_and_endpoint() {
         let today = chrono::Utc::now().date_naive().to_string();
         let expired = "gpt-5.2-pro-2025-12-11";

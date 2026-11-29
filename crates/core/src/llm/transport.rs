@@ -371,6 +371,7 @@ fn is_official_endpoint(endpoint: &str) -> bool {
         "googleapis.com",
         "api.deepseek.com",
         "open.bigmodel.cn",
+        "api.moonshot.ai",
         "api.moonshot.cn",
         "dashscope.aliyuncs.com",
         "api.siliconflow.cn",
@@ -487,7 +488,7 @@ pub(super) fn default_endpoint(provider_type: ProviderType) -> &'static str {
         ProviderType::Ollama => "http://127.0.0.1:11434",
         ProviderType::LmStudio => "http://127.0.0.1:1234/v1",
         ProviderType::Zhipu => "https://open.bigmodel.cn/api/paas/v4",
-        ProviderType::Moonshot => "https://api.moonshot.cn/v1",
+        ProviderType::Moonshot => "https://api.moonshot.ai/v1",
         ProviderType::Qwen | ProviderType::AlibabaModelStudio => {
             "https://dashscope.aliyuncs.com/compatible-mode/v1"
         }

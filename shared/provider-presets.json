@@ -28439,7 +28439,7 @@
         "status": "active",
         "productReadiness": "product_ready",
         "recommended": true,
-        "lastVerifiedAt": "2026-11-18T08:18:54Z",
+        "lastVerifiedAt": "2026-11-29",
         "inputModalities": [
           "text",
           "image"
@@ -28466,7 +28466,10 @@
             }
           }
         },
-        "documentationRef": "https://docs.x.ai/developers/models/grok-4.7"
+        "documentationRef": "https://docs.x.ai/developers/models/grok-4.7",
+        "aliases": [
+          "grok-4.7-latest"
+        ]
       },
       {
         "id": "grok-4.6",
@@ -28476,7 +28479,7 @@
         "status": "active",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-08-15",
+        "lastVerifiedAt": "2026-11-29",
         "releaseDate": "2026-08-12",
         "inputModalities": [
           "text",
@@ -28503,7 +28506,11 @@
               "enabled": false
             }
           }
-        }
+        },
+        "aliases": [
+          "grok-4.6-latest"
+        ],
+        "documentationRef": "https://docs.x.ai/developers/models/grok-4.6"
       },
       {
         "id": "grok-4.5",
@@ -28524,7 +28531,21 @@
               "enabled": false
             }
           }
-        }
+        },
+        "aliases": [
+          "grok-4.5-latest",
+          "grok-build-latest"
+        ],
+        "lastVerifiedAt": "2026-11-29",
+        "documentationRef": "https://docs.x.ai/developers/models/grok-4.5",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "contextTokens": 500000
       },
       {
         "id": "grok-4.3",
@@ -28544,7 +28565,20 @@
               "enabled": false
             }
           }
-        }
+        },
+        "aliases": [
+          "grok-4.3-latest"
+        ],
+        "lastVerifiedAt": "2026-11-29",
+        "documentationRef": "https://docs.x.ai/developers/models/grok-4.3",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "contextTokens": 1000000
       },
       {
         "id": "grok-build-0.1",
@@ -28578,7 +28612,34 @@
               "enabled": false
             }
           }
-        }
+        },
+        "aliases": [
+          "grok-4.20-reasoning-latest",
+          "grok-4.20",
+          "grok-4.20-reasoning",
+          "grok-4.20-0309",
+          "grok-4.20-beta-0309-reasoning",
+          "grok-4.20-beta",
+          "grok-4.20-beta-0309",
+          "grok-4.20-beta-latest",
+          "grok-4.20-beta-latest-reasoning",
+          "grok-4.20-beta-reasoning",
+          "grok-4.20-experimental-beta-0304-reasoning",
+          "grok-4.20-experimental-beta-0304",
+          "grok-4.20-experimental-beta-reasoning-latest",
+          "grok-4.20-experimental-beta-latest",
+          "grok-4.20-reasoning-gv2"
+        ],
+        "lastVerifiedAt": "2026-11-29",
+        "documentationRef": "https://docs.x.ai/developers/models/grok-4.20-0309-reasoning",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "contextTokens": 1000000
       },
       {
         "id": "grok-4.20-0309-non-reasoning",
@@ -28586,7 +28647,27 @@
         "capabilities": {
           "vision": true,
           "reasoning": null
-        }
+        },
+        "aliases": [
+          "grok-4.20-non-reasoning",
+          "grok-4.20-non-reasoning-latest",
+          "grok-4.20-beta-non-reasoning",
+          "grok-4.20-beta-latest-non-reasoning",
+          "grok-4.20-experimental-beta-0304-non-reasoning",
+          "grok-4.20-experimental-beta-non-reasoning-latest",
+          "grok-4.20-beta-0309-non-reasoning",
+          "grok-4.20-non-reasoning-gv2"
+        ],
+        "lastVerifiedAt": "2026-11-29",
+        "documentationRef": "https://docs.x.ai/developers/models/grok-4.20-0309-non-reasoning",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "contextTokens": 1000000
       },
       {
         "id": "grok-4-1-fast-reasoning",
@@ -28668,7 +28749,12 @@
         "id": "grok-4.20-multi-agent",
         "name": "Grok 4.20 Multi-Agent (Beta)",
         "aliases": [
-          "grok-4.20-multi-agent-0309"
+          "grok-4.20-multi-agent-0309",
+          "grok-4.20-multi-agent-latest",
+          "grok-4.20-multi-agent-beta-latest",
+          "grok-4.20-multi-agent-experimental-beta-0304",
+          "grok-4.20-multi-agent-experimental-beta-latest",
+          "grok-4.20-multi-agent-beta-0309"
         ],
         "contextTokens": 1000000,
         "source": "official",
@@ -28676,7 +28762,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-05",
+        "lastVerifiedAt": "2026-11-29",
         "inputModalities": [
           "text",
           "image"
@@ -28701,7 +28787,7 @@
             }
           }
         },
-        "documentationRef": "https://docs.x.ai/developers/model-capabilities/text/multi-agent"
+        "documentationRef": "https://docs.x.ai/developers/models/grok-4.20-multi-agent-0309"
       }
     ]
   },
