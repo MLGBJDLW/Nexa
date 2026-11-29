@@ -38,6 +38,7 @@ mod responses_input;
 use responses_input::responses_input_items;
 mod model_discovery;
 
+#[cfg(test)]
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_TIMEOUT_SECS: u64 = 600;
 
@@ -1635,17 +1636,17 @@ fn is_deepseek_responses_model(model: &str) -> bool {
     model == "deepseek-flash" || model.starts_with("deepseek-v4")
 }
 
+pub(super) fn xai_model_id(model: &str) -> Option<&'static str> {
+    let selected = model.trim();
+    crate::provider_catalog::find_provider_preset("open_ai", Some("https://api.x.ai/v1"))?
+        .models
+        .iter()
+        .find(|entry| entry.id == selected || entry.aliases.iter().any(|alias| alias == selected))
+        .map(|entry| entry.id.as_str())
+}
+
 pub(super) fn is_xai_multi_agent_model(model: &str) -> bool {
-    matches!(
-        model.trim(),
-        "grok-4.20-multi-agent"
-            | "grok-4.20-multi-agent-0309"
-            | "grok-4.20-multi-agent-latest"
-            | "grok-4.20-multi-agent-beta-latest"
-            | "grok-4.20-multi-agent-experimental-beta-0304"
-            | "grok-4.20-multi-agent-experimental-beta-latest"
-            | "grok-4.20-multi-agent-beta-0309"
-    )
+    xai_model_id(model) == Some("grok-4.20-multi-agent")
 }
 
 fn is_direct_xai_multi_agent(config: &ProviderConfig, model: &str) -> bool {
@@ -3131,6 +3132,19 @@ pub struct OpenAiProvider {
 impl OpenAiProvider {
     /// Create a new provider with an async reqwest client.
     pub fn new(config: ProviderConfig) -> Result<Self, CoreError> {
+        if matches!(
+            config.provider_type,
+            ProviderType::AzureOpenAi | ProviderType::Custom
+        ) && config
+            .base_url
+            .as_deref()
+            .is_none_or(|url| url.trim().is_empty())
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "Set the API base URL for the {} connection",
+                crate::provider_registry::canonical_provider_key(config.provider_type)
+            )));
+        }
         let transport = shared_http_transport(&config)?;
 
         Ok(Self {
@@ -3176,7 +3190,10 @@ impl OpenAiProvider {
     }
 
     fn base_url(&self) -> &str {
-        self.config.base_url.as_deref().unwrap_or(DEFAULT_BASE_URL)
+        self.config
+            .base_url
+            .as_deref()
+            .unwrap_or_else(|| super::transport::default_endpoint(self.config.provider_type))
     }
 
     fn api_key(&self) -> Result<&str, CoreError> {
@@ -3617,14 +3634,14 @@ impl LlmProvider for OpenAiProvider {
     async fn model_catalog_snapshot(
         &self,
     ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
-        Ok(self.openrouter_catalog_snapshot().await)
+        Ok(self.live_capability_catalog_snapshot().await)
     }
 
     async fn discover_picker_catalog(
         &self,
         verified_model: Option<&str>,
     ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
-        if self.uses_native_openai_catalog() || is_openrouter_config(&self.config) {
+        if self.uses_native_openai_catalog() || self.uses_live_capability_catalog() {
             return Ok(Some(self.cached_catalog_snapshot(verified_model).await));
         }
         Ok(None)
@@ -5509,16 +5526,23 @@ mod tests {
             assert!(body.get("thinking").is_none());
         }
         let config = endpoint_config(ProviderType::OpenAi, "https://api.x.ai/v1");
-        let mut request = endpoint_reasoning_request("grok-4.7");
-        request.reasoning_effort = Some(ReasoningEffort::XHigh);
-        let body = serde_json::to_value(build_request_body_with_config(
-            &request,
-            true,
-            Some(&config),
-        ))
-        .unwrap();
-        assert_eq!(body["reasoning_effort"], "xhigh");
-        assert!(body.get("stop").is_none());
+        for (model, effort, wire_effort) in [
+            ("grok-4.7", ReasoningEffort::XHigh, "xhigh"),
+            ("grok-4.7-latest", ReasoningEffort::XHigh, "xhigh"),
+            ("grok-build-latest", ReasoningEffort::Low, "low"),
+        ] {
+            let mut request = endpoint_reasoning_request(model);
+            request.reasoning_effort = Some(effort);
+            let body = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&config),
+            ))
+            .unwrap();
+            assert_eq!(body["model"], model);
+            assert_eq!(body["reasoning_effort"], wire_effort);
+            assert!(body.get("stop").is_none());
+        }
     }
 
     #[test]

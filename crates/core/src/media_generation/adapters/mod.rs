@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::media_generation::MediaOperation;
-use crate::video_provider_catalog::VideoModelManifest;
+use crate::video_provider_catalog::{VideoModelManifest, VideoModelPricing, VideoPriceTier};
 
 pub use minimax::MiniMaxVideoAdapter;
 pub use minimax_hailuo::MiniMaxHailuoVideoAdapter;
@@ -479,12 +479,31 @@ fn pricing_estimate(
             http_status: None,
             request_id: None,
         })?;
-    let tier = manifest.pricing.tiers.iter().find(|tier| {
-        tier.resolution == request.resolution
-            && tier
-                .duration_seconds
-                .is_none_or(|duration| duration == request.duration_seconds)
-    });
+    Ok(output_cost(&manifest.pricing, request))
+}
+
+fn output_tier<'a>(
+    pricing: &'a VideoModelPricing,
+    request: &NormalizedVideoRequest,
+) -> Option<&'a VideoPriceTier> {
+    pricing
+        .tiers
+        .iter()
+        .filter(|tier| {
+            tier.resolution == request.resolution
+                && tier
+                    .duration_seconds
+                    .is_none_or(|duration| duration == request.duration_seconds)
+                && tier
+                    .operation
+                    .as_ref()
+                    .is_none_or(|operation| operation == &request.operation)
+        })
+        .min_by_key(|tier| tier.operation.is_none())
+}
+
+fn output_cost(pricing: &VideoModelPricing, request: &NormalizedVideoRequest) -> CostEstimate {
+    let tier = output_tier(pricing, request);
     let tier_amount = tier.and_then(|tier| {
         tier.amount_micros.or_else(|| {
             tier.micros_per_second
@@ -492,25 +511,22 @@ fn pricing_estimate(
         })
     });
     match tier_amount.or_else(|| {
-        manifest
-            .pricing
+        pricing
             .micros_per_second
             .and_then(|value| value.checked_mul(u64::from(request.duration_seconds)))
     }) {
-        Some(amount_micros) => Ok(CostEstimate {
+        Some(amount_micros) => CostEstimate {
             kind: CostEstimateKind::Exact,
-            amount_micros: Some(
-                amount_micros.max(manifest.pricing.minimum_amount_micros.unwrap_or(0)),
-            ),
-            currency: manifest.pricing.currency,
-            note: manifest.pricing.note,
-        }),
-        None => Ok(CostEstimate {
+            amount_micros: Some(amount_micros.max(pricing.minimum_amount_micros.unwrap_or(0))),
+            currency: pricing.currency.clone(),
+            note: pricing.note.clone(),
+        },
+        None => CostEstimate {
             kind: CostEstimateKind::Unavailable,
             amount_micros: None,
-            currency: manifest.pricing.currency,
-            note: manifest.pricing.note,
-        }),
+            currency: pricing.currency.clone(),
+            note: pricing.note.clone(),
+        },
     }
 }
 

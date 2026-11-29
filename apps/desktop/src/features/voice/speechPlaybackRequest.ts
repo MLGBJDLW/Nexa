@@ -31,9 +31,12 @@ export async function requestSpeechPlayback<Preview>(
   if (!loaded) throw new Error('Text to speech is not configured.');
   const config = { ...loaded };
   const limit = speechPlaybackInputLimit(config);
-  // Rust's chars().count() counts Unicode code points, not UTF-16 code units.
-  const actual = Array.from(text).length;
-  if (actual > limit) return { kind: 'input_limit', model: config.model, actual, limit };
+  if (text.length > limit) {
+    // Match Rust's Unicode scalar count without allocating an array for a long answer.
+    let actual = 0;
+    for (const _ of text) actual++;
+    if (actual > limit) return { kind: 'input_limit', model: config.model, actual, limit };
+  }
   const preview = await dependencies.synthesize(text, config);
   return dependencies.isCurrent() ? { kind: 'ready', preview } : { kind: 'cancelled' };
 }

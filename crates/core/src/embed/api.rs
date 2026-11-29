@@ -723,14 +723,26 @@ mod tests {
                 );
             }
         }
-        let mistral = client("https://api.mistral.ai/v1", "mistral-embed", 1024);
-        assert!(mistral
-            .request(&["document"], false)
-            .1
-            .get("dimensions")
-            .is_none());
-        let code = client("https://api.mistral.ai/v1", "codestral-embed", 3072);
-        assert_eq!(code.request(&["code"], false).1["output_dimension"], 3072);
+        for model in ["mistral-embed", "mistral-embed-2312"] {
+            let mistral = ApiEmbedder::new(
+                "fixture-key".into(),
+                Some("https://api.mistral.ai/v1".into()),
+                Some(model.into()),
+                None,
+            )
+            .unwrap();
+            assert_eq!(mistral.dimensions, 1024);
+            let (_, body) = mistral.request(&["document"], false);
+            assert_eq!(body["model"], model);
+            assert!(body.get("dimensions").is_none());
+        }
+        for model in ["codestral-embed", "codestral-embed-2505"] {
+            let (_, body) =
+                client("https://api.mistral.ai/v1", model, 3072).request(&["code"], false);
+            assert_eq!(body["model"], model);
+            assert_eq!(body["output_dimension"], 3072);
+            assert!(body.get("dimensions").is_none());
+        }
         let custom = client("https://api.voyageai.com/v1", "voyage-3.5", 512);
         assert_eq!(custom.request(&["code"], false).1["output_dimension"], 512);
     }

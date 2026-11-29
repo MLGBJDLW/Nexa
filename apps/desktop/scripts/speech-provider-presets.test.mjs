@@ -99,6 +99,11 @@ test('new models are bound to implemented transports and unknown realtime models
   const config = { provider: 'alibaba_model_studio', apiStyle: 'dashscope_realtime_asr', model: 'qwen3-asr-flash-realtime-2026-02-10' };
   assert.equal(stt.sttRuntimeCapabilities(config).transcriptDelivery, 'interimAndFinal');
   assert.equal(stt.sttRuntimeCapabilities({ ...config, model: 'qwen3-asr-flash-realtime-2099-01-01' }).transcriptDelivery, 'finalOnly');
+  const mistral = { provider: 'mistral', apiStyle: 'mistral_realtime_asr' };
+  for (const model of ['voxtral-mini-realtime-latest', 'voxtral-mini-transcribe-realtime-latest', 'voxtral-mini-transcribe-realtime-3']) {
+    assert.equal(stt.sttRuntimeCapabilities({ ...mistral, model }).transcriptDelivery, 'interimAndFinal', model);
+  }
+  assert.equal(stt.sttRuntimeCapabilities({ ...mistral, model: 'voxtral-mini-transcribe-latest' }).transcriptDelivery, 'finalOnly');
   const local = stt.STT_PROVIDER_PRESETS.find(p => p.id === 'local-whisper');
   assert.equal(stt.defaultSttItem(local.models).id, 'whisper-local');
   const rust = readFileSync(new URL('../../../crates/core/src/app_settings.rs', import.meta.url), 'utf8');
@@ -200,5 +205,16 @@ test('speech input limits follow the selected model above the former generic cei
   });
   assert.equal(result.kind, 'ready');
   assert.equal(result.preview.length, 25000);
-  assert.equal(playback.speechPlaybackInputLimit({ ...config, model: 'eleven_v4' }), 10000);
+  for (const model of ['eleven_v4', 'eleven_v4_turbo']) {
+    const options = {
+      loadConfig: async () => ({ ...config, model }),
+      synthesize: async text => text.length,
+      isCurrent: () => true,
+    };
+    const atLimit = '🎙'.repeat(100_000);
+    assert.deepEqual(await playback.requestSpeechPlayback(atLimit, options), { kind: 'ready', preview: atLimit.length });
+    assert.deepEqual(await playback.requestSpeechPlayback(`${atLimit}中`, options), {
+      kind: 'input_limit', model, actual: 100_001, limit: 100_000,
+    });
+  }
 });

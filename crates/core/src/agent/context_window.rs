@@ -276,7 +276,7 @@ mod tests {
         };
         assert_eq!(
             config.context_window_resolution.unwrap().capacity_tokens,
-            Some(1_000_000)
+            Some(1_048_576)
         );
         let pipeline = ContextWindow::new_with_resolution(
             "deepseek-flash",

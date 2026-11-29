@@ -371,6 +371,7 @@ fn is_official_endpoint(endpoint: &str) -> bool {
         "googleapis.com",
         "api.deepseek.com",
         "open.bigmodel.cn",
+        "api.moonshot.ai",
         "api.moonshot.cn",
         "dashscope.aliyuncs.com",
         "api.siliconflow.cn",
@@ -475,9 +476,9 @@ fn is_h2_stream_reset(message: &str) -> bool {
         || normalized.contains("h2") && normalized.contains("stream reset")
 }
 
-fn default_endpoint(provider_type: ProviderType) -> &'static str {
+pub(super) fn default_endpoint(provider_type: ProviderType) -> &'static str {
     match provider_type {
-        ProviderType::OpenAi | ProviderType::AzureOpenAi => "https://api.openai.com/v1",
+        ProviderType::OpenAi => "https://api.openai.com/v1",
         ProviderType::OpenRouter => "https://openrouter.ai/api/v1",
         ProviderType::Anthropic => "https://api.anthropic.com/v1",
         ProviderType::Google => "https://generativelanguage.googleapis.com/v1beta",
@@ -487,7 +488,7 @@ fn default_endpoint(provider_type: ProviderType) -> &'static str {
         ProviderType::Ollama => "http://127.0.0.1:11434",
         ProviderType::LmStudio => "http://127.0.0.1:1234/v1",
         ProviderType::Zhipu => "https://open.bigmodel.cn/api/paas/v4",
-        ProviderType::Moonshot => "https://api.moonshot.cn/v1",
+        ProviderType::Moonshot => "https://api.moonshot.ai/v1",
         ProviderType::Qwen | ProviderType::AlibabaModelStudio => {
             "https://dashscope.aliyuncs.com/compatible-mode/v1"
         }
@@ -495,7 +496,7 @@ fn default_endpoint(provider_type: ProviderType) -> &'static str {
         ProviderType::Doubao => "https://ark.cn-beijing.volces.com/api/v3",
         ProviderType::Yi => "https://api.lingyiwanwu.com/v1",
         ProviderType::Baichuan => "https://api.baichuan-ai.com/v1",
-        ProviderType::Custom => "custom://endpoint",
+        ProviderType::AzureOpenAi | ProviderType::Custom => "custom://endpoint",
         ProviderType::GithubCopilotApi => super::copilot::DEFAULT_BASE_URL,
     }
 }

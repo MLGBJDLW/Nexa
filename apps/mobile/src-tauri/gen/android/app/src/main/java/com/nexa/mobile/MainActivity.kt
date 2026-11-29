@@ -1,5 +1,6 @@
 package com.nexa.mobile
 
+import android.os.Build
 import android.os.Bundle
 import android.content.res.Configuration
 import androidx.activity.enableEdgeToEdge
@@ -69,7 +70,13 @@ class MainActivity : TauriActivity() {
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
         webView.evaluateJavascript("""(() => { const dialogs = document.querySelectorAll('dialog[open]'); const top = dialogs[dialogs.length - 1]; if (!top) return false; top.dispatchEvent(new Event('cancel', { cancelable: true })); return true; })()""") { handled ->
-          if (handled != "true") { isEnabled = false; onBackPressedDispatcher.onBackPressed(); isEnabled = true }
+          if (handled == "true") return@evaluateJavascript
+          // Root Back on Android 12+ backgrounds the task. Finishing this activity also exits the native agent host.
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isTaskRoot && !webView.canGoBack() && moveTaskToBack(false)) {
+            return@evaluateJavascript
+          }
+          isEnabled = false
+          try { onBackPressedDispatcher.onBackPressed() } finally { isEnabled = true }
         }
       }
     })

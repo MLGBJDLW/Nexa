@@ -27,6 +27,7 @@ export function MobileDialog({ title, side = false, open = true, children, onClo
     let frame = 0;
     let animation: Animation | null = null;
     const enter = () => {
+      if (!open && !node.open) { setPresent(false); return; }
       // Child layout effects run first. Wait for an enclosing dialog to enter
       // the top layer so the child cannot end up underneath its inert parent.
       const parent = node.parentElement?.closest('dialog');

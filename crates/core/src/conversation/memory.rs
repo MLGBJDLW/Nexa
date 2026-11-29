@@ -218,13 +218,16 @@ pub fn resolve_context_window(
 /// unknown/provider-managed window. New policy code should use
 /// [`resolve_context_window`] instead.
 pub fn model_context_window(model: &str) -> u32 {
+    use crate::provider_catalog::model_context_tokens_from_shared_catalog;
     let canonical_model = canonical_model_id_for_context(model);
-    if let Some(context_tokens) =
-        crate::provider_catalog::model_context_tokens_from_shared_catalog(model)
-            .or_else(|| {
-                crate::provider_catalog::model_context_tokens_from_shared_catalog(&canonical_model)
-            })
-            .and_then(|tokens| u32::try_from(tokens).ok())
+    if let Some(context_tokens) = model_context_tokens_from_shared_catalog(model)
+        .or_else(|| {
+            // Preserve the gateway's model slug when a routing preference has no row of its own.
+            let (base, _) = model.rsplit_once([':', '~'])?;
+            model_context_tokens_from_shared_catalog(base)
+        })
+        .or_else(|| model_context_tokens_from_shared_catalog(&canonical_model))
+        .and_then(|tokens| u32::try_from(tokens).ok())
     {
         return context_tokens;
     }
@@ -327,9 +330,14 @@ fn model_profile_context_window(m: &str) -> Option<u32> {
             1_048_576
         }
 
-        // DeepSeek
-        "deepseek-v4-pro" | "deepseek-v4-flash" => 1_000_000,
-        "deepseek-chat" | "deepseek-reasoner" => 128_000,
+        // Model-only estimates use the native profile when it exists. A configured
+        // endpoint supplies its own limits before this fallback is reached.
+        _ if m.starts_with("deepseek-") => {
+            return crate::provider_catalog::find_endpoint_model_preset("deep_seek", None, m)
+                .and_then(|model| model.context_tokens)
+                .and_then(|tokens| u32::try_from(tokens).ok())
+                .or_else(|| prefix_model_context_window(m));
+        }
 
         // Zhipu GLM
         "glm-5.3" | "glm-5.2" | "glm-5.2-fast-preview" => 1_000_000,
@@ -802,8 +810,22 @@ mod tests {
         assert_eq!(model_context_window("MiniMax-M3"), 1_000_000);
         assert_eq!(model_context_window("MiniMax-M2.7"), 204_800);
         // DeepSeek
-        assert_eq!(model_context_window("deepseek-v4-pro"), 1_000_000);
-        assert_eq!(model_context_window("deepseek-v4-flash"), 1_000_000);
+        for model in [
+            "deepseek-flash",
+            "deepseek-v4-pro",
+            "deepseek-v4-flash",
+            "deepseek-v4-flash-vision-exp",
+        ] {
+            assert_eq!(model_context_window(model), 1_048_576, "{model}");
+            assert_eq!(
+                resolve_model_context_window(model),
+                ResolvedContextWindow {
+                    capacity_tokens: Some(1_048_576),
+                    authority: ContextWindowAuthority::ModelProfile,
+                },
+                "{model}"
+            );
+        }
         assert_eq!(model_context_window("deepseek-chat"), 128_000);
         assert_eq!(model_context_window("deepseek-reasoner"), 128_000);
         // Doubao
@@ -910,8 +932,13 @@ mod tests {
         assert_eq!(model_context_window("openai/gpt-5.6"), 1_050_000);
         assert_eq!(
             model_context_window("deepseek/deepseek-v4-pro:free"),
-            1_000_000
+            1_048_576
         );
+        assert_eq!(
+            model_context_window("deepseek/deepseek-chat~nitro"),
+            163_840
+        );
+        assert_eq!(model_context_window("deepseek-v4-pro-0813"), 1_000_000);
         assert_eq!(model_context_window("qwen/qwen3.7-plus~nitro"), 1_000_000);
         assert_eq!(model_context_window("z-ai/glm-5.2"), 1_048_576);
         assert_eq!(model_context_window("x-ai/grok-4.6"), 500_000);

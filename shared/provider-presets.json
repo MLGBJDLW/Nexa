@@ -15243,9 +15243,12 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-11-29",
         "documentationRef": "https://openrouter.ai/qwen/qwen3-235b-a22b-thinking-2507",
-        "maxOutputTokens": 16384
+        "maxOutputTokens": 16384,
+        "status": "removed",
+        "recommended": false,
+        "deprecationDate": "2026-11-27"
       },
       {
         "id": "z-ai/glm-4-32b",
@@ -15486,11 +15489,12 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-28",
-        "documentationRef": "https://openrouter.ai/api/v1/models/moonshotai/kimi-k2/endpoints",
+        "lastVerifiedAt": "2026-11-29",
+        "documentationRef": "https://openrouter.ai/moonshotai/kimi-k2",
         "maxOutputTokens": 98304,
-        "status": "active",
-        "recommended": false
+        "status": "removed",
+        "recommended": false,
+        "deprecationDate": "2026-11-29"
       },
       {
         "id": "mistralai/devstral-medium",
@@ -28210,7 +28214,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-11-29",
         "releaseDate": "2026-10-17",
         "inputModalities": [
           "text",
@@ -28221,8 +28225,8 @@
         ],
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "contextTokens": 1000000,
-        "maxOutputTokens": 384000,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 393216,
         "maxImages": 600,
         "maxInputBytes": 50331648,
         "capabilities": {
@@ -28241,7 +28245,7 @@
             }
           }
         },
-        "documentationRef": "https://api-docs.deepseek.com/quick_start/pricing/",
+        "documentationRef": "https://api-docs.deepseek.com/api/list-models/",
         "nativeWebSearch": {
           "dialect": "deepSeekResponses",
           "supportsDomains": false,
@@ -28266,7 +28270,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-11-29",
         "releaseDate": "2026-08-13",
         "inputModalities": [
           "text"
@@ -28276,8 +28280,8 @@
         ],
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "contextTokens": 1000000,
-        "maxOutputTokens": 384000,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 393216,
         "capabilities": {
           "vision": false,
           "promptCache": true,
@@ -28294,7 +28298,7 @@
             }
           }
         },
-        "documentationRef": "https://api-docs.deepseek.com/quick_start/pricing/",
+        "documentationRef": "https://api-docs.deepseek.com/api/list-models/",
         "nativeWebSearch": {
           "dialect": "deepSeekResponses",
           "supportsDomains": false,
@@ -28319,7 +28323,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-19",
+        "lastVerifiedAt": "2026-11-29",
         "releaseDate": "2026-07-31",
         "inputModalities": [
           "text",
@@ -28330,8 +28334,8 @@
         ],
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "contextTokens": 1000000,
-        "maxOutputTokens": 384000,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 393216,
         "capabilities": {
           "vision": true,
           "promptCache": true,
@@ -28367,7 +28371,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-19",
+        "lastVerifiedAt": "2026-11-29",
         "releaseDate": "2026-08-21",
         "inputModalities": [
           "text",
@@ -28378,8 +28382,8 @@
         ],
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "contextTokens": 1000000,
-        "maxOutputTokens": 384000,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 393216,
         "maxImages": 600,
         "maxInputBytes": 50331648,
         "capabilities": {
@@ -28435,7 +28439,7 @@
         "status": "active",
         "productReadiness": "product_ready",
         "recommended": true,
-        "lastVerifiedAt": "2026-11-18T08:18:54Z",
+        "lastVerifiedAt": "2026-11-29",
         "inputModalities": [
           "text",
           "image"
@@ -28462,7 +28466,10 @@
             }
           }
         },
-        "documentationRef": "https://docs.x.ai/developers/models/grok-4.7"
+        "documentationRef": "https://docs.x.ai/developers/models/grok-4.7",
+        "aliases": [
+          "grok-4.7-latest"
+        ]
       },
       {
         "id": "grok-4.6",
@@ -28472,7 +28479,7 @@
         "status": "active",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-08-15",
+        "lastVerifiedAt": "2026-11-29",
         "releaseDate": "2026-08-12",
         "inputModalities": [
           "text",
@@ -28499,7 +28506,11 @@
               "enabled": false
             }
           }
-        }
+        },
+        "aliases": [
+          "grok-4.6-latest"
+        ],
+        "documentationRef": "https://docs.x.ai/developers/models/grok-4.6"
       },
       {
         "id": "grok-4.5",
@@ -28520,7 +28531,21 @@
               "enabled": false
             }
           }
-        }
+        },
+        "aliases": [
+          "grok-4.5-latest",
+          "grok-build-latest"
+        ],
+        "lastVerifiedAt": "2026-11-29",
+        "documentationRef": "https://docs.x.ai/developers/models/grok-4.5",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "contextTokens": 500000
       },
       {
         "id": "grok-4.3",
@@ -28540,7 +28565,20 @@
               "enabled": false
             }
           }
-        }
+        },
+        "aliases": [
+          "grok-4.3-latest"
+        ],
+        "lastVerifiedAt": "2026-11-29",
+        "documentationRef": "https://docs.x.ai/developers/models/grok-4.3",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "contextTokens": 1000000
       },
       {
         "id": "grok-build-0.1",
@@ -28574,7 +28612,34 @@
               "enabled": false
             }
           }
-        }
+        },
+        "aliases": [
+          "grok-4.20-reasoning-latest",
+          "grok-4.20",
+          "grok-4.20-reasoning",
+          "grok-4.20-0309",
+          "grok-4.20-beta-0309-reasoning",
+          "grok-4.20-beta",
+          "grok-4.20-beta-0309",
+          "grok-4.20-beta-latest",
+          "grok-4.20-beta-latest-reasoning",
+          "grok-4.20-beta-reasoning",
+          "grok-4.20-experimental-beta-0304-reasoning",
+          "grok-4.20-experimental-beta-0304",
+          "grok-4.20-experimental-beta-reasoning-latest",
+          "grok-4.20-experimental-beta-latest",
+          "grok-4.20-reasoning-gv2"
+        ],
+        "lastVerifiedAt": "2026-11-29",
+        "documentationRef": "https://docs.x.ai/developers/models/grok-4.20-0309-reasoning",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "contextTokens": 1000000
       },
       {
         "id": "grok-4.20-0309-non-reasoning",
@@ -28582,7 +28647,27 @@
         "capabilities": {
           "vision": true,
           "reasoning": null
-        }
+        },
+        "aliases": [
+          "grok-4.20-non-reasoning",
+          "grok-4.20-non-reasoning-latest",
+          "grok-4.20-beta-non-reasoning",
+          "grok-4.20-beta-latest-non-reasoning",
+          "grok-4.20-experimental-beta-0304-non-reasoning",
+          "grok-4.20-experimental-beta-non-reasoning-latest",
+          "grok-4.20-beta-0309-non-reasoning",
+          "grok-4.20-non-reasoning-gv2"
+        ],
+        "lastVerifiedAt": "2026-11-29",
+        "documentationRef": "https://docs.x.ai/developers/models/grok-4.20-0309-non-reasoning",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "contextTokens": 1000000
       },
       {
         "id": "grok-4-1-fast-reasoning",
@@ -28664,7 +28749,12 @@
         "id": "grok-4.20-multi-agent",
         "name": "Grok 4.20 Multi-Agent (Beta)",
         "aliases": [
-          "grok-4.20-multi-agent-0309"
+          "grok-4.20-multi-agent-0309",
+          "grok-4.20-multi-agent-latest",
+          "grok-4.20-multi-agent-beta-latest",
+          "grok-4.20-multi-agent-experimental-beta-0304",
+          "grok-4.20-multi-agent-experimental-beta-latest",
+          "grok-4.20-multi-agent-beta-0309"
         ],
         "contextTokens": 1000000,
         "source": "official",
@@ -28672,7 +28762,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-05",
+        "lastVerifiedAt": "2026-11-29",
         "inputModalities": [
           "text",
           "image"
@@ -28697,7 +28787,7 @@
             }
           }
         },
-        "documentationRef": "https://docs.x.ai/developers/model-capabilities/text/multi-agent"
+        "documentationRef": "https://docs.x.ai/developers/models/grok-4.20-multi-agent-0309"
       }
     ]
   },

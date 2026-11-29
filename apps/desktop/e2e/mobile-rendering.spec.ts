@@ -1,5 +1,49 @@
 import { expectDraft } from './draft-editor';
-import { test, expect } from '@playwright/test';
+import { devices, test, expect } from '@playwright/test';
+
+test.describe('Android keyboard', () => {
+  const { userAgent, viewport, hasTouch, isMobile } = devices['Pixel 7'];
+  test.use({ userAgent, viewport, hasTouch, isMobile });
+
+  test('the first composition reaches the draft after a reply and in a new conversation', async ({ page }) => {
+    await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&composer=1');
+    const message = page.getByRole('textbox', { name: 'Message', exact: true });
+    const send = page.getByRole('button', { name: 'Send', exact: true });
+    const keyboard = await page.context().newCDPSession(page);
+    const compose = async (pinyin: string, text: string) => {
+      await keyboard.send('Input.imeSetComposition', { text: pinyin, selectionStart: pinyin.length, selectionEnd: pinyin.length });
+      await keyboard.send('Input.insertText', { text });
+      await expectDraft(message, text);
+      await expect(send).toBeEnabled();
+    };
+
+    await message.tap();
+    await compose('nihao', '你好');
+    await send.tap();
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
+    await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.finish());
+    await expect(page.getByTestId('followup-suggestions')).toBeVisible();
+    await message.tap();
+    await compose('huifu', '回复');
+
+    await page.locator('.native-chat-header').getByRole('button', { name: 'New conversation' }).tap();
+    await expect(message).toBeFocused();
+    await compose('xin', '新');
+    await page.keyboard.press('Control+z');
+    await expectDraft(message, '');
+    await page.keyboard.press('Control+z');
+    await expectDraft(message, '');
+    await page.getByRole('button', { name: 'Conversation', exact: true }).tap();
+    await page.getByRole('dialog').getByRole('button', { name: 'New conversation' }).tap();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(message).toBeFocused();
+    await compose('xinduihua', '新对话');
+    await send.tap();
+    await expect.poll(() => page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions
+      .filter((action: any) => action.method === 'chat.start').map((action: any) => action.params.message)))
+      .toEqual(['你好', '新对话']);
+  });
+});
 
 test('phone steers its active run and accepts a follow-up into an editable draft', async ({page}) => {
   await page.setViewportSize({width:360,height:780});

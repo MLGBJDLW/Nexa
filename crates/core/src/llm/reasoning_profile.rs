@@ -600,7 +600,8 @@ pub fn resolve_reasoning_profile(
     }
 
     if is_xai_public_endpoint(provider, base_url) {
-        return match model.as_str() {
+        let model = super::openai::xai_model_id(&model).unwrap_or(&model);
+        return match model {
             "grok-4.6" | "grok-4.7" => {
                 let mut value = profile(
                     key,

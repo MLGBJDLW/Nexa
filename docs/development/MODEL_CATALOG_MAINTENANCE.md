@@ -43,6 +43,10 @@ discovery use their own authentication and pagination. No inference is requested
 Google's model-list methods identify text generation and embedding operations;
 image and speech endpoints are explicitly unprobed because `generateContent`
 alone does not establish their output modality.
+SiliconFlow's China and international services accept account-scoped `sub_type`
+filters for chat, embedding and speech-to-text. Each preset queries its own
+region and operation. [China model list](https://api-docs.siliconflow.cn/docs/api/models-get)
+and [international model list](https://docs.siliconflow.com/en/api-reference/models/get-model-list).
 Other generic OpenAI-compatible `/models` endpoints are audited for text only.
 Image, embedding, speech, decision and video inventories require an explicit
 operation contract; credentials alone do not make an untyped model list valid

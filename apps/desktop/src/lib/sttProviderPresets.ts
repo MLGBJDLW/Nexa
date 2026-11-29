@@ -115,9 +115,10 @@ export function sttRuntimeCapabilities(config: {
 } | null | undefined): SttRuntimeCapabilities {
   const preset = findSttProviderPreset(config);
   if (!preset) return FINAL_ONLY_STT_CAPABILITIES;
+  const modelId = config?.model?.trim() ?? '';
   if (
     preset.transcription.transcriptDelivery === 'interimAndFinal'
-    && !preset.models.some((model) => model.id === config?.model?.trim())
+    && !preset.models.some((model) => model.id === modelId || model.descriptor.aliases.includes(modelId))
   ) {
     return FINAL_ONLY_STT_CAPABILITIES;
   }

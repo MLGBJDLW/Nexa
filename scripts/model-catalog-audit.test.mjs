@@ -9,6 +9,7 @@ import {
   normalizeCatalogModel,
   normalizeDiscoveredModel,
   normalizeGoogleCatalog,
+  siliconFlowCatalogSubtype,
   summarizeSpeechInventory,
   summarizeTranscriptionInventory,
 } from './model-catalog-audit-lib.mjs';
@@ -47,6 +48,16 @@ assert.deepEqual(openaiShutdown.expirationChanged, [{ id: 'model-a', curated: nu
 assert.equal(normalizeDiscoveredModel('text:openai', { shutdown_date: '2000-01-01' }).lifecycle, 'removed');
 assert.equal(normalizeDiscoveredModel('text:tenant-a', { shutdown_date: '2027-01-14' }).expiration_date, undefined);
 assert.equal(normalizeDiscoveredModel('text:openai', { shutdown_date: '2027-02-31' }).expiration_date, undefined);
+const nativeDeepSeek = {
+  id: 'deepseek-flash', context_window: 1_048_576, max_output_tokens: 393_216,
+  input_modalities: ['text', 'image'], output_modalities: ['text'],
+  effort: { supported_levels: ['low', 'high', 'max'], default_level: 'high' },
+};
+const directDeepSeek = normalizeDiscoveredModel('text:deepseek', nativeDeepSeek);
+assert.deepEqual(directDeepSeek.limits, { contextTokens: 1_048_576, maxOutputTokens: 393_216 });
+assert.deepEqual(directDeepSeek.capabilities.reasoning, { effortLevels: ['high', 'low', 'max'], defaultEffort: 'high' });
+assert.deepEqual(normalizeDiscoveredModel('text:openrouter', nativeDeepSeek).limits, {});
+assert.equal(normalizeDiscoveredModel('text:openrouter', nativeDeepSeek).capabilities.reasoning, undefined);
 assert.deepEqual(isolated.newIds, ['tenant-b-only-model']);
 assert.deepEqual(isolated.missingIds, ['model-a']);
 assert.equal(isolated.capabilityChanged.length, 0);
@@ -261,3 +272,19 @@ assert.deepEqual(summarizeTranscriptionInventory([
   { ...transcriptionRow, id: 'generic/text', architecture: { ...transcriptionRow.architecture, input_modalities: ['text'] } },
   { ...transcriptionRow, id: 'generic/speech', architecture: { ...transcriptionRow.architecture, output_modalities: ['speech'] } },
 ]), [{ id: 'openai/whisper-1' }]);
+
+for (const [surface, subtype] of [['text', 'chat'], ['embedding', 'embedding'], ['speech_to_text', 'speech-to-text']]) {
+  for (const [preset, baseUrl] of [
+    [surface === 'embedding' ? 'siliconflow-cn' : 'siliconflow', 'https://api.siliconflow.cn/v1'],
+    ['siliconflow-international', 'https://api.siliconflow.com/v1'],
+  ]) {
+    const scoped = { endpointId: `${surface}:${preset}`, provider: 'siliconflow', baseUrl, models: [], operationSpecific: true };
+    assert.equal(siliconFlowCatalogSubtype(scoped), subtype);
+    assert.equal(siliconFlowCatalogSubtype({ ...scoped, baseUrl: 'https://private.example/v1' }), null);
+    assert.equal(siliconFlowCatalogSubtype({ ...scoped, endpointId: `text_to_speech:${preset}` }), null);
+    assert.deepEqual(compareCatalogInventory(scoped, [{ id: 'publisher/model' }]).newIds, ['publisher/model']);
+    assert.deepEqual(compareCatalogInventory(scoped, []).newIds, []);
+    assert.throws(() => compareCatalogInventory(scoped, [{ id: 'other', sub_type: 'reranker' }]), /invalid_catalog/);
+    assert.throws(() => compareCatalogInventory(scoped, [{ name: 'missing-wire-id' }]), /invalid_catalog/);
+  }
+}

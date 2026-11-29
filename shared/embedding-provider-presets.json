@@ -604,23 +604,28 @@
     "models": [
       {
         "id": "mistral-embed",
+        "aliases": ["mistral-embed-2312"],
         "name": "Mistral Embed",
         "dimensions": 1024,
         "supportsDimensionOverride": false,
-        "source": "curated",
+        "source": "official",
+        "documentationRef": "https://docs.mistral.ai/models/mistral-embed-23-12",
+        "lastVerifiedAt": "2026-11-29",
         "productReadiness": "known",
         "recommended": true
       },
       {
         "id": "codestral-embed",
+        "aliases": ["codestral-embed-2505"],
         "name": "Codestral Embed",
         "dimensions": 1536,
         "supportsDimensionOverride": true,
         "maxDimensions": 3072,
         "dimensionParameter": "output_dimension",
         "source": "official",
+        "documentationRef": "https://docs.mistral.ai/models/codestral-embed-25-05",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-09-26"
+        "lastVerifiedAt": "2026-11-29"
       }
     ],
     "apiStyle": "openai_embeddings",

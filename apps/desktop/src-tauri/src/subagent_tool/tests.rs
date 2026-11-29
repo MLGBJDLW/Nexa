@@ -3129,8 +3129,8 @@ fn delegated_fallback_contract_covers_local_compatible_and_unknown_providers() {
         (ProviderType::LmStudio, "openai/gpt-5.6", Some(1_050_000)),
         (
             ProviderType::SiliconFlow,
-            "deepseek/deepseek-v4-pro",
-            Some(1_000_000),
+            "deepseek-ai/DeepSeek-V4-Pro",
+            Some(1_048_576),
         ),
         (
             ProviderType::Doubao,
