@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.5.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.5.1...nexa-mobile-v0.5.2) (2026-11-29)
+
+
+### Features
+
+* **computer-use:** route explicitly selected Android devices ([9f7b947](https://github.com/MLGBJDLW/Nexa/commit/9f7b9470156718cff1463243a9b5392bb9ddeee3))
+* **remote:** align Computer Use pointers and keep paired screen control continuous ([21693a6](https://github.com/MLGBJDLW/Nexa/commit/21693a6744bc281e1c301d5cafe6a84c7e1cea5d))
+* **remote:** negotiate paired screens and scope input to the displayed share ([ba25768](https://github.com/MLGBJDLW/Nexa/commit/ba25768304bd9df37b7e83dd08009c30028b6fed))
+
+
+### Bug Fixes
+
+* **agent:** preserve mobile input and verify computer waits and model routes ([450d9c1](https://github.com/MLGBJDLW/Nexa/commit/450d9c1a1c5ee65ddb37eae147fb5e8b0e98dc53))
+* **android:** keep the native agent host alive on root back navigation ([e77fab8](https://github.com/MLGBJDLW/Nexa/commit/e77fab8dbb7424e742694e86c85f2e4f3a4ed593))
+* **computer-use:** keep control feedback in place between actions ([60fb412](https://github.com/MLGBJDLW/Nexa/commit/60fb41211cafa1397b6024314d5ae6608a74e741))
+* **mobile:** preserve the first keyboard composition across replies and new chats ([c86b43f](https://github.com/MLGBJDLW/Nexa/commit/c86b43fbf63fa46e0549ae59037eeb1fe3c4f835))
+
+
+### Performance Improvements
+
+* **android:** reuse unchanged phone screen pixels before JPEG encoding ([c8ca300](https://github.com/MLGBJDLW/Nexa/commit/c8ca300afa4d439f62c3124bda0666f9e292c098))
+* **remote:** race verified fallback routes and reuse mobile connections ([224e58a](https://github.com/MLGBJDLW/Nexa/commit/224e58a5b3b0f83b06718f94200fc24286939f5c))
+
 ## [0.5.1](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.5.0...nexa-mobile-v0.5.1) (2026-11-28)
 
 ### Improvements
