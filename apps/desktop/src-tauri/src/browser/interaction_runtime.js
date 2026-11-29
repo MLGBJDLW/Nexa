@@ -684,15 +684,43 @@
     const EventType = type.startsWith('pointer') && realm.PointerEvent ? realm.PointerEvent : realm.MouseEvent;
     el.dispatchEvent(new EventType(type, pointerOptions(input, point, detail, pressed)));
   };
+  // The fixed containing block can be a transformed dialog or a zoomed root.
+  // Map the glyph's own hotspot into viewport CSS pixels, just like input.
+  const positionFeedback = (node, svg, point, hotspotX, hotspotY) => {
+    node.style.transform = 'none';
+    const matrix = svg.getScreenCTM();
+    const determinant = matrix && matrix.a * matrix.d - matrix.b * matrix.c;
+    if (!determinant || !Number.isFinite(determinant)) {
+      node.remove();
+      feedbackNodes.delete(node);
+      return null;
+    }
+    const inverse = matrix.inverse();
+    const at = ({x, y}) => {
+      const { a, b, c, d, e, f } = inverse.translate(x - hotspotX, y - hotspotY);
+      return `matrix(${a},${b},${c},${d},${e},${f})`;
+    };
+    node.style.transform = at(point);
+    return at;
+  };
+  const feedbackParent = (el, doc) => el?.closest('dialog[open], [popover]') || doc.fullscreenElement || doc.documentElement;
   const pulseAt = (el, point) => {
     const ownerDocument = el.ownerDocument || document;
-    const pulse = ownerDocument.createElement('div');
+    const pulse = ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'svg');
     pulse.setAttribute('data-nexa-agent-click', 'true');
-    pulse.style.cssText = `position:fixed;z-index:2147483646;pointer-events:none;left:${point.x - 26}px;top:${point.y - 26}px;width:52px;height:52px;border:2.5px solid ${pointerAppearance.accent};border-radius:999px;box-sizing:border-box;`;
-    (ownerDocument.documentElement || ownerDocument.body).appendChild(pulse);
+    pulse.setAttribute('aria-hidden', 'true');
+    pulse.setAttribute('viewBox', '0 0 52 52');
+    pulse.style.cssText = 'all:initial;position:fixed;z-index:2147483646;pointer-events:none!important;left:0;top:0;width:52px;height:52px;transform-origin:0 0';
+    const ring = ownerDocument.createElementNS(pulse.namespaceURI, 'circle');
+    ring.setAttribute('cx', '26'); ring.setAttribute('cy', '26'); ring.setAttribute('r', '24.75');
+    ring.setAttribute('fill', 'none'); ring.setAttribute('stroke', pointerAppearance.accent); ring.setAttribute('stroke-width', '2.5');
+    ring.style.cssText = 'transform-origin:center;pointer-events:none';
+    pulse.appendChild(ring);
+    feedbackParent(el, ownerDocument).appendChild(pulse);
     trackFeedback(pulse);
+    if (!positionFeedback(pulse, pulse, point, 26, 26)) return;
     const reduced = pointerAppearance.reducedMotion || (ownerDocument.defaultView || window).matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const animation = !reduced && pulse.animate?.([
+    const animation = !reduced && ring.animate?.([
       { opacity: .88, transform: 'scale(.1538)' },
       { opacity: 0, transform: 'scale(1)' },
     ], { duration: 260, easing: 'ease-out' });
@@ -703,16 +731,17 @@
     for (const type of ['pointerover', 'mouseover', 'pointermove', 'mousemove']) dispatchPointer(el, type, input, point);
   };
   const clickAt = (el, input, detail = 1) => {
-    const point = centerOf(el);
+    const { bounds } = pointerTargetGeometry(el, input);
+    const point = pointInOwnerDocument(el, { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
     hoverAt(el, input, point);
     dispatchPointer(el, 'pointerdown', input, point, detail, true);
     dispatchPointer(el, 'mousedown', input, point, detail, true);
     dispatchPointer(el, 'pointerup', input, point, detail);
     dispatchPointer(el, 'mouseup', input, point, detail);
     const button = mouseButtonOf(input);
-    if (button === 0 && !(input.modifiers?.length)) el.click();
-    else dispatchPointer(el, button === 1 ? 'auxclick' : button === 2 ? 'contextmenu' : 'click', input, point, detail);
+    if (el.isConnected && enabledOf(el)) dispatchPointer(el, button === 1 ? 'auxclick' : button === 2 ? 'contextmenu' : 'click', input, point, detail);
     pulseAt(el, point);
+    return point;
   };
   const dragBetween = (source, destination, input) => {
     const realm = source.ownerDocument?.defaultView || window;
@@ -769,10 +798,8 @@
         const cursor = document.createElement('div');
         cursor.dataset.nexaAgentCursor = '';
         cursor.setAttribute('aria-hidden', 'true');
-        cursor.style.cssText = 'all:initial;position:fixed;pointer-events:none;z-index:2147483647;width:20px;height:27px;filter:drop-shadow(0 1px 2px #0009);';
+        cursor.style.cssText = 'all:initial;position:fixed;pointer-events:none;z-index:2147483647;left:0;top:0;width:20px;height:27px;transform-origin:0 0;filter:drop-shadow(0 1px 2px #0009);';
         cursor.style.setProperty('pointer-events', 'none', 'important');
-        cursor.style.left = point.x + 'px';
-        cursor.style.top = point.y + 'px';
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svg.setAttribute('viewBox', '0 0 20 27');
         svg.style.cssText = 'display:block;width:100%;height:100%;pointer-events:none';
@@ -785,17 +812,17 @@
         svg.appendChild(tip);
         cursor.appendChild(svg);
         current.cursor = trackFeedback(cursor);
-        const topLayer = element?.ownerDocument === document && element.closest('dialog[open], [popover]');
-        (topLayer || document.fullscreenElement || document.documentElement).appendChild(cursor);
+        feedbackParent(element?.ownerDocument === document ? element : null, document).appendChild(cursor);
+        const at = positionFeedback(cursor, svg, point, 1, 1.5);
         const from = lastCursorPoint || { x: Math.max(0, point.x - 48), y: Math.max(0, point.y - 32) };
         const dx = from.x - point.x, dy = from.y - point.y;
         const reduced = pointerAppearance.reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
         lastCursorPoint = point;
-        if (!reduced && !document.hidden && cursor.animate && (dx || dy)) {
+        if (at && !reduced && !document.hidden && cursor.animate && (dx || dy)) {
           durationMs = Math.min(320, 140 + Math.hypot(dx, dy) * .18);
           current.status = 'pending';
           current.animation = cursor.animate([
-            { transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' },
+            { transform: at(from) }, { transform: at(point) },
           ], { duration: durationMs, easing: 'cubic-bezier(.22,.68,.22,1)' });
           current.animation.onfinish = () => { if (current.status === 'pending') current.status = 'arrived'; };
         }
@@ -832,20 +859,7 @@
     runtime.refs.set(ref, target);
     return describe(target, ref);
   };
-  runtime.prepareNativePointer = (input, prepared = null) => {
-    let el;
-    if (prepared) {
-      if (input.userEpoch !== runtime.userEpoch) throw new Error('stale observation: user interacted with the page');
-      el = runtime.refs.get(input.targetRef);
-      if (!el?.isConnected || prepared.targetRef !== input.targetRef
-        || !enabledOf(el) || targetContextFingerprint(el) !== prepared.targetContext) {
-        throw new Error('stale observation: prepared pointer target changed');
-      }
-    } else ({ el } = validateAction(input));
-    if (!el) throw new Error('Browser pointer action requires a target');
-    if (input.action === 'set_checked' && checkedStateMatches(el, input)) {
-      return { stateMatched: true, verificationBaseline: actionVerificationBaseline() };
-    }
+  const pointerTargetGeometry = (el, input, prepared = null) => {
     const targetContext = targetContextFingerprint(el);
     const ownerDocument = el.ownerDocument || document;
     const ownerWindow = ownerDocument.defaultView || window;
@@ -872,17 +886,38 @@
       throw new Error('Browser pointer target is covered by another element');
     }
     if (targetContext !== targetContextFingerprint(el)) throw new Error('stale observation: target context changed during preparation');
-    if (presentation?.cursor && presentation.id === input.presentationId) {
+    if (presentation?.cursor?.isConnected && presentation.id === input.presentationId) {
       const visiblePoint = requestedPoint || { x: viewportBounds.x + viewportBounds.width / 2, y: viewportBounds.y + viewportBounds.height / 2 };
-      presentation.cursor.style.left = visiblePoint.x + 'px';
-      presentation.cursor.style.top = visiblePoint.y + 'px';
+      if (presentation.status === 'pending') {
+        presentation.animation?.cancel();
+        presentation.status = 'arrived';
+      }
+      positionFeedback(presentation.cursor, presentation.cursor.firstElementChild, visiblePoint, 1, 1.5);
       lastCursorPoint = visiblePoint;
     }
     return {
-      systemViewport: viewportGeometry(),
       bounds: prepared ? prepared.bounds : requestedPoint ? { ...requestedPoint, width: 0, height: 0 } : viewportBounds,
       targetContext,
       targetRef: input.targetRef,
+    };
+  };
+  runtime.prepareNativePointer = (input, prepared = null) => {
+    let el;
+    if (prepared) {
+      if (input.userEpoch !== runtime.userEpoch) throw new Error('stale observation: user interacted with the page');
+      el = runtime.refs.get(input.targetRef);
+      if (!el?.isConnected || prepared.targetRef !== input.targetRef
+        || !enabledOf(el) || targetContextFingerprint(el) !== prepared.targetContext) {
+        throw new Error('stale observation: prepared pointer target changed');
+      }
+    } else ({ el } = validateAction(input));
+    if (!el) throw new Error('Browser pointer action requires a target');
+    if (input.action === 'set_checked' && checkedStateMatches(el, input)) {
+      return { stateMatched: true, verificationBaseline: actionVerificationBaseline() };
+    }
+    return {
+      ...pointerTargetGeometry(el, input, prepared),
+      systemViewport: viewportGeometry(),
       verificationBaseline: actionVerificationBaseline(),
     };
   };
@@ -956,8 +991,8 @@
       }
       else if (input.action === 'double_click') {
         clickAt(el, input, 1);
-        clickAt(el, input, 2);
-        dispatchPointer(el, 'dblclick', input, centerOf(el), 2);
+        const point = clickAt(el, input, 2);
+        dispatchPointer(el, 'dblclick', input, point, 2);
       } else if (input.action === 'drag') dragBetween(el, end, input);
       else if (input.action === 'type') {
         el.focus();
@@ -1117,7 +1152,7 @@
   }, true);
   addEventListener('pointerdown', (event) => {
     if (presentation?.cursor && event.isTrusted && window.__NEXA_TRUSTED_INPUT_GUARD__?.expects('pointerdown', event)) {
-      pulseAt(document.documentElement, { x: event.clientX, y: event.clientY });
+      pulseAt(event.composedPath().find(node => node instanceof Element) || document.documentElement, { x: event.clientX, y: event.clientY });
     }
     if (
       !runtime.synthetic

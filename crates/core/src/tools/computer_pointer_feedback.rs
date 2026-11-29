@@ -21,7 +21,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 struct State {
     active: bool,
     scale: f64,
-    status_placement: Option<StatusPlacement>,
 }
 
 pub(super) fn configure_appearance(accent: [u8; 3], reduced_motion: bool) {
@@ -52,30 +51,6 @@ fn owned_status_window() -> Option<HWND> {
         .then_some(handle)
 }
 
-struct StatusPlacement {
-    handle: HWND,
-    position: POINT,
-}
-
-impl Drop for StatusPlacement {
-    fn drop(&mut self) {
-        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOSIZE, SWP_NOZORDER};
-        if owned_status_window() == Some(self.handle) {
-            let _ = unsafe {
-                SetWindowPos(
-                    self.handle,
-                    None,
-                    self.position.x,
-                    self.position.y,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
-                )
-            };
-        }
-    }
-}
-
 /// Keep the Stop surface available while moving it out of an admitted pointer
 /// target. Only the exact registered Nexa window can be repositioned; all other
 /// occluding windows still fail the normal input ownership check.
@@ -88,7 +63,7 @@ pub(super) fn avoid_status_at(point: (i32, i32)) {
         GetWindowRect, IsWindowVisible, SWP_NOSIZE, SWP_NOZORDER,
     };
     FEEDBACK.with(|state| {
-        let mut state = state.borrow_mut();
+        let state = state.borrow();
         if !state.active {
             return;
         }
@@ -132,7 +107,9 @@ pub(super) fn avoid_status_at(point: (i32, i32)) {
         } else {
             bottom
         };
-        if unsafe {
+        // Keep this position between actions. The desktop host places the
+        // panel again when a new session starts or the target changes monitor.
+        let _ = unsafe {
             SetWindowPos(
                 handle,
                 None,
@@ -142,18 +119,7 @@ pub(super) fn avoid_status_at(point: (i32, i32)) {
                 0,
                 SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
             )
-        }
-        .is_ok()
-            && state.status_placement.is_none()
-        {
-            state.status_placement = Some(StatusPlacement {
-                handle,
-                position: POINT {
-                    x: rect.left,
-                    y: rect.top,
-                },
-            });
-        }
+        };
     });
 }
 
@@ -268,7 +234,6 @@ impl StatusGuard {
             *state.borrow_mut() = State {
                 active: true,
                 scale: f64::from(dpi) / 96.0,
-                status_placement: None,
             }
         });
         Self(std::marker::PhantomData)

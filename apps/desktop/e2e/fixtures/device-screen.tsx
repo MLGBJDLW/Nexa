@@ -17,11 +17,13 @@ const state = {
   frames: 0, pending: 0, maxPending: 0, stops: 0, hold: false, failInput: false, failFrame: false,
   inputs: [] as Record<string, unknown>[], releases: [] as (() => void)[], controlAvailable: true,
   phoneRevision: 0, phoneObservation: '', acceptedInputs: 0,
+  session: 'share-1', sentImages: 0, knownFrames: [] as (string | undefined)[],
 };
+const conditional = new URLSearchParams(location.search).has('conditional');
 function makeTransport(device: string): ScreenTransport {
   return {
     phone,
-    async frame() {
+    async frame(knownFrameId) {
       const sequence = ++state.frames;
       state.pending++; state.maxPending = Math.max(state.maxPending, state.pending);
       try {
@@ -31,14 +33,19 @@ function makeTransport(device: string): ScreenTransport {
         // unchanged, and rejects input bound to a replaced observation.
         const observationId = phone ? `${device}:screen:${state.phoneRevision}` : `${device}:${sequence}`;
         if (phone) state.phoneObservation = observationId;
+        const frameId = conditional ? state.session + '-pixels' : undefined;
+        if (conditional) state.knownFrames.push(knownFrameId);
+        const unchanged = Boolean(frameId && frameId === knownFrameId);
+        if (!unchanged) state.sentImages++;
         return { observationId, windowId: 42, packageName: `example.${device}`, title: `Screen ${device}`,
-          controlAvailable: state.controlAvailable, image,
+          sessionId: conditional ? state.session : undefined, frameId, unchanged,
+          controlAvailable: state.controlAvailable, image: unchanged ? undefined : image,
           nodes: [{ nodeId: 7, focused: true, editable: true, scrollable: false }, { nodeId: 8, focused: false, editable: false, scrollable: true }],
         } satisfies ScreenFrame;
       } finally { state.pending--; }
     },
-    async input(value) {
-      state.inputs.push(value);
+    async input(value, sessionId) {
+      state.inputs.push({...value, sessionId});
       if (state.failInput || (phone && value.observationId !== state.phoneObservation)) return { code: 'stale_observation', message: 'Screen changed; inspect the new image.' };
       state.acceptedInputs++;
       return { accepted: true };
@@ -51,7 +58,7 @@ function Harness() {
   const [mounted, setMounted] = useState(true);
   const transport = useMemo(() => makeTransport(device), [device]);
   Object.assign(window, { __screenFixture: state, __releaseScreen: () => { state.hold = false; state.releases.splice(0).forEach(resolve => resolve()); } });
-  if (desktop) return <main className="mx-auto max-w-3xl p-3"><DesktopDeviceScreen deviceId="first" connected/></main>;
+  if (desktop) return <main className="mx-auto max-w-3xl p-3"><DesktopDeviceScreen deviceId="first" connected phoneControlEnabled/></main>;
   return <main className="mx-auto max-w-3xl p-3"><button onClick={() => setDevice('second')}>Switch device</button><button onClick={() => setMounted(value => !value)}>Toggle viewer</button>
     {mounted && <DeviceScreen transport={transport} onClose={() => setMounted(false)}/>}</main>;
 }

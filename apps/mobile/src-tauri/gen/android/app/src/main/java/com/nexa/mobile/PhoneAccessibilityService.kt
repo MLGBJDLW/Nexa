@@ -74,7 +74,7 @@ class PhoneAccessibilityService : AccessibilityService() {
                 || (windowChanged && (!foregroundMatchesObservation() || !captureWindowsSafe()) && !approvalShadeVisible())) revision++
         }
     }
-    override fun onInterrupt() { invalidate() }
+    override fun onInterrupt() { overlay.stopControl(); invalidate() }
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) { super.onConfigurationChanged(newConfig); invalidate(); overlay.reposition() }
     override fun onDestroy() {
         activeRequest?.let { reply(it, JSObject().apply { put("code", "control_disconnected"); put("retryable", false); put("message", "Phone control disconnected. Observe after reconnecting; do not repeat an uncertain action.") }) }
@@ -179,21 +179,21 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     private fun reply(invoke: Invoke, value: JSObject) {
         if (activeRequest !== invoke) return
-        activeRequest = null; activeRequestId = null; overlay.setControlling(false); overlay.restore(); invoke.resolve(value)
+        activeRequest = null; activeRequestId = null; overlay.finishControl(); overlay.restore(); invoke.resolve(value)
     }
     fun cancelAllRequests() {
         fun cancel() {
             activeRequest?.let { request ->
                 reply(request, JSObject().apply { put("code", "phone_control_cancelled"); put("retryable", false); put("actionOutcomeUnknown", true); put("message", "Phone control stopped. Observe before continuing; never repeat an uncertain send.") })
             }
-            invalidate(); capture.cancelPending()
+            overlay.stopControl(); invalidate(); capture.cancelPending()
         }
         if (Looper.myLooper() == Looper.getMainLooper()) cancel() else main.post { cancel() }
     }
     fun cancelRequest(id: String) = main.post {
         if (activeRequestId == id) activeRequest?.let { request ->
             reply(request, JSObject().apply { put("code", "phone_control_cancelled"); put("retryable", false); put("actionOutcomeUnknown", true); put("message", "Phone operation cancelled. Observe before continuing; never repeat an uncertain send.") })
-            invalidate(); capture.cancelPending()
+            overlay.stopControl(); invalidate(); capture.cancelPending()
         }
     }
     fun execute(invoke: Invoke, arguments: JSObject = invoke.getArgs(), requestId: String? = arguments.getString("requestId", null)) {
@@ -219,7 +219,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         }
         main.post {
             if (activeRequest != null || overlayCapturing) invoke.resolve(JSObject().apply { put("code", "control_busy"); put("retryable", true); put("actionPerformed", false); put("message", "Another phone operation is still finishing. Wait for its result before acting.") })
-            else { activeRequest = invoke; activeRequestId = requestId; overlay.setControlling(arguments.getString("action") !in listOf("observe", "screenshot", "list_apps")); ready() }
+            else { activeRequest = invoke; activeRequestId = requestId; overlay.beginControl(arguments.getString("action") !in listOf("observe", "screenshot", "list_apps")); ready() }
         }
     }
     private fun executeNow(invoke: Invoke, args: JSObject) {
@@ -228,7 +228,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             PhoneAccess.screenRecovery(this)?.let { reply(invoke, it); return }
             TaskService.keepControlScreenOn()
             when (args.getString("action")) {
-                "screenshot" -> captureObservation { result -> result.fold({ reply(invoke, it.state) }, { finishError(invoke, it) }) }
+                "screenshot" -> captureObservation(args.optString("knownFrameId")) { result -> result.fold({ reply(invoke, it.state) }, { finishError(invoke, it) }) }
                 "tap" -> tap(invoke, args)
                 "set_text" -> setText(invoke, args)
                 "list_apps" -> {
@@ -286,7 +286,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     private fun keyboardBounds() = windows.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
         .map { Rect().apply { it.getBoundsInScreen(this) } }
-    private fun captureObservation(complete: (Result<PhoneCapture>) -> Unit) {
+    private fun captureObservation(knownFrameId: String? = null, complete: (Result<PhoneCapture>) -> Unit) {
         val request = activeRequest
         overlay.suspend()
         main.postDelayed({
@@ -307,7 +307,7 @@ class PhoneAccessibilityService : AccessibilityService() {
                 check(captureWindowsSafe()) { "Screen capture requires one unobstructed app. Close split-screen, picture-in-picture or other overlays and try again." }
                 val id = observation; val version = revision; val screenRotation = observedRotation
                 val keyboards = keyboardBounds()
-                capture.capture(state, Rect(observedBounds), keyboards,
+                capture.capture(state, Rect(observedBounds), keyboards, knownFrameId,
                     { activeRequest === request && observation == id && revision == version && rotation() == screenRotation && (!TaskService.stopRequested.get() || overlayCapturing) && instance === this && foregroundMatchesObservation() && captureWindowsSafe() && keyboardBounds() == keyboards }) { result ->
                     try {
                         if (activeRequest !== request) return@capture

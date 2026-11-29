@@ -58,12 +58,14 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
   ];
   const manifest = {
     serverId: "desktop-1",
+    capabilities: [] as string[],
     endpoints: [
       { url: "https://nexa-lan.test", kind: "lan" },
       { url: "https://nexa-away.test", kind: "tunnel" },
     ],
     reconnectGraceSeconds: 30,
   };
+  let screenSession: string | null = null;
   const live = {
     id: "live-1",
     mode: "qwenRealtime",
@@ -133,6 +135,13 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       const { id, method, params } = request.postDataJSON();
       let value: unknown = null;
       switch (method) {
+        case 'screen.pull':
+          value = screenSession ? { sessionId:screenSession, frameId:screenSession, observationId:'current', windowId:12, title:screenSession,
+            controlAvailable:true, ...(params?.knownFrameId === screenSession ? {unchanged:true} : {image:{width:1,height:1,mimeType:'image/png',base64:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9ioAAAAASUVORK5CYII='}}) } : {active:false};
+          break;
+        case 'screen.input':
+        case 'screen.release':
+          actions.push({method,params}); value = {accepted:true}; break;
         case 'files.preview':
           actions.push({method, params});
           value = { path:params.path, displayName:'result.html', extension:'.html', kind:'text', language:'html', content:'<button id="counter">Count 0</button><script>let count=0; document.getElementById("counter").onclick=()=>document.getElementById("counter").textContent="Count "+(++count); try { parent.localStorage.getItem("nexa"); document.body.dataset.isolated="false"; } catch { document.body.dataset.isolated="true"; }</script>' };
@@ -406,6 +415,8 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       );
   };
   return {
+    enableScreen: () => { manifest.capabilities.push('screen-view-v2'); },
+    shareScreen: (session: string | null) => { screenSession = session; socket?.send(JSON.stringify({event:'screen:share',payload:{active:Boolean(session),sessionId:session}})); },
     pendingConnections: () => connectionReplies.length,
     releaseConnections: () => { deferConnections = false; connectionReplies.splice(0).forEach(resolve => resolve()); },
     backupRoute: () => { manifest.endpoints.push({url:'https://nexa-backup.test',kind:'tunnel'}); },
@@ -504,6 +515,32 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
     revoke: () => socket?.close({ code: 1008 }),
   };
 }
+test('paired screen follows grant changes and drops control across reconnection', async ({page}) => {
+  const app = await fixture(page);
+  app.enableScreen();
+  await page.goto('/phone.html#pair=123456&server=desktop-1');
+  await page.getByRole('button',{name:'Device screen'}).click();
+  const viewer = page.getByTestId('device-screen');
+  await expect(viewer.getByRole('img')).toHaveCount(0);
+  app.shareScreen('Window A');
+  await expect(viewer.getByRole('heading')).toHaveText('Window A');
+  await viewer.getByRole('checkbox').check();
+  app.shareScreen(null);
+  await expect(viewer.getByRole('img')).toHaveCount(0);
+  app.shareScreen('Window B');
+  await expect(viewer.getByRole('heading')).toHaveText('Window B');
+  await expect(viewer.getByRole('checkbox')).not.toBeChecked();
+  await viewer.getByRole('checkbox').check();
+  app.disconnect();
+  await expect(viewer).toHaveCount(0);
+  app.restoreAway();
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(viewer.getByRole('heading')).toHaveText('Window B');
+  await expect(viewer.getByRole('checkbox')).not.toBeChecked();
+  await viewer.getByRole('button',{name:'Stop sharing'}).click();
+  expect(app.counts().actions.filter(action => action.method.startsWith('screen.'))).toEqual([{method:'screen.release',params:{sessionId:'Window B'}}]);
+});
+
 test("QR pairs once and retries an uncertain chat launch with the same ID after leaving LAN", async ({
   page,
 }) => {

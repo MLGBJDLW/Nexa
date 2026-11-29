@@ -37,6 +37,7 @@ import {
   Volume2,
   CircleHelp,
   Monitor,
+  Smartphone,
 } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import * as api from '../../lib/api';
@@ -1497,7 +1498,8 @@ export const ToolCallCard = memo(function ToolCallCard({
       ? toolName
       : 'unknown_tool';
   const operation = useMemo(() => interactionOperation(safeToolName, args), [safeToolName, args]);
-  const Icon = operation?.targetKind === 'browser' ? Globe : getToolIcon(safeToolName);
+  const Icon = operation?.targetKind === 'browser' ? Globe
+    : operation?.targetKind === 'phone' || safeToolName === 'phone_control' ? Smartphone : getToolIcon(safeToolName);
   const manageSkillArgs = useMemo(() => safeToolName === 'manage_skill' ? parseManageSkillArgs(args) : null, [args, safeToolName]);
   const skillActivation = extractSkillActivationArtifact(artifacts);
   const skillActivationName = skillActivation

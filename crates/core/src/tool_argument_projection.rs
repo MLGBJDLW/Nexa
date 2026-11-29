@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 pub fn is_sensitive_computer_control_name(name: &str) -> bool {
     name.trim().eq_ignore_ascii_case("computer_control")
         || name.trim().eq_ignore_ascii_case("computer_use")
+        || name.trim().eq_ignore_ascii_case("phone_control")
 }
 
 pub fn is_browser_session_name(name: &str) -> bool {
@@ -151,6 +152,8 @@ pub fn audit_safe_arguments(tool_name: &str, arguments: &Value) -> Value {
                 ("tabId", "tab_id"),
                 ("tab_id", "tab_id"),
                 ("window_id", "window_id"),
+                ("deviceId", "device_id"),
+                ("packageName", "package_name"),
             ] {
                 if let Some(value) = object.remove(canonical) {
                     target.insert(public.into(), value);
@@ -159,6 +162,36 @@ pub fn audit_safe_arguments(tool_name: &str, arguments: &Value) -> Value {
             object.insert("target".into(), Value::Object(target));
         }
         return projected;
+    }
+    if tool_name.trim().eq_ignore_ascii_case("phone_control") {
+        let mut fields = serde_json::Map::new();
+        if let Some(action) = arguments.get("action") {
+            let known = action
+                .as_str()
+                .filter(|name| crate::tools::phone_control_tool::PHONE_ACTIONS.contains(name));
+            fields.insert(
+                "action".into(),
+                known
+                    .map(|name| json!(name))
+                    .unwrap_or_else(|| redacted_invalid_value("action", action)),
+            );
+        }
+        for key in ["deviceId", "packageName"] {
+            if let Some(value) = arguments[key].as_str() {
+                fields.insert(key.into(), json!(value));
+            }
+        }
+        for key in ["nodeId", "x", "y"] {
+            if arguments[key].is_number() {
+                fields.insert(key.into(), arguments[key].clone());
+            }
+        }
+        for key in ["text", "query", "observationId"] {
+            if let Some(value) = arguments[key].as_str() {
+                fields.insert(key.into(), text_summary(value));
+            }
+        }
+        return Value::Object(fields);
     }
     if is_sensitive_computer_control_name(tool_name) {
         return audit_safe_computer_control_arguments(arguments);
@@ -757,6 +790,11 @@ mod tests {
                 "press",
                 json!({"key":"Control+unified-secret"}),
             ),
+            (
+                json!({"kind":"phone","device_id":"local","package_name":"app.example"}),
+                "set_text",
+                json!({"text":"unified-secret"}),
+            ),
         ] {
             let mut arguments = input;
             arguments["action"] = json!(action);
@@ -780,6 +818,14 @@ mod tests {
         )
         .to_string()
         .contains("invalid-secret"));
+        for tool in ["computer_use", "phone_control"] {
+            assert!(!audit_safe_arguments(
+                tool,
+                &json!({"target":{"kind":"phone","device_id":"local"},"action":"invalid-secret"})
+            )
+            .to_string()
+            .contains("invalid-secret"));
+        }
     }
 
     #[test]

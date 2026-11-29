@@ -139,6 +139,10 @@ impl RemoteScreenState {
         Ok(())
     }
     pub fn stop(&self, owner: &str) {
+        self.stop_phone_views(owner);
+        self.stop_share(owner);
+    }
+    pub fn stop_phone_views(&self, owner: &str) {
         self.phones
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -150,18 +154,22 @@ impl RemoteScreenState {
                     true
                 }
             });
-        self.stop_share(owner);
     }
     pub fn stop_share(&self, owner: &str) {
-        if let Some(share) = self
-            .grants
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(owner)
-        {
+        self.release(owner, None);
+    }
+    fn release(&self, owner: &str, expected: Option<&str>) -> bool {
+        let mut grants = self.grants.lock().unwrap_or_else(|e| e.into_inner());
+        if expected.is_some_and(|id| !grants.get(owner).is_some_and(|share| share.id == id)) {
+            return false;
+        }
+        if let Some(share) = grants.remove(owner) {
+            drop(grants);
             share.stopped.cancel();
             computer_use_tool::stop_desktop_session(&share.id, &share.id);
+            return true;
         }
+        false
     }
     pub fn stop_all(&self) {
         self.phones
@@ -198,8 +206,27 @@ impl RemoteScreenState {
     }
     pub fn statuses(&self) -> Value {
         json!(self.grants.lock().unwrap_or_else(|e|e.into_inner()).iter().filter(|(_, share)| share.ready.load(Ordering::Acquire) && !share.stopped.is_cancelled()).map(|(owner, share)|
-            json!({"deviceId":owner,"active":true,"control":share.control,"source":share.source})).collect::<Vec<_>>())
+            json!({"deviceId":owner,"sessionId":share.id,"active":true,"control":share.control,"source":share.source})).collect::<Vec<_>>())
     }
+}
+
+fn notify_share(app: &AppHandle, owner: &str) {
+    crate::app_events::emit_main_window_event(app, "remote:screen-changed", &());
+    if let Ok(server) = app.state::<RemoteState>().server() {
+        server.publish(
+            Some(owner),
+            "screen:share",
+            app.state::<RemoteScreenState>().status(owner),
+        );
+    }
+}
+
+pub fn release(app: &AppHandle, owner: &str, expected: Option<&str>) -> Value {
+    let screens = app.state::<RemoteScreenState>();
+    if screens.release(owner, expected) {
+        notify_share(app, owner);
+    }
+    screens.status(owner)
 }
 
 #[tauri::command]
@@ -212,6 +239,7 @@ pub async fn remote_screen_share_cmd(
     app: AppHandle,
     device_id: String,
     source: Option<String>,
+    session_id: Option<String>,
     control: bool,
     webview: tauri::Webview,
     picker_events: Option<tauri::ipc::JavaScriptChannelId>,
@@ -243,6 +271,7 @@ pub async fn remote_screen_share_cmd(
         // Publish a pending, unusable grant before awaiting capture, so Stop,
         // disconnect, replacement, and revoke invalidate in-progress starts.
         screens.begin(&device_id, share.clone());
+        notify_share(&app, &device_id);
         let validated = tokio::select! {
             _ = share.stopped.cancelled() => Err("Screen sharing was stopped before it started.".into()),
             result = share.capture() => result.map(|_| ()),
@@ -251,11 +280,10 @@ pub async fn remote_screen_share_cmd(
             share.stopped.cancel();
         }
         let result = screens.finish_grant(&device_id, &share, validated);
-        crate::app_events::emit_main_window_event(&app, "remote:screen-changed", &());
+        notify_share(&app, &device_id);
         result?;
     } else {
-        screens.stop_share(&device_id);
-        crate::app_events::emit_main_window_event(&app, "remote:screen-changed", &());
+        return Ok(release(&app, &device_id, session_id.as_deref()));
     }
     Ok(screens.status(&device_id))
 }
@@ -288,7 +316,7 @@ pub fn remote_screen_picker_reply_cmd(
         share.stopped.cancel();
         grants.remove(&device_id);
         drop(grants);
-        crate::app_events::emit_main_window_event(&app, "remote:screen-changed", &());
+        notify_share(&app, &device_id);
     }
 }
 
@@ -339,9 +367,33 @@ mod tests {
         assert!(screens.finish_grant("phone", &old, Ok(())).is_err());
         screens.finish_grant("phone", &new, Ok(())).unwrap();
         assert!(Arc::ptr_eq(&screens.share("phone").unwrap(), &new));
+        assert!(!screens.release("phone", Some(&old.id)));
+        assert!(!new.stopped.is_cancelled());
+        assert_eq!(screens.status("phone")["sessionId"], new.id);
         screens.stop_all();
         assert!(new.stopped.is_cancelled());
         assert!(screens.share("phone").is_err());
+    }
+    #[test]
+    fn conditional_frames_reuse_pixels_only_within_the_observed_grant() {
+        let original = json!({"image":{"base64":"cGl4ZWxz","width":2,"height":1,"mimeType":"image/jpeg"},"observationId":"first"});
+        let mut initial = original.clone();
+        project_frame(&mut initial, "grant-a", None);
+        let known = initial["frameId"].as_str();
+        let mut next = original.clone();
+        next["observationId"] = json!("next");
+        project_frame(&mut next, "grant-a", known);
+        assert!(next.get("image").is_none());
+        assert_eq!(next["unchanged"], true);
+        assert_eq!(next["observationId"], "next");
+        assert_eq!(next["sessionId"], "grant-a");
+        for (session, width) in [("grant-b", 2), ("grant-a", 1)] {
+            let mut changed = original.clone();
+            changed["image"]["width"] = json!(width);
+            project_frame(&mut changed, session, known);
+            assert_ne!(changed["frameId"], initial["frameId"]);
+            assert!(changed["image"]["base64"].is_string());
+        }
     }
     #[cfg(windows)]
     #[tokio::test]
@@ -395,8 +447,17 @@ mod tests {
     }
 }
 
-pub async fn frame(app: &AppHandle, owner: &str) -> Result<Value, String> {
-    let share = app.state::<RemoteScreenState>().share(owner)?;
+pub async fn frame(
+    app: &AppHandle,
+    owner: &str,
+    conditional: bool,
+    known: Option<&str>,
+) -> Result<Value, String> {
+    let share = match app.state::<RemoteScreenState>().share(owner) {
+        Ok(share) => share,
+        Err(_) if conditional => return Ok(json!({"active":false})),
+        Err(error) => return Err(error),
+    };
     let _gate = share
         .gate
         .try_lock()
@@ -407,7 +468,34 @@ pub async fn frame(app: &AppHandle, owner: &str) -> Result<Value, String> {
         result = share.capture() => result?,
     };
     result["controlAvailable"] = json!(share.control && result["controlAvailable"] == true);
+    if conditional {
+        project_frame(&mut result, &share.id, known);
+    }
     Ok(result)
+}
+
+/// Pixels can be reused only within this grant. The latest observation and
+/// control metadata always travel, even when no image bytes are needed.
+fn project_frame(frame: &mut Value, session_id: &str, known: Option<&str>) {
+    frame["sessionId"] = json!(session_id);
+    let image = &frame["image"];
+    let Some(encoded) = image["base64"].as_str() else {
+        return;
+    };
+    let mut hash = blake3::Hasher::new();
+    for field in [session_id, image["mimeType"].as_str().unwrap_or_default()] {
+        hash.update(field.as_bytes());
+        hash.update(&[0]);
+    }
+    for field in ["width", "height"] {
+        hash.update(&image[field].as_u64().unwrap_or_default().to_le_bytes());
+    }
+    let id = hash.update(encoded.as_bytes()).finalize().to_hex();
+    if known == Some(id.as_str()) {
+        frame.as_object_mut().unwrap().remove("image");
+        frame["unchanged"] = json!(true);
+    }
+    frame["frameId"] = json!(id.as_str());
 }
 
 fn screen_input_arguments(mut input: Value) -> Result<String, String> {
@@ -440,8 +528,16 @@ fn screen_input_arguments(mut input: Value) -> Result<String, String> {
     Ok(input.to_string())
 }
 
-pub async fn input(app: &AppHandle, owner: &str, input: Value) -> Result<Value, String> {
+pub async fn input(
+    app: &AppHandle,
+    owner: &str,
+    input: Value,
+    expected: Option<&str>,
+) -> Result<Value, String> {
     let share = app.state::<RemoteScreenState>().share(owner)?;
+    if expected.is_some_and(|id| id != share.id) {
+        return Err("The shared source changed. View the new source before sending input.".into());
+    }
     if !share.control {
         return Err("This share is view only. Enable control on the computer.".into());
     }
@@ -462,39 +558,53 @@ pub async fn input(app: &AppHandle, owner: &str, input: Value) -> Result<Value, 
         _ = share.stopped.cancelled() => return Err("Screen control stopped. The outcome may be unknown; refresh before acting again.".into()),
         result = computer_use_tool::ComputerControlTool.execute(context) => result.map_err(|e|e.to_string())?,
     };
-    if result.is_error {
-        return Err(result.content);
+    let data = result
+        .artifacts
+        .as_ref()
+        .and_then(|artifacts| artifacts.get("data"));
+    input_receipt(
+        data.unwrap_or(&Value::Null),
+        result.is_error,
+        &result.content,
+    )
+}
+
+/// A viewer needs delivery and verification, not a second copy of the captured
+/// image, accessibility tree or typed text embedded in the tool result.
+fn input_receipt(data: &Value, failed: bool, fallback: &str) -> Result<Value, String> {
+    if failed {
+        return Err(data["message"].as_str().unwrap_or(fallback).into());
     }
-    Ok(json!({"accepted":true}))
+    let accepted = data["inputDelivered"]
+        .as_bool()
+        .or_else(|| data["actionAccepted"].as_bool());
+    let delivery = match accepted {
+        Some(true) => "delivered",
+        Some(false) => "not_committed",
+        None => "uncertain",
+    };
+    Ok(json!({
+        "accepted":accepted == Some(true), "deliveryStatus":delivery,
+        "verified":data["verified"] == true || data["textMatched"] == true,
+    }))
 }
 
 #[tauri::command]
 pub fn remote_phone_screen_open_cmd(app: AppHandle, device_id: String) -> Result<String, String> {
     let server = app.state::<RemoteState>().server()?;
-    if !server.phone_control_devices()["devices"]
-        .as_array()
-        .is_some_and(|devices| {
-            devices.iter().any(|device| {
-                device["id"] == device_id
-                    && device["connected"] == true
-                    && device["controlEnabled"] == true
-            })
-        })
-    {
+    let screens = app.state::<RemoteScreenState>();
+    let mut views = screens.phones.lock().unwrap_or_else(|e| e.into_inner());
+    if !server.phone_control_enabled_ids().contains(&device_id) {
         return Err("Connect and enable this computer's phone control on Android first.".into());
     }
     let id = uuid::Uuid::new_v4().to_string();
-    app.state::<RemoteScreenState>()
-        .phones
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(
-            id.clone(),
-            Arc::new(PhoneView {
-                device: device_id,
-                cancel: Default::default(),
-            }),
-        );
+    views.insert(
+        id.clone(),
+        Arc::new(PhoneView {
+            device: device_id,
+            cancel: Default::default(),
+        }),
+    );
     Ok(id)
 }
 
@@ -558,8 +668,12 @@ pub async fn remote_phone_screen_cmd(
         crate::phone_control::PairedPhoneHost(app.clone()),
     ));
     let result = tool.execute(context).await.map_err(|e| e.to_string())?;
-    if result.is_error {
-        return Err(result.content);
-    }
-    Ok(json!({"accepted":true}))
+    let data: Value = serde_json::from_str(&result.content).map_err(|_| {
+        "The phone returned an unreadable input receipt. Observe before acting again."
+    })?;
+    input_receipt(
+        &data,
+        result.is_error,
+        "The phone could not confirm this action. Observe before acting again.",
+    )
 }

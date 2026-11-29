@@ -33,7 +33,9 @@ class PhoneAssistantOverlay(private val service: AccessibilityService) {
     private val glow by lazy { PhoneControlGlow(service) }
     fun result(value: app.tauri.plugin.JSObject) = screen.result(value)
     fun isScreenRequestActive(id: String) = screen.isActive(id)
-    fun setControlling(value: Boolean) = glow.setActive(value)
+    fun beginControl(input: Boolean) = glow.beginOperation(input)
+    fun finishControl() = glow.finishOperation()
+    fun stopControl() = glow.close()
     fun restoreFeedback() = glow.restore()
     private val manager = service.getSystemService(WindowManager::class.java)
     private var view: FrameLayout? = null

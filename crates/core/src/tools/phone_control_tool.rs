@@ -20,6 +20,22 @@ pub trait PhoneControlHost: Send + Sync {
 }
 pub struct PhoneControlTool(pub Arc<dyn PhoneControlHost>);
 
+pub(crate) const PHONE_ACTIONS: &[&str] = &[
+    "list_devices",
+    "status",
+    "list_apps",
+    "observe",
+    "screenshot",
+    "tap",
+    "click",
+    "set_text",
+    "scroll_forward",
+    "scroll_backward",
+    "back",
+    "home",
+    "open_app",
+];
+
 pub(crate) fn is_phone_mutation(args: &Value) -> bool {
     matches!(
         args["action"].as_str(),
@@ -158,8 +174,8 @@ impl Tool for PhoneControlTool {
     }
     fn parameters_schema(&self) -> Value {
         json!({"type":"object","properties":{
-            "action":{"type":"string","enum":["list_devices","status","list_apps","observe","screenshot","tap","click","set_text","scroll_forward","scroll_backward","back","home","open_app"]},
-            "deviceId":{"type":"string","description":"Exact device ID from list_devices. Omit on the phone itself."},
+            "action":{"type":"string","enum":PHONE_ACTIONS},
+            "deviceId":{"type":"string","description":"Exact ID from list_devices, including local for this phone."},
             "observationId":{"type":"string"},"nodeId":{"type":"integer"},"packageName":{"type":"string"},"text":{"type":"string"},
             "query":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"}
         },"required":["action"]})
@@ -189,31 +205,18 @@ impl Tool for PhoneControlTool {
     }
     async fn execute(&self, context: ToolExecutionContext<'_>) -> Result<ToolResult, CoreError> {
         let arguments: Value = serde_json::from_str(context.arguments)?;
-        if !arguments.is_object()
-            || !matches!(
-                arguments["action"].as_str(),
-                Some(
-                    "list_devices"
-                        | "status"
-                        | "list_apps"
-                        | "observe"
-                        | "screenshot"
-                        | "tap"
-                        | "click"
-                        | "set_text"
-                        | "scroll_forward"
-                        | "scroll_backward"
-                        | "back"
-                        | "home"
-                        | "open_app"
-                )
-            )
+        if !arguments["action"]
+            .as_str()
+            .is_some_and(|action| PHONE_ACTIONS.contains(&action))
         {
             return Err(CoreError::InvalidInput(
                 "Provide an object with a supported phone action.".into(),
             ));
         }
         let mutation = is_phone_mutation(&arguments);
+        let device_id = arguments["deviceId"].as_str().map(str::to_owned);
+        let capture = matches!(arguments["action"].as_str(), Some("observe" | "screenshot"));
+        let expected_package = arguments["packageName"].as_str().map(str::to_owned);
         let cancel = context.cancel_token.cloned().unwrap_or_default();
         if cancel.is_cancelled() {
             return Ok(receipt_error(
@@ -247,6 +250,34 @@ impl Tool for PhoneControlTool {
         };
         if !value.is_object() {
             value = json!({"code":"phone_response_invalid","retryable":false,"message":"The phone host returned an invalid response. Observe before continuing."});
+        }
+        if let Some(device) = &device_id {
+            if value["deviceId"]
+                .as_str()
+                .is_some_and(|returned| returned != device)
+            {
+                value = json!({"code":"phone_target_mismatch","retryable":false,"message":"The phone host returned another device. Discover the device again before continuing."});
+            }
+            value["deviceId"] = json!(device);
+        }
+        // A paired or local observer reads the currently visible app. Discard
+        // its entire frame/tree if a read or a rejected input crossed an app
+        // switch. A successful navigation may intentionally return a new app.
+        if let Some(expected) = expected_package {
+            let rejected_before_input = mutation
+                && value["actionPerformed"] == false
+                && value["actionOutcomeUnknown"] != true;
+            let has_observation = (capture && value["code"].is_null())
+                || value.get("observationId").is_some()
+                || value.get("nodes").is_some()
+                || value.get("image").is_some();
+            if (capture || rejected_before_input)
+                && has_observation
+                && value["packageName"] != expected
+            {
+                value = json!({"code":"phone_package_changed","deviceId":device_id,"retryable":false,
+                    "actionPerformed":false,"message":"The requested package is no longer the observed app. Select the intended app before observing it again."});
+            }
         }
         if let Some(receipt) = receipt.as_mut() {
             // Only an explicit native no-input receipt proves safe failure.

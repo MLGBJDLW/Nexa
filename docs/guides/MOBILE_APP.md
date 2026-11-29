@@ -84,8 +84,9 @@ without performing the old action. Permission loss and locked/unavailable screen
 stop input.
 
 With Desktop 0.19 or later, open phone settings and explicitly enable **Allow this
-computer to control this phone** beside the paired computer. The desktop's
-`phone_control` tool can then list devices and use the same native adapter.
+computer to control this phone** beside the paired computer. The desktop agent
+can then use `computer_use` with `target.kind=phone` and `action=list_devices`
+to discover that device. Its actions use the same native phone adapter.
 Only one computer or local phone task owns input at a time. Existing Phone access
 routes, including public HTTPS, carry this traffic; no inbound phone port is
 required. Stop, revocation and process restart disable control. A temporary

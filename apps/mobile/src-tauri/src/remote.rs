@@ -2,7 +2,7 @@
 use crate::platform;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex;
 use tokio_tungstenite::{
@@ -32,12 +32,17 @@ pub fn origin(input: &str) -> Result<String, String> {
     Ok(url.origin().ascii_serialization())
 }
 
-fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())
+async fn client() -> Result<reqwest::Client, String> {
+    static HTTP: tokio::sync::OnceCell<reqwest::Client> = tokio::sync::OnceCell::const_new();
+    HTTP.get_or_try_init(|| async {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .cloned()
 }
 fn request(
     client: &reqwest::Client,
@@ -210,7 +215,7 @@ pub async fn pair(
         .get("server")
         .ok_or("The pairing link needs its computer identity.")?;
     let endpoint = origin(&pairing_url)?;
-    let http = client()?;
+    let http = client().await?;
     let health = response(
         request(&http, reqwest::Method::GET, &endpoint, "/api/health")
             .timeout(Duration::from_secs(15))
@@ -316,36 +321,76 @@ async fn update_manifest(app: &AppHandle, id: &str, manifest: &Value) -> Result<
     platform::save_secret(app, "remote-hosts", Some(&saved)).await
 }
 
-async fn reachable(http: &reqwest::Client, saved: &Value) -> Result<String, String> {
-    let mut endpoints = vec![saved["endpoint"].as_str().unwrap_or_default().to_string()];
-    if let Some(routes) = saved["manifest"]["endpoints"].as_array() {
-        endpoints.extend(
-            routes
-                .iter()
-                .filter_map(|route| route["url"].as_str().map(str::to_owned)),
-        );
+fn endpoint_kind<'a>(manifest: &'a Value, endpoint: &str) -> &'a str {
+    manifest["endpoints"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|route| {
+            route["url"]
+                .as_str()
+                .and_then(|url| origin(url).ok())
+                .as_deref()
+                == Some(endpoint)
+        })
+        .and_then(|route| route["kind"].as_str())
+        .unwrap_or("tunnel")
+}
+
+async fn choose_reachable(
+    probes: impl Iterator<Item = impl Future<Output = Option<String>>>,
+) -> Option<String> {
+    // A healthy saved route gets a head start. A stalled route only holds up
+    // anonymous health probes; the selected route receives the operation once.
+    let mut probes = probes;
+    let mut first = futures::stream::FuturesUnordered::new();
+    first.push(probes.next()?);
+    if let Ok(Some(Some(endpoint))) =
+        tokio::time::timeout(Duration::from_millis(250), first.next()).await
+    {
+        return Some(endpoint);
     }
-    endpoints.dedup();
-    for endpoint in endpoints {
-        let Ok(endpoint) = origin(&endpoint) else {
-            continue;
-        };
-        if let Ok(reply) = request(http, reqwest::Method::GET, &endpoint, "/api/health")
+    let remaining = futures::stream::iter(probes).buffer_unordered(3);
+    let mut candidates = futures::stream::select(first, remaining);
+    while let Some(result) = candidates.next().await {
+        if result.is_some() {
+            return result;
+        }
+    }
+    None
+}
+
+async fn reachable(http: &reqwest::Client, saved: &Value) -> Result<String, String> {
+    let manifest = &saved["manifest"];
+    let server_id = manifest["serverId"]
+        .as_str()
+        .ok_or("The paired computer identity is missing.")?;
+    let routes = manifest["endpoints"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|route| route["url"].as_str());
+    let mut seen = std::collections::HashSet::new();
+    let endpoints: Vec<_> = saved["endpoint"]
+        .as_str()
+        .into_iter()
+        .chain(routes)
+        .filter_map(|url| origin(url).ok())
+        .filter(|url| seen.insert(url.clone()))
+        .collect();
+    let probes = endpoints.into_iter().map(|endpoint| async move {
+        let reply = request(http, reqwest::Method::GET, &endpoint, "/api/health")
             .timeout(Duration::from_secs(5))
             .send()
             .await
-        {
-            if let Ok(health) = response(reply).await {
-                if health["version"] == 1 && health["serverId"] == saved["manifest"]["serverId"] {
-                    return Ok(endpoint);
-                }
-            }
-        }
-    }
-    Err(
-        "The paired computer is unreachable. Check its remote access and network connection."
-            .into(),
-    )
+            .ok()?;
+        let health = response(reply).await.ok()?;
+        (health["version"] == 1 && health["serverId"].as_str() == Some(server_id))
+            .then_some(endpoint)
+    });
+    choose_reachable(probes).await.ok_or_else(|| {
+        "The paired computer is unreachable. Check its remote access and network connection.".into()
+    })
 }
 
 pub async fn rpc(
@@ -357,7 +402,7 @@ pub async fn rpc(
     // The server retains its typed command allowlist; this bridge has no desktop
     // IPC dispatch and sends only to a freshly identity-checked paired host.
     let saved = host(app, id).await?;
-    let http = client()?;
+    let http = client().await?;
     let endpoint = reachable(&http, &saved).await?;
     let reply = request(&http, reqwest::Method::POST, &endpoint, "/api/rpc")
         .bearer_auth(
@@ -375,7 +420,9 @@ pub async fn rpc(
         }))
         .send()
         .await
-        .map_err(|_| "The connection changed. Retry to recover the task.")?;
+        .map_err(|_| if method == "screen.input" {
+            "Screen input delivery is uncertain. Inspect the screen after reconnecting before acting again."
+        } else { "The connection changed. Retry to recover the task." })?;
     if reply.status() == reqwest::StatusCode::UNAUTHORIZED {
         emit_revoked(app, id);
     }
@@ -423,7 +470,7 @@ impl RemoteHosts {
             previous.cancel();
         }
         tokio::spawn(async move {
-            let Ok(http) = client() else { return };
+            let Ok(http) = client().await else { return };
             let mut failures = 0u32;
             loop {
                 let _ = app.emit("mobile:remote", json!({"hostId":id,"event":"connection:state","payload":{"phase":"reconnecting","endpoint":null}}));
@@ -500,7 +547,7 @@ impl RemoteHosts {
                                             control_advertised=Some(enabled);
                                         }
                                         failures = 0;
-                                        let _ = app.emit("mobile:remote", json!({"hostId":id,"event":"connection:state","payload":{"phase":"connected","endpoint":{"url":endpoint,"kind":"tunnel"}}}));
+                                        let _ = app.emit("mobile:remote", json!({"hostId":id,"event":"connection:state","payload":{"phase":"connected","endpoint":{"url":endpoint,"kind":endpoint_kind(&saved["manifest"], &endpoint)}}}));
                                     }
                                     if event["event"] == "connection:revoked" {
                                         emit_revoked(&app, &id);
@@ -556,6 +603,38 @@ impl RemoteHosts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn healthy_saved_route_avoids_backup_probes_and_stalled_routes_yield() {
+        let seen = std::cell::Cell::new(0);
+        let route = choose_reachable(["lan", "backup"].into_iter().map(|route| {
+            let seen = &seen;
+            async move {
+                seen.set(seen.get() + 1);
+                Some(route.to_owned())
+            }
+        }))
+        .await;
+        assert_eq!(route.as_deref(), Some("lan"));
+        assert_eq!(seen.get(), 1);
+        let fallback = choose_reachable(["stalled", "wrong-host", "backup"].into_iter().map(
+            |route| async move {
+                match route {
+                    "stalled" => std::future::pending().await,
+                    "wrong-host" => None,
+                    _ => Some(route.to_owned()),
+                }
+            },
+        ));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), fallback)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("backup")
+        );
+        let manifest = json!({"endpoints":[{"url":"https://pc.example/","kind":"lan"}]});
+        assert_eq!(endpoint_kind(&manifest, "https://pc.example"), "lan");
+    }
     #[test]
     fn rotated_routes_replace_stale_endpoint_without_changing_identity() {
         let mut saved = json!({"endpoint":"https://old.example","manifest":{"serverId":"pc"}});

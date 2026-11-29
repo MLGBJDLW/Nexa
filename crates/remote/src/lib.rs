@@ -34,5 +34,6 @@ pub trait RemoteHost: Send + Sync + 'static {
     ) -> Result<serde_json::Value, String>;
     async fn disconnected(&self, owner: &str);
     async fn connection_changed(&self, _owner: &str, _connected: bool) {}
+    fn phone_control_changed(&self, _owner: &str, _enabled: bool) {}
     fn asset(&self, path: &str) -> Option<WebAsset>;
 }

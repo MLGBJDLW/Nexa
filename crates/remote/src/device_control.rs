@@ -83,11 +83,12 @@ impl DeviceControl {
         else {
             return false;
         };
+        let changed = connection.enabled != enabled;
         connection.enabled = enabled;
         if !enabled {
             Self::clear_pending(&mut state, owner);
         }
-        true
+        changed
     }
     pub fn detach(&self, owner: &str, session: &str) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());

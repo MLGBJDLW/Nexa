@@ -11,7 +11,12 @@ use serde_json::{json, Map, Value};
 use crate::llm::{ToolCallRequest, ToolDefinition};
 
 pub const TOOL_NAME: &str = "computer_use";
-pub const BACKEND_NAMES: &[&str] = &["browser_session", "computer_observe", "computer_control"];
+pub const BACKEND_NAMES: &[&str] = &[
+    "browser_session",
+    "computer_observe",
+    "computer_control",
+    "phone_control",
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoutedControlCall {
@@ -90,7 +95,7 @@ fn canonical_public_value(value: &Value) -> Result<Value, String> {
     }
 }
 
-fn browser_value(value: Value) -> Value {
+fn camel_case_arguments(value: Value) -> Value {
     match value {
         Value::Object(object) => Value::Object(
             object
@@ -102,11 +107,13 @@ fn browser_value(value: Value) -> Value {
                     } else {
                         super::snake_to_camel_case(&key)
                     };
-                    (key, browser_value(value))
+                    (key, camel_case_arguments(value))
                 })
                 .collect(),
         ),
-        Value::Array(values) => Value::Array(values.into_iter().map(browser_value).collect()),
+        Value::Array(values) => {
+            Value::Array(values.into_iter().map(camel_case_arguments).collect())
+        }
         value => value,
     }
 }
@@ -198,9 +205,15 @@ fn route_call_impl(
         .remove("kind")
         .and_then(|kind| kind.as_str().map(str::to_ascii_lowercase))
         .ok_or_else(|| "computer_use target.kind must name an available surface.".to_string())?;
-    if ["session_id", "tab_id", "window_id"]
-        .iter()
-        .any(|field| body.contains_key(*field))
+    if [
+        "session_id",
+        "tab_id",
+        "window_id",
+        "device_id",
+        "package_name",
+    ]
+    .iter()
+    .any(|field| body.contains_key(*field))
     {
         return Err("Put the surface identity only inside target; do not mix target and top-level identities.".into());
     }
@@ -239,7 +252,54 @@ fn route_call_impl(
             return Ok(Some(RoutedControlCall {
                 target_kind: kind,
                 tool_name: "browser_session",
-                arguments: browser_value(Value::Object(body)),
+                arguments: camel_case_arguments(Value::Object(body)),
+            }));
+        }
+        "phone" => {
+            if target
+                .keys()
+                .any(|key| !matches!(key.as_str(), "device_id" | "package_name"))
+            {
+                return Err("A phone target accepts only device_id and package_name.".into());
+            }
+            let device = target.get("device_id").and_then(Value::as_str);
+            let package = target.get("package_name").and_then(Value::as_str);
+            if target
+                .values()
+                .any(|value| value.as_str().is_none_or(|s| s.trim().is_empty()))
+            {
+                return Err("Phone target identifiers must be nonempty strings.".into());
+            }
+            if action == "list_devices" {
+                if !target.is_empty() {
+                    return Err("list_devices takes only target.kind=phone.".into());
+                }
+            } else if device.is_none() {
+                return Err("Select target.device_id from action=list_devices, including local for this phone.".into());
+            }
+            let observed_input = matches!(
+                action.as_str(),
+                "tap" | "click" | "set_text" | "scroll_forward" | "scroll_backward" | "back"
+            );
+            if (observed_input || action == "open_app") && package.is_none() {
+                return Err("This phone action requires target.package_name from the observed app or app inventory.".into());
+            }
+            if prepare_observation && observed_input && !body.contains_key("observation_id") {
+                return Err(
+                    "Use the current observation_id from this phone and app before input.".into(),
+                );
+            }
+            if package.is_some() && matches!(action.as_str(), "status" | "list_apps" | "home") {
+                return Err(
+                    "This device-wide phone action does not accept a target package.".into(),
+                );
+            }
+            body.extend(target);
+            body.insert("action".into(), Value::String(action));
+            return Ok(Some(RoutedControlCall {
+                target_kind: kind,
+                tool_name: "phone_control",
+                arguments: camel_case_arguments(Value::Object(body)),
             }));
         }
         "desktop" => {
@@ -322,7 +382,15 @@ pub fn route_receipt_str(name: &str, args: Option<&str>) -> Option<RoutedControl
     let mut identity = Map::new();
     // Retain forbidden top-level identities so malformed mixed targets cannot
     // become valid merely by projecting away the conflicting fields.
-    for key in ["action", "target", "session_id", "tab_id", "window_id"] {
+    for key in [
+        "action",
+        "target",
+        "session_id",
+        "tab_id",
+        "window_id",
+        "device_id",
+        "package_name",
+    ] {
         if let Some(value) = body.get(key) {
             identity.insert(key.into(), value.clone());
         }
@@ -453,10 +521,10 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
     let mut actions = BTreeSet::new();
     let mut variants = Vec::new();
     for backend in backends.iter().filter(|backend| is_backend(&backend.name)) {
-        let kind = if backend.name == "browser_session" {
-            "browser"
-        } else {
-            "window"
+        let kind = match backend.name.as_str() {
+            "browser_session" => "browser",
+            "phone_control" => "phone",
+            _ => "window",
         };
         let schema = &backend.parameters;
         let Some(backend_actions) = schema
@@ -513,7 +581,10 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
             }
             let public = snake_name(name);
             let property = public_property_schema(property);
-            if matches!(public.as_str(), "session_id" | "tab_id" | "window_id") {
+            if matches!(
+                public.as_str(),
+                "session_id" | "tab_id" | "window_id" | "device_id" | "package_name"
+            ) {
                 target_properties.insert(public.clone(), property.clone());
                 merge_property(&mut targets, public.clone(), property);
                 if backend_required
@@ -547,6 +618,9 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
     if kinds.contains("desktop") {
         description.push_str("On Windows, target.kind=desktop with action=observe requests one read-only screenshot across all active monitors. Select and observe an individual window before input. ");
     }
+    if kinds.contains("phone") {
+        description.push_str("For Android, list_devices with target.kind=phone. Select a connected, control-enabled paired device or local on the phone itself. Use its exact target.device_id and check status. Observe nodes or request a screenshot for pixel taps. Targeted input requires target.package_name and the latest observation_id. Use node_id for click or set_text. A focused editor advertising nativeTextInput accepts set_text without node_id. ");
+    }
     if kinds.contains("window") {
         description.push_str("Native windows use target.kind=window with window_id and fresh UIA element_id or captured-image coordinates. ");
         if actions.contains("list_windows") {
@@ -558,7 +632,7 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
         .filter(|action| actions.contains(*action))
         .collect::<Vec<_>>()
         .join(", ");
-    description.push_str(&format!("Available shared actions: {shared}. Keep observation_id from the same target's latest observation. Input delivery or visible change alone does not prove the user goal. Never switch target kind or replay uncertain input automatically. Only currently authorized targets/actions appear in this schema."));
+    description.push_str(&format!("Available shared actions: {shared}. Keep observation_id from the same target's latest observation. Input delivery or visible change alone does not prove the user goal. Never switch target kind or replay uncertain input automatically. The schema lists actions from the registered adapters. Discover current targets and access before use."));
     targets.insert("kind".into(), json!({"type":"string","enum":kinds}));
     properties.insert("action".into(), json!({"type":"string","enum":actions,
         "description":"Choose one operation for the explicit target kind. Browser scrolling uses CSS pixels; window scrolling uses wheel steps. Browser refs and window UIA element IDs belong only to their own fresh observation."}));
@@ -660,6 +734,38 @@ mod tests {
     }
 
     #[async_trait]
+    impl crate::tools::phone_control_tool::PhoneControlHost for RecordingBackend {
+        async fn control(
+            &self,
+            _: &str,
+            args: Value,
+            _: tokio_util::sync::CancellationToken,
+        ) -> Result<Value, CoreError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((self.name.into(), args.clone()));
+            Ok(match args["action"].as_str() {
+                Some("list_devices") => {
+                    json!({"devices":[{"id":"paired-android","connected":true,"controlEnabled":true}]})
+                }
+                Some("screenshot") => {
+                    json!({"packageName":"org.example.editor","observationId":"frame","image":{"base64":"cGl4ZWxz"},"nodes":[{"text":"fixture content"}]})
+                }
+                Some("tap") => {
+                    json!({"code":"stale_observation","actionPerformed":false,"packageName":"org.example.other","image":{"base64":"cGl4ZWxz"},"nodes":[{"text":"fixture content"}]})
+                }
+                _ if args["deviceId"] == "other-device" => {
+                    json!({"deviceId":"paired-android","nodes":[{"text":"fixture content"}]})
+                }
+                _ => {
+                    json!({"packageName":"org.example.editor","observationId":"fresh","nodes":[{"nodeId":2,"text":"fixture content"}]})
+                }
+            })
+        }
+    }
+
+    #[async_trait]
     impl Tool for RecordingBackend {
         fn name(&self) -> &str {
             self.name
@@ -720,10 +826,17 @@ mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut registry = ToolRegistry::new();
         for name in BACKEND_NAMES {
-            registry.register(Box::new(RecordingBackend {
+            let backend = RecordingBackend {
                 name,
                 calls: Arc::clone(&calls),
-            }));
+            };
+            if *name == "phone_control" {
+                registry.register(Box::new(
+                    crate::tools::phone_control_tool::PhoneControlTool(Arc::new(backend)),
+                ));
+            } else {
+                registry.register(Box::new(backend));
+            }
         }
         (registry, calls)
     }
@@ -740,7 +853,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [TOOL_NAME]
         );
-        assert_eq!(registry.tool_names().len(), 3);
+        assert_eq!(registry.tool_names().len(), BACKEND_NAMES.len());
         assert!(registry.contains(TOOL_NAME));
         assert!(
             registry.get(TOOL_NAME).is_none(),
@@ -750,9 +863,9 @@ mod tests {
         assert_eq!(
             definition.parameters["properties"]["target"]["properties"]["kind"]["enum"],
             if cfg!(all(windows, feature = "desktop-control")) {
-                json!(["browser", "desktop", "window"])
+                json!(["browser", "desktop", "phone", "window"])
             } else {
-                json!(["browser", "window"])
+                json!(["browser", "phone", "window"])
             }
         );
         assert!(definition.parameters["oneOf"]
@@ -783,6 +896,101 @@ mod tests {
             "unified_control_schema_bytes={} estimated_tokens={tokens}",
             serialized.len()
         );
+    }
+
+    #[tokio::test]
+    async fn phone_target_uses_registered_host_scope_approvals_and_action_receipts() {
+        let (all, calls) = registry();
+        let registry = all.filtered(&["phone_control".into()]);
+        let schema = registry.definition(TOOL_NAME).unwrap().parameters;
+        assert_eq!(
+            schema["properties"]["target"]["properties"]["kind"]["enum"],
+            json!(["phone"])
+        );
+        let db = Database::open_memory().unwrap();
+        let activities = crate::activity::ActivityRuntime::with_database(db.clone()).unwrap();
+        let run = |id: &'static str, args: Value| {
+            let registry = &registry;
+            let db = &db;
+            let activities = &activities;
+            async move {
+                registry
+                    .execute(
+                        TOOL_NAME,
+                        ToolExecutionContext::new(id, &args.to_string(), db, &[])
+                            .with_activity_runtime(activities),
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        let list = run(
+            "devices",
+            json!({"action":"list_devices","target":{"kind":"phone"}}),
+        )
+        .await;
+        assert_eq!(
+            list.artifacts.unwrap()["result"]["devices"][0]["id"],
+            "paired-android"
+        );
+        let target = json!({"kind":"phone","device_id":"paired-android","package_name":"org.example.editor"});
+        let read = json!({"action":"observe","target":target});
+        assert!(!registry.requires_confirmation(TOOL_NAME, &read));
+        let observed = run("read", read).await;
+        let observed = &observed.artifacts.unwrap()["result"];
+        assert_eq!(observed["deviceId"], "paired-android");
+        assert_eq!(observed["nodes"][0]["nodeId"], 2);
+        let screenshot = json!({"action":"screenshot","target":{
+            "kind":"phone","device_id":"paired-android","package_name":"org.example.other"}});
+        assert!(registry.requires_confirmation(TOOL_NAME, &screenshot));
+        let wrong = run("other-app", screenshot).await;
+        assert!(wrong.is_error && !wrong.content.contains("fixture content"));
+        assert!(wrong.output_channels().attachments.is_empty());
+        assert_eq!(wrong.artifacts.unwrap()["code"], "phone_package_changed");
+        let wrong = run(
+            "other-device",
+            json!({"action":"observe","target":{
+            "kind":"phone","device_id":"other-device"}}),
+        )
+        .await;
+        assert!(wrong.is_error && !wrong.content.contains("fixture content"));
+        assert_eq!(wrong.artifacts.unwrap()["code"], "phone_target_mismatch");
+        let action = json!({"action":"set_text","target":target,"observation_id":observed["observationId"],
+            "node_id":2,"text":"private fixture input"});
+        assert!(registry.requires_confirmation(TOOL_NAME, &action));
+        let audit = crate::tool_argument_projection::audit_safe_arguments(TOOL_NAME, &action);
+        assert_eq!(audit["target"], target);
+        assert!(!audit.to_string().contains("private fixture input"));
+        assert_eq!(
+            route_receipt_str(TOOL_NAME, Some(&audit.to_string()))
+                .unwrap()
+                .tool_name,
+            "phone_control"
+        );
+        let sent = run("write", action.clone()).await;
+        assert!(sent.artifacts.unwrap()["result"]["actionReceiptId"].is_string());
+        assert!(run("write", action).await.is_error);
+        let stale = run(
+            "stale",
+            json!({"action":"tap","target":target,"observation_id":"fresh","x":12,"y":12}),
+        )
+        .await;
+        assert!(stale.is_error && !stale.content.contains("fixture content"));
+        assert!(stale.output_channels().attachments.is_empty());
+        let stale = stale.artifacts.unwrap();
+        assert_eq!(stale["code"], "phone_package_changed");
+        assert_eq!(stale["sideEffect"], "not_started");
+        assert_eq!(calls.lock().unwrap().len(), 6);
+        for invalid in [
+            json!({"action":"observe","target":{"kind":"phone"}}),
+            json!({"action":"click","node_id":2,"target":target}),
+            json!({"action":"click","node_id":2,"observation_id":" ","target":target}),
+            json!({"action":"observe","target":target,"device_id":"other"}),
+            json!({"action":"observe","target":{"kind":"browser","device_id":"paired-android"}}),
+        ] {
+            assert!(run("invalid", invalid).await.is_error);
+        }
+        assert_eq!(calls.lock().unwrap().len(), 6);
     }
 
     #[tokio::test]

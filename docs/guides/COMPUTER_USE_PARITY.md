@@ -77,3 +77,26 @@ cargo test --locked -p nexa-core --no-default-features --features desktop-contro
 ```
 
 Nexa still registers native window observation and input on Windows. A separate macOS or Linux adapter would need to supply target identity, exact capture scope and post-action evidence for the operations it advertises. The Wayland exact-window example above shows why access to the entire display cannot stand in for a grant to one window. [Platform adapter](../../crates/core/src/tools/computer_use_tool.rs) · [Paired screen grants](remote-access.md#paired-screens)
+
+## Browser pointer coordinates and hit verification
+
+On November 29, 2026, a Windows Edge fixture placed two buttons inside a translated, scaled modal on a page with 125% CSS zoom and 250 CSS pixels of scroll. The page recorded its own click target, coordinates, trust flag and click count. A separate SVG measurement projected the arrow path's first point into the viewport, and a screenshot checked pixels immediately inside that tip. The button center was (245.05, 156.05) in CSS pixels. [Executable fixture](../../apps/desktop/e2e/browser-agent-interaction-runtime.spec.ts)
+
+| Measurement | Before | After |
+| --- | --- | --- |
+| Painted arrow tip | (481.62, 314.93) | (245.05, 156.05) |
+| Portable DOM click received by the button | (0, 0), detail 0 | (245, 156), detail 1 |
+| Browser-delivered click received by the button | (245, 156), detail 1 | (245, 156), detail 1 |
+
+The runtime formerly positioned the arrow's outer box inside the dialog using viewport numbers. That applied the containing block's transform a second time. It also used the HTML activation method for an ordinary primary click, which supplies no pointer coordinates. The runtime now maps the arrow tip and ring center through the inverse SVG screen matrix. Both native and portable pointer preparation check which element is under the requested point. The portable click event carries the target document's client coordinates. Keyboard activation still follows its own event path. [Nexa runtime](../../apps/desktop/src-tauri/src/browser/interaction_runtime.js) · [SVG viewport transform](https://svgwg.org/svg2-draft/types.html#__svg__SVGGraphicsElement__getScreenCTM) · [HTML activation](https://html.spec.whatwg.org/multipage/interaction.html#dom-click)
+
+### Upstream implementations
+
+- cc-haha's Windows renderer subtracts the scaled arrow-tip offset from the requested screen point and centers the ripple there. Its macOS adapter posts mouse movement, then samples the operating system's pointer location. Its Linux mouse plan rounds the target once, moves there, and retains those coordinates for button release. [Windows hotspot](https://github.com/NanmiCoder/cc-haha/blob/b374c9ef2628844ce8d283eb38b6bc07972a2bab/native/agent-desktop/crates/windows/src/system/cursor_overlay/geometry.rs#L18-L36) · [macOS verification](https://github.com/NanmiCoder/cc-haha/blob/b374c9ef2628844ce8d283eb38b6bc07972a2bab/native/agent-desktop/crates/macos/src/input/mouse/mouse_move.rs#L15-L60) · [Linux click plan](https://github.com/NanmiCoder/cc-haha/blob/b374c9ef2628844ce8d283eb38b6bc07972a2bab/native/agent-desktop/crates/linux/src/input/mouse/pointer_plan.rs#L39-L64)
+- Cua implements a click-through, nonactivating Windows overlay with a dedicated render thread. Nexa's tab feedback uses its existing page presentation, capture exclusion and cancellation. It measures the SVG transform when it places the cursor or click ring. [Cua overlay](https://github.com/trycua/cua/blob/5274342fbf66ca2998325be5e900299406ca8650/libs/cua-driver/rust/crates/platform-windows/src/overlay.rs#L1-L20) · [Nexa presentation lifecycle](../../apps/desktop/src-tauri/src/browser/presentation.rs)
+
+### Native verification
+
+The WinForms fixture captured an isolated window, clicked a hover-sensitive panel, and read back its changed title and color. A second input selected a button through UI Automation, checked the new title and tested the system cursor against the button's screen bounds. [WinForms fixture](../../crates/core/src/tools/computer_use_tool/windows.rs)
+
+In a background WebView2 tab, the painted tip and button center both measured (42.6875, 22.3333). The button recorded one trusted click at (42, 22). In the foreground fixture, Control-wheel changed the device scale to 1.65. A fresh observation located the button at (42.4953, 22.5379), and it again received one trusted click at (42, 22). The fixture also read the physical Windows pointer position, the nested container's scroll offset and canvas drag events. Edge exercised the shared DOM input path used by the macOS and Linux WebViews. Native execution was verified on Windows with WinForms and WebView2. [WebView2 fixture](../../apps/desktop/src-tauri/src/browser/native_smoke.rs) · [Windows viewport conversion](../../apps/desktop/src-tauri/src/browser/system_pointer.rs)

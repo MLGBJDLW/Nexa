@@ -37,7 +37,7 @@ export async function shareFromSystemPicker(deviceId: string, signal: AbortSigna
     await video.play();
     signal.throwIfAborted();
     if (track?.readyState !== 'live') throw new Error('The selected screen is unavailable.');
-    await invoke('remote_screen_share_cmd', {deviceId, source, control: false, pickerEvents: new Channel(onmessage)});
+    return await invoke<{sessionId?: string}>('remote_screen_share_cmd', {deviceId, source, control: false, pickerEvents: new Channel(onmessage)});
   } catch (error) {
     dispose();
     throw error;

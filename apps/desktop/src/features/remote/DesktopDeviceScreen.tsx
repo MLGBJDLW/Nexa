@@ -7,7 +7,7 @@ import { useTranslation } from '../../i18n';
 import { DeviceScreen, type ScreenFrame } from './DeviceScreen';
 import { remoteButton, remoteField } from './remoteUi';
 import type { ScreenShareStatus } from './RemoteScreenStatus';
-export function DesktopDeviceScreen({ deviceId, connected }: {deviceId: string; connected: boolean}) {
+export function DesktopDeviceScreen({ deviceId, connected, phoneControlEnabled }: {deviceId: string; connected: boolean; phoneControlEnabled: boolean}) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const [view, setView] = useState<string | null>(null);
@@ -15,7 +15,7 @@ export function DesktopDeviceScreen({ deviceId, connected }: {deviceId: string; 
   const viewer = useRef(view); viewer.current = view;
   const [source, setSource] = useState('');
   const [control, setControl] = useState(false);
-  const [sharing, setSharing] = useState(false);
+  const [sharing, setSharing] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
   const change = useRef<AbortController | null>(null);
   const [error, setError] = useState('');
@@ -23,6 +23,9 @@ export function DesktopDeviceScreen({ deviceId, connected }: {deviceId: string; 
     opening.current++;
     if (viewer.current) void invoke('remote_phone_screen_stop_cmd', {sessionId:viewer.current});
   }, [deviceId]);
+  useEffect(() => {
+    if (!phoneControlEnabled) { opening.current++; setView(null); }
+  }, [phoneControlEnabled]);
   const windows = useDesktopWindows(expanded && connected);
   const monitors = useDesktopMonitors(expanded && connected);
   const systemPicker = isTauri() && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
@@ -41,16 +44,31 @@ export function DesktopDeviceScreen({ deviceId, connected }: {deviceId: string; 
   }, [deviceId, connected, expanded]);
   useEffect(() => {
     let disposed = false;
-    if (!connected) { opening.current++; setSharing(false); setView(null); return; }
-    const refresh = () => void invoke<ScreenShareStatus[]>('remote_screen_status_cmd').then(shares => {
-      const share = Array.isArray(shares) ? shares.find(share => share.deviceId === deviceId) : undefined;
-      if (!disposed) { setSharing(Boolean(share)); if (share) { setSource(share.source.startsWith('picker:') ? 'picker' : share.source); setControl(share.control); } }
-    }).catch(error => { if (!disposed) setError(String(error)); });
+    let revision = 0;
+    if (!connected) { opening.current++; setSharing(null); setView(null); return; }
+    const refresh = async () => {
+      const mine = ++revision;
+      try {
+        const shares = await invoke<ScreenShareStatus[]>('remote_screen_status_cmd');
+        if (disposed || mine !== revision) return;
+        const share = Array.isArray(shares) ? shares.find(share => share.deviceId === deviceId) : undefined;
+        setSharing(share?.sessionId ?? null);
+        if (share) {
+          setSource(share.source.startsWith('picker:') ? 'picker' : share.source);
+          setControl(share.control);
+        }
+      } catch (error) { if (!disposed && mine === revision) setError(String(error)); }
+    };
     refresh(); let unlisten: (() => void) | undefined;
     void listen('remote:screen-changed', refresh).then(stop => { if (disposed) stop(); else unlisten = stop; }).catch(() => {});
     return () => { disposed = true; unlisten?.(); };
   }, [connected, expanded, deviceId]);
-  const transport = useMemo(() => ({phone:true, frame: () => invoke<ScreenFrame>('remote_phone_screen_cmd', {sessionId:view, arguments:{action:'screenshot'}}), input: (arguments_: Record<string, unknown>) => invoke('remote_phone_screen_cmd', {sessionId:view, arguments: arguments_}), stop: () => invoke('remote_phone_screen_stop_cmd', {sessionId:view})}), [view]);
+  const transport = useMemo(() => ({
+    phone: true,
+    frame: (knownFrameId?: string) => invoke<ScreenFrame>('remote_phone_screen_cmd', {sessionId:view, arguments:{action:'screenshot', knownFrameId}}),
+    input: (arguments_: Record<string, unknown>) => invoke('remote_phone_screen_cmd', {sessionId:view, arguments: arguments_}),
+    stop: () => invoke('remote_phone_screen_stop_cmd', {sessionId:view}),
+  }), [view]);
   const togglePhone = async () => {
     const mine = ++opening.current;
     if (view) { await transport.stop(); setView(null); return; }
@@ -68,9 +86,9 @@ export function DesktopDeviceScreen({ deviceId, connected }: {deviceId: string; 
     setChanging(true);
     try {
       setError('');
-      if (start && selected === 'picker') await shareFromSystemPicker(deviceId, pending.signal);
-      else await invoke('remote_screen_share_cmd', {deviceId, source: start ? selected : null, control: windowSelected && control});
-      if (!pending.signal.aborted) setSharing(start);
+      const status = start && selected === 'picker' ? await shareFromSystemPicker(deviceId, pending.signal)
+        : await invoke<{sessionId?: string}>('remote_screen_share_cmd', {deviceId, source: start ? selected : null, sessionId: sharing, control: windowSelected && control});
+      if (!pending.signal.aborted) setSharing(status.sessionId ?? null);
     } catch (error) { if (!pending.signal.aborted) setError(String(error)); }
     finally {
       if (change.current === pending) { change.current = null; setChanging(false); }
@@ -80,17 +98,17 @@ export function DesktopDeviceScreen({ deviceId, connected }: {deviceId: string; 
     <button className={remoteButton} disabled={!connected} onClick={() => { if (expanded) { opening.current++; if (view) void transport.stop().catch(error => setError(String(error))); setView(null); } setExpanded(value => !value); }}>{t('remote.screenTitle')}</button>
     {expanded && <div className="space-y-3">
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
-      {!supported && windows.supported === false ? <p className="text-xs text-text-secondary">{t('remote.screenHostUnsupported')}</p> : <><label className="block space-y-2 text-xs"><span>{t('remote.screenShareSource')}</span><select className={remoteField} value={selected} onChange={event => { setSource(event.target.value); setControl(false); }} disabled={sharing || changing}>
+      {!supported && windows.supported === false ? <p className="text-xs text-text-secondary">{t('remote.screenHostUnsupported')}</p> : <><label className="block space-y-2 text-xs"><span>{t('remote.screenShareSource')}</span><select className={remoteField} value={selected} onChange={event => { setSource(event.target.value); setControl(false); }} disabled={Boolean(sharing) || changing}>
         {!selectedAvailable && <option value={selected} disabled>{t('remote.screenChooseSource')}</option>}
         {monitors.map((monitor, index) => <option key={monitor.id} value={`monitor:${monitor.id}`}>{t('live.screen')} {index + 1} · {monitor.width} × {monitor.height}</option>)}
         {windows.windows.map(window => <option key={window.id} value={window.id}>{window.title} · {window.appName}</option>)}
         {systemPicker && <option value="picker">{t('chat.shareWindow')}</option>}
       </select></label>
-      {windowSelected && <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={control} onChange={event => setControl(event.target.checked)} disabled={sharing || changing}/>{t('remote.screenControl')}</label>}</>}
+      {windowSelected && <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={control} onChange={event => setControl(event.target.checked)} disabled={Boolean(sharing) || changing}/>{t('remote.screenControl')}</label>}</>}
       <div className="flex flex-wrap gap-2">{(sharing || supported) && <button className={remoteButton} disabled={changing || (!sharing && !selectedAvailable)} onClick={() => void share(!sharing)}>{t(sharing ? 'remote.screenStop' : 'remote.screenShare')}</button>}
-      <button className={remoteButton} onClick={() => void togglePhone()}>{t('remote.screenViewPhone')}</button></div>
+      <button className={remoteButton} disabled={!phoneControlEnabled} onClick={() => void togglePhone()}>{t('remote.screenViewPhone')}</button></div>
       {sharing && connected && <p role="status" className="text-xs text-accent">{t('remote.screenSharing')}</p>}
-      {view && connected && <DeviceScreen transport={transport} onClose={() => setView(null)}/>}
+      {view && connected && phoneControlEnabled && <DeviceScreen transport={transport} onClose={() => setView(null)}/>}
     </div>}
   </div>;
 }

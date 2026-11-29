@@ -500,7 +500,7 @@ export function RemoteAccessPage() {
               >
                 {t('remote.revoke')}
               </button>
-              <DesktopDeviceScreen deviceId={device.id} connected={online.includes(device.id)}/>
+              <DesktopDeviceScreen deviceId={device.id} connected={online.includes(device.id)} phoneControlEnabled={Boolean(status?.phoneControlEnabledIds?.includes(device.id))}/>
             </div>
           ))}
         </section>

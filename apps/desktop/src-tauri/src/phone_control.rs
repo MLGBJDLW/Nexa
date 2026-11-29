@@ -31,16 +31,13 @@ impl PhoneControlHost for PairedPhoneHost {
             .filter(|id| !id.is_empty())
             .ok_or_else(|| {
                 CoreError::InvalidInput(
-                    "Select the exact deviceId from phone_control list_devices.".into(),
+                    "Select the exact Android device returned by list_devices.".into(),
                 )
             })?
             .to_owned();
         args.as_object_mut().unwrap().remove("deviceId");
         Ok(match server.control_phone(&device, args, cancel).await {
-            Ok(mut result) => {
-                result["deviceId"] = json!(device);
-                result
-            }
+            Ok(result) => result,
             Err(error) => {
                 json!({"code":"phone_control_unavailable","retryable":false,"deviceId":device,"message":error,"recovery":"Inspect device status and obtain a new observation before continuing. Do not replay a possibly completed action."})
             }

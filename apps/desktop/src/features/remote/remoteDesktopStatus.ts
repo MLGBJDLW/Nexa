@@ -7,6 +7,7 @@ export interface RemoteDesktopStatus {
   enabled: boolean;
   preparing: boolean;
   connectedDeviceIds: string[];
+  phoneControlEnabledIds?: string[];
   pairingDeviceId: string | null;
   manifest: RemoteManifest | null;
   devices: { id: string; name: string; createdAt: string }[];

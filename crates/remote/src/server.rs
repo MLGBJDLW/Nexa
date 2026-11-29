@@ -100,6 +100,12 @@ impl RemoteServer {
         json!({"devices":self.devices().into_iter().map(|device| json!({"id":device.id,"name":device.name,
             "connected":connected.contains(&device.id),"controlEnabled":self.device_control.enabled(&device.id)})).collect::<Vec<_>>()})
     }
+    pub fn phone_control_enabled_ids(&self) -> Vec<String> {
+        self.connected_device_ids()
+            .into_iter()
+            .filter(|owner| self.device_control.enabled(owner))
+            .collect()
+    }
     pub async fn control_phone(
         &self,
         owner: &str,
@@ -814,7 +820,9 @@ async fn socket_session(server: Arc<RemoteServer>, mut socket: WebSocket) {
                             if text=="ping" {Some(json!({"event":"connection:pong","payload":{}}))}
                             else if let Ok(hello) = serde_json::from_str::<PhoneControlHello>(&text) {
                                 if hello.r#type == "phoneControl" && hello.version == 1 {
-                                    server.device_control.enable(&device.id,&control_session,hello.enabled);
+                                    if server.device_control.enable(&device.id,&control_session,hello.enabled) {
+                                        server.host.phone_control_changed(&device.id,hello.enabled);
+                                    }
                                     Some(json!({"event":"connection:control","payload":{"enabled":server.device_control.enabled(&device.id)}}))
                                 } else {None}
                             }

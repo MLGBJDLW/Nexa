@@ -44,7 +44,7 @@ export function DesktopControlStatusPage() {
     catch (error) { setError(String(error)); }
     finally { setStopping(false); }
   };
-  return <div key={active.runId} className="nexa-control-status flex h-screen items-center gap-3 px-4 text-text-primary" data-testid="computer-use-status" data-waiting={active.phase === 'waiting'}>
+  return <div className="nexa-control-status flex h-screen items-center gap-3 px-4 text-text-primary" data-testid="computer-use-status" data-waiting={active.phase === 'waiting'}>
     <div className="nexa-control-bond" aria-hidden="true"><span className="nexa-control-aura" /><Logo size={38} decorative /></div>
     <div className="min-w-0 flex-1" role="status">
       <p className="text-xs font-semibold">Nexa</p>

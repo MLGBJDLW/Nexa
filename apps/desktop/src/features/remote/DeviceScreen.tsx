@@ -4,12 +4,18 @@ import { useTranslation } from '../../i18n';
 import { remoteButton, remoteField } from './remoteUi';
 
 export interface ScreenFrame {
+  active?: boolean; sessionId?: string; frameId?: string; unchanged?: boolean;
   observationId?: string; windowId?: number; packageName?: string; title?: string; controlAvailable?: boolean;
   image?: { base64: string; mimeType: string; width: number; height: number };
   nodes?: { nodeId: number; focused: boolean; editable: boolean; scrollable: boolean }[];
   code?: string; message?: string;
 }
-export interface ScreenTransport { phone?: boolean; frame(): Promise<ScreenFrame>; input(value: Record<string, unknown>): Promise<unknown>; stop?(): Promise<unknown> }
+export interface ScreenTransport {
+  phone?: boolean;
+  frame(knownFrameId?: string): Promise<ScreenFrame>;
+  input(value: Record<string, unknown>, sessionId?: string): Promise<unknown>;
+  stop?(sessionId?: string): Promise<unknown>;
+}
 
 /** One frame in flight, no background backlog and no automatic input replay. */
 export function DeviceScreen({ transport, onClose }: { transport: ScreenTransport; onClose?: () => void }) {
@@ -22,6 +28,7 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
   const [captureError, setCaptureError] = useState('');
   const [fresh, setFresh] = useState(false);
   const [acting, setActing] = useState(false);
+  const [receipt, setReceipt] = useState('');
   const [zoom, setZoom] = useState(1);
   const working = useRef(false);
   const capturing = useRef<Promise<ScreenFrame> | null>(null);
@@ -29,65 +36,108 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
   const captureValid = useRef(false);
   const pointer = useRef({x:0,y:0});
   const scrollTarget = useRef({x:0.5,y:0.5});
-  const current = useRef(frame); current.current = frame;
+  const current = useRef(frame);
+  const inputEpoch = useRef(0);
   const generation = useRef(0);
   const refresh = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
     setFrame(null); setControl(false); setText(''); setError(''); setCaptureError(''); setFresh(false); setActing(false); setActive(true); setZoom(1);
-    current.current = null; captureValid.current = false;
+    current.current = null; captureValid.current = false; setReceipt('');
     scrollTarget.current = {x:0.5,y:0.5};
   }, [transport]);
   useEffect(() => {
     const mine = ++generation.current;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let delay = 1000;
+    let visibilityEpoch = 0;
+    const schedule = () => {
+      clearTimeout(timer);
+      if (mine === generation.current && active && document.visibilityState === 'visible') timer = setTimeout(capture, delay);
+    };
     const capture = async () => {
       clearTimeout(timer);
-      if (mine !== generation.current || !active) return;
-      if (!working.current && !inputPending.current && document.visibilityState === 'visible') {
-        working.current = true;
-        try {
-          const next = await (capturing.current = transport.frame());
-          if (mine !== generation.current) return;
-          if (!next.image) throw new Error(next.message || t('remote.screenUnavailable'));
-          if (next.controlAvailable === false) setControl(false);
-          setFrame(next); setCaptureError(''); setFresh(true); captureValid.current = true;
-        } catch (error) { if (mine === generation.current) { setCaptureError(String(error)); setFresh(false); captureValid.current = false; } }
-        finally { working.current = false; capturing.current = null; }
+      if (mine !== generation.current || !active || document.visibilityState !== 'visible') return;
+      if (working.current || inputPending.current) { schedule(); return; }
+      working.current = true;
+      const before = current.current;
+      const visibility = visibilityEpoch;
+      try {
+        const next = await (capturing.current = transport.frame(before?.frameId));
+        if (mine !== generation.current || visibility !== visibilityEpoch) return;
+        const replaced = before?.sessionId !== next.sessionId;
+        if (replaced || next.active === false || next.controlAvailable === false) {
+          inputEpoch.current++;
+          setControl(false);
+          if (replaced || next.active === false) { setText(''); setError(''); setReceipt(''); }
+        }
+        if (next.active === false) {
+          current.current = null; setFrame(null); captureValid.current = false; setFresh(false); setCaptureError('');
+          delay = 5000;
+          return;
+        }
+        const image = next.unchanged && !replaced && next.frameId && next.frameId === before?.frameId ? before.image : next.image;
+        if (!image) {
+          current.current = null; setFrame(null);
+          throw new Error(next.message || t('remote.screenUnavailable'));
+        }
+        const received = {...next, image};
+        current.current = received; setFrame(received); setCaptureError(''); setFresh(true); captureValid.current = true;
+        delay = next.unchanged ? Math.min(delay + 500, 3000) : 1000;
+      } catch (error) {
+        if (mine === generation.current && visibility === visibilityEpoch) {
+          setCaptureError(String(error)); setFresh(false); captureValid.current = false;
+          delay = Math.min(delay * 2, 8000);
+        }
+      } finally {
+        working.current = false; capturing.current = null; schedule();
       }
-      if (mine === generation.current) timer = setTimeout(capture, 1000);
     };
     refresh.current = capture;
-    const visible = () => { if (document.visibilityState === 'visible') void capture(); };
+    const visible = () => {
+      visibilityEpoch++; inputEpoch.current++; captureValid.current = false; setFresh(false); clearTimeout(timer);
+      if (document.visibilityState === 'visible') { delay = 1000; void capture(); }
+    };
     document.addEventListener('visibilitychange', visible);
     void capture();
     return () => { generation.current++; clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
   }, [transport, active, t]);
   const send = async (action: string, values: Record<string, unknown> = {}) => {
-    const observed = current.current;
-    if (!control || !active || !observed?.observationId || observed.controlAvailable === false || !fresh) return;
+    const observed = frame;
+    if (!control || !active || !observed?.observationId || observed.controlAvailable === false || !fresh || !captureValid.current || document.visibilityState !== 'visible') return;
     if (inputPending.current) { setError(t('remote.screenBusy')); return; }
-    inputPending.current = true; setActing(true); setError('');
+    inputPending.current = true; setActing(true); setError(''); setReceipt('');
     const mine = generation.current;
+    const epoch = inputEpoch.current;
     try {
       // Give a human action priority over the next capture, preserving the
       // observation the user clicked. Never drop clicks during a slow frame.
       await capturing.current?.catch(() => {});
-      if (mine !== generation.current || !captureValid.current) return;
+      if (mine !== generation.current || epoch !== inputEpoch.current || !captureValid.current || document.visibilityState !== 'visible') return;
       working.current = true;
       const result = await transport.input(transport.phone
         ? { action, observationId: observed.observationId, packageName: observed.packageName, ...values }
-        : { action, observation_id: observed.observationId, window_id: observed.windowId, ...values });
+        : { action, observation_id: observed.observationId, window_id: observed.windowId, ...values }, observed.sessionId);
       if (result && typeof result === 'object' && 'code' in result) throw new Error(String((result as ScreenFrame).message || (result as ScreenFrame).code));
-      if (mine === generation.current && (action === 'type_text' || action === 'set_text')) setText('');
-    } catch (error) { if (mine === generation.current) setError(String(error)); }
-    finally { working.current = false; inputPending.current = false; if (mine === generation.current) { setActing(false); void refresh.current(); } }
+      if (mine !== generation.current || epoch !== inputEpoch.current) return;
+      if (result && typeof result === 'object' && 'accepted' in result) {
+        if (!result.accepted) throw new Error(t('deliveryStatus' in result && result.deliveryStatus === 'not_committed' ? 'remote.screenInputNotSent' : 'remote.screenInputUncertain'));
+        setReceipt(t('verified' in result && result.verified ? 'remote.screenInputVerified' : 'remote.screenInputDelivered'));
+      }
+      if (action === 'type_text' || action === 'set_text') setText(draft => draft === values.text ? '' : draft);
+    } catch (error) { if (mine === generation.current && epoch === inputEpoch.current) setError(String(error)); }
+    finally { working.current = false; inputPending.current = false; if (mine === generation.current) { captureValid.current = false; setFresh(false); setActing(false); void refresh.current(); } }
   };
   const scrollDesktop = (direction: number) => {
     const image = current.current?.image;
     if (!image) return;
     void send('scroll', {scroll_y: direction * 3, x: Math.min(image.width - 1, scrollTarget.current.x * image.width), y: Math.min(image.height - 1, scrollTarget.current.y * image.height)});
   };
-  const stop = () => { generation.current++; setActive(false); setControl(false); setFrame(null); void transport.stop?.().catch(error => setError(String(error))); onClose?.(); };
+  const stop = async () => {
+    generation.current++; inputEpoch.current++; captureValid.current = false;
+    setActive(false); setFresh(false); setControl(false);
+    try { await transport.stop?.(frame?.sessionId); setFrame(null); onClose?.(); }
+    catch (error) { setError(String(error)); }
+  };
   const scrollNode = frame?.nodes?.find(node => node.scrollable)?.nodeId;
   const editor = frame?.nodes?.find(node => node.focused && node.editable)?.nodeId;
   const button = `${remoteButton} min-h-11 min-w-11`;
@@ -98,8 +148,9 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
       <button className={button} onClick={() => setZoom(value => value === 1 ? 2 : 1)} aria-label={t('remote.screenZoom')}>{zoom}×</button>
       <button className={button} onClick={stop} aria-label={t('remote.screenStop')}><X size={16}/></button>
     </div>
-    <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={control} onChange={event => setControl(event.target.checked)} disabled={!active || !fresh || frame?.controlAvailable === false}/>{t('remote.screenControl')}</label>
+    <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={control} onChange={event => { inputEpoch.current++; setControl(event.target.checked); }} disabled={!active || !fresh || !frame?.observationId || frame.controlAvailable === false}/>{t('remote.screenControl')}</label>
     {(error || captureError) && <p role="alert" className="break-words text-xs text-danger">{error || captureError}</p>}
+    {receipt && !error && <p role="status" className="text-xs text-text-secondary">{receipt}</p>}
     <div className={`relative min-h-40 max-h-[65dvh] overflow-auto rounded-lg bg-black ${acting ? 'ring-2 ring-accent' : ''}`}>
       <div className={`grid min-h-40 min-w-full place-items-center ${zoom === 1 ? 'w-full' : 'w-max'}`}>
       {frame?.image ? <img alt={t('remote.screenTitle')} draggable={false} src={`data:${frame.image.mimeType};base64,${frame.image.base64}`}
