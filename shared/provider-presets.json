@@ -15243,9 +15243,12 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-11-29",
         "documentationRef": "https://openrouter.ai/qwen/qwen3-235b-a22b-thinking-2507",
-        "maxOutputTokens": 16384
+        "maxOutputTokens": 16384,
+        "status": "removed",
+        "recommended": false,
+        "deprecationDate": "2026-11-27"
       },
       {
         "id": "z-ai/glm-4-32b",
@@ -15486,11 +15489,12 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-28",
-        "documentationRef": "https://openrouter.ai/api/v1/models/moonshotai/kimi-k2/endpoints",
+        "lastVerifiedAt": "2026-11-29",
+        "documentationRef": "https://openrouter.ai/moonshotai/kimi-k2",
         "maxOutputTokens": 98304,
-        "status": "active",
-        "recommended": false
+        "status": "removed",
+        "recommended": false,
+        "deprecationDate": "2026-11-29"
       },
       {
         "id": "mistralai/devstral-medium",
@@ -28210,7 +28214,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-11-29",
         "releaseDate": "2026-10-17",
         "inputModalities": [
           "text",
@@ -28221,8 +28225,8 @@
         ],
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "contextTokens": 1000000,
-        "maxOutputTokens": 384000,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 393216,
         "maxImages": 600,
         "maxInputBytes": 50331648,
         "capabilities": {
@@ -28241,7 +28245,7 @@
             }
           }
         },
-        "documentationRef": "https://api-docs.deepseek.com/quick_start/pricing/",
+        "documentationRef": "https://api-docs.deepseek.com/api/list-models/",
         "nativeWebSearch": {
           "dialect": "deepSeekResponses",
           "supportsDomains": false,
@@ -28266,7 +28270,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-11-29",
         "releaseDate": "2026-08-13",
         "inputModalities": [
           "text"
@@ -28276,8 +28280,8 @@
         ],
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "contextTokens": 1000000,
-        "maxOutputTokens": 384000,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 393216,
         "capabilities": {
           "vision": false,
           "promptCache": true,
@@ -28294,7 +28298,7 @@
             }
           }
         },
-        "documentationRef": "https://api-docs.deepseek.com/quick_start/pricing/",
+        "documentationRef": "https://api-docs.deepseek.com/api/list-models/",
         "nativeWebSearch": {
           "dialect": "deepSeekResponses",
           "supportsDomains": false,
@@ -28319,7 +28323,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-19",
+        "lastVerifiedAt": "2026-11-29",
         "releaseDate": "2026-07-31",
         "inputModalities": [
           "text",
@@ -28330,8 +28334,8 @@
         ],
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "contextTokens": 1000000,
-        "maxOutputTokens": 384000,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 393216,
         "capabilities": {
           "vision": true,
           "promptCache": true,
@@ -28367,7 +28371,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-19",
+        "lastVerifiedAt": "2026-11-29",
         "releaseDate": "2026-08-21",
         "inputModalities": [
           "text",
@@ -28378,8 +28382,8 @@
         ],
         "supportsTools": true,
         "supportsStructuredOutput": true,
-        "contextTokens": 1000000,
-        "maxOutputTokens": 384000,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 393216,
         "maxImages": 600,
         "maxInputBytes": 50331648,
         "capabilities": {

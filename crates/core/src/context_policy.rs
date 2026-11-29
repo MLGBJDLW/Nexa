@@ -257,10 +257,10 @@ mod tests {
             }))
             .unwrap();
         let automatic = policy_snapshot(&db, &config).unwrap();
-        assert_eq!(automatic.model_limit, Some(1_000_000));
-        assert_eq!(automatic.response_token_limit, 384_000);
+        assert_eq!(automatic.model_limit, Some(1_048_576));
+        assert_eq!(automatic.response_token_limit, 393_216);
         assert_eq!(automatic.response_reserve, 32_768);
-        assert_eq!(automatic.trigger_tokens, Some(863_136));
+        assert_eq!(automatic.trigger_tokens, Some(906_854));
         assert!(automatic.response_reserve_is_automatic);
 
         config.max_tokens = Some(120_000);

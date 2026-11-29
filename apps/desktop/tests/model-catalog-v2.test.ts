@@ -443,8 +443,8 @@ function testGlm53AndDeepSeekCurrentModelsExposeOfficialCapabilities(): void {
   ]) {
     const candidate = deepseekModels.find(model => model.id === id);
     assert(candidate, `${id} should be present in the official DeepSeek catalog`);
-    assertEqual(candidate.descriptor.limits.contextTokens, 1_000_000, `${id} context`);
-    assertEqual(candidate.descriptor.limits.maxOutputTokens, 384_000, `${id} output`);
+    assertEqual(candidate.descriptor.limits.contextTokens, 1_048_576, `${id} context`);
+    assertEqual(candidate.descriptor.limits.maxOutputTokens, 393_216, `${id} output`);
     assertEqual(candidate.descriptor.capabilities.toolCalling, true, `${id} tools`);
     assertEqual(candidate.descriptor.capabilities.structuredOutput, true, `${id} JSON`);
     assertEqual(

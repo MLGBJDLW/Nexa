@@ -1,4 +1,4 @@
-//! Account-scoped metadata for OpenAI and OpenRouter catalogs.
+//! Account-scoped metadata for OpenAI-compatible model catalogs.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -30,7 +30,7 @@ pub(super) struct ModelEntry {
     supported_parameters: Option<Vec<String>>,
     architecture: Option<Architecture>,
     context_length: Option<u64>,
-    top_provider: Option<TopProvider>,
+    max_output_tokens: Option<u64>,
     reasoning: Option<Reasoning>,
     endpoints: Option<Vec<String>>,
     operation: Option<String>,
@@ -46,7 +46,13 @@ struct RawModelEntry {
 }
 
 impl From<RawModelEntry> for ModelEntry {
-    fn from(mut raw: RawModelEntry) -> Self {
+    fn from(raw: RawModelEntry) -> Self {
+        raw.into_model(false)
+    }
+}
+
+impl RawModelEntry {
+    fn into_model(mut self, native_deepseek: bool) -> ModelEntry {
         fn take<T: serde::de::DeserializeOwned>(
             fields: &mut serde_json::Map<String, serde_json::Value>,
             key: &str,
@@ -55,24 +61,43 @@ impl From<RawModelEntry> for ModelEntry {
         }
         // OpenAI-compatible vendors add differently shaped optional metadata.
         // Keep valid IDs when an optional field uses an unfamiliar schema.
-        Self {
-            id: raw.id,
-            name: take(&mut raw.fields, "name"),
-            supported_parameters: take(&mut raw.fields, "supported_parameters"),
-            architecture: take(&mut raw.fields, "architecture").or_else(|| {
+        let fields = &mut self.fields;
+        let (context_length, max_output_tokens, reasoning) = if native_deepseek {
+            let effort: Option<DeepSeekEffort> = take(fields, "effort");
+            (
+                take(fields, "context_window"),
+                take(fields, "max_output_tokens"),
+                effort.map(|effort| Reasoning {
+                    supported_efforts: effort.supported_levels,
+                    default_effort: effort.default_level,
+                    ..Reasoning::default()
+                }),
+            )
+        } else {
+            let top: Option<TopProvider> = take(fields, "top_provider");
+            (
+                take(fields, "context_length"),
+                top.and_then(|top| top.max_completion_tokens),
+                take(fields, "reasoning"),
+            )
+        };
+        ModelEntry {
+            id: self.id,
+            name: take(fields, "name"),
+            supported_parameters: take(fields, "supported_parameters"),
+            architecture: take(fields, "architecture").or_else(|| {
                 Some(Architecture {
-                    input_modalities: take(&mut raw.fields, "input_modalities"),
-                    output_modalities: take(&mut raw.fields, "output_modalities"),
+                    input_modalities: take(fields, "input_modalities"),
+                    output_modalities: take(fields, "output_modalities"),
                 })
             }),
-            context_length: take(&mut raw.fields, "context_length"),
-            top_provider: take(&mut raw.fields, "top_provider"),
-            reasoning: take(&mut raw.fields, "reasoning"),
-            endpoints: take(&mut raw.fields, "endpoints"),
-            operation: take(&mut raw.fields, "type"),
-            shutdown_date: take(&mut raw.fields, "shutdown_date"),
-            completion_chat: raw
-                .fields
+            context_length,
+            max_output_tokens,
+            reasoning,
+            endpoints: take(fields, "endpoints"),
+            operation: take(fields, "type"),
+            shutdown_date: take(fields, "shutdown_date"),
+            completion_chat: fields
                 .get("capabilities")
                 .and_then(|caps| caps.get("completion_chat"))
                 .and_then(|chat| chat.as_bool()),
@@ -93,12 +118,18 @@ fn known_modalities(values: &[String]) -> Vec<ModelModality> {
         .collect()
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 struct TopProvider {
     max_completion_tokens: Option<u64>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
+struct DeepSeekEffort {
+    supported_levels: Option<Vec<String>>,
+    default_level: Option<String>,
+}
+
+#[derive(Clone, Default, Deserialize)]
 struct Reasoning {
     mandatory: Option<bool>,
     default_enabled: Option<bool>,
@@ -108,8 +139,8 @@ struct Reasoning {
 }
 
 #[derive(Deserialize)]
-pub(super) struct ModelsResponse {
-    pub data: Vec<ModelEntry>,
+struct ModelsResponse<T = ModelEntry> {
+    data: Vec<T>,
     #[serde(default)]
     links: Links,
     total_count: Option<usize>,
@@ -222,6 +253,18 @@ impl ModelEntry {
 }
 
 impl OpenAiProvider {
+    fn uses_native_deepseek_catalog(&self) -> bool {
+        self.config.provider_type == super::super::ProviderType::DeepSeek
+            && super::super::provider_boundary::is_deepseek_public_endpoint(
+                self.config.provider_type,
+                self.config.base_url.as_deref(),
+            )
+    }
+
+    pub(super) fn uses_live_capability_catalog(&self) -> bool {
+        is_openrouter_config(&self.config) || self.uses_native_deepseek_catalog()
+    }
+
     pub(super) fn uses_native_openai_catalog(&self) -> bool {
         self.config.provider_type == super::super::ProviderType::OpenAi
             && super::super::provider_boundary::is_openai_public_endpoint(
@@ -240,6 +283,7 @@ impl OpenAiProvider {
             let mut seen = HashSet::new();
             let mut rows = Vec::new();
             let mut total = None;
+            let native_deepseek = self.uses_native_deepseek_catalog();
             loop {
                 if url.origin() != initial.origin()
                     || !url.username().is_empty()
@@ -272,13 +316,18 @@ impl OpenAiProvider {
                         "Model catalog redirected to another origin".into(),
                     ));
                 }
-                let page: ModelsResponse = response.json().await.map_err(|error| {
-                    CoreError::Llm(format!(
-                        "Invalid model catalog: {}",
-                        super::super::transport::describe_http_error(&error)
-                    ))
-                })?;
-                rows.extend(page.data);
+                let page: ModelsResponse<RawModelEntry> =
+                    response.json().await.map_err(|error| {
+                        CoreError::Llm(format!(
+                            "Invalid model catalog: {}",
+                            super::super::transport::describe_http_error(&error)
+                        ))
+                    })?;
+                rows.extend(
+                    page.data
+                        .into_iter()
+                        .map(|row| row.into_model(native_deepseek)),
+                );
                 total = page.total_count.or(total);
                 let Some(next) = page.links.next.filter(|next| !next.is_empty()) else {
                     break;
@@ -302,8 +351,10 @@ impl OpenAiProvider {
         .map_err(|_| CoreError::Llm("Model discovery timed out".into()))?
     }
 
-    pub(super) async fn openrouter_catalog_snapshot(&self) -> Option<ProviderModelCatalogSnapshot> {
-        if !is_openrouter_config(&self.config) {
+    pub(super) async fn live_capability_catalog_snapshot(
+        &self,
+    ) -> Option<ProviderModelCatalogSnapshot> {
+        if !self.uses_live_capability_catalog() {
             return None;
         }
         Some(self.cached_catalog_snapshot(None).await)
@@ -423,7 +474,8 @@ fn snapshot_from_models(
                     .supported_efforts
                     .as_ref()
                     .is_some_and(|efforts| !efforts.is_empty())
-                || (reasoning_parameters.is_none() && reasoning.default_enabled.is_some())
+                || (reasoning_parameters.is_none()
+                    && (reasoning.default_enabled.is_some() || reasoning.default_effort.is_some()))
         });
         if let Some(parameters) = &model.supported_parameters {
             descriptor.capabilities.tool_calling =
@@ -438,12 +490,7 @@ fn snapshot_from_models(
         if let Some(context) = model.context_length.filter(|context| *context > 0) {
             descriptor.limits.context_tokens = Some(context);
         }
-        if let Some(output) = model
-            .top_provider
-            .as_ref()
-            .and_then(|provider| provider.max_completion_tokens)
-            .filter(|output| *output > 0)
-        {
+        if let Some(output) = model.max_output_tokens.filter(|output| *output > 0) {
             descriptor.limits.max_output_tokens = Some(output);
         }
         if let Some(reasoning) = model
@@ -635,6 +682,46 @@ mod tests {
             .unwrap();
         assert_eq!(entry.supports_tools, Some(true));
         assert_eq!(entry.reasoning_efforts, ["low", "high"]);
+    }
+
+    #[test]
+    fn deepseek_catalog_reads_declared_limits_and_effort_on_the_direct_endpoint() {
+        let raw = serde_json::json!({
+            "id": "deepseek-future", "name": "Future Flash",
+            "context_window": 1048576, "max_output_tokens": 393216,
+            "input_modalities": ["text", "image"], "output_modalities": ["text"],
+            "effort": {"supported_levels": ["low", "high", "max"], "default_level": "high"}
+        });
+        let mut direct = provider();
+        direct.config.provider_type = ProviderType::DeepSeek;
+        direct.config.base_url = None;
+        assert_eq!(direct.base_url(), "https://api.deepseek.com/v1");
+        assert!(direct.uses_live_capability_catalog());
+        let decode = |provider: &OpenAiProvider| {
+            let row: RawModelEntry = serde_json::from_value(raw.clone()).unwrap();
+            row.into_model(provider.uses_native_deepseek_catalog())
+        };
+        let models = [decode(&direct)];
+        let snapshot = snapshot_from_models(&direct, Some(&models), None, None);
+        let entry = snapshot
+            .descriptors
+            .iter()
+            .find(|m| m.id == "deepseek-future")
+            .unwrap();
+        assert_eq!(entry.limits.context_tokens, Some(1_048_576));
+        assert_eq!(entry.limits.max_output_tokens, Some(393_216));
+        assert!(entry.capabilities.vision);
+        let effort = entry.capabilities.reasoning.as_ref().unwrap();
+        assert_eq!(effort.effort_levels, ["low", "high", "max"]);
+        assert_eq!(effort.default_effort.as_deref(), Some("high"));
+        assert!(effort.thinking_budget.is_none());
+
+        direct.config.base_url = Some("https://private.example/v1".into());
+        assert!(!direct.uses_live_capability_catalog());
+        let private = decode(&direct);
+        assert!(private.context_length.is_none());
+        assert!(private.max_output_tokens.is_none());
+        assert!(private.reasoning.is_none());
     }
 
     #[test]
@@ -843,8 +930,8 @@ mod tests {
             }
         });
         let (first, concurrent) = tokio::join!(
-            provider.openrouter_catalog_snapshot(),
-            provider.openrouter_catalog_snapshot()
+            provider.live_capability_catalog_snapshot(),
+            provider.live_capability_catalog_snapshot()
         );
         let first = first.unwrap();
         assert!(first.live_discovery_succeeded);
@@ -855,14 +942,14 @@ mod tests {
             .any(|model| model.id == "catalog-page-two" && model.capabilities.tool_calling));
         let cache = account_cache(&provider);
         cache.lock().await.checked_at = Some(Instant::now() - CATALOG_TTL);
-        let stale = provider.openrouter_catalog_snapshot().await.unwrap();
+        let stale = provider.live_capability_catalog_snapshot().await.unwrap();
         assert!(!stale.live_discovery_succeeded);
         assert_eq!(stale.refreshed_at, first.refreshed_at);
         assert!(stale
             .descriptors
             .iter()
             .any(|model| model.id == "catalog-page-two"));
-        let cooldown = provider.openrouter_catalog_snapshot().await.unwrap();
+        let cooldown = provider.live_capability_catalog_snapshot().await.unwrap();
         assert!(!cooldown.live_discovery_succeeded);
         server.await.unwrap();
         provider.config.api_key = Some("different-catalog-account".into());

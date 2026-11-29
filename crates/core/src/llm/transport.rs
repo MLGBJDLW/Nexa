@@ -475,9 +475,9 @@ fn is_h2_stream_reset(message: &str) -> bool {
         || normalized.contains("h2") && normalized.contains("stream reset")
 }
 
-fn default_endpoint(provider_type: ProviderType) -> &'static str {
+pub(super) fn default_endpoint(provider_type: ProviderType) -> &'static str {
     match provider_type {
-        ProviderType::OpenAi | ProviderType::AzureOpenAi => "https://api.openai.com/v1",
+        ProviderType::OpenAi => "https://api.openai.com/v1",
         ProviderType::OpenRouter => "https://openrouter.ai/api/v1",
         ProviderType::Anthropic => "https://api.anthropic.com/v1",
         ProviderType::Google => "https://generativelanguage.googleapis.com/v1beta",
@@ -495,7 +495,7 @@ fn default_endpoint(provider_type: ProviderType) -> &'static str {
         ProviderType::Doubao => "https://ark.cn-beijing.volces.com/api/v3",
         ProviderType::Yi => "https://api.lingyiwanwu.com/v1",
         ProviderType::Baichuan => "https://api.baichuan-ai.com/v1",
-        ProviderType::Custom => "custom://endpoint",
+        ProviderType::AzureOpenAi | ProviderType::Custom => "custom://endpoint",
         ProviderType::GithubCopilotApi => super::copilot::DEFAULT_BASE_URL,
     }
 }

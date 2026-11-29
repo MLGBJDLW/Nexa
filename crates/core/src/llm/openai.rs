@@ -38,6 +38,7 @@ mod responses_input;
 use responses_input::responses_input_items;
 mod model_discovery;
 
+#[cfg(test)]
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_TIMEOUT_SECS: u64 = 600;
 
@@ -3176,7 +3177,10 @@ impl OpenAiProvider {
     }
 
     fn base_url(&self) -> &str {
-        self.config.base_url.as_deref().unwrap_or(DEFAULT_BASE_URL)
+        self.config
+            .base_url
+            .as_deref()
+            .unwrap_or_else(|| super::transport::default_endpoint(self.config.provider_type))
     }
 
     fn api_key(&self) -> Result<&str, CoreError> {
@@ -3617,14 +3621,14 @@ impl LlmProvider for OpenAiProvider {
     async fn model_catalog_snapshot(
         &self,
     ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
-        Ok(self.openrouter_catalog_snapshot().await)
+        Ok(self.live_capability_catalog_snapshot().await)
     }
 
     async fn discover_picker_catalog(
         &self,
         verified_model: Option<&str>,
     ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
-        if self.uses_native_openai_catalog() || is_openrouter_config(&self.config) {
+        if self.uses_native_openai_catalog() || self.uses_live_capability_catalog() {
             return Ok(Some(self.cached_catalog_snapshot(verified_model).await));
         }
         Ok(None)
