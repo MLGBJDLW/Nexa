@@ -128,6 +128,57 @@ test('Tab cursor yields to nested capture scopes and is removed on cancellation'
   expect((await page.screenshot()).equals(baseline)).toBe(true);
 });
 
+test('WebView click coordinates and painted hotspot agree inside a zoomed modal after scrolling', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 760, height: 540 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setContent(`<style>html{zoom:1.25} body{height:1800px} dialog{position:fixed;margin:0;inset:64px auto auto 94px;transform:translate(18px,12px) scale(1.1);transform-origin:0 0} button{width:116px;height:52px}</style>
+    <dialog><button id="target">Confirm</button><button>Nearby</button></dialog>
+    <script>scrollTo(0,250);document.querySelector('dialog').showModal();window.hits=[];
+      document.addEventListener('click',e=>window.hits.push({id:e.target.id,x:e.clientX,y:e.clientY,trusted:e.isTrusted,detail:e.detail}));</script>`);
+  await page.addScriptTag({ content: runtimeSource });
+  const observation = await observe(page);
+  const target = observation.elements.find(e => e.name === 'Confirm')!;
+  const clip = { x: Math.floor(target.bounds.x + target.bounds.width / 2) + 2, y: Math.floor(target.bounds.y + target.bounds.height / 2) + 4, width: 4, height: 6 };
+  const baseline = await page.screenshot({ clip });
+  const input = { ...actionInput(observation, 'click', target.ref), presentationId: 'zoomed-modal', showCursor: true };
+  const geometry = await page.evaluate(input => {
+    const bridge = (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__;
+    bridge.previewAction(input);
+    const prepared = bridge.prepareNativePointer(input);
+    const tip = document.querySelector<SVGPathElement>('[data-nexa-agent-cursor] path')!;
+    const painted = tip.getPointAtLength(0).matrixTransform(tip.getScreenCTM()!);
+    return { x: prepared.bounds.x + prepared.bounds.width / 2, y: prepared.bounds.y + prepared.bounds.height / 2, painted: { x: painted.x, y: painted.y }, scroll: scrollY };
+  }, input);
+  expect(geometry.scroll).toBeGreaterThan(0);
+  const paintedPixels = await page.screenshot({ clip });
+  expect(paintedPixels.equals(baseline)).toBe(false);
+  await testInfo.attach('pixels-next-to-arrow-tip.png', { body: paintedPixels, contentType: 'image/png' });
+  // The button logs browser-delivered and portable DOM clicks independently.
+  const pulse = await page.evaluate(input => {
+    (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.act(input);
+    const circle = document.querySelector<SVGCircleElement>('[data-nexa-agent-click] circle')!;
+    const center = new DOMPoint(circle.cx.baseVal.value, circle.cy.baseVal.value).matrixTransform(circle.getScreenCTM()!);
+    return { x: center.x, y: center.y };
+  }, input);
+  await page.mouse.click(geometry.x, geometry.y);
+  const hits = await page.evaluate(() => (window as unknown as { hits: Array<{id:string;x:number;y:number;trusted:boolean;detail:number}> }).hits);
+  expect(hits.map(event => [event.id, event.trusted, event.detail])).toEqual([['target', false, 1], ['target', true, 1]]);
+  for (const point of [geometry.painted, pulse, ...hits]) {
+    expect(Math.abs(point.x - geometry.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(point.y - geometry.y)).toBeLessThanOrEqual(1);
+  }
+});
+
+test('Portable DOM click rechecks the visible hit target before activation', async ({ page }) => {
+  await page.setContent('<button onclick="this.value=\'sent\'">Covered action</button><div style="position:fixed;inset:0"></div>');
+  await page.addScriptTag({ content: runtimeSource });
+  const observation = await observe(page);
+  const input = actionInput(observation, 'click', observation.elements.find(e => e.name === 'Covered action')!.ref);
+  await expect(page.evaluate(input => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.act(input), input))
+    .rejects.toThrow('covered by another element');
+  expect(await page.locator('button').evaluate(button => (button as HTMLButtonElement).value)).toBe('');
+});
+
 test('WebView shows the agent travelling to the next target before committing input', async ({ page }) => {
   await page.setContent('<button>First</button><button style="margin-left:550px">Second</button>');
   await page.addScriptTag({ content: runtimeSource });

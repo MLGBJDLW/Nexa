@@ -80,7 +80,7 @@ fn run_html_pointer_fixture(foreground: bool) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("index.html");
     std::fs::write(&path, r#"<!doctype html><title>Preview continuity</title>
-      <button onclick="window.fixtureClicks=(window.fixtureClicks||0)+1;const cursor=document.querySelector('[data-nexa-agent-cursor]');window.fixtureClick={x:event.clientX,y:event.clientY,trusted:event.isTrusted,ctrl:event.ctrlKey,shift:event.shiftKey,cursorVisible:!!cursor&&getComputedStyle(cursor).visibility==='visible'};document.querySelector('output').textContent='clicked once'">Continue</button><output>ready</output>
+      <button onclick="window.fixtureClicks=(window.fixtureClicks||0)+1;const cursor=document.querySelector('[data-nexa-agent-cursor]'),path=cursor?.querySelector('path'),tip=path?.getPointAtLength(0).matrixTransform(path.getScreenCTM());window.fixtureClick={x:event.clientX,y:event.clientY,tipX:tip?.x,tipY:tip?.y,trusted:event.isTrusted,ctrl:event.ctrlKey,shift:event.shiftKey,cursorVisible:!!cursor&&getComputedStyle(cursor).visibility==='visible'};document.querySelector('output').textContent='clicked once'">Continue</button><output>ready</output>
       <input type=checkbox checked aria-label=Ready><select aria-label=Choice><option value=a selected>A</option><option value=b>B</option></select>
       <button onclick="window.defaultWebviewClicks=(window.defaultWebviewClicks||0)+1;const cursor=document.querySelector('[data-nexa-agent-cursor]');window.defaultWebviewFeedback=!!cursor&amp;&amp;getComputedStyle(cursor).visibility==='visible'&amp;&amp;event.isTrusted">WebView action</button>
       <input id=editor aria-label=Editor value="select this text" style="position:absolute;left:20px;top:70px">
@@ -192,18 +192,22 @@ fn run_html_pointer_fixture(foreground: bool) {
                 if interaction.as_ref().and_then(|i| i["pointerDelivery"].as_str()) != Some(expected_route) {
                     return Err(format!("Expected {expected_route} in the isolated WebView: {interaction:?}"));
                 }
-                if foreground {
-                    let click = state.eval_action(&session.id,tab_id,"({clicks:window.fixtureClicks,point:window.fixtureClick,second:!!document.querySelector('[data-nexa-agent-cursor]')})").await?;
-                    if click["clicks"]!=1 || click["point"]["trusted"]!=true || click["second"]!=false {
-                        return Err(format!("The fixture did not receive exactly one physical click: {click}"));
+                let click = state.eval_action(&session.id,tab_id,"({clicks:window.fixtureClicks,point:window.fixtureClick,second:!!document.querySelector('[data-nexa-agent-cursor]')})").await?;
+                if click["clicks"]!=1 || click["point"]["trusted"]!=true || click["second"]!=false {
+                    return Err(format!("The fixture did not receive exactly one trusted click: {click}"));
+                }
+                let point = (click["point"]["x"].as_f64().ok_or("missing clientX")?,click["point"]["y"].as_f64().ok_or("missing clientY")?);
+                let center=(target.bounds.x+target.bounds.width/2., target.bounds.y+target.bounds.height/2.);
+                if (point.0-center.0).abs()>1. || (point.1-center.1).abs()>1. {
+                    return Err(format!("Received click at {point:?}, expected button center {center:?}"));
+                }
+                if !foreground {
+                    let tip = (click["point"]["tipX"].as_f64().ok_or("missing cursor tip X")?, click["point"]["tipY"].as_f64().ok_or("missing cursor tip Y")?);
+                    if (tip.0-center.0).abs()>0.1 || (tip.1-center.1).abs()>0.1 {
+                        return Err(format!("Cursor tip {tip:?} missed the button center {center:?}"));
                     }
-                    let point = (click["point"]["x"].as_f64().ok_or("missing clientX")?,click["point"]["y"].as_f64().ok_or("missing clientY")?);
-                    // MouseEvent exposes integer CSS pixels even on fractional-DPI displays.
-                    // The OS cursor must land at the exact projected center of the observed button.
-                    let center=(target.bounds.x+target.bounds.width/2., target.bounds.y+target.bounds.height/2.);
-                    if (point.0-center.0).abs()>1. || (point.1-center.1).abs()>1. {
-                        return Err(format!("Received click at {point:?}, expected button center {center:?}"));
-                    }
+                    eprintln!("WebView2 button center {center:?}, painted tip {tip:?}, trusted click {point:?}.");
+                } else {
                     state.verify_fixture_cursor(&session.id,tab_id,&after.viewport,center).await?;
                     let next = after.elements.iter().find(|el| el.name == "WebView action").ok_or("Missing default WebView target")?;
                     let (_, receipt) = public_browser_fixture_call(&registry, &db, &activity, &conversation, "default-webview-click",
@@ -286,6 +290,19 @@ fn run_html_pointer_fixture(foreground: bool) {
                     if clicked.viewport["deviceScaleFactor"] == zoomed.viewport["deviceScaleFactor"] || receipt.as_ref().is_none_or(|r| r["pointerDelivery"] != "system_pointer") {
                         return Err("Control-wheel did not zoom the foreground tab.".into());
                     }
+                    let target = zoomed.elements.iter().find(|element| element.name=="Continue").ok_or("Missing zoomed button")?;
+                    let center = (target.bounds.x+target.bounds.width/2., target.bounds.y+target.bounds.height/2.);
+                    let prior = state.eval_action(&session.id,tab_id,"window.fixtureClicks").await?.as_u64().ok_or("Missing click counter")?;
+                    let (after_zoom, receipt) = public_browser_fixture_call(&registry, &db, &activity, &conversation, "zoomed-click",
+                        serde_json::json!({"delivery":"foreground","action":"click","target":{"kind":"browser","session_id":session.id,"tab_id":tab_id},"observation_id":zoomed.observation_id,"target_ref":target.element_ref})).await?;
+                    let hit = state.eval_action(&session.id,tab_id,"({count:window.fixtureClicks,...window.fixtureClick})").await?;
+                    let point = (hit["x"].as_f64().ok_or("Missing zoomed click X")?, hit["y"].as_f64().ok_or("Missing zoomed click Y")?);
+                    if hit["count"].as_u64()!=Some(prior+1) || hit["trusted"]!=true || (point.0-center.0).abs()>1. || (point.1-center.1).abs()>1.
+                        || receipt.is_none_or(|r| r["pointerDelivery"]!="system_pointer") {
+                        return Err(format!("Zoomed system click at {point:?} did not reach the intended button once at {center:?}: {hit}"));
+                    }
+                    state.verify_fixture_cursor(&session.id,tab_id,&after_zoom.viewport,center).await?;
+                    eprintln!("WebView2 device scale {} after zoom, button center {center:?}, trusted system click {point:?}.", after_zoom.viewport["deviceScaleFactor"]);
                     return Ok(());
                 }
                 eprintln!("Native browser controls: screenshot-coordinate canvas drag, nested wheel and Control+A all produced verified page effects.");
