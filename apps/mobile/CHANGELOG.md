@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.5.1...nexa-mobile-v0.5.2) (2026-11-29)
+
+### Improvements
+
+- Type immediately after a reply or after opening a new chat. The composer keeps the first character and in-progress keyboard composition. Android Back can dismiss the keyboard or drawer and keep an active agent task alive.
+- When connected to a computer, view the selected desktop share and enable input for its current window. Changing the source or reconnecting clears the previous frame and control selection. Delivery receipts show whether the computer received or verified an action.
+- Share an Android app with a paired computer through the existing device permission. Unchanged app screens skip image encoding, stale taps are rejected and the control indicator stays in place across an active task. Turning off the grant ends its viewers.
+- Paired connections reuse their network client. When the preferred route stalls, the phone can use another verified address for the same computer without repeating the action.
+
 ## [0.5.1](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.5.0...nexa-mobile-v0.5.1) (2026-11-28)
 
 ### Improvements
