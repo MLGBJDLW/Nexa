@@ -2,32 +2,12 @@
 
 ## [0.21.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.21.1...nexa-monorepo-v0.21.2) (2026-11-29)
 
+### Improvements
 
-### Features
-
-* **catalog:** audit SiliconFlow operations and DeepSeek model metadata ([ecbe694](https://github.com/MLGBJDLW/Nexa/commit/ecbe6948d6d92b5434380c6197e9692ce378d462))
-* **computer-use:** route explicitly selected Android devices ([9f7b947](https://github.com/MLGBJDLW/Nexa/commit/9f7b9470156718cff1463243a9b5392bb9ddeee3))
-* **remote:** align Computer Use pointers and keep paired screen control continuous ([21693a6](https://github.com/MLGBJDLW/Nexa/commit/21693a6744bc281e1c301d5cafe6a84c7e1cea5d))
-* **remote:** negotiate paired screens and scope input to the displayed share ([ba25768](https://github.com/MLGBJDLW/Nexa/commit/ba25768304bd9df37b7e83dd08009c30028b6fed))
-* **video:** support MiniMax H3 extended routes and their pricing ([c1f2d12](https://github.com/MLGBJDLW/Nexa/commit/c1f2d125f67e2f2d80885f0e32a9e3ddecb3633b))
-
-
-### Bug Fixes
-
-* **agent:** preserve mobile input and verify computer waits and model routes ([450d9c1](https://github.com/MLGBJDLW/Nexa/commit/450d9c1a1c5ee65ddb37eae147fb5e8b0e98dc53))
-* **browser:** align the painted pointer with the verified click target ([7a5afaf](https://github.com/MLGBJDLW/Nexa/commit/7a5afaf3eed8e45b5290311fd6bc998620597095))
-* **catalog:** use direct DeepSeek limits and retire unserved routes ([6461710](https://github.com/MLGBJDLW/Nexa/commit/64617107ac0bfa0382ff478648ed493a6c8a6150))
-* **catalog:** verify OpenRouter reasoning controls ([42c7aef](https://github.com/MLGBJDLW/Nexa/commit/42c7aef8bf0e1b7008c9f549c403f34b9aef44f5))
-* **catalog:** verify three OpenRouter reasoning profiles ([6d089ca](https://github.com/MLGBJDLW/Nexa/commit/6d089cafda56821b81cae7573f351da23746d8c7))
-* **computer-use:** keep control feedback in place between actions ([60fb412](https://github.com/MLGBJDLW/Nexa/commit/60fb41211cafa1397b6024314d5ae6608a74e741))
-* **computer-use:** redact unrecognized phone action names ([955855f](https://github.com/MLGBJDLW/Nexa/commit/955855f8920c19a3a96178c4fdd5e68118d3d432))
-* **computer-use:** wait for verified window changes ([3b086ac](https://github.com/MLGBJDLW/Nexa/commit/3b086acbb505b3c824091ce68b4bbd885f7e8808))
-* **context:** preserve native and routed DeepSeek capacity estimates ([0d9e987](https://github.com/MLGBJDLW/Nexa/commit/0d9e987f446180efbb48f7a651bad89f4ce23a91))
-* **embeddings:** preserve dimension contracts for Mistral snapshot IDs ([3f9ccde](https://github.com/MLGBJDLW/Nexa/commit/3f9ccde2186bd2b0a73c5bc5c861bcd1622ea30f))
-* **mobile:** preserve the first keyboard composition across replies and new chats ([c86b43f](https://github.com/MLGBJDLW/Nexa/commit/c86b43fbf63fa46e0549ae59037eeb1fe3c4f835))
-* **providers:** honor direct Grok aliases and scoped connection addresses ([309c341](https://github.com/MLGBJDLW/Nexa/commit/309c3414457e9bc398fd4180901eefdf82061580))
-* **speech:** honor Eleven v4 input limits for long read-aloud requests ([1ad310b](https://github.com/MLGBJDLW/Nexa/commit/1ad310b5db6de65fd9e2394ae2a16c0c05cd83bd))
-* **speech:** route Voxtral transcription aliases to the right transport ([85ecbc5](https://github.com/MLGBJDLW/Nexa/commit/85ecbc5d9f27852da630d729ad2faab8c8a852ba))
+- Computer Use draws its browser pointer at the point that receives the click, including inside zoomed, transformed or scrolled dialogs. A covered target is checked before input. On Windows, the Stop window stays visible and in place while the agent moves, clicks, verifies or waits. Window waits recheck transient changes until the requested deadline.
+- Open a paired screen from a phone or browser. A new share clears the previous image and control selection. Actions and Stop apply to the displayed share. Static screens reuse their pixels, and the viewer shows whether input was delivered, verified or could not be confirmed.
+- Select a paired Android device and app as a Computer Use target. Nexa uses the existing device permissions and action receipts. Revoking the phone grant ends its active viewers.
+- Provider pickers recognize newly supported MiniMax H3 video options, refresh Mistral, xAI and ElevenLabs route information, and use direct DeepSeek V4 limits. SiliconFlow discovery follows the configured region and operation. Retired OpenRouter routes drop out of new selections while saved conversations keep their original IDs.
 
 <!-- nexa:merged-prs:start -->
 <!-- Release notes generated using configuration in .github/release.yml at 21693a6744bc281e1c301d5cafe6a84c7e1cea5d -->
