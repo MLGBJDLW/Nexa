@@ -2059,7 +2059,7 @@
         "status": "preview",
         "access": "public",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-11-29",
         "inputModalities": [
           "text"
         ],
@@ -2083,15 +2083,19 @@
         "capabilities": {
           "vision": false,
           "reasoning": {
-            "mode": "always",
+            "mode": "optional",
             "effortLevels": [
+              "none",
+              "low",
+              "medium",
               "high"
             ],
-            "defaultEffort": "high",
-            "defaultEnabled": true,
             "thinkingBudget": {
               "enabled": false
-            }
+            },
+            "effortBudgetExclusive": true,
+            "defaultEnabled": true,
+            "defaultEffort": "high"
           }
         },
         "documentationRef": "https://openrouter.ai/baidu/ernie-5.5-flash-preview:free"
@@ -2958,7 +2962,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-27",
+        "lastVerifiedAt": "2026-11-29",
         "documentationRef": "https://openrouter.ai/api/v1/models/inclusionai/lingsante-3.1-air-vl/endpoints",
         "contextTokens": 131072,
         "maxOutputTokens": 32768,
@@ -2989,7 +2993,19 @@
           "tools",
           "top_k",
           "top_p"
-        ]
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "effortBudgetExclusive": true,
+            "defaultEnabled": true
+          }
+        }
       },
       {
         "id": "tngtech/deepseek-r1t2-chimera",
@@ -24466,7 +24482,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-11-29",
         "documentationRef": "https://openrouter.ai/api/v1/models/inclusionai/ling-3.2-flash/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 262144,
@@ -24494,7 +24510,19 @@
           "tools",
           "top_k",
           "top_p"
-        ]
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "effortBudgetExclusive": true,
+            "defaultEnabled": true
+          }
+        }
       },
       {
         "id": "inclusionai/ling-3.2-flash:free",
