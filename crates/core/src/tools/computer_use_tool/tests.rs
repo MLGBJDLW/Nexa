@@ -332,7 +332,7 @@ async fn computer_wait_change_is_proved_by_the_returned_frame() {
     };
     let result = wait_for_window_change(
         &wait_observed_fixture(),
-        Duration::from_secs(1),
+        Duration::ZERO,
         Duration::from_millis(10),
         options,
         |snapshot, options| {
@@ -357,6 +357,32 @@ async fn computer_wait_change_is_proved_by_the_returned_frame() {
         "the changed intermediate frame was gone before final capture"
     );
     assert!(!result.difference.unwrap().materially_changed);
+}
+
+#[tokio::test]
+async fn computer_wait_continues_after_a_transient_until_the_returned_frame_changes() {
+    let mut frames = [(false, 255), (true, 0), (false, 170), (true, 160)].into_iter();
+    let result = wait_for_window_change(
+        &wait_observed_fixture(),
+        Duration::from_secs(5),
+        Duration::from_millis(1),
+        CaptureOptions {
+            include_elements: true,
+            ..CaptureOptions::pixels_only()
+        },
+        |_, options| {
+            let (enriched, level) = frames.next().expect("unexpected extra capture");
+            assert_eq!(options.include_elements, enriched);
+            async move { Ok(wait_capture_fixture(level)) }
+        },
+    )
+    .await
+    .unwrap();
+    assert!(result.changed);
+    assert_eq!(result.sampled_frames, 2);
+    assert!(result.transient_change_observed);
+    assert_eq!(result.capture.png, wait_capture_fixture(160).png);
+    assert!(frames.next().is_none());
 }
 
 #[tokio::test]
@@ -417,6 +443,28 @@ async fn computer_wait_cancellation_stops_new_probes_and_final_capture() {
     assert_eq!(after_cancellation, 1);
     assert_eq!(probes.load(AtomicOrdering::SeqCst), after_cancellation);
     assert_eq!(finals.load(AtomicOrdering::SeqCst), 0);
+}
+
+#[test]
+fn computer_wait_scales_default_polling_for_long_requests_and_honors_explicit_intervals() {
+    let mut args: ObserveArgs = serde_json::from_value(serde_json::json!({
+        "action": "wait_for_window", "process_id": 7,
+    }))
+    .unwrap();
+    for (timeout, poll) in [(3_000, 100), (10_000, 100), (60_000, 600)] {
+        args.timeout_ms = Some(timeout);
+        assert_eq!(
+            window_wait_timing(&args, 2_500).unwrap(),
+            (Duration::from_millis(timeout), Duration::from_millis(poll))
+        );
+    }
+    args.poll_interval_ms = Some(250);
+    assert_eq!(
+        window_wait_timing(&args, 2_500).unwrap().1,
+        Duration::from_millis(250)
+    );
+    args.timeout_ms = Some(60_001);
+    assert!(window_wait_timing(&args, 2_500).is_err());
 }
 
 #[test]

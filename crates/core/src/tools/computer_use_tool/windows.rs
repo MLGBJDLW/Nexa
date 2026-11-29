@@ -4317,9 +4317,14 @@ $window.ShowDialog() | Out-Null
     #[test]
     #[ignore = "requires an interactive Windows desktop; captures a real same-process UIA window"]
     fn windows_same_process_host_observation_keeps_pixels_when_semantics_change() {
+        use super::super::{remember_capture, wait_for_window_change, ComputerObserveTool};
+        use crate::tools::{Tool, ToolExecutionContext};
+        use windows::core::{w, PCWSTR};
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::Graphics::Dwm::DwmFlush;
-        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_APP};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            FindWindowExW, SendMessageW, ShowWindow, SW_HIDE, SW_SHOWNA, WM_APP,
+        };
 
         let fixture = HostWindowFixture::new();
         let target = list_windows()
@@ -4372,6 +4377,51 @@ $window.ShowDialog() | Out-Null
             .as_deref()
             .is_some_and(|error| error.contains("pixels changed")));
         assert!(changed.snapshot.observation_only);
+
+        // The fixture's black rectangle disappears during the first enriched
+        // read, then stays visible through the next probe and its readback.
+        let patch =
+            unsafe { FindWindowExW(Some(hwnd(fixture.id)), None, w!("STATIC"), PCWSTR::null()) }
+                .expect("fixture paint surface");
+        let mut visibility = [SW_SHOWNA, SW_HIDE, SW_SHOWNA, SW_SHOWNA].into_iter();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let waited = runtime
+            .block_on(wait_for_window_change(
+                &ObservedWindow::from_capture(&stable),
+                Duration::from_secs(10),
+                Duration::from_millis(50),
+                options,
+                |window, options| {
+                    unsafe {
+                        let _ = ShowWindow(patch, visibility.next().expect("unexpected capture"));
+                        DwmFlush().unwrap();
+                    }
+                    std::future::ready(capture_window(&window, options))
+                },
+            ))
+            .unwrap();
+        assert!(waited.changed);
+        assert_eq!(waited.sampled_frames, 2);
+        assert!(waited.capture.annotated_png.is_some());
+
+        let token = remember_capture(None, &waited.capture).unwrap();
+        drop(fixture);
+        let args = serde_json::json!({
+            "action": "wait_for_change", "observation_id": token, "window_id": target.id, "timeout_ms": 60_000
+        }).to_string();
+        let db = crate::db::Database::open_memory().unwrap();
+        let closed = runtime
+            .block_on(ComputerObserveTool.execute(ToolExecutionContext::new(
+                "closed-window",
+                &args,
+                &db,
+                &[],
+            )))
+            .unwrap();
+        let receipt = closed.artifacts.unwrap();
+        assert!(closed.is_error);
+        assert_eq!(receipt["code"], "computer_target_gone");
+        assert_eq!(receipt["sideEffect"], "not_started");
     }
 
     #[test]
