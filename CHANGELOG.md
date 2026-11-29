@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.21.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.21.1...nexa-monorepo-v0.21.2) (2026-11-29)
+
+### Improvements
+
+- Computer Use draws its browser pointer at the point that receives the click, including inside zoomed, transformed or scrolled dialogs. A covered target is checked before input. On Windows, the Stop window stays visible and in place while the agent moves, clicks, verifies or waits. Window waits recheck transient changes until the requested deadline.
+- Open a paired screen from a phone or browser. A new share clears the previous image and control selection. Actions and Stop apply to the displayed share. Static screens reuse their pixels, and the viewer shows whether input was delivered, verified or could not be confirmed.
+- Select a paired Android device and app as a Computer Use target. Nexa uses the existing device permissions and action receipts. Revoking the phone grant ends its active viewers.
+- Provider pickers recognize newly supported MiniMax H3 video options, refresh Mistral, xAI and ElevenLabs route information, and use direct DeepSeek V4 limits. SiliconFlow discovery follows the configured region and operation. Retired OpenRouter routes drop out of new selections while saved conversations keep their original IDs.
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 21693a6744bc281e1c301d5cafe6a84c7e1cea5d -->
+
+### What's Changed
+* fix(catalog): verify three OpenRouter reasoning profiles by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/608
+* fix(agent): preserve mobile input and verify computer waits and model routes by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/610
+* feat(remote): align Computer Use pointers and keep paired screen control continuous by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/611
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.21.1...nexa-monorepo-v0.21.2
+<!-- nexa:merged-prs:end -->
+
 ## [0.21.1](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.21.0...nexa-monorepo-v0.21.1) (2026-11-28)
 
 ### Improvements
