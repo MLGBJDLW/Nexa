@@ -99,6 +99,11 @@ test('new models are bound to implemented transports and unknown realtime models
   const config = { provider: 'alibaba_model_studio', apiStyle: 'dashscope_realtime_asr', model: 'qwen3-asr-flash-realtime-2026-02-10' };
   assert.equal(stt.sttRuntimeCapabilities(config).transcriptDelivery, 'interimAndFinal');
   assert.equal(stt.sttRuntimeCapabilities({ ...config, model: 'qwen3-asr-flash-realtime-2099-01-01' }).transcriptDelivery, 'finalOnly');
+  const mistral = { provider: 'mistral', apiStyle: 'mistral_realtime_asr' };
+  for (const model of ['voxtral-mini-realtime-latest', 'voxtral-mini-transcribe-realtime-latest', 'voxtral-mini-transcribe-realtime-3']) {
+    assert.equal(stt.sttRuntimeCapabilities({ ...mistral, model }).transcriptDelivery, 'interimAndFinal', model);
+  }
+  assert.equal(stt.sttRuntimeCapabilities({ ...mistral, model: 'voxtral-mini-transcribe-latest' }).transcriptDelivery, 'finalOnly');
   const local = stt.STT_PROVIDER_PRESETS.find(p => p.id === 'local-whisper');
   assert.equal(stt.defaultSttItem(local.models).id, 'whisper-local');
   const rust = readFileSync(new URL('../../../crates/core/src/app_settings.rs', import.meta.url), 'utf8');

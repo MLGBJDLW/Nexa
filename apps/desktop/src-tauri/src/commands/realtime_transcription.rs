@@ -219,7 +219,12 @@ fn build_session_update(
                 "target_streaming_delay_ms": 480
             });
             if let Some(language) = language
-                .filter(|_| model != "voxtral-mini-transcribe-realtime-2602")
+                .filter(|_| {
+                    !matches!(
+                        model,
+                        "voxtral-mini-transcribe-realtime-2602" | "voxtral-mini-realtime-latest"
+                    )
+                })
                 .and_then(|value| value.split(['-', '_']).next())
                 .filter(|value| {
                     value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_alphabetic())
@@ -1114,13 +1119,13 @@ mod tests {
     fn mistral_realtime_transcription_uses_pcm_deltas_and_authoritative_terminal_text() {
         let dialect = RealtimeDialect::Mistral;
         assert_eq!(dialect.sample_rate(), 16000);
-        let previous = build_session_update(
-            dialect,
+        for model in [
             "voxtral-mini-transcribe-realtime-2602",
-            Some("en-US"),
-            "test",
-        );
-        assert!(previous["session"].get("language").is_none());
+            "voxtral-mini-realtime-latest",
+        ] {
+            let previous = build_session_update(dialect, model, Some("en-US"), "test");
+            assert!(previous["session"].get("language").is_none());
+        }
         let setup = build_session_update(
             dialect,
             "voxtral-mini-transcribe-realtime-3-0",
@@ -1132,6 +1137,13 @@ mod tests {
             serde_json::json!({"encoding":"pcm_s16le","sample_rate":16000})
         );
         assert_eq!(setup["session"]["language"], "en");
+        let latest = build_session_update(
+            dialect,
+            "voxtral-mini-transcribe-realtime-latest",
+            Some("en-US"),
+            "test",
+        );
+        assert_eq!(latest, setup);
         assert_eq!(
             finish_messages(dialect, "test"),
             vec![serde_json::json!({"type":"input_audio.end"})]

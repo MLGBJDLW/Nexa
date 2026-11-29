@@ -338,6 +338,7 @@
     "models": [
       {
         "id": "voxtral-mini-transcribe-realtime-3-0",
+        "aliases": ["voxtral-mini-transcribe-realtime-3", "voxtral-mini-transcribe-realtime-latest"],
         "name": "Voxtral Mini Realtime 3",
         "access": "public",
         "source": "official",
@@ -349,6 +350,7 @@
       },
       {
         "id": "voxtral-mini-transcribe-realtime-2602",
+        "aliases": ["voxtral-mini-realtime-latest"],
         "name": "Voxtral Mini Transcribe Realtime (2602)",
         "source": "official",
         "recommended": false,
@@ -385,6 +387,7 @@
     "models": [
       {
         "id": "voxtral-mini-transcribe-3-0",
+        "aliases": ["voxtral-mini-transcribe-latest"],
         "access": "public",
         "name": "Voxtral Mini Transcribe 3",
         "recommended": true,
@@ -395,6 +398,7 @@
       },
       {
         "id": "voxtral-small-transcribe-3-0",
+        "aliases": ["voxtral-small-transcribe-latest"],
         "access": "public",
         "name": "Voxtral Small Transcribe 3",
         "source": "official",
@@ -404,6 +408,7 @@
       },
       {
         "id": "voxtral-mini-2602",
+        "aliases": ["voxtral-mini-latest"],
         "name": "Voxtral Mini Transcribe 2",
         "source": "official",
         "recommended": false,

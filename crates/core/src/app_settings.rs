@@ -326,8 +326,10 @@ impl SpeechToTextConfig {
                 matches!(
                     self.model.trim(),
                     "voxtral-mini-transcribe-realtime-2602"
+                        | "voxtral-mini-realtime-latest"
                         | "voxtral-mini-transcribe-realtime-3"
                         | "voxtral-mini-transcribe-realtime-3-0"
+                        | "voxtral-mini-transcribe-realtime-latest"
                 ) && !self.api_key.trim().is_empty()
                     && self
                         .base_url
@@ -1616,6 +1618,22 @@ mod tests {
             ..SpeechToTextConfig::default()
         };
         assert!(realtime.is_configured());
+
+        let mut mistral = SpeechToTextConfig {
+            provider: "mistral".into(),
+            api_style: "mistral_realtime_asr".into(),
+            base_url: Some("https://api.mistral.ai/v1/audio/transcriptions/realtime".into()),
+            ..realtime.clone()
+        };
+        for alias in [
+            "voxtral-mini-realtime-latest",
+            "voxtral-mini-transcribe-realtime-latest",
+        ] {
+            mistral.model = alias.into();
+            assert!(mistral.is_configured());
+        }
+        mistral.model = "voxtral-mini-transcribe-latest".into();
+        assert!(!mistral.is_configured());
 
         let dashscope_realtime = SpeechToTextConfig {
             provider: "alibaba_model_studio".to_string(),
