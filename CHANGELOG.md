@@ -29,6 +29,18 @@
 * **speech:** honor Eleven v4 input limits for long read-aloud requests ([1ad310b](https://github.com/MLGBJDLW/Nexa/commit/1ad310b5db6de65fd9e2394ae2a16c0c05cd83bd))
 * **speech:** route Voxtral transcription aliases to the right transport ([85ecbc5](https://github.com/MLGBJDLW/Nexa/commit/85ecbc5d9f27852da630d729ad2faab8c8a852ba))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 21693a6744bc281e1c301d5cafe6a84c7e1cea5d -->
+
+### What's Changed
+* fix(catalog): verify three OpenRouter reasoning profiles by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/608
+* fix(agent): preserve mobile input and verify computer waits and model routes by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/610
+* feat(remote): align Computer Use pointers and keep paired screen control continuous by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/611
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.21.1...nexa-monorepo-v0.21.2
+<!-- nexa:merged-prs:end -->
+
 ## [0.21.1](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.21.0...nexa-monorepo-v0.21.1) (2026-11-28)
 
 ### Improvements
