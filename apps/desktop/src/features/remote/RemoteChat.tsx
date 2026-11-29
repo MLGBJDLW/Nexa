@@ -731,8 +731,10 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
       if (paint) clearTimeout(paint);
     };
   }, [archivePreview, client, conversationId, list, searchAnchor]);
-  async function create() {
+  async function create(drawer?: HTMLDialogElement | null) {
     if (sendLock.current) return;
+    // Release the modal's focus before focusing the composer, within the keyboard-opening tap.
+    drawer?.close();
     pendingProjectMove.current = null;
     // A draft is persisted only on its first send. Repeated New taps reuse it.
     if (!conversationId && !draftRef.current.trim() && !attachments.length) { setDrawerOpen(false); composerInput.current?.focus(); return; }
@@ -1123,7 +1125,8 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
       data-testid="remote-chat"
     >
       {mobile ? <><MobileChatHeader center={mobile.heading} onMenu={() => setDrawerOpen(true)} onNew={() => void create()} disabled={sending || !connections.length}/>
-        <MobileDialog open={drawerOpen} side title={t('remote.conversation')} onClose={() => setDrawerOpen(false)}><button className="mobile-drawer-new" disabled={sending || !connections.length} onClick={() => { setDrawerOpen(false); void create(); }}><SquarePen size={18}/>{t('remote.newChat')}</button>{searchableHistory}
+        <MobileDialog open={drawerOpen} side title={t('remote.conversation')} onClose={() => setDrawerOpen(false)}><button className="mobile-drawer-new" disabled={sending || !connections.length}
+          onClick={event => void create(event.currentTarget.closest('dialog'))}><SquarePen size={18}/>{t('remote.newChat')}</button>{searchableHistory}
         {client.conversationManagementAvailable && <>
           <div className="mobile-archive-heading">
             <button className="mobile-add-connection" aria-expanded={archivesOpen} onClick={() => {

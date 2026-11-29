@@ -11,6 +11,10 @@ Pair with Desktop 0.18 or later to share saved cloud model connections and API
 keys in both directions. Phone settings can also add independent connections.
 Each device keeps its own selected model, tools, history and workspace.
 
+After a reply, tap the composer once to enter the next message, including text
+composed with a phonetic keyboard. Opening a new conversation from the header
+or drawer also puts the keyboard in the new draft. Undo stays within that draft.
+
 Chat history keeps older pages and expanded replies when it refreshes, while
 applying updated attachment and steering-message metadata. Earlier turns remain
 stable as new output streams, so long conversations avoid repeatedly processing
