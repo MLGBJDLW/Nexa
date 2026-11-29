@@ -14,6 +14,8 @@ Each device keeps its own selected model, tools, history and workspace.
 After a reply, tap the composer once to enter the next message, including text
 composed with a phonetic keyboard. Opening a new conversation from the header
 or drawer also puts the keyboard in the new draft. Undo stays within that draft.
+On Android 12 and later, pressing Back at the chat root puts Nexa in the
+background so a local task can keep running while you use another app.
 
 Chat history keeps older pages and expanded replies when it refreshes, while
 applying updated attachment and steering-message metadata. Earlier turns remain
