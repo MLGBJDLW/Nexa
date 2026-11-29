@@ -304,15 +304,25 @@ class PhoneControlInstrumentedTest {
 
     @Test fun changedPixelsReturnFreshEvidenceWithoutPerformingTheOldTap() {
         val screen = call(JSONObject().put("action", "screenshot"))
+        assertTrue(summary(screen), screen.has("image"))
         val target = node(screen, "Apply message").getJSONArray("bounds")
         val image = screen.getJSONObject("image")
+        val known = screen.getString("frameId")
+        val unchanged = call(JSONObject().put("action", "screenshot").put("knownFrameId", known))
+        assertTrue(summary(unchanged), unchanged.optBoolean("unchanged"))
+        assertFalse(unchanged.has("image"))
+        assertEquals(known, unchanged.getString("frameId"))
+        assertTrue(unchanged.getString("observationId").isNotBlank())
         instrumentation.runOnMainSync { PhoneControlFixtureActivity.current!!.findViewById<android.widget.TextView>(1003).text = "Changed before tap" }
-        val result = call(args(screen, "tap")
+        val result = call(args(unchanged, "tap")
             .put("x", (target.getDouble(0) + target.getDouble(2)) / 2 * image.getInt("width") / image.getInt("displayWidth"))
             .put("y", (target.getDouble(1) + target.getDouble(3)) / 2 * image.getInt("height") / image.getInt("displayHeight")))
         assertEquals("stale_observation", result.optString("code"))
         assertFalse(result.optBoolean("actionPerformed"))
         assertNotEquals(screen.getString("observationId"), result.getString("observationId"))
         assertEquals("Changed before tap", node(result, "Changed before tap").getString("text"))
+        val changed = call(JSONObject().put("action", "screenshot").put("knownFrameId", known))
+        assertNotEquals(known, changed.getString("frameId"))
+        assertTrue(changed.getJSONObject("image").getString("base64").isNotEmpty())
     }
 }

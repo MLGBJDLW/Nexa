@@ -25,7 +25,7 @@ class PhoneScreenCapture(private val service: AccessibilityService) {
     private var cancel: (() -> Unit)? = null
     private var lastCaptureAt = 0L
 
-    fun capture(observation: JSObject, bounds: Rect, redactions: List<Rect>, valid: () -> Boolean, complete: (Result<PhoneCapture>) -> Unit) {
+    fun capture(observation: JSObject, bounds: Rect, redactions: List<Rect>, knownFrameId: String?, valid: () -> Boolean, complete: (Result<PhoneCapture>) -> Unit) {
         if (Build.VERSION.SDK_INT < 30) { complete(Result.failure(IllegalStateException("Screenshots require Android 11 or newer. Use accessibility nodes."))); return }
         if (cancel != null) { complete(Result.failure(IllegalStateException("A screenshot is already in progress."))); return }
         val appBounds = Rect(bounds)
@@ -82,10 +82,6 @@ class PhoneScreenCapture(private val service: AccessibilityService) {
                             redactions.forEach { canvas.drawRect(it, paint) }
                             val ratio = minOf(1.0, 1280.0 / maxOf(bitmap.width, bitmap.height))
                             scaled = Bitmap.createScaledBitmap(bitmap, maxOf(1, (bitmap.width * ratio).toInt()), maxOf(1, (bitmap.height * ratio).toInt()), true)
-                            val bytes = ByteArrayOutputStream().use { output ->
-                                check(scaled!!.compress(Bitmap.CompressFormat.JPEG, 82, output)); output.toByteArray()
-                            }
-                            check(bytes.size <= 4 * 1024 * 1024) { "The screenshot is too large." }
                             val width = scaled!!.width; val height = scaled!!.height
                             val displayWidth = bitmap.width; val displayHeight = bitmap.height
                             // Hash actual app pixels, excluding unrelated system bars.
@@ -94,17 +90,32 @@ class PhoneScreenCapture(private val service: AccessibilityService) {
                             val top = (appBounds.top * ratio).toInt().coerceIn(0, height - 1)
                             val right = (appBounds.right * ratio).toInt().coerceIn(left + 1, width)
                             val bottom = (appBounds.bottom * ratio).toInt().coerceIn(top + 1, height)
-                            val pixels = IntArray((right - left) * (bottom - top))
-                            scaled!!.getPixels(pixels, 0, right - left, left, top, right - left, bottom - top)
-                            val pixelBytes = ByteBuffer.allocate(pixels.size * 4).apply { asIntBuffer().put(pixels) }.array()
-                            val digest = MessageDigest.getInstance("SHA-256").apply { update("$left,$top,$right,$bottom,$width,$height".toByteArray()) }.digest(pixelBytes)
-                            val fingerprint = Base64.encodeToString(digest, Base64.NO_WRAP)
-                            val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                            val stride = right - left
+                            val pixels = IntArray(stride * minOf(32, bottom - top))
+                            val pixelBytes = ByteBuffer.allocate(pixels.size * 4)
+                            val ints = pixelBytes.asIntBuffer()
+                            val digest = MessageDigest.getInstance("SHA-256")
+                            digest.update("$left,$top,$right,$bottom,$width,$height".toByteArray())
+                            for (y in top until bottom step 32) {
+                                val rows = minOf(32, bottom - y)
+                                scaled!!.getPixels(pixels, 0, stride, left, y, stride, rows)
+                                ints.position(0); ints.put(pixels, 0, rows * stride)
+                                digest.update(pixelBytes.array(), 0, rows * stride * 4)
+                            }
+                            val fingerprint = Base64.encodeToString(digest.digest(), Base64.NO_WRAP)
+                            val frameId = observation.getString("packageName") + ":" + fingerprint
+                            val encoded = if (frameId == knownFrameId) null else ByteArrayOutputStream().use { output ->
+                                check(scaled!!.compress(Bitmap.CompressFormat.JPEG, 82, output))
+                                check(output.size() <= 4 * 1024 * 1024) { "The screenshot is too large." }
+                                Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+                            }
                             main.post {
                                 main.removeCallbacks(timeout)
                                 if (!valid()) finish("The active screen changed during capture. Observe again.", changed = true)
                                 else if (!settled.get()) {
-                                    observation.put("image", JSObject().apply {
+                                    observation.put("frameId", frameId)
+                                    if (encoded == null) observation.put("unchanged", true)
+                                    else observation.put("image", JSObject().apply {
                                         put("base64", encoded); put("mimeType", "image/jpeg"); put("width", width); put("height", height)
                                         put("displayWidth", displayWidth); put("displayHeight", displayHeight); put("coordinateSystem", "screenshot_pixels")
                                     })

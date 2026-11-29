@@ -228,7 +228,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             PhoneAccess.screenRecovery(this)?.let { reply(invoke, it); return }
             TaskService.keepControlScreenOn()
             when (args.getString("action")) {
-                "screenshot" -> captureObservation { result -> result.fold({ reply(invoke, it.state) }, { finishError(invoke, it) }) }
+                "screenshot" -> captureObservation(args.optString("knownFrameId")) { result -> result.fold({ reply(invoke, it.state) }, { finishError(invoke, it) }) }
                 "tap" -> tap(invoke, args)
                 "set_text" -> setText(invoke, args)
                 "list_apps" -> {
@@ -286,7 +286,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     private fun keyboardBounds() = windows.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
         .map { Rect().apply { it.getBoundsInScreen(this) } }
-    private fun captureObservation(complete: (Result<PhoneCapture>) -> Unit) {
+    private fun captureObservation(knownFrameId: String? = null, complete: (Result<PhoneCapture>) -> Unit) {
         val request = activeRequest
         overlay.suspend()
         main.postDelayed({
@@ -307,7 +307,7 @@ class PhoneAccessibilityService : AccessibilityService() {
                 check(captureWindowsSafe()) { "Screen capture requires one unobstructed app. Close split-screen, picture-in-picture or other overlays and try again." }
                 val id = observation; val version = revision; val screenRotation = observedRotation
                 val keyboards = keyboardBounds()
-                capture.capture(state, Rect(observedBounds), keyboards,
+                capture.capture(state, Rect(observedBounds), keyboards, knownFrameId,
                     { activeRequest === request && observation == id && revision == version && rotation() == screenRotation && (!TaskService.stopRequested.get() || overlayCapturing) && instance === this && foregroundMatchesObservation() && captureWindowsSafe() && keyboardBounds() == keyboards }) { result ->
                     try {
                         if (activeRequest !== request) return@capture
