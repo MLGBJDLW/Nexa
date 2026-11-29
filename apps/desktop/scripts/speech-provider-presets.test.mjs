@@ -200,5 +200,16 @@ test('speech input limits follow the selected model above the former generic cei
   });
   assert.equal(result.kind, 'ready');
   assert.equal(result.preview.length, 25000);
-  assert.equal(playback.speechPlaybackInputLimit({ ...config, model: 'eleven_v4' }), 10000);
+  for (const model of ['eleven_v4', 'eleven_v4_turbo']) {
+    const options = {
+      loadConfig: async () => ({ ...config, model }),
+      synthesize: async text => text.length,
+      isCurrent: () => true,
+    };
+    const atLimit = '🎙'.repeat(100_000);
+    assert.deepEqual(await playback.requestSpeechPlayback(atLimit, options), { kind: 'ready', preview: atLimit.length });
+    assert.deepEqual(await playback.requestSpeechPlayback(`${atLimit}中`, options), {
+      kind: 'input_limit', model, actual: 100_001, limit: 100_000,
+    });
+  }
 });
