@@ -1,5 +1,67 @@
 # Changelog
 
+## [0.22.0](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.21.2...nexa-monorepo-v0.22.0) (2026-11-30)
+
+
+### Features
+
+* **android:** open voice drafts, pairing and daily schedule results from the widget ([bbdc5cc](https://github.com/MLGBJDLW/Nexa/commit/bbdc5cc04da3958398274109df9eb034bf78e0ab))
+* **capture:** photograph field evidence without leaving an active dictation ([2fef706](https://github.com/MLGBJDLW/Nexa/commit/2fef706e77b7b566116e831b4ad45539e1195a78))
+* **continuity:** exchange verified evidence and hand off paired workspaces ([2129f11](https://github.com/MLGBJDLW/Nexa/commit/2129f1102ccd416edad84f63a6530ce0f64c5df0))
+* **desktop:** review outgoing requests and export curated evidence reports ([b3914e2](https://github.com/MLGBJDLW/Nexa/commit/b3914e273ba02ec4195ce491ea1e0318d02f7a2b))
+* **evidence:** persist reviewed collections with canonical source references ([d1a3907](https://github.com/MLGBJDLW/Nexa/commit/d1a39076e8c008970be1219d1f6b3da8163a1fb8))
+* **handoff:** stream long transcripts and managed themes through verified snapshots ([3d7de8e](https://github.com/MLGBJDLW/Nexa/commit/3d7de8e821b548bc7cb47285513573cfe2478af7))
+* **mobile:** keep field notes, live sessions and message actions within reach ([e0f47b0](https://github.com/MLGBJDLW/Nexa/commit/e0f47b0592df4b4ac69299feb0372357c7c8e0aa))
+* **models:** add Xing4.1 Preview on Beijing Model Studio ([a101c07](https://github.com/MLGBJDLW/Nexa/commit/a101c078bc0134422f24f2586c784b0605bbda5f))
+* **sync:** review standalone search and speech accounts on both paired devices ([cba2c45](https://github.com/MLGBJDLW/Nexa/commit/cba2c458c375905f3a63e64ba4416248cb81d740))
+* **workspace:** carry verified evidence across desktop and Android ([a322d68](https://github.com/MLGBJDLW/Nexa/commit/a322d68430f213dacdb15f52fda8e00951380c15))
+* **workspace:** surface offline packs, scoped sources and transfer review ([c1e812e](https://github.com/MLGBJDLW/Nexa/commit/c1e812efe84401deefd2801e728770ddbb1ce6ab))
+
+
+### Bug Fixes
+
+* **agents:** use the GLM Coding Plan model list from the reviewed adapter ([5d79399](https://github.com/MLGBJDLW/Nexa/commit/5d793994203b81f9437b5fcadff438ded2fcd826))
+* **android:** publish imported files atomically in the app sandbox ([c903838](https://github.com/MLGBJDLW/Nexa/commit/c903838f2b325e523fe9e33fd0b67748d0969b3c))
+* **capture:** resume camera preview after the Android permission prompt ([7a2b8d2](https://github.com/MLGBJDLW/Nexa/commit/7a2b8d20c83d87fc5699e4c0f625972cd4032aab))
+* **catalog:** retain retired paid Nemotron Safety route ([bf5319c](https://github.com/MLGBJDLW/Nexa/commit/bf5319c222cd0f6b3cf51012b61d23721001842e))
+* **catalog:** retain retired paid Nemotron Safety route ([c0a34b1](https://github.com/MLGBJDLW/Nexa/commit/c0a34b142933908c6328fcb5a2368dee63fa6961))
+* **catalog:** scope Mistral discovery to published operation flags ([40485e7](https://github.com/MLGBJDLW/Nexa/commit/40485e7b4ae81cb74ab47b5552d48aa49fdbe119))
+* **chat:** keep file change contracts independent of React rendering ([ba56a3a](https://github.com/MLGBJDLW/Nexa/commit/ba56a3a6e47ab67972b84826f1d634d71faf4e8b))
+* **chat:** preserve Nexus controls and accessible conversation quick actions ([61e4739](https://github.com/MLGBJDLW/Nexa/commit/61e4739ab2cfdaf01b97b72a086d68a338356416))
+* **continuity:** stream large originals and verify offline pack ownership ([ca68e16](https://github.com/MLGBJDLW/Nexa/commit/ca68e166f982dadfed2d6208f446fdc24b3069c4))
+* **desktop:** index supported documents and keep project drafts ready to type ([21ac6ac](https://github.com/MLGBJDLW/Nexa/commit/21ac6acc9e5741513ab3abb3b0711f8d8a5349eb))
+* **desktop:** keep phone access above settings in the expanded rail ([0cae6a7](https://github.com/MLGBJDLW/Nexa/commit/0cae6a742ce27816f197e3c06ee8aeb05c8e203b))
+* **desktop:** preserve evidence provenance and adapt workspace navigation ([be4e270](https://github.com/MLGBJDLW/Nexa/commit/be4e270e072d263665327c042f40e973c248578f))
+* **mobile:** explain native screen and field capture failures ([79d3b9b](https://github.com/MLGBJDLW/Nexa/commit/79d3b9b71d0eeedaf973530f6205d229d555cbf8))
+* **mobile:** honor the first settings toggle and verify notes after reload ([1a9089f](https://github.com/MLGBJDLW/Nexa/commit/1a9089fb5201765d0cd203c65cf2644b43c885a8))
+* **mobile:** localize native failures and preserve their diagnostics ([34a4181](https://github.com/MLGBJDLW/Nexa/commit/34a4181afdb33a42f3365066bc47f1e4cb8fc3a8))
+* **mobile:** refresh accepted service accounts in open editors ([dbbd8e9](https://github.com/MLGBJDLW/Nexa/commit/dbbd8e9b1a3eb3b98917b17f7ce57af5eee39487))
+* **mobile:** resolve field photos in the destination chat ([f80537a](https://github.com/MLGBJDLW/Nexa/commit/f80537a15dc2bba38d7d7fd20a7a32d0c49b1d13))
+* **mobile:** retain native error codes on Error instances ([57e4587](https://github.com/MLGBJDLW/Nexa/commit/57e45874be3f922a920524a74386416fe25824ff))
+* **mobile:** revoke offline evidence previews with recipient policy ([598f343](https://github.com/MLGBJDLW/Nexa/commit/598f343b8cb26163fd4bf84b0630c258c2927a04))
+* **models:** align direct DeepSeek thinking defaults and effort aliases ([7b2cd4c](https://github.com/MLGBJDLW/Nexa/commit/7b2cd4cba9d8c2f2df491206c5bd7f38b327d267))
+* **models:** match serving limits and reasoning controls to route evidence ([2321eae](https://github.com/MLGBJDLW/Nexa/commit/2321eaec9d4dd9d5c3132982e26a45760cea18b6))
+* **preview:** carry embedded images in the authorized paired document response ([9cf372e](https://github.com/MLGBJDLW/Nexa/commit/9cf372ec20b4bdb08168655aa9ebabbf166ca1ab))
+* **preview:** resolve dot-relative conversation file links ([f8f92d0](https://github.com/MLGBJDLW/Nexa/commit/f8f92d03e969eaf3f03ae03342fc1baf75d3699a))
+* **privacy:** recheck source rules before sharing indexed evidence ([ddedc7a](https://github.com/MLGBJDLW/Nexa/commit/ddedc7ad0e7c9ba5a4cf65af1d923e38d7315d7a))
+* **privacy:** revoke pocket evidence and verify private originals on import ([3a0e9ad](https://github.com/MLGBJDLW/Nexa/commit/3a0e9adc45faf8c6827f5ae808386402a55dc4b2))
+* **remote:** enforce current source privacy when previewing paired files ([1e22d1a](https://github.com/MLGBJDLW/Nexa/commit/1e22d1a429bdd1a3659b188e297f2d7a4358d9b5))
+* **remote:** scope original reads and preserve preview permissions ([bf31fd0](https://github.com/MLGBJDLW/Nexa/commit/bf31fd0d0b4ee0e7c3cfa0e4cfb7df277920292d))
+* **windows:** publish Inbox files through verified handles ([5cc3e0a](https://github.com/MLGBJDLW/Nexa/commit/5cc3e0aa5f2930eb989959d659c5b3e6bf3ed91c))
+* **workspace:** publish verified originals on the destination volume ([92519a1](https://github.com/MLGBJDLW/Nexa/commit/92519a133174f6e09f5d03168f884fad809e5be3))
+* **workspace:** reject nonregular Inbox entries without waiting ([1a232c0](https://github.com/MLGBJDLW/Nexa/commit/1a232c0cc838d449e228544ec5d99cda55b43ceb))
+
+
+### Performance Improvements
+
+* **chat:** parse completed file edit arguments once per update ([b5c1a99](https://github.com/MLGBJDLW/Nexa/commit/b5c1a993441d54e64fffdc4749c31cd3acf67e30))
+* **llm:** share incremental SSE framing across OpenAI protocols ([f3dc4d0](https://github.com/MLGBJDLW/Nexa/commit/f3dc4d05c87cc0719f3246516f92d832cf17c42f))
+
+
+### Code Refactoring
+
+* **models:** share the selected-model connection probe across hosts ([5160923](https://github.com/MLGBJDLW/Nexa/commit/5160923a4f7ee1d2e66f27e5234209531ad5040a))
+
 ## [0.21.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.21.1...nexa-monorepo-v0.21.2) (2026-11-29)
 
 ### Improvements
