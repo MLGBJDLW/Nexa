@@ -10,7 +10,6 @@ import '../../../mobile/src/mobile.css';
 export function renderMobileContinuity() {
   const params = new URLSearchParams(location.search);
   localStorage.setItem('nexa-locale', params.get('locale') ?? 'en');
-  localStorage.removeItem('nexa.remote.chat.mobile-fixture');
   if(params.has('working-set')){
     let stored=false;
     mockIPC((cmd,args)=>{

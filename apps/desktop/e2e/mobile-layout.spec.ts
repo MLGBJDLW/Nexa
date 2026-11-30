@@ -178,6 +178,7 @@ test('phone settings search reveals matching sections and keeps other groups col
   await page.locator('.mobile-connection-editor > summary').click();
   await expect(page.getByRole('button', {name:'Provider', exact:true})).toHaveText('legacy_protocol');
   await connections.click();
+  await expect(page.getByRole('button', {name:'Test Connection', exact:true})).not.toBeVisible();
   await expect(page.getByTestId('phone-speech-settings')).not.toBeVisible();
   await search.fill('voice');
   await expect(page.getByTestId('phone-speech-settings')).toBeVisible();
@@ -189,13 +190,17 @@ test('phone settings search reveals matching sections and keeps other groups col
   expect(await page.locator('.mobile-dialog').evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({path:info.outputPath('mobile-settings-search.png')});
   await page.setViewportSize({width:360,height:460});
-  await page.locator('.mobile-sheet').evaluate(node => { node.scrollTop = 220; });
+  const sheet = page.locator('.mobile-sheet');
   const reopen = page.getByRole('button', {name:'Search settings'});
+  await sheet.evaluate(node => { node.scrollTop = 0; });
+  await expect(reopen).toHaveAttribute('aria-expanded','true');
+  await sheet.hover();
+  await page.mouse.wheel(0, 220);
   await expect(reopen).toHaveAttribute('aria-expanded','false');
   await reopen.click();
   await expect(search).toBeFocused();
   // Browser/IME scroll adjustment after focus must not fold the field again.
-  await page.locator('.mobile-sheet').evaluate(async node => {
+  await sheet.evaluate(async node => {
     node.scrollTop += 52;
     await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
   });
@@ -207,7 +212,6 @@ test('phone settings search reveals matching sections and keeps other groups col
 test('phone links the selected speech routes to the newly saved account and retries without creating it again', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=all&link=1');
-  await page.locator('.mobile-settings-group > summary').filter({hasText:'Model connections'}).click();
   await page.locator('.mobile-add-connection').click();
   await page.getByRole('button', {name:'Provider', exact:true}).click();
   await page.locator('[role="option"][data-value="alibaba-model-studio"]').click();
@@ -235,7 +239,6 @@ test('phone links the selected speech routes to the newly saved account and retr
 test('phone model defaults skip gated models and preserve saved selections', async ({page}) => {
   await page.setViewportSize({width:360,height:780});
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=all&gated=1');
-  await page.locator('.mobile-settings-group > summary').filter({hasText:'Model connections'}).click();
   await page.locator('.mobile-connection-editor > summary').click();
   const model = page.getByRole('button', {name:'Model connection', exact:true});
   await expect(model).toHaveAttribute('data-value','claude-mythos-5-2');
@@ -402,8 +405,7 @@ test('phone task navigation isolates drafts and meeting notes and prompt upgrade
   await expect(meeting.getByRole('textbox')).toHaveValue('Hello from dictation');
   await meeting.getByRole('button', {name: 'Close', exact: true}).click();
   await expect(meeting).not.toBeVisible();
-  await expect.poll(() => page.evaluate(() => Object.keys(localStorage)
-    .some(key => key.startsWith('nexa.meeting.') && localStorage.getItem(key)?.includes('Hello from dictation')))).toBe(true);
+  await page.reload();
   await page.getByRole('button',{name:'Conversation',exact:true}).click();
   await page.getByRole('button',{name:'Meeting notes'}).click();
   await expect(meeting.getByRole('textbox')).toHaveValue('Hello from dictation');

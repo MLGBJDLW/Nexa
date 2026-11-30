@@ -41,6 +41,7 @@ function PhoneStorageSettings() {
     </section></>;
 }
 
+const defaultExpandedGroups = { connections: true, storage: true };
 const presets = PROVIDER_PRESETS.filter(preset => !preset.runtime && preset.requiresApiKey && !['bedrock','vertex','github_copilot_api'].includes(preset.provider));
 type PhonePreset = Pick<ProviderPreset, 'id' | 'name' | 'provider' | 'baseUrl' | 'models' | 'retired'>;
 function presetFor(record?: PhoneConnection): PhonePreset {
@@ -127,7 +128,7 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [tab, setTab] = useState<'general' | 'data_privacy'>('general');
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(defaultExpandedGroups);
   const [searchCollapsed, setSearchCollapsed] = useState<Record<string, boolean>>({});
   const [editingConnection, setEditingConnection] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
@@ -154,7 +155,7 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
     if (open) {
       setSavedKey(null);
       loadRecord(state.connections?.find(record => record.id === state.activeConnectionId));
-      setEditingConnection(null); setExpanded({}); setSearchCollapsed({}); setSearch(''); setTab('general');
+      setEditingConnection(null); setExpanded(defaultExpandedGroups); setSearchCollapsed({}); setSearch(''); setTab('general');
     }
   }, [open]);
   const action = async (run: () => Promise<void>) => { setError(''); setBusy(true); try { await run(); await onChanged(); } catch (error) { setError(nativeErrorDetail(error)); } finally { setBusy(false); } };
@@ -171,7 +172,7 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
   type GroupId = keyof typeof groups;
   const query = search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const matches = (id: GroupId) => (query.length > 0 || (id === 'storage') === (tab === 'data_privacy')) && (id !== 'sync' || state.hosts.length > 0) && query.every(word => groups[id].join(' ').toLocaleLowerCase().includes(word));
-  const isExpanded = (id: GroupId) => query.length ? !searchCollapsed[id] : (expanded[id] ?? (id === 'storage' || id === 'connections'));
+  const isExpanded = (id: GroupId) => query.length ? !searchCollapsed[id] : !!expanded[id];
   const editorOpen = !selectedId || (editingConnection ?? query.length > 0);
   const group = (id: GroupId, children: ReactNode) => <details className="mobile-settings-group" hidden={!matches(id)} open={isExpanded(id)}>
     <summary onClick={event => { event.preventDefault(); (query.length ? setSearchCollapsed : setExpanded)(current => ({ ...current, [id]: !current[id] })); }}>
