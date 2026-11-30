@@ -2911,6 +2911,7 @@ Every answer that uses knowledge base search results.
     ("v164_file_checkpoint_frames", "ALTER TABLE file_checkpoints ADD COLUMN compressed_before BLOB;"),
     ("v165_evidence_collections", include_str!("v165_evidence_collections.sql")),
     ("v166_portable_workspace", include_str!("v166_portable_workspace.sql")),
+    ("v167_private_pocket_originals", include_str!("v167_private_pocket_originals.sql")),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.
@@ -3247,6 +3248,9 @@ pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
             transaction.execute_batch(sql)?;
             if *name == "v148_chat_privacy" {
                 crate::privacy::chat_store::install(&transaction, migration_count != 0)?;
+            }
+            if *name == "v167_private_pocket_originals" {
+                crate::portable_workspace::review_legacy_pocket_rows(&transaction)?;
             }
             if *name == "v150_privacy_trace_identity" {
                 crate::privacy::chat_store::install_turn_trace_projection(

@@ -314,6 +314,10 @@ impl Database {
         let old = load_config_on(&tx)?;
         let revoke =
             config.enabled && redaction_fingerprint(&old)? != redaction_fingerprint(config)?;
+        let added_exclusion = config
+            .exclude_patterns
+            .iter()
+            .any(|p| !old.exclude_patterns.contains(p));
         tx.execute(
             "INSERT INTO privacy_config (key, value, updated_at)
              VALUES (?1, ?2, datetime('now'))
@@ -321,6 +325,15 @@ impl Database {
                                             updated_at = excluded.updated_at",
             params![PRIVACY_CONFIG_KEY, &json],
         )?;
+        let revoked_pocket = if revoke || added_exclusion {
+            // Keep immutable citations, FTS postings, and private original
+            // bytes on the same side of the policy commit.
+            let removed = tx.execute("DELETE FROM pocket_evidence", [])?;
+            tx.execute("DELETE FROM pocket_originals", [])?;
+            removed != 0
+        } else {
+            false
+        };
         if revoke {
             chat_store::revoke(&tx)?;
             // A privacy change revokes immutable references, including snapshots
@@ -341,7 +354,7 @@ impl Database {
             )?;
         }
         tx.commit()?;
-        if revoke {
+        if revoke || revoked_pocket {
             self.revoke_privacy_runs();
         }
         drop(conn);

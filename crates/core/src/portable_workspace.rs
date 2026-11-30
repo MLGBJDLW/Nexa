@@ -91,13 +91,13 @@ fn open_registered_file(
     while let Some(Component::Normal(part)) = parts.next() {
         let component = Path::new(part);
         if parts.peek().is_none() {
-            return fs::open(
-                &dir,
-                component,
-                fs::OpenOptions::new()
-                    .read(true)
-                    ._cap_fs_ext_follow(fs::FollowSymlinks::No),
-            );
+            let mut options = fs::OpenOptions::new();
+            options
+                .read(true)
+                ._cap_fs_ext_follow(fs::FollowSymlinks::No);
+            #[cfg(unix)]
+            fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+            return fs::open(&dir, component, &options);
         }
         dir = fs::open_dir_nofollow(&dir, component)?;
     }
@@ -1353,97 +1353,12 @@ pub fn decide_asset(
     Ok(())
 }
 
-/// A private temporary file bounds memory across large project exports. The active
-/// pack changes in one transaction after every page and original is verified.
-pub struct PackStage(std::fs::File);
-impl PackStage {
-    pub fn new(private_dir: &std::path::Path) -> Result<Self, CoreError> {
-        Ok(Self(tempfile::tempfile_in(private_dir)?))
-    }
-    pub fn push(
-        &mut self,
-        item: &crate::evidence_collections::CollectedEvidence,
-        original: &str,
-    ) -> Result<(), CoreError> {
-        use std::io::Write;
-        if blake3::hash(item.content.as_bytes()).to_hex().as_str() != item.reference.content_hash {
-            return Err(invalid("The evidence text changed after collection."));
-        }
-        serde_json::to_writer(&mut self.0, &(item, original))?;
-        self.0.write_all(b"\n")?;
-        Ok(())
-    }
-    pub fn install(
-        mut self,
-        db: &Database,
-        host: &str,
-        pack: &crate::evidence_collections::CollectionSummary,
-    ) -> Result<(), CoreError> {
-        use std::io::{BufRead, Seek};
-        self.0.rewind()?;
-        let mut conn = db.conn();
-        let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM pocket_pack_members WHERE host=?1 AND collection_id=?2",
-            params![host, pack.id],
-        )?;
-        for line in std::io::BufReader::new(self.0).lines() {
-            let (item, original): (crate::evidence_collections::CollectedEvidence, String) =
-                serde_json::from_str(&line?)?;
-            let r = item.reference;
-            tx.execute("INSERT OR IGNORE INTO pocket_evidence(host,block_id,revision,reference,title,content,original) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![host,r.block_id.to_string(),r.revision,serde_json::to_string(&r)?,item.title,item.content,original])?;
-            tx.execute("INSERT OR IGNORE INTO pocket_pack_members SELECT ?1,?2,?3,id FROM pocket_evidence WHERE host=?1 AND block_id=?4 AND revision=?5",params![host,pack.id,pack.title,r.block_id.to_string(),r.revision])?;
-        }
-        tx.execute("DELETE FROM pocket_evidence WHERE NOT EXISTS(SELECT 1 FROM pocket_pack_members m WHERE m.evidence_id=pocket_evidence.id)",[])?;
-        tx.commit()?;
-        Ok(())
-    }
-}
-pub fn pocket_packs(db: &Database) -> Result<Value, CoreError> {
-    let conn = db.conn();
-    let mut stmt=conn.prepare("SELECT host,collection_id,title,count(*) FROM pocket_pack_members GROUP BY host,collection_id,title ORDER BY title")?;
-    let rows=stmt.query_map([],|r|Ok(json!({"host":r.get::<_,String>(0)?,"id":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,"count":r.get::<_,i64>(3)?})))?.collect::<Result<Vec<_>,_>>()?;
-    Ok(json!(rows))
-}
-pub fn remove_pack(db: &Database, host: &str, pack: &str) -> Result<(), CoreError> {
-    let mut conn = db.conn();
-    let tx = conn.transaction()?;
-    tx.execute(
-        "DELETE FROM pocket_pack_members WHERE host=?1 AND collection_id=?2",
-        [host, pack],
-    )?;
-    tx.execute("DELETE FROM pocket_evidence WHERE NOT EXISTS(SELECT 1 FROM pocket_pack_members m WHERE m.evidence_id=pocket_evidence.id)",[])?;
-    tx.commit()?;
-    Ok(())
-}
-pub fn pocket_search(db: &Database, query: &str, offset: u32) -> Result<Vec<Value>, CoreError> {
-    let conn = db.conn();
-    let mut stmt=conn.prepare(if query.trim().is_empty(){
-        "SELECT e.id,e.reference,e.title,substr(e.content,1,3000),e.original,e.host FROM pocket_evidence e ORDER BY e.id DESC LIMIT 20 OFFSET ?2"
-    }else{
-        "SELECT e.id,e.reference,e.title,substr(e.content,1,3000),e.original,e.host FROM pocket_evidence_fts f JOIN pocket_evidence e ON e.id=f.rowid WHERE pocket_evidence_fts MATCH ?1 ORDER BY rank,e.id LIMIT 20 OFFSET ?2"
-    })?;
-    let term = crate::lexical::query(query);
-    if !query.trim().is_empty() && term.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows = stmt.query_map(params![term, offset], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, String>(4)?,
-            r.get::<_, String>(5)?,
-        ))
-    })?;
-    let mut result = Vec::new();
-    for row in rows {
-        let (id, reference, title, content, path, host) = row?;
-        result.push(json!({"id":id,"reference":serde_json::from_str::<Value>(&reference)?,"title":title,"content":content,"path":path,"host":host}));
-    }
-    Ok(result)
-}
+mod pocket;
+pub(crate) use pocket::review_legacy_pocket_rows;
+pub use pocket::{
+    migrate_pocket_originals, open_pocket_original, pocket_original_available, pocket_packs,
+    pocket_search, remove_pack, PackStage,
+};
 
 pub struct PocketSearch;
 #[async_trait::async_trait]

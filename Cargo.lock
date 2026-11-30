@@ -4482,6 +4482,7 @@ dependencies = [
  "keyring-core",
  "libc",
  "lopdf",
+ "memmap2",
  "mlua",
  "ndarray",
  "nexa-model-catalog",

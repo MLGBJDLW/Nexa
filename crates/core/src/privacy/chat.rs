@@ -377,6 +377,12 @@ impl ChatPrivacyPolicy {
     pub fn redact_text(&self, text: &str) -> String {
         self.project_text(text).into_owned()
     }
+    pub(crate) fn matches_protected_text(&self, text: &str) -> bool {
+        self.redactor
+            .rules
+            .iter()
+            .any(|(pattern, _)| pattern.is_match(text))
+    }
     pub(crate) fn project_text<'a>(&self, text: &'a str) -> Cow<'a, str> {
         self.redactor.project_text(text)
     }

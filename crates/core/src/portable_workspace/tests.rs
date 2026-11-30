@@ -1,6 +1,225 @@
 use super::*;
 use crate::evidence_collections::EvidenceCollection;
 
+fn pocket_fixture(
+    name: &str,
+    passage: &str,
+    original: &[u8],
+) -> crate::evidence_collections::CollectedEvidence {
+    crate::evidence_collections::CollectedEvidence {
+        reference: crate::evidence::EvidenceRef {
+            source_id: Uuid::new_v4(),
+            document_id: Uuid::new_v4(),
+            block_id: Uuid::new_v4(),
+            revision: "edition-one".to_owned(),
+            document_hash: blake3::hash(original).to_hex().to_string(),
+            content_hash: blake3::hash(passage.as_bytes()).to_hex().to_string(),
+            locator: Default::default(),
+            extraction_method: "text".into(),
+            status: "current".into(),
+        },
+        title: "Field report".into(),
+        path: format!("/notes/{name}"),
+        content: passage.to_owned(),
+        assessment: Default::default(),
+    }
+}
+
+fn prepare_pocket(
+    private: &std::path::Path,
+    item: &crate::evidence_collections::CollectedEvidence,
+    bytes: &[u8],
+) -> PackStage {
+    use std::io::Write;
+    let mut file = tempfile::tempfile_in(private).unwrap();
+    file.write_all(bytes).unwrap();
+    let mut stage = PackStage::new(private).unwrap();
+    stage
+        .add_original(&item.reference.document_hash, file)
+        .unwrap();
+    stage.push(item).unwrap();
+    stage
+}
+
+fn policy_for_test(db: &Database) -> crate::privacy::PrivacyConfig {
+    let mut policy = db.load_privacy_config().unwrap();
+    policy.enabled = true;
+    policy.redact_patterns.push(crate::privacy::RedactRule {
+        name: "Restricted research".into(),
+        pattern: "classifiedtoken".into(),
+        replacement: "[private]".into(),
+    });
+    policy
+}
+
+#[test]
+fn local_policy_revokes_fts_originals_and_pending_transfers() {
+    let private = tempfile::tempdir().unwrap();
+    let db = Database::open_memory().unwrap();
+    let pack = crate::evidence_collections::CollectionSummary {
+        id: "collection/a".into(),
+        title: "Notes".into(),
+    };
+    let bytes = b"Visible sentence. Other page: classifiedtoken.";
+    let item = pocket_fixture("report.txt", "Other page: classifiedtoken.", bytes);
+    let pending = prepare_pocket(private.path(), &item, bytes);
+    prepare_pocket(private.path(), &item, bytes)
+        .install(&db, "computer", &pack)
+        .unwrap();
+    let link = pocket_search(&db, "classifiedtoken", 0).unwrap()[0]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(pocket_original_available(&db, &link).unwrap());
+    let config = policy_for_test(&db);
+    db.save_privacy_config(&config).unwrap();
+    assert!(pending.install(&db, "computer", &pack).is_err());
+    assert!(pocket_search(&db, "classifiedtoken", 0).unwrap().is_empty());
+    assert!(pocket_search(&db, "", 0).unwrap().is_empty());
+    assert_eq!(pocket_packs(&db).unwrap(), json!([]));
+    assert!(!pocket_original_available(&db, &link).unwrap());
+    assert!(open_pocket_original(&db, &link, private.path()).is_err());
+    let count = |sql: &str| {
+        db.conn()
+            .query_row(sql, [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(count("SELECT count(*) FROM pocket_evidence_fts WHERE pocket_evidence_fts MATCH 'classifiedtoken'"),0);
+    assert_eq!(count("SELECT count(*) FROM pocket_original_parts"), 0);
+
+    let clean = pocket_fixture("report.txt", "Visible sentence.", bytes);
+    prepare_pocket(private.path(), &clean, bytes)
+        .install(&db, "computer", &pack)
+        .unwrap();
+    let card = &pocket_search(&db, "Visible", 0).unwrap()[0];
+    assert!(card["path"].is_null());
+    assert_eq!(card["originalStatus"], "protected");
+    assert_eq!(count("SELECT count(*) FROM pocket_original_parts"), 0);
+    assert!(prepare_pocket(private.path(), &item, bytes)
+        .install(&db, "computer", &pack)
+        .is_err());
+    assert_eq!(pocket_search(&db, "Visible", 0).unwrap().len(), 1);
+    let opaque = pocket_fixture("report.pdf", "Visible sentence.", b"%PDF-1.7 opaque");
+    prepare_pocket(private.path(), &opaque, b"%PDF-1.7 opaque")
+        .install(&db, "computer", &pack)
+        .unwrap();
+    assert_eq!(
+        pocket_search(&db, "", 0).unwrap()[0]["originalStatus"],
+        "protected"
+    );
+
+    let mut exclusions = config;
+    exclusions.redact_patterns.push(crate::privacy::RedactRule {
+        name: "Protected label".into(),
+        pattern: "hiddenheading".into(),
+        replacement: "$0".into(),
+    });
+    db.save_privacy_config(&exclusions).unwrap();
+    let mut locator = pocket_fixture("clean.txt", "Ordinary words", b"Ordinary words");
+    locator.reference.locator = crate::evidence::EvidenceLocator::Extracted {
+        section: "hiddenheading".into(),
+    };
+    assert!(prepare_pocket(private.path(), &locator, b"Ordinary words")
+        .install(&db, "computer", &pack)
+        .is_err());
+    exclusions.exclude_patterns.push("notes/**".into());
+    db.save_privacy_config(&exclusions).unwrap();
+    assert!(prepare_pocket(private.path(), &opaque, b"%PDF-1.7 opaque")
+        .install(&db, "computer", &pack)
+        .is_err());
+    assert!(pocket_search(&db, "", 0).unwrap().is_empty());
+}
+
+#[test]
+fn concurrent_privacy_save_never_resurrects_an_older_pack() {
+    let private = tempfile::tempdir().unwrap();
+    let db = Database::new(private.path().join("phone.db")).unwrap();
+    let item = pocket_fixture("field.txt", "classifiedtoken", b"classifiedtoken");
+    let stage = prepare_pocket(private.path(), &item, b"classifiedtoken");
+    let gate = std::sync::Barrier::new(2);
+    let config = policy_for_test(&db);
+    let pack = crate::evidence_collections::CollectionSummary {
+        id: "p".into(),
+        title: "Notes".into(),
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            gate.wait();
+            let _ = stage.install(&db, "computer", &pack);
+        });
+        gate.wait();
+        db.save_privacy_config(&config).unwrap();
+    });
+    assert!(pocket_search(&db, "classifiedtoken", 0).unwrap().is_empty());
+    assert_eq!(pocket_packs(&db).unwrap(), json!([]));
+    assert_eq!(
+        db.conn()
+            .query_row("SELECT count(*) FROM pocket_original_parts", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn upgrade_v166_revalidates_saved_passages_and_preserves_user_files() {
+    for excluded_paths in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("phone.db");
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let db = Database::new(&path).unwrap();
+        let mut policy = policy_for_test(&db);
+        if !excluded_paths {
+            policy.exclude_patterns.clear();
+        }
+        db.save_privacy_config(&policy).unwrap();
+        db.conn().execute_batch("DROP INDEX pocket_members_by_evidence; DROP TABLE pocket_files; DROP TABLE pocket_original_parts; DROP TABLE pocket_originals; DELETE FROM _migrations WHERE name='v167_private_pocket_originals'").unwrap();
+        let mut saved = Vec::new();
+        for (content, leaf) in [
+            ("public text", "field.txt"),
+            ("classifiedtoken", "draft.txt"),
+        ] {
+            let item = pocket_fixture(leaf, content, content.as_bytes());
+            let file = receive_file(&workspace, leaf, content.as_bytes()).unwrap();
+            let conn = db.conn();
+            conn.execute("INSERT INTO pocket_evidence(host,block_id,revision,reference,title,content,original) VALUES('computer',?1,?2,?3,?4,?5,?6)",params![item.reference.block_id.to_string(),item.reference.revision,serde_json::to_string(&item.reference).unwrap(),item.title,item.content,file]).unwrap();
+            conn.execute(
+                "INSERT INTO pocket_pack_members VALUES('computer','old','Notes',?1)",
+                [conn.last_insert_rowid()],
+            )
+            .unwrap();
+            saved.push(file);
+        }
+        drop(db);
+        let db = Database::new(&path).unwrap();
+        assert_eq!(db.conn().query_row("SELECT count(*) FROM pocket_evidence_fts WHERE pocket_evidence_fts MATCH 'classifiedtoken'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        if excluded_paths {
+            assert!(pocket_search(&db, "", 0).unwrap().is_empty());
+            assert_eq!(pocket_packs(&db).unwrap(), json!([]));
+            assert!(saved.iter().all(|name| workspace.join(name).is_file()));
+            continue;
+        }
+        assert_eq!(
+            pocket_search(&db, "", 0).unwrap()[0]["originalStatus"],
+            "unavailable"
+        );
+        migrate_pocket_originals(&db, &workspace).unwrap();
+        migrate_pocket_originals(&db, &workspace).unwrap();
+        let cards = pocket_search(&db, "", 0).unwrap();
+        assert_eq!(cards.len(), 1);
+        let link = cards[0]["path"].as_str().unwrap();
+        assert!(pocket_original_available(&db, link).unwrap());
+        assert!(saved.iter().all(|name| workspace.join(name).is_file()));
+        remove_pack(&db, "computer", "old").unwrap();
+        assert!(!pocket_original_available(&db, link).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(workspace.join(&saved[0])).unwrap(),
+            "public text"
+        );
+    }
+}
+
 #[test]
 fn two_device_pack_is_owner_scoped_atomic_and_searchable_offline() {
     let directory = tempfile::tempdir().unwrap();
@@ -68,8 +287,10 @@ fn two_device_pack_is_owner_scoped_atomic_and_searchable_offline() {
             let mut original = OriginalStage::new(directory.path()).unwrap();
             let bytes = STANDARD.decode(part["data"].as_str().unwrap()).unwrap();
             original.append(0, &bytes).unwrap();
-            let saved = original.publish(&mobile, "field.txt", hash).unwrap();
-            stage.push(item, &saved).unwrap();
+            stage
+                .add_original(hash, original.seal(hash).unwrap())
+                .unwrap();
+            stage.push(item).unwrap();
         }
         stage.install(&phone, "desktop", &page.summary).unwrap();
         acknowledge_offer(&desktop, "phone-a", &offer).unwrap();
@@ -111,7 +332,14 @@ fn two_device_pack_is_owner_scoped_atomic_and_searchable_offline() {
         reference.block_id.to_string()
     );
     let path = rows[0]["path"].as_str().unwrap();
-    assert_eq!(std::fs::read(mobile.join(path)).unwrap(), bytes);
+    use std::io::Read;
+    let mut restored = Vec::new();
+    open_pocket_original(&phone, path, directory.path())
+        .unwrap()
+        .read_to_end(&mut restored)
+        .unwrap();
+    assert_eq!(restored, bytes);
+    assert!(!mobile.join("Inbox").exists());
 }
 
 #[test]

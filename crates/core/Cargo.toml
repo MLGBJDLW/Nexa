@@ -66,6 +66,7 @@ candle-nn = { version = "0.9", optional = true }
 candle-transformers = { version = "0.9", optional = true }
 hound = "3.5"
 tempfile = "3"
+memmap2 = "0.9"
 zip = { version = "9.0.3", default-features = false, features = ["deflate"] }
 flate2 = "1"
 bzip2 = "0.6.1"
