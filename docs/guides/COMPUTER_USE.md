@@ -127,8 +127,12 @@ A control already in the requested state returns a matched condition without
 sending input. [Microsoft ExpandCollapsePattern](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nn-uiautomationclient-iuiautomationexpandcollapsepattern)
 
 A semantic observation returns the parent screenshot and separate images of
-its open Win32 menus and owned popups whose accessibility provider identifies
-them as menus, including WPF context menus. Each `menuImages` entry identifies its attachment,
+its open Win32 menus, WPF context menus and selectable popups associated with
+the approved window. This includes native combo lists and the open month
+calendar of a Windows date picker. An autocomplete panel can appear visually
+attached to a field while Windows supplies no ownership or accessibility
+relationship. In that case, use the approved field's keyboard controls.
+Each `menuImages` entry identifies its attachment,
 physical screen bounds and image dimensions. Menu item bounds are local to
 their `menuImage`. Use the current parent token and the item's `element_id` to
 click. Input checks the active menu owner, popup identity, current command and
