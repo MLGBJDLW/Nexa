@@ -108,6 +108,16 @@ pub fn register_desktop_status_window(window_id: u64) {
     super::computer_pointer_feedback::register_status_window(window_id);
 }
 
+/// Register the window with its UI event loop so worker-side pointer checks
+/// can move and restore it without synchronously messaging a stalled owner.
+#[cfg(all(target_os = "windows", feature = "desktop-control"))]
+pub fn register_desktop_status_window_on_ui(
+    window_id: u64,
+    dispatch: impl Fn(Box<dyn FnOnce() + Send>) + Send + Sync + 'static,
+) {
+    super::computer_pointer_feedback::register_status_window_on_ui(window_id, Some(std::sync::Arc::new(dispatch)));
+}
+
 /// Project the renderer's resolved theme into native action feedback.
 #[cfg(all(target_os = "windows", feature = "desktop-control"))]
 pub fn configure_desktop_feedback(accent: [u8; 3], reduced_motion: bool) {

@@ -3,7 +3,8 @@
 use crate::agent_pointer::accent;
 pub(super) use crate::agent_pointer::reduced_motion;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
 use windows::Win32::Graphics::Gdi::{
@@ -17,72 +18,121 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-#[derive(Default)]
-struct State {
-    active: bool,
+struct StatusAction {
     scale: f64,
-    moved: Option<(HWND, (i32, i32), (i32, i32))>,
+    ended: AtomicBool,
+    owner: OnceLock<Arc<StatusOwner>>,
+    moved: Mutex<Option<((i32, i32), (i32, i32))>>,
+}
+
+type UiTask = Box<dyn FnOnce() + Send>;
+pub(super) type UiDispatch = Arc<dyn Fn(UiTask) + Send + Sync>;
+
+struct StatusOwner {
+    id: usize,
+    dispatch: Option<UiDispatch>,
 }
 
 pub(super) fn configure_appearance(accent: [u8; 3], reduced_motion: bool) {
     crate::agent_pointer::configure(accent, reduced_motion);
 }
 
-static STATUS_WINDOW: AtomicUsize = AtomicUsize::new(0);
+static STATUS_WINDOW: Mutex<Option<Arc<StatusOwner>>> = Mutex::new(None);
 
-pub(super) fn register_status_window(window: u64) {
-    STATUS_WINDOW.store(window as usize, Ordering::Release);
+pub(super) fn register_status_window_on_ui(window: u64, dispatch: Option<UiDispatch>) {
+    *STATUS_WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = (window != 0).then(|| {
+        Arc::new(StatusOwner {
+            id: window as usize,
+            dispatch,
+        })
+    });
 }
 
-fn owned_status_window() -> Option<HWND> {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowTextW, GetWindowThreadProcessId, IsWindow,
-    };
-    let handle = HWND(STATUS_WINDOW.load(Ordering::Acquire) as *mut _);
-    if !unsafe { IsWindow(Some(handle)) }.as_bool() {
+pub(super) fn register_status_window(window: u64) {
+    register_status_window_on_ui(window, None);
+}
+
+impl StatusOwner {
+    fn run(self: &Arc<Self>, task: impl FnOnce(HWND) + Send + 'static) {
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowTextW, GetWindowThreadProcessId};
+        let owner = self.clone();
+        let hwnd = HWND(self.id as *mut _);
+        let mut pid = 0;
+        let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if thread == 0 || pid != std::process::id() {
+            return;
+        }
+        let work = move || {
+            // HWNDs can be recycled and queued work can outlive registration.
+            let current = STATUS_WINDOW
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if !current.is_some_and(|current| Arc::ptr_eq(&current, &owner)) {
+                return;
+            }
+            let hwnd = HWND(owner.id as *mut _);
+            if unsafe { GetWindowThreadProcessId(hwnd, None) } != unsafe { GetCurrentThreadId() } {
+                return;
+            }
+            let mut title = [0u16; 64];
+            let length = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
+            if String::from_utf16_lossy(&title[..length]) == "Nexa Computer Use" {
+                task(hwnd);
+            }
+        };
+        if thread == unsafe { GetCurrentThreadId() } {
+            work();
+        } else if let Some(dispatch) = &self.dispatch {
+            dispatch(Box::new(work));
+        }
+    }
+}
+
+fn obstruction(handle: HWND, point: (i32, i32)) -> Option<windows::Win32::Foundation::RECT> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+    if !unsafe { IsWindowVisible(handle) }.as_bool() {
         return None;
     }
-    let mut pid = 0;
-    unsafe {
-        GetWindowThreadProcessId(handle, Some(&mut pid));
-    }
-    let mut title = [0_u16; 64];
-    let length = unsafe { GetWindowTextW(handle, &mut title) } as usize;
-    (pid == std::process::id() && String::from_utf16_lossy(&title[..length]) == "Nexa Computer Use")
-        .then_some(handle)
+    let mut rect = Default::default();
+    unsafe { GetWindowRect(handle, &mut rect) }.ok()?;
+    (point.0 >= rect.left && point.0 < rect.right && point.1 >= rect.top && point.1 < rect.bottom)
+        .then_some(rect)
 }
 
 /// Keep the Stop surface available while moving it out of an admitted pointer
 /// target. Only the exact registered Nexa window can be repositioned; all other
 /// occluding windows still fail the normal input ownership check.
 pub(super) fn avoid_status_at(point: (i32, i32)) {
-    use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, IsWindowVisible, SWP_NOSIZE, SWP_NOZORDER,
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOSIZE, SWP_NOZORDER};
+    let Some(action) = FEEDBACK.with_borrow(Clone::clone) else {
+        return;
     };
-    FEEDBACK.with(|state| {
-        let mut state = state.borrow_mut();
-        if !state.active {
+    let Some(owner) = STATUS_WINDOW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    else {
+        return;
+    };
+    if obstruction(HWND(owner.id as *mut _), point).is_none() {
+        return;
+    }
+    if !Arc::ptr_eq(action.owner.get_or_init(|| owner.clone()), &owner) {
+        return;
+    }
+    let (finished, completion) = mpsc::sync_channel(1);
+    owner.run(move |handle| {
+        if action.ended.load(Ordering::Acquire) {
             return;
         }
-        let Some(handle) = owned_status_window() else {
+        let Some(rect) = obstruction(handle, point) else {
             return;
         };
-        if !unsafe { IsWindowVisible(handle) }.as_bool() {
-            return;
-        }
-        let mut rect = RECT::default();
-        if unsafe { GetWindowRect(handle, &mut rect) }.is_err()
-            || point.0 < rect.left
-            || point.0 >= rect.right
-            || point.1 < rect.top
-            || point.1 >= rect.bottom
-        {
-            return;
-        }
         let mut monitor = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -100,7 +150,7 @@ pub(super) fn avoid_status_at(point: (i32, i32)) {
         let area = monitor.rcWork;
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
-        let margin = (12.0 * state.scale).round() as i32;
+        let margin = (12.0 * action.scale).round() as i32;
         let x = area.left + ((area.right - area.left - width) / 2).max(0);
         let bottom = (area.bottom - height - margin).max(area.top);
         let y = if point.1 >= bottom {
@@ -121,16 +171,20 @@ pub(super) fn avoid_status_at(point: (i32, i32)) {
         }
         .is_ok()
         {
-            let original = state
-                .moved
-                .filter(|(prior, _, last)| *prior == handle && *last == (rect.left, rect.top))
-                .map_or((rect.left, rect.top), |(_, original, _)| original);
-            state.moved = Some((handle, original, (x, y)));
+            let mut moved = action.moved.lock().unwrap_or_else(|e| e.into_inner());
+            let original = moved
+                .filter(|(_, last)| *last == (rect.left, rect.top))
+                .map_or((rect.left, rect.top), |(original, _)| original);
+            *moved = Some((original, (x, y)));
         }
+        let _ = finished.send(());
     });
+    // A busy owner cannot hold the input lane. Its ordinary hit test still
+    // refuses any point the Stop surface continues to cover.
+    let _ = completion.recv_timeout(std::time::Duration::from_millis(180));
 }
 
-thread_local! { static FEEDBACK: RefCell<State> = RefCell::new(State::default()); }
+thread_local! { static FEEDBACK: RefCell<Option<Arc<StatusAction>>> = const { RefCell::new(None) }; }
 
 #[derive(Default)]
 struct FrameState {
@@ -237,12 +291,13 @@ pub(super) struct StatusGuard(std::marker::PhantomData<std::rc::Rc<()>>);
 impl StatusGuard {
     pub(super) fn begin(target: u64) -> Self {
         let dpi = unsafe { GetDpiForWindow(HWND(target as usize as *mut _)) }.max(96);
-        FEEDBACK.with(|state| {
-            *state.borrow_mut() = State {
-                moved: None,
-                active: true,
+        FEEDBACK.with_borrow_mut(|state| {
+            *state = Some(Arc::new(StatusAction {
                 scale: f64::from(dpi) / 96.0,
-            }
+                ended: AtomicBool::new(false),
+                owner: OnceLock::new(),
+                moved: Mutex::new(None),
+            }));
         });
         Self(std::marker::PhantomData)
     }
@@ -251,12 +306,24 @@ impl StatusGuard {
 impl Drop for StatusGuard {
     fn drop(&mut self) {
         use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SWP_NOSIZE, SWP_NOZORDER};
-        let state = FEEDBACK.with(|state| state.take());
-        if let Some((handle, original, last)) = state.moved {
+        let Some(action) = FEEDBACK.with_borrow_mut(Option::take) else {
+            return;
+        };
+        action.ended.store(true, Ordering::Release);
+        let Some(owner) = action.owner.get().cloned() else {
+            return;
+        };
+        owner.run(move |handle| {
+            let Some((original, last)) = action
+                .moved
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            else {
+                return;
+            };
             let mut rect = windows::Win32::Foundation::RECT::default();
-            if owned_status_window() == Some(handle)
-                && unsafe { GetWindowRect(handle, &mut rect) }.is_ok()
-                && (rect.left, rect.top) == last
+            if unsafe { GetWindowRect(handle, &mut rect) }.is_ok() && (rect.left, rect.top) == last
             {
                 let _ = unsafe {
                     SetWindowPos(
@@ -270,7 +337,7 @@ impl Drop for StatusGuard {
                     )
                 };
             }
-        }
+        });
     }
 }
 
@@ -476,6 +543,102 @@ mod tests {
         assert!(handles
             .iter()
             .all(|handle| !unsafe { IsWindow(Some(*handle)) }.as_bool()));
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop; moves a disposable nonactivating Stop window"]
+    fn status_owner_reconciles_timed_out_moves_restoration_and_host_repositioning() {
+        use std::time::Duration;
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SWP_NOSIZE, SWP_NOZORDER};
+        let handle = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("Nexa Computer Use"),
+                WS_POPUP,
+                60,
+                80,
+                140,
+                45,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let _status = FrameSurface {
+            handle,
+            width: 140,
+            height: 45,
+        };
+        let position = || {
+            let mut rect = RECT::default();
+            unsafe { GetWindowRect(handle, &mut rect) }.unwrap();
+            (rect.left, rect.top)
+        };
+        let place = |x, y| {
+            unsafe {
+                SetWindowPos(
+                    handle,
+                    None,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                )
+            }
+            .unwrap();
+        };
+        let (post, ui) = mpsc::channel();
+        let id = handle.0 as usize as u64;
+        register_status_window_on_ui(
+            id,
+            Some(Arc::new(move |task| {
+                let _ = post.send(task);
+            })),
+        );
+        let timeout = Duration::from_secs(3);
+        for (owner_busy, host_repositions) in [(true, false), (false, false), (false, true)] {
+            place(60, 80);
+            let original = position();
+            let (release, wait) = mpsc::channel();
+            let (returned, finished_move) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let _action = StatusGuard::begin(id);
+                avoid_status_at((original.0 + 1, original.1 + 1));
+                returned.send(()).unwrap();
+                wait.recv().unwrap();
+            });
+            let move_on_owner = ui.recv_timeout(timeout).unwrap();
+            if owner_busy {
+                // Hold the queued move past the worker's bounded deadline, then
+                // let the guard exit before the owner dispatches the stale task.
+                finished_move.recv_timeout(timeout).unwrap();
+                release.send(()).unwrap();
+                worker.join().unwrap();
+                move_on_owner();
+                ui.recv_timeout(timeout).unwrap()();
+                assert_eq!(position(), original);
+                continue;
+            }
+            move_on_owner();
+            finished_move.recv_timeout(timeout).unwrap();
+            assert_ne!(position(), original);
+            let expected = if host_repositions {
+                place(original.0 + 20, original.1 + 20);
+                position()
+            } else {
+                original
+            };
+            release.send(()).unwrap();
+            worker.join().unwrap();
+            ui.recv_timeout(timeout).unwrap()();
+            assert_eq!(position(), expected);
+        }
+        register_status_window(0);
     }
 
     #[test]

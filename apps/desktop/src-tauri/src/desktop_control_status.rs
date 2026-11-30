@@ -339,8 +339,12 @@ pub fn initialize(app: &AppHandle) {
         Ok(window) => {
             #[cfg(target_os = "windows")]
             if let Ok(handle) = window.hwnd() {
-                nexa_core::tools::computer_use_tool::register_desktop_status_window(
+                let ui = app.clone();
+                nexa_core::tools::computer_use_tool::register_desktop_status_window_on_ui(
                     handle.0 as usize as u64,
+                    move |task| {
+                        let _ = ui.run_on_main_thread(task);
+                    },
                 );
             }
             #[cfg(not(target_os = "windows"))]
