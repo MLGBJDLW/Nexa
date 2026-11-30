@@ -12,19 +12,40 @@ export function FieldPhotoCapture({onPhoto, disabled}: {onPhoto(file: File): Pro
   useEffect(() => {
     if (!open) return;
     let disposed = false;
+    let requesting = false;
     let stream: MediaStream | undefined;
-    const stop = () => stream?.getTracks().forEach(track => track.stop());
-    const hide = () => { if (document.hidden) setOpen(false); };
-    document.addEventListener('visibilitychange', hide);
-    (async () => {
+    const stop = () => {
+      stream?.getTracks().forEach(track => track.stop());
+      stream = undefined;
+    };
+    async function start() {
+      if (disposed || requesting || stream || document.hidden) return;
+      requesting = true;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}, width: {ideal: 1920}}, audio: false});
-        if (disposed || !video.current) { stop(); return; }
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 } },
+          audio: false,
+        });
+        if (disposed || document.hidden || !video.current) { stop(); return; }
         video.current.srcObject = stream;
         await video.current.play();
-      } catch { if (!disposed) { setError(t('remote.screenUnavailable')); setOpen(false); } }
-    })();
-    return () => { disposed = true; stop(); document.removeEventListener('visibilitychange', hide); };
+      } catch {
+        if (!disposed) { setError(t('remote.screenUnavailable')); setOpen(false); }
+      } finally {
+        requesting = false;
+      }
+    }
+    const visibility = () => {
+      // Android's first camera permission prompt temporarily hides the WebView.
+      if (document.hidden) {
+        if (stream) { stop(); setOpen(false); }
+      } else {
+        void start();
+      }
+    };
+    document.addEventListener('visibilitychange', visibility);
+    void start();
+    return () => { disposed = true; stop(); document.removeEventListener('visibilitychange', visibility); };
   }, [open, t]);
   async function shutter() {
     if (!video.current || !ready) return;
