@@ -19,7 +19,7 @@ export const phoneSpeech: NativeSpeech = {
 };
 
 export interface NativeHost extends PairedRemote { id: string; endpoint: string }
-export const hostLabel = (host: NativeHost) => { try { return new URL(host.endpoint).hostname; } catch { return host.device.name; } };
+export const hostLabel = (host: NativeHost) => { if (host.manifest.hostName) return host.manifest.hostName; try { return new URL(host.endpoint).hostname; } catch { return host.device.name; } };
 export class NativeClient implements RemoteChatClient {
   get archivedDeletionAvailable() { return this.paired.manifest.capabilities?.includes("chat-delete-archived-v1") ?? false; }
   get conversationManagementAvailable() { return this.paired.manifest.capabilities?.includes("chat-management-v1") ?? false; }
@@ -61,7 +61,7 @@ export class NativeClient implements RemoteChatClient {
     if (this.closed) return Promise.reject(new Error('This connection is closed.'));
     return invoke('mobile_remote', { hostId: this.paired.id, action: 'rpc', method, params });
   }
-  audio(): Promise<void> { return Promise.reject(new Error('Voice capture is unavailable in this mobile version.')); }
+  audio(sessionId: string, data: string): Promise<void> { return this.rpc('live.audio', { sessionId, data }); }
   recoverAudio() { /* Voice capture is capability-gated. */ }
   close() { this.closed = true; this.unlisten?.(); void invoke('mobile_remote', { hostId: this.paired.id, connectionId: this.connectionId, action: 'close' }).catch(() => {}); }
 }

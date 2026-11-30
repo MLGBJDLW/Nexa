@@ -16,6 +16,7 @@ static HOST_STORE: Mutex<()> = Mutex::const_new(());
 
 #[derive(Default)]
 pub struct RemoteHosts {
+    pub background: tokio::sync::watch::Sender<bool>,
     connections: Mutex<HashMap<String, (String, CancellationToken)>>,
 }
 
@@ -197,6 +198,7 @@ pub async fn pair(
     pairing_url: String,
     name: String,
     client_nonce: String,
+    share_workspace: bool,
 ) -> Result<Value, String> {
     uuid::Uuid::parse_str(&client_nonce).map_err(|_| "A stable pairing request ID is required.")?;
     let url = reqwest::Url::parse(&pairing_url).map_err(|_| "Invalid pairing URL.")?;
@@ -234,6 +236,18 @@ pub async fn pair(
         .is_some_and(|items| items.iter().any(|item| item == "model-connection-sync-v1"))
     {
         request_body["capabilities"] = json!(["model-connection-sync-v1"]);
+    }
+    if share_workspace
+        && health["capabilities"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item == "portable-workspace-v1"))
+    {
+        let mut grants = request_body["capabilities"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        grants.push(json!("portable-workspace-v1"));
+        request_body["capabilities"] = json!(grants);
     }
     let mut paired = response(
         request(&http, reqwest::Method::POST, &endpoint, "/api/pair")
@@ -469,10 +483,18 @@ impl RemoteHosts {
         {
             previous.cancel();
         }
+        let mut background = self.background.subscribe();
         tokio::spawn(async move {
             let Ok(http) = client().await else { return };
             let mut failures = 0u32;
             loop {
+                let hidden = *background.borrow_and_update();
+                if hidden && !phone_control_enabled(&app, &id).await {
+                    tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        result = background.wait_for(|hidden| !hidden) => if result.is_err() { break; }
+                    }
+                }
                 let _ = app.emit("mobile:remote", json!({"hostId":id,"event":"connection:state","payload":{"phase":"reconnecting","endpoint":null}}));
                 let attempt = async {
                     let endpoint = reachable(&http, &saved).await?;
@@ -507,11 +529,23 @@ impl RemoteHosts {
                     loop {
                         tokio::select! {
                             _ = cancel.cancelled() => { let _ = socket.close(None).await; return Ok::<bool,String>(false); },
+                            result = background.changed() => {
+                                let hidden = *background.borrow_and_update();
+                                if result.is_err() { return Ok(false); }
+                                if hidden && !phone_control_enabled(&app, &id).await {
+                                    let _ = socket.close(None).await;
+                                    return Ok(true);
+                                }
+                            },
                             _ = heartbeat.tick() => {
                                 if last_message.elapsed() > Duration::from_secs(20) { return Err("Connection heartbeat expired.".into()); }
                                 socket.send(Message::Text("ping".into())).await.map_err(|e| e.to_string())?;
                                 if !control_session.is_empty() {
                                     let enabled=phone_control_enabled(&app,&id).await;
+                                    if !enabled && *background.borrow() {
+                                        let _ = socket.close(None).await;
+                                        return Ok(true);
+                                    }
                                     if control_advertised != Some(enabled) {
                                         socket.send(Message::Text(json!({"type":"phoneControl","version":1,"enabled":enabled}).to_string().into())).await.map_err(|e|e.to_string())?;
                                         control_advertised=Some(enabled);

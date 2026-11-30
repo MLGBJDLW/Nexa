@@ -40,13 +40,13 @@ fn retry() -> Value {
 }
 
 #[derive(Clone)]
-struct WorkerAccounts {
+pub(crate) struct WorkerAccounts {
     vm: Arc<JavaVM>,
     store: GlobalRef,
 }
 
 impl WorkerAccounts {
-    fn read_account(&self, id: &str) -> Option<SharedModelConnection> {
+    pub(crate) fn read_account(&self, id: &str) -> Option<SharedModelConnection> {
         let mut env = self.vm.attach_current_thread().ok()?;
         let lookup = env.with_local_frame(4, |env| -> jni::errors::Result<_> {
             let id = env.new_string(id)?;

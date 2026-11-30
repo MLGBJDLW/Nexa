@@ -16,12 +16,15 @@ internal object PhoneReplies {
     private var viewedRun: String? = null
     private var approvalSequence = 0L
 
+    fun openIntent(context: Context, chat: String, approval: Boolean = false): Intent =
+        Intent(context, MainActivity::class.java).setAction(OPEN)
+            .setData(Uri.Builder().scheme("nexa-internal").authority(if (approval) "schedules" else "chat").appendPath(chat).build())
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
     fun post(context: Context, chat: String, run: String, approval: Boolean = false) {
         if (!approval && viewedRun == run) return
         TaskService.ensureChannels(context)
-        val intent = Intent(context, MainActivity::class.java).setAction(OPEN)
-            .setData(Uri.Builder().scheme("nexa-internal").authority(if (approval) "schedules" else "chat").appendPath(chat).build())
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val intent = openIntent(context, chat, approval)
         val open = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.notify(if (approval) run else chat, if (approval) APPROVAL else TaskService.REPLY_NOTIFICATION,

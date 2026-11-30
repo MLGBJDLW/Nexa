@@ -14,7 +14,7 @@ export class LocalClient implements RemoteChatClient {
   readonly nativeSpeech = phoneSpeech;
   readonly voiceAvailable = false;
   readonly extendedModesAvailable = false;
-  readonly imagesOnly = true;
+  readonly imagesOnly = false;
   readonly createHtmlPreview = createNativeHtmlPreview;
   readonly exportFile = (path: string) => invoke('mobile_files', { action: 'share', relativePath: path });
   readonly approvalModeAvailable = true;
@@ -77,8 +77,9 @@ export class LocalClient implements RemoteChatClient {
       }
       case 'chat.resume':
         return local('events',{conversationId:params.conversationId,runId:params.runId,afterSequence:params.afterSequence,durableHighWater:params.durableHighWater});
-      case 'approvals.respond': return local('approve',{requestId:params.requestId,allow:params.decision === 'allow_once'});
-      case 'interactions.list': return [];
+      case 'approvals.respond': return local('approve',{requestId:params.requestId,decision:params.decision});
+      case 'interactions.list': return local('interactions', params);
+      case 'interactions.respond': return local('respondInteraction', params.input);
       default: throw new Error(`This operation is unavailable on the phone: ${method}`);
     }
   }

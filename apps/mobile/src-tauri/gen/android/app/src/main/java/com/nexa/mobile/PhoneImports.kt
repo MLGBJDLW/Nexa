@@ -24,8 +24,9 @@ internal object PhoneImports {
     }.toList()
 
     private fun <T> directory(path: String, use: (String) -> T): T {
-        val fd = Os.open(path, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY or OsConstants.O_NOFOLLOW, 0)
+        val fd = Os.open(path, OsConstants.O_RDONLY or OsConstants.O_NONBLOCK or OsConstants.O_NOFOLLOW, 0)
         try {
+            require(OsConstants.S_ISDIR(Os.fstat(fd).st_mode)) { "Choose a workspace directory." }
             return ParcelFileDescriptor.dup(fd).use { use("/proc/self/fd/${it.fd}") }
         } finally { Os.close(fd) }
     }
@@ -67,7 +68,7 @@ internal object PhoneImports {
                 }
                 published.map { "Inbox/$it" }
             } catch (error: Exception) {
-                for (actual in published) runCatching { Os.unlink("$owned/$actual") }
+                for (actual in published) runCatching { Os.remove("$owned/$actual") }
                 throw error
             }
         }

@@ -23,6 +23,11 @@ class TaskService : Service() {
             manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.task_attention_channel), NotificationManager.IMPORTANCE_DEFAULT))
             manager.createNotificationChannel(NotificationChannel(STATUS_CHANNEL, context.getString(R.string.task_channel), NotificationManager.IMPORTANCE_LOW).apply { setSound(null, null); enableVibration(false); setShowBadge(false) })
         }
+        fun canShowStatus(context: android.content.Context): Boolean {
+            ensureChannels(context)
+            val manager = context.getSystemService(NotificationManager::class.java)
+            return manager.areNotificationsEnabled() && manager.getNotificationChannel(STATUS_CHANNEL).importance != NotificationManager.IMPORTANCE_NONE
+        }
         val stopRequested = AtomicBoolean(false)
         @Volatile var remoteHost: String? = null
         @Volatile var localTaskActive = false
@@ -66,6 +71,7 @@ class TaskService : Service() {
             "stop" -> { stopRequested.set(true); remoteHost = null; localTaskActive = false; PhoneAccessibilityService.instance?.cancelAllRequests(); PhonePlugin.instance?.taskStopped(); denyAll(getSystemService(NotificationManager::class.java)); stopSelf(); return START_NOT_STICKY }
             "allow", "deny" -> {
                 val id = intent.getStringExtra("approvalId") ?: return START_NOT_STICKY
+                if (intent.action == "allow" && getSystemService(KeyguardManager::class.java).isDeviceLocked) return START_NOT_STICKY
                 answer(id, intent.action == "allow")
                 getSystemService(NotificationManager::class.java).cancel(id.hashCode())
                 return START_NOT_STICKY

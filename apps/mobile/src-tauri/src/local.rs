@@ -67,23 +67,32 @@ impl TurnOptions {
                 .sum::<usize>()
                 > 11_200_000
         {
-            return Err("Attachments exceed 8 images or 8 MiB in total.".into());
+            return Err("Attachments exceed 8 files or 8 MiB in total.".into());
         }
         let mut bytes = 0;
         for attachment in &self.attachments {
             if !matches!(
                 attachment.media_type.as_str(),
-                "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+                "image/png"
+                    | "image/jpeg"
+                    | "image/webp"
+                    | "image/gif"
+                    | "text/plain"
+                    | "text/markdown"
+                    | "text/csv"
+                    | "application/json"
+                    | "application/pdf"
+                    | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
             ) {
-                return Err(
-                    "Phone attachments currently support PNG, JPEG, WebP and GIF images.".into(),
-                );
+                return Err("Choose a supported image, PDF, Office or text document.".into());
             }
             let decoded = base64::engine::general_purpose::STANDARD
                 .decode(&attachment.base64_data)
-                .map_err(|_| "Invalid image encoding.")?;
+                .map_err(|_| "Invalid attachment encoding.")?;
             if decoded.is_empty() {
-                return Err("The image is empty.".into());
+                return Err("The attachment is empty.".into());
             }
             bytes += decoded.len();
         }
@@ -270,6 +279,38 @@ impl LocalRuntime {
             scheduled_tools.clone()
         };
         options.validate_attachments()?;
+        if options
+            .attachments
+            .iter()
+            .any(|item| !item.media_type.starts_with("image/"))
+        {
+            let mut images = Vec::new();
+            let mut documents = Vec::new();
+            for item in std::mem::take(&mut options.attachments) {
+                if item.media_type.starts_with("image/") {
+                    images.push(item);
+                    continue;
+                }
+                let root = self.workspace_dir();
+                let relative = tokio::task::spawn_blocking(move || {
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(item.base64_data)
+                        .map_err(err)?;
+                    crate::inbox::save(&root, &item.original_name, &bytes)
+                })
+                .await
+                .map_err(err)??;
+                documents.push(relative);
+            }
+            crate::inbox::index(self.clone(), documents.clone()).await?;
+            for document in documents {
+                text.push_str(&format!("\n[Attachment: {document}]"));
+            }
+            options.attachments = images;
+        }
+        let assembler =
+            nexa_core::package_host::PackageRuntimeAssembler::database_builtin(&self.db)
+                .map_err(err)?;
         if text.trim().is_empty() && options.attachments.is_empty() {
             return Err("Enter a message first.".into());
         }
@@ -471,6 +512,14 @@ impl LocalRuntime {
         tools.register(Box::new(self.skills.clone()));
         tools.register(Box::new(FileTool));
         tools.register(Box::new(ListDirTool));
+        tools.register(Box::new(nexa_core::portable_workspace::PocketSearch));
+        tools.register(Box::new(nexa_core::tools::search_tool::SearchTool));
+        tools.register(Box::new(
+            nexa_core::tools::request_user_input_tool::RequestUserInputTool,
+        ));
+        tools.register(Box::new(
+            nexa_core::tools::search_files_tool::SearchFilesTool,
+        ));
         tools.register(Box::new(nexa_core::tools::appearance_tool::AppearanceTool));
         tools.register(Box::new(CreateFileTool));
         tools.register(Box::new(EditFileTool));
@@ -497,6 +546,7 @@ impl LocalRuntime {
         if app_config.experimental_code_mode {
             ContextHistoryTool::enable_code_mode(&mut tools);
         }
+        let capabilities = assembler.assemble_available_tool_registry(tools);
         let contract = nexa_core::llm::model_contract::resolve_configured_model_contract(
             provider_type,
             saved.base_url.as_deref(),
@@ -554,7 +604,7 @@ impl LocalRuntime {
         let confirm_token = token.clone();
         let approve_app = host.app().cloned();
         let confirm_app = host.app().cloned();
-        let has_skill_tool = tools.contains("manage_skill");
+        let has_skill_tool = capabilities.tools.contains("manage_skill");
         let skills = self
             .skills
             .catalog(&self.db)
@@ -591,11 +641,12 @@ impl LocalRuntime {
                 conversation_id: Some(conversation.id.clone()),
                 task_run_id: Some(launch.run_id.clone()),
                 host_surface: RuntimeHostSurface::Mobile,
+                package_context: capabilities.package_context,
                 model: Some(settings.model.clone()),
                 ..Default::default()
             },
             provider,
-            tools,
+            capabilities.tools,
             config,
             self.db.clone(),
         )
@@ -818,7 +869,7 @@ impl LocalRuntime {
     ) -> ApprovalDecision {
         let (tx, rx) = oneshot::channel();
         let id = request.id.clone();
-        let prompt = format!("{}\n{}", request.reason, request.arguments_preview);
+        let has_choices = !request.choices.is_empty();
         self.pending.lock().await.insert(
             id.clone(),
             PendingPhoneApproval {
@@ -832,8 +883,8 @@ impl LocalRuntime {
             biased;
             _ = cancel.cancelled() => ApprovalDecision::Deny,
             result = rx => result.unwrap_or(ApprovalDecision::Deny),
-            result = platform::call(app,"approval",json!({"id":id,"reason":prompt})) => {
-                if result.is_ok_and(|v|v["allow"] == true) { ApprovalDecision::AllowOnce } else { ApprovalDecision::Deny }
+            result = platform::call(app,"approval",json!({"id":id,"conversationId":conversation_id,"hasChoices":has_choices})) => {
+                if !has_choices && result.is_ok_and(|v|v["allow"] == true) { ApprovalDecision::AllowOnce } else { ApprovalDecision::Deny }
             }
         };
         let _ = platform::call(app, "approval", json!({"id":id,"cancel":true})).await;
@@ -844,20 +895,24 @@ impl LocalRuntime {
         result
     }
 
-    pub async fn respond(&self, id: &str, allow: bool) -> Result<(), String> {
-        let approval = self
-            .pending
-            .lock()
-            .await
+    pub async fn respond(&self, id: &str, decision: ApprovalDecision) -> Result<(), String> {
+        let mut pending = self.pending.lock().await;
+        let request = pending
+            .get(id)
+            .ok_or("This approval is no longer pending.")?;
+        match decision {
+            ApprovalDecision::SelectOption(index)
+                if (index as usize) < request.request.choices.len() => {}
+            ApprovalDecision::AllowOnce if request.request.choices.is_empty() => {}
+            ApprovalDecision::Deny => {}
+            _ => return Err("Choose one of the available approval options.".into()),
+        }
+        let approval = pending
             .remove(id)
             .ok_or("This approval is no longer pending.")?;
         approval
             .sender
-            .send(if allow {
-                ApprovalDecision::AllowOnce
-            } else {
-                ApprovalDecision::Deny
-            })
+            .send(decision)
             .map_err(|_| "This task has ended.".into())
     }
 

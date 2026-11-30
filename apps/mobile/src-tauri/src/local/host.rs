@@ -19,7 +19,7 @@ pub(crate) enum RunHost {
     #[cfg(target_os = "android")]
     Worker {
         connection: Option<Box<SharedModelConnection>>,
-        web_keys: Arc<dyn nexa_core::web_search::providers::deepseek::AccountKeys>,
+        web_keys: Arc<crate::job_bridge::WorkerAccounts>,
         cancel: CancellationToken,
         finished: oneshot::Sender<Value>,
     },
@@ -41,11 +41,28 @@ impl RunHost {
         match self {
             Self::Foreground(app) => connections::get(app, id).await,
             #[cfg(target_os = "android")]
-            Self::Worker { connection, .. } => connection
-                .as_deref()
-                .filter(|record| id.is_none_or(|id| record.id == id))
-                .cloned()
-                .ok_or_else(|| "Configure a model connection on this phone.".into()),
+            Self::Worker {
+                connection,
+                web_keys,
+                ..
+            } => {
+                if let Some(id) = id {
+                    let accounts = web_keys.clone();
+                    let id = id.to_owned();
+                    return tokio::task::spawn_blocking(move || {
+                        accounts.read_account(&id).filter(|record| record.id == id)
+                    })
+                    .await
+                    .map_err(err)?
+                    .ok_or_else(|| {
+                        "The scheduled conversation's connection is unavailable.".into()
+                    });
+                }
+                connection
+                    .as_deref()
+                    .cloned()
+                    .ok_or_else(|| "Configure a model connection on this phone.".into())
+            }
         }
     }
 
@@ -69,15 +86,9 @@ impl RunHost {
 
     pub(super) fn check_worker(&self) -> Result<(), String> {
         #[cfg(target_os = "android")]
-        if let Self::Worker {
-            cancel, connection, ..
-        } = self
-        {
+        if let Self::Worker { cancel, .. } = self {
             if cancel.is_cancelled() {
                 return Err("Phone job was stopped.".into());
-            }
-            if connection.is_none() {
-                return Err("Configure a model connection on this phone.".into());
             }
         }
         Ok(())
@@ -138,7 +149,6 @@ impl RunHost {
     pub(super) async fn finish(self, result: Value) {
         match self {
             Self::Foreground(app) => {
-                crate::overlay::finish(&app, &result).await;
                 let _ = platform::call(&app, "taskResult", result).await;
             }
             #[cfg(target_os = "android")]
