@@ -171,6 +171,8 @@ pub(super) fn annotate_pixels(
 }
 
 pub(super) struct WindowPixels {
+    pub(super) started_at: Instant,
+    pub(super) captured_at_ms: u64,
     pub(super) snapshot: WindowSnapshot,
     pub(super) image: RgbaImage,
     pub(super) detail: Option<(DetailRegion, Vec<u8>)>,
@@ -182,6 +184,8 @@ pub(super) fn capture_model_pixels(
     expected: &WindowSnapshot,
     detail_region: Option<DetailRegion>,
 ) -> Result<WindowPixels, CoreError> {
+    let started_at = Instant::now();
+    let captured_at_ms = observation_time_ms();
     let _physical_pixels = PhysicalPixels::enter()?;
     let (window, current) = current_window_for_access(expected, true)?;
     if current.minimized {
@@ -210,6 +214,8 @@ pub(super) fn capture_model_pixels(
         .transpose()?;
     let dimensions = image.dimensions();
     Ok(WindowPixels {
+        started_at,
+        captured_at_ms,
         detail,
         snapshot: post_capture,
         image: model_pixels(image),

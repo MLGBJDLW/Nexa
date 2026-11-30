@@ -1241,7 +1241,17 @@ pub(super) fn capture_window(
     expected: &WindowSnapshot,
     options: CaptureOptions,
 ) -> Result<CapturedWindow, CoreError> {
-    let mut capture = capture_window_with_elements(expected, options, collect_elements)?;
+    observe_window_pixels(
+        capture_model_pixels(expected, options.detail_region)?,
+        options,
+    )
+}
+
+fn observe_window_pixels(
+    pixels: WindowPixels,
+    options: CaptureOptions,
+) -> Result<CapturedWindow, CoreError> {
+    let mut capture = capture_elements_for_pixels(pixels, options, collect_elements)?;
     if options.include_elements {
         menus::observe(&mut capture, options)?;
         if capture.snapshot.modal_owner.is_some() {
@@ -1261,18 +1271,33 @@ fn capture_window_with_elements(
         CaptureOptions,
     ) -> Result<(Vec<UiElementSnapshot>, bool), CoreError>,
 ) -> Result<CapturedWindow, CoreError> {
+    capture_elements_for_pixels(
+        capture_model_pixels(expected, options.detail_region)?,
+        options,
+        collect,
+    )
+}
+
+fn capture_elements_for_pixels(
+    pixels: WindowPixels,
+    options: CaptureOptions,
+    collect: impl FnOnce(
+        &WindowSnapshot,
+        u32,
+        u32,
+        CaptureOptions,
+    ) -> Result<(Vec<UiElementSnapshot>, bool), CoreError>,
+) -> Result<CapturedWindow, CoreError> {
     let _physical_pixels = PhysicalPixels::enter()?;
-    // Stamp the beginning, not completion: an older in-flight capture must
-    // not become fresh evidence merely because its provider returned late.
-    let started_at = Instant::now();
-    let observation_captured_at_ms = observation_time_ms();
     let WindowPixels {
+        started_at,
+        captured_at_ms: observation_captured_at_ms,
         detail,
         snapshot: post_capture,
         image,
         native_dimensions: (native_image_width, native_image_height),
         backend: capture_backend,
-    } = capture_model_pixels(expected, options.detail_region)?;
+    } = pixels;
     let modal_owner = post_capture.modal_owner.clone();
     let (image_width, image_height) = image.dimensions();
     let signature = super::frame_signature(&image);
@@ -3584,6 +3609,7 @@ pub(super) fn control_window(
     let deadline = settle_started + POST_ACTION_STATE_BUDGET;
     let mut last_snapshot = current.clone();
     let mut latest_signature: Option<Vec<u8>> = None;
+    let mut settled_pixels = None;
     let mut stable_samples = 0_u8;
     let mut sampled_frames = 0_u16;
     let owner_became_disabled =
@@ -3599,13 +3625,10 @@ pub(super) fn control_window(
             thread::sleep(POST_ACTION_SAMPLE_INTERVAL);
             continue;
         }
-        if let Ok(WindowPixels {
-            snapshot, image, ..
-        }) = capture_model_pixels(&last_snapshot, None)
-        {
+        if let Ok(pixels) = capture_model_pixels(&last_snapshot, None) {
             sampled_frames = sampled_frames.saturating_add(1);
-            last_snapshot = snapshot;
-            let signature = super::frame_signature(&image);
+            last_snapshot = pixels.snapshot.clone();
+            let signature = super::frame_signature(&pixels.image);
             if latest_signature
                 .as_deref()
                 .is_some_and(|previous| screenshot_signatures_match(previous, &signature))
@@ -3622,6 +3645,7 @@ pub(super) fn control_window(
             if stable_samples >= 2
                 && (materially_changed || settle_started.elapsed() >= Duration::from_millis(200))
             {
+                settled_pixels = Some(pixels);
                 break;
             }
         }
@@ -3630,6 +3654,10 @@ pub(super) fn control_window(
 
     let final_capture = if owner_became_disabled() {
         None
+    } else if let Some(pixels) =
+        settled_pixels.filter(|_| final_capture_options.detail_region.is_none())
+    {
+        Some(observe_window_pixels(pixels, final_capture_options))
     } else {
         Some(capture_window(&last_snapshot, final_capture_options))
     };
