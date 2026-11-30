@@ -646,21 +646,7 @@ fn select_agent_config_for_conversation(
 }
 
 fn build_connection_probe_request(config: &SaveAgentConfigInput) -> CompletionRequest {
-    CompletionRequest {
-        model: config.model.trim().to_string(),
-        messages: vec![Message::text(Role::User, "Reply with exactly: OK")],
-        temperature: Some(0.0),
-        max_tokens: Some(8),
-        tools: None,
-        stop: None,
-        thinking_budget: None,
-        reasoning_enabled: None,
-        reasoning_effort: None,
-        provider_type: Some(provider_type_for_input(config)),
-        service_tier: None,
-        routing_session_id: None,
-        parallel_tool_calls: true,
-    }
+    nexa_core::model_choices::connection_probe_request(&config.model, provider_type_for_input(config))
 }
 
 /// Convert a DB [`ConversationMessage`] to an LLM [`Message`].
