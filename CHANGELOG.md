@@ -48,6 +48,16 @@
 * **computer:** skip encoding unchanged native wait frames ([28f4411](https://github.com/MLGBJDLW/Nexa/commit/28f44113468276ef33ca65727a26e5f6158120ca))
 * **computer:** trim repeated provider tool schema descriptions ([c8a9483](https://github.com/MLGBJDLW/Nexa/commit/c8a94839696b209b82e38b0c71846865f11bb5a4))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at d2eff53639578e6173300c2239c1400bfbc64507 -->
+
+### What's Changed
+* feat(runtime): support duplex voice, local Strata and richer computer interaction by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/619
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.1...nexa-monorepo-v0.22.2
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.1](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.0...nexa-monorepo-v0.22.1) (2026-11-30)
 
 
