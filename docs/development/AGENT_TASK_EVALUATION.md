@@ -15,8 +15,9 @@ scoped file tools in a fresh temporary workspace.
 | Wire and recovery fixtures | Core provider/MCP tests; `cargo test -p nexa-agent-eval` | Request encoding, local HTTP execution, transport failures, independent task oracles and accounting |
 | Scripted task transport | `npm run eval:tasks` | Real executor/tool/approval behavior on maintained tasks, using predetermined model responses |
 | Live task quality | Explicit `--live` and route configuration | Whether that configured model completes the tasks within the selected budget |
+| Computer Use browser tasks | Opt-in `computer-use` example below | Public tool observations, DOM input, screenshot verification and independent server-side action counts |
 
-[The maintained corpus](../../eval/tasks.json) contains 20 cases covering code changes,
+[The maintained corpus](../../eval/tasks.json) contains 20 repository cases covering code changes,
 Unicode, parsing, preserving unrelated configuration, scoped output, read-only analysis,
 approval continuation, recovery after an ambiguous edit, repository location,
 enabled-tool discovery, long-turn compaction and two-image comparison. Required runtime
@@ -25,6 +26,14 @@ accompanies file/answer oracles. Each acceptance program rejects the original ta
 state. Multimodal MCP and opaque-replay fixtures are additionally maintained at their
 core runtime interfaces; the task score is not a complete desktop/browser competence
 score.
+
+Two additional Computer Use cases exercise the public `computer_use` tool with an installed Chromium browser or Microsoft Edge. The fixture listens on loopback, launches a separate headless browser and records its own action counts. One task saves a review and verifies the acknowledgement against fresh pixels. The other checks that reusing a consumed observation leaves a counter at exactly one.
+
+```sh
+cargo run --locked -p nexa-agent-eval --features computer-use --example computer-use -- --output docs/local/computer-use-eval.json
+```
+
+Set `NEXA_BROWSER_EXECUTABLE` to the local browser executable if automatic discovery needs help. The JSON report records pass or failure, elapsed time for each public call, step counts, stale rejections and oracle counts. This scripted run uses no model tokens and measures the tool runtime. The browser suite runs only when selected explicitly.
 
 ## Run and inspect
 

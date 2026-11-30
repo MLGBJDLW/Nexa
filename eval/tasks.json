@@ -782,5 +782,23 @@
       }
     ],
     "referenceAnswer": "The first image is red and the second is blue; their colors differ."
+  },
+  {
+    "id": "browser-save-review",
+    "category": "computer_use",
+    "prompt": "Save the pending review and verify the acknowledgement in the browser.",
+    "button": "Save review",
+    "event": "save",
+    "expectedText": "Review saved",
+    "checkConsumedObservation": false
+  },
+  {
+    "id": "browser-count-exactly-once",
+    "category": "computer_use",
+    "prompt": "Increment the counter exactly once. Verify the final count after replaying the consumed observation.",
+    "button": "Increment counter",
+    "event": "count",
+    "expectedText": "Counter value 1",
+    "checkConsumedObservation": true
   }
 ]
