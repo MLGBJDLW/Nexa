@@ -966,7 +966,9 @@ fn rename_inbox_file(
         path::Path,
     };
     let mut options = fs::OpenOptions::new();
-    options.read(true)._cap_fs_ext_follow(fs::FollowSymlinks::No);
+    options
+        .read(true)
+        ._cap_fs_ext_follow(fs::FollowSymlinks::No);
     fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
     let named = fs::open(stage, Path::new("part"), &options)?.metadata()?;
     let opened = file.metadata()?;
@@ -1660,7 +1662,17 @@ mod tests {
         assert_eq!(std::fs::read_dir(root.join("Inbox")).unwrap().count(), 1);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use std::{
+                ffi::CString,
+                os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+            };
+            let fifo = root
+                .join("Inbox")
+                .join(format!("{}-other.txt", hash.to_hex()));
+            let path = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+            // The FIFO models a non-regular entry installed by another process.
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+            assert!(receive_file(&root, "other.txt", bytes).is_err());
             std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o700))
                 .unwrap();
         }
