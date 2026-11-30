@@ -1,6 +1,6 @@
 import { encodeLiveAudio, type LiveEvent, type LiveTransport } from '../live/liveTransport';
 import { RemoteClient, RemoteNetworkError } from './remoteClient';
-export function remoteLiveTransport(client: RemoteClient): LiveTransport {
+export function remoteLiveTransport(client: Pick<RemoteClient, 'models' | 'paired' | 'state' | 'rpc' | 'audio' | 'recoverAudio' | 'subscribe' | 'subscribeConnection'>): LiveTransport {
   return {
     preferenceKey: `remote:${client.paired.manifest.serverId}`,
     audioWindow: 16,

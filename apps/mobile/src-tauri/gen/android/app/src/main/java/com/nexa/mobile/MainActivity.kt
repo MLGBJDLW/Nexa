@@ -69,7 +69,14 @@ class MainActivity : TauriActivity() {
     }
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
-        webView.evaluateJavascript("""(() => { const dialogs = document.querySelectorAll('dialog[open]'); const top = dialogs[dialogs.length - 1]; if (!top) return false; top.dispatchEvent(new Event('cancel', { cancelable: true })); return true; })()""") { handled ->
+        webView.evaluateJavascript("""(() => { const modal = Array.from(document.querySelectorAll('dialog[open]')).at(-1);
+          const layer = modal || document;
+          const buttons = Array.from(layer.querySelectorAll('[role="dialog"] [data-android-dismiss]')).filter(button => button.getClientRects().length);
+          if (buttons.length) { buttons[buttons.length-1].click(); return true; }
+          if (modal) { modal.dispatchEvent(new Event('cancel', {cancelable:true})); return true; }
+          const options = document.querySelector('[aria-controls="remote-composer-options"][aria-expanded="true"]');
+          if (options) { options.click(); return true; }
+          return false; })()""") { handled ->
           if (handled == "true") return@evaluateJavascript
           // Root Back on Android 12+ backgrounds the task. Finishing this activity also exits the native agent host.
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isTaskRoot && !webView.canGoBack() && moveTaskToBack(false)) {

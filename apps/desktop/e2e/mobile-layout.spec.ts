@@ -171,9 +171,9 @@ test('phone settings search reveals matching sections and keeps other groups col
   await expect(page.getByText('/phone/data', {exact:true})).toBeVisible();
   await expect(page.getByText('/phone/cache', {exact:true})).toBeVisible();
   await page.locator('.mobile-settings-tabs button').first().click();
-  await expect(page.locator('.mobile-settings-group[open]:visible')).toHaveCount(0);
+  await expect(page.locator('.mobile-settings-group[open]:visible')).toHaveCount(1);
   const connections = page.locator('.mobile-settings-group > summary').filter({hasText:'Model connections'});
-  await connections.click();
+  await expect(page.getByRole('button', {name:'Test Connection', exact:true})).toBeVisible();
   await expect(page.getByRole('button', {name:'Provider', exact:true})).not.toBeVisible();
   await page.locator('.mobile-connection-editor > summary').click();
   await expect(page.getByRole('button', {name:'Provider', exact:true})).toHaveText('legacy_protocol');

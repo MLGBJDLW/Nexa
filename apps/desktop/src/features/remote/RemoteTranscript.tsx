@@ -1,6 +1,6 @@
 import { UserMarkdown } from '../../components/chat/UserMessageText';
-import { memo, useMemo } from 'react';
-import { ArrowDown, CornerDownRight, CircleStop, Volume2 } from 'lucide-react';
+import { memo, useMemo, useState } from 'react';
+import { ArrowDown, CornerDownRight, CircleStop, Volume2, Copy, Check, Pencil, RotateCcw } from 'lucide-react';
 import { StreamingMarkdown } from '../../components/chat/StreamingMarkdown';
 import { useTranslation } from '../../i18n';
 import { stripFollowupBlocks } from '../../lib/followupSuggestions';
@@ -25,14 +25,15 @@ export interface ChatMessage {
   attachments?: MessageAttachmentSummary[];
 }
 
-function RemoteChatMessage({ message, onMore, onSpeak, speaking, answerRef, loadAttachment }: { message: ChatMessage; onMore: () => void; onSpeak?: () => void; speaking?: boolean; answerRef?: (node: HTMLElement | null) => void; loadAttachment?: LoadMessageAttachment }) {
+function RemoteChatMessage({ readWhole, onRetry, onReuse, message, onMore, onSpeak, speaking, answerRef, loadAttachment }: { readWhole?: (message: ChatMessage) => Promise<string>; onRetry?: () => void; onReuse?: (text: string) => void; message: ChatMessage; onMore: () => void; onSpeak?: () => void; speaking?: boolean; answerRef?: (node: HTMLElement | null) => void; loadAttachment?: LoadMessageAttachment }) {
   const { t } = useTranslation();
+  const [copyState, setCopyState] = useState('');
   const attachments = !!message.attachments?.length && <div className="mb-2 flex max-w-full flex-wrap gap-2">{message.attachments.map(attachment =>
       attachment.mediaType?.startsWith('image/') && loadAttachment
         ? <MessageImage key={attachment.index} messageId={message.id} attachment={attachment} load={loadAttachment} />
         : <span key={attachment.index} className="rounded border border-border p-2 text-xs">{attachment.originalName}</span>,
     )}</div>;
-  const partial = message.content.length < message.totalChars || Array.from(message.content).length < message.totalChars;
+  const partial = Array.from(message.content).length < message.totalChars;
   if (message.steering) return <article data-message-id={message.id} className="remote-steering flex items-start gap-2 rounded-lg border-l-2 border-accent bg-surface-1 px-3 py-2" aria-label={t('chat.steeringMessage')}>
     <CornerDownRight size={16} className="mt-0.5 shrink-0 text-accent" aria-hidden="true"/>
     <div className="min-w-0"><small className="text-accent">{t('chat.steeringLabel')}</small><UserMarkdown text={message.content} />{attachments}
@@ -47,6 +48,13 @@ function RemoteChatMessage({ message, onMore, onSpeak, speaking, answerRef, load
     {partial && <button className={`${remoteButton} mt-3`} onClick={onMore}>
       <ArrowDown size={14} />{t('remote.moreText')}
     </button>}
+    {(!partial || readWhole) && message.content && <><button disabled={copyState === 'loading'} className="mobile-read-aloud" aria-label={t('citation.copy')} onClick={async () => {
+      try { setCopyState('loading'); await navigator.clipboard.writeText(partial && readWhole ? await readWhole(message) : message.content); setCopyState('ok'); }
+      catch { setCopyState('error'); }
+    }}>{copyState === 'ok' ? <Check size={16}/> : <Copy size={16}/>}</button>
+      {copyState === 'error' && <span role="status">{t('common.error')}</span>}
+      {onReuse && !partial && message.role === 'user' && <button className="mobile-read-aloud" aria-label={t('chat.editDraft')} onClick={() => onReuse(message.content)}><Pencil size={16}/></button>}</>}
+    {onRetry && <button className="mobile-read-aloud" aria-label={t('chat.retry')} onClick={onRetry}><RotateCcw size={16}/></button>}
     {message.role === 'assistant' && onSpeak && <button className="mobile-read-aloud" aria-label={t(speaking ? 'remote.stopReading' : 'remote.readAloud')} onClick={onSpeak}>{speaking ? <CircleStop size={16}/> : <Volume2 size={16}/>}</button>}
   </article>;
 }
@@ -60,6 +68,9 @@ interface PhoneTurn {
 }
 
 interface RemoteTranscriptProps {
+  readWhole?: (message: ChatMessage) => Promise<string>;
+  onRetry?: (text: string) => void;
+  onReuse?: (text: string) => void;
   focusMessageId?: string | null;
   messages: ChatMessage[]; timeline: RemoteTimelineItem[]; running: boolean; finalMessageId: string | null;
   runId: string | null; runUserId: string | null; more: (message: ChatMessage, channel?: 'content' | 'thinking') => void;
@@ -70,7 +81,7 @@ interface RemoteTranscriptProps {
 const EMPTY_TIMELINE: RemoteTimelineItem[] = [];
 const LIVE_TURN: PhoneTurn = { key: 'live', visible: [], activity: [] };
 
-const RemoteTranscriptTurn = memo(function RemoteTranscriptTurn({ turn, timeline, running, finalMessageId, runId, more, speak, speakingId, answerRef, loadAttachment }: Omit<RemoteTranscriptProps, 'messages' | 'runUserId'> & { turn: PhoneTurn }) {
+const RemoteTranscriptTurn = memo(function RemoteTranscriptTurn({ readWhole, onRetry, onReuse, turn, timeline, running, finalMessageId, runId, more, speak, speakingId, answerRef, loadAttachment }: Omit<RemoteTranscriptProps, 'messages' | 'runUserId'> & { turn: PhoneTurn }) {
   const finalIndex = turn.visible.findIndex(message => message.id === finalMessageId);
   const split = turn.activityIndex ?? (finalIndex >= 0 ? finalIndex : turn.visible.length);
   const renderMessage = (message: ChatMessage) => {
@@ -78,7 +89,11 @@ const RemoteTranscriptTurn = memo(function RemoteTranscriptTurn({ turn, timeline
     const replay = message.id === finalMessageId && last?.kind === 'answer'
       && completeReplayText(message.content, message.totalChars, last.text);
     const displayed = replay ? { ...message, content: replay } : message;
-    return <RemoteChatMessage key={message.id} message={displayed} onMore={() => more(message)}
+    const prompt = onRetry && message.role === 'assistant' && message === turn.visible[turn.visible.length - 1]
+      ? turn.visible.find(item => item.id === turn.promptId && item.role === 'user') : undefined;
+    const retry = onRetry && prompt && !prompt.attachments?.length && Array.from(prompt.content).length === prompt.totalChars
+      ? () => onRetry(prompt.content) : undefined;
+    return <RemoteChatMessage readWhole={readWhole} onRetry={retry} onReuse={onReuse} key={message.id} message={displayed} onMore={() => more(message)}
       loadAttachment={loadAttachment}
       answerRef={message.id === finalMessageId ? answerRef : undefined}
       onSpeak={speak ? () => speak(displayed) : undefined} speaking={speakingId === message.id}/>;
@@ -93,7 +108,7 @@ const RemoteTranscriptTurn = memo(function RemoteTranscriptTurn({ turn, timeline
   </div>;
 });
 
-export const RemoteTranscript = memo(function RemoteTranscript({ messages, focusMessageId, timeline, running, finalMessageId, runUserId, runId, more, speak, speakingId, answerRef, loadAttachment }: RemoteTranscriptProps) {
+export const RemoteTranscript = memo(function RemoteTranscript({ readWhole, onRetry, onReuse, messages, focusMessageId, timeline, running, finalMessageId, runUserId, runId, more, speak, speakingId, answerRef, loadAttachment }: RemoteTranscriptProps) {
   // Streaming updates only invalidate the live turn. Loaded history keeps its
   // grouping, pagination callbacks and rendered subtrees until history changes.
   const turns = useMemo(() => {
@@ -141,7 +156,7 @@ export const RemoteTranscript = memo(function RemoteTranscript({ messages, focus
   const displayedTurns = liveTurn === LIVE_TURN ? [...turns, LIVE_TURN] : turns;
   return <>{displayedTurns.map(item => {
     const live = item === liveTurn;
-    return <RemoteTranscriptTurn key={item.key} turn={item} timeline={live ? timeline : EMPTY_TIMELINE}
+    return <RemoteTranscriptTurn readWhole={readWhole} onRetry={item === lastTurn && !running ? onRetry : undefined} onReuse={onReuse} key={item.key} turn={item} timeline={live ? timeline : EMPTY_TIMELINE}
       runId={live ? runId : null} running={live && running} finalMessageId={finalMessageId}
       more={more} speak={speak} speakingId={speakingId} answerRef={answerRef} loadAttachment={loadAttachment}/>;
   })}</>;

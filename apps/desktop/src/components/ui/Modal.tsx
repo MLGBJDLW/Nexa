@@ -145,6 +145,7 @@ export function Modal({ open, onClose, title, children, footer, surfaceClassName
                 <button
                   onClick={onClose}
                   className="p-1 rounded-md text-text-tertiary hover:text-text-primary hover:bg-surface-3 transition-colors"
+                  data-android-dismiss
                   aria-label={t('common.close')}
                 >
                   <X size={16} />

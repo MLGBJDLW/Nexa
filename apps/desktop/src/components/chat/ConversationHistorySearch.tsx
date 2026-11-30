@@ -13,8 +13,8 @@ export interface HistoryHit {
 export interface HistoryPage { items: HistoryHit[]; next: [string, string] | null }
 export type FindHistory = (query: string, before: HistoryPage['next']) => Promise<HistoryPage>;
 
-export function ConversationHistorySearch({ find, onPick, archived = false, children }: {
-  find: FindHistory; onPick(hit: HistoryHit): void; archived?: boolean; children: ReactNode;
+export function ConversationHistorySearch({ find, onPick, archived = false, children, leadingAction }: {
+  find: FindHistory; onPick(hit: HistoryHit): void; archived?: boolean; children: ReactNode; leadingAction?: ReactNode;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -76,6 +76,7 @@ export function ConversationHistorySearch({ find, onPick, archived = false, chil
   const label = t(archived ? 'chat.searchArchivedConversations' : 'chat.searchConversations');
   return <>
     <div className="history-search-bar" data-open={open}>
+      {!open && leadingAction}
       <button type="button" ref={trigger} className="history-search-trigger" aria-label={label}
         aria-expanded={open} aria-controls={id} title={label}
         onClick={() => { if (open) close(true); else setOpen(true); }}>

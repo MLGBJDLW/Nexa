@@ -5,13 +5,14 @@ export interface RemoteEndpoint {
 }
 export interface RemoteManifest {
   serverId: string;
+  hostName?: string;
   endpoints: RemoteEndpoint[];
   reconnectGraceSeconds: number;
   capabilities?: string[];
 }
 export interface PairedRemote {
   token: string;
-  device: { id: string; name: string };
+  device: { id: string; name: string; capabilities?: string[] };
   manifest: RemoteManifest;
   preferredEndpoint?: string;
 }

@@ -2,7 +2,7 @@
 
 [Guide index](README.md) · [Documentation home](../README.md)
 
-Nexa Mobile `0.3.0` is a native Android application in
+Nexa Mobile is a native Android application in
 [`apps/mobile`](../../apps/mobile/README.md). It has two explicit execution targets.
 
 | Target | Runtime and credentials | Files and history |
@@ -22,7 +22,7 @@ on the phone itself. A pairing connection always requires trusted HTTPS.
 2. Choose **This phone**, **Connect computer**, or **Set up later** on first launch.
    For **This phone**, open phone settings and add a provider/model and API key,
    or pair with Desktop 0.18 or later to synchronize saved connections. The model catalog is shared with desktop. Enable task
-   notifications so progress and **Stop** remain reachable when another app opens.
+   notifications to keep an active run reachable when another app opens. With notifications disabled, text chat works while Nexa stays in the foreground.
 3. Ask the agent to create or edit a file. Phone tasks use the existing scoped
    file tools; the folder action shares workspace outputs through Android's
    chooser with a temporary content grant.
@@ -46,7 +46,7 @@ portable model connections and API keys. Existing pairings need a fresh pairing
 grant; browser companion tokens do not gain credential export. Sync runs after
 pairing, reconnecting, foregrounding, and connection changes. **Sync now** in phone
 settings retries explicitly. Both devices retain their own active/default model,
-workspace, tools and approval policy. Chats and files are not copied between devices.
+workspace, tools and approval policy. Copy a conversation, collection or file explicitly from the paired workspace.
 
 Connections use stable shared identities and compare the last synchronized
 revision. Simultaneous edits become separate named connections, preserving both
@@ -62,6 +62,14 @@ phone from recreating it on that desktop; the phone keeps its independent copy.
 Forgetting or revoking pairing stops future synchronization but does not erase
 keys already copied to another device. Remove those copies or rotate the provider
 key when needed.
+
+## Working with documents and field notes
+
+In **This phone**, open Files to import a document with the Android file picker. You can also share a PDF, Office document, text or image from another app and confirm the import. Shared text and links open as an editable draft. The phone indexes supported documents in its own Inbox. Tap a file to preview it, or use its share action to send a copy to another app.
+
+Open Meeting notes from the conversation drawer or the Android Field notes tile. Dictate or type, add timestamped bookmarks, and attach photos. Drafts follow the conversation when you close and reopen the sheet. Save the note as Markdown alongside its photos in the phone Inbox, or insert the transcript into a chat for review. The home-screen widget also opens pairing and schedules.
+
+A paired workspace can show computer projects, conversation source scope, pinned chats and collections. Choose a collection to keep a verified copy on the phone. Offline search uses the local index, and opening a citation checks the saved original. Transferring a conversation copies its transcript into the destination workspace. Continue the new conversation there when ready.
 
 ## Optional phone control
 
@@ -149,7 +157,7 @@ screens, password input and apps that prohibit capture remain protected.
 ## Chat and assistant capabilities
 
 Phone tasks share desktop model discovery and searchable provider/model choices,
-web search and URL fetching, image attachments, follow-up suggestions and saved
+web search and URL fetching, image and document attachments, follow-up suggestions and saved
 thinking history. Long thinking blocks load on demand. Choose **Ask** or
 **Allow all** beside the composer. When supported by the host, the Plan icon switches between planning and execution without opening attachments; Plan mode still excludes mutating tools even
 when Allow all is selected. Each conversation retains its own model and reasoning
@@ -160,9 +168,7 @@ Interactive chart requests prefer inline `nexa-ui` components. Completed answers
 have local follow-up choices when the model omits valid suggestions. These choices
 are inert until the user selects them.
 
-To dictate into a draft, press and hold the phone message field and release when
-finished. The microphone button is also available. Review or edit the transcript
-before pressing Send. Phone settings independently select the dictation and read-aloud service. System
+To dictate into a draft, tap the microphone beside the composer. Review or edit the transcript before pressing Send. A long press in the native message field opens the system text menu. Phone settings independently select the dictation and read-aloud service. System
 dictation uses an installed Android recognizer or an on-device engine. Empty
 recognition results and activity interruptions are explicit errors, and first-use
 permission results wait until the activity resumes. A failed system service can

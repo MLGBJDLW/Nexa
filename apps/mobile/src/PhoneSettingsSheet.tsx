@@ -119,6 +119,7 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
   const [name, setName] = useState(initialRecord?.name ?? '');
   const [provider, setProvider] = useState(initial.id);
   const [model, setModel] = useState(initialRecord?.model ?? selectImplicitDefault(initial.models)?.id ?? '');
+  const [probeResult, setProbeResult] = useState('');
   const [customModel, setCustomModel] = useState(false);
   const [baseUrl, setBaseUrl] = useState(initialRecord ? initialRecord.baseUrl ?? '' : initial.baseUrl);
   const [apiKey, setApiKey] = useState('');
@@ -142,6 +143,7 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
   const modelToSave = !retired && (customModel || !catalogModels.length || catalogSelection) ? model.trim() : '';
   const loadRecord = (record?: PhoneConnection) => {
     const preset = presetFor(record);
+    setProbeResult('');
     setSelectedId(record?.id ?? ''); setName(record?.name ?? ''); setProvider(preset.id);
     setCustomModel(Boolean(record && !preset.models.some(item => item.id === record.model || item.descriptor.aliases.includes(record.model))));
     setModel(record?.model ?? selectImplicitDefault(preset.models)?.id ?? ''); setBaseUrl(record ? record.baseUrl ?? '' : preset.baseUrl); setApiKey(''); setError('');
@@ -168,7 +170,7 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
   type GroupId = keyof typeof groups;
   const query = search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const matches = (id: GroupId) => (query.length > 0 || (id === 'storage') === (tab === 'data_privacy')) && (id !== 'sync' || state.hosts.length > 0) && query.every(word => groups[id].join(' ').toLocaleLowerCase().includes(word));
-  const isExpanded = (id: GroupId) => query.length ? !searchCollapsed[id] : (expanded[id] ?? id === 'storage');
+  const isExpanded = (id: GroupId) => query.length ? !searchCollapsed[id] : (expanded[id] ?? (id === 'storage' || id === 'connections'));
   const editorOpen = !selectedId || (editingConnection ?? query.length > 0);
   const group = (id: GroupId, children: ReactNode) => <details className="mobile-settings-group" hidden={!matches(id)} open={isExpanded(id)}>
     <summary onClick={event => { event.preventDefault(); (query.length ? setSearchCollapsed : setExpanded)(current => ({ ...current, [id]: !current[id] })); }}>
@@ -192,6 +194,15 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
         const record = state.connections?.find(record => record.id === event.target.value);
         if (record) void action(async () => { await invoke('mobile_connection', { action: 'select', id: record.id }); loadRecord(record); });
       }}><option value="" disabled>{t('remote.mobileAddConnection')}</option>{state.connections.map(record => <option key={record.id} value={record.id}>{record.name} · {record.model}</option>)}</select></label>}
+      {selectedId && <div className="mobile-settings-section">
+        <small>{state.hosts.filter(computer => state.connections?.find(item => item.id === selectedId)?.syncedWith?.includes(computer.id)).map(hostLabel).join(', ') || t('remote.mobilePhone')}</small>
+        <button disabled={busy} onClick={() => void action(async () => {
+          setProbeResult('');
+          await invoke('mobile_connection', {action: 'test', id: selectedId});
+          setProbeResult(t('settings.connectionSuccess'));
+        })}>{t('settings.testConnection')}</button>
+        {probeResult && <p role="status">{probeResult}</p>}
+      </div>}
       <button className="mobile-add-connection" disabled={busy} onClick={() => { loadRecord(); setEditingConnection(true); }}><Plus size={16}/>{t('remote.mobileAddConnection')}</button>
       <details className="mobile-connection-editor" open={editorOpen}>
       <summary hidden={!selectedId} onClick={event => { event.preventDefault(); setEditingConnection(!editorOpen); }}>

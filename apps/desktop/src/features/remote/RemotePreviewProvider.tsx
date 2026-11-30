@@ -98,7 +98,7 @@ export function RemotePreviewProvider({ client, children }: { client: RemoteChat
     {path && <div className="fixed inset-0 z-50 flex flex-col bg-surface-0" role="dialog" aria-modal="true" aria-label={t('preview.title')}>
       <header className="flex shrink-0 items-center gap-2 border-b border-border p-3"><strong className="min-w-0 flex-1 truncate text-sm">{preview?.displayName || path}</strong>
         <button className={remoteButton} onClick={() => void download()} disabled={!preview} aria-label={t('remote.download')}><Download size={16} /></button>
-        <button className={remoteButton} autoFocus onClick={() => { generation.current++; setPath(''); }} aria-label={t('common.close')}><X size={18} /></button>
+        <button data-android-dismiss className={remoteButton} autoFocus onClick={() => { generation.current++; setPath(''); }} aria-label={t('common.close')}><X size={18} /></button>
       </header>
       <div className="min-h-0 flex-1 overflow-auto p-4">
         {loading && <Loader2 className="animate-spin" />}{error && <p role="alert" className="mb-4 text-sm text-danger">{error}</p>}
