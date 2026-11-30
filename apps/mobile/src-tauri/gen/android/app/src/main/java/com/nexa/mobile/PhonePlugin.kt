@@ -27,7 +27,7 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     fun taskStopped() { trigger("taskStop",JSObject()) }
     fun overlayRequest(value: JSObject) { trigger("overlayRequest", value) }
     @Command fun overlayTheme(invoke: Invoke) = activity.runOnUiThread {
-        OverlayPalette(activity).update(invoke.getArgs())
+        OverlayPalette(activity).apply { update(invoke.getArgs()); applySystemBars(activity) }
         PhoneAccessibilityService.instance?.refreshOverlayTheme()
         invoke.resolve(JSObject())
     }

@@ -1,0 +1,9 @@
+<resources>
+    <string name="overlay_continue_chat">Continuar en el chat</string>
+    <string name="overlay_ready">Listo</string>
+    <string name="overlay_capturing">Capturando</string>
+    <string name="overlay_reading">Leyendo</string>
+    <string name="overlay_live_status">En directo</string>
+    <string name="overlay_saving">Abriendo el chat…</string>
+    <string name="overlay_translation_unpositioned">La traducción no tiene posiciones. Continúa en el chat para ver la respuesta.</string>
+</resources>

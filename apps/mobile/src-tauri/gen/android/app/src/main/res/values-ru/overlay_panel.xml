@@ -1,0 +1,9 @@
+<resources>
+    <string name="overlay_continue_chat">Продолжить в чате</string>
+    <string name="overlay_ready">Готово</string>
+    <string name="overlay_capturing">Снимок экрана</string>
+    <string name="overlay_reading">Чтение</string>
+    <string name="overlay_live_status">В реальном времени</string>
+    <string name="overlay_saving">Открытие чата…</string>
+    <string name="overlay_translation_unpositioned">Перевод не содержит координат. Продолжите в чате, чтобы прочитать ответ.</string>
+</resources>

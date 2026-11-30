@@ -23,11 +23,12 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    OverlayPalette(this).applySystemBars(this)
   }
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
     enableEdgeToEdge()
-    window.setBackgroundDrawableResource(R.color.nexa_background)
+    OverlayPalette(this).applySystemBars(this)
   }
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)

@@ -33,10 +33,34 @@ class PhoneScreenPanel(private val service: PhoneAccessibilityService) {
     private var queuedCapture: Pair<Boolean, String?>? = null
     private var generation = 0
     private var translated = false
-    fun isActive(id: String) = request == id && root != null
+    private var completed: String? = null
+    private var continuation: Button? = null
+    private var stateLabel: TextView? = null
+    private val palette = OverlayPalette(service)
+    fun refreshTheme() {
+        palette.surface(root, dp(1))
+        palette.apply(root)
+        stateLabel?.setTextColor(palette.accent)
+        canvas?.let { area ->
+            for (index in 1 until area.childCount) (area.getChildAt(index) as? TextView)?.setBackgroundColor(palette.surface)
+        }
+    }
+    private fun forgetResult() {
+        completed?.let { id -> PhonePlugin.instance?.overlayRequest(JSObject().apply { put("requestId", id); put("cancel", true) }) }
+        completed = null
+        continuation?.visibility = View.GONE
+    }
+    fun isActive(id: String) = (request == id || completed == id) && root != null
     private val density get() = service.resources.displayMetrics.density
     private fun dp(value: Int) = (value * density).toInt()
-    private fun button(label: Int, action: () -> Unit) = Button(service).apply { text = service.getString(label); isAllCaps = false; setOnClickListener { action() } }
+    private fun button(icon: Int, label: Int, action: () -> Unit) = ImageButton(service).apply {
+        setImageResource(icon)
+        contentDescription = service.getString(label)
+        setBackgroundColor(Color.TRANSPARENT)
+        imageTintList = android.content.res.ColorStateList.valueOf(palette.accent)
+        layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
+        setOnClickListener { action() }
+    }
 
     fun open(translate: Boolean) {
         close(); generation++
@@ -46,9 +70,16 @@ class PhoneScreenPanel(private val service: PhoneAccessibilityService) {
             elevation = dp(12).toFloat()
         }
         val controls = LinearLayout(service).apply { gravity = Gravity.CENTER_VERTICAL }
-        controls.addView(button(R.string.overlay_close) { close() })
-        controls.addView(button(R.string.overlay_live) { live = !live; if (live) { translated = false; capture(false) }; status?.text = service.getString(if (live) R.string.overlay_live_active else R.string.overlay_paused) })
-        controls.addView(button(R.string.overlay_translate) { capture(true) })
+        stateLabel = TextView(service).apply { setText(R.string.overlay_ready); textSize = 13f; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        controls.background = GradientDrawable().apply {
+            cornerRadius = dp(28).toFloat()
+            setStroke(dp(1), palette.border)
+        }
+        controls.setPadding(dp(12), 0, dp(4), 0)
+        controls.addView(stateLabel, LinearLayout.LayoutParams(0, -2, 1f))
+        controls.addView(button(R.drawable.ic_overlay_close, R.string.overlay_close) { close() })
+        controls.addView(button(R.drawable.ic_overlay_live, R.string.overlay_live) { live = !live; if (live) { translated = false; capture(false) } else stateLabel?.setText(R.string.overlay_paused); status?.text = service.getString(if (live) R.string.overlay_live_active else R.string.overlay_paused) })
+        controls.addView(button(R.drawable.ic_overlay_translate, R.string.overlay_translate) { capture(true) })
         panel.addView(controls)
         canvas = FrameLayout(service).apply {
             image = ImageView(service).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = service.getString(R.string.overlay_screenshot) }
@@ -59,7 +90,7 @@ class PhoneScreenPanel(private val service: PhoneAccessibilityService) {
         panel.addView(status)
         val editor = LinearLayout(service).apply { gravity = Gravity.CENTER_VERTICAL }
         input = EditText(service).apply {
-            hint = service.getString(R.string.overlay_input); setTextColor(service.getColor(R.color.nexa_overlay_text)); setHintTextColor(service.getColor(R.color.nexa_overlay_text))
+            hint = service.getString(R.string.overlay_input); setTextColor(service.getColor(R.color.nexa_overlay_text)); setHintTextColor(androidx.core.graphics.ColorUtils.setAlphaComponent(palette.text, 128))
             maxLines = 3; textSize = 14f
             setOnTouchListener { _, event ->
                 if (event.action == android.view.MotionEvent.ACTION_DOWN) params?.let { position ->
@@ -70,7 +101,7 @@ class PhoneScreenPanel(private val service: PhoneAccessibilityService) {
             }
         }
         editor.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
-        editor.addView(button(R.string.overlay_send) {
+        editor.addView(button(R.drawable.ic_overlay_send, R.string.overlay_send) {
             if (!input?.text.isNullOrBlank()) {
                 service.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input?.windowToken, 0)
                 input?.clearFocus()
@@ -79,17 +110,34 @@ class PhoneScreenPanel(private val service: PhoneAccessibilityService) {
             }
         })
         panel.addView(editor)
+        continuation = Button(service).apply {
+            setText(R.string.overlay_continue_chat)
+            isAllCaps = false
+            visibility = View.GONE
+            setOnClickListener {
+                val id = completed ?: return@setOnClickListener
+                val plugin = PhonePlugin.instance ?: return@setOnClickListener
+                request = id
+                isEnabled = false
+                stateLabel?.setText(R.string.overlay_saving)
+                plugin.overlayRequest(JSObject().apply { put("requestId", id); put("continue", true) })
+            }
+        }
+        panel.addView(continuation)
         val position = WindowManager.LayoutParams(minOf(service.resources.displayMetrics.widthPixels-dp(16), dp(520)), -2,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL; y = dp(24); softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE }
         manager.addView(panel, position); root = panel; params = position
+        refreshTheme()
         capture(translate)
     }
 
     private fun capture(translate: Boolean, prompt: String? = null) {
         if (root == null || request != null) return
         if (capturing) { queuedCapture = translate to prompt; return }
+        forgetResult()
+        stateLabel?.setText(if (live) R.string.overlay_live_status else R.string.overlay_capturing)
         capturing = true
         val mine = generation
         service.overlayCapture { result ->
@@ -105,8 +153,9 @@ class PhoneScreenPanel(private val service: PhoneAccessibilityService) {
                 image?.setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
                 canvas?.let { while (it.childCount > 1) it.removeViewAt(it.childCount-1) }
                 if (translate || prompt != null) submit(translate, prompt ?: "")
-                else if (live) main.postDelayed({ if (mine == generation && live) capture(false) }, 1200)
-            }, { error -> status?.text = error.message; live = false })
+                else if (!live) stateLabel?.setText(R.string.overlay_ready)
+                else main.postDelayed({ if (mine == generation && live) capture(false) }, 1200)
+            }, { error -> status?.text = error.message; live = false; stateLabel?.setText(R.string.overlay_paused) })
             if (queued != null && request == null) capture(queued.first, queued.second)
         }
     }
@@ -115,16 +164,28 @@ class PhoneScreenPanel(private val service: PhoneAccessibilityService) {
         val plugin = PhonePlugin.instance
         if (plugin == null) { status?.setText(R.string.overlay_open_first); return }
         val id = UUID.randomUUID().toString(); request = id; translated = translate; live = false
+        stateLabel?.setText(R.string.overlay_reading)
         status?.setText(R.string.overlay_working)
         plugin.overlayRequest(JSObject().apply { put("requestId", id); put("image", frame); put("translate", translate); put("prompt", prompt); put("language", service.resources.configuration.locales[0].toLanguageTag()) })
     }
 
     fun result(value: JSObject) {
         if (value.optString("requestId") != request) return
+        val id = request ?: return
         request = null
+        continuation?.isEnabled = true
+        stateLabel?.setText(R.string.overlay_ready)
+        if (value.has("conversationId")) {
+            val intent = PhoneReplies.openIntent(service, value.getString("conversationId")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            service.startActivity(intent)
+            close()
+            return
+        }
         if (value.has("error")) { status?.text = value.optString("error"); return }
+        completed = id
+        continuation?.visibility = View.VISIBLE
         val text = value.optString("text")
-        if (!translated) { status?.text = text; return }
+        if (!translated) { status?.text = ScreenAnswer.format(text); return }
         try {
             val clean = text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
             val regions = JSONObject(clean).getJSONArray("regions")
@@ -146,7 +207,7 @@ class PhoneScreenPanel(private val service: PhoneAccessibilityService) {
                     val x=region.optDouble("x"); val y=region.optDouble("y"); val w=region.optDouble("width"); val h=region.optDouble("height")
                     if (!x.isFinite() || !y.isFinite() || !w.isFinite() || !h.isFinite() || x !in 0.0..1.0 || y !in 0.0..1.0 || w <= 0 || h <= 0) continue
                     val translatedText = TextView(service).apply {
-                        this.text = region.optString("text"); setTextColor(Color.rgb(25,25,30)); setBackgroundColor(Color.rgb(248,248,250)); textSize = 12f
+                        this.text = region.optString("text"); setTextColor(palette.text); setBackgroundColor(palette.surface); textSize = 12f
                         setAutoSizeTextTypeUniformWithConfiguration(8,16,1,android.util.TypedValue.COMPLEX_UNIT_SP)
                         setPadding(dp(2), 0, dp(2), 0); isClickable = true
                         setOnClickListener { visibility = View.INVISIBLE; postDelayed({ visibility = View.VISIBLE }, 1500) }
@@ -154,15 +215,16 @@ class PhoneScreenPanel(private val service: PhoneAccessibilityService) {
                     area.addView(translatedText, FrameLayout.LayoutParams(maxOf(dp(12),(minOf(w,1-x)*width).toInt()), maxOf(dp(16),(minOf(h,1-y)*height).toInt())).apply { leftMargin=(left+x*width).toInt(); topMargin=(top+y*height).toInt() })
                 }
             }
-        } catch (_: Exception) { status?.setText(R.string.overlay_translation_failed) }
+        } catch (_: Exception) { status?.setText(R.string.overlay_translation_unpositioned) }
     }
 
     fun suspend() { root?.visibility = View.GONE }
     fun restore() { root?.visibility = View.VISIBLE }
     fun close() {
         generation++; main.removeCallbacksAndMessages(null); live = false; queuedCapture = null
+        forgetResult()
         request?.let { PhonePlugin.instance?.overlayRequest(JSObject().apply { put("requestId", it); put("cancel", true) }) }; request = null
         root?.let { service.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(it.windowToken, 0); manager.removeView(it) }
-        root = null; params = null; image?.setImageDrawable(null); image = null; canvas = null; frame = null; input = null; status = null
+        root = null; params = null; image?.setImageDrawable(null); image = null; canvas = null; frame = null; input = null; status = null; stateLabel = null; continuation = null
     }
 }

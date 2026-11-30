@@ -35,7 +35,9 @@ class PhoneAssistantOverlay(private val service: AccessibilityService) {
     fun isScreenRequestActive(id: String) = screen.isActive(id)
     fun beginControl(input: Boolean) = glow.beginOperation(input)
     fun finishControl() = glow.finishOperation()
-    fun stopControl() = glow.close()
+    fun stopControl() { glow.close(); screen.close() }
+    private val palette = OverlayPalette(service)
+    fun refreshTheme() { palette.surface(surface, dp(1)); palette.apply(surface); screen.refreshTheme() }
     fun restoreFeedback() = glow.restore()
     private val manager = service.getSystemService(WindowManager::class.java)
     private var view: FrameLayout? = null
@@ -118,7 +120,7 @@ class PhoneAssistantOverlay(private val service: AccessibilityService) {
         if (view != null) return
         val panel = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply { setColor(service.getColor(R.color.nexa_background)); cornerRadius = dp(26).toFloat(); setStroke(dp(1), service.getColor(R.color.nexa_overlay_border)) }
+            background = GradientDrawable().apply { setColor(palette.surface); cornerRadius = dp(26).toFloat(); setStroke(dp(1), palette.border) }
             elevation = dp(8).toFloat()
             setPadding(dp(3), dp(3), dp(3), dp(3))
         }
@@ -136,12 +138,12 @@ class PhoneAssistantOverlay(private val service: AccessibilityService) {
                 y = (preferences.getFloat("verticalPosition", 0.22f) * maxY()).toInt().coerceIn(dp(24), maxY())
             }
         fun button(icon: Int, description: String) = ImageButton(service).apply {
-            setImageResource(icon); imageTintList = ColorStateList.valueOf(service.getColor(R.color.nexa_overlay_text))
+            setImageResource(icon); imageTintList = ColorStateList.valueOf(palette.text)
             setBackgroundColor(android.graphics.Color.TRANSPARENT); contentDescription = description
             layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
         }
         val open = button(R.drawable.ic_nexa_notification, service.getString(R.string.main_activity_title))
-        val stop = button(android.R.drawable.ic_media_pause, service.getString(if (TaskService.remoteHost != null) R.string.task_stop else R.string.task_stop_all)).apply {
+        val stop = button(R.drawable.ic_overlay_pause, service.getString(if (TaskService.remoteHost != null) R.string.task_stop else R.string.task_stop_all)).apply {
             visibility = View.GONE
             setOnClickListener { service.startService(Intent(service, TaskService::class.java).setAction("stop")); visibility = View.GONE }
         }
@@ -152,16 +154,16 @@ class PhoneAssistantOverlay(private val service: AccessibilityService) {
             actions.visibility = View.GONE
             screen.open(false)
         }
-        actions.addView(button(android.R.drawable.ic_menu_camera, service.getString(R.string.overlay_screenshot)).apply { setOnClickListener { screenshot() } })
-        actions.addView(button(android.R.drawable.ic_menu_sort_alphabetically, service.getString(R.string.overlay_translate)).apply {
+        actions.addView(button(R.drawable.ic_overlay_capture, service.getString(R.string.overlay_screenshot)).apply { setOnClickListener { screenshot() } })
+        actions.addView(button(R.drawable.ic_overlay_translate, service.getString(R.string.overlay_translate)).apply {
             setOnClickListener { actions.visibility = View.GONE; screen.open(true) }
         })
-        stop.visibility = View.VISIBLE
+        stop.visibility = if (TaskService.localTaskActive || TaskService.remoteHost != null) View.VISIBLE else View.GONE
         actions.addView(stop)
         open.setOnLongClickListener {
             actions.visibility = if (actions.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             if (actions.visibility == View.VISIBLE) {
-                stop.visibility = View.VISIBLE
+                stop.visibility = if (TaskService.localTaskActive || TaskService.remoteHost != null) View.VISIBLE else View.GONE
                 params.y = params.y.coerceAtMost(maxOf(dp(24), service.resources.displayMetrics.heightPixels - dp(240)))
                 manager.updateViewLayout(layout, params)
             }
