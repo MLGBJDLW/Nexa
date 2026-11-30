@@ -169,6 +169,15 @@ impl std::fmt::Display for ReasoningEffort {
 }
 
 impl ReasoningEffort {
+    fn deepseek_level(&self) -> Self {
+        match self {
+            Self::None => Self::None,
+            Self::Minimal | Self::Low => Self::Low,
+            Self::Medium | Self::High | Self::XHigh => Self::High,
+            Self::Max | Self::Ultra => Self::Max,
+        }
+    }
+
     pub fn from_wire(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "none" => Some(Self::None),

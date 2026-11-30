@@ -1559,21 +1559,16 @@ fn build_responses_request_with_tools(
             body["reasoning"] = serde_json::to_value(reasoning)?;
         }
     } else if dialect == super::native_search::NativeSearchDialect::DeepSeekResponses {
-        let effort = if request.reasoning_enabled == Some(false)
-            || request.reasoning_effort == Some(ReasoningEffort::None)
-        {
-            Some("none")
+        let effort = if request.reasoning_enabled == Some(false) {
+            Some(ReasoningEffort::None)
         } else {
-            match request.reasoning_effort.as_ref() {
-                Some(ReasoningEffort::Minimal | ReasoningEffort::Low) => Some("low"),
-                Some(ReasoningEffort::Medium | ReasoningEffort::High | ReasoningEffort::XHigh) => {
-                    Some("high")
-                }
-                Some(ReasoningEffort::Max | ReasoningEffort::Ultra) => Some("max"),
-                Some(ReasoningEffort::None) => Some("none"),
-                None if request.reasoning_enabled == Some(true) => Some("high"),
-                None => None,
-            }
+            request
+                .reasoning_effort
+                .as_ref()
+                .map(ReasoningEffort::deepseek_level)
+                .or_else(|| {
+                    (request.reasoning_enabled == Some(true)).then_some(ReasoningEffort::High)
+                })
         };
         if let Some(effort) = effort {
             body["reasoning"] = serde_json::json!({ "effort": effort });
@@ -8362,6 +8357,52 @@ data: [DONE]
 
         assert_eq!(body["thinking"]["type"], "enabled");
         assert_eq!(body["reasoning_effort"], "max");
+    }
+
+    #[test]
+    fn direct_deepseek_effort_aliases_match_in_chat_and_responses() {
+        let config = endpoint_config(ProviderType::DeepSeek, "https://api.deepseek.com");
+        let mut request = endpoint_reasoning_request("deepseek-flash");
+        request.provider_type = Some(ProviderType::DeepSeek);
+        request.reasoning_enabled = None;
+        request.thinking_budget = None;
+        for (effort, expected) in [
+            (ReasoningEffort::Minimal, "low"),
+            (ReasoningEffort::Medium, "high"),
+            (ReasoningEffort::XHigh, "high"),
+            (ReasoningEffort::Ultra, "max"),
+            (ReasoningEffort::None, "none"),
+        ] {
+            request.reasoning_effort = Some(effort);
+            let chat = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&config),
+            ))
+            .unwrap();
+            let responses = build_generic_responses_request(
+                &request,
+                super::super::native_search::NativeSearchDialect::DeepSeekResponses,
+            )
+            .unwrap();
+            assert_eq!(responses["reasoning"]["effort"], expected);
+            if expected == "none" {
+                assert_eq!(chat["thinking"]["type"], "disabled");
+                assert!(chat.get("reasoning_effort").is_none());
+            } else {
+                assert_eq!(chat["thinking"]["type"], "enabled");
+                assert_eq!(chat["reasoning_effort"], expected);
+            }
+        }
+        request.reasoning_effort = None;
+        let chat = serde_json::to_value(build_request_body_with_config(
+            &request,
+            true,
+            Some(&config),
+        ))
+        .unwrap();
+        assert_eq!(chat["thinking"]["type"], "enabled");
+        assert_eq!(chat["reasoning_effort"], "high");
     }
 
     #[test]

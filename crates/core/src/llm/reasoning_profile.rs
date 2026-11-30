@@ -69,6 +69,7 @@ pub enum ReasoningEffortMapping {
     OpenAiCompatible,
     Qwen38Chat,
     Qwen4Max,
+    DeepSeek,
     ArkSeed,
     ArkGlm,
     ArkDeepSeek,
@@ -291,14 +292,9 @@ impl ReasoningProfile {
                 ReasoningEffort::Medium | ReasoningEffort::High => ReasoningEffort::High,
                 _ => ReasoningEffort::Max,
             },
-            ReasoningEffortMapping::ArkDeepSeek => match effort {
-                ReasoningEffort::None => ReasoningEffort::None,
-                ReasoningEffort::Minimal | ReasoningEffort::Low => ReasoningEffort::Low,
-                ReasoningEffort::Medium | ReasoningEffort::High | ReasoningEffort::XHigh => {
-                    ReasoningEffort::High
-                }
-                _ => ReasoningEffort::Max,
-            },
+            ReasoningEffortMapping::DeepSeek | ReasoningEffortMapping::ArkDeepSeek => {
+                effort.deepseek_level()
+            }
             ReasoningEffortMapping::ArkGlm52 => match effort {
                 ReasoningEffort::XHigh | ReasoningEffort::Max | ReasoningEffort::Ultra => {
                     ReasoningEffort::Max
@@ -1133,10 +1129,11 @@ pub fn resolve_reasoning_profile(
                 "deepseek-direct-thinking-v1",
                 ThinkingModeControl::ThinkingType,
                 ReasoningEffortField::TopLevel,
-                ReasoningEffortMapping::Exact,
+                ReasoningEffortMapping::DeepSeek,
                 (&accepted_efforts, default_effort),
                 ReasoningBudgetField::None,
             );
+            value.default_enabled = Some(true);
             value.preserve_reasoning_history = true;
             value.replay_policy = ReasoningReplayPolicy::RequiredOnToolCall;
             value.omit_temperature_when_reasoning = true;
