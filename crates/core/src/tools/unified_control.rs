@@ -506,6 +506,48 @@ fn merge_property(properties: &mut Map<String, Value>, name: String, schema: Val
     }
 }
 
+// Shared fields otherwise inherit several long, backend-specific descriptions.
+// Keep their units and evidence requirements in one place. The registered
+// adapters retain their full validation rules and detailed tool-help text.
+fn public_parameter_help(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "observation_id" => "Latest token for this exact target.",
+        "window_id" => "Exact window ID for observe/input; optional inventory filter.",
+        "session_id" => "Observed browser session; required to close it.",
+        "tab_id" => "Observed browser tab; required to close it.",
+        "device_id" => "Exact list_devices ID; local denotes this phone.",
+        "element_id" => "Observed UIA control; prefer it to pixels, including for menu items.",
+        "to_element_id" => "Observed destination UIA element for drag.",
+        "coordinate_space" => "Window point units; default is pixels in the first screenshot.",
+        "point" => "Pointer position. Browser uses viewport CSS pixels; window uses coordinate_space. Choose a point or a ref.",
+        "x" => "Horizontal position; supply x/y together.",
+        "y" => "Vertical position; supply x/y together.",
+        "to_x" => "Drag endpoint; pair with to_y or use a destination ref.",
+        "to_y" => "Drag endpoint; pair with to_x.",
+        "scroll_x" => "Rightward CSS pixels (browser) or wheel steps (window).",
+        "scroll_y" => "Downward CSS pixels (browser) or wheel steps (window).",
+        "query" => "Browser control name, role or tag; phone app search.",
+        "offset" => "Inventory or observation nextOffset; retain filters when paging.",
+        "url" => "Address for create_session, open_tab or navigate.",
+        "after_diagnostic_cursor" => "Return newer console/network diagnostics.",
+        "click_count" => "Click count, default 1.",
+        "button" => "Mouse button, default left.",
+        "include_elements" => "Include controls with the capture.",
+        "max_elements" => "Maximum observed controls to return.",
+        "expected_window_title" => "Expected exact parent window title after click.",
+        "drag_duration_ms" => "Duration to hold during drag.",
+        "process_id" => "Exact launched PID for list_windows or wait_for_window.",
+        "app_name" => "Exact case-insensitive inventory app name; combined with PID if supplied.",
+        "text_context" => "Focused editor or document ranges with include_elements. Empty means an empty read; omitted means unavailable.",
+        "include_visual_text" => "Also return local OCR text and boxes from the window capture.",
+        "detail_region" => "Additional native-pixel window crop. Use the overview or observed IDs for input.",
+        "key_sequence" => "One window chord, e.g. ctrl+s. Use key_steps for ordered chords; use type for printable text.",
+        "key_steps" => "Window chords pressed and released in order, e.g. [\"alt\",\"h\",\"b\"].",
+        "approval_scope" => "action requests one-time approval. Window grants cover the verified window and its same-process modal dialogs for this task.",
+        _ => return None,
+    })
+}
+
 /// Build from registered, already-scoped backend definitions. Disabled adapters
 /// contribute neither actions nor parameter shapes to the public interface.
 pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> {
@@ -577,12 +619,23 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
                 continue;
             }
             let public = snake_name(name);
-            let property = public_property_schema(property);
+            let mut property = public_property_schema(property);
+            if let Some(help) = public_parameter_help(&public) {
+                if let Some(object) = property.as_object_mut() {
+                    object.insert("description".into(), json!(help));
+                }
+            }
             if matches!(
                 public.as_str(),
                 "session_id" | "tab_id" | "window_id" | "device_id" | "package_name"
             ) {
-                target_properties.insert(public.clone(), property.clone());
+                // Only the root needs the description. The condition still
+                // enforces this adapter's exact type, bounds and allowed keys.
+                let mut condition = property.clone();
+                if let Some(object) = condition.as_object_mut() {
+                    object.remove("description");
+                }
+                target_properties.insert(public.clone(), condition);
                 merge_property(&mut targets, public.clone(), property);
                 if backend_required
                     .iter()
@@ -621,15 +674,10 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
     if kinds.contains("window") {
         description.push_str("Native windows use target.kind=window with window_id and fresh UIA element_id or captured-image coordinates. ");
         if actions.contains("list_windows") {
-            description.push_str("Discover windows with list_windows, then observe using that inventory's observation_id. Window observe without a token returns only the exact window's inventory and a token, with observationPending=true; repeat observe with that token for screenshot consent and pixels. ");
+            description.push_str("Use list_windows for discovery. Observe an exact window_id with capture approval; an inventory observation_id binds its identity. ");
         }
     }
-    let shared = ["observe", "click", "type", "scroll", "press", "move"]
-        .into_iter()
-        .filter(|action| actions.contains(*action))
-        .collect::<Vec<_>>()
-        .join(", ");
-    description.push_str(&format!("Available shared actions: {shared}. Keep observation_id from the same target's latest observation. Input delivery or visible change alone does not prove the user goal. Never switch target kind or replay uncertain input automatically. The schema lists actions from the registered adapters. Discover current targets and access before use."));
+    description.push_str("Use the latest observation of the same target. Verify the requested effect. After uncertain input, observe before acting again.");
     targets.insert("kind".into(), json!({"type":"string","enum":kinds}));
     properties.insert("action".into(), json!({"type":"string","enum":actions,
         "description":"Choose one operation for the explicit target kind. Browser scrolling uses CSS pixels; window scrolling uses wheel steps. Browser refs and window UIA element IDs belong only to their own fresh observation."}));
