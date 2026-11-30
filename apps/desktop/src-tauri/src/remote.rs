@@ -321,6 +321,7 @@ pub async fn revoke_remote_device_cmd(
     device_id: String,
 ) -> Result<(), String> {
     state.server()?.revoke(&device_id).await?;
+    app.state::<crate::commands::AppState>().db_executor.write(move |db|nexa_core::portable_workspace::forget_device(db,&device_id)).await.map_err(|e|e.to_string())?;
     crate::app_events::emit_main_window_event(&app, "remote:status-changed", &());
     Ok(())
 }
@@ -329,9 +330,10 @@ pub fn remote_pairing_cmd(
     app: AppHandle,
     state: State<'_, RemoteState>,
     endpoint_url: Option<String>,
+    share_workspace: Option<bool>,
 ) -> Result<Value, String> {
     let server = state.server()?;
-    let pairing = server.pairing();
+    let pairing = server.pairing_with_workspace(share_workspace.unwrap_or(false));
     let manifest = server.manifest();
     let preferred = endpoint_url.or_else(|| {
         state.runtime.lock().ok().and_then(|runtime| {
@@ -445,6 +447,7 @@ impl RemoteHost for DesktopHost {
     fn capabilities(&self) -> Vec<String> {
         vec![
             MODEL_CONNECTION_SYNC_CAPABILITY.into(),
+            WORKSPACE_CAPABILITY.into(),
             PHONE_CONTROL_CAPABILITY.into(),
             SCREEN_VIEW_CAPABILITY.into(),
             #[cfg(windows)]
@@ -479,6 +482,7 @@ impl RemoteHost for DesktopHost {
                 .map_err(|e| e.to_string())?;
         }
         match command {
+            Workspace { request } => crate::remote_workspace::execute(app, owner, request).await,
             ScreenStatus => Ok(app.state::<crate::remote_screen::RemoteScreenState>().status(owner)),
             ScreenFrame => crate::remote_screen::frame(app, owner, false, None).await,
             ScreenPull { known_frame_id } => crate::remote_screen::frame(app, owner, true, known_frame_id.as_deref()).await,
@@ -488,12 +492,24 @@ impl RemoteHost for DesktopHost {
             PhoneControlResult { .. } => Err("Phone results are owned by the authenticated transport.".into()),
             PreviewHtml { html } => value(app.state::<RemoteState>().server()?.create_html_preview(owner, html)?),
             ReleasePreview { id } => { app.state::<RemoteState>().server()?.release_html_preview(owner, &id); value(()) },
-            FilePreview { path, verify_content_hash, start_line, focus_slide } => value(commands::preview_file_cmd(app.state(), app.clone(), path, None, verify_content_hash, start_line, focus_slide).await?),
+            FilePreview { path, verify_content_hash, start_line, focus_slide } => {
+                let db=state.db.clone();let data=app.path().app_data_dir().map_err(|e|e.to_string())?;
+                let preview=tokio::task::spawn_blocking(move|| -> Result<_,String>{
+                    use std::io::Seek;
+                    let (mut original,canonical)=nexa_core::portable_workspace::open_paired_file(&db,&path).map_err(|e|e.to_string())?;
+                    let file=original.try_clone().map_err(|e|e.to_string())?;
+                    let resolved=commands::ResolvedLocalFile{canonical,source:None};
+                    let mut preview=commands::build_resolved_preview(resolved,file,Some(&data),start_line,focus_slide,true)?;
+                    if verify_content_hash.unwrap_or(false)&&preview.hash.starts_with("metadata:"){original.rewind().map_err(|e|e.to_string())?;let mut h=blake3::Hasher::new();h.update_reader(original).map_err(|e|e.to_string())?;preview.hash=h.finalize().to_hex().to_string();}
+                    preview.editable=false;preview.agent_edit_allowed=false;Ok(preview)
+                }).await.map_err(|e|e.to_string())??;
+                value(preview)
+            }
             FileData { path, expected_hash } => {
-                let db = state.db.clone();
-                let file_path = tokio::task::spawn_blocking(move || commands::resolve_local_file(&db, &path).map(|file| file.canonical)).await.map_err(|e| e.to_string())??;
-                let mime_type = nexa_core::parse::detect_mime_type(&file_path);
-                let file = tokio::fs::File::open(file_path).await.map_err(|e| e.to_string())?;
+                let db=state.db.clone();
+                let (file,file_path)=tokio::task::spawn_blocking(move||nexa_core::portable_workspace::open_paired_file(&db,&path)).await.map_err(|e|e.to_string())?.map_err(|e|e.to_string())?;
+                let mime_type=nexa_core::parse::detect_mime_type(&file_path);
+                let file=tokio::fs::File::from_std(file);
                 let mut bytes = Vec::new();
                 use tokio::io::AsyncReadExt;
                 file.take(8 * 1024 * 1024 + 1).read_to_end(&mut bytes).await.map_err(|e| e.to_string())?;

@@ -31,8 +31,8 @@ impl Database {
 
     pub fn remote_conversations(&self, before: Option<&str>) -> Result<Value, CoreError> {
         let conn = self.conn();
-        let mut query=conn.prepare("SELECT id,title,model,updated_at,provider,agent_config_id,model_selection_json FROM conversations WHERE archived_at IS NULL AND parent_conversation_id IS NULL AND (?1 IS NULL OR (updated_at,id)<(SELECT updated_at,id FROM conversations WHERE id=?1 AND parent_conversation_id IS NULL)) ORDER BY updated_at DESC,id DESC LIMIT 51")?;
-        let mut rows=query.query_map([before],|row|Ok(json!({"id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,"model":row.get::<_,String>(2)?,"updatedAt":row.get::<_,String>(3)?,"provider":row.get::<_,String>(4)?,"agentConfigId":row.get::<_,Option<String>>(5)?,"modelSelection":super::model_selection::read_selection(row,6)?})))?.collect::<Result<Vec<_>,_>>()?;
+        let mut query=conn.prepare("SELECT id,title,model,updated_at,provider,agent_config_id,model_selection_json,project_id,EXISTS(SELECT 1 FROM conversation_pins p WHERE p.conversation_id=conversations.id) FROM conversations WHERE archived_at IS NULL AND parent_conversation_id IS NULL AND (?1 IS NULL OR (updated_at,id)<(SELECT updated_at,id FROM conversations WHERE id=?1 AND parent_conversation_id IS NULL)) ORDER BY updated_at DESC,id DESC LIMIT 51")?;
+        let mut rows=query.query_map([before],|row|Ok(json!({"id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,"model":row.get::<_,String>(2)?,"updatedAt":row.get::<_,String>(3)?,"provider":row.get::<_,String>(4)?,"agentConfigId":row.get::<_,Option<String>>(5)?,"modelSelection":super::model_selection::read_selection(row,6)?,"projectId":row.get::<_,Option<String>>(7)?,"pinned":row.get::<_,bool>(8)?})))?.collect::<Result<Vec<_>,_>>()?;
         let more = rows.len() > 50;
         rows.truncate(50);
         let cursor = more.then(|| rows.last().unwrap()["id"].clone());

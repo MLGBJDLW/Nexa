@@ -3230,6 +3230,7 @@ dependencies = [
  "bytes",
  "bzip2",
  "calamine",
+ "cap-primitives",
  "chrono",
  "crc32fast",
  "cronexpr",

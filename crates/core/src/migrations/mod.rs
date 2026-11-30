@@ -2908,9 +2908,9 @@ Every answer that uses knowledge base search results.
     ("v161_shared_model_connections", include_str!("v161_shared_model_connections.sql")),
     ("v162_conversation_model_selection", include_str!("v162_conversation_model_selection.sql")),
     ("v163_history_search", include_str!("v163_history_search.sql")),
-    ("v166_portable_workspace", include_str!("v166_portable_workspace.sql")),
-    ("v165_evidence_collections", include_str!("v165_evidence_collections.sql")),
     ("v164_file_checkpoint_frames", "ALTER TABLE file_checkpoints ADD COLUMN compressed_before BLOB;"),
+    ("v165_evidence_collections", include_str!("v165_evidence_collections.sql")),
+    ("v166_portable_workspace", include_str!("v166_portable_workspace.sql")),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.

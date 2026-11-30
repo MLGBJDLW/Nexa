@@ -29,6 +29,7 @@ struct StoredAuth {
     devices: Vec<StoredDevice>,
 }
 struct PairChallenge {
+    workspace_allowed: bool,
     code_hash: blake3::Hash,
     expires: Instant,
     attempts: u8,
@@ -117,10 +118,14 @@ impl AuthStore {
             .map_err(|_| "Unable to replace remote device registry".to_string())
     }
     pub fn rotate_pairing(&mut self) -> PairingCode {
+        self.rotate_pairing_with_workspace(false)
+    }
+    pub fn rotate_pairing_with_workspace(&mut self, workspace_allowed: bool) -> PairingCode {
         let random = uuid::Uuid::new_v4();
         let number = u32::from_le_bytes(random.as_bytes()[..4].try_into().unwrap()) % 1_000_000;
         let code = format!("{number:06}");
         self.challenge = Some(PairChallenge {
+            workspace_allowed,
             code_hash: blake3::hash(code.as_bytes()),
             expires: Instant::now() + PAIR_LIFETIME,
             attempts: 0,
@@ -141,10 +146,13 @@ impl AuthStore {
         nonce: &str,
         capabilities: &[String],
     ) -> Result<PairedDevice, String> {
-        if capabilities.len() > 1
-            || capabilities
-                .iter()
-                .any(|capability| capability != crate::MODEL_CONNECTION_SYNC_CAPABILITY)
+        if capabilities.len() > 2
+            || capabilities.iter().any(|capability| {
+                !matches!(
+                    capability.as_str(),
+                    crate::MODEL_CONNECTION_SYNC_CAPABILITY | crate::WORKSPACE_CAPABILITY
+                )
+            })
         {
             return Err("Unsupported device capability".into());
         }
@@ -180,6 +188,13 @@ impl AuthStore {
             } else {
                 Err("This pairing code has already been used".into())
             };
+        }
+        if capabilities
+            .iter()
+            .any(|c| c == crate::WORKSPACE_CAPABILITY)
+            && !challenge.workspace_allowed
+        {
+            return Err("Enable workspace sharing for a new pairing code on the desktop.".into());
         }
         if self.stored.devices.len() >= MAX_DEVICES {
             return Err("Remove an unused paired device before adding another".into());
@@ -277,6 +292,29 @@ mod tests {
         )
         .unwrap();
         assert!(legacy.capabilities.is_empty());
+    }
+    #[test]
+    fn workspace_requires_desktop_and_phone_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut auth = AuthStore::open(dir.path()).unwrap();
+        let requested = vec![crate::WORKSPACE_CAPABILITY.to_string()];
+        let code = auth.rotate_pairing().code;
+        assert!(auth
+            .pair_with_capabilities(&code, "A", &uuid::Uuid::new_v4().to_string(), &requested)
+            .is_err());
+        let code = auth.rotate_pairing_with_workspace(true).code;
+        let ordinary = auth
+            .pair(&code, "B", &uuid::Uuid::new_v4().to_string())
+            .unwrap();
+        assert!(ordinary.device.capabilities.is_empty());
+        let code = auth.rotate_pairing_with_workspace(true).code;
+        let shared = auth
+            .pair_with_capabilities(&code, "A", &uuid::Uuid::new_v4().to_string(), &requested)
+            .unwrap();
+        assert_eq!(
+            auth.authenticate(&shared.token).unwrap().capabilities,
+            requested
+        );
     }
     #[test]
     fn pairing_is_one_time_idempotent_revocable_and_never_persists_raw_tokens() {

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const MODEL_CONNECTION_SYNC_CAPABILITY: &str = "model-connection-sync-v1";
+pub const WORKSPACE_CAPABILITY: &str = "portable-workspace-v1";
 pub const SCREEN_VIEW_CAPABILITY: &str = "screen-view-v2";
 
 #[derive(Deserialize)]
@@ -80,6 +81,8 @@ pub enum RemoteCommand {
     VoiceCancel { session_id: String },
     #[serde(rename = "connections.list")]
     Connections,
+    #[serde(rename = "workspace.exchange")]
+    Workspace { request: Value },
     #[serde(rename = "sync.connections")]
     SyncConnections { input: Value },
     #[serde(rename = "chat.scheduleDecision")]
@@ -326,6 +329,8 @@ pub struct RpcRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionManifest {
     pub server_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_name: Option<String>,
     pub endpoints: Vec<Endpoint>,
     pub reconnect_grace_seconds: u64,
     pub capabilities: Vec<String>,

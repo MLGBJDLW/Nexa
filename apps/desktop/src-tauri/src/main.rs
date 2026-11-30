@@ -20,6 +20,7 @@ mod phone_control;
 mod preview_tool;
 mod remote;
 mod remote_screen;
+mod remote_workspace;
 mod subagent_lifecycle;
 mod subagent_tool;
 mod terminal_agent_tool;
@@ -905,6 +906,9 @@ fn main() {
             commands::rebuild_index,
             // Playbooks
             commands::create_playbook,
+            remote_workspace::workspace_send_pack,
+            remote_workspace::workspace_pins,
+            remote_workspace::workspace_asset_inbox,
             commands::list_playbooks,
             commands::get_playbook,
             commands::update_playbook,

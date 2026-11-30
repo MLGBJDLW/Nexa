@@ -17,3 +17,20 @@ END;
 CREATE TRIGGER IF NOT EXISTS pocket_evidence_delete AFTER DELETE ON pocket_evidence BEGIN
     INSERT INTO pocket_evidence_fts(pocket_evidence_fts,rowid,title,content) VALUES('delete',old.id,old.title,old.content);
 END;
+CREATE TABLE IF NOT EXISTS workspace_offers (
+    id TEXT PRIMARY KEY, device_id TEXT NOT NULL, kind TEXT NOT NULL, source_id TEXT NOT NULL, title TEXT NOT NULL,
+    UNIQUE(device_id,kind,source_id)
+);
+CREATE TABLE IF NOT EXISTS workspace_offer_items (
+    offer TEXT NOT NULL REFERENCES workspace_offers(id) ON DELETE CASCADE,
+    block_id TEXT NOT NULL, revision TEXT NOT NULL, document_hash TEXT NOT NULL, block_hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS workspace_offer_page ON workspace_offer_items(offer);
+CREATE TABLE IF NOT EXISTS workspace_asset_inbox (
+    id TEXT PRIMARY KEY, sender TEXT NOT NULL, payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pocket_pack_members (
+    host TEXT NOT NULL, collection_id TEXT NOT NULL, title TEXT NOT NULL,
+    evidence_id INTEGER NOT NULL REFERENCES pocket_evidence(id) ON DELETE CASCADE,
+    PRIMARY KEY(host,collection_id,evidence_id)
+);

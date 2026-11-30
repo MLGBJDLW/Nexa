@@ -28,7 +28,13 @@ fn open_directory(root: &File, relative: &Path) -> io::Result<File> {
     Ok(directory)
 }
 
-pub fn list(root: &File) -> io::Result<Vec<String>> {
+#[derive(serde::Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct Entry {pub path:String, pub size:u64, pub modified_ms:Option<u64>}
+
+pub fn list(root:&File)->io::Result<Vec<String>>{Ok(entries(root)?.into_iter().map(|f|f.path).collect())}
+
+pub fn entries(root: &File) -> io::Result<Vec<Entry>> {
     let mut paths = Vec::new();
     let mut directories = vec![PathBuf::new()];
     while let Some(relative) = directories.pop() {
@@ -48,11 +54,13 @@ pub fn list(root: &File) -> io::Result<Vec<String>> {
             if kind.is_dir() {
                 directories.push(PathBuf::from(path));
             } else if kind.is_file() {
-                paths.push(path);
+                let metadata=match entry.metadata(){Err(e) if e.kind()==ErrorKind::NotFound=>continue, result=>result?};
+                let modified_ms=metadata.modified().ok().and_then(|t|t.into_std().duration_since(std::time::UNIX_EPOCH).ok()).map(|d|d.as_millis() as u64);
+                paths.push(Entry{path,size:metadata.len(),modified_ms});
             }
         }
     }
-    paths.sort_unstable();
+    paths.sort_unstable_by(|a,b|a.path.cmp(&b.path));
     Ok(paths)
 }
 

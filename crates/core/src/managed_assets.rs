@@ -113,6 +113,13 @@ impl ManagedLocalAssetStore {
                 "Theme background grew during import".into(),
             ));
         }
+        self.import_theme_background_bytes(bytes)
+    }
+
+    pub fn import_theme_background_bytes(&self, bytes: Vec<u8>) -> Result<ManagedAsset, CoreError> {
+        if bytes.is_empty() || bytes.len() as u64 > MAX_THEME_BACKGROUND_BYTES {
+            return Err(CoreError::InvalidInput("Theme background exceeds the managed asset envelope.".into()));
+        }
         let media_type = detect_theme_media_type(&bytes).ok_or_else(|| {
             CoreError::InvalidInput(
                 "Choose a PNG, JPEG, WebP, GIF, MP4, or WebM background.".into(),
