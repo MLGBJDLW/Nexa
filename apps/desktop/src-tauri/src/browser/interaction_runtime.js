@@ -1117,6 +1117,23 @@
       } else if (key.toLowerCase() === 'a' && !altKey && !shiftKey && ctrlKey !== metaKey && (textControl || target.isContentEditable)) {
         if (textControl) target.select();
         else selection.selectAllChildren(target);
+      } else if ((textControl || target.isContentEditable) && /^(Arrow(Left|Right|Up|Down)|Home|End)$/.test(key)) {
+        if (!selection?.modify) throw new Error('Caret navigation is unavailable in this browser');
+        const mac = /Mac|iPhone|iPad/.test(realm.navigator.platform);
+        const horizontal = key === 'ArrowLeft' || key === 'ArrowRight';
+        let direction = ['ArrowLeft', 'ArrowUp', 'Home'].includes(key) ? 'backward' : 'forward';
+        let unit;
+        if (horizontal) {
+          direction = key === 'ArrowLeft' ? 'left' : 'right';
+          if (!command) unit = 'character';
+          else if (mac && metaKey && !altKey && !ctrlKey) unit = 'lineboundary';
+          else if (mac ? altKey && !ctrlKey && !metaKey : ctrlKey && !altKey && !metaKey) unit = 'word';
+        } else if (key === 'Home' || key === 'End') {
+          if (!command) unit = 'lineboundary';
+          else if (ctrlKey && !metaKey && !altKey) unit = 'documentboundary';
+        } else if (!command) unit = 'line';
+        if (!unit) throw new Error('Unsupported caret navigation shortcut');
+        selection.modify(shiftKey ? 'extend' : 'move', direction, unit);
       } else if ((key === 'Backspace' || key === 'Delete') && editable) {
         const mac = /Mac|iPhone|iPad/.test(realm.navigator.platform);
         const word = !metaKey && !shiftKey && (mac ? altKey && !ctrlKey : ctrlKey && !altKey);

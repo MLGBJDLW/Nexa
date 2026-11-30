@@ -120,6 +120,16 @@ test('Portable press delivers SPA shortcuts, respects cancelled edits and delete
     const afterCancelled = field.value;
     press('Search', 'Delete');
     const afterDelete = field.value;
+    field.value = 'A😀BC';
+    field.setSelectionRange(3, 3);
+    press('Search', 'ArrowLeft');
+    const afterLeft = field.selectionStart;
+    press('Search', 'ArrowRight', ['Shift']);
+    const extended = field.value.slice(field.selectionStart!, field.selectionEnd!);
+    press('Search', 'Home');
+    const home = field.selectionStart;
+    press('Search', 'End');
+    const end = field.selectionStart;
     field.value = 'first second';
     field.setSelectionRange(field.value.length, field.value.length);
     press('Search', 'Backspace', [navigator.platform.includes('Mac') ? 'Alt' : 'Control']);
@@ -127,6 +137,11 @@ test('Portable press delivers SPA shortcuts, respects cancelled edits and delete
     press('Search', 'a', ['Control']);
     press('Search', 'Delete');
     area.focus();
+    area.value = 'one\nsecond\nthree';
+    area.setSelectionRange(7, 7);
+    press('Message', 'Home');
+    press('Message', 'End', ['Shift']);
+    const selectedLine = area.value.slice(area.selectionStart, area.selectionEnd);
     area.value = 'ab';
     area.setSelectionRange(1, 1);
     press('Message', 'Enter');
@@ -136,13 +151,13 @@ test('Portable press delivers SPA shortcuts, respects cancelled edits and delete
     draft.focus();
     getSelection()!.selectAllChildren(draft);
     press('Draft', 'Backspace');
-    return {keys, inputTypes, modifiedSubmits, submissions, afterEmoji, afterCancelled, afterDelete, afterWord,
+    return {keys, inputTypes, modifiedSubmits, submissions, afterEmoji, afterCancelled, afterDelete, afterWord, afterLeft, extended, home, end, selectedLine,
       cleared:field.value, newline:area.value, afterTab, draft:draft.textContent};
   });
   expect(result.keys.slice(0,4)).toEqual(['Enter/Enter/false/false', 'up/Enter', 'K/KeyK/true/true', 'up/K']);
   expect(result.inputTypes).toContain('deleteWordBackward');
   expect(result).toMatchObject({modifiedSubmits:0, submissions:1, afterEmoji:'ABC', afterCancelled:'ABC',
-    afterDelete:'AC', afterWord:'first ', cleared:'', newline:'a\nb', afterTab:true, draft:''});
+    afterDelete:'AC', afterWord:'first ', afterLeft:1, extended:'😀', home:0, end:5, selectedLine:'second', cleared:'', newline:'a\nb', afterTab:true, draft:''});
 });
 
 test('Already satisfied form actions report no input and dispatch no events', async ({ page }) => {
