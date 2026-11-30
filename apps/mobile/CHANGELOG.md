@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.6.0](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.5.2...nexa-mobile-v0.6.0) (2026-11-30)
+
+
+### Features
+
+* **android:** keep screen assistance private until continued in chat ([1108bbd](https://github.com/MLGBJDLW/Nexa/commit/1108bbd0feaa60db2afc7aa7aa47cb71f6804f8b))
+* **android:** open voice drafts, pairing and daily schedule results from the widget ([bbdc5cc](https://github.com/MLGBJDLW/Nexa/commit/bbdc5cc04da3958398274109df9eb034bf78e0ab))
+* **capture:** photograph field evidence without leaving an active dictation ([2fef706](https://github.com/MLGBJDLW/Nexa/commit/2fef706e77b7b566116e831b4ad45539e1195a78))
+* **continuity:** exchange verified evidence and hand off paired workspaces ([2129f11](https://github.com/MLGBJDLW/Nexa/commit/2129f1102ccd416edad84f63a6530ce0f64c5df0))
+* **handoff:** stream long transcripts and managed themes through verified snapshots ([3d7de8e](https://github.com/MLGBJDLW/Nexa/commit/3d7de8e821b548bc7cb47285513573cfe2478af7))
+* **mobile:** index phone documents and honor foreground and approval boundaries ([6256064](https://github.com/MLGBJDLW/Nexa/commit/6256064946c01250bc2f2cb217346be1bf65e4cb))
+* **mobile:** keep field notes, live sessions and message actions within reach ([e0f47b0](https://github.com/MLGBJDLW/Nexa/commit/e0f47b0592df4b4ac69299feb0372357c7c8e0aa))
+* **mobile:** receive shared documents and launch field notes from Android ([b90f948](https://github.com/MLGBJDLW/Nexa/commit/b90f948cd5efbc40fc11bc363a27d9581f186d25))
+* **sync:** review standalone search and speech accounts on both paired devices ([cba2c45](https://github.com/MLGBJDLW/Nexa/commit/cba2c458c375905f3a63e64ba4416248cb81d740))
+* **workspace:** carry verified evidence across desktop and Android ([a322d68](https://github.com/MLGBJDLW/Nexa/commit/a322d68430f213dacdb15f52fda8e00951380c15))
+* **workspace:** surface offline packs, scoped sources and transfer review ([c1e812e](https://github.com/MLGBJDLW/Nexa/commit/c1e812efe84401deefd2801e728770ddbb1ce6ab))
+
+
+### Bug Fixes
+
+* **android:** fit four widget actions on compact launcher grids ([470f7d9](https://github.com/MLGBJDLW/Nexa/commit/470f7d9ea2bbd52475396cea82d356c4781fa93a))
+* **android:** publish shared documents through the phone workspace ([a1b3f55](https://github.com/MLGBJDLW/Nexa/commit/a1b3f55ee19493d7468c3701b47ea79113c0dce1))
+* **continuity:** stream large originals and verify offline pack ownership ([ca68e16](https://github.com/MLGBJDLW/Nexa/commit/ca68e166f982dadfed2d6208f446fdc24b3069c4))
+* **mobile:** honor the first settings toggle and verify notes after reload ([1a9089f](https://github.com/MLGBJDLW/Nexa/commit/1a9089fb5201765d0cd203c65cf2644b43c885a8))
+* **mobile:** localize native failures and preserve their diagnostics ([34a4181](https://github.com/MLGBJDLW/Nexa/commit/34a4181afdb33a42f3365066bc47f1e4cb8fc3a8))
+* **mobile:** refresh accepted service accounts in open editors ([dbbd8e9](https://github.com/MLGBJDLW/Nexa/commit/dbbd8e9b1a3eb3b98917b17f7ce57af5eee39487))
+* **mobile:** resolve field photos in the destination chat ([f80537a](https://github.com/MLGBJDLW/Nexa/commit/f80537a15dc2bba38d7d7fd20a7a32d0c49b1d13))
+* **mobile:** revoke offline evidence previews with recipient policy ([598f343](https://github.com/MLGBJDLW/Nexa/commit/598f343b8cb26163fd4bf84b0630c258c2927a04))
+* **privacy:** recheck source rules before sharing indexed evidence ([ddedc7a](https://github.com/MLGBJDLW/Nexa/commit/ddedc7ad0e7c9ba5a4cf65af1d923e38d7315d7a))
+* **privacy:** revoke pocket evidence and verify private originals on import ([3a0e9ad](https://github.com/MLGBJDLW/Nexa/commit/3a0e9adc45faf8c6827f5ae808386402a55dc4b2))
+* **remote:** scope original reads and preserve preview permissions ([bf31fd0](https://github.com/MLGBJDLW/Nexa/commit/bf31fd0d0b4ee0e7c3cfa0e4cfb7df277920292d))
+
+
+### Performance Improvements
+
+* **live:** stream native microphone frames over the paired event socket ([c351cec](https://github.com/MLGBJDLW/Nexa/commit/c351cec58f70c156f2d65ff73ffd070cff14240c))
+
 ## [0.5.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.5.1...nexa-mobile-v0.5.2) (2026-11-29)
 
 ### Improvements
