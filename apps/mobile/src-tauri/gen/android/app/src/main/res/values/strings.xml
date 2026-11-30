@@ -34,4 +34,7 @@
     <string name="overlay_working">Nexa is reading the image…</string>
     <string name="overlay_translation_hint">Translation over a frozen screenshot. Tap a region to briefly see the original. Close to return to the app.</string>
     <string name="overlay_translation_failed">The model did not return positioned translations. Open Nexa to review the saved response.</string>
+    <string name="shortcut_notes">Field notes</string>
+    <string name="shortcut_pair">Pair computer</string>
+    <string name="shortcut_schedule">Scheduled tasks</string>
 </resources>

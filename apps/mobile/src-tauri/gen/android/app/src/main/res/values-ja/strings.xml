@@ -17,4 +17,7 @@
     <string name="task_reply_open">タップして返信を表示します。</string>
     <string name="pairing_scan">ペアリング QR コードをスキャン</string>
     <string name="task_schedule_open">スケジュール済みタスクを開いて今回の実行を確認してください。</string>
+    <string name="shortcut_notes">現場メモ</string>
+    <string name="shortcut_pair">パソコンをペアリング</string>
+    <string name="shortcut_schedule">スケジュール済みタスク</string>
 </resources>

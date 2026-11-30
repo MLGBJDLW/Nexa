@@ -17,4 +17,7 @@
     <string name="task_reply_open">Appuyez pour lire la réponse.</string>
     <string name="pairing_scan">Scanner le QR code</string>
     <string name="task_schedule_open">Ouvrez la tâche planifiée pour examiner cette exécution.</string>
+    <string name="shortcut_notes">Notes de terrain</string>
+    <string name="shortcut_pair">Associer un ordinateur</string>
+    <string name="shortcut_schedule">Tâches planifiées</string>
 </resources>

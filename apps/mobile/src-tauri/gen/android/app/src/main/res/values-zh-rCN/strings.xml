@@ -34,4 +34,7 @@
     <string name="overlay_working">Nexa 正在读取图片…</string>
     <string name="overlay_translation_hint">译文覆盖在静态截图上。轻触译文可短暂查看原文，关闭后返回应用。</string>
     <string name="overlay_translation_failed">模型没有返回带位置的译文。可在 Nexa 中查看已保存的回答。</string>
+    <string name="shortcut_notes">现场闪记</string>
+    <string name="shortcut_pair">配对电脑</string>
+    <string name="shortcut_schedule">定时任务</string>
 </resources>

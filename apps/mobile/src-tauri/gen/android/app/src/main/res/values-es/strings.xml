@@ -17,4 +17,7 @@
     <string name="task_reply_open">Toca para ver la respuesta.</string>
     <string name="pairing_scan">Escanear código QR</string>
     <string name="task_schedule_open">Abre la tarea programada para revisar esta ejecución.</string>
+    <string name="shortcut_notes">Notas de campo</string>
+    <string name="shortcut_pair">Vincular equipo</string>
+    <string name="shortcut_schedule">Tareas programadas</string>
 </resources>

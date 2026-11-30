@@ -1,0 +1,5 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:background="@color/nexa_background">
+    <TextView android:id="@+id/notes" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center" android:textColor="@color/nexa_overlay_text" android:text="@string/shortcut_notes" />
+    <TextView android:id="@+id/pair" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center" android:textColor="@color/nexa_overlay_text" android:text="@string/shortcut_pair" />
+    <TextView android:id="@+id/schedule" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center" android:textColor="@color/nexa_overlay_text" android:text="@string/shortcut_schedule" />
+</LinearLayout>

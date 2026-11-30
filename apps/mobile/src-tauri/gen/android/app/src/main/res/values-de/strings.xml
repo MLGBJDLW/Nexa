@@ -17,4 +17,7 @@
     <string name="task_reply_open">Tippen, um die Antwort zu sehen.</string>
     <string name="pairing_scan">Kopplungs-QR-Code scannen</string>
     <string name="task_schedule_open">Geplante Aufgabe öffnen und Ausführung prüfen.</string>
+    <string name="shortcut_notes">Feldnotizen</string>
+    <string name="shortcut_pair">Computer koppeln</string>
+    <string name="shortcut_schedule">Geplante Aufgaben</string>
 </resources>
