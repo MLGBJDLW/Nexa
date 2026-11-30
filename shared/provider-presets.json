@@ -5814,7 +5814,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-25",
+        "lastVerifiedAt": "2026-11-30",
         "releaseDate": "2026-08-26",
         "inputModalities": [
           "text",
@@ -5827,7 +5827,7 @@
         "supportsTools": true,
         "supportsStructuredOutput": true,
         "contextTokens": 1048576,
-        "maxOutputTokens": 943718,
+        "maxOutputTokens": 131072,
         "capabilities": {
           "vision": true,
           "reasoning": {
@@ -6142,10 +6142,10 @@
         "name": "Qwen: Qwen3.8 27B",
         "tagKey": "providers.tagCoding",
         "contextTokens": 1024000,
-        "maxOutputTokens": 131072,
+        "maxOutputTokens": 235929,
         "source": "official",
         "status": "active",
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-11-30",
         "modalities": [
           "text",
           "image",
@@ -6475,9 +6475,9 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-17",
+        "lastVerifiedAt": "2026-11-30",
         "documentationRef": "https://openrouter.ai/nvidia/nemotron-3-ultra-550b-a55b",
-        "maxOutputTokens": 16384
+        "maxOutputTokens": 235929
       },
       {
         "id": "qwen/qwen3.7-plus",
@@ -7593,6 +7593,69 @@
         "lastVerifiedAt": "2026-11-14",
         "documentationRef": "https://openrouter.ai/~google/gemini-pro-latest",
         "maxOutputTokens": 943718
+      },
+      {
+        "id": "~moonshotai/kimi-pro-latest",
+        "name": "MoonshotAI Kimi Pro Latest",
+        "tagKey": "providers.tagReasoning",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-11-30",
+        "documentationRef": "https://openrouter.ai/~moonshotai/kimi-pro-latest",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 943718,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logit_bias",
+          "logprobs",
+          "max_tokens",
+          "min_p",
+          "parallel_tool_calls",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [
+              "none",
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "max",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
       },
       {
         "id": "~moonshotai/kimi-latest",
@@ -13624,9 +13687,12 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-11-30",
         "documentationRef": "https://openrouter.ai/anthropic/claude-sonnet-4.5",
-        "maxOutputTokens": 64000
+        "maxOutputTokens": 64000,
+        "status": "deprecated",
+        "recommended": false,
+        "deprecationDate": "2026-11-30"
       },
       {
         "id": "deepseek/deepseek-v3.2-exp",
@@ -14939,9 +15005,9 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-18",
+        "lastVerifiedAt": "2026-11-30",
         "documentationRef": "https://openrouter.ai/openai/gpt-oss-20b",
-        "maxOutputTokens": 117964
+        "maxOutputTokens": 65536
       },
       {
         "id": "anthropic/claude-opus-4.1",
@@ -20532,9 +20598,9 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-20",
+        "lastVerifiedAt": "2026-11-30",
         "documentationRef": "https://openrouter.ai/~z-ai/glm-latest",
-        "maxOutputTokens": 943718,
+        "maxOutputTokens": 131072,
         "capabilities": {
           "vision": false,
           "reasoning": {
@@ -21370,9 +21436,9 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-24",
+        "lastVerifiedAt": "2026-11-30",
         "documentationRef": "https://openrouter.ai/~deepseek/deepseek-v4-flash-latest",
-        "maxOutputTokens": 943718,
+        "maxOutputTokens": 131072,
         "capabilities": {
           "vision": false,
           "reasoning": {
@@ -22703,14 +22769,13 @@
       {
         "id": "~unbiased/pareto-latest",
         "name": "Pareto Latest",
-        "contextTokens": 1048576,
-        "maxOutputTokens": 131072,
+        "contextTokens": 262144,
         "source": "official",
         "status": "deprecated",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-25",
+        "lastVerifiedAt": "2026-11-30",
         "inputModalities": [
           "text",
           "image"
@@ -22718,20 +22783,13 @@
         "outputModalities": [
           "text"
         ],
-        "supportsTools": true,
+        "supportsTools": false,
         "supportsStructuredOutput": false,
-        "supportedParameters": [
-          "max_tokens",
-          "temperature",
-          "tool_choice",
-          "tools",
-          "top_p"
-        ],
+        "supportedParameters": [],
         "capabilities": {
           "vision": true
         },
-        "documentationRef": "https://openrouter.ai/~unbiased/pareto-latest",
-        "deprecationDate": "2026-11-25"
+        "documentationRef": "https://openrouter.ai/~unbiased/pareto-latest"
       },
       {
         "id": "unbiased/pareto-26.9",
@@ -27934,7 +27992,13 @@
               "enabled": false
             }
           }
-        }
+        },
+        "status": "deprecated",
+        "recommended": false,
+        "deprecationDate": "2027-05-07",
+        "replacementModelId": "gemini-3.5-flash-lite",
+        "documentationRef": "https://aistudio.google.com/docs/deprecations",
+        "lastVerifiedAt": "2026-11-30"
       },
       {
         "id": "gemini-2.5-pro",
@@ -29592,7 +29656,7 @@
           "text"
         ],
         "supportsTools": true,
-        "documentationRef": "https://docs.mistral.ai/studio/conversations/reasoning",
+        "documentationRef": "https://docs.mistral.ai/inference/conversations/reasoning",
         "supportsStructuredOutput": true,
         "capabilities": {
           "vision": false,
@@ -29744,7 +29808,7 @@
         "status": "removed",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-02",
+        "lastVerifiedAt": "2026-11-30",
         "deprecationDate": "2026-10-31",
         "inputModalities": [
           "text"
@@ -29753,7 +29817,7 @@
           "text"
         ],
         "supportsTools": true,
-        "documentationRef": "https://docs.mistral.ai/resources/changelogs",
+        "documentationRef": "https://docs.mistral.ai/models",
         "supportsStructuredOutput": true,
         "capabilities": {
           "vision": false,
@@ -29761,7 +29825,10 @@
         },
         "contextTokens": 1000000,
         "maxOutputTokens": 128000,
-        "replacementModelId": "zai-glm-5-3"
+        "replacementModelId": "zai-glm-5-3",
+        "aliases": [
+          "glm-5-2"
+        ]
       },
       {
         "id": "mistral-large-2512",
@@ -31545,19 +31612,20 @@
         "id": "tencent/Hy4-preview",
         "name": "tencent/Hy4-preview",
         "source": "official",
-        "status": "preview",
+        "status": "deprecated",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-14",
-        "documentationRef": "https://www.siliconflow.cn/models",
+        "lastVerifiedAt": "2026-11-30",
+        "documentationRef": "https://docs.siliconflow.cn/docs/release-notes/overview",
         "supportsTools": true,
         "supportsStructuredOutput": true,
         "capabilities": {
           "vision": false,
           "reasoning": null
         },
-        "contextTokens": 1048576
+        "contextTokens": 1048576,
+        "deprecationDate": "2026-12-07"
       },
       {
         "id": "zai-org/GLM-5.2",

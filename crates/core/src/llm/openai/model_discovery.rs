@@ -273,12 +273,26 @@ impl OpenAiProvider {
             )
     }
 
+    fn model_catalog_url(&self) -> Result<reqwest::Url, CoreError> {
+        let mut url =
+            reqwest::Url::parse(&format!("{}/models", self.base_url().trim_end_matches('/')))
+                .map_err(|_| CoreError::Llm("Invalid model catalog URL".into()))?;
+        if self.config.provider_type == super::super::ProviderType::SiliconFlow
+            && super::super::provider_boundary::is_siliconflow_public_endpoint(
+                self.config.provider_type,
+                self.config.base_url.as_deref(),
+            )
+        {
+            // The unfiltered list includes every operation with only an ID.
+            url.query_pairs_mut().append_pair("sub_type", "chat");
+        }
+        Ok(url)
+    }
+
     pub(super) async fn discover_model_entries(&self) -> Result<Vec<ModelEntry>, CoreError> {
         tokio::time::timeout(CATALOG_TIMEOUT, async {
             let transport = self.transport.for_request()?;
-            let initial =
-                reqwest::Url::parse(&format!("{}/models", self.base_url().trim_end_matches('/')))
-                    .map_err(|_| CoreError::Llm("Invalid model catalog URL".into()))?;
+            let initial = self.model_catalog_url()?;
             let mut url = initial.clone();
             let mut seen = HashSet::new();
             let mut rows = Vec::new();
@@ -646,6 +660,22 @@ mod tests {
             streaming: Default::default(),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn siliconflow_chat_discovery_scopes_only_the_official_provider_endpoint() {
+        let mut provider = provider();
+        provider.config.provider_type = ProviderType::SiliconFlow;
+        provider.config.base_url = None;
+        assert_eq!(
+            provider.model_catalog_url().unwrap().as_str(),
+            "https://api.siliconflow.cn/v1/models?sub_type=chat"
+        );
+        provider.config.base_url = Some("https://tenant.example/v1".into());
+        assert!(provider.model_catalog_url().unwrap().query().is_none());
+        provider.config.provider_type = ProviderType::Custom;
+        provider.config.base_url = Some("https://api.siliconflow.cn/v1".into());
+        assert!(provider.model_catalog_url().unwrap().query().is_none());
     }
 
     #[test]
