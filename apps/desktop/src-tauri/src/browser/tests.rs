@@ -495,24 +495,34 @@ fn validated_form_navigation_allows_one_query_variant_only() {
 
 #[test]
 fn observation_script_never_serializes_form_values_or_hidden_inputs() {
-    assert!(!BROWSER_INIT_SCRIPT.contains("el.value ||"));
-    assert!(BROWSER_INIT_SCRIPT.contains("input:not([type=\"hidden\" i])"));
-    assert!(BROWSER_INIT_SCRIPT.contains("isObservable(element)"));
-    assert!(BROWSER_INIT_SCRIPT.contains("dragDestinationElements"));
-    assert!(BROWSER_INIT_SCRIPT.contains("[class*=\"drop\" i]"));
-    assert!(BROWSER_INIT_SCRIPT.contains("invalidateForUserTakeover"));
-    assert!(BROWSER_INIT_SCRIPT.contains("requestSubmit"));
-    assert!(BROWSER_INIT_SCRIPT.contains("Unsupported browser key"));
-    assert!(BROWSER_INIT_SCRIPT.contains("el.ownerDocument || document"));
-    assert!(BROWSER_INIT_SCRIPT.contains("__NEXA_BROWSER_PICK_BRIDGE__"));
-    assert!(BROWSER_INIT_SCRIPT.contains("event.source === window.parent"));
-    assert!(BROWSER_INIT_SCRIPT.contains("target === event.source"));
-    assert!(BROWSER_INIT_SCRIPT.contains("event.isTrusted"));
-    assert!(BROWSER_INIT_SCRIPT
-        .contains("`v5|${navigationGeneration}|${location.href}|${scrollX}|${scrollY}|"));
-    assert!(BROWSER_INIT_SCRIPT.contains("targetContextFingerprint(element, contextCache)"));
-    assert!(BROWSER_INIT_SCRIPT.contains("interactionFingerprintOf"));
-    assert!(BROWSER_INIT_SCRIPT.contains("hashText(interactiveState)"));
+    let script = browser_init_script("test-token");
+    // Inspect the selector actually installed in the WebView, including its JSON escaping.
+    let selector_json = script
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("const interactiveSelector = ")?
+                .strip_suffix(';')
+        })
+        .unwrap();
+    let selector: String = serde_json::from_str(selector_json).unwrap();
+    assert!(selector.contains("input:not([type=\"hidden\" i])"));
+    assert!(!script.contains("el.value ||"));
+    assert!(script.contains("isObservable(element)"));
+    assert!(script.contains("dragDestinationElements"));
+    assert!(script.contains("[class*=\"drop\" i]"));
+    assert!(script.contains("invalidateForUserTakeover"));
+    assert!(script.contains("requestSubmit"));
+    assert!(script.contains("Unsupported browser key"));
+    assert!(script.contains("el.ownerDocument || document"));
+    assert!(script.contains("__NEXA_BROWSER_PICK_BRIDGE__"));
+    assert!(script.contains("event.source === window.parent"));
+    assert!(script.contains("target === event.source"));
+    assert!(script.contains("event.isTrusted"));
+    assert!(script.contains("`v5|${navigationGeneration}|${location.href}|${scrollX}|${scrollY}|"));
+    assert!(script.contains("targetContextFingerprint(element, contextCache)"));
+    assert!(script.contains("interactionFingerprintOf"));
+    assert!(script.contains("hashText(interactiveState)"));
 }
 
 #[test]
