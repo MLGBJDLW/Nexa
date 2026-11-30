@@ -1969,6 +1969,7 @@ impl ExternalToolSession {
             tool_visual_interpreter: &self.input.visual_interpreter,
             activity_runtime: &self.activity,
             tool_scope: self.input.tool_scope.as_ref(),
+            anonymous_window_scope: &self.input.conversation_id,
         }
         .dispatch_tool_calls(
             ToolDispatchContext {

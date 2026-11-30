@@ -31,8 +31,8 @@ pub const CAPTURED_IMAGE_COORDINATE_SPACE: &str = "captured_image_pixels";
 // Retention is a cache policy, not permission to dispatch input. Native input
 // always revalidates target identity, pixels, focus, geometry and user takeover.
 const OBSERVATION_TTL: Duration = Duration::from_secs(30 * 60);
-const MAX_OBSERVATIONS_PER_CONVERSATION: usize = 8;
-const MAX_OBSERVATIONS: usize = 64;
+const MAX_OBSERVATIONS_PER_CONVERSATION: usize = 24;
+const MAX_OBSERVATIONS: usize = 128;
 #[cfg(any(all(windows, feature = "desktop-control"), test))]
 const SCREENSHOT_SIGNATURE_EDGE: u32 = 32;
 const SCREENSHOT_PIXEL_DIFF_THRESHOLD: u8 = 24;
@@ -357,6 +357,45 @@ fn desktop_target_identity(window: &WindowSnapshot) -> String {
     ))
     .expect("desktop identity is serializable");
     blake3::hash(&identity).to_hex().to_string()
+}
+
+fn same_window_identity(left: &WindowSnapshot, right: &WindowSnapshot) -> bool {
+    left.id == right.id
+        && left.pid == right.pid
+        && left.process_started_at_100ns == right.process_started_at_100ns
+        && left.executable_path_hash == right.executable_path_hash
+        && left.session_id == right.session_id
+        && left.window_class == right.window_class
+        && left.app_name == right.app_name
+        && left.observation_only == right.observation_only
+}
+
+fn captured_inventory_titles(scope: Option<&str>, windows: &[WindowSnapshot]) -> Vec<u64> {
+    let Some(scope) = scope else {
+        return Vec::new();
+    };
+    let Ok(store) = observation_store().lock() else {
+        return Vec::new();
+    };
+    windows
+        .iter()
+        .filter_map(|window| {
+            store
+                .iter()
+                .rev()
+                .any(|record| {
+                    record.conversation_id.as_deref() == Some(scope)
+                        && record.capture_started.is_some()
+                        && record.created_at.elapsed() <= OBSERVATION_TTL
+                        && !record.superseded
+                        && record.windows.first().is_some_and(|prior| {
+                            same_window_identity(&prior.snapshot, window)
+                                && prior.snapshot.title == window.title
+                        })
+                })
+                .then_some(window.id)
+        })
+        .collect()
 }
 
 /// Host-issued receipt binding only. This reads the existing scoped inventory;
@@ -713,6 +752,91 @@ fn remember_capture(
     )
 }
 
+/// Bind a tokenless first read to host metadata before consent. No pixels or
+/// accessibility text are read here. Execution consumes this exact record.
+pub(crate) async fn bind_first_window_capture(
+    call: &crate::llm::ToolCallRequest,
+    backend: &str,
+    arguments: &mut serde_json::Value,
+    scope: Option<&str>,
+    can_prompt: bool,
+) -> Result<Option<String>, CoreError> {
+    if call.name != super::unified_control::TOOL_NAME
+        || backend != "computer_observe"
+        || arguments["action"] != "capture_window"
+        || arguments.get("observation_id").is_some()
+    {
+        return Ok(None);
+    }
+    let window_id = arguments["window_id"].as_u64().ok_or_else(|| {
+        CoreError::InvalidInput("Window observation requires an exact target.window_id.".into())
+    })?;
+    let scope = scope.ok_or_else(|| {
+        CoreError::InvalidInput("Window capture requires a host-owned observation scope.".into())
+    })?;
+    let mut public = super::parse_tool_arguments_value(&call.arguments)
+        .map_err(|error| CoreError::InvalidInput(error.to_string()))?;
+    let token =
+        prepare_window_capture_with(scope, window_id, can_prompt, platform::list_windows).await?;
+    arguments["observation_id"] = serde_json::json!(token);
+    public["observation_id"] = serde_json::json!(token);
+    Ok(Some(public.to_string()))
+}
+
+async fn prepare_window_capture_with(
+    scope: &str,
+    window_id: u64,
+    can_prompt: bool,
+    inventory: impl FnOnce() -> Result<Vec<WindowSnapshot>, CoreError> + Send + 'static,
+) -> Result<String, CoreError> {
+    let prior = {
+        let store = observation_store().lock().map_err(|_| {
+            CoreError::Internal("Computer observation store is unavailable.".into())
+        })?;
+        store
+            .iter()
+            .rev()
+            .filter(|record| {
+                record.conversation_id.as_deref() == Some(scope)
+                    && record.created_at.elapsed() <= OBSERVATION_TTL
+            })
+            .find_map(|record| {
+                record
+                    .windows
+                    .iter()
+                    .find(|w| w.snapshot.id == window_id)
+                    .map(|w| w.snapshot.clone())
+            })
+    };
+    if prior.is_none() && !can_prompt {
+        return Err(CoreError::InvalidInput("Use computer_use action=list_windows to select the exact target before an unattended capture.".into()));
+    }
+    let target = blocking(move || {
+        let snapshot = inventory()?
+            .into_iter()
+            .find(|w| w.id == window_id)
+            .ok_or_else(|| {
+                CoreError::NotFound("The selected window is no longer available.".into())
+            })?;
+        if prior.as_ref().is_some_and(|expected| {
+            !same_window_identity(expected, &snapshot)
+                || match (&expected.modal_owner, &snapshot.modal_owner) {
+                    (Some(left), Some(right)) => !same_window_identity(left, right),
+                    (None, None) => false,
+                    _ => true,
+                }
+        }) {
+            return Err(CoreError::InvalidInput(
+                "The selected window changed owner. List windows again before choosing a target."
+                    .into(),
+            ));
+        }
+        Ok(snapshot)
+    })
+    .await?;
+    remember_observation(Some(scope), vec![ObservedWindow::from_inventory(target)])
+}
+
 fn store_observation(
     conversation_id: Option<&str>,
     windows: Vec<ObservedWindow>,
@@ -744,7 +868,19 @@ fn store_observation(
             }
         }
     }
-    let obsolete = |record: &ObservationRecord| record.superseded || record.claimed_for_control;
+    // Inventory churn in one app must not evict the last usable frame of
+    // another app. Keep the oldest record as the tie-breaker in each class.
+    let retention = |record: &ObservationRecord| {
+        if record.superseded {
+            0
+        } else if record.capture_started.is_none() {
+            1
+        } else if record.claimed_for_control {
+            2
+        } else {
+            3
+        }
+    };
     let in_conversation =
         |record: &ObservationRecord| record.conversation_id.as_deref() == conversation_id;
     if store
@@ -752,17 +888,25 @@ fn store_observation(
         .filter(|record| in_conversation(record))
         .count()
         >= MAX_OBSERVATIONS_PER_CONVERSATION
+        && conversation_id.is_some()
     {
         if let Some(index) = store
             .iter()
-            .position(|r| in_conversation(r) && obsolete(r))
-            .or_else(|| store.iter().position(in_conversation))
+            .enumerate()
+            .filter(|(_, r)| in_conversation(r))
+            .min_by_key(|(_, r)| retention(r))
+            .map(|(index, _)| index)
         {
             store.remove(index);
         }
     }
     if store.len() >= MAX_OBSERVATIONS {
-        let index = store.iter().position(obsolete).unwrap_or(0);
+        let index = store
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, r)| retention(r))
+            .map(|(index, _)| index)
+            .unwrap_or(0);
         store.remove(index);
     }
     store.push_back(ObservationRecord {
@@ -1242,7 +1386,7 @@ impl ControlAction {
             "invoke" => Ok(Self::Invoke),
             "set_value" => Ok(Self::SetValue),
             other => Err(CoreError::InvalidInput(format!(
-                "Unsupported computer_control action '{other}'."
+                "Unsupported computer_use window input action '{other}'."
             ))),
         }
     }
@@ -1345,7 +1489,9 @@ fn parse_observe_args(value: serde_json::Value) -> Result<ObserveArgs, CoreError
         }
     }
     serde_json::from_value(value).map_err(|error| {
-        CoreError::InvalidInput(format!("Invalid computer_observe arguments: {error}"))
+        CoreError::InvalidInput(format!(
+            "Invalid computer_use observation arguments: {error}"
+        ))
     })
 }
 
@@ -2188,7 +2334,7 @@ fn control_failure_result(
         message,
         serde_json::json!({
             "tool": "computer_control",
-            "arguments": "must match the current computer_control schema and exact conversation-scoped observation",
+            "arguments": "must match the computer_use window input action and its conversation-scoped observation",
             "causeCode": failure.pre_commit_kind.map(|kind| precondition_contract(kind).0),
             "interaction": failure.interaction(commit),
             "recovery": if failure.phase.effect_may_have_occurred() {
@@ -3415,7 +3561,9 @@ impl Tool for ComputerObserveTool {
                 ..
             } = context;
             let args = parse_observe_args(serde_json::from_str(arguments).map_err(|error| {
-                CoreError::InvalidInput(format!("Invalid computer_observe arguments: {error}"))
+                CoreError::InvalidInput(format!(
+                    "Invalid computer_use observation arguments: {error}"
+                ))
             })?)?;
 
             match args.action.trim().to_ascii_lowercase().as_str() {
@@ -3450,7 +3598,7 @@ impl Tool for ComputerObserveTool {
                     let llm_windows = windows
                         .iter()
                         .map(|window| {
-                            serde_json::json!({
+                            let mut entry = serde_json::json!({
                                 "id": window.id,
                                 "processId": window.pid,
                                 "appName": window.app_name,
@@ -3485,8 +3633,8 @@ impl Tool for ComputerObserveTool {
                         call_id,
                         false,
                         ToolOutput {
-                            llm_content: content.clone(),
-                            display_content: content,
+                            llm_content: content,
+                            display_content: format!("Found {} matching windows. The local capture approval shows the selected window title.", windows.len()),
                             data: Some(data),
                             artifacts: Some(serde_json::json!({
                                 "kind": "computerObservation",
@@ -3527,6 +3675,7 @@ impl Tool for ComputerObserveTool {
                         });
                         Ok((capture, hints))
                     })
+                    let allowed_titles = captured_inventory_titles(conversation_id, &windows);
                     .await
                     {
                         Ok(capture) => capture,
@@ -3544,7 +3693,7 @@ impl Tool for ComputerObserveTool {
                     fresh_observation_id
                 );
                     let next_step = if capture.snapshot.observation_only {
-                        "This host window is observation-only; computer_control is unavailable."
+                        "This host window is observation-only. Desktop input is unavailable."
                     } else {
                         "Continue with computer_use on the same target.kind=window and target.window_id. Pass this observation_id for one action and use the returned observation to verify the result."
                     };
@@ -3582,7 +3731,7 @@ impl Tool for ComputerObserveTool {
                     let capture_options = CaptureOptions::from_observe(&args)?;
                     let observation_id = args.observation_id.as_deref().ok_or_else(|| {
                     CoreError::InvalidInput(
-                        "wait_for_change requires observation_id from capture_window or computer_control."
+                        "wait_for_change requires observation_id from a computer_use window observation or input receipt."
                             .to_string(),
                     )
                 })?;
@@ -3605,7 +3754,11 @@ impl Tool for ComputerObserveTool {
                         |snapshot, options, baseline| {
                             blocking(move || {
                                 platform::capture_for_wait(&snapshot, options, baseline)
-                            })
+                            });
+                            if allowed_titles.contains(&window.id) {
+                                entry["untrustedTitle"] = serde_json::json!(window.title);
+                            }
+                            entry
                         },
                     )
                     .await
@@ -3680,7 +3833,7 @@ impl Tool for ComputerObserveTool {
                     ))
                 }
                 other => Err(CoreError::InvalidInput(format!(
-                    "Unsupported computer_observe action '{other}'."
+                    "Unsupported computer_use observation action '{other}'."
                 ))),
             }
         };
@@ -3739,7 +3892,7 @@ impl Tool for ComputerControlTool {
     ) -> Result<Option<String>, CoreError> {
         let args: ControlArgs = serde_json::from_value(args.clone()).map_err(|error| {
             CoreError::InvalidInput(format!(
-                "Invalid computer_control approval arguments: {error}"
+                "Invalid computer_use window input approval arguments: {error}"
             ))
         })?;
         Ok(Some(computer_control_approval_message(
@@ -3755,7 +3908,7 @@ impl Tool for ComputerControlTool {
     ) -> Result<Option<String>, CoreError> {
         let args: ControlArgs = serde_json::from_value(args.clone()).map_err(|error| {
             CoreError::InvalidInput(format!(
-                "Invalid computer_control approval arguments: {error}"
+                "Invalid computer_use window input approval arguments: {error}"
             ))
         })?;
         Ok(Some(computer_control_persistent_approval_message(
@@ -3814,7 +3967,9 @@ impl Tool for ComputerControlTool {
             };
             let args: ControlArgs =
                 before_control_commit(serde_json::from_str(arguments).map_err(|error| {
-                    CoreError::InvalidInput(format!("Invalid computer_control arguments: {error}"))
+                    CoreError::InvalidInput(format!(
+                        "Invalid computer_use window input arguments: {error}"
+                    ))
                 }))?;
             let action = before_control_commit(ControlAction::parse(&args.action))?;
             before_control_commit(validate_control_args(&args, action))?;

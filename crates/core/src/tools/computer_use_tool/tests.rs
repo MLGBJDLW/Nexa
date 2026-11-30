@@ -1,5 +1,61 @@
 use super::*;
 
+#[tokio::test]
+async fn first_window_read_freezes_identity_and_never_grants_input_or_title_access() {
+    let scope = uuid::Uuid::new_v4().to_string();
+    let capture = wait_capture_fixture(0);
+    let window = capture.snapshot.clone();
+    let id = window.id;
+    let denied =
+        prepare_window_capture_with(&scope, id, false, || panic!("must not enumerate")).await;
+    assert!(denied.is_err());
+    let current = window.clone();
+    let token = prepare_window_capture_with(&scope, id, true, move || Ok(vec![current]))
+        .await
+        .unwrap();
+    let observed = observed_window(Some(&scope), &token, id).unwrap();
+    assert_eq!(observed.snapshot, window);
+    assert!(observed.screenshot_signature.is_none());
+    assert!(captured_inventory_titles(Some(&scope), std::slice::from_ref(&window)).is_empty());
+    assert!(observed_window(Some("another"), &token, id).is_err());
+    let mut recycled = window.clone();
+    recycled.process_started_at_100ns += 1;
+    assert!(
+        prepare_window_capture_with(&scope, id, true, move || Ok(vec![recycled]))
+            .await
+            .is_err()
+    );
+    let current = window.clone();
+    assert!(
+        prepare_window_capture_with(&scope, id, false, move || Ok(vec![current]))
+            .await
+            .is_ok()
+    );
+    remember_capture(Some(&scope), &capture).unwrap();
+    assert_eq!(
+        captured_inventory_titles(Some(&scope), std::slice::from_ref(&window)),
+        [id]
+    );
+    let mut renamed = window.clone();
+    renamed.title.push('!');
+    assert!(captured_inventory_titles(Some(&scope), &[renamed]).is_empty());
+    assert!(captured_inventory_titles(Some("another"), &[window]).is_empty());
+}
+
+#[test]
+fn busy_window_inventory_retains_another_windows_latest_frame() {
+    let scope = uuid::Uuid::new_v4().to_string();
+    let capture = wait_capture_fixture(0);
+    let token = remember_capture(Some(&scope), &capture).unwrap();
+    let mut other = wait_observed_fixture();
+    other.snapshot.id += 1;
+    for _ in 0..MAX_OBSERVATIONS_PER_CONVERSATION * 2 {
+        remember_observation(Some(&scope), vec![other.clone()]).unwrap();
+    }
+    assert!(observed_window(Some(&scope), &token, capture.snapshot.id).is_ok());
+    assert!(observed_window(Some("another"), &token, capture.snapshot.id).is_err());
+}
+
 #[test]
 fn failed_observation_reports_target_recovery_without_claiming_an_effect() {
     for (error, code, retryable) in [

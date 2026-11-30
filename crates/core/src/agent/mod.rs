@@ -805,6 +805,7 @@ pub struct AgentExecutor {
     usage_subtask_run_id: Option<String>,
     activity_runtime: crate::activity::ActivityRuntime,
     tool_scope: Option<(String, Option<String>)>,
+    anonymous_window_scope: String,
 }
 
 impl AgentExecutor {
@@ -880,6 +881,7 @@ impl AgentExecutor {
             usage_subtask_run_id: None,
             activity_runtime: crate::activity::ActivityRuntime::new(),
             tool_scope: None,
+            anonymous_window_scope: format!("anonymous-window:{}", uuid::Uuid::new_v4()),
         }
     }
 

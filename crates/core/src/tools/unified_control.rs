@@ -333,10 +333,7 @@ fn route_call_impl(
             let (backend, action) = match action.as_str() {
                 "observe" if prepare_observation && !body.contains_key("observation_id") => {
                     if !body.contains_key("window_id") { return Err("Window observation requires target.window_id. Discover the intended app with action=list_windows first.".into()); }
-                    // Inventory is read-only metadata. It supplies the exact scoped
-                    // token needed for normal screenshot consent on the next call.
-                    body.remove("approval_scope");
-                    ("computer_observe", "list_windows")
+                    ("computer_observe", "capture_window")
                 }
                 "observe" => ("computer_observe", "capture_window"),
                 "list_windows" | "wait_for_window" | "wait_for_change" | "cursor_position" => ("computer_observe", action.as_str()),
@@ -699,13 +696,13 @@ mod tests {
     }
 
     #[test]
-    fn window_observe_without_a_token_prepares_only_the_exact_inventory() {
+    fn first_window_observe_preserves_capture_permissions_and_receipt_identity() {
         let call = json!({"action":"observe", "target":{"kind":"window","window_id":42}, "approval_scope":"window_session"});
         let prepared = route_call(TOOL_NAME, &call).unwrap().unwrap();
         assert_eq!(prepared.tool_name, "computer_observe");
-        assert_eq!(prepared.arguments["action"], "list_windows");
+        assert_eq!(prepared.arguments["action"], "capture_window");
         assert_eq!(prepared.arguments["window_id"], 42);
-        assert!(prepared.arguments.get("approval_scope").is_none());
+        assert_eq!(prepared.arguments["approval_scope"], "window_session");
         let with_token = json!({"action":"observe", "target":{"kind":"window","window_id":42}, "observation_id":"fresh-inventory"});
         assert_eq!(
             route_call(TOOL_NAME, &with_token)

@@ -888,6 +888,7 @@ pub(super) struct ToolDispatchRuntime<'a> {
 impl AgentExecutor {
     pub(super) async fn dispatch_tool_calls(
         &self,
+    pub(super) anonymous_window_scope: &'a str,
         ctx: ToolDispatchContext<'_>,
         verified_tool_calls: &VerifiedToolCallBatch,
         tool_dispatch_block: Option<ToolDispatchBlock>,
@@ -909,6 +910,7 @@ impl AgentExecutor {
             ctx,
             verified_tool_calls,
             tool_dispatch_block,
+            anonymous_window_scope: &self.anonymous_window_scope,
             tool_run_started_ids,
             DispatchOrigin::Model { child_budget: None },
         )
@@ -1201,6 +1203,16 @@ impl ToolDispatchRuntime<'_> {
                     // execution can consume its token or a timeout drops the
                     // future. Never reconstruct target identity from an HWND
                     // after the operation, when that handle may have been reused.
+                // Separate unnamed agents' window observations without changing
+                // conversation ownership for other tools.
+                let execution_conversation_id = if matches!(
+                    execution_call.name.as_str(),
+                    "computer_observe" | "computer_control"
+                ) {
+                    execution_conversation_id.or(Some(self.anonymous_window_scope))
+                } else {
+                    execution_conversation_id
+                };
                     if let Some(binding) = crate::tools::computer_use_tool::control_target_binding(
                         execution_conversation_id,
                         &scheduling.invocation.arguments.to_string(),
@@ -1218,7 +1230,7 @@ impl ToolDispatchRuntime<'_> {
                 let tool_dispatch_block = tool_dispatch_block.clone();
                 tool_futures.push(
                     async move {
-                        let invocation = scheduling.invocation;
+                        let mut invocation = scheduling.invocation;
                         let parsed_args = &invocation.arguments;
                         let tool_timeout = scheduling.timeout;
                         let capabilities = invocation.capabilities.clone();
@@ -1276,6 +1288,23 @@ impl ToolDispatchRuntime<'_> {
                             .requires_confirmation(&execution_call.name, parsed_args)
                             || invocation.access_profile.needs_approval;
                         let hard_confirmation = execution_call.name == "computer_control"
+                        let can_prompt = self.config.tool_approval_mode == ToolApprovalMode::Ask
+                            && (self.approval_callback.is_some() || self.confirmation_callback.is_some());
+                        let bound_public_args = match crate::tools::computer_use_tool::bind_first_window_capture(
+                            &tc, &execution_call.name, &mut invocation.arguments,
+                            execution_conversation_id, can_prompt,
+                        ).await {
+                            Ok(args) => args,
+                            Err(error) => {
+                                let failed = approval_context_failure(&tc.id, &execution_call.name, error);
+                                return FinishedToolExecution {
+                                    index, call: tc, timeout: tool_timeout,
+                                    outcome: ToolExecutionOutcome::Result(failed, ToolRunStatus::Failed),
+                                    elapsed: Duration::ZERO,
+                                };
+                            }
+                        };
+                        let parsed_args = &invocation.arguments;
                             || (matches!(execution_call.name.as_str(), "read_file" | "read_files")
                                 && crate::tools::document_utils::requests_native_image(parsed_args))
                             || (execution_call.name == "browser_session" && tool_requires_confirm)
@@ -1678,7 +1707,7 @@ impl ToolDispatchRuntime<'_> {
                                     workspace: execution_workspace,
                                     file_change_owner: None,
                                     call_id: &tc.id,
-                                    arguments: &tc.arguments,
+                                    arguments: bound_public_args.as_deref().unwrap_or(&tc.arguments),
                                     db,
                                     source_scope,
                                     conversation_id: execution_conversation_id,
