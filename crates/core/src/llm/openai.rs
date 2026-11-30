@@ -1767,6 +1767,9 @@ fn parse_responses_output(
             normalized
         });
         let item = normalized_reasoning.as_ref().unwrap_or(item);
+        if native_openai {
+            check_openai_client_computer_call(item["type"].as_str())?;
+        }
         let item_completed = if native_openai {
             ResponsesReplayPayload::completed_openai_item(item)
         } else if deepseek {
@@ -2237,6 +2240,18 @@ fn responses_provider_id(dialect: super::native_search::NativeSearchDialect) -> 
         super::native_search::NativeSearchDialect::AnthropicServerTool => "anthropic",
         super::native_search::NativeSearchDialect::GeminiGoogleSearch => "google",
     }
+}
+
+// OpenAI's built-in computer tool emits actions for the client to execute.
+// The request builder currently declares only our scoped computer function.
+// A completed native item cannot attest host input or be replayed as a receipt.
+fn check_openai_client_computer_call(item_type: Option<&str>) -> Result<(), CoreError> {
+    if matches!(item_type, Some("computer_call" | "computer_use_call")) {
+        return Err(CoreError::Llm(
+            "OpenAI returned an undeclared client computer action. Use the registered computer_use function.".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn provider_hosted_tool_identity(
@@ -2804,6 +2819,16 @@ fn project_responses_stream_event(
         .get("type")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
+    if !projection.copilot && dialect == super::native_search::NativeSearchDialect::OpenAiResponses
+    {
+        let item_type = value["item"]["type"].as_str().or_else(|| {
+            event_type
+                .strip_prefix("response.")?
+                .split_once('.')
+                .map(|(item, _)| item)
+        });
+        check_openai_client_computer_call(item_type)?;
+    }
     if let Some(events) = project_responses_client_tool_event(&value, projection)? {
         return Ok(events);
     }
@@ -7590,6 +7615,39 @@ data: [DONE]
                 .await;
             assert!(matches!(result, Err(CoreError::Cancelled(_))));
             server.await.unwrap();
+        }
+    }
+
+    #[test]
+    fn openai_client_computer_action_never_becomes_hosted_execution_or_replay() {
+        let dialect = super::super::native_search::NativeSearchDialect::OpenAiResponses;
+        let capability = generic_responses_capability(dialect);
+        let item = serde_json::json!({
+            "type":"computer_call", "id":"item", "call_id":"call",
+            "status":"completed","actions":[{"type":"click","x":100,"y":200,"button":"left"}]
+        });
+        let response = serde_json::json!({"status":"completed", "output":[item]});
+        let unsupported = |error: CoreError| {
+            assert!(
+                matches!(error, CoreError::Llm(message) if message.contains("undeclared client computer action"))
+            );
+        };
+        unsupported(parse_responses_completion(response.clone(), dialect, capability).unwrap_err());
+        for event in [
+            serde_json::json!({"type":"response.output_item.added","item":item}),
+            serde_json::json!({"type":"response.output_item.done","item":item}),
+            serde_json::json!({"type":"response.computer_call.completed","item_id":"item"}),
+            serde_json::json!({"type":"response.completed","response":response}),
+        ] {
+            unsupported(
+                project_responses_stream_event(
+                    event,
+                    &mut ResponsesAssembler::default(),
+                    dialect,
+                    capability,
+                )
+                .unwrap_err(),
+            );
         }
     }
 
