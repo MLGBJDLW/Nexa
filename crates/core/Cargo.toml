@@ -89,13 +89,15 @@ libc = "0.2"
 apple-native-keyring-store = { version = "=1.0.2", default-features = false, features = ["keychain"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["net"], optional = true }
+x11rb = { version = "0.13.2", features = ["image"], optional = true }
 zbus-secret-service-keyring-store = { version = "=1.0.1", default-features = false, features = ["crypto-rust"] }
 
 [features]
 default = ["host-tools", "ocr", "local-embeddings"]
 host-tools = ["headless-browser", "desktop-control", "document-processing"]
 headless-browser = ["dep:headless_chrome"]
-desktop-control = ["dep:windows-capture"]
+desktop-control = ["dep:windows-capture", "dep:rustix", "dep:x11rb"]
 document-processing = ["dep:lopdf", "dep:calamine"]
 onnx-runtime = ["dep:ort", "dep:ndarray"]
 local-embeddings = ["onnx-runtime", "dep:tokenizers"]

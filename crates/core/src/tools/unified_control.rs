@@ -598,6 +598,14 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
             .map(|action| public_action(&backend.name, action))
             .collect::<Vec<_>>();
         if backend_actions.is_empty() {
+            if backend.name == "computer_observe" && kinds.contains("desktop") {
+                properties
+                    .entry("approval_scope")
+                    .or_insert(json!({"type":"string","enum":["action"]}));
+                properties
+                    .entry("wait_for_previous")
+                    .or_insert(json!({"type":"boolean"}));
+            }
             continue;
         }
         kinds.insert(kind);
@@ -666,7 +674,7 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
         description.push_str("Browser pages use target.kind=browser with session_id/tab_id and fresh DOM target_ref evidence. When point is available, use point={x,y} in observed viewport CSS pixels for pointer input and end_point={x,y} for a drag destination. Recover tabs with list_sessions/list_tabs. ");
     }
     if kinds.contains("desktop") {
-        description.push_str("On Windows, target.kind=desktop with action=observe requests one read-only screenshot across all active monitors. Select and observe an individual window before input. ");
+        description.push_str("Use target.kind=desktop with action=observe for one read-only screenshot of the display area described in the approval prompt. ");
     }
     if kinds.contains("phone") {
         description.push_str("For Android, list_devices with target.kind=phone. Select a connected, control-enabled paired device or local on the phone itself. Use its exact target.device_id and check status. Observe nodes or request a screenshot for pixel taps. Targeted input requires target.package_name and the latest observation_id. Use node_id for click or set_text. A focused editor advertising nativeTextInput accepts set_text without node_id. ");
@@ -706,7 +714,7 @@ mod tests {
     #[test]
     fn desktop_observation_routes_only_explicit_full_screen_reads() {
         let request = json!({"action":"observe", "target":{"kind":"desktop"}});
-        if cfg!(all(windows, feature = "desktop-control")) {
+        if super::super::computer_use_tool::check_desktop_observation_available().is_ok() {
             let routed = route_call(TOOL_NAME, &request).unwrap().unwrap();
             assert_eq!(routed.tool_name, "computer_observe");
             assert_eq!(routed.arguments, json!({"action":"capture_desktop"}));
@@ -720,7 +728,7 @@ mod tests {
                 .confirmation_message_in_context(&routed.arguments, None)
                 .unwrap()
                 .unwrap();
-            assert!(prompt.contains("every active monitor"));
+            assert!(prompt.contains("configured model provider"));
             assert!(super::super::computer_use_tool::ComputerObserveTool
                 .confirmation_message_in_context(
                     &json!({"action":"capture_desktop", "approval_scope":"window_session"}),
@@ -728,9 +736,7 @@ mod tests {
                 )
                 .is_err());
         } else {
-            assert!(route_call(TOOL_NAME, &request)
-                .unwrap_err()
-                .contains("Windows"));
+            assert!(route_call(TOOL_NAME, &request).is_err());
         }
         for invalid in [
             json!({"action":"click", "target":{"kind":"desktop"}}),

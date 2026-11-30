@@ -89,9 +89,21 @@ same conversation. Capture start order also applies to overlapping reads. An
 older unexpired token can still identify the window for a separately approved
 read. The 30-minute retention limit is checked on lookup and claim.
 
-## Choosing a browser or phone on macOS and Linux
+## Choosing a surface on macOS and Linux
 
 The desktop agent can use the Browser Workspace and a paired Android phone. For a browser, use `list_sessions` and `list_tabs` with `target.kind=browser`, then observe the selected session and tab. Use a DOM `target_ref` from that observation for a click or text entry. macOS captures the WebView with WKWebView and Linux uses WebKitGTK. These operations stay within the selected browser tab. Windows also offers separate native desktop and window targets. [Nexa browser host](../../apps/desktop/src-tauri/src/browser/webview_host.rs) · [WKWebView snapshots](https://developer.apple.com/documentation/webkit/wkwebview/takesnapshot%28with%3Acompletionhandler%3A%29) · [WebKitGTK snapshots](https://webkitgtk.org/reference/webkit2gtk/stable/method.WebView.get_snapshot.html)
+
+On a local Linux X11 session, ask Nexa to observe the desktop or use `{"action":"observe","target":{"kind":"desktop"}}`. The approval covers one image of the host's default X11 screen, including its visible apps. Displays in a separate X11 screen are outside that image. The result contains pixels and grants no native mouse, keyboard or window access. A Wayland or Xwayland session can still use the Browser Workspace and paired phone targets. [X11 desktop adapter](../../crates/core/src/tools/computer_use_tool/x11_desktop.rs)
+
+On Linux with Xvfb and xauth installed, the following opt-in regression creates a temporary 320 × 200 X11 screen, draws a known window and checks its decoded pixels through the public `computer_use` tool. The test also checks the approval scope and rejects an input request.
+
+```sh
+xvfb-run -a -s '-screen 0 320x200x24 -nolisten tcp' sh -c '
+  unset WAYLAND_DISPLAY
+  export XDG_SESSION_TYPE=x11 NEXA_X11_FIXTURE_DISPLAY="$DISPLAY"
+  cargo test --locked -p nexa-core --no-default-features --features desktop-control \
+    --lib dedicated_x11_screen_returns_only_approved_desktop_pixels -- --ignored'
+```
 
 For Android, first pair the phone and enable **Allow this computer to control this phone** on the device. In `computer_use`, send `{"action":"list_devices","target":{"kind":"phone"}}` and choose an entry with `connected` and `controlEnabled`. The local Android host instead returns the device ID `local`. To inspect one specific app, send the following using the selected device ID and an app package from `list_apps` or a previous observation. [Paired device inventory](../../crates/remote/src/server.rs) · [Local Android host](../../apps/mobile/src-tauri/src/phone_host.rs)
 

@@ -2503,6 +2503,10 @@ pub fn default_tool_registry() -> ToolRegistry {
     registry.register(Box::new(date_search_tool::DateSearchTool));
     #[cfg(all(target_os = "windows", feature = "desktop-control"))]
     registry.register(Box::new(computer_use_tool::ComputerObserveTool));
+    #[cfg(all(target_os = "linux", feature = "desktop-control"))]
+    if let Ok(desktop) = computer_use_tool::x11_desktop::X11Desktop::connect() {
+        registry.register(Box::new(computer_use_tool::ReadOnlyDesktopTool(desktop)));
+    }
     #[cfg(all(target_os = "windows", feature = "desktop-control"))]
     registry.register(Box::new(computer_use_tool::ComputerControlTool));
     registry.register(Box::new(desktop_automation_tool::DesktopAutomationTool));

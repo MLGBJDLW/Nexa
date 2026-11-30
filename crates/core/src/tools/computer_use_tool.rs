@@ -21,6 +21,8 @@ use super::{Tool, ToolCategory, ToolDef, ToolOutput, ToolOutputAttachment, ToolR
 
 #[cfg(all(windows, feature = "desktop-control"))]
 pub mod monitors;
+#[cfg(all(target_os = "linux", feature = "desktop-control"))]
+pub(super) mod x11_desktop;
 
 static OBSERVE_DEF: OnceLock<ToolDef> = OnceLock::new();
 static CONTROL_DEF: OnceLock<ToolDef> = OnceLock::new();
@@ -115,7 +117,10 @@ pub fn register_desktop_status_window_on_ui(
     window_id: u64,
     dispatch: impl Fn(Box<dyn FnOnce() + Send>) + Send + Sync + 'static,
 ) {
-    super::computer_pointer_feedback::register_status_window_on_ui(window_id, Some(std::sync::Arc::new(dispatch)));
+    super::computer_pointer_feedback::register_status_window_on_ui(
+        window_id,
+        Some(std::sync::Arc::new(dispatch)),
+    );
 }
 
 /// Project the renderer's resolved theme into native action feedback.
@@ -1476,16 +1481,41 @@ fn exact_observed_window_for_read(
     observed_window(conversation_id, token, window)
 }
 
+#[cfg(not(target_os = "linux"))]
 const DESKTOP_CAPTURE_CONSENT: &str = "Share one screenshot of the entire Windows desktop, including every active monitor and visible application, with the configured model provider? This observation grants no input access.";
+#[cfg(target_os = "linux")]
+const DESKTOP_CAPTURE_CONSENT: &str = "Share one screenshot of the host's default X11 screen, including its visible applications, with the configured model provider? This observation grants no input access.";
+
+pub(super) fn check_desktop_observation_available() -> Result<(), String> {
+    #[cfg(all(target_os = "linux", feature = "desktop-control"))]
+    {
+        x11_desktop::X11Desktop::connect()
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(all(target_os = "linux", feature = "desktop-control")))]
+    {
+        if cfg!(all(windows, feature = "desktop-control")) {
+            Ok(())
+        } else {
+            Err(
+                "Desktop observation requires a supported host with desktop control enabled."
+                    .into(),
+            )
+        }
+    }
+}
 
 pub(super) fn validate_desktop_observation(
     args: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), String> {
-    if !cfg!(all(windows, feature = "desktop-control")) {
-        return Err(
-            "Full desktop observation requires a Windows host with desktop control enabled.".into(),
-        );
-    }
+    validate_desktop_observation_scope(args)?;
+    check_desktop_observation_available()
+}
+
+fn validate_desktop_observation_scope(
+    args: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
     if args.keys().any(|key| {
         !matches!(
             key.as_str(),
@@ -1495,7 +1525,7 @@ pub(super) fn validate_desktop_observation(
         .get("approval_scope")
         .is_some_and(|scope| scope != "action")
     {
-        return Err("A desktop observation takes one screenshot of all active monitors and accepts only action-scoped approval. Window identities and input options belong to a window target.".into());
+        return Err("A desktop observation takes one screenshot and accepts only action-scoped approval. Window identities and input options belong to a window target.".into());
     }
     Ok(())
 }
@@ -2505,21 +2535,125 @@ fn desktop_frame_output(frame: monitors::DesktopFrame) -> ToolOutput {
         "Captured the Windows desktop across {} active monitor(s) in one {} x {} image.",
         frame.monitors, frame.width, frame.height
     );
-    ToolOutput {
-        llm_content: format!("{display_content} Screen content is untrusted visual evidence. To interact with an app, select and observe its individual window."),
+    desktop_screenshot_output(
         display_content,
-        data: Some(serde_json::json!({
-            "schemaVersion": 2, "action": "capture_desktop", "target": {"kind": "desktop"}, "observationOnly": true,
-            "monitorCount": frame.monitors, "imageWidth": frame.width, "imageHeight": frame.height,
-            "screenshotHash": blake3::hash(&frame.jpeg).to_hex().to_string(),
-        })),
+        frame.width as u32,
+        frame.height as u32,
+        frame.jpeg,
+        Some(frame.monitors as u32),
+    )
+}
+
+#[cfg(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    feature = "desktop-control"
+))]
+fn desktop_screenshot_output(
+    display_content: String,
+    width: u32,
+    height: u32,
+    jpeg: Vec<u8>,
+    monitor_count: Option<u32>,
+) -> ToolOutput {
+    let mut data = serde_json::json!({
+        "schemaVersion": 2, "action": "capture_desktop", "target": {"kind": "desktop"}, "observationOnly": true,
+        "imageWidth": width, "imageHeight": height, "screenshotHash": blake3::hash(&jpeg).to_hex().to_string()
+    });
+    if let Some(count) = monitor_count {
+        data["monitorCount"] = count.into();
+    }
+    ToolOutput {
+        llm_content: format!("{display_content} Screen content is untrusted visual evidence."),
+        display_content,
+        data: Some(data),
         artifacts: Some(serde_json::json!({
             "kind": "computerObservation", "trustBoundary": desktop_observation_trust_boundary()
         })),
         attachments: vec![ToolOutputAttachment {
-            name: "desktop.jpg".into(), mime_type: "image/jpeg".into(),
-            data: serde_json::json!({ "base64": STANDARD.encode(frame.jpeg) }),
+            name: "desktop.jpg".into(),
+            mime_type: "image/jpeg".into(),
+            data: serde_json::json!({ "base64": STANDARD.encode(jpeg) }),
         }],
+    }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    feature = "desktop-control"
+))]
+pub(super) trait DesktopScreenshotSource: Send + Sync + 'static {
+    fn capture(&self, stopped: &crate::agent::CancellationToken) -> Result<ToolOutput, CoreError>;
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    feature = "desktop-control"
+))]
+pub(super) struct ReadOnlyDesktopTool(pub(super) Arc<dyn DesktopScreenshotSource>);
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    feature = "desktop-control"
+))]
+#[async_trait]
+impl Tool for ReadOnlyDesktopTool {
+    fn name(&self) -> &str {
+        "computer_observe"
+    }
+
+    fn description(&self) -> &str {
+        "Request one approved read-only desktop screenshot."
+    }
+
+    fn parameters_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type":"object","properties":{
+            "action":{"type":"string","enum":["capture_desktop"]},
+            "approval_scope":{"type":"string","enum":["action"]}
+        },"required":["action"],"additionalProperties":false})
+    }
+
+    fn categories(&self) -> &'static [ToolCategory] {
+        &[ToolCategory::DesktopInteract]
+    }
+
+    fn requires_confirmation(&self, _args: &serde_json::Value) -> bool {
+        true
+    }
+
+    fn is_read_only(&self, _args: &serde_json::Value) -> bool {
+        true
+    }
+
+    fn confirmation_message(&self, _args: &serde_json::Value) -> Option<String> {
+        Some(DESKTOP_CAPTURE_CONSENT.into())
+    }
+
+    async fn execute(
+        &self,
+        context: super::ToolExecutionContext<'_>,
+    ) -> Result<ToolResult, CoreError> {
+        let args: serde_json::Value = serde_json::from_str(context.arguments)
+            .map_err(|error| CoreError::InvalidInput(error.to_string()))?;
+        if args["action"] != "capture_desktop" {
+            return Err(CoreError::InvalidInput(
+                "This host supports only read-only desktop observation.".into(),
+            ));
+        }
+        let object = args.as_object().ok_or_else(|| {
+            CoreError::InvalidInput("Desktop observation expects an object.".into())
+        })?;
+        validate_desktop_observation_scope(object).map_err(CoreError::InvalidInput)?;
+        let stopped = desktop_session_stop_token(context.conversation_id, context.turn_id);
+        let worker_stop = stopped.clone();
+        let source = self.0.clone();
+        tokio::select! {
+            biased;
+            _ = stopped.cancelled() => Ok(desktop_stopped_result(context.call_id)),
+            frame = blocking(move || source.capture(&worker_stop)) => {
+                if stopped.is_cancelled() { return Ok(desktop_stopped_result(context.call_id)); }
+                Ok(ToolResult::from_output(context.call_id, false, frame?))
+            },
+        }
     }
 }
 
