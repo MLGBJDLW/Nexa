@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.22.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.1...nexa-monorepo-v0.22.2) (2026-11-30)
+
+
+### Features
+
+* **agent:** retire stale screen evidence after newer observations ([e85c2da](https://github.com/MLGBJDLW/Nexa/commit/e85c2da97cf41d5708f8d7ae49af4d41212c55d0))
+* **computer:** deliver ordered shortcuts and scoped modifier clicks ([049651c](https://github.com/MLGBJDLW/Nexa/commit/049651c61bb89ce09facbf28352091161325a86d))
+* **computer:** inspect native window details and reuse pixel evidence ([8bf0684](https://github.com/MLGBJDLW/Nexa/commit/8bf0684685e82e669044037cfd9cc4a3f3d475c3))
+* **computer:** locate visible text in native windows with local OCR ([9a3cb41](https://github.com/MLGBJDLW/Nexa/commit/9a3cb4109524ad81cf3f26678151780f59dfbf8c))
+* **computer:** observe the approved local Linux X11 screen ([ac7b791](https://github.com/MLGBJDLW/Nexa/commit/ac7b791866e35622378b5d5799f965fa76328730))
+* **computer:** observe the main macOS display with ScreenCaptureKit ([a0ca366](https://github.com/MLGBJDLW/Nexa/commit/a0ca3668f44a27c81ecfe7cfeef47e44db822903))
+* **eval:** exercise public Computer Use actions in a real browser ([804f4a5](https://github.com/MLGBJDLW/Nexa/commit/804f4a5273874979c5fd241d02b47670229f2750))
+* **live:** support interruptible voice conversations on desktop and phone ([2ead320](https://github.com/MLGBJDLW/Nexa/commit/2ead320609d1e841e39d103feec59a4bf1b538c7))
+* **providers:** discover and use local Strata models ([1e4b520](https://github.com/MLGBJDLW/Nexa/commit/1e4b5207c953300907ed7b8feeed031bb3fb32aa))
+* **runtime:** support duplex voice, local Strata and richer computer interaction ([d2eff53](https://github.com/MLGBJDLW/Nexa/commit/d2eff53639578e6173300c2239c1400bfbc64507))
+
+
+### Bug Fixes
+
+* **anthropic:** bind computer screenshots to their tool results ([b8834fd](https://github.com/MLGBJDLW/Nexa/commit/b8834fd0fe55c5c5c1d1c7ff760cbd28461a096c))
+* **browser:** deliver portable keyboard shortcuts and editing events ([22d3b70](https://github.com/MLGBJDLW/Nexa/commit/22d3b708c4efc2a5ca7286694cf61599c275d357))
+* **browser:** move the editable caret for portable navigation keys ([15e5ce9](https://github.com/MLGBJDLW/Nexa/commit/15e5ce96042d4fdc531de8cd8cd1902cec5e70a5))
+* **browser:** preserve editor semantics and target nested scroll areas ([aed0895](https://github.com/MLGBJDLW/Nexa/commit/aed08954b066f20cda0c29d94779eb6da29a8ba9))
+* **catalog:** refresh routed model capabilities and scope SiliconFlow discovery ([6379058](https://github.com/MLGBJDLW/Nexa/commit/637905823bc4c936c656715faa037f0a2fdcb96d))
+* **computer:** bind first window reads to scoped approval and preserve visual evidence ([d5c8d90](https://github.com/MLGBJDLW/Nexa/commit/d5c8d901f3f78633fadaa0309eb54ba4a874b922))
+* **computer:** bind native combo popups to their exact parent control ([acf0ee7](https://github.com/MLGBJDLW/Nexa/commit/acf0ee71dbe84b11f8c1912a6ecada0302e82730))
+* **computer:** bind pointer freshness to the approved window region ([9e6b342](https://github.com/MLGBJDLW/Nexa/commit/9e6b342dea0a64ed663801d271559e439b72fa24))
+* **computer:** gate filtered window titles and restore exact observation placement ([c95ad0b](https://github.com/MLGBJDLW/Nexa/commit/c95ad0b99265094bc33d67a67a71439f389fe25f))
+* **computer:** marshal Stop window movement and restoration to its UI thread ([e874ec2](https://github.com/MLGBJDLW/Nexa/commit/e874ec2ffab4660f4ebb47aa063b307037f6a559))
+* **computer:** recognize uniform focus tint on a verified target ([c6911b9](https://github.com/MLGBJDLW/Nexa/commit/c6911b9e752eab1b49696faaec5bf4af7dca0c9e))
+* **computer:** recover approved X11 reads after a lost connection ([e3f7193](https://github.com/MLGBJDLW/Nexa/commit/e3f71930b18a023bb7204cd50331f2e8bf7bd1b0))
+* **computer:** recover capture slots after native worker unwind ([8b58860](https://github.com/MLGBJDLW/Nexa/commit/8b58860456a5a1aecede39d52151ca359b2cc4cd))
+* **computer:** revalidate the focused keyboard control on dynamic windows ([ff8e5a4](https://github.com/MLGBJDLW/Nexa/commit/ff8e5a40b3cdd7104500047b6ee40e288914eee2))
+* **computer:** stop cancelled macOS captures before display discovery ([cc18490](https://github.com/MLGBJDLW/Nexa/commit/cc18490f497f27b0074a0c79b3644302b9333968))
+* **computer:** verify native date-picker popups before selecting dates ([a1efb16](https://github.com/MLGBJDLW/Nexa/commit/a1efb163d1bf4da76af477a9628c7f73f755df36))
+* **computer:** verify shortcut layouts before input and sample native pixels directly ([387a1d6](https://github.com/MLGBJDLW/Nexa/commit/387a1d6dbe534bf8febc05799b13b1c4bb920381))
+* **live:** keep conversations open when playback falls behind ([998867f](https://github.com/MLGBJDLW/Nexa/commit/998867f7baccc5f0b96c46d965165b8c92e779c9))
+* **openai:** distinguish generated computer actions from executed input ([88b1acb](https://github.com/MLGBJDLW/Nexa/commit/88b1acbf878e1a6883d573b75f6630073a152571))
+
+
+### Performance Improvements
+
+* **browser:** validate screenshot coordinates by region ([88e8c43](https://github.com/MLGBJDLW/Nexa/commit/88e8c43dd1cb53efa3ed442df3692275df87f2e9))
+* **computer:** reuse an action-scoped capture session for fresh window frames ([4b8d7d1](https://github.com/MLGBJDLW/Nexa/commit/4b8d7d10a5d0042f9db802ed2a6f80b7bb7c02d7))
+* **computer:** reuse the settled window frame for action readback ([40df4b5](https://github.com/MLGBJDLW/Nexa/commit/40df4b53fbd208ce38fb1d9ef6711e9c87d31581))
+* **computer:** skip encoding unchanged native wait frames ([28f4411](https://github.com/MLGBJDLW/Nexa/commit/28f44113468276ef33ca65727a26e5f6158120ca))
+* **computer:** trim repeated provider tool schema descriptions ([c8a9483](https://github.com/MLGBJDLW/Nexa/commit/c8a94839696b209b82e38b0c71846865f11bb5a4))
+
 ## [0.22.1](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.0...nexa-monorepo-v0.22.1) (2026-11-30)
 
 
