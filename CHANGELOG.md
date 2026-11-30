@@ -5,8 +5,7 @@
 
 ### Bug Fixes
 
-* **desktop:** restore the centered icon-only navigation rail ([02d1a27](https://github.com/MLGBJDLW/Nexa/commit/02d1a278423e066ce8963c8cefa4dcc9fe0209ac))
-* **desktop:** restore the centered icon-only navigation rail ([f5174f2](https://github.com/MLGBJDLW/Nexa/commit/f5174f250a142961215e9a3b97f87a86d11baf57))
+- Restore the 56px icon-only navigation rail at every desktop window width. Icons share a center line, and a rounded background marks the current page.
 
 <!-- nexa:merged-prs:start -->
 <!-- Release notes generated using configuration in .github/release.yml at 02d1a278423e066ce8963c8cefa4dcc9fe0209ac -->
