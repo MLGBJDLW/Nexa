@@ -131,6 +131,7 @@ pub(crate) mod live;
 pub use live::*;
 mod monitor_capture;
 pub use monitor_capture::*;
+mod collections;
 pub(crate) mod external_agents;
 mod media;
 mod media_generation;
@@ -141,7 +142,6 @@ mod realtime_transcript;
 mod realtime_transcription;
 pub(crate) mod remote_voice;
 mod skills_mcp;
-mod collections;
 pub use collections::*;
 mod sources;
 pub(crate) mod subscription_accounts;
@@ -646,7 +646,10 @@ fn select_agent_config_for_conversation(
 }
 
 fn build_connection_probe_request(config: &SaveAgentConfigInput) -> CompletionRequest {
-    nexa_core::model_choices::connection_probe_request(&config.model, provider_type_for_input(config))
+    nexa_core::model_choices::connection_probe_request(
+        &config.model,
+        provider_type_for_input(config),
+    )
 }
 
 /// Convert a DB [`ConversationMessage`] to an LLM [`Message`].

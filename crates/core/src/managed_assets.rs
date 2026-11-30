@@ -118,7 +118,9 @@ impl ManagedLocalAssetStore {
 
     pub fn import_theme_background_bytes(&self, bytes: Vec<u8>) -> Result<ManagedAsset, CoreError> {
         if bytes.is_empty() || bytes.len() as u64 > MAX_THEME_BACKGROUND_BYTES {
-            return Err(CoreError::InvalidInput("Theme background exceeds the managed asset envelope.".into()));
+            return Err(CoreError::InvalidInput(
+                "Theme background exceeds the managed asset envelope.".into(),
+            ));
         }
         let media_type = detect_theme_media_type(&bytes).ok_or_else(|| {
             CoreError::InvalidInput(

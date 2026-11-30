@@ -16,8 +16,10 @@ use tauri::{AppHandle, Manager, State};
 
 #[derive(Default)]
 pub struct RemoteState {
-    pub(crate) downloads:Arc<Mutex<std::collections::HashMap<String,crate::remote_workspace::Download>>>,
-    pub(crate) uploads:Arc<Mutex<std::collections::HashMap<String,crate::remote_workspace::Upload>>>,
+    pub(crate) downloads:
+        Arc<Mutex<std::collections::HashMap<String, crate::remote_workspace::Download>>>,
+    pub(crate) uploads:
+        Arc<Mutex<std::collections::HashMap<String, crate::remote_workspace::Upload>>>,
     runtime: Mutex<Option<RemoteRuntime>>,
     lifecycle: tokio::sync::Mutex<()>,
     preparing: Mutex<Option<Arc<tokio::sync::Notify>>>,
@@ -290,8 +292,16 @@ async fn build_remote_runtime(
 }
 #[tauri::command]
 pub async fn stop_remote_cmd(app: AppHandle, state: State<'_, RemoteState>) -> Result<(), String> {
-    state.downloads.lock().unwrap_or_else(|e|e.into_inner()).clear();
-    state.uploads.lock().unwrap_or_else(|e|e.into_inner()).clear();
+    state
+        .downloads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    state
+        .uploads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     app.state::<crate::remote_screen::RemoteScreenState>()
         .stop_all();
     crate::app_events::emit_main_window_event(&app, "remote:screen-changed", &());
@@ -325,9 +335,21 @@ pub async fn revoke_remote_device_cmd(
     device_id: String,
 ) -> Result<(), String> {
     state.server()?.revoke(&device_id).await?;
-    state.downloads.lock().unwrap_or_else(|e|e.into_inner()).remove(&device_id);
-    state.uploads.lock().unwrap_or_else(|e|e.into_inner()).remove(&device_id);
-    app.state::<crate::commands::AppState>().db_executor.write(move |db|nexa_core::portable_workspace::forget_device(db,&device_id)).await.map_err(|e|e.to_string())?;
+    state
+        .downloads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&device_id);
+    state
+        .uploads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&device_id);
+    app.state::<crate::commands::AppState>()
+        .db_executor
+        .write(move |db| nexa_core::portable_workspace::forget_device(db, &device_id))
+        .await
+        .map_err(|e| e.to_string())?;
     crate::app_events::emit_main_window_event(&app, "remote:status-changed", &());
     Ok(())
 }
