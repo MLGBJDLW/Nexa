@@ -692,16 +692,14 @@ test('creating a project opens its own new conversation and first send uses that
   await expect(page.getByTestId('project-new-conversation')).toContainText('Fresh project');
   await expect(page.getByTestId('task-home')).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__PROJECT_CREATE_INPUT__.workspaceRoots)).toEqual(['D:\\work\\fresh-project']);
-  await expect(page.getByRole('textbox', { name: 'Type a message...' })).toHaveCount(0);
-  await expect(page.getByTestId('chat-input-toolbar')).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: 'Type a message...' })).toBeVisible();
+  await expect(page.getByTestId('chat-input-toolbar')).toBeVisible();
   await expect(sidebar.getByTestId('conversation-item-conv-active')).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__CREATE_CONVERSATION_ARGS__.length)).toBe(0);
   await page.screenshot({ path: testInfo.outputPath('new-project-conversation.png') });
   await page.setViewportSize({ width: 680, height: 820 });
   await expect.poll(() => page.getByTestId('chat-workspace-surface').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({ path: testInfo.outputPath('new-project-conversation-narrow.png') });
-  await page.getByTestId('project-start-chat').click();
-  await expect(page.getByTestId('project-new-conversation')).toHaveCount(0);
   await expect(page.getByTestId('task-home')).toHaveCount(0);
   await expectDraft(page.getByRole('textbox', { name: 'Type a message...' }), '');
   await page.getByRole('textbox', { name: 'Type a message...' }).fill('First task in the fresh project');
@@ -732,14 +730,11 @@ test('project drafts remain separate and browser navigation restores the selecte
   await sidebar.getByRole('button', { name: 'New Project', exact: true }).click();
   await page.getByPlaceholder('Enter project name...').fill('Fresh project');
   await page.getByTestId('project-save').click();
-  await page.getByTestId('project-start-chat').click();
   await expectDraft(input, '');
   await input.fill('Unsent fresh project draft');
   await sidebar.getByRole('button', { name: 'Fresh project', exact: true }).click();
   await sidebar.getByRole('button', { name: 'Legacy project', exact: true }).click();
   await expect(page.getByTestId('project-new-conversation')).toContainText('Legacy project');
-  await expect(input).toHaveCount(0);
-  await page.getByTestId('project-start-chat').click();
   await expectDraft(input, 'Unsent legacy project draft');
   await page.evaluate(() => {
     const host = (window as any).__TAURI_INTERNALS__;

@@ -56,6 +56,7 @@ import { ResearchWorkspace } from '../features/knowledge/ResearchWorkspace';
 
 const DEFAULT_PAGE_SIZE = 20;
 // Per-window navigation state; results are revalidated against the index on return.
+let chosenSearchMode: 'fts' | 'hybrid' | null = null;
 let searchWorkspace: { query: string; filters: SearchFilters; mode: 'fts' | 'hybrid'; page: number; scrollTop: number } = {
   query: '', filters: { sourceIds: [], fileTypes: [], dateFrom: null, dateTo: null }, mode: 'fts', page: 1, scrollTop: 0,
 };
@@ -150,7 +151,7 @@ export function SearchPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const shouldReduceMotion = useReducedMotion();
-  // 鈹€鈹€ Core search state 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+  // ── Core search state ──
   const [query, setQuery] = useState(initialWorkspace.current.query);
   const [result, setResult] = useState<SearchResult | null>(null);
   const [recentQueries, setRecentQueries] = useState<QueryLog[]>([]);
@@ -163,7 +164,7 @@ export function SearchPage() {
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const pageSizeRequestRef = useRef<Promise<number> | null>(null);
 
-  // 鈹€鈹€ Filters 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+  // ── Filters ──
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [sources, setSources] = useState<Source[]>([]);
   const [filters, setFilters] = useState<SearchFilters>(initialWorkspace.current.filters);
@@ -187,7 +188,7 @@ export function SearchPage() {
   // ── Embedding model status ────────────────────────────────────────
   const [embeddingModelMissing, setEmbeddingModelMissing] = useState(false);
 
-  // 鈹€鈹€ Refs 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+  // ── Refs ──
   const inputRef = useRef<HTMLInputElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const searchGeneration = useRef(0);
@@ -223,7 +224,7 @@ export function SearchPage() {
   const debouncedQuery = useDebounce(query, 400);
   const isDebouncing = query !== debouncedQuery && query.trim().length >= 2;
 
-  // 鈹€鈹€ Knowledge Base stats 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+  // ── Knowledge Base stats ──
   const [indexStats, setIndexStats] = useState<IndexStats | null>(null);
   const [kbOpen, setKbOpen] = useState(false);
   const activeSearchSourceNames = useMemo(
@@ -274,7 +275,7 @@ export function SearchPage() {
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [filters.sourceIds, openChatWithMessage, query]);
 
-  // 鈹€鈹€ Load recent queries on mount 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+  // ── Load recent queries on mount ──
   const loadRecentQueries = useCallback(async () => {
     try {
       const recent = await api.getRecentQueries(10);
@@ -320,7 +321,7 @@ export function SearchPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.state]);
 
-  // 鈹€鈹€ Load sources for filters 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+  // ── Load sources for filters ──
   useEffect(() => {
     api.listSources().then(setSources).catch((e) => {
       console.error('Failed to load sources for filters:', e);
@@ -332,21 +333,20 @@ export function SearchPage() {
 
   // ── Check embedding model status ──────────────────────────────────
   useEffect(() => {
-    api.getEmbedderConfig().then((cfg) => {
-      if (cfg.provider === 'local') {
-        getModelStatus('embed', cfg.localModel ?? '', () => api.checkLocalModel(cfg.localModel)).then((ready) => {
-          setEmbeddingModelMissing(!ready);
-        }).catch(() => setEmbeddingModelMissing(true));
-      } else {
-        setEmbeddingModelMissing(false);
-      }
-    }).catch(() => {
-      // non-critical
-    });
+    let active = true;
+    void api.getEmbedderConfig().then(async cfg => {
+      const available = cfg.provider === 'local'
+        ? await getModelStatus('embed', cfg.localModel ?? '', () => api.checkLocalModel(cfg.localModel)).catch(() => false)
+        : cfg.provider === 'api';
+      if (!active) return;
+      setEmbeddingModelMissing(cfg.provider === 'local' && !available);
+      if (!chosenSearchMode) setSearchMode(available ? 'hybrid' : 'fts');
+    }).catch(() => {});
+    return () => { active = false; };
   }, []);
 
-  // 鈹€鈹€ Reset page when query or filters change 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
-  // 鈹€鈹€ Search handler 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+  // ── Reset page when query or filters change ──
+  // ── Search handler ──
   const handleSearch = useCallback(async (text?: string, page?: number) => {
     const q = (text ?? query).trim();
     if (!q) return;
@@ -504,7 +504,7 @@ export function SearchPage() {
     }
   }, [convQuery, t]);
 
-  // 鈹€鈹€ Feedback handler 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+  // ── Feedback handler ──
   const handleFeedback = async (
     chunkId: string,
     action: 'upvote' | 'downvote' | 'pin',
@@ -534,7 +534,7 @@ export function SearchPage() {
     }
   };
 
-  // 鈹€鈹€ Filter helpers 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+  // ── Filter helpers ──
   const toggleSourceFilter = (id: string) => {
     setFilters((prev) => ({
       ...prev,
@@ -557,20 +557,20 @@ export function SearchPage() {
     filters.sourceIds.length + filters.fileTypes.length +
     (filters.dateFrom ? 1 : 0) + (filters.dateTo ? 1 : 0);
 
-  // 鈹€鈹€ Uncertainty detection 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+  // ── Uncertainty detection ──
   const showUncertainty =
     result !== null &&
     result.evidenceCards.length > 0 &&
     result.evidenceCards.length < 3 &&
     result.evidenceCards.every((c) => c.score < 1);
 
-  // 鈹€鈹€ Render 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+  // ── Render ──
   return (
     <div className="flex h-full">
-      {/* 鈹€鈹€ Main search area 鈹€鈹€ */}
+      {/* ── Main search area ── */}
       <div className={`min-w-0 flex-1 ${shouldReduceMotion ? '' : 'transition-all duration-300'}`}>
         <div className="mx-auto w-full max-w-5xl px-4 py-5 sm:px-6 sm:py-8">
-      {/* 鈹€鈹€ Header 鈹€鈹€ */}
+      {/* ── Header ── */}
       <div className="mb-8">
         <h1 className="mb-1.5 text-lg font-semibold text-text-primary">{t('nav.search')}</h1>
         <p className="text-xs text-text-tertiary">
@@ -673,7 +673,7 @@ export function SearchPage() {
         </div>
       </div>
 
-      {/* 鈹€鈹€ Knowledge Base Overview 鈹€鈹€ */}
+      {/* ── Knowledge Base Overview ── */}
       {indexStats && (
         <div className="mb-6 rounded-lg border border-border bg-surface-1 overflow-hidden">
           <button
@@ -1042,12 +1042,12 @@ export function SearchPage() {
       /* ── Knowledge Base search tab ── */
       <>
 
-      {/* 鈹€鈹€ Mode toggle + filters row 鈹€鈹€ */}
+      {/* ── Mode toggle + filters row ── */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         {/* Pill toggle */}
         <div className="inline-flex rounded-full border border-border bg-surface-1 p-0.5">
           <button
-            onClick={() => setSearchMode('fts')}
+            onClick={() => { chosenSearchMode = 'fts'; setSearchMode('fts'); }}
             aria-pressed={searchMode === 'fts'}
             className={`rounded-full px-4 py-1.5 text-xs font-medium transition-all duration-fast ${
               searchMode === 'fts'
@@ -1058,7 +1058,7 @@ export function SearchPage() {
             {t('search.fts')}
           </button>
           <button
-            onClick={() => setSearchMode('hybrid')}
+            onClick={() => { chosenSearchMode = 'hybrid'; setSearchMode('hybrid'); }}
             aria-pressed={searchMode === 'hybrid'}
             className={`rounded-full px-4 py-1.5 text-xs font-medium transition-all duration-fast ${
               searchMode === 'hybrid'
@@ -1086,7 +1086,7 @@ export function SearchPage() {
         </Button>
       </div>
 
-      {/* 鈹€鈹€ Collapsible filters 鈹€鈹€ */}
+      {/* ── Collapsible filters ── */}
       <AnimatePresence>
         {filtersOpen && (
           <motion.div
@@ -1232,7 +1232,7 @@ export function SearchPage() {
         )}
       </AnimatePresence>
 
-      {/* 鈹€鈹€ Loading skeletons 鈹€鈹€ */}
+      {/* ── Loading skeletons ── */}
       {loading && (
         <div className="space-y-3">
           <CardSkeleton />
@@ -1250,7 +1250,7 @@ export function SearchPage() {
 
       <ResearchWorkspace cards={result && !loading ? result.evidenceCards : []} sourceIds={filters.sourceIds} />
 
-      {/* 鈹€鈹€ Results 鈹€鈹€ */}
+      {/* ── Results ── */}
       {result && !loading && (
         <>
           {/* Results header */}
@@ -1423,7 +1423,7 @@ export function SearchPage() {
         </>
       )}
 
-      {/* 鈹€鈹€ Initial empty state 鈹€鈹€ */}
+      {/* ── Initial empty state ── */}
       {!result && !loading && !searchError && (
         <EmptyState
           icon={<Logo size={64} />}

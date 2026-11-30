@@ -159,7 +159,7 @@ export function SourcesPage() {
   // Add source modal
   const [showAddModal, setShowAddModal] = useState(false);
   const [formPath, setFormPath] = useState('');
-  const [formInclude, setFormInclude] = useState('**/*.md');
+  const [formInclude, setFormInclude] = useState('**/*');
   const [formExclude, setFormExclude] = useState('');
   const [formWatch, setFormWatch] = useState(true);
   const [formIndexNow, setFormIndexNow] = useState(true);
@@ -354,7 +354,7 @@ export function SourcesPage() {
 
   const resetForm = () => {
     setFormPath('');
-    setFormInclude('**/*.md');
+    setFormInclude('**/*');
     setFormExclude('');
     setFormWatch(true);
     setFormIndexNow(true);
