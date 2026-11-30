@@ -453,7 +453,9 @@ pub async fn rpc(
     if reply.status() == reqwest::StatusCode::UNAUTHORIZED {
         emit_revoked(app, id);
     }
-    if method == "sync.serviceCredentials" && reply.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
+    if method == "sync.serviceCredentials"
+        && reply.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY
+    {
         return Err("Update both devices to use model connection sync.".into());
     }
     let result = response(reply).await?;

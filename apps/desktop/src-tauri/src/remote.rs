@@ -293,7 +293,10 @@ async fn build_remote_runtime(
 }
 #[tauri::command]
 pub async fn stop_remote_cmd(app: AppHandle, state: State<'_, RemoteState>) -> Result<(), String> {
-    *state.credential_offers.lock().map_err(|_| "Credential review is unavailable")? = Default::default();
+    *state
+        .credential_offers
+        .lock()
+        .map_err(|_| "Credential review is unavailable")? = Default::default();
     state
         .downloads
         .lock()
@@ -337,7 +340,11 @@ pub async fn revoke_remote_device_cmd(
     device_id: String,
 ) -> Result<(), String> {
     state.server()?.revoke(&device_id).await?;
-    state.credential_offers.lock().map_err(|_| "Credential review is unavailable")?.forget(&device_id);
+    state
+        .credential_offers
+        .lock()
+        .map_err(|_| "Credential review is unavailable")?
+        .forget(&device_id);
     state
         .downloads
         .lock()

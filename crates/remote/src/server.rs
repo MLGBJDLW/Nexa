@@ -741,11 +741,14 @@ async fn rpc(
             "Pair again with workspace sharing enabled",
         );
     }
-    if matches!(&input.command, crate::RemoteCommand::SyncConnections { .. } | crate::RemoteCommand::ServiceCredentials { .. })
-        && !device
-            .capabilities
-            .iter()
-            .any(|capability| capability == crate::MODEL_CONNECTION_SYNC_CAPABILITY)
+    if matches!(
+        &input.command,
+        crate::RemoteCommand::SyncConnections { .. }
+            | crate::RemoteCommand::ServiceCredentials { .. }
+    ) && !device
+        .capabilities
+        .iter()
+        .any(|capability| capability == crate::MODEL_CONNECTION_SYNC_CAPABILITY)
     {
         return failure(
             StatusCode::FORBIDDEN,

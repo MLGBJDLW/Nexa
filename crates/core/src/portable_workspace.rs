@@ -934,6 +934,8 @@ fn verify_published_file(
     options
         .read(true)
         ._cap_fs_ext_follow(fs::FollowSymlinks::No);
+    #[cfg(unix)]
+    fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
     #[cfg(windows)]
     {
         use windows::Win32::Storage::FileSystem::{
@@ -963,14 +965,10 @@ fn rename_inbox_file(
         },
         path::Path,
     };
-    let named = fs::open(
-        stage,
-        Path::new("part"),
-        fs::OpenOptions::new()
-            .read(true)
-            ._cap_fs_ext_follow(fs::FollowSymlinks::No),
-    )?
-    .metadata()?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true)._cap_fs_ext_follow(fs::FollowSymlinks::No);
+    fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let named = fs::open(stage, Path::new("part"), &options)?.metadata()?;
     let opened = file.metadata()?;
     if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
         return Err(std::io::Error::other(

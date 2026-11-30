@@ -10,9 +10,9 @@ mod phone_host;
 mod platform;
 mod portable;
 mod remote;
+mod service_accounts;
 mod speech;
 mod speech_connections;
-mod service_accounts;
 mod web_settings;
 mod workspace_files;
 
