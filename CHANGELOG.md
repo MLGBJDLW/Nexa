@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.22.0](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.21.2...nexa-monorepo-v0.22.0) (2026-11-30)
+
+### Improvements
+
+- Save passages from search and the evidence reader to **Collections**. Mark whether each passage supports or conflicts with a claim, reopen its source location, and export a cited report as Markdown, Word with endnotes, or PowerPoint. Adding a folder includes supported document types by default.
+- Switch the chat composer between **Everyday** and **Studio** controls. Preview how privacy rules affect a draft, or review the next assembled model request before sending it.
+- Grant workspace sharing on both devices when pairing a phone. Send a collection or project to that phone, hand off conversations in either direction, and review incoming skills, themes and redaction rules before accepting them. Each phone’s grant can be revoked in **Connect**.
+- The receiving phone can search permitted passages offline. Under its default privacy rules, PDF and Office passages retain their citations. To read a complete original of either type on the phone, explicitly copy it to **Files**. Word previews on a paired device also show the document’s supported embedded images.
+- Alibaba Model Studio’s Beijing pay-as-you-go connections offer Xing 4.1 Preview for activated accounts. SiliconFlow China’s DeepSeek V4 Flash uses its supported reasoning levels. OpenRouter’s retired paid Nemotron 3.5 Content Safety route is removed from new selections. Saved configurations retain the model ID.
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at a322d68430f213dacdb15f52fda8e00951380c15 -->
+
+### What's Changed
+* fix(catalog): retain retired paid Nemotron Safety route by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/613
+* feat(workspace): carry verified evidence across desktop and Android by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/615
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.21.2...nexa-monorepo-v0.22.0
+<!-- nexa:merged-prs:end -->
+
 ## [0.21.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.21.1...nexa-monorepo-v0.21.2) (2026-11-29)
 
 ### Improvements
