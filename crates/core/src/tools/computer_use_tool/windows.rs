@@ -2047,10 +2047,43 @@ fn ensure_target_foreground(window: &WindowSnapshot) -> Result<(), CoreError> {
     Ok(())
 }
 
+fn observed_keyboard_focus(observed: &ObservedWindow) -> Option<&UiElementSnapshot> {
+    let mut focused = observed.elements.iter().filter(|element| {
+        element.focused
+            && element.enabled
+            && !element.password
+            && element.menu_image.is_none()
+            && element.role != "window"
+            && element.role != "pane"
+    });
+    let target = focused.next()?;
+    focused.next().is_none().then_some(target)
+}
+
 fn ensure_observation_fresh_after_focus(
     observed: &ObservedWindow,
     window: &WindowSnapshot,
 ) -> Result<(), CoreError> {
+    if let Some(expected) = observed_keyboard_focus(observed) {
+        let (_, current) = current_window(window)?;
+        if !same_capture_surface(&current, &observed.snapshot) {
+            return Err(invalid(
+                "The approved keyboard window moved or changed identity.",
+            ));
+        }
+        let live = resolve_live_element(&current, observed, expected)?;
+        let focused = unsafe { live.automation.GetFocusedElement() }
+            .map_err(|e| platform_error("read keyboard focus", e))?;
+        if !unsafe { live.automation.CompareElements(&focused, &live.element) }
+            .map_err(|e| platform_error("compare keyboard target", e))?
+            .as_bool()
+        {
+            return Err(invalid(
+                "Keyboard focus moved away from the observed control. Observe the window again.",
+            ));
+        }
+        return ensure_target_foreground(&current);
+    }
     let expected_signature = observed
         .screenshot_signature
         .as_deref()
@@ -3099,6 +3132,7 @@ pub(super) fn control_window(
     ) {
         let screenshot_changed = !screenshot_signatures_match(expected, &capture.signature);
         if screenshot_changed
+            && observed_keyboard_focus(observed).is_none()
             && (action == ControlAction::Key
                 || (action == ControlAction::TypeText && args.element_id.is_none()))
         {
