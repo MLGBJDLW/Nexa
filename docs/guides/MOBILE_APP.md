@@ -67,7 +67,7 @@ key when needed.
 
 In **This phone**, open Files to import a document with the Android file picker. You can also share a PDF, Office document, text or image from another app and confirm the import. Shared text and links open as an editable draft. The phone indexes supported documents in its own Inbox. Tap a file to preview it, or use its share action to send a copy to another app.
 
-Open Meeting notes from the conversation drawer or the Android Field notes tile. Dictate or type, add timestamped bookmarks, and attach photos. Drafts follow the conversation when you close and reopen the sheet. Save the note as Markdown alongside its photos in the phone Inbox, or insert the transcript into a chat for review. The home-screen widget also opens pairing and schedules.
+Open Meeting notes from the conversation drawer or the Android Field notes tile. Dictate or type, add timestamped bookmarks, and attach photos. Drafts follow the conversation when you close and reopen the sheet. Save the note as Markdown alongside its photos in the phone Inbox, or insert the transcript into a chat for review. The 2×2 home-screen widget opens a new voice draft, field notes, QR pairing, or today’s scheduled task results.
 
 A paired workspace can show computer projects, conversation source scope, pinned chats and collections. Choose a collection to keep a verified copy on the phone. Offline search uses the local index, and opening a citation checks the saved original. Transferring a conversation copies its transcript into the destination workspace. Continue the new conversation there when ready.
 
@@ -128,10 +128,11 @@ The bubble's screen and translation actions open an image panel over the current
 app, with a compact question field and optional continuous preview. Translate
 submits a frozen screenshot and places translated text over its original regions;
 tap a translated region to reveal the original briefly. Translation quality and
-positioning depend on the chosen vision model. Answers remain in a normal saved
-conversation, while preview frames stay in memory. Explicit submissions use the
-usual image-attachment storage and selected model provider. These screen-only
-requests have no tools available. Close cancels a pending answer.
+positioning depend on the chosen vision model. Submitting a question sends the
+selected screenshot to your configured vision provider. The screenshot and
+answer stay in memory until you choose **Continue in chat**, which saves both
+in a conversation. Closing the panel discards the result and cancels any
+pending answer. Screen assistance runs without tools.
 
 A non-touchable animated border shows when Nexa is applying phone input. The
 feedback and assistant panel are hidden during capture. Screenshots require one
