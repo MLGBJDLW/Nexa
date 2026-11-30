@@ -5280,6 +5280,86 @@ mod tests {
     }
 
     #[test]
+    fn xing_preview_uses_the_beijing_chat_contract() {
+        const MODEL: &str = "Xing/Xing4.1-Preview";
+        let mut request = endpoint_reasoning_request(MODEL);
+        request.tools = Some(vec![ToolDefinition {
+            name: "read_file".into(),
+            description: "Read a file".into(),
+            parameters: serde_json::json!({"type":"object","properties":{}}),
+        }]);
+        for (provider, base, beijing) in [
+            (
+                ProviderType::AlibabaModelStudio,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                true,
+            ),
+            (
+                ProviderType::AlibabaModelStudio,
+                "https://workspace123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                true,
+            ),
+            (
+                ProviderType::AlibabaModelStudio,
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                false,
+            ),
+            (
+                ProviderType::Qwen,
+                "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                false,
+            ),
+        ] {
+            let config = endpoint_config(provider, base);
+            let preset = crate::provider_catalog::find_provider_preset(
+                crate::provider_registry::canonical_provider_key(provider),
+                Some(base),
+            )
+            .unwrap();
+            let model = preset.models.iter().find(|model| model.id == MODEL);
+            assert_eq!(model.is_some(), beijing);
+            if let Some(model) = model {
+                assert_eq!(model.context_tokens, Some(1_048_576));
+                assert_eq!(model.max_output_tokens, Some(131_072));
+                assert_eq!(model.supports_tools, Some(true));
+                assert_eq!(model.supports_structured_output, Some(true));
+                assert_eq!(model.recommended, Some(false));
+            }
+            for enabled in [None, Some(false), Some(true)] {
+                request.reasoning_enabled = enabled;
+                request.reasoning_effort = None;
+                request.thinking_budget = None;
+                if enabled == Some(true) {
+                    request.reasoning_effort = Some(ReasoningEffort::High);
+                    request.thinking_budget = Some(2048);
+                }
+                let body = serde_json::to_value(build_request_body_with_config(
+                    &request,
+                    true,
+                    Some(&config),
+                ))
+                .unwrap();
+                assert_eq!(body["model"], MODEL);
+                assert_eq!(body["tools"][0]["function"]["name"], "read_file");
+                assert_eq!(body["stream_options"]["include_usage"], true);
+                assert_eq!(
+                    body["enable_thinking"].as_bool(),
+                    beijing.then_some(enabled != Some(false))
+                );
+                for field in [
+                    "thinking_budget",
+                    "reasoning_effort",
+                    "preserve_thinking",
+                    "tool_stream",
+                    "enable_search",
+                ] {
+                    assert!(body.get(field).is_none(), "{base}: {field}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hosted_ling31_uses_only_beijing_thinking_and_streaming_fields() {
         let mut request = endpoint_reasoning_request("antdigital/Ling-3.1-flash");
         request.reasoning_effort = Some(ReasoningEffort::High);
