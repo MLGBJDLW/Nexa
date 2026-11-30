@@ -1,4 +1,5 @@
 {
+  "playbackOverrun": "音訊傳入速度超過播放速度，一則回覆只播放了一部分。你可以繼續說話，文字記錄可能包含尚未聽到的內容。",
   "replies": "模型回覆",
   "voiceConversation": "語音對話",
   "voiceConversationHint": "直接開口提問，聆聽模型回覆。模型說話時也可以開口打斷。",

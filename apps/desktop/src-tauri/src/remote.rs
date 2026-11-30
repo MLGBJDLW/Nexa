@@ -822,8 +822,8 @@ impl RemoteHost for DesktopHost {
                 Ok(Value::Null)
             }
             LiveStop { session_id } => value(live::stop(app, owner, &session_id).await?),
-            LiveTruncatePlayback { session_id, item_id, content_index, audio_end_ms } => {
-                app.state::<LiveState>().manager.truncate_playback(owner, &session_id, item_id, content_index, audio_end_ms)?;
+            LiveTruncatePlayback { session_id, item_id, content_index, audio_end_ms, playback_overrun } => {
+                app.state::<LiveState>().manager.playback_cutoff(owner, &session_id, item_id, content_index, audio_end_ms, playback_overrun)?;
                 Ok(Value::Null)
             }
             LiveSummarize { session_id, connection_id, model_selection } => {

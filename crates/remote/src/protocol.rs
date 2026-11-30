@@ -210,6 +210,8 @@ pub enum RemoteCommand {
         item_id: String,
         content_index: u32,
         audio_end_ms: u32,
+        #[serde(default)]
+        playback_overrun: bool,
     },
     #[serde(rename = "live.stop")]
     LiveStop { session_id: String },

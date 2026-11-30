@@ -320,6 +320,10 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
         case "live.snapshot":
           value = live;
           break;
+        case "live.truncatePlayback":
+          actions.push({ method, params });
+          value = null;
+          break;
         case "live.frame":
           frames++;
           live.metrics.framesSubmitted = frames;
@@ -963,6 +967,13 @@ test("paired phone plays native voice replies and interrupts without ending micr
   await expect(page.getByText('Speaking', {exact:true})).toBeVisible();
   app.liveEvent({type:'playbackInterrupted'});
   await expect(page.getByText('Speaking', {exact:true})).toHaveCount(0);
+  const data = Buffer.alloc(96_000).toString('base64');
+  for (let i = 0; i < 25; i++) app.liveEvent({type:'outputAudio',itemId:'long-reply',contentIndex:0,data});
+  await expect(page.getByRole('status').filter({hasText:'Playback stopped partway'})).toBeVisible();
+  await expect.poll(() => app.counts().actions.filter(action => action.method === 'live.truncatePlayback')).toHaveLength(1);
+  expect(app.counts().actions.find(action => action.method === 'live.truncatePlayback').params).toMatchObject({itemId:'long-reply',contentIndex:0,playbackOverrun:true});
+  app.liveEvent({type:'outputAudio',itemId:'next-reply',contentIndex:0,data});
+  await expect(page.getByText('Speaking', {exact:true})).toBeVisible();
   const sent = app.counts().audio;
   await expect.poll(() => app.counts().audio).toBeGreaterThan(sent + 1);
   await page.getByRole('button', {name:'Stop capture',exact:true}).click();

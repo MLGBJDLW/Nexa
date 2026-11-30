@@ -45,7 +45,7 @@ export interface LiveTransport {
   load(sessionId: string): Promise<LiveRecord>;
   subscribe(listener: (event: LiveEvent) => void): Promise<() => void>;
 }
-export interface PlaybackPosition { itemId: string; contentIndex: number; audioEndMs: number }
+export interface PlaybackPosition { itemId: string; contentIndex: number; audioEndMs: number; playbackOverrun?: boolean }
 export const liveEnded = (phase: LivePhase) => phase === 'stopped' || phase === 'error';
 export function encodeLiveAudio(data: Uint8Array): string {
   let binary = '';

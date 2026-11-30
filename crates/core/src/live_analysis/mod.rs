@@ -171,6 +171,7 @@ enum Input {
         item_id: String,
         content_index: u32,
         audio_end_ms: u32,
+        playback_overrun: bool,
     },
     Text {
         id: String,
@@ -538,6 +539,17 @@ impl LiveSessionManager {
         content_index: u32,
         audio_end_ms: u32,
     ) -> Result<(), String> {
+        self.playback_cutoff(owner, id, item_id, content_index, audio_end_ms, false)
+    }
+    pub fn playback_cutoff(
+        &self,
+        owner: &str,
+        id: &str,
+        item_id: String,
+        content_index: u32,
+        audio_end_ms: u32,
+        playback_overrun: bool,
+    ) -> Result<(), String> {
         let session = self.session(owner, id)?;
         let (mode, phase) = self.input_state(owner, id)?;
         let voice = session
@@ -546,12 +558,16 @@ impl LiveSessionManager {
             .unwrap_or_else(|e| e.into_inner())
             .voice_conversation;
         if !voice
-            || mode != LiveMode::OpenAiRealtime
+            || (!playback_overrun && mode != LiveMode::OpenAiRealtime)
             || phase.is_terminal()
             || item_id.is_empty()
             || item_id.len() > 160
         {
-            return Err("No active OpenAI voice item for playback truncation".into());
+            return Err("No active voice item for this playback control".into());
+        }
+        if playback_overrun {
+            // The device already stopped output, even if a provider control races disconnect.
+            session.entry(&format!("playback-overrun:{item_id}"), "notice", "Playback stopped partway through this reply because audio arrived faster than it could play. The transcript may include words that were not heard.", false, true);
         }
         session
             .input
@@ -559,6 +575,7 @@ impl LiveSessionManager {
                 item_id,
                 content_index,
                 audio_end_ms,
+                playback_overrun,
             })
             .map_err(|_| "Live playback control is backpressured or closed".into())
     }

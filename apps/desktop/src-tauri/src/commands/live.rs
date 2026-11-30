@@ -567,10 +567,16 @@ pub fn truncate_live_playback_cmd(
     item_id: String,
     content_index: u32,
     audio_end_ms: u32,
+    playback_overrun: Option<bool>,
 ) -> Result<(), String> {
-    state
-        .manager
-        .truncate_playback("desktop", &session_id, item_id, content_index, audio_end_ms)
+    state.manager.playback_cutoff(
+        "desktop",
+        &session_id,
+        item_id,
+        content_index,
+        audio_end_ms,
+        playback_overrun.unwrap_or_default(),
+    )
 }
 #[tauri::command]
 pub async fn stop_live_cmd(app: AppHandle, session_id: String) -> Result<LiveSnapshot, String> {

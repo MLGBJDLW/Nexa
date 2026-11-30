@@ -99,7 +99,14 @@ pub(super) async fn run_socket(
     let mut frame_sequence = 0;
     let mut pending_audio_bytes: usize = 0;
     let mut awaiting_commit = false;
-    let mut qwen_cancel_id: Option<String> = None;
+    // Correlate delayed errors, including those for several queued output items,
+    // without retaining every successful playback command in memory.
+    let control_id = uuid::Uuid::new_v4().simple().to_string();
+    let cancel_prefix = format!("cancel_{control_id}_");
+    let truncate_prefix = format!("truncate_{control_id}_");
+    let mut active_response_id: Option<String> = None;
+    let mut active_audio_item: Option<String> = None;
+    let mut muted_item: Option<String> = None;
     loop {
         let mut outbound = Vec::new();
         tokio::select! {
@@ -107,11 +114,17 @@ pub(super) async fn run_socket(
                 let message = message.ok_or("Live connection ended; reconnect to continue")?.map_err(|_| "Live provider connection was interrupted")?;
                 if let Message::Ping(bytes) = message { sink.send(Message::Pong(bytes)).await.map_err(|_| "Live connection closed")?; continue; }
                 if let Some(value) = decode(&message)? {
-                    // A response can finish between Qwen's speech_started and our cancel.
-                    // Only the error correlated to that exact best-effort cancel is disposable.
-                    if value["type"] == "error" && qwen_cancel_id.as_deref().is_some_and(|id| value.pointer("/error/event_id").and_then(Value::as_str) == Some(id)) {
-                        qwen_cancel_id = None;
-                        continue;
+                    if value["type"] == "error" {
+                        if let Some(event_id) = value.pointer("/error/event_id").and_then(Value::as_str) {
+                            // Generation can finish while a cancellation is in flight.
+                            if event_id.starts_with(&cancel_prefix) {
+                                continue;
+                            }
+                            if event_id.starts_with(&truncate_prefix) {
+                                session.entry(event_id, "notice", "The provider could not confirm the playback cutoff. Its conversation history may include unheard audio.", false, true);
+                                continue;
+                            }
+                        }
                     }
                     for event in decoder.parse(config.protocol, &value) {
                         match event {
@@ -119,21 +132,30 @@ pub(super) async fn run_socket(
                                 if role == "assistant" { last_progress = Instant::now(); }
                                 session.entry(&id, role, &text, append, complete);
                             }
-                            NativeEvent::Started => { responding = true; response_started = Instant::now(); last_progress = response_started; session.phase(LivePhase::Analyzing, None); }
+                            NativeEvent::Started => {
+                                responding = true;
+                                response_started = Instant::now();
+                                last_progress = response_started;
+                                active_response_id = value.pointer("/response/id").and_then(Value::as_str).map(str::to_owned);
+                                active_audio_item = None;
+                                muted_item = None;
+                                session.phase(LivePhase::Analyzing, None);
+                            }
                             NativeEvent::OutputAudio { item_id, content_index, data } => {
                                 last_progress = Instant::now();
-                                if voice {
+                                if voice && muted_item.as_deref() != Some(&item_id) {
+                                    if active_audio_item.as_deref() != Some(&item_id) { active_audio_item = Some(item_id.clone()); }
                                     session.update(|_| LiveEventKind::OutputAudio { item_id, content_index, data });
                                 }
                             }
                             NativeEvent::Interrupted => {
                                 if voice {
                                     session.update(|_| LiveEventKind::PlaybackInterrupted);
-                                    if responding && config.protocol == NativeLiveProtocol::QwenRealtime {
-                                        let id = format!("cancel_{}", uuid::Uuid::new_v4().simple());
+                                    if responding && muted_item.is_none() && config.protocol == NativeLiveProtocol::QwenRealtime {
+                                        let id = format!("{cancel_prefix}{}", uuid::Uuid::new_v4().simple());
                                         outbound.push(serde_json::json!({"type":"response.cancel","event_id":id}));
-                                        qwen_cancel_id = Some(id);
                                     }
+                                    active_audio_item = None;
                                 }
                             }
                             NativeEvent::AudioCommitted => { awaiting_commit = false; needs_response = !voice; }
@@ -147,8 +169,28 @@ pub(super) async fn run_socket(
             }
             command = input.recv() => match command {
                 Some(Input::Audio(pcm)) => { pending_audio_bytes = pending_audio_bytes.saturating_add(pcm.len()).min(3200); outbound.push(protocol::audio(config.protocol, &pcm)); }
-                Some(Input::Truncate { item_id, content_index, audio_end_ms }) => {
-                    outbound.push(serde_json::json!({"type":"conversation.item.truncate","item_id":item_id,"content_index":content_index,"audio_end_ms":audio_end_ms}));
+                Some(Input::Truncate { item_id, content_index, audio_end_ms, playback_overrun }) => {
+                    if playback_overrun && responding && active_audio_item.as_deref() == Some(&item_id) {
+                        muted_item = active_audio_item.take();
+                        // Gemini uses automatic activity detection. Keep receiving the turn and
+                        // let genuine user speech interrupt it; activityStart is manual-VAD only.
+                        if config.protocol != NativeLiveProtocol::GeminiLive {
+                            let id = format!("{cancel_prefix}{}", uuid::Uuid::new_v4().simple());
+                            let mut cancel = serde_json::json!({"type":"response.cancel","event_id":id});
+                            if config.protocol == NativeLiveProtocol::OpenAiRealtime {
+                                if let Some(response_id) = &active_response_id { cancel["response_id"] = serde_json::json!(response_id); }
+                            }
+                            outbound.push(cancel);
+                        }
+                    }
+                    if config.protocol == NativeLiveProtocol::OpenAiRealtime {
+                        let mut truncate = serde_json::json!({"type":"conversation.item.truncate","item_id":item_id,"content_index":content_index,"audio_end_ms":audio_end_ms});
+                        if playback_overrun {
+                            let id = format!("{truncate_prefix}{}", uuid::Uuid::new_v4().simple());
+                            truncate["event_id"] = serde_json::json!(id);
+                        }
+                        outbound.push(truncate);
+                    }
                 }
                 Some(Input::Text { id, text, append, complete }) => {
                     let _ = (id, append);

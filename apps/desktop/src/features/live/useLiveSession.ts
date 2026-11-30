@@ -27,6 +27,7 @@ export function useLiveSession(transport: LiveTransport) {
   const [preview, setPreview] = useState<MediaStream | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [playbackOverrun, setPlaybackOverrun] = useState(false);
   const playback = useRef<LivePlayback | null>(null);
   const playbackProtocol = useRef<StartLiveRequest['protocol']>(null);
   const deferredTruncations = useRef<PlaybackPosition[]>([]);
@@ -116,7 +117,17 @@ export function useLiveSession(transport: LiveTransport) {
       }
       eventSequence.current = event.sequence;
       if (event.type === 'outputAudio' && connected.current) {
-        try { playback.current?.play(event.itemId, event.contentIndex, event.data); }
+        try {
+          const cutoffs = playback.current?.play(event.itemId, event.contentIndex, event.data);
+          if (cutoffs) {
+            setPlaybackOverrun(true);
+            for (const position of cutoffs) {
+              void transport.truncatePlayback?.(event.sessionId, { ...position, playbackOverrun: true }).catch(err => {
+                if (active.current === event.sessionId) setError(message(err));
+              });
+            }
+          }
+        }
         catch (err) { fail(err); }
       }
       if (event.type === 'playbackInterrupted') interruptPlayback(event.sessionId);
@@ -136,7 +147,7 @@ export function useLiveSession(transport: LiveTransport) {
     if (active.current || starting.current) return;
     starting.current = true;
     const mine = ++generation.current;
-    setBusy(true); setError(''); setSnapshot(null);
+    setBusy(true); setError(''); setSnapshot(null); setPlaybackOverrun(false);
     let pendingMedia: MediaStream | null = null;
     let pendingScreen: ScreenCapture | null = null;
     try {
@@ -206,5 +217,5 @@ export function useLiveSession(transport: LiveTransport) {
       if (mounted.current) setBusy(false);
     } catch (err) { pendingScreen?.stop(); pendingMedia?.getTracks().forEach(track => track.stop()); if (generation.current === mine) fail(err); }
   }, [transport, fail, stop]);
-  return { snapshot, setSnapshot, busy, error, setError, preview, start, stop, reconnecting, speaking, active: busy || Boolean(snapshot && !liveEnded(snapshot.phase)) };
+  return { snapshot, setSnapshot, busy, error, setError, preview, start, stop, reconnecting, speaking, playbackOverrun, active: busy || Boolean(snapshot && !liveEnded(snapshot.phase)) };
 }

@@ -85,6 +85,21 @@ test('desktop voice conversation plays PCM and truncates only the heard part on 
   expect(position.audioEndMs).toBeLessThan(2000);
   await emitOutput();
   await expect(page.getByText('Speaking', {exact:true})).toHaveCount(0);
+  // A fast model can generate more than the device can play. Keep the microphone
+  // and session, report the heard position once, and allow the next item to speak.
+  const audioBefore = (await state(page)).audio;
+  await page.evaluate(() => {
+    const emit = (window as any).__emitLive;
+    const data = btoa('\0'.repeat(96_000));
+    for (let i = 0; i < 25; i++) emit({type:'outputAudio', itemId:'long-answer', contentIndex:0, data});
+  });
+  await expect(page.getByRole('status').filter({hasText:'Playback stopped partway'})).toBeVisible();
+  await expect(page.getByText('Speaking', {exact:true})).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__truncatedPlayback)).toMatchObject({sessionId:'live-1', itemId:'long-answer', contentIndex:0, playbackOverrun:true});
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(audioBefore);
+  expect((await state(page)).stopped).toBe(0);
+  await page.evaluate(() => (window as any).__emitLive({type:'outputAudio', itemId:'next-answer', contentIndex:0, data:btoa('\0'.repeat(96_000))}));
+  await expect(page.getByText('Speaking', {exact:true})).toBeVisible();
   await page.getByRole('button', {name:'Stop capture'}).click();
 });
 

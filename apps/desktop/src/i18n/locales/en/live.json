@@ -1,4 +1,5 @@
 {
+  "playbackOverrun": "Playback stopped partway through a reply because audio arrived faster than it could play. You can keep talking. The transcript may include words you did not hear.",
   "replies": "Replies",
   "voiceConversation": "Voice conversation",
   "voiceConversationHint": "Speak to the model and hear its reply. Speak again to interrupt.",
