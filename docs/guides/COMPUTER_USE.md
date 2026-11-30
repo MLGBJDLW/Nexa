@@ -309,6 +309,13 @@ pixels. Read the native frame dimensions in the observation when choosing a
 region. Subsequent pointer input uses the overview's coordinate space or an
 observed element ID.
 
+For a custom-drawn interface, add `"include_visual_text": true` to a window
+observation. Nexa reads visible labels with the local OCR models configured in
+Settings. When a detail crop is present, it reads that crop at native resolution.
+Each text box uses `captured_image_pixels` in the overview, so its position can
+be compared directly with the screenshot. Recognized text is a visual hint.
+Input still requires a fresh observation and a verified target.
+
 Within a running turn, the three most recent screen observation rounds keep
 their full images. Older rounds retain their action receipts. File evidence
 and images attached by the user remain available.

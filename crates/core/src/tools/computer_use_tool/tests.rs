@@ -174,6 +174,38 @@ fn wait_capture_fixture(level: u8) -> CapturedWindow {
     }
 }
 
+#[cfg(feature = "ocr")]
+#[test]
+#[ignore = "requires installed local OCR models and a PNG containing NEXA_OCR_EXPECTED_TEXT"]
+fn local_screen_ocr_reads_fixture_labels_and_boxes() {
+    let png = std::fs::read(std::env::var("NEXA_OCR_FIXTURE").expect("PNG path")).unwrap();
+    let image = image::load_from_memory(&png).unwrap();
+    let mut capture = wait_capture_fixture(0);
+    capture.png = png;
+    capture.native_image_width = image.width();
+    capture.image_width = image.width();
+    capture.native_image_height = image.height();
+    capture.image_height = image.height();
+    let config = crate::ocr::OcrConfig {
+        model_path: std::env::var("NEXA_OCR_MODELS").unwrap_or_default(),
+        ..Default::default()
+    };
+    let hints = visual_text::recognize(&capture, Ok(config), 50);
+    let expected = std::env::var("NEXA_OCR_EXPECTED_TEXT")
+        .expect("visible label")
+        .to_lowercase();
+    assert_eq!(hints["status"], "ready", "{hints}");
+    assert!(
+        hints["regions"].as_array().unwrap().iter().any(|row| {
+            row["text"]
+                .as_str()
+                .is_some_and(|label| label.to_lowercase().contains(&expected))
+                && row["bounds"]["width"].as_u64().is_some_and(|w| w > 0)
+        }),
+        "{hints}"
+    );
+}
+
 fn wait_observed_fixture() -> ObservedWindow {
     let mut capture = wait_capture_fixture(0);
     capture.snapshot.input_epoch = super::super::computer_input::window_epoch(capture.snapshot.id);
