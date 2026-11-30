@@ -20,7 +20,7 @@ export function LocalChat({ settings, presentation, overlayDraft = '', onOverlay
   const label = t('remote.mobilePhone');
   const client = useMemo(() => new LocalClient(), [identity, label]);
   useEffect(() => { void client.start(); return () => client.close(); }, [client]);
-  return <RemotePreviewProvider client={client}><UserMarkdownImage.Provider value={PhoneFieldPhoto}><RemoteChat client={client} mobile={{ ...presentation, onReplyRead: markReplyRead }} initialDraft={overlayDraft || example} onDraftConsumed={() => { setExample(''); onOverlayDraftConsumed?.(); }} emptyState={
+  return <RemotePreviewProvider client={client} pocketOriginals><UserMarkdownImage.Provider value={PhoneFieldPhoto}><RemoteChat client={client} mobile={{ ...presentation, onReplyRead: markReplyRead }} initialDraft={overlayDraft || example} onDraftConsumed={() => { setExample(''); onOverlayDraftConsumed?.(); }} emptyState={
     <div className="mobile-empty"><div className="mobile-brand"><Logo size={44}/></div><h2>{t('remote.mobilePhoneTitle')}</h2>{settings ? <button className="mobile-example" onClick={() => setExample(t('remote.mobileExample'))}>{t('remote.mobileExample')}<ArrowUpRight size={16}/></button> : <button className="mobile-example" onClick={presentation.onConfigure}>{t('remote.mobileConfigure')}<ArrowUpRight size={16}/></button>}</div>
   }/></UserMarkdownImage.Provider></RemotePreviewProvider>;
 }

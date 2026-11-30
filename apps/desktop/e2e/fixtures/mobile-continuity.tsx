@@ -1,6 +1,7 @@
 import { WorkspaceSheet } from '../../../mobile/src/WorkspaceSheet';
 import { LocalChat } from '../../../mobile/src/LocalChat';
 import { mockIPC } from '@tauri-apps/api/mocks';
+import { emit as emitNative } from '@tauri-apps/api/event';
 import { createRoot } from 'react-dom/client';
 import { applyTheme, getInitialTheme } from '../../src/lib/theme';
 import { I18nProvider } from '../../src/i18n';
@@ -13,12 +14,41 @@ export function renderMobileContinuity() {
   localStorage.setItem('nexa-locale', params.get('locale') ?? 'en');
   if(params.has('working-set')){
     let stored=false;
-    mockIPC((cmd,args)=>{
-      const input=args as {action?:string;request?:{action:string};params?:{request?:{action:string}}};
+    let access: 'available' | 'protected' | 'unavailable' = 'available';
+    const media = params.get('working-set') === 'image';
+    const path = 'pocket://fixture-citation/' + (media ? 'field.png' : 'field.txt');
+    const calls: {action?:string;relativePath?:string;expectedHash?:string}[] = [];
+    let pause = false;
+    let release: (()=>void) | undefined;
+    (window as any).__POCKET__ = {
+      calls, hold:() => { pause = true; }, pending:() => !!release, release:() => release?.(),
+      revise:async (status: typeof access) => { access=status; stored=false; await emitNative('privacy:revoked',{revision:status}); },
+    };
+    mockIPC(async (cmd,args)=>{
+      const input=args as {action?:string;relativePath?:string;expectedHash?:string;request?:{action:string;query?:string};params?:{request?:{action:string}}};
       const action=input.request?.action??input.params?.request?.action;
       if(cmd==='mobile_workspace'&&action==='savePack'){stored=true;return null;}
       if(cmd==='mobile_workspace'&&action==='listPacks')return stored?[{host:'pc',id:'set',title:'Notebook',count:1}]:[];
-      if(cmd==='mobile_workspace'&&action==='offline')return stored?[{id:1,title:'Field report',path:'Inbox/field.txt',content:'Amber sandstone',reference:{documentHash:'hash'}}]:[];
+      if(cmd==='mobile_workspace'&&action==='offline') {
+        const content=access==='available'?'Amber sandstone':'Permitted passage';
+        return stored && (!input.request?.query || content.includes(input.request.query)) ? [{
+          id:1,title:'Field report',originalStatus:access,
+          path:access==='available'?path:access==='unavailable'?'Inbox/legacy.txt':null,content,
+          reference:{documentHash:'hash',locator:media?{kind:'unknown'}:{kind:'text',lineStart:1,lineEnd:1}},
+        }]:[];
+      }
+      if(cmd==='mobile_files'){
+        if(input.action==='list')return [];
+        calls.push({...input});
+        if(access!=='available' || input.relativePath!==path)throw new Error('The offline original was revoked.');
+        if(input.action==='preview')return {path,displayName:media?'field.png':'field.txt',kind:media?'image':'text',
+          extension:media?'.png':'.txt',content:media?null:'Private document body',hash:'hash'};
+        if(input.action==='data'){
+          if(input.expectedHash!=='hash')throw new Error('Expected a verified revision.');
+          if(pause)await new Promise<void>(resolve=>{release=resolve;});
+          return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+        }
+      }
       if(cmd==='mobile_remote'&&action==='offers')return stored?[]:[{id:'offer',title:'Notebook'}];
       if(cmd==='mobile_remote'&&action==='projects')return {projects:[],memberships:{}};
       if(cmd==='mobile_local'||(cmd==='mobile_remote'&&!action))return {items:[],nextCursor:null};

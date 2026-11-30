@@ -3,8 +3,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use nexa_core::{evidence_collections::EvidenceCollection, portable_workspace as portable};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::Path};
-use tauri::{AppHandle, State};
+use std::{collections::HashSet, path::Path};
+use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -145,14 +145,13 @@ async fn fetch_parts(
     }
     Ok(stage)
 }
-async fn download_original(
+async fn fetch_original(
     app: &AppHandle,
     host: &str,
-    root: &Path,
+    private: &Path,
     path: &str,
     hash: &str,
-) -> Result<String, String> {
-    let private = root.parent().ok_or("Private workspace unavailable.")?;
+) -> Result<portable::OriginalStage, String> {
     let (stage, received) = fetch_payload(
         app,
         host,
@@ -166,6 +165,17 @@ async fn download_original(
     if received != hash {
         return Err("Original document hash mismatch.".into());
     }
+    Ok(stage)
+}
+async fn download_original(
+    app: &AppHandle,
+    host: &str,
+    root: &Path,
+    path: &str,
+    hash: &str,
+) -> Result<String, String> {
+    let private = root.parent().ok_or("Private workspace unavailable.")?;
+    let stage = fetch_original(app, host, private, path, hash).await?;
     let path = path
         .rsplit(['/', '\\'])
         .next()
@@ -177,6 +187,53 @@ async fn download_original(
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
+}
+
+pub(crate) async fn preview_original(
+    runtime: &crate::LocalRuntime,
+    private: &Path,
+    address: &str,
+    options: crate::file_preview::ReadOptions<'_>,
+) -> Result<Value, String> {
+    let leaf = address
+        .rsplit('/')
+        .next()
+        .ok_or("Invalid evidence original.")?;
+    let target = address.to_owned();
+    let directory = private.to_owned();
+    let (file, revision) = runtime
+        .db_executor
+        .read(move |db| {
+            Ok((
+                portable::open_pocket_original(db, &target, &directory)?,
+                db.privacy_revision()?,
+            ))
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .value;
+    let preview = crate::file_preview::read_open(
+        tokio::fs::File::from_std(file),
+        Path::new(leaf),
+        address,
+        options,
+    )
+    .await?;
+    // A large document can finish parsing after a pack removal or privacy edit.
+    let target = address.to_owned();
+    let allowed = runtime
+        .db_executor
+        .read(move |db| {
+            Ok(db.privacy_revision()? == revision
+                && portable::pocket_original_available(db, &target)?)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .value;
+    if !allowed {
+        return Err("The offline original was revoked.".into());
+    }
+    Ok(preview)
 }
 async fn upload_file(
     app: &AppHandle,
@@ -243,10 +300,8 @@ pub(crate) async fn mobile_workspace(
                 }
             };
             let mut cursor = 0;
-            let mut originals = HashMap::new();
-            let mut stage =
-                portable::PackStage::new(root.parent().ok_or("Private workspace unavailable.")?)
-                    .map_err(|e| e.to_string())?;
+            let mut originals = HashSet::new();
+            let mut stage = portable::PackStage::new(&directory).map_err(|e| e.to_string())?;
             let summary = loop {
                 let page = exchange(
                     &app,
@@ -259,15 +314,18 @@ pub(crate) async fn mobile_workspace(
                     serde_json::from_value(page).map_err(|e| e.to_string())?;
                 for item in collection.items {
                     let hash = item.reference.document_hash.clone();
-                    let original = if let Some(original) = originals.get(&hash) {
-                        String::clone(original)
-                    } else {
-                        let saved =
-                            download_original(&app, &host_id, &root, &item.path, &hash).await?;
-                        originals.insert(hash, saved.clone());
-                        saved
-                    };
-                    stage.push(&item, &original).map_err(|e| e.to_string())?;
+                    if originals.insert(hash.clone()) {
+                        let original =
+                            fetch_original(&app, &host_id, &directory, &item.path, &hash).await?;
+                        stage = tokio::task::spawn_blocking(move || {
+                            stage.add_original(&hash, original.seal(&hash)?)?;
+                            Ok::<_, nexa_core::error::CoreError>(stage)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())?;
+                    }
+                    stage.push(&item).map_err(|e| e.to_string())?;
                 }
                 match next {
                     None => break collection.summary,
@@ -279,6 +337,7 @@ pub(crate) async fn mobile_workspace(
             db.write(move |db| stage.install(db, &host, &summary))
                 .await
                 .map_err(|e| e.to_string())?;
+            let _ = app.emit("mobile:pocket-changed", ());
             exchange(&app, &host_id, json!({"action":"acknowledge","id":offer})).await?;
         }
         Request::PendingAssets => {
@@ -299,6 +358,7 @@ pub(crate) async fn mobile_workspace(
             db.write(move |db| portable::remove_pack(db, &host, &id))
                 .await
                 .map_err(|e| e.to_string())?;
+            let _ = app.emit("mobile:pocket-changed", ());
         }
         Request::Offline { query, offset } => {
             return db
@@ -401,16 +461,26 @@ pub(crate) async fn mobile_workspace(
                 .map(|v| json!(v));
         }
         Request::DecideAsset { id, accept } => {
-            let appearance = db
+            let (decision, privacy_change) = db
                 .write(move |db| {
-                    portable::decide_asset(db, &id, accept, None, &store)?;
-                    db.load_appearance_registry()
+                    let previous = db.privacy_revision()?;
+                    let decision = portable::decide_asset(db, &id, accept, None, &store);
+                    let revision = db.privacy_revision()?;
+                    Ok((decision, (revision != previous).then_some(revision)))
                 })
                 .await
                 .map_err(|e| e.to_string())?
                 .value;
+            if let Some(revision) = privacy_change {
+                let _ = app.emit("privacy:revoked", json!({"revision":revision}));
+            }
+            decision.map_err(|e| e.to_string())?;
             if accept {
-                use tauri::Emitter;
+                let appearance = db
+                    .read(|db| db.load_appearance_registry())
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .value;
                 let _ = app.emit("appearance://changed", appearance);
             }
         }

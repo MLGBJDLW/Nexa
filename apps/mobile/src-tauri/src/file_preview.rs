@@ -35,13 +35,6 @@ pub struct ReadOptions<'a> {
 }
 
 pub async fn read(root: &Path, requested: &str, options: ReadOptions<'_>) -> Result<Value, String> {
-    let ReadOptions {
-        data,
-        verify_hash,
-        start_line,
-        focus_slide,
-        expected_hash,
-    } = options;
     let root = tokio::fs::canonicalize(root)
         .await
         .map_err(|error| error.to_string())?;
@@ -54,6 +47,24 @@ pub async fn read(root: &Path, requested: &str, options: ReadOptions<'_>) -> Res
     let file = tokio::fs::File::open(&path)
         .await
         .map_err(|error| error.to_string())?;
+    read_open(file, &path, &path.to_string_lossy(), options).await
+}
+
+// Private evidence passes an already authorized anonymous file. Its virtual
+// address is returned to the reader for subsequent data requests.
+pub async fn read_open(
+    file: tokio::fs::File,
+    path: &Path,
+    address: &str,
+    options: ReadOptions<'_>,
+) -> Result<Value, String> {
+    let ReadOptions {
+        data,
+        verify_hash,
+        start_line,
+        focus_slide,
+        expected_hash,
+    } = options;
     let metadata = file.metadata().await.map_err(|error| error.to_string())?;
     if !metadata.is_file() {
         return Err("Choose a regular file.".into());
@@ -63,7 +74,7 @@ pub async fn read(root: &Path, requested: &str, options: ReadOptions<'_>) -> Res
         .and_then(|value| value.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let detected = nexa_core::parse::detect_mime_type(&path);
+    let detected = nexa_core::parse::detect_mime_type(path);
     let (kind, mime) = match extension.as_str() {
         "png" => ("image", "image/png"),
         "jpg" | "jpeg" => ("image", "image/jpeg"),
@@ -166,7 +177,7 @@ pub async fn read(root: &Path, requested: &str, options: ReadOptions<'_>) -> Res
             return Err("This file contains binary data.".into());
         }
         Some(
-            nexa_core::parse::decode_text_bytes(&window.bytes, &path)
+            nexa_core::parse::decode_text_bytes(&window.bytes, path)
                 .map_err(|err| err.to_string())?,
         )
     } else {
@@ -186,7 +197,7 @@ pub async fn read(root: &Path, requested: &str, options: ReadOptions<'_>) -> Res
     };
     let line_count = content.as_deref().map_or(0, |text| text.lines().count());
     Ok(
-        json!({"path":path,"displayName":path.file_name().unwrap().to_string_lossy(),
+        json!({"path":address,"displayName":path.file_name().unwrap().to_string_lossy(),
         "sourceId":null,"sourceName":"Phone","extension":format!(".{extension}"),"mimeType":mime,"kind":kind,
         "content":content,"structuredPreview":structured_preview,"warning":warning,"editable":false,"agentEditAllowed":false,"sizeBytes":metadata.len(),"hash":hash,
         "lineCount":line_count,"firstLine":first_line,"truncated":truncated}),
@@ -196,6 +207,98 @@ pub async fn read(root: &Path, requested: &str, options: ReadOptions<'_>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn private_pack_preview_returns_virtual_address_and_checks_current_phone_policy() {
+        use nexa_core::{
+            evidence_collections::{CollectedEvidence, CollectionSummary},
+            portable_workspace as packs,
+            privacy::RedactRule,
+        };
+        use std::io::{Seek, Write};
+        use uuid::Uuid;
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = crate::LocalRuntime::open(dir.path().to_owned())
+            .await
+            .unwrap();
+        let passage = "Field observation";
+        let bytes = b"Field observation\nConfidential annex";
+        let digest = blake3::hash(bytes).to_hex().to_string();
+        let item: CollectedEvidence = serde_json::from_value(json!({
+            "title":"Field report","content":passage,"path":"reports/field.txt","assessment":"unreviewed",
+            "reference":{"sourceId":Uuid::new_v4(),"documentId":Uuid::new_v4(),"blockId":Uuid::new_v4(),
+                "revision":"edition-1","documentHash":digest,"contentHash":blake3::hash(passage.as_bytes()).to_hex().to_string(),
+                "extractionMethod":"text","status":"current","locator":{"kind":"text","byteStart":0,"byteEnd":17,"lineStart":1,"lineEnd":1}}
+        })).unwrap();
+        let save = || {
+            let mut original = tempfile::tempfile_in(dir.path()).unwrap();
+            original.write_all(bytes).unwrap();
+            original.rewind().unwrap();
+            let mut stage = packs::PackStage::new(dir.path()).unwrap();
+            stage.add_original(&digest, original).unwrap();
+            stage.push(&item).unwrap();
+            stage
+                .install(
+                    &runtime.db,
+                    "paired",
+                    &CollectionSummary {
+                        id: "notebook".into(),
+                        title: "Notebook".into(),
+                    },
+                )
+                .unwrap();
+        };
+        save();
+        let rows = packs::pocket_search(&runtime.db, passage, 0).unwrap();
+        let address = rows[0]["path"].as_str().unwrap();
+        let preview = crate::portable::preview_original(
+            &runtime,
+            dir.path(),
+            address,
+            ReadOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(preview["path"], address);
+        assert_eq!(preview["displayName"], "field.txt");
+        assert_eq!(preview["content"], "Field observation\nConfidential annex");
+        assert!(!runtime
+            .workspace_dir()
+            .join("Inbox")
+            .join(format!("{digest}-field.txt"))
+            .exists());
+        let mut policy = runtime.db.load_privacy_config().unwrap();
+        policy.enabled = true;
+        policy.redact_patterns.push(RedactRule {
+            name: "private annex".into(),
+            pattern: "Confidential annex".into(),
+            replacement: "[private]".into(),
+        });
+        runtime.db.save_privacy_config(&policy).unwrap();
+        assert!(packs::pocket_search(&runtime.db, passage, 0)
+            .unwrap()
+            .is_empty());
+        assert!(packs::pocket_packs(&runtime.db)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty());
+        save();
+        let remaining = packs::pocket_search(&runtime.db, passage, 0).unwrap();
+        assert_eq!(remaining[0]["originalStatus"], "protected");
+        assert!(remaining[0]["path"].is_null());
+        assert!(crate::portable::preview_original(
+            &runtime,
+            dir.path(),
+            address,
+            ReadOptions {
+                data: true,
+                ..Default::default()
+            }
+        )
+        .await
+        .is_err());
+    }
 
     fn office_package(parts: &[(&str, &str)]) -> Vec<u8> {
         use std::io::Write;

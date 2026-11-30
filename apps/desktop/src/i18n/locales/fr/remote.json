@@ -1,4 +1,9 @@
 {
+  "pocketRefreshHint": "L’ajout d’un chemin exclu ou la modification d’une règle de masquage active supprime les anciens lots hors ligne. Enregistrez à nouveau la collection depuis l’ordinateur associé pour lire les passages autorisés.",
+  "pocketPackProtected": "Les règles de confidentialité de ce téléphone excluent tous les passages de la collection.",
+  "pocketOriginalProtected": "Original protégé par les règles de confidentialité",
+  "pocketOriginalProtectionReason": "Les règles de masquage de ce téléphone protègent l’original. Vous pouvez lire le passage autorisé et sa référence. Un fichier Office ou PDF peut contenir des informations protégées en dehors du passage.",
+  "pocketOriginalUnavailable": "L’original est indisponible. Le passage enregistré et sa référence restent accessibles.",
   "workingSets": "Dossiers de travail",
   "workspaceGrant": "Partager les projets, les sources et les fichiers choisis de l’ordinateur avec ce téléphone",
   "importDocument": "Importer des fichiers",

@@ -18,6 +18,7 @@ import type {
   ChatProjectStore,
 } from '../../desktop/src/features/remote/useMobileChatProjects';
 import type { EvidenceRef } from '../../desktop/src/types/evidence';
+import { evidenceLocationLabel } from '../../desktop/src/lib/evidenceLocation';
 import { hostLabel, type NativeHost } from './nativeClient';
 import { LocalClient } from './localClient';
 
@@ -33,7 +34,8 @@ type RecordCard = {
 type OfflineCard = {
   id: number;
   title: string;
-  path: string;
+  path: string | null;
+  originalStatus: 'available' | 'protected' | 'unavailable';
   content: string;
   reference: EvidenceRef;
 };
@@ -84,7 +86,30 @@ export function WorkspaceSheet({
   const [host, setHost] = useState(
     hosts.find((h) => h.id === initialHost && sharesWorkspace(h))?.id || '',
   );
-  const localClient = useMemo(() => new LocalClient(), []);
+  const client = useMemo(() => new LocalClient(), []);
+  const [pocketRevision, setPocketRevision] = useState(0);
+  const [policyRevision, setPolicyRevision] = useState(0);
+  useEffect(() => {
+    let active = true;
+    const reloadPocket = () => { if (active) setPocketRevision(value => value + 1); };
+    const revoke = () => {
+      if (active) setPolicyRevision(value => value + 1);
+      reloadPocket();
+    };
+    const foreground = () => { if (!document.hidden) reloadPocket(); };
+    const listeners = [
+      listen('privacy:revoked', revoke),
+      listen('mobile:pocket-changed', reloadPocket),
+    ];
+    // Recheck the current policy after both subscriptions are ready.
+    void Promise.all(listeners).then(revoke).catch(reloadPocket);
+    document.addEventListener('visibilitychange', foreground);
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', foreground);
+      for (const pending of listeners) void pending.then(off => off()).catch(() => {});
+    };
+  }, []);
   return (
     <MobileDialog title={t('remote.workingSets')} onClose={onClose}>
       <label>
@@ -102,9 +127,9 @@ export function WorkspaceSheet({
         <p className="mobile-section-hint">{t('remote.workspaceRePair')}</p>
       )}
       {host ? (
-        <Workspace key={host} host={host} />
+        <Workspace key={`${host}:${policyRevision}`} host={host} />
       ) : (
-        <RemotePreviewProvider client={localClient}>
+        <RemotePreviewProvider key={pocketRevision} client={client} pocketOriginals>
           <Pocket />
         </RemotePreviewProvider>
       )}
@@ -154,6 +179,7 @@ function Pocket() {
     <section className="mobile-settings-section">
       <h3>{t('remote.offlineEvidence')}</h3>
       <p>{t('remote.workspaceOfflineHint')}</p>
+      {!packs.length && <p className="mobile-section-hint">{t('remote.pocketRefreshHint')}</p>}
       {packs.map((pack) => (
         <div className="flex justify-between gap-2" key={pack.host + pack.id}>
           <span>
@@ -191,10 +217,10 @@ function Pocket() {
       )}
       {results.map((item) => (
         <article key={item.id}>
-          <button
+          {item.originalStatus === 'available' && item.path?.startsWith('pocket://') ? <button
             className="mobile-drawer-new"
             onClick={() =>
-              openFilePreview(item.path, {
+              openFilePreview(item.path!, {
                 locator: item.reference.locator,
                 expectedHash: item.reference.documentHash,
                 focusText: item.content,
@@ -202,8 +228,12 @@ function Pocket() {
             }
           >
             {item.title}
-          </button>
+          </button> : <strong>{item.title}</strong>}
+          {item.reference.locator && <p className="mobile-section-hint">{evidenceLocationLabel(item.reference.locator, t)}</p>}
           <p>{item.content}</p>
+          {item.originalStatus === 'protected' ? <details><summary>{t('remote.pocketOriginalProtected')}</summary>
+            <p>{t('remote.pocketOriginalProtectionReason')}</p></details>
+            : (!item.path?.startsWith('pocket://') || item.originalStatus !== 'available') && <p className="mobile-section-hint">{t('remote.pocketOriginalUnavailable')}</p>}
         </article>
       ))}
       {page > 0 && (

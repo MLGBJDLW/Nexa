@@ -1,4 +1,9 @@
 {
+  "pocketRefreshHint": "Adicionar uma exclusão de caminho ou alterar uma regra de ocultação ativa remove os pacotes offline anteriores. Salve a coleção novamente a partir do computador pareado para ler os trechos permitidos.",
+  "pocketPackProtected": "As regras de privacidade deste telefone excluem todos os trechos da coleção.",
+  "pocketOriginalProtected": "Original protegido pelas regras de privacidade",
+  "pocketOriginalProtectionReason": "As regras de ocultação deste telefone protegem o original. Você pode ler o trecho permitido e a referência. Documentos do Office e PDFs podem conter informações protegidas fora do trecho.",
+  "pocketOriginalUnavailable": "O original está indisponível. O trecho salvo e a referência continuam disponíveis.",
   "workingSets": "Conjuntos de trabalho",
   "workspaceGrant": "Compartilhar projetos, fontes e arquivos selecionados do computador com este telefone",
   "importDocument": "Importar arquivos",

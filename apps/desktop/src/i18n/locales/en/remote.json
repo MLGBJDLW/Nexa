@@ -1,4 +1,9 @@
 {
+  "pocketRefreshHint": "Adding a path exclusion or changing an active redaction rule removes earlier offline packs. Save the collection again from the paired computer to read the permitted passages.",
+  "pocketPackProtected": "This phone’s privacy rules exclude every passage in this collection.",
+  "pocketOriginalProtected": "Original protected by privacy rules",
+  "pocketOriginalProtectionReason": "This phone’s redaction rules protect the original. You can read the permitted passage and its citation here. An Office document or PDF can contain protected content outside the passage.",
+  "pocketOriginalUnavailable": "The original is unavailable. The saved passage and citation are still available.",
   "workingSets": "Working sets",
   "workspaceGrant": "Share desktop projects, sources, and selected files with this phone",
   "importDocument": "Import files",

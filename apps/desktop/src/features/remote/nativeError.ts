@@ -20,6 +20,9 @@ export function nativeErrorDetail(value: unknown): string {
 // Android plugins and older paired desktops also return prose instead of error codes.
 // Match the recovery action before a more general transport or permission failure.
 const messages: ReadonlyArray<readonly [RegExp, TranslationKey]> = [
+  [/no evidence in this pack is available under the phone's privacy settings/i, 'remote.pocketPackProtected'],
+  [/offline evidence originals are only available in the protected preview/i, 'remote.pocketOriginalProtected'],
+  [/offline original was revoked|offline original is no longer available/i, 'nativeError.refresh'],
   [/outcome_unknown|input delivery is uncertain|never repeat an uncertain|do not repeat an uncertain/i, 'nativeError.uncertainInput'],
   [/128 MiB import limit/i, 'nativeError.importLimit'],
   [/hash mismatch|source changed after|file (?:has )?changed|evidence text changed/i, 'nativeError.changed'],

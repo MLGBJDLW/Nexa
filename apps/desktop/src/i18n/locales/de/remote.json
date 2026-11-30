@@ -1,4 +1,9 @@
 {
+  "pocketRefreshHint": "Eine neue Pfadausnahme oder eine Änderung einer aktiven Schwärzungsregel entfernt bisherige Offline-Pakete. Speichern Sie die Sammlung erneut vom gekoppelten Computer, um die freigegebenen Passagen zu lesen.",
+  "pocketPackProtected": "Die Datenschutzregeln dieses Geräts schließen alle Passagen dieser Sammlung aus.",
+  "pocketOriginalProtected": "Original durch Datenschutzregeln geschützt",
+  "pocketOriginalProtectionReason": "Die Schwärzungsregeln dieses Geräts schützen das Original. Die freigegebene Passage und ihre Quellenangabe bleiben lesbar. Office- und PDF-Dateien können an anderer Stelle geschützte Inhalte enthalten.",
+  "pocketOriginalUnavailable": "Das Original ist nicht verfügbar. Die gespeicherte Passage und ihre Quellenangabe bleiben lesbar.",
   "workingSets": "Arbeitsmappen",
   "workspaceGrant": "Desktopprojekte, Quellen und ausgewählte Dateien für dieses Handy freigeben",
   "importDocument": "Dateien importieren",

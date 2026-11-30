@@ -981,6 +981,15 @@ async fn mobile_files(
     expected_hash: Option<String>,
 ) -> Result<Value, String> {
     let state = runtime.get(&app).await?;
+    if relative_path
+        .as_deref()
+        .is_some_and(|path| path.starts_with("pocket://"))
+        && !matches!(action.as_str(), "preview" | "data")
+    {
+        return Err(
+            "Offline evidence originals are only available in the protected preview.".into(),
+        );
+    }
     match action.as_str() {
         "saveNote" | "savePhoto" => {
             let name = relative_path.ok_or("Missing capture name.")?;
@@ -1041,18 +1050,19 @@ async fn mobile_files(
                 .map(|paths| json!(paths))
         }
         "preview" | "data" => {
-            file_preview::read(
-                &state.workspace_dir(),
-                relative_path.as_deref().ok_or("Choose a file")?,
-                file_preview::ReadOptions {
-                    data: action == "data",
-                    verify_hash: verify_content_hash.unwrap_or(false),
-                    start_line,
-                    focus_slide,
-                    expected_hash: expected_hash.as_deref(),
-                },
-            )
-            .await
+            let path = relative_path.as_deref().ok_or("Choose a file")?;
+            let options = file_preview::ReadOptions {
+                data: action == "data",
+                verify_hash: verify_content_hash.unwrap_or(false),
+                start_line,
+                focus_slide,
+                expected_hash: expected_hash.as_deref(),
+            };
+            if path.starts_with("pocket://") {
+                let private = app.path().app_data_dir().map_err(|e| e.to_string())?;
+                return portable::preview_original(state, &private, path, options).await;
+            }
+            file_preview::read(&state.workspace_dir(), path, options).await
         }
         "entries" | "list" | "delete" => {
             let db = state.db.clone();

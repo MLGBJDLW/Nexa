@@ -166,6 +166,13 @@ impl LocalRuntime {
         let db = Database::new(directory.join("nexa-mobile.db")).map_err(err)?;
         db.initialize_phone_chat_projects().map_err(err)?;
         let db_executor = DatabaseExecutor::new(db.clone(), 64).map_err(err)?;
+        let legacy_workspace = workspace_dir.clone();
+        db_executor
+            .write(move |db| {
+                nexa_core::portable_workspace::migrate_pocket_originals(db, &legacy_workspace)
+            })
+            .await
+            .map_err(err)?;
         let outboxes = AgentRunEventOutboxes::new(db_executor.clone(), Arc::new(Delivery));
         // Never replay a possibly completed phone action after process death.
         outboxes

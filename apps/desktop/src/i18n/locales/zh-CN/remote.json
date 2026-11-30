@@ -1,4 +1,9 @@
 {
+  "pocketRefreshHint": "新增路径排除项或更改生效的脱敏规则后，本机会撤销之前的离线包。请从已配对的电脑重新保存集合，以阅读允许显示的片段。",
+  "pocketPackProtected": "本机隐私规则已排除此集合中的所有片段。",
+  "pocketOriginalProtected": "隐私规则已保护原件",
+  "pocketOriginalProtectionReason": "本机的脱敏规则已限制查看原件。你仍可阅读允许显示的片段及其出处。Office 或 PDF 文档的其他部分也可能包含受保护的信息。",
+  "pocketOriginalUnavailable": "原件不可用。你仍可阅读已保存的片段及其出处。",
   "workingSets": "工作集",
   "workspaceGrant": "允许此手机访问电脑项目、来源和选定的文件",
   "importDocument": "导入文件",

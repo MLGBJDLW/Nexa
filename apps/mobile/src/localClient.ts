@@ -34,6 +34,8 @@ export class LocalClient implements RemoteChatClient {
       listen<{ conversationId: string; event: AgentRunEvent }>('mobile:run', ({ payload }) => this.emit({ event:'agent://run-event',payload:{ conversationId:payload.conversationId,runEvent:payload.event } })),
       listen('mobile:conversations', ({ payload }) => this.emit({ event:'conversations:changed',payload })),
       listen('mobile:refresh', () => this.emit({ event:'connection:resync',payload:{} })),
+      listen('privacy:revoked', () => this.emit({event:'privacy:revoked',payload:{}})),
+      listen('mobile:pocket-changed', () => this.emit({event:'mobile:pocket-changed',payload:{}})),
       listen('mobile:connections', () => { this.models.invalidate(); this.emit({event:'connections:changed',payload:{}}); }),
     ]);
     if (this.closed) subscriptions.forEach(off => off()); else this.unlisteners = subscriptions;

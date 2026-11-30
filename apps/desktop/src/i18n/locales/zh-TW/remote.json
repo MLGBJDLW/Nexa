@@ -1,4 +1,9 @@
 {
+  "pocketRefreshHint": "新增路徑排除項目或變更生效的遮蔽規則後，此手機會撤銷先前的離線資料包。請從已配對的電腦重新儲存集合，以閱讀允許顯示的段落。",
+  "pocketPackProtected": "此手機的隱私規則已排除此集合中的所有段落。",
+  "pocketOriginalProtected": "隱私規則已保護原始檔",
+  "pocketOriginalProtectionReason": "此手機的遮蔽規則已限制檢視原始檔。你仍可閱讀允許顯示的段落及其出處。Office 或 PDF 文件的其他部分也可能含有受保護的資訊。",
+  "pocketOriginalUnavailable": "原始檔無法使用。你仍可閱讀儲存的段落及其出處。",
   "workingSets": "工作集",
   "workspaceGrant": "允許此手機存取電腦專案、來源和選取的檔案",
   "importDocument": "匯入檔案",

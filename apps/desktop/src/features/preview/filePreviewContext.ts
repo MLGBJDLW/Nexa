@@ -8,6 +8,7 @@ export interface HtmlPreviewLease { url: string; release: () => void }
 
 interface FilePreviewContextValue {
   openFilePreview: (path: string, location?: PreviewLocation) => void;
+  pocketOriginals?: boolean;
   openEvidence?: (reference: EvidenceRef) => void;
   loadEvidenceContext?: (reference: EvidenceRef) => Promise<EvidenceContext>;
   loadDocumentOutline?: (reference: EvidenceRef, afterIndex?: number | null) => Promise<DocumentOutline>;

@@ -1,4 +1,9 @@
 {
+  "pocketRefreshHint": "Añadir una exclusión de ruta o modificar una regla de ocultación activa elimina los paquetes sin conexión anteriores. Guarda de nuevo la colección desde el ordenador vinculado para leer los fragmentos permitidos.",
+  "pocketPackProtected": "Las reglas de privacidad de este teléfono excluyen todos los fragmentos de la colección.",
+  "pocketOriginalProtected": "Original protegido por las reglas de privacidad",
+  "pocketOriginalProtectionReason": "Las reglas de ocultación de este teléfono protegen el original. Puedes leer el fragmento permitido y su referencia. Los documentos de Office y PDF pueden contener información protegida fuera del fragmento.",
+  "pocketOriginalUnavailable": "El original no está disponible. Puedes leer el fragmento guardado y su referencia.",
   "workingSets": "Conjuntos de trabajo",
   "workspaceGrant": "Compartir proyectos, fuentes y archivos seleccionados del equipo con este teléfono",
   "importDocument": "Importar archivos",

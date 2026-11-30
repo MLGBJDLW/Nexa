@@ -3,6 +3,7 @@ import type { Element, Root, RootContent } from 'hast';
 import ReactMarkdown from 'react-markdown';
 import { useStreamingPresentation } from '../../lib/useStreamingPresentation';
 import { markdownProse } from '../../lib/markdownCodeProtection';
+import { useFilePreview } from '../../features/preview/filePreviewContext';
 
 import { useTranslation } from '../../i18n';
 import type { CitationCardData } from '../../lib/citationParser';
@@ -14,6 +15,7 @@ import {
   MarkdownRenderStateProvider,
   markdownComponents,
   markdownRemarkPlugins,
+  pocketRehypePlugins,
   preprocessChatContent,
   rehypePlugins,
 } from './markdownComponents';
@@ -69,6 +71,7 @@ function StreamingTail({ children = '' }: { children?: string }) {
 }
 
 const livePlugins = [...rehypePlugins, rehypeStreamingTail];
+const livePocketPlugins = [...pocketRehypePlugins, rehypeStreamingTail];
 const liveComponents: typeof markdownComponents = { ...markdownComponents, 'nexa-stream-tail': StreamingTail };
 
 const MarkdownDocument = memo(function MarkdownDocument({
@@ -78,6 +81,9 @@ const MarkdownDocument = memo(function MarkdownDocument({
   revealTail,
 }: MarkdownDocumentProps) {
   const { t } = useTranslation();
+  const { pocketOriginals } = useFilePreview();
+  const plugins = pocketOriginals ? pocketRehypePlugins : rehypePlugins;
+  const streamingPlugins = pocketOriginals ? livePocketPlugins : livePlugins;
   const processed = useMemo(
     () => preprocessChatContent(content),
     [content],
@@ -124,7 +130,7 @@ const MarkdownDocument = memo(function MarkdownDocument({
           >
             <ReactMarkdown
               remarkPlugins={markdownRemarkPlugins}
-              rehypePlugins={revealTail ? livePlugins : rehypePlugins}
+              rehypePlugins={revealTail ? streamingPlugins : plugins}
               components={revealTail ? liveComponents : markdownComponents}
               urlTransform={(url) => url}
             >

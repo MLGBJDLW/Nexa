@@ -173,12 +173,62 @@ test('opening an archive preview while a draft file is loading preserves the act
   await expect(page.locator('#remote-composer-options')).toContainText('notes.txt');
 });
 
-test('accepts a desktop pack and searches the phone workspace after leaving the computer', async ({page})=>{
-  await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&working-set');
-  const dialog=page.getByRole('dialog',{name:'Working sets'});
+async function savePackFromComputer(dialog: import('@playwright/test').Locator) {
+  await dialog.locator('select').first().selectOption('pc');
   await dialog.getByRole('button',{name:'Save collection offline · Notebook'}).click();
   await expect(dialog.getByRole('status')).toHaveText('Saved');
   await dialog.locator('select').first().selectOption('');
+}
+
+test('accepts a desktop pack and searches the phone workspace after leaving the computer', async ({page})=>{
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&working-set');
+  const dialog=page.getByRole('dialog',{name:'Working sets'});
+  await savePackFromComputer(dialog);
   await expect(dialog.getByText('Amber sandstone')).toBeVisible();
-  await expect(dialog.getByRole('button',{name:'Field report'})).toBeVisible();
+  await dialog.getByRole('button',{name:'Field report'}).click();
+  const preview = page.getByRole('dialog', {name:'File Preview'});
+  await expect(preview.getByText('Private document body')).toBeVisible();
+  await expect(preview.getByRole('button',{name:'Download'})).toHaveCount(0);
+  await page.evaluate(() => (window as any).__POCKET__.revise('protected'));
+  await expect(preview).toHaveCount(0);
+  await expect(dialog.getByText('Amber sandstone')).toHaveCount(0);
+  await expect(dialog.getByText('Notebook · 1')).toHaveCount(0);
+  await expect(dialog.getByText(/Save the collection again/)).toBeVisible();
+  await savePackFromComputer(dialog);
+  await expect(dialog.getByText('Permitted passage',{exact:true})).toBeVisible();
+  await dialog.getByText('Original protected by privacy rules').click();
+  await expect(dialog.getByText(/Office document or PDF/)).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'Field report'})).toHaveCount(0);
+  await dialog.getByRole('textbox',{name:'Search',exact:true}).fill('Amber');
+  await dialog.getByRole('button',{name:'Search',exact:true}).click();
+  await expect(dialog.getByText('Permitted passage',{exact:true})).toHaveCount(0);
+  await page.evaluate(() => (window as any).__POCKET__.revise('unavailable'));
+  await savePackFromComputer(dialog);
+  await expect(dialog.getByText(/The original is unavailable/)).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'Field report'})).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__POCKET__.calls.map((c:any)=>c.relativePath))).toEqual(['pocket://fixture-citation/field.txt']);
+});
+
+test('privacy clears an open offline image and a late image read cannot restore the preview', async ({page}) => {
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&working-set=image');
+  const dialog=page.getByRole('dialog',{name:'Working sets'});
+  await savePackFromComputer(dialog);
+  const title=dialog.getByRole('button',{name:'Field report'});
+  await title.click();
+  const preview=page.getByRole('dialog',{name:'File Preview'});
+  const image=preview.getByRole('img',{name:'field.png'});
+  await expect.poll(()=>image.evaluate((n:HTMLImageElement)=>n.naturalWidth)).toBe(1);
+  await page.evaluate(()=> (window as any).__POCKET__.revise('protected'));
+  await expect(preview).toHaveCount(0);
+  await expect(page.locator('img[src^="data:image/png"]')).toHaveCount(0);
+  await page.evaluate(()=> (window as any).__POCKET__.revise('available'));
+  await savePackFromComputer(dialog);
+  await page.evaluate(()=> (window as any).__POCKET__.hold());
+  await title.click();
+  await expect.poll(()=>page.evaluate(()=> (window as any).__POCKET__.pending())).toBe(true);
+  await page.evaluate(()=> (window as any).__POCKET__.revise('protected'));
+  await expect(preview).toHaveCount(0);
+  await page.evaluate(()=> (window as any).__POCKET__.release());
+  await expect(dialog.getByText(/Save the collection again/)).toBeVisible();
+  await expect(page.locator('img[src^="data:image/png"]')).toHaveCount(0);
 });
