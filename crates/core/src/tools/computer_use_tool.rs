@@ -1045,6 +1045,8 @@ struct ObserveArgs {
     #[serde(default)]
     app_name: Option<String>,
     #[serde(default)]
+    include_titles: bool,
+    #[serde(default)]
     offset: Option<usize>,
     #[serde(default)]
     include_elements: Option<bool>,
@@ -1511,11 +1513,45 @@ fn parse_observe_args(value: serde_json::Value) -> Result<ObserveArgs, CoreError
             validate_desktop_observation(args).map_err(CoreError::InvalidInput)?;
         }
     }
-    serde_json::from_value(value).map_err(|error| {
+    let args: ObserveArgs = serde_json::from_value(value).map_err(|error| {
         CoreError::InvalidInput(format!(
             "Invalid computer_use observation arguments: {error}"
         ))
-    })
+    })?;
+    if args.include_titles
+        && (!args.action.eq_ignore_ascii_case("list_windows")
+            || (args
+                .app_name
+                .as_deref()
+                .is_none_or(|name| name.trim().is_empty())
+                && args.process_id.unwrap_or(0) == 0
+                && args.window_id.unwrap_or(0) == 0)
+            || args.approval_scope == Some(DesktopApprovalScope::WindowSession))
+    {
+        return Err(CoreError::InvalidInput("To request window titles, use list_windows with an exact app_name, process_id or window_id and action-scoped approval.".into()));
+    }
+    Ok(args)
+}
+
+pub(crate) fn requests_window_titles(args: &serde_json::Value) -> bool {
+    args["include_titles"] == true
+        && args["action"]
+            .as_str()
+            .is_some_and(|action| action.trim().eq_ignore_ascii_case("list_windows"))
+}
+
+fn title_inventory_consent(args: &ObserveArgs) -> String {
+    let mut filters = Vec::new();
+    if let Some(name) = &args.app_name {
+        filters.push(format!("app '{}'", approval_label(name)));
+    }
+    if let Some(pid) = args.process_id {
+        filters.push(format!("process {pid}"));
+    }
+    if let Some(window) = args.window_id {
+        filters.push(format!("window {window}"));
+    }
+    format!("Share the current page of window titles for {} with the configured model provider? Titles can contain document names. This shares titles only.", filters.join(", "))
 }
 
 fn computer_observe_approval_message(
@@ -1529,6 +1565,9 @@ fn computer_observe_approval_message(
         ));
     }
     let action = args.action.trim().to_ascii_lowercase();
+    if args.include_titles {
+        return Ok(Some(title_inventory_consent(args)));
+    }
     if action == "capture_desktop" {
         return Ok(Some(DESKTOP_CAPTURE_CONSENT.into()));
     }
@@ -1560,6 +1599,12 @@ fn computer_observe_persistent_approval_message(
     conversation_id: Option<&str>,
 ) -> Result<Option<String>, CoreError> {
     let action = args.action.trim().to_ascii_lowercase();
+    if args.include_titles {
+        return Ok(Some(
+            "Share a filtered page of Windows window titles with the configured model provider?"
+                .into(),
+        ));
+    }
     if action == "capture_desktop" {
         return Ok(Some(DESKTOP_CAPTURE_CONSENT.into()));
     }
@@ -3584,6 +3629,9 @@ impl Tool for ComputerObserveTool {
     }
 
     fn confirmation_message(&self, args: &serde_json::Value) -> Option<String> {
+        if requests_window_titles(args) {
+            return Some("Share this filtered page of Windows window titles with the configured model provider?".into());
+        }
         if args
             .get("action")
             .and_then(serde_json::Value::as_str)
@@ -3675,6 +3723,7 @@ impl Tool for ComputerObserveTool {
                                 "expiresInSeconds": OBSERVATION_TTL.as_secs(),
                     "inputValidity": "live_target_revalidation"
                             });
+                    let allowed_titles = captured_inventory_titles(conversation_id, &windows);
                     let llm_windows = windows
                         .iter()
                         .map(|window| {
@@ -3688,7 +3737,11 @@ impl Tool for ComputerObserveTool {
                                 "maximized": window.maximized,
                                 "focused": window.focused,
                                 "observationOnly": window.observation_only
-                            })
+                            });
+                            if args.include_titles || allowed_titles.contains(&window.id) {
+                                entry["untrustedTitle"] = serde_json::json!(window.title);
+                            }
+                            entry
                         })
                         .collect::<Vec<_>>();
                     let llm_data = serde_json::json!({
@@ -3698,7 +3751,7 @@ impl Tool for ComputerObserveTool {
                                 "windowCoverage": coverage,
                                 "matched": matched,
                                 "timedOut": wait && !matched,
-                                "titlesWithheldUntilCaptureConsent": true,
+                                "titlesWithheldUntilCaptureConsent": !args.include_titles,
                                 "observationPending": true,
                                 "expiresInSeconds": OBSERVATION_TTL.as_secs(),
                     "inputValidity": "live_target_revalidation"
@@ -3755,7 +3808,6 @@ impl Tool for ComputerObserveTool {
                         });
                         Ok((capture, hints))
                     })
-                    let allowed_titles = captured_inventory_titles(conversation_id, &windows);
                     .await
                     {
                         Ok(capture) => capture,
@@ -3834,11 +3886,7 @@ impl Tool for ComputerObserveTool {
                         |snapshot, options, baseline| {
                             blocking(move || {
                                 platform::capture_for_wait(&snapshot, options, baseline)
-                            });
-                            if allowed_titles.contains(&window.id) {
-                                entry["untrustedTitle"] = serde_json::json!(window.title);
-                            }
-                            entry
+                            })
                         },
                     )
                     .await

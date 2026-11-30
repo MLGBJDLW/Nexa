@@ -1,5 +1,36 @@
 use super::*;
 
+#[test]
+fn title_inventory_is_a_filtered_screen_disclosure() {
+    let input =
+        serde_json::json!({"action":"list_windows","app_name":"Example","include_titles":true});
+    let args = parse_observe_args(input.clone()).unwrap();
+    assert!(computer_observe_approval_message(&args, Some("scope"))
+        .unwrap()
+        .unwrap()
+        .contains("Example"));
+    assert!(
+        computer_observe_persistent_approval_message(&args, Some("scope"))
+            .unwrap()
+            .unwrap()
+            .contains("window titles")
+    );
+    let registry = crate::tools::default_tool_registry();
+    let invocation = registry.build_invocation("test", "computer_observe", input);
+    assert!(invocation.access_profile.needs_approval);
+    assert_eq!(
+        crate::approval::ToolPermissionKey::from_invocation(&invocation).target_kind,
+        "screen_disclosure"
+    );
+    for denied in [
+        serde_json::json!({"action":"list_windows","include_titles":true}),
+        serde_json::json!({"action":"list_windows","include_titles":true,"app_name":"Example","approval_scope":"window_session"}),
+        serde_json::json!({"action":"cursor_position","include_titles":true,"window_id":42}),
+    ] {
+        assert!(parse_observe_args(denied).is_err());
+    }
+}
+
 #[tokio::test]
 async fn first_window_read_freezes_identity_and_never_grants_input_or_title_access() {
     let scope = uuid::Uuid::new_v4().to_string();
@@ -436,7 +467,7 @@ async fn computer_wait_change_is_proved_by_the_returned_frame() {
                 probes += 1;
                 255
             };
-            async move { Ok(wait_capture_fixture(level)) }
+            async move { Ok(Some(wait_capture_fixture(level))) }
         },
     )
     .await
