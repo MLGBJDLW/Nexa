@@ -28,6 +28,7 @@ use x11rb::{
 use super::{desktop_screenshot_output, DesktopScreenshotSource};
 
 pub(in crate::tools) struct X11Desktop {
+    key: DisplayKey,
     connection: RustConnection,
     root: Window,
     visual: u32,
@@ -43,7 +44,7 @@ enum Probe {
     Done(ProbeResult, Instant),
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct DisplayKey {
     name: String,
     authority: Option<OsString>,
@@ -119,11 +120,12 @@ impl X11Desktop {
         if !current {
             let (send, recv) = mpsc::channel();
             let (number, screen) = (parsed.display, usize::from(parsed.screen));
+            let pinned = key.clone();
             std::thread::Builder::new()
                 .name("nexa-x11-discovery".into())
                 .spawn(move || {
                     let _ = send.send(
-                        Self::probe(number, screen)
+                        Self::probe(number, screen, pinned)
                             .map(Arc::new)
                             .map_err(|e| e.to_string()),
                     );
@@ -154,7 +156,7 @@ impl X11Desktop {
         }
     }
 
-    fn probe(number: u16, screen: usize) -> Result<Self, CoreError> {
+    fn probe(number: u16, screen: usize, key: DisplayKey) -> Result<Self, CoreError> {
         let path = format!("/tmp/.X11-unix/X{number}");
         let open = |addr| -> io::Result<_> {
             let fd = socket_with(
@@ -183,9 +185,13 @@ impl X11Desktop {
         {
             return Err(error("the X11 authority path must be a regular file"));
         }
-        let (method, cookie) = get_auth(family, &address, number)
-            .map_err(error)?
-            .unwrap_or_default();
+        let (method, cookie) = match get_auth(family, &address, number) {
+            Ok(auth) => auth.unwrap_or_default(),
+            // The server may authorize local peers itself. It still decides
+            // whether a connection with no client cookie can proceed.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Default::default(),
+            Err(err) => return Err(error(err)),
+        };
         let connection =
             RustConnection::connect_to_stream_with_auth_info(stream, screen, method, cookie)
                 .map_err(error)?;
@@ -212,6 +218,7 @@ impl X11Desktop {
             })
             .ok_or_else(|| error("screen does not use a supported TrueColor visual"))?;
         Ok(Self {
+            key,
             root: screen.root,
             visual: visual.visual_id,
             layout: PixelLayout::from_visual_type(*visual).map_err(error)?,
@@ -275,18 +282,30 @@ impl X11Desktop {
 
 impl DesktopScreenshotSource for X11Desktop {
     fn capture(&self, stopped: &CancellationToken) -> Result<ToolOutput, CoreError> {
-        if !std::ptr::eq(self, Self::connect()?.as_ref()) {
+        let source = Self::connect()?;
+        // A fresh approved call may reconnect to the same X server generation.
+        // A different or unidentifiable server needs a freshly registered source.
+        if !std::ptr::eq(self, source.as_ref())
+            && (self.key.server_lock.is_none()
+                || self.key != source.key
+                || self.root != source.root
+                || self.visual != source.visual)
+        {
             return Err(error(
                 "the X11 session changed; request a fresh observation",
             ));
         }
-        let _capture = self
+        let _capture = source
             .capture_lock
             .try_lock()
             .map_err(|_| error("a capture is already in progress"))?;
-        let frame = self.read_frame(stopped);
+        let frame = source.read_frame(stopped);
         if frame.is_err() {
-            self.broken.store(true, Ordering::Release);
+            source.broken.store(true, Ordering::Release);
+        } else if !Arc::ptr_eq(&source, &Self::connect()?) {
+            return Err(error(
+                "the X11 session changed during capture; request a fresh observation",
+            ));
         }
         frame
     }
@@ -298,31 +317,20 @@ mod tests {
 
     #[test]
     fn silent_local_x11_server_releases_the_probe_at_its_deadline() {
-        use std::{
-            io::Read,
-            os::{
-                linux::net::SocketAddrExt,
-                unix::net::{SocketAddr, UnixListener},
-            },
-        };
-        let (number, listener) = (42000..42100)
-            .find_map(|n| {
-                let name = format!("/tmp/.X11-unix/X{n}");
-                let addr = SocketAddr::from_abstract_name(name).unwrap();
-                UnixListener::bind_addr(&addr)
-                    .ok()
-                    .map(|server| (n, server))
-            })
-            .expect("an unused abstract fixture socket");
+        use std::io::Read;
+        let (client, mut peer) = UnixStream::pair().unwrap();
         let server = std::thread::spawn(move || {
-            let (mut peer, _) = listener.accept().unwrap();
             peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
             let mut handshake = Vec::new();
             peer.read_to_end(&mut handshake).unwrap();
             assert!(!handshake.is_empty());
         });
+        let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
+        let budget = Duration::from_millis(150);
         let start = Instant::now();
-        assert!(X11Desktop::probe(number, 0).is_err());
+        let _deadline = interrupt_after(&stream, budget).unwrap();
+        assert!(RustConnection::connect_to_stream(stream, 0).is_err());
+        assert!(start.elapsed() >= budget);
         assert!(start.elapsed() < Duration::from_secs(3));
         server.join().unwrap();
     }
@@ -440,6 +448,37 @@ mod tests {
             "{r} {g} {b}"
         );
         assert!(rgb.get_pixel(0, 0).0.iter().all(|channel| *channel < 5));
+        let original = X11Desktop::connect().unwrap();
+        let socket = UnixStream::from(
+            original
+                .connection
+                .stream()
+                .as_fd()
+                .try_clone_to_owned()
+                .unwrap(),
+        );
+        socket.shutdown(Shutdown::Both).unwrap();
+        let args = args.to_string();
+        let failed = registry
+            .execute(
+                "computer_use",
+                ToolExecutionContext::new("x11-disconnected", &args, &db, &[]),
+            )
+            .await;
+        assert!(failed.is_err() || failed.unwrap().is_error);
+        let fresh = registry
+            .execute(
+                "computer_use",
+                ToolExecutionContext::new("x11-reconnect", &args, &db, &[]),
+            )
+            .await
+            .unwrap();
+        assert!(!fresh.is_error, "{}", fresh.llm_context_content());
+        assert_eq!(
+            fresh.output_channels().data.unwrap()["screenshotHash"],
+            data["screenshotHash"]
+        );
+        assert!(!Arc::ptr_eq(&original, &X11Desktop::connect().unwrap()));
         for action in ["click", "observe"] {
             let kind = if action == "click" {
                 "desktop"
