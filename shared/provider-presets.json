@@ -11361,7 +11361,7 @@
             "defaultEnabled": true
           }
         },
-        "contextTokens": 200000,
+        "contextTokens": 131072,
         "inputModalities": [
           "text"
         ],
@@ -11392,7 +11392,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-11-30",
         "documentationRef": "https://openrouter.ai/z-ai/glm-4.7-flash",
         "maxOutputTokens": 117964
       },
@@ -31340,11 +31340,21 @@
         "name": "deepseek-ai/DeepSeek-V4-Flash",
         "status": "active",
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
-        "documentationRef": "https://docs.siliconflow.cn/docs/release-notes/overview",
+        "lastVerifiedAt": "2026-11-30",
+        "documentationRef": "https://api-docs.siliconflow.cn/docs/api/chat-completions-post",
         "contextTokens": 1048576,
         "supportsTools": true,
-        "supportsStructuredOutput": true
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": false,
+          "promptCache": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": ["high", "max"],
+            "defaultEffort": "high",
+            "thinkingBudget": { "enabled": false }
+          }
+        }
       },
       {
         "id": "Pro/moonshotai/Kimi-K2.6",
@@ -31672,7 +31682,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-11-30",
         "documentationRef": "https://www.siliconflow.cn/models/XingChenAGI%2FXing4.1-Preview",
         "contextTokens": 1048576,
         "inputModalities": [
@@ -31684,7 +31694,9 @@
         "supportsTools": true,
         "supportsStructuredOutput": true,
         "capabilities": {
-          "vision": false
+          "vision": false,
+          "promptCache": true,
+          "reasoning": null
         }
       },
       {

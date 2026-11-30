@@ -8360,6 +8360,59 @@ data: [DONE]
     }
 
     #[test]
+    fn siliconflow_flash_and_xing_keep_their_own_request_controls() {
+        let base = "https://api.siliconflow.cn/v1";
+        let config = endpoint_config(ProviderType::SiliconFlow, base);
+        let mut request = endpoint_reasoning_request("deepseek-ai/DeepSeek-V4-Flash");
+        request.thinking_budget = Some(4096);
+        for (effort, expected) in [
+            (ReasoningEffort::Low, "high"),
+            (ReasoningEffort::Medium, "high"),
+            (ReasoningEffort::XHigh, "max"),
+            (ReasoningEffort::Max, "max"),
+        ] {
+            request.reasoning_effort = Some(effort);
+            let body = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&config),
+            ))
+            .unwrap();
+            assert_eq!(body["reasoning_effort"], expected);
+            assert_eq!(body["enable_thinking"], true);
+            assert!(body.get("thinking_budget").is_none());
+        }
+        request.reasoning_enabled = Some(false);
+        let disabled = serde_json::to_value(build_request_body_with_config(
+            &request,
+            true,
+            Some(&config),
+        ))
+        .unwrap();
+        assert_eq!(disabled["enable_thinking"], false);
+        assert!(disabled.get("reasoning_effort").is_none());
+
+        request.reasoning_enabled = Some(true);
+        for (id, base) in [
+            ("XingChenAGI/Xing4.1-Preview", base),
+            ("deepseek-ai/DeepSeek-V4.1-Flash", base),
+            ("deepseek-ai/DeepSeek-V4-Flash", "https://example.org/v1"),
+        ] {
+            request.model = id.into();
+            let config = endpoint_config(ProviderType::SiliconFlow, base);
+            let body = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&config),
+            ))
+            .unwrap();
+            for field in ["enable_thinking", "reasoning_effort", "thinking_budget"] {
+                assert!(body.get(field).is_none(), "{base}/{id} sent {field}");
+            }
+        }
+    }
+
+    #[test]
     fn direct_deepseek_effort_aliases_match_in_chat_and_responses() {
         let config = endpoint_config(ProviderType::DeepSeek, "https://api.deepseek.com");
         let mut request = endpoint_reasoning_request("deepseek-flash");

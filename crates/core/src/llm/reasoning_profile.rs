@@ -70,6 +70,7 @@ pub enum ReasoningEffortMapping {
     Qwen38Chat,
     Qwen4Max,
     DeepSeek,
+    SiliconFlowDeepSeekFlash,
     ArkSeed,
     ArkGlm,
     ArkDeepSeek,
@@ -295,6 +296,11 @@ impl ReasoningProfile {
             ReasoningEffortMapping::DeepSeek | ReasoningEffortMapping::ArkDeepSeek => {
                 effort.deepseek_level()
             }
+            ReasoningEffortMapping::SiliconFlowDeepSeekFlash => match effort {
+                ReasoningEffort::Low | ReasoningEffort::Medium => ReasoningEffort::High,
+                ReasoningEffort::XHigh => ReasoningEffort::Max,
+                _ => effort.clone(),
+            },
             ReasoningEffortMapping::ArkGlm52 => match effort {
                 ReasoningEffort::XHigh | ReasoningEffort::Max | ReasoningEffort::Ultra => {
                     ReasoningEffort::Max
@@ -1839,6 +1845,20 @@ pub fn resolve_reasoning_profile(
     }
 
     if provider == ProviderType::SiliconFlow && is_siliconflow_public_endpoint(provider, base_url) {
+        if model == "deepseek-ai/deepseek-v4-flash" {
+            return profile(
+                key,
+                "siliconflow-deepseek-v4-flash-v1",
+                ThinkingModeControl::EnableThinking,
+                ReasoningEffortField::TopLevel,
+                ReasoningEffortMapping::SiliconFlowDeepSeekFlash,
+                (
+                    &[ReasoningEffort::High, ReasoningEffort::Max],
+                    Some(ReasoningEffort::High),
+                ),
+                ReasoningBudgetField::None,
+            );
+        }
         if matches!(
             model.as_str(),
             "tencent/hy4-preview"
@@ -1851,6 +1871,7 @@ pub fn resolve_reasoning_profile(
                 | "qwen/qwen3.6-35b-a3b"
                 | "qwen/qwen3.6-27b"
                 | "xingchenagi/xing4.0-29b"
+                | "xingchenagi/xing4.1-preview"
                 | "meituan-longcat/longcat-2.0"
         ) {
             let mut value = profile(
@@ -1866,7 +1887,8 @@ pub fn resolve_reasoning_profile(
                 (&[], None),
                 ReasoningBudgetField::None,
             );
-            value.preserve_reasoning_history = true;
+            // The Xing preview card documents reasoning output but no replay contract.
+            value.preserve_reasoning_history = model != "xingchenagi/xing4.1-preview";
             return value;
         }
         let mut value = profile(
