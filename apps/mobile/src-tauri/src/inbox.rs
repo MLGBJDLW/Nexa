@@ -56,3 +56,45 @@ pub fn save(root: &Path, name: &str, bytes: &[u8]) -> Result<String, String> {
     nexa_core::portable_workspace::receive_file(root, name, bytes)
         .map_err(|error| error.to_string())
 }
+
+#[derive(serde::Deserialize)]
+pub struct StagedDocument {
+    name: String,
+    file: String,
+}
+
+pub async fn import_documents(
+    runtime: Arc<LocalRuntime>,
+    staging: tempfile::TempDir,
+    documents: Vec<StagedDocument>,
+) -> Result<Vec<String>, String> {
+    if documents.is_empty() {
+        return Ok(Vec::new());
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut source_id = None;
+        let root = runtime.workspace_dir();
+        let mut paths = Vec::with_capacity(documents.len());
+        for document in documents {
+            let name = Path::new(&document.file);
+            if name.file_name() != Some(name.as_os_str()) || !document.file.starts_with("document-")
+            {
+                return Err("Invalid staged document.".into());
+            }
+            let file = std::fs::File::open(staging.path().join(name)).map_err(|e| e.to_string())?;
+            let path =
+                nexa_core::portable_workspace::receive_local_document(&root, &document.name, file)
+                    .map_err(|e| e.to_string())?;
+            let source = match &source_id {
+                Some(id) => id,
+                None => source_id.insert(source(&runtime)?),
+            };
+            nexa_core::ingest::ingest_single_file(&runtime.db, source, &root.join(&path))
+                .map_err(|e| e.to_string())?;
+            paths.push(path);
+        }
+        Ok(paths)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}

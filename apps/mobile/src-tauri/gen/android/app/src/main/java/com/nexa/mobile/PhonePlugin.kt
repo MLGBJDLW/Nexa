@@ -112,7 +112,10 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     @Command fun importFiles(invoke: Invoke) = activity.runOnUiThread {
         if (invoke.getArgs().optBoolean("shared")) {
             val incoming = activity.intent
-            if (incoming == null || incoming.action !in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) { invoke.resolve(JSObject()); return@runOnUiThread }
+            if (incoming == null || incoming.action !in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) {
+                invoke.resolve(JSObject().apply { put("documents", org.json.JSONArray()) })
+                return@runOnUiThread
+            }
             val sources = PhoneImports.uris(incoming)
             incoming.action = null
             copyDocuments(invoke, sources)
@@ -126,9 +129,9 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
         copyDocuments(invoke, result.data?.takeIf { result.resultCode == Activity.RESULT_OK }?.let(PhoneImports::uris).orEmpty())
     }
     private fun copyDocuments(invoke: Invoke, sources: List<android.net.Uri>) {
-        val root = invoke.getArgs().getString("root") ?: return invoke.reject("Workspace unavailable.")
+        val staging = invoke.getArgs().getString("staging") ?: return invoke.reject("Workspace unavailable.")
         imports.execute { guarded(invoke) {
-            JSObject().apply { put("paths", org.json.JSONArray(PhoneImports.copy(activity, root, sources))) }
+            JSObject().apply { put("documents", PhoneImports.stage(activity, java.io.File(staging), sources)) }
         } }
     }
     @Command fun scanPairing(invoke: Invoke) {

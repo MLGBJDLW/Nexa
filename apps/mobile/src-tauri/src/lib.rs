@@ -1024,16 +1024,20 @@ async fn mobile_files(
             Ok(json!(path))
         }
         "import" | "receive" => {
+            let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+            let staging = tempfile::tempdir_in(cache).map_err(|e| e.to_string())?;
             let reply = platform::call(
                 &app,
                 "importFiles",
-                json!({"root":state.workspace_dir(),"shared":action == "receive"}),
+                json!({"staging": staging.path(), "shared": action == "receive"}),
             )
             .await?;
-            let paths: Vec<String> =
-                serde_json::from_value(reply["paths"].clone()).unwrap_or_default();
-            inbox::index(state.clone(), paths.clone()).await?;
-            Ok(json!(paths))
+            let documents =
+                serde_json::from_value(reply["documents"].clone()).map_err(|e| e.to_string())?;
+            inbox::import_documents(state.clone(), staging, documents)
+                .await
+                .map(|paths| json!(paths))
         }
         "preview" | "data" => {
             file_preview::read(

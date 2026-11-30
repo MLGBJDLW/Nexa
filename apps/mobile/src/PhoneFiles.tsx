@@ -8,6 +8,10 @@ import { MobileDialog } from '../../desktop/src/features/remote/MobileChatShell'
 import { LocalClient } from './localClient';
 import { RemotePreviewProvider } from '../../desktop/src/features/remote/RemotePreviewProvider';
 import { useFilePreview } from '../../desktop/src/features/preview/filePreviewContext';
+function displayPath(path: string) {
+  return path.replace(/^Inbox\/[0-9a-f]{64}-/, 'Inbox/');
+}
+
 interface Entry { path: string; size: number; modifiedMs: number | null }
 
 export function PhoneFiles() {
@@ -60,15 +64,15 @@ function FileList() {
     <div className="mobile-file-list">{files?.map(({path,size,modifiedMs}) =>
       <div className="mobile-file-row" key={path}>
         <button disabled={busy} onClick={() => openFilePreview(path)}>
-          <File size={18}/><span>{path}<small className="block">{size.toLocaleString()} B{modifiedMs != null && ' · '+new Date(modifiedMs).toLocaleString()}</small></span>
+          <File size={18}/><span title={path}>{displayPath(path)}<small className="block">{size.toLocaleString()} B{modifiedMs != null && ' · '+new Date(modifiedMs).toLocaleString()}</small></span>
         </button>
-        <button className="mobile-icon-button" disabled={busy} aria-label={t('remote.shareDocument')+' '+path} onClick={() => void run('share',path)}><Share2 size={17}/></button>
-        <button className="mobile-file-delete" disabled={busy} aria-label={`${t('common.delete')}: ${path}`}
+        <button className="mobile-icon-button" disabled={busy} aria-label={t('remote.shareDocument')+' '+displayPath(path)} onClick={() => void run('share',path)}><Share2 size={17}/></button>
+        <button className="mobile-file-delete" disabled={busy} aria-label={`${t('common.delete')}: ${displayPath(path)}`}
           onClick={() => { setError(''); setTarget(path); }}><Trash2 size={18}/></button>
       </div>
     )}</div>
     <MobileDialog open={target !== null} title={t('common.delete')} onClose={closeConfirmation}>
-      <p>{target}</p>
+      <p>{target && displayPath(target)}</p>
       <p className="mobile-section-hint">{t('remote.deletePhoneFileHint')}</p>
       {error && <div className="mobile-error" role="alert"><NativeError detail={error}/></div>}
       <div className="mobile-confirm-actions">
