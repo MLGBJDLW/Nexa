@@ -59,6 +59,30 @@ pub(super) fn snapshot_document_ready(
     !loading || url == target_url
 }
 
+/// A moving region invalidates that region of the screenshot. A viewport or
+/// navigation change invalidates every coordinate in the observation.
+pub(super) fn confirmed_coordinate_cells(before: &str, after: &str) -> Option<String> {
+    let (header, before) = before.split_once(':')?;
+    let (confirmed_header, after) = after.split_once(':')?;
+    if header != confirmed_header {
+        return None;
+    }
+    let before: Vec<_> = before.split(',').collect();
+    let after: Vec<_> = after.split(',').collect();
+    if before.len() != after.len() {
+        return None;
+    }
+    let cells: Vec<_> = before
+        .iter()
+        .zip(after)
+        .map(|(a, b)| if *a == b { b } else { "" })
+        .collect();
+    cells
+        .iter()
+        .any(|cell| !cell.is_empty())
+        .then(|| format!("{header}:{}", cells.join(",")))
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BrowserPageSnapshot {
@@ -2152,7 +2176,7 @@ impl BrowserState {
             self.begin_observation(session_id, tab_id, call_id),
             || async {
                 let (_, _, snapshot) = self
-                    .read_page_snapshot(session_id, tab_id, call_id, options)
+                    .read_page_snapshot(session_id, tab_id, call_id, options, false)
                     .await?;
                 serde_json::to_value(snapshot).map_err(|error| error.to_string())
             },
@@ -2168,6 +2192,7 @@ impl BrowserState {
         tab_id: &str,
         call_id: &str,
         options: &BrowserObservationOptions,
+        capture_coordinates: bool,
     ) -> Result<(Webview, u64, BrowserPageSnapshot), String> {
         options.validate()?;
         {
@@ -2191,7 +2216,7 @@ impl BrowserState {
         let webview = self.webview(session_id, tab_id)?;
         let deadline = Instant::now() + BROWSER_FINAL_OBSERVATION_TIMEOUT;
         let observe_expression = format!(
-            "window.__NEXA_BROWSER_RUNTIME__?.observe({})",
+            "window.__NEXA_BROWSER_RUNTIME__?.observe({}, {capture_coordinates})",
             serde_json::to_string(options).map_err(|error| error.to_string())?
         );
         let value = loop {
@@ -2265,7 +2290,7 @@ impl BrowserState {
         );
         let captured_at_ms = chrono::Utc::now().timestamp_millis();
         let (webview, lease_generation, snapshot) = self
-            .read_page_snapshot(session_id, tab_id, call_id, options)
+            .read_page_snapshot(session_id, tab_id, call_id, options, true)
             .await?;
         let snapshot_url = Url::parse(&snapshot.url)
             .map_err(|_| "Browser observation returned an invalid URL".to_string())?;
@@ -2280,8 +2305,13 @@ impl BrowserState {
                 |error| format!("Could not confirm browser visual observation: {error}"),
             )?)
             .map_err(|error| format!("Could not decode browser visual confirmation: {error}"))?;
+        let coordinate_fingerprint = confirmed_coordinate_cells(
+            &snapshot.coordinate_fingerprint,
+            &confirmation.coordinate_fingerprint,
+        );
+        let refs_stable = confirmation.interaction_fingerprint == snapshot.interaction_fingerprint;
         if confirmation.url != snapshot.url
-            || confirmation.interaction_fingerprint != snapshot.interaction_fingerprint
+            || (!refs_stable && coordinate_fingerprint.is_none())
             || confirmation.user_epoch != snapshot.user_epoch
             || confirmation.text_match != snapshot.text_match
         {
@@ -2290,12 +2320,8 @@ impl BrowserState {
                     .to_string(),
             );
         }
-        // Unrelated animation can invalidate coordinates while leaving controls
-        // usable. Return ref evidence and mark only the coordinate limitation.
-        let coordinate_fingerprint = (confirmation.coordinate_fingerprint
-            == snapshot.coordinate_fingerprint)
-            .then(|| confirmation.coordinate_fingerprint.clone());
         let mut snapshot = confirmation;
+        snapshot.viewport["elementRefInputAvailable"] = serde_json::json!(refs_stable);
         snapshot.viewport["coordinateInputAvailable"] =
             serde_json::json!(coordinate_fingerprint.is_some());
         self.require_visible_focused_host_window()?;
@@ -2529,6 +2555,11 @@ impl BrowserState {
             y: observation.viewport["height"].as_f64().unwrap_or(0.0) / 2.0,
         });
         let point = request.point.or(default_scroll_point);
+        let coordinate_only =
+            point.is_some() && (request.action != "drag" || request.end_point.is_some());
+        if !coordinate_only && observation.viewport["elementRefInputAvailable"] == false {
+            return Err("stale observation: controls changed during screenshot capture; use a stable screenshot point or observe again".into());
+        }
         if (point.is_some() || request.end_point.is_some())
             && observation.coordinate_fingerprint.is_none()
         {
@@ -2625,6 +2656,7 @@ impl BrowserState {
             "domFingerprint": observation.dom_fingerprint,
             "interactionFingerprint": observation.interaction_fingerprint,
             "coordinateFingerprint": observation.coordinate_fingerprint,
+            "coordinateOnly": coordinate_only,
             "expected": expected,
             "expectedEnd": expected_end,
         }))
@@ -3452,7 +3484,7 @@ impl BrowserState {
         let mut last_signature: Option<(String, String, u64)> = None;
         let mut stable_since = started;
         let observe_expression = format!(
-            "window.__NEXA_BROWSER_RUNTIME__?.observe({})",
+            "window.__NEXA_BROWSER_RUNTIME__?.observe({}, false)",
             serde_json::to_string(&before.observation_options).map_err(|error| error.to_string())?
         );
         loop {

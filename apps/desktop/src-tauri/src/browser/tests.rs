@@ -23,6 +23,19 @@ use nexa_core::browser_runtime::{
 };
 use nexa_core::tools::run_shell_tool::ManagedLoopbackPermitIssuer;
 
+#[test]
+fn screenshot_confirmation_preserves_only_stable_viewport_cells() {
+    use super::state::confirmed_coordinate_cells;
+    assert_eq!(
+        confirmed_coordinate_cells("view:a,b,c", "view:a,new,c").as_deref(),
+        Some("view:a,,c")
+    );
+    assert_eq!(confirmed_coordinate_cells("view:a,b", "view:x,y"), None);
+    assert_eq!(confirmed_coordinate_cells("view:a,b", "view:a,b,c"), None);
+    assert_eq!(confirmed_coordinate_cells("view:a,b", "new:a,b"), None);
+    assert_eq!(confirmed_coordinate_cells("", ""), None);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_new_observation_call_can_acquire_the_existing_agent_lease() {
     let lease = std::cell::RefCell::new(ControlLease::default());

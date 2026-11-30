@@ -1184,6 +1184,71 @@ for (const coverDestination of [false, true]) test(`Native drag ${coverDestinati
   expect(await page.evaluate(() => (window as unknown as { __NEXA_TRUSTED_INPUT_GUARD__: TrustedInputGuard }).__NEXA_TRUSTED_INPUT_GUARD__.disarm('playwright-takeover-token', 'html-drag'))).toBe(!coverDestination);
 });
 
+test('Screenshot input and DOM-only probes avoid reading styles from unrelated animated regions', async ({page}) => {
+  await page.setContent('<style>body{margin:0}button{position:absolute;top:16px;width:88px;height:40px}#target{left:8px}#distant{left:600px}.decoration{position:absolute;left:520px;top:250px;width:24px;height:16px}</style>'
+    + '<button id="target" onclick="this.dataset.clicked=\'yes\'">Choose</button><button id="distant">Busy</button>'
+    + '<section>' + '<div class="decoration"></div>'.repeat(300) + '</section>');
+  await page.addScriptTag({content:runtimeSource});
+  const result = await page.evaluate(() => {
+    const bridge = (window as unknown as {__NEXA_BROWSER_RUNTIME__:BrowserBridge}).__NEXA_BROWSER_RUNTIME__;
+    const before = bridge.observe();
+    const distant = document.querySelector<HTMLElement>('#distant')!;
+    distant.style.transform = 'translateX(25px)';
+    const after = bridge.observe();
+    const originalStyle = window.getComputedStyle.bind(window);
+    const originalBounds = Element.prototype.getBoundingClientRect;
+    let unrelatedStyles = 0, unrelatedBounds = 0;
+    window.getComputedStyle = (element, pseudo) => {
+      if (element.classList.contains('decoration')) unrelatedStyles++;
+      return originalStyle(element, pseudo);
+    };
+    Element.prototype.getBoundingClientRect = function() {
+      if (this.classList.contains('decoration')) unrelatedBounds++;
+      return originalBounds.call(this);
+    };
+    try {
+      const probe = bridge.observe({}, false);
+      const point = {x:40, y:32};
+      const input = {...before, action:'click', targetRef:'', button:'left', modifiers:[], coordinateOnly:true, point};
+      const expected = bridge.resolvePointerTarget(input, point);
+      const resolved = {...input, expected, targetRef:expected.ref};
+      bridge.previewAction(resolved);
+      const prepared = bridge.prepareNativePointer(resolved);
+      return {point:prepared.bounds, name:expected.name, changed:before.interactionFingerprint !== after.interactionFingerprint,
+        probeEvidence:probe.coordinateFingerprint, unrelatedStyles, unrelatedBounds};
+    } finally {
+      window.getComputedStyle = originalStyle;
+      Element.prototype.getBoundingClientRect = originalBounds;
+    }
+  });
+  expect(result).toMatchObject({name:'Choose', changed:true, probeEvidence:'', unrelatedStyles:0, unrelatedBounds:0});
+  await page.mouse.click(result.point.x, result.point.y);
+  await expect(page.locator('#target')).toHaveAttribute('data-clicked', 'yes');
+});
+
+for (const change of ['stacking', 'overlay', 'iframe', 'recycled row'] as const) {
+  test(`Screenshot point rejects a local ${change} change`, async ({page}) => {
+    await page.setContent('<style>.layer {position:absolute;top:10px;left:10px;width:120px;height:80px}</style>'
+      + '<article data-row-id="original"><canvas class="layer" id="back" style="z-index:1"></canvas><canvas class="layer" id="front" style="z-index:2"></canvas></article>');
+    await page.addScriptTag({content:runtimeSource});
+    const rejected = await page.evaluate(change => {
+      const bridge = (window as unknown as {__NEXA_BROWSER_RUNTIME__:BrowserBridge}).__NEXA_BROWSER_RUNTIME__;
+      const before = bridge.observe();
+      const point = {x:40,y:32};
+      const input = {...before, action:'click', targetRef:'', button:'left', modifiers:[], point};
+      bridge.resolvePointerTarget(input, point);
+      if (change === 'stacking') document.getElementById('back')!.style.zIndex = '3';
+      if (change === 'recycled row') document.querySelector('article')!.dataset.rowId = 'replacement';
+      if (change === 'overlay' || change === 'iframe') {
+        const cover = document.createElement(change === 'iframe' ? 'iframe' : 'div');
+        cover.className = 'layer'; cover.style.zIndex = '4'; document.body.append(cover);
+      }
+      try { bridge.resolvePointerTarget(input, point); return false; } catch { return true; }
+    }, change);
+    expect(rejected).toBe(true);
+  });
+}
+
 test('Screenshot coordinates reject an existing canvas moved under the old point', async ({ page }) => {
   await page.setContent('<canvas id=first style="position:absolute;left:0;top:0;width:100px;height:100px"></canvas><canvas id=second style="position:absolute;left:200px;top:0;width:100px;height:100px"></canvas>');
   await page.addScriptTag({ content: runtimeSource });
@@ -1341,7 +1406,7 @@ interface BrowserBridge {
   prepareTrustedUpload(input: BrowserActionInput): { targetRef: string; targetContext: string; verificationBaseline: BrowserVerificationBaseline };
   targetContextFingerprint(element: Element): string;
   resolveTargetRef(ref: string): Element | null;
-  observe(): BrowserObservation;
+  observe(options?: Record<string, unknown>, captureCoordinates?: boolean): BrowserObservation;
   previewAction(input: BrowserActionInput): { durationMs: number; presentationId: string };
   presentationStatus(id: string): { id: string; status: string };
   cancelPresentation(id: string): boolean;

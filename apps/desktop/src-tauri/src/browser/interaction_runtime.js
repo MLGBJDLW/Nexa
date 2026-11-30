@@ -63,6 +63,7 @@
     watchedDocuments.add(ownerDocument);
     const invalidate = () => {
       navigationGeneration++;
+      coordinateGrid = null;
       runtime.refs.clear();
       runtime.refIds = new WeakMap();
       if (presentation) cancelPresentation(presentation.id);
@@ -178,11 +179,12 @@
     }
     return parts.join(' > ');
   };
-  const roots = () => {
+  const roots = (visitElement) => {
     const result = [document];
     const visit = (root) => {
       if (root.nodeType === Node.DOCUMENT_NODE) watchNavigation(root);
       for (const element of root.querySelectorAll?.('*') || []) {
+        visitElement?.(element);
         if (element.shadowRoot) { result.push(element.shadowRoot); visit(element.shadowRoot); }
         if (element.tagName === 'IFRAME') {
           try { if (element.contentDocument) { result.push(element.contentDocument); visit(element.contentDocument); } } catch (_) {}
@@ -428,8 +430,7 @@
     }
     return hashText(parts.join('\u001f'));
   };
-  const interactionFingerprintOf = (elements = observableElements()) => {
-    const contextCache = new Map();
+  const interactionFingerprintOf = (elements = observableElements(), contextCache = new Map()) => {
     const interactiveState = elements.map((element) => {
       const rect = viewportBoundsOf(element);
       const style = getComputedStyle(element);
@@ -504,28 +505,97 @@
     domFingerprint: domFingerprintOf(),
     observationOptions: { ...runtime.observationOptions },
   });
-  const coordinateFingerprintOf = (rootList = roots()) => {
-    const state = [JSON.stringify(viewportGeometry())];
-    for (const root of rootList) for (const element of root.querySelectorAll('*')) {
-      let feedback = false;
-      for (let ancestor = element; ancestor; ancestor = composedParent(ancestor)) {
-        if (feedbackNodes.has(ancestor)) { feedback = true; break; }
-      }
-      if (feedback) continue;
-      const rect = viewportBoundsOf(element);
-      if (!rect.width || !rect.height || rect.x >= innerWidth || rect.y >= innerHeight
-        || rect.x + rect.width <= 0 || rect.y + rect.height <= 0) continue;
-      const style = getComputedStyle(element);
-      if (style.visibility === 'hidden' || style.display === 'none' || style.pointerEvents === 'none') continue;
-      let id = runtime.geometryIds.get(element);
-      if (!id) { id = ++runtime.nextGeometryId; runtime.geometryIds.set(element, id); }
-      state.push([id, rect.x, rect.y, rect.width, rect.height, style.display, style.visibility,
-        style.pointerEvents, style.position, style.zIndex, style.transform, style.clipPath,
-        style.borderRadius, style.overflowX, style.overflowY, element.scrollLeft, element.scrollTop].join('|'));
-    }
-    return hashText(state.join('\n'));
+  // The host intersects cell hashes from before and after screen capture.
+  // Retain only the latest index. Older receipts can use unchanged cells.
+  let coordinateGrid = null;
+  const coordinateHeader = () => hashText(JSON.stringify([
+    performance.timeOrigin, navigationGeneration, location.href, scrollX, scrollY, viewportGeometry(),
+  ]));
+  const newCoordinateGrid = () => {
+    const size = Math.max(96, Math.ceil(Math.max(innerWidth, innerHeight) / 32));
+    const columns = Math.max(1, Math.ceil(innerWidth / size));
+    const rows = Math.max(1, Math.ceil(innerHeight / size));
+    const cells = Array.from({ length: columns * rows }, () => ({ hash: 2166136261, members: [] }));
+    return { header: coordinateHeader(), size, columns, rows, cells, wide: [] };
   };
-  runtime.observe = (options = {}) => {
+  const geometryId = (element) => {
+    if (!element) return 0;
+    if (!runtime.geometryIds.has(element)) runtime.geometryIds.set(element, ++runtime.nextGeometryId);
+    return runtime.geometryIds.get(element);
+  };
+  const coordinateStamp = (element, rect, cache) => {
+    if (cache.stamps.has(element)) return cache.stamps.get(element);
+    const style = getComputedStyle(element);
+    if (style.display === 'none') return null;
+    let previous = element.previousElementSibling;
+    while (previous && feedbackNodes.has(previous)) previous = previous.previousElementSibling;
+    const contextual = element.matches(interactiveSelector) || element.matches('tr,[role="row"],li,[role="listitem"],article,fieldset,[data-row-id],[data-item-id]');
+    const parent = composedParent(element);
+    // Overflow can place a hit outside its parent's box. Carry its composed
+    // ancestry so reparenting, clipping and stacking still invalidate the hit.
+    const ancestor = parent && (cache.stamps.get(parent) ?? coordinateStamp(parent, parent.getBoundingClientRect(), cache));
+    const stamp = hashText([geometryId(element), ancestor, geometryId(previous),
+      rect.x, rect.y, rect.width, rect.height, style.display, style.visibility, style.pointerEvents,
+      style.position, style.zIndex, style.order, style.opacity, style.transform, style.translate,
+      style.rotate, style.scale, style.isolation, style.filter, style.perspective, style.contain,
+      style.overlay, style.mixBlendMode, style.clipPath, style.borderRadius, style.overflowX,
+      style.overflowY, element.scrollLeft, element.scrollTop,
+      element.getAttribute('data-row-id'), element.getAttribute('data-item-id'),
+      element.getAttribute('data-key'), element.getAttribute('aria-label'),
+      contextual ? targetContextFingerprint(element, cache.context) : '', contextual ? enabledOf(element) : '',
+      contextual ? checkedOf(element) : '', contextual ? hashText(valueOf(element) || '') : ''].join('|'));
+    cache.stamps.set(element, stamp);
+    return stamp;
+  };
+  const indexCoordinateElement = (grid, element, contextCache) => {
+    // Frame contents require element references. Index the outer frame so an
+    // iframe which moves over a top-level target still invalidates that point.
+    if (element.ownerDocument !== document) return;
+    if (feedbackNodes.size) {
+      for (let node = element; node; node = composedParent(node)) if (feedbackNodes.has(node)) return;
+    }
+    const rect = element.getBoundingClientRect();
+    if (!rect.width || !rect.height || rect.left >= innerWidth || rect.top >= innerHeight || rect.right <= 0 || rect.bottom <= 0) return;
+    const stamp = coordinateStamp(element, rect, contextCache);
+    if (stamp === null) return;
+    const numericStamp = parseInt(stamp, 16);
+    const left = Math.max(0, Math.floor(rect.left / grid.size));
+    const top = Math.max(0, Math.floor(rect.top / grid.size));
+    const right = Math.min(grid.columns, Math.ceil(rect.right / grid.size));
+    const bottom = Math.min(grid.rows, Math.ceil(rect.bottom / grid.size));
+    const record = { element, stamp, left, top, right, bottom };
+    const wide = (right - left) * (bottom - top) > 9;
+    // Store a large canvas or page shell once even when it spans every cell.
+    if (wide) grid.wide.push(record);
+    for (let y = top; y < bottom; y++) {
+      for (let x = left; x < right; x++) {
+        const cell = grid.cells[y * grid.columns + x];
+        cell.hash = Math.imul(cell.hash ^ numericStamp, 16777619) >>> 0;
+        if (!wide) cell.members.push(record);
+      }
+    }
+  };
+  const confirmCoordinate = (receipt, point, target) => {
+    const grid = coordinateGrid;
+    const [header, cells] = String(receipt || '').split(':');
+    if (!grid) throw new Error('stale observation: screenshot coordinate evidence expired');
+    const x = Math.floor(point.x / grid.size), y = Math.floor(point.y / grid.size);
+    const index = y * grid.columns + x;
+    const cell = grid?.cells[index];
+    if (!cell || header !== grid.header || header !== coordinateHeader()
+        || cells?.split(',')[index] !== cell.hash.toString(16)) {
+      throw new Error('stale observation: screenshot coordinate target changed');
+    }
+    const members = cell.members.concat(grid.wide.filter(item => item.left <= x && x < item.right && item.top <= y && y < item.bottom));
+    if (!members.some(record => record.element === target)) throw new Error('stale observation: new element covers screenshot point');
+    const contextCache = { stamps: new Map(), context: new Map() };
+    for (const { element, stamp } of members) {
+      if (!element.isConnected || coordinateStamp(element, element.getBoundingClientRect(), contextCache) !== stamp) {
+        throw new Error('stale observation: screenshot coordinate geometry changed');
+      }
+    }
+  };
+  runtime.observe = (options = {}, captureCoordinates = true) => {
     const query = typeof options.query === 'string' ? options.query.trim() : '';
     const offset = options.offset ?? 0;
     const textQuery = typeof options.textQuery === 'string' && options.textQuery.length ? options.textQuery : null;
@@ -533,8 +603,11 @@
     runtime.observationOptions = { query, offset, textQuery };
     runtime.refs = new Map();
     let optionBudget = 400;
-    const rootList = roots();
-    const coordinateFingerprint = coordinateFingerprintOf(rootList);
+    const grid = captureCoordinates ? newCoordinateGrid() : null;
+    const contextCache = { stamps: new Map(), context: new Map() };
+    const rootList = roots(grid ? element => indexCoordinateElement(grid, element, contextCache) : undefined);
+    if (grid) coordinateGrid = grid;
+    const coordinateFingerprint = grid ? grid.header + ':' + grid.cells.map(cell => cell.hash.toString(16)).join(',') : '';
     const matches = matchingElements(rootList);
     const selected = matches.slice(offset, offset + 300);
     const elements = selected.map((el) => {
@@ -552,7 +625,7 @@
     });
     // This synchronous capture has one selection and one interaction digest.
     // Native screenshot confirmation still performs a separate fresh capture.
-    const interactionFingerprint = interactionFingerprintOf(selected);
+    const interactionFingerprint = interactionFingerprintOf(selected, contextCache.context);
     const text = observedTextOf(rootList);
     const frameLimitations = frameLimitationsOf(rootList);
     // DOM cannot distinguish a light-DOM-only custom element from one with a
@@ -583,7 +656,14 @@
     if (input.userEpoch !== runtime.userEpoch) throw new Error('stale observation: user interacted with the page');
     // Passive clocks and FPS counters do not revoke unchanged targets.
     // Actionable state, exact element identity and user takeover still do.
-    if (input.interactionFingerprint !== interactionFingerprintOf()) throw new Error('stale observation: interactive page state changed');
+    if (input.coordinateOnly) {
+      if (coordinateTarget(input, input.point) !== runtime.refs.get(input.targetRef)
+        || (input.endPoint && coordinateTarget(input, input.endPoint) !== runtime.refs.get(input.endRef))) {
+        throw new Error('stale observation: screenshot coordinate target changed');
+      }
+    } else if (input.interactionFingerprint !== interactionFingerprintOf()) {
+      throw new Error('stale observation: interactive page state changed');
+    }
     const el = input.targetRef ? runtime.refs.get(input.targetRef) : null;
     const end = input.endRef ? runtime.refs.get(input.endRef) : null;
     if (input.targetRef && (!el || !el.isConnected)) throw new Error('stale observation: target disappeared');
@@ -776,6 +856,7 @@
     pulseAt(destination, to);
   };
   runtime.invalidateForUserTakeover = () => {
+    coordinateGrid = null;
     if (presentation) cancelPresentation(presentation.id);
     lastCursorPoint = null;
     runtime.userEpoch += 1;
@@ -837,14 +918,12 @@
     }
     return { x: point.x, y: point.y };
   };
-  runtime.resolvePointerTarget = (input, coordinates) => {
-    validateAction(input);
-    if (input.coordinateFingerprint !== coordinateFingerprintOf()) {
-      throw new Error('stale observation: screenshot coordinate geometry changed');
-    }
+  const coordinateTarget = (input, coordinates) => {
+    if (input.userEpoch !== runtime.userEpoch) throw new Error('stale observation: user interacted with the page');
     const point = viewportPoint(coordinates);
     let target = deepElementFromPoint(document, point.x, point.y);
     if (!target || target.tagName === 'IFRAME') throw new Error('Observe and use an element ref for a frame target');
+    confirmCoordinate(input.coordinateFingerprint, point, target);
     // A screenshot may point at text inside a link or button. Bind the action
     // to that control so native navigation authorization sees its href/form.
     for (let ancestor = target; ancestor; ancestor = composedParent(ancestor)) {
@@ -854,6 +933,10 @@
       }
     }
     if (!enabledOf(target)) throw new Error('Browser target is disabled');
+    return target;
+  };
+  runtime.resolvePointerTarget = (input, coordinates) => {
+    const target = coordinateTarget(input, coordinates);
     let ref = runtime.refIds.get(target);
     if (!ref) { ref = `e_${++runtime.nextRefId}`; runtime.refIds.set(target, ref); }
     runtime.refs.set(ref, target);
@@ -907,6 +990,7 @@
       if (input.userEpoch !== runtime.userEpoch) throw new Error('stale observation: user interacted with the page');
       el = runtime.refs.get(input.targetRef);
       if (!el?.isConnected || prepared.targetRef !== input.targetRef
+        || (input.coordinateOnly && coordinateTarget(input, input.point) !== el)
         || !enabledOf(el) || targetContextFingerprint(el) !== prepared.targetContext) {
         throw new Error('stale observation: prepared pointer target changed');
       }
@@ -1246,7 +1330,7 @@
   }, true);
   const bridge = Object.freeze({
     viewportGeometry,
-    observe: (options) => runtime.observe(options),
+    observe: (options, captureCoordinates) => runtime.observe(options, captureCoordinates),
     targetContextFingerprint: (element) => targetContextFingerprint(element),
     frameCoordinateTransform: (frame) => frameCoordinateTransform(frame),
     resolveTargetRef: (ref) => runtime.refs.get(ref) || null,
