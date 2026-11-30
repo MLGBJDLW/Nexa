@@ -61,8 +61,13 @@ export class NativeClient implements RemoteChatClient {
     if (this.closed) return Promise.reject(new Error('This connection is closed.'));
     return invoke('mobile_remote', { hostId: this.paired.id, action: 'rpc', method, params });
   }
-  audio(sessionId: string, data: string): Promise<void> { return this.rpc('live.audio', { sessionId, data }); }
-  recoverAudio() { /* Voice capture is capability-gated. */ }
+  audio(sessionId: string, data: string): Promise<void> {
+    if (this.closed || this.state.phase !== 'connected') return Promise.resolve();
+    return invoke('mobile_remote', {hostId: this.paired.id, connectionId: this.connectionId, action: 'audio', params: {sessionId, data}});
+  }
+  recoverAudio() {
+    if (!this.closed) void invoke('mobile_remote', {hostId: this.paired.id, connectionId: this.connectionId, action: 'recoverAudio'}).catch(() => {});
+  }
   close() { this.closed = true; this.unlisten?.(); void invoke('mobile_remote', { hostId: this.paired.id, connectionId: this.connectionId, action: 'close' }).catch(() => {}); }
 }
 

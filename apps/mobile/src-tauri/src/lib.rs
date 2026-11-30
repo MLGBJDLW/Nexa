@@ -1114,6 +1114,37 @@ async fn mobile_remote(
     params: Option<Value>,
 ) -> Result<Value, String> {
     match action.as_str() {
+        "audio" => {
+            let input = params.ok_or("Missing audio frame.")?;
+            state
+                .audio(
+                    &host_id,
+                    connection_id
+                        .as_deref()
+                        .ok_or("Missing connection owner.")?,
+                    input["sessionId"]
+                        .as_str()
+                        .ok_or("Missing live session.")?
+                        .to_owned(),
+                    input["data"]
+                        .as_str()
+                        .ok_or("Missing audio data.")?
+                        .to_owned(),
+                )
+                .await?;
+            Ok(Value::Null)
+        }
+        "recoverAudio" => {
+            state
+                .reconnect(
+                    &host_id,
+                    connection_id
+                        .as_deref()
+                        .ok_or("Missing connection owner.")?,
+                )
+                .await;
+            Ok(Value::Null)
+        }
         "visibility" => {
             state.background.send_replace(
                 params

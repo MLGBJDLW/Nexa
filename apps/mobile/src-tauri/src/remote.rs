@@ -14,10 +14,23 @@ use tokio_util::sync::CancellationToken;
 // Serialize read-modify-write updates to the encrypted host collection.
 static HOST_STORE: Mutex<()> = Mutex::const_new(());
 
+type AudioReply = tokio::sync::oneshot::Sender<Result<(), String>>;
+struct AudioFrame {
+    session: String,
+    data: String,
+    reply: AudioReply,
+}
+struct EventConnection {
+    owner: String,
+    cancel: CancellationToken,
+    audio: Arc<Mutex<Option<tokio::sync::mpsc::Sender<AudioFrame>>>>,
+    reconnect: Arc<tokio::sync::Notify>,
+}
+
 #[derive(Default)]
 pub struct RemoteHosts {
     pub background: tokio::sync::watch::Sender<bool>,
-    connections: Mutex<HashMap<String, (String, CancellationToken)>>,
+    connections: Mutex<HashMap<String, EventConnection>>,
 }
 
 pub fn origin(input: &str) -> Result<String, String> {
@@ -463,13 +476,67 @@ impl RemoteHosts {
         let mut connections = self.connections.lock().await;
         if connections
             .get(id)
-            .is_some_and(|(owner, _)| connection_id.is_none_or(|id| id == owner))
+            .is_some_and(|entry| connection_id.is_none_or(|id| id == entry.owner))
         {
-            if let Some((_, cancel)) = connections.remove(id) {
-                cancel.cancel();
+            if let Some(entry) = connections.remove(id) {
+                entry.cancel.cancel();
             }
         }
     }
+    pub async fn audio(
+        &self,
+        host: &str,
+        owner: &str,
+        session: String,
+        data: String,
+    ) -> Result<(), String> {
+        if data.len() > 44_000 {
+            return Err("Audio packet is too large".into());
+        }
+        let (slot, reconnect) = {
+            let connections = self.connections.lock().await;
+            let Some(entry) = connections.get(host).filter(|e| e.owner == owner) else {
+                return Ok(());
+            };
+            (entry.audio.clone(), entry.reconnect.clone())
+        };
+        let Some(channel) = slot.lock().await.clone() else {
+            return Ok(());
+        };
+        let (reply, receive) = tokio::sync::oneshot::channel();
+        if channel
+            .try_send(AudioFrame {
+                session,
+                data,
+                reply,
+            })
+            .is_err()
+        {
+            reconnect.notify_one();
+            return Ok(());
+        }
+        match tokio::time::timeout(Duration::from_secs(3), receive).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Ok(()),
+            Err(_) => {
+                reconnect.notify_one();
+                Ok(())
+            }
+        }
+    }
+
+    pub async fn reconnect(&self, host: &str, owner: &str) {
+        if let Some(entry) = self
+            .connections
+            .lock()
+            .await
+            .get(host)
+            .filter(|entry| entry.owner == owner)
+        {
+            entry.reconnect.notify_one();
+        }
+    }
+
     pub async fn connect(
         self: &Arc<Self>,
         app: AppHandle,
@@ -479,9 +546,16 @@ impl RemoteHosts {
         let mut connections = self.connections.lock().await;
         let mut saved = host(&app, &id).await?;
         let cancel = CancellationToken::new();
-        if let Some((_, previous)) = connections.insert(id.clone(), (connection_id, cancel.clone()))
-        {
-            previous.cancel();
+        let audio = Arc::new(Mutex::new(None));
+        let reconnect = Arc::new(tokio::sync::Notify::new());
+        let entry = EventConnection {
+            owner: connection_id,
+            cancel: cancel.clone(),
+            audio: audio.clone(),
+            reconnect: reconnect.clone(),
+        };
+        if let Some(previous) = connections.insert(id.clone(), entry) {
+            previous.cancel.cancel();
         }
         let mut background = self.background.subscribe();
         tokio::spawn(async move {
@@ -524,11 +598,24 @@ impl RemoteHosts {
                     let mut last_message = tokio::time::Instant::now();
                     let mut control_session = String::new();
                     let mut control_advertised = None;
+                    let (audio_sender, mut audio_frames) =
+                        tokio::sync::mpsc::channel::<AudioFrame>(16);
+                    let mut acknowledgments = HashMap::<u64, AudioReply>::new();
+                    let mut sequence = 0u64;
                     let mut control_calls = tokio::task::JoinSet::new();
                     let mut seen_control_ids = std::collections::VecDeque::<String>::new();
                     loop {
                         tokio::select! {
                             _ = cancel.cancelled() => { let _ = socket.close(None).await; return Ok::<bool,String>(false); },
+                            _ = reconnect.notified() => return Ok(true),
+                            Some(frame) = audio_frames.recv() => {
+                                if frame.reply.is_closed() { continue; }
+                                if acknowledgments.len() >= 16 { return Ok(true); }
+                                sequence += 1;
+                                let packet = json!({"id":sequence,"method":"live.audio","params":{"sessionId":frame.session,"data":frame.data}});
+                                socket.send(Message::Text(packet.to_string().into())).await.map_err(|e|e.to_string())?;
+                                acknowledgments.insert(sequence,frame.reply);
+                            },
                             result = background.changed() => {
                                 let hidden = *background.borrow_and_update();
                                 if result.is_err() { return Ok(false); }
@@ -565,6 +652,13 @@ impl RemoteHosts {
                                 if let Message::Text(text) = message {
                                     if text.len() > 2 * 1024 * 1024 { return Err("Remote event exceeds the display limit.".into()); }
                                     let Ok(event) = serde_json::from_str::<Value>(&text) else { continue };
+                                    if matches!(event["event"].as_str(), Some("connection:ack" | "connection:input-error")) {
+                                        if let Some(reply) = event["payload"]["id"].as_u64().and_then(|id| acknowledgments.remove(&id)) {
+                                            let result = if event["event"] == "connection:ack" { Ok(()) } else { Err(event["payload"]["message"].as_str().unwrap_or("Live audio was rejected.").to_owned()) };
+                                            let _ = reply.send(result);
+                                        }
+                                        continue;
+                                    }
                                     let ready = event["event"] == "connection:ready";
                                     if ready || event["event"] == "connection:manifest" {
                                         let manifest = if ready { &event["payload"]["manifest"] } else { &event["payload"] };
@@ -580,6 +674,7 @@ impl RemoteHosts {
                                             socket.send(Message::Text(json!({"type":"phoneControl","version":1,"enabled":enabled}).to_string().into())).await.map_err(|e|e.to_string())?;
                                             control_advertised=Some(enabled);
                                         }
+                                        *audio.lock().await = Some(audio_sender.clone());
                                         failures = 0;
                                         let _ = app.emit("mobile:remote", json!({"hostId":id,"event":"connection:state","payload":{"phase":"connected","endpoint":{"url":endpoint,"kind":endpoint_kind(&saved["manifest"], &endpoint)}}}));
                                     }
@@ -626,6 +721,7 @@ impl RemoteHosts {
                     }
                 };
                 tokio::select! { _ = cancel.cancelled() => break, result = attempt => { if matches!(result, Ok(false)) { break; } } }
+                *audio.lock().await = None;
                 failures = failures.saturating_add(1);
                 tokio::select! { _ = cancel.cancelled() => break, _ = tokio::time::sleep(Duration::from_secs(1u64 << failures.min(3))) => {} }
             }
