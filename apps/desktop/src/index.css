@@ -1038,12 +1038,8 @@ html[data-theme-backdrop='true'] [data-testid='app-navigation-rail'] {
   height: var(--theme-rail-brand-height);
 }
 
-[data-testid='app-navigation-rail'] > nav {
-  padding-inline: var(--theme-space-2);
-}
-
 [data-theme-density-part='rail-footer'] {
-  padding: var(--theme-space-2);
+  padding-block: var(--theme-space-2);
   row-gap: var(--theme-space-1);
 }
 

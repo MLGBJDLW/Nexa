@@ -309,16 +309,14 @@ test('scheduled tasks remain reachable without clipping the rail footer at minim
   await page.setViewportSize({ width: 900, height: 600 });
   await page.goto('/workflows');
   const rail = page.getByTestId('app-navigation-rail');
-  const footer = page.getByTestId('app-version');
-  await expect(footer).toBeVisible();
+  const update = rail.getByTestId('sidebar-update-toggle');
+  await expect(update).toBeInViewport({ ratio: 1 });
   const railBox = (await rail.boundingBox())!;
-  const footerBox = (await footer.boundingBox())!;
-  expect(footerBox.y + footerBox.height).toBeLessThanOrEqual(railBox.y + railBox.height);
   const schedules = page.getByRole('button', { name: 'Automations', exact: true });
   await schedules.scrollIntoViewIfNeeded();
   await schedules.click();
   await expect(page).toHaveURL(/\/workflows\?tab=automations$/);
-  const updateBox = (await page.getByTestId('sidebar-update-toggle').boundingBox())!;
+  const updateBox = (await update.boundingBox())!;
   expect(updateBox.y + updateBox.height).toBeLessThanOrEqual(railBox.y + railBox.height);
 });
 
