@@ -142,9 +142,10 @@ impl Cache {
             })
             .filter(|preset| supported(preset))
             .cloned()?;
-        if resolved.needs_glm_plan_defaults() {
-            if let Some(bundled) = bundled {
-                // The registry describes the package's older built-in inventory.
+        if let Some(bundled) = bundled.filter(|preset| preset.provider == "acp_glm_acp_agent") {
+            // The registry description still names older Coding Plan models.
+            if resolved.needs_glm_plan_defaults() || fingerprint(&resolved) == fingerprint(bundled)
+            {
                 resolved.description.clone_from(&bundled.description);
             }
         }
@@ -667,6 +668,20 @@ mod tests {
             .unwrap()
             .remove(0);
         assert!(newer.launch_env(&ExternalAgentLaunch::default()).is_empty());
+        let bundled = Cache::default().resolve("acp_glm_acp_agent").unwrap();
+        assert_eq!(bundled.args, ["--yes", "glm-acp-agent@1.19.0"]);
+        let mut refreshed = bundled.clone();
+        refreshed.description = "Old directory model list".into();
+        let cache = Cache {
+            selected: BTreeMap::from([(refreshed.provider.clone(), refreshed)]),
+            ..Cache::default()
+        };
+        let current = cache.resolve("acp_glm_acp_agent").unwrap();
+        assert_eq!(current.description, bundled.description);
+        assert!(current
+            .launch_env(&ExternalAgentLaunch::default())
+            .is_empty());
+        assert_eq!(current.launch_env(&launch), launch.env);
         let wrapper = ExternalAgentLaunch {
             executable: Some("wrapper".into()),
             ..Default::default()

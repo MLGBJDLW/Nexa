@@ -911,20 +911,20 @@
     "requiresApiKey": false,
     "models": [],
     "icon": "/provider-icons/agents/glm-acp-agent.svg",
-    "description": "Connect a GLM Coding Plan key and select GLM-5.4, GLM-5.3 or GLM-5.3-Flash in the agent.",
+    "description": "Connect a GLM Coding Plan key to use GLM-5.4 or select another model in the agent.",
     "command": "npx",
     "args": [
       "--yes",
-      "glm-acp-agent@1.17.1"
+      "glm-acp-agent@1.19.0"
     ],
     "env": {},
     "docsUrl": "https://github.com/stefandevo/glm-acp-agent",
     "registryId": "glm-acp-agent",
-    "registryVersion": "1.17.1",
+    "registryVersion": "1.19.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "glm-acp-agent@1.17.1"
+        "package": "glm-acp-agent@1.19.0"
       }
     }
   },
