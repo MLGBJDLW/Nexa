@@ -1,4 +1,5 @@
 {
+  "protectedScreen": "Android restringe el acceso a esta pantalla. Completa este paso en el teléfono y luego continúa.",
   "failed": "Nexa no pudo completar esta acción.",
   "network": "Comprueba el acceso remoto y la conexión de red del ordenador y vuelve a conectarte.",
   "trustedEndpoint": "Utiliza una dirección HTTPS con un certificado de confianza.",

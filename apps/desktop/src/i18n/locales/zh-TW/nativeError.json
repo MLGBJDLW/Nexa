@@ -1,4 +1,5 @@
 {
+  "protectedScreen": "Android 限制了此畫面的存取。請在手機上完成這個步驟，再繼續操作。",
   "failed": "Nexa 無法完成此操作。",
   "network": "請檢查電腦的遠端存取及網路連線，然後重新連線。",
   "trustedEndpoint": "請使用具有受信任憑證的 HTTPS 位址。",

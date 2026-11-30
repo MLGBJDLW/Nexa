@@ -37,15 +37,16 @@ const messages: ReadonlyArray<readonly [RegExp, TranslationKey]> = [
   [/enable task notifications|open Nexa to run a task without notifications|approval notification failed/i, 'nativeError.notifications'],
   [/another phone (?:operation|task)|active (?:phone )?task|stop the local phone task|turn off (?:computer|the current computer's) phone control/i, 'nativeError.taskBusy'],
   [/enable (?:Nexa in Phone settings|phone control access)|phone control (?:access disconnected|disconnected|is unavailable)|accessibility service disconnected/i, 'nativeError.control'],
-  [/active screen changed|foreground app or display changed|privacy settings changed|screen result is no longer available/i, 'nativeError.refresh'],
-  [/screenshot|screen capture|protected screen|screen's accessible UI/i, 'remote.screenUnavailable'],
+  [/stale_observation|screen changed|foreground app or display changed|privacy settings changed|screen result is no longer available/i, 'nativeError.refresh'],
+  [/protected screen|screen's accessible UI|screen contains sensitive controls/i, 'nativeError.protectedScreen'],
+  [/screenshot|screen capture/i, 'remote.screenUnavailable'],
   [/exceeds? (?:the |\d)|too large|grew beyond the inline preview/i, 'nativeError.sizeLimit'],
   [/invalid (?:file|image encoding|transferred attachment)|missing (?:original )?filename|choose a (?:regular file|phone file|(?:shared |Inbox )?document|supported image|file in the phone workspace|JPEG)|document provider could not open|file data unavailable|file picker unavailable|binary data|image is empty/i, 'nativeError.selectFile'],
   [/choose a (?:pack|collection|workspace folder|project with a workspace folder)|(?:private )?workspace unavailable|personal asset is no longer available|review unavailable/i, 'nativeError.workspace'],
   [/API key|credential (?:is too large|is missing)|credential_not_configured/i, 'nativeError.credentials'],
   [/model connection|connection was removed|enter a model ID|model is no longer available|different provider|choose a configured official DeepSeek connection|select a model with image support/i, 'nativeError.model'],
   [/no longer pending|task has ended|no paused task|phone session is closed|no longer accepting instructions|choose (?:an available approval decision|one of the available approval options)|restore this archived conversation|checkpoint belongs to another conversation|occurrence belongs to another chat/i, 'nativeError.refresh'],
-  [/unsupported|unavailable on the phone|requires Android|update the paired computer|native service unavailable/i, 'nativeError.unsupported'],
+  [/phone_action_unavailable|unsupported|unavailable on the phone|requires Android|update the paired computer|native service unavailable/i, 'nativeError.unsupported'],
 ];
 
 export function nativeErrorKey(detail: string, fallback: TranslationKey = 'nativeError.failed'): TranslationKey {

@@ -1,5 +1,6 @@
 import { FieldPhotoCapture } from './FieldPhotoCapture';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { NativeError, nativeErrorDetail } from './nativeError';
 import { FileText, MessagesSquare } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { applyVoiceDictationEvent, type VoiceDraftSession } from '../voice/voiceDraftProjection';
@@ -14,7 +15,7 @@ export function MobileMeeting({speech, open, onClose, onInsert, draftKey, saveCa
   const {t} = useTranslation();
   const key = 'nexa.meeting.' + draftKey;
   const [text, setText] = useState(() => { try { return localStorage.getItem(key) || ''; } catch { return ''; } });
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ReactNode>(null);
   const [saving,setSaving] = useState(false);
   const [saved,setSaved] = useState('');
   const mounted = useRef(true);
@@ -25,7 +26,7 @@ export function MobileMeeting({speech, open, onClose, onInsert, draftKey, saveCa
     try {
       if (latest.current) localStorage.setItem(key, latest.current);
       else localStorage.removeItem(key);
-    } catch (cause) { if (mounted.current) setError(String(cause)); }
+    } catch (cause) { if (mounted.current) setError(<NativeError detail={nativeErrorDetail(cause)}/>); }
   }, [key]);
   useEffect(() => {
     const timer = setTimeout(persist, 250);
@@ -42,16 +43,16 @@ export function MobileMeeting({speech, open, onClose, onInsert, draftKey, saveCa
     if (!file || !saveCapture || saving) return;
     setSaving(true); setError('');
     try {
-      if (file.size > 8*1024*1024) throw new Error(t('remote.attachmentLimit'));
+      if (file.size > 8*1024*1024) { setError(t('remote.attachmentLimit')); return; }
       const ext = ({'image/jpeg':'jpg','image/png':'png','image/webp':'webp'} as Record<string,string>)[file.type];
-      if (!ext) throw new Error(t('remote.attachmentUnsupported',{name:file.name}));
+      if (!ext) { setError(t('remote.attachmentUnsupported',{name:file.name})); return; }
       const data = await new Promise<string>((resolve,reject) => { const reader=new FileReader(); reader.onload=()=>resolve(String(reader.result).split(',')[1]); reader.onerror=()=>reject(reader.error); reader.readAsDataURL(file); });
       const timestamp = new Date();
       const path = await saveCapture('Photo-'+timestamp.getTime()+'.'+ext,data,true);
       const entry = '['+timestamp.toLocaleTimeString()+'] !['+t('live.camera')+']('+encodeURIComponent(path.split('/').pop()!)+')';
       if (mounted.current) append(entry);
       else localStorage.setItem(key,[localStorage.getItem(key),entry].filter(Boolean).join('\n'));
-    } catch (cause) { if (mounted.current) setError(String(cause)); } finally { if (mounted.current) setSaving(false); }
+    } catch (cause) { if (mounted.current) setError(<NativeError detail={nativeErrorDetail(cause)}/>); } finally { if (mounted.current) setSaving(false); }
   }
   const [recording, setRecording] = useState(false);
   const session = useRef<VoiceDraftSession | null>(null);
@@ -77,9 +78,9 @@ export function MobileMeeting({speech, open, onClose, onInsert, draftKey, saveCa
       {saveCapture && <button type="button" disabled={saving || recording || !text.trim()} onClick={async()=>{
         setSaving(true); setError('');
         try { setSaved(await saveCapture('Meeting-'+Date.now()+'.md',text,false)); }
-        catch(cause){setError(String(cause));} finally{setSaving(false);}
+        catch(cause){setError(<NativeError detail={nativeErrorDetail(cause)}/>);} finally{setSaving(false);}
       }}>{t('common.save')}</button>}
-      {saved && <p role="status">{saved}</p>}{error && <p role="alert">{error}</p>}
+      {saved && <p role="status">{saved}</p>}{error && <div role="alert">{error}</div>}
       <button className="mobile-primary" disabled={recording || !text.trim()} onClick={() => insert(true)}><FileText size={17}/>{t('live.summarize')}</button>
       <button className="mobile-drawer-new" disabled={recording || !text.trim()} onClick={() => insert(false)}><MessagesSquare size={17}/>{t('live.sendToChat')}</button>
     </div>
