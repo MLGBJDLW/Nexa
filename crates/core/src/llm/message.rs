@@ -42,6 +42,9 @@ pub struct Message(Arc<MessageBody>);
 struct MessageBody {
     revision: u64,
     data: MessageData,
+    // Only set for host-generated screen observations in the active tool loop.
+    // The smaller receipt replaces stale pixels and references after newer observations.
+    historical_screen: Option<Message>,
 }
 
 /// Serializable message fields. This retains the existing JSON contract;
@@ -72,6 +75,7 @@ impl From<MessageData> for Message {
         Self(Arc::new(MessageBody {
             revision: next_revision(),
             data,
+            historical_screen: None,
         }))
     }
 }
@@ -114,6 +118,15 @@ impl Message {
     /// a fresh identity, even when it can edit a uniquely owned allocation.
     pub(crate) fn revision(&self) -> u64 {
         self.0.revision
+    }
+
+    pub(crate) fn with_historical_screen(mut self, receipt: Message) -> Self {
+        Arc::make_mut(&mut self.0).historical_screen = Some(receipt);
+        self
+    }
+
+    pub(crate) fn historical_screen(&self) -> Option<&Message> {
+        self.0.historical_screen.as_ref()
     }
 
     /// Consume a snapshot when an owner genuinely needs its individual fields.

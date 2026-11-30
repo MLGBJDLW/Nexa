@@ -37,18 +37,22 @@ fn take_ephemeral_tool_attachments(
     serde_json::from_value(raw).unwrap_or_default()
 }
 
-fn ephemeral_tool_visual_evidence(
-    tool_name: &str,
-    attachments: &[ToolOutputAttachment],
-) -> Option<serde_json::Value> {
-    if !matches!(
+fn is_screen_tool(tool_name: &str) -> bool {
+    matches!(
         tool_name,
         "browser_evidence_capture"
             | "browser_session"
             | "computer_observe"
             | "computer_control"
             | "phone_control"
-    ) {
+    )
+}
+
+fn ephemeral_tool_visual_evidence(
+    tool_name: &str,
+    attachments: &[ToolOutputAttachment],
+) -> Option<serde_json::Value> {
+    if !is_screen_tool(tool_name) {
         return None;
     }
     let mut images = attachments.iter().filter_map(|attachment| {
@@ -542,29 +546,75 @@ fn append_provider_safe_tool_round_context(
     // OpenAI-compatible protocols require every result for a parallel tool-call
     // batch to remain contiguous. Synthetic user/image observations are useful
     // only after that atomic assistant -> tool[] unit has closed.
+    let has_new_screen = tool_results
+        .iter()
+        .chain(&visual_context)
+        .any(|message| message.historical_screen().is_some());
     messages.extend(tool_results);
-    let mut visual_parts = visual_context
-        .into_iter()
-        .flat_map(|message| message.into_data().parts)
-        .collect::<Vec<_>>();
-    if visual_parts.is_empty() {
+    if !visual_context.is_empty() {
+        let synthetic = |parts| {
+            Message::from(crate::llm::MessageData {
+                role: Role::User,
+                parts,
+                name: None,
+                tool_calls: None,
+                reasoning_content: None,
+                prompt_cache_hint: None,
+            })
+            .with_prompt_cache_hint(
+                PromptStability::Replayable,
+                CacheBoundaryHint::StableEvidenceEnd,
+            )
+            .with_prompt_lifetime(crate::llm::PromptLifetime::Step)
+        };
+        let receipt = visual_context
+            .iter()
+            .any(|message| message.historical_screen().is_some())
+            .then(|| {
+                synthetic(
+                    visual_context
+                        .iter()
+                        .flat_map(|message| {
+                            message
+                                .historical_screen()
+                                .unwrap_or(message)
+                                .parts
+                                .iter()
+                                .cloned()
+                        })
+                        .collect(),
+                )
+            });
+        let parts = visual_context
+            .into_iter()
+            .flat_map(|message| message.into_data().parts)
+            .collect();
+        let mut message = synthetic(parts);
+        if let Some(receipt) = receipt {
+            message = message.with_historical_screen(receipt);
+        }
+        messages.push(message);
+    }
+    if !has_new_screen {
         return;
     }
-    messages.push(
-        Message::from(crate::llm::MessageData {
-            role: Role::User,
-            parts: std::mem::take(&mut visual_parts),
-            name: None,
-            tool_calls: None,
-            reasoning_content: None,
-            prompt_cache_hint: None,
-        })
-        .with_prompt_cache_hint(
-            PromptStability::Replayable,
-            CacheBoundaryHint::StableEvidenceEnd,
-        )
-        .with_prompt_lifetime(crate::llm::PromptLifetime::Step),
-    );
+    // Count assistant tool rounds, so a screenshot of a popup and its parent
+    // age together. Real user uploads and ordinary file tools carry no receipt.
+    let mut screen_rounds = 0;
+    let mut in_screen_round = false;
+    for message in messages.iter_mut().rev() {
+        if message.role == Role::Assistant {
+            in_screen_round = false;
+        } else if let Some(receipt) = message.historical_screen() {
+            if !in_screen_round {
+                screen_rounds += 1;
+                in_screen_round = true;
+            }
+            if screen_rounds > 3 {
+                *message = receipt.clone();
+            }
+        }
+    }
 }
 
 pub(super) struct ToolDispatchContext<'a> {
@@ -2459,9 +2509,26 @@ impl ToolDispatchRuntime<'_> {
                 }
                 // This synthetic message is deliberately current-turn-only. Persisting
                 // screenshots or their interpretation would replay stale pixels later.
+                let visual_message = if is_screen_tool(&completed.execution_name)
+                    && visual_message.has_images()
+                {
+                    visual_message.with_historical_screen(Message::text(Role::User, "Earlier screen capture omitted. Use a fresh observation for current pixels and controls."))
+                } else {
+                    visual_message
+                };
                 visual_context_messages.push(visual_message);
             }
-            provider_tool_results.push(Message::text_with_name(Role::Tool, content, tc.id.clone()));
+            let compact_screen =
+                is_screen_tool(&completed.execution_name) && persisted_content != content;
+            let mut result = Message::text_with_name(Role::Tool, content, tc.id.clone());
+            if compact_screen {
+                result = result.with_historical_screen(Message::text_with_name(
+                    Role::Tool,
+                    persisted_content,
+                    tc.id.clone(),
+                ));
+            }
+            provider_tool_results.push(result);
 
             // Trace: record tool execution step
             if let Some(ref mut t) = trace {
@@ -2769,6 +2836,69 @@ mod visual_attachment_tests {
             "deepseek-v4-pro",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn screen_rounds_expire_together_and_preserve_user_and_file_evidence() {
+        let image = |name: &str| {
+            let mut message = Message::text(Role::User, name);
+            message.parts.push(ContentPart::Image {
+                media_type: "image/png".into(),
+                data: name.into(),
+            });
+            message
+        };
+        let upload = image("user attachment");
+        let mut messages = vec![upload.clone()];
+        for index in 0..5 {
+            messages.push(Message::text(Role::Assistant, "Observe"));
+            let id = format!("call-{index}");
+            let result = Message::text_with_name(Role::Tool, "full tree", id.clone())
+                .with_historical_screen(Message::text_with_name(Role::Tool, "receipt", id));
+            let mut visuals = vec![
+                image("screen").with_historical_screen(Message::text(Role::User, "old screen"))
+            ];
+            if index == 0 {
+                visuals.push(image("file evidence"));
+            }
+            append_provider_safe_tool_round_context(&mut messages, vec![result], visuals);
+        }
+        assert_eq!(messages[0], upload);
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m.text_content() == "full tree")
+                .count(),
+            3
+        );
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m.text_content() == "receipt")
+                .count(),
+            2
+        );
+        let images: Vec<_> = messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .filter_map(|p| {
+                if let ContentPart::Image { data, .. } = p {
+                    Some(data.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            images,
+            [
+                "user attachment",
+                "file evidence",
+                "screen",
+                "screen",
+                "screen"
+            ]
+        );
     }
 
     #[test]
