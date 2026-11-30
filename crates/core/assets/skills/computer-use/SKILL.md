@@ -7,6 +7,8 @@ description: Operate an observed application window or browser tab through Nexa 
 
 Use the actions and target kinds advertised by `computer_use` in this session. A paired phone can be the chat client for a desktop host. The target identifies the app on the executing host.
 
+For a document or spreadsheet task, first check which file or live-document tools are available for the selected document. Use an authorized Office connection for the open document or `office_artifact` for a file in scope. Use screen observation when the task depends on displayed state, a dialog, or application controls.
+
 ## Select and observe
 
 - When the task requires the entire visible desktop and the host advertises it, use `observe` with `target.kind=desktop`. This sends one image across all active monitors for observation. Select and observe the intended window before sending input.
