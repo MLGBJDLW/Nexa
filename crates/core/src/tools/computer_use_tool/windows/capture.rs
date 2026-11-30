@@ -11,7 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowDisplayAffinity, GetWindowRect, PW_RENDERFULLCONTENT,
 };
 use windows_capture::{
-    capture::{Context, GraphicsCaptureApiHandler},
+    capture::{CaptureControl, Context, GraphicsCaptureApiHandler},
     frame::Frame,
     graphics_capture_api::InternalCaptureControl,
     settings::{
@@ -69,15 +69,27 @@ impl TryInto<GraphicsCaptureItemType> for DiagnosticItem {
     }
 }
 
-struct OneFrameCapture {
+struct FrameRequest {
+    after_qpc: i64,
     sender: FrameSender,
 }
-impl GraphicsCaptureApiHandler for OneFrameCapture {
-    type Flags = FrameSender;
+
+enum FrameRequests {
+    Once(FrameSender),
+    DuringAction(mpsc::Receiver<FrameRequest>),
+}
+
+struct WindowFrames {
+    requests: FrameRequests,
+    pending: Option<FrameRequest>,
+}
+impl GraphicsCaptureApiHandler for WindowFrames {
+    type Flags = FrameRequests;
     type Error = String;
     fn new(context: Context<Self::Flags>) -> Result<Self, Self::Error> {
         Ok(Self {
-            sender: context.flags,
+            requests: context.flags,
+            pending: None,
         })
     }
     fn on_frame_arrived(
@@ -85,6 +97,26 @@ impl GraphicsCaptureApiHandler for OneFrameCapture {
         frame: &mut Frame,
         control: InternalCaptureControl,
     ) -> Result<(), Self::Error> {
+        let output = match &self.requests {
+            FrameRequests::Once(sender) => sender,
+            FrameRequests::DuringAction(requests) => {
+                if self.pending.is_none() {
+                    self.pending = requests.try_recv().ok();
+                }
+                let Some(request) = &self.pending else {
+                    return Ok(());
+                };
+                if frame
+                    .timestamp()
+                    .map_err(|error| error.to_string())?
+                    .Duration
+                    < request.after_qpc
+                {
+                    return Ok(());
+                }
+                &request.sender
+            }
+        };
         let (width, height) = (frame.width(), frame.height());
         let result = (|| {
             let pixels = u64::from(width) * u64::from(height);
@@ -104,14 +136,19 @@ impl GraphicsCaptureApiHandler for OneFrameCapture {
             )
             .ok_or_else(|| "Capture frame had an invalid RGBA buffer".into())
         })();
-        let _ = self.sender.try_send(result);
-        control.stop();
+        let _ = output.try_send(result);
+        self.pending = None;
+        if matches!(self.requests, FrameRequests::Once(_)) {
+            control.stop();
+        }
         Ok(())
     }
 }
 
-fn wgc(window: Window, output: FrameSender) -> Result<(), String> {
-    let (sender, receiver) = mpsc::sync_channel(1);
+fn start_wgc(
+    window: Window,
+    requests: FrameRequests,
+) -> Result<CaptureControl<WindowFrames, String>, String> {
     let diagnostic = Arc::new(Mutex::new(None));
     let settings = Settings::new(
         DiagnosticItem {
@@ -124,18 +161,25 @@ fn wgc(window: Window, output: FrameSender) -> Result<(), String> {
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,
         ColorFormat::Rgba8,
-        sender,
+        requests,
     );
-    let control = match OneFrameCapture::start_free_threaded(settings) {
+    WindowFrames::start_free_threaded(settings).map_err(|error| {
+        let detail = diagnostic.lock().ok().and_then(|detail| detail.clone());
+        format!(
+            "Windows Graphics Capture startup: {error}{}",
+            detail
+                .map(|detail| format!(": {detail}"))
+                .unwrap_or_default()
+        )
+    })
+}
+
+fn wgc(window: Window, output: FrameSender) -> Result<(), String> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let control = match start_wgc(window, FrameRequests::Once(sender)) {
         Ok(control) => control,
         Err(error) => {
-            let detail = diagnostic.lock().ok().and_then(|detail| detail.clone());
-            let _ = output.try_send(Err(format!(
-                "Windows Graphics Capture startup: {error}{}",
-                detail
-                    .map(|detail| format!(": {detail}"))
-                    .unwrap_or_default()
-            )));
+            let _ = output.try_send(Err(error));
             // Upstream joined its failed startup thread; this slot is reusable.
             return Ok(());
         }
@@ -151,25 +195,113 @@ fn wgc(window: Window, output: FrameSender) -> Result<(), String> {
         }
         Err(error) => {
             let _ = output.try_send(Err(format!("Windows Graphics Capture frame: {error}")));
-            // stop() can discard its JoinHandle if posting WM_QUIT fails. Keep
-            // ownership until the OS thread exits, including a window-close race.
-            use std::os::windows::io::AsRawHandle;
-            use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
-            use windows::Win32::System::Threading::GetThreadId;
-            use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
-            control
-                .halt_handle()
-                .store(true, std::sync::atomic::Ordering::Release);
-            let worker = control.into_thread_handle();
-            let thread_id = unsafe { GetThreadId(HANDLE(worker.as_raw_handle())) };
-            while !worker.is_finished() {
-                if unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            let _ = worker.join();
+            stop_and_join(control);
             Ok(())
+        }
+    }
+}
+
+fn stop_and_join(control: CaptureControl<WindowFrames, String>) {
+    // stop() can discard its JoinHandle if posting WM_QUIT fails. Keep
+    // ownership until the OS thread exits, including a window-close race.
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
+    use windows::Win32::System::Threading::GetThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+    control
+        .halt_handle()
+        .store(true, std::sync::atomic::Ordering::Release);
+    let worker = control.into_thread_handle();
+    let thread_id = unsafe { GetThreadId(HANDLE(worker.as_raw_handle())) };
+    while !worker.is_finished() {
+        if unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = worker.join();
+}
+
+/// A synchronous native action owns one capture session for exactly its window.
+/// Idle callbacks leave GPU buffers untouched. A read waits for a compositor
+/// frame rendered after the request, even if older callbacks are still queued.
+struct ActionSession {
+    requests: mpsc::SyncSender<FrameRequest>,
+    _lifetime: mpsc::Sender<()>,
+}
+
+impl ActionSession {
+    fn open(window: Window) -> Result<Self, String> {
+        let pool = pool().map_err(|e| e.to_string())?;
+        let permit = pool.acquire()?;
+        let (requests, incoming) = mpsc::sync_channel(1);
+        let (lifetime, ended) = mpsc::channel();
+        pool.dispatch(permit, move || {
+            let control = start_wgc(window, FrameRequests::DuringAction(incoming))?;
+            let _ = ended.recv();
+            stop_and_join(control);
+            Ok(())
+        })?;
+        Ok(Self {
+            requests,
+            _lifetime: lifetime,
+        })
+    }
+
+    fn frame(&self, timeout: Duration) -> FrameResult {
+        use windows::Win32::System::Performance::{
+            QueryPerformanceCounter, QueryPerformanceFrequency,
+        };
+        let (mut tick, mut frequency) = (0, 0);
+        unsafe {
+            QueryPerformanceFrequency(&mut frequency)
+                .and_then(|_| QueryPerformanceCounter(&mut tick))
+        }
+        .map_err(|error| error.to_string())?;
+        if frequency <= 0 {
+            return Err("No compositor clock is available".into());
+        }
+        let after_qpc = ((i128::from(tick) * 10_000_000) / i128::from(frequency)) as i64;
+        let (sender, receiver) = mpsc::sync_channel(1);
+        self.requests
+            .try_send(FrameRequest { after_qpc, sender })
+            .map_err(|e| e.to_string())?;
+        receiver.recv_timeout(timeout).map_err(|e| e.to_string())?
+    }
+}
+
+struct ActionCapture {
+    target: WindowSnapshot,
+    session: Option<ActionSession>,
+    disabled: bool,
+}
+
+thread_local! {
+    static ACTION_CAPTURE: std::cell::RefCell<Option<ActionCapture>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) struct ActionScope(bool);
+impl ActionScope {
+    pub(super) fn enter(target: &WindowSnapshot) -> Self {
+        Self(ACTION_CAPTURE.with_borrow_mut(|active| {
+            if active.is_some() {
+                return false;
+            }
+            *active = Some(ActionCapture {
+                target: target.clone(),
+                session: None,
+                disabled: false,
+            });
+            true
+        }))
+    }
+}
+impl Drop for ActionScope {
+    fn drop(&mut self) {
+        if self.0 {
+            ACTION_CAPTURE.with_borrow_mut(|active| {
+                active.take();
+            });
         }
     }
 }
@@ -178,6 +310,39 @@ pub(super) fn capture_rgba(
     window: Window,
     expected: &WindowSnapshot,
 ) -> Result<CaptureFrame, CoreError> {
+    ensure_visible(expected)?;
+    let warm = ACTION_CAPTURE.with_borrow_mut(|active| {
+        let scope = active.as_mut()?;
+        if scope.disabled || !same_capture_surface(&scope.target, expected) {
+            return None;
+        }
+        let new_session = scope.session.is_none();
+        let timeout = if new_session {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_millis(160)
+        };
+        if new_session {
+            scope.session = ActionSession::open(window).ok();
+        }
+        let image = scope
+            .session
+            .as_ref()
+            .and_then(|session| session.frame(timeout).ok());
+        if image.is_none() {
+            // Some drivers produce no new frame on a static window. Re-open
+            // the normal one-frame capture for the rest of this action.
+            scope.session.take();
+            scope.disabled = true;
+        }
+        image
+    });
+    if let Some(image) = warm {
+        return Ok(CaptureFrame {
+            image,
+            backend: "windows_graphics_capture",
+        });
+    }
     capture_with_primary(expected, move |sender| wgc(window, sender))
 }
 
@@ -395,6 +560,30 @@ mod tests {
             }
             use windows::Win32::Foundation::{LPARAM, WPARAM};
             use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_APP};
+            {
+                let _scope = ActionScope::enter(&target);
+                let window = Window::from_raw_hwnd(hwnd(target.id).0);
+                let before = capture_rgba(window, &target).map_err(|e| e.to_string())?;
+                let started = Instant::now();
+                if unsafe { SendMessageW(hwnd(target.id), WM_APP + 97, None, None) }.0 != 1 {
+                    return Err("Could not repaint the capture fixture".into());
+                }
+                unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.map_err(|e| e.to_string())?;
+                let after = capture_rgba(window, &target).map_err(|e| e.to_string())?;
+                if super::super::super::screenshot_signatures_match(
+                    &super::super::super::frame_signature(&before.image),
+                    &super::super::super::frame_signature(&after.image),
+                ) {
+                    return Err("The next capture returned evidence from before the repaint".into());
+                }
+                let reused = ACTION_CAPTURE
+                    .with_borrow(|active| active.as_ref().is_some_and(|a| a.session.is_some()));
+                eprintln!(
+                    "Post-repaint frame via {}, WGC session reused={reused}, elapsed={}ms",
+                    after.backend,
+                    started.elapsed().as_millis()
+                );
+            }
             if unsafe {
                 SendMessageW(
                     hwnd(target.id),

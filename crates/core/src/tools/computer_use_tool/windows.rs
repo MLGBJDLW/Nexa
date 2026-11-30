@@ -1241,6 +1241,9 @@ pub(super) fn capture_window(
     expected: &WindowSnapshot,
     options: CaptureOptions,
 ) -> Result<CapturedWindow, CoreError> {
+    let _capture_scope = options
+        .include_elements
+        .then(|| capture::ActionScope::enter(expected));
     observe_window_pixels(
         capture_model_pixels(expected, options.detail_region)?,
         options,
@@ -3022,6 +3025,7 @@ pub(super) fn control_window(
     final_capture_options: CaptureOptions,
     commit_tracker: &ControlCommitTracker,
 ) -> Result<ControlOutcome, ControlFailure> {
+    let _capture_scope = capture::ActionScope::enter(&observed.snapshot);
     let window_epoch = super::super::computer_input::window_epoch(observed.snapshot.id);
     if window_epoch != observed.snapshot.input_epoch {
         return Err(ControlFailure::pre_commit_as(
