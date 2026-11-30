@@ -7,7 +7,6 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
@@ -21,7 +20,7 @@ use super::reasoning_profile::{
 };
 use super::transport::{shared_http_transport, HttpTransport};
 use super::{
-    next_stream_item_with_idle_timeout, send_stream_start_request, serialized_json_body,
+    send_stream_start_request, serialized_json_body,
     streaming::{parse_sse_events_with_idle_timeout, SseReplayCapture},
     with_request_timeout, CompletionRequest, CompletionResponse, ContentPart, FinishReason,
     LlmProvider, Message, ProviderConfig, ProviderHostedToolEvent, ProviderHostedToolKind,
@@ -37,6 +36,8 @@ use std::sync::Arc;
 mod responses_input;
 use responses_input::responses_input_items;
 mod model_discovery;
+mod responses_stream;
+use responses_stream::parse_responses_sse_stream;
 
 #[cfg(test)]
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
@@ -2990,129 +2991,6 @@ fn project_responses_stream_event(
     }
 }
 
-fn drain_responses_sse_lines(buffer: &mut Vec<u8>) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut start = 0usize;
-    while let Some(relative_newline) = buffer[start..].iter().position(|byte| *byte == b'\n') {
-        let newline = start + relative_newline;
-        let mut bytes = &buffer[start..newline];
-        if bytes.ends_with(b"\r") {
-            bytes = &bytes[..bytes.len().saturating_sub(1)];
-        }
-        lines.push(String::from_utf8_lossy(bytes).into_owned());
-        start = newline + 1;
-    }
-    if start > 0 {
-        buffer.drain(..start);
-    }
-    lines
-}
-
-async fn dispatch_responses_sse_data(
-    data_lines: &mut Vec<String>,
-    tx: &mpsc::Sender<ProviderStreamEvent>,
-    projection: &mut ResponsesAssembler,
-    dialect: super::native_search::NativeSearchDialect,
-    capability: crate::model_catalog::NativeWebSearchCapability,
-) -> Result<bool, CoreError> {
-    if data_lines.is_empty() {
-        return Ok(false);
-    }
-    let data = data_lines.join("\n");
-    data_lines.clear();
-    let data = data.trim();
-    if data == "[DONE]" {
-        return if projection.terminal_seen {
-            Ok(true)
-        } else {
-            Err(CoreError::StreamIncomplete(
-                "Responses stream ended before a terminal response event".to_string(),
-            ))
-        };
-    }
-    let value = serde_json::from_str::<serde_json::Value>(data)
-        .map_err(|error| CoreError::Llm(format!("Responses SSE JSON parse error: {error}")))?;
-    let events = project_responses_stream_event(value, projection, dialect, capability)?;
-    for event in events {
-        if tx.send(event).await.is_err() {
-            return Ok(true);
-        }
-    }
-    Ok(projection.terminal_seen)
-}
-
-async fn parse_responses_sse_stream(
-    response: reqwest::Response,
-    tx: mpsc::Sender<ProviderStreamEvent>,
-    dialect: super::native_search::NativeSearchDialect,
-    capability: crate::model_catalog::NativeWebSearchCapability,
-    stream_idle_timeout: Duration,
-    mut projection: ResponsesAssembler,
-) -> Result<(), CoreError> {
-    let mut byte_stream = response.bytes_stream();
-    let mut buffer = Vec::new();
-    let mut data_lines = Vec::new();
-
-    while let Some(chunk_result) = next_stream_item_with_idle_timeout(
-        &mut byte_stream,
-        stream_idle_timeout,
-        "Responses SSE stream",
-    )
-    .await?
-    {
-        let chunk = chunk_result.map_err(|error| {
-            let message = super::transport::describe_http_error(&error);
-            if super::transport::is_retriable_http_error(&error) {
-                CoreError::TransientLlm(format!("Responses stream interrupted: {message}"))
-            } else {
-                CoreError::Llm(format!("Responses stream read error: {message}"))
-            }
-        })?;
-        buffer.extend_from_slice(&chunk);
-        for line in drain_responses_sse_lines(&mut buffer) {
-            if line.is_empty() {
-                if dispatch_responses_sse_data(
-                    &mut data_lines,
-                    &tx,
-                    &mut projection,
-                    dialect,
-                    capability,
-                )
-                .await?
-                {
-                    return Ok(());
-                }
-                continue;
-            }
-            if let Some(data) = line
-                .strip_prefix("data: ")
-                .or_else(|| line.strip_prefix("data:"))
-            {
-                data_lines.push(data.to_string());
-            }
-        }
-    }
-
-    if !buffer.is_empty() {
-        let line = String::from_utf8_lossy(&buffer);
-        if let Some(data) = line
-            .strip_prefix("data: ")
-            .or_else(|| line.strip_prefix("data:"))
-        {
-            data_lines.push(data.to_string());
-        }
-    }
-    if dispatch_responses_sse_data(&mut data_lines, &tx, &mut projection, dialect, capability)
-        .await?
-        || projection.terminal_seen
-    {
-        return Ok(());
-    }
-    Err(CoreError::StreamIncomplete(
-        "Responses stream ended without a terminal response event".to_string(),
-    ))
-}
-
 // ---------------------------------------------------------------------------
 // Provider
 // ---------------------------------------------------------------------------
@@ -4140,6 +4018,7 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     };
+    use std::time::Duration;
 
     use super::*;
 

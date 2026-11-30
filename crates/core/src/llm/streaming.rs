@@ -773,24 +773,25 @@ fn decode_sse_line(line_bytes: &[u8]) -> String {
     }
 }
 
-fn drain_complete_sse_lines(buffer: &mut Vec<u8>) -> Vec<String> {
+/// Decode complete LF/CRLF lines and leave the unfinished line in raw bytes.
+pub(super) fn push_sse_chunk(pending: &mut Vec<u8>, chunk: &[u8]) -> Vec<String> {
     let mut lines = Vec::new();
-    let mut start = 0usize;
-
-    while let Some(relative_newline) = buffer[start..].iter().position(|byte| *byte == b'\n') {
-        let newline_pos = start + relative_newline;
-        let mut line_bytes = &buffer[start..newline_pos];
-        if line_bytes.ends_with(b"\r") {
-            line_bytes = &line_bytes[..line_bytes.len().saturating_sub(1)];
-        }
-        lines.push(decode_sse_line(line_bytes));
-        start = newline_pos + 1;
+    // Split only the new bytes. A large JSON event can span thousands of small
+    // chunks, and rescanning the accumulated prefix on each read is quadratic.
+    for part in chunk.split_inclusive(|&byte| byte == b'\n') {
+        let Some(line) = part.strip_suffix(b"\n") else {
+            pending.extend_from_slice(part);
+            break;
+        };
+        let bytes = if pending.is_empty() {
+            line
+        } else {
+            pending.extend_from_slice(line);
+            pending.as_slice()
+        };
+        lines.push(decode_sse_line(bytes.strip_suffix(b"\r").unwrap_or(bytes)));
+        pending.clear();
     }
-
-    if start > 0 {
-        buffer.drain(..start);
-    }
-
     lines
 }
 
@@ -1223,8 +1224,7 @@ async fn parse_sse_with_output(
             first_chunk = false;
         }
 
-        buffer.extend_from_slice(&chunk);
-        for line in drain_complete_sse_lines(&mut buffer) {
+        for line in push_sse_chunk(&mut buffer, &chunk) {
             if collect_or_dispatch_sse_line(
                 line,
                 &mut event_data_lines,
@@ -2086,19 +2086,17 @@ mod tests {
     }
 
     #[test]
-    fn drain_complete_sse_lines_waits_for_split_utf8_character() {
-        let text = "data: 中文\n";
-        let split_inside_first_cjk = text.find('中').expect("find CJK char") + 1;
-        let mut buffer = Vec::new();
-
-        buffer.extend_from_slice(&text.as_bytes()[..split_inside_first_cjk]);
-        assert!(drain_complete_sse_lines(&mut buffer).is_empty());
-
-        buffer.extend_from_slice(&text.as_bytes()[split_inside_first_cjk..]);
-        let lines = drain_complete_sse_lines(&mut buffer);
-
-        assert_eq!(lines, vec!["data: 中文".to_string()]);
-        assert!(buffer.is_empty());
+    fn chunked_sse_lines_preserve_split_utf8_crlf_and_the_unterminated_tail() {
+        let text = "data: 中文\r\n\ndata: trailing";
+        for chunk_size in 1..=text.len() {
+            let mut pending = Vec::new();
+            let mut lines = Vec::new();
+            for chunk in text.as_bytes().chunks(chunk_size) {
+                lines.extend(push_sse_chunk(&mut pending, chunk));
+            }
+            assert_eq!(lines, ["data: 中文", ""]);
+            assert_eq!(pending, b"data: trailing");
+        }
     }
 
     #[tokio::test]
