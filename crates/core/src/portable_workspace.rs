@@ -129,6 +129,37 @@ pub fn open_paired_file(
     })
 }
 
+pub fn open_evidence_original(
+    db: &Database,
+    path: &str,
+    expected: &str,
+) -> Result<std::fs::File, CoreError> {
+    use cap_primitives::{ambient_authority, fs};
+    use std::path::{Component, Path};
+    let source:String=db.conn().query_row("SELECT s.root_path FROM documents d JOIN sources s ON s.id=d.source_id WHERE d.path=?1 AND d.content_hash=?2 LIMIT 1",params![path,expected],|r|r.get(0)).optional()?.ok_or_else(||invalid("The cited original is no longer indexed at this revision."))?;
+    let root = Path::new(&source);
+    let relative = Path::new(path)
+        .strip_prefix(root)
+        .map_err(|_| invalid("The indexed document is outside its source."))?;
+    if relative
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(invalid("Invalid indexed document path."));
+    }
+    let parent = fs::open_ambient_dir(root, ambient_authority())?;
+    let file = fs::open(
+        &parent,
+        relative,
+        fs::OpenOptions::new()
+            .read(true)
+            ._cap_fs_ext_follow(fs::FollowSymlinks::No),
+    )?;
+    if !file.metadata()?.is_file() {
+        return Err(invalid("Choose a regular document."));
+    }
+    Ok(file)
+}
 pub fn is_pinned(db: &Database, id: &str) -> Result<bool, CoreError> {
     Ok(db.conn().query_row(
         "SELECT EXISTS(SELECT 1 FROM conversation_pins WHERE conversation_id=?1)",
@@ -173,7 +204,20 @@ pub fn offer_pack(db: &Database, device: &str, kind: &str, id: &str) -> Result<S
     let (title, sources) = match kind {
         "project" => {
             let p = db.get_project(id)?;
-            let scope = p.source_scope.unwrap_or_default();
+            let mut scope = p.source_scope.unwrap_or_default();
+            if scope.is_empty() {
+                let roots = p.workspace_roots.unwrap_or_default();
+                scope = db
+                    .list_sources()?
+                    .into_iter()
+                    .filter(|s| {
+                        roots
+                            .iter()
+                            .any(|root| std::path::Path::new(&s.root_path).starts_with(root))
+                    })
+                    .map(|s| s.id)
+                    .collect();
+            }
             if scope.is_empty() {
                 return Err(invalid(
                     "Select knowledge sources in this project's scope before sending a pack.",
@@ -1041,14 +1085,14 @@ mod tests {
                 serde_json::from_value(pack_page(&desktop, "phone-a", &offer, 0).unwrap()).unwrap();
             let mut stage = PackStage::new(directory.path()).unwrap();
             for item in &page.items {
-                let (mut data, _) = open_paired_file(&desktop, &item.path).unwrap();
-                let mut original = Vec::new();
-                std::io::Read::read_to_end(&mut data, &mut original).unwrap();
-                assert_eq!(
-                    blake3::hash(&original).to_hex().as_str(),
-                    item.reference.document_hash
-                );
-                let saved = receive_file(&mobile, "field.txt", &original).unwrap();
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                let hash = &item.reference.document_hash;
+                let handle = open_evidence_original(&desktop, &item.path, hash).unwrap();
+                let part = file_part(handle, 0).unwrap();
+                let mut original = OriginalStage::new(directory.path()).unwrap();
+                let bytes = STANDARD.decode(part["data"].as_str().unwrap()).unwrap();
+                original.append(0, &bytes).unwrap();
+                let saved = original.publish(&mobile, "field.txt", hash).unwrap();
                 stage.push(item, &saved).unwrap();
             }
             stage.install(&phone, "desktop", &page.summary).unwrap();
@@ -1065,6 +1109,41 @@ mod tests {
         assert_eq!(std::fs::read(mobile.join(path)).unwrap(), bytes);
     }
 
+    #[test]
+    fn file_parts_verify_content_before_publication_and_assets_require_acceptance() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("device");
+        std::fs::create_dir(&root).unwrap();
+        let mut stage = OriginalStage::new(directory.path()).unwrap();
+        let bytes = vec![b'x'; FILE_PART_BYTES];
+        stage.append(0, &bytes).unwrap();
+        assert!(stage.append(0, &[1]).is_err());
+        stage.append(FILE_PART_BYTES as u64, &[1]).unwrap();
+        assert!(stage
+            .publish(&root, "report.txt", &blake3::hash(&bytes).to_hex())
+            .is_err());
+        assert!(!root.join("Inbox").exists());
+        let db = Database::open_memory().unwrap();
+        let store =
+            crate::managed_assets::ManagedLocalAssetStore::new(directory.path(), directory.path());
+        let skill:PortableAsset=serde_json::from_value(json!({"kind":"skill","item":{"name":"Field notes","description":"Organize field notes","content":"Record verified observations.","enabled":true}})).unwrap();
+        let id = offer_asset(&db, "phone-a", skill).unwrap();
+        assert!(!db
+            .list_skills()
+            .unwrap()
+            .iter()
+            .any(|s| s.name == "Field notes"));
+        assert_eq!(pending_assets(&db).unwrap()[0]["sender"], "phone-a");
+        decide_asset(&db, &id, true, None, &store).unwrap();
+        assert!(
+            !db.list_skills()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.name == "Field notes")
+                .unwrap()
+                .enabled
+        );
+    }
     #[test]
     fn handoff_is_idempotent_and_uses_the_receiving_route() {
         let db = Database::open_memory().unwrap();

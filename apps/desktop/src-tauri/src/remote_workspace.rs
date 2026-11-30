@@ -16,6 +16,7 @@ use uuid::Uuid;
 enum Request {
     ReadPart {
         path: String,
+        expected_hash: String,
         offset: u64,
     },
     UploadPart {
@@ -45,9 +46,6 @@ enum Request {
     Projects,
     Sources,
     Collections,
-    Collection {
-        id: String,
-    },
     SaveEvidence {
         id: String,
         reference: EvidenceRef,
@@ -188,7 +186,6 @@ pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Val
             | Request::Projects
             | Request::Sources
             | Request::Collections
-            | Request::Collection { .. }
             | Request::ExportChat { .. }
             | Request::Search { .. }
             | Request::ChatScope { .. }
@@ -200,8 +197,12 @@ pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Val
     let operation = move |db: &nexa_core::db::Database| {
         use Request::*;
         Ok(match req {
-            ReadPart { path, offset } => {
-                let (file, _) = portable::open_paired_file(db, &path)?;
+            ReadPart {
+                path,
+                offset,
+                expected_hash,
+            } => {
+                let file = portable::open_evidence_original(db, &path, &expected_hash)?;
                 portable::file_part(file, offset)?
             }
             PreparePack { kind, id } => json!(portable::offer_pack(db, &owner, &kind, &id)?),
@@ -228,7 +229,6 @@ pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Val
                 .map(|s| json!({"id":s.id,"name":s.root_path}))
                 .collect::<Vec<_>>()),
             Collections => json!(db.list_evidence_collections()?),
-            Collection { id } => json!(db.get_evidence_collection(&id)?),
             SaveEvidence { id, reference } => {
                 db.save_collection_evidence(&id, &reference)?;
                 Value::Null

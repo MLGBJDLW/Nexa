@@ -348,6 +348,7 @@ impl RemoteHost for Host {
         vec![
             MODEL_CONNECTION_SYNC_CAPABILITY.into(),
             PHONE_CONTROL_CAPABILITY.into(),
+            nexa_remote::WORKSPACE_CAPABILITY.into(),
         ]
     }
     async fn execute(&self, owner: &str, _command: RemoteCommand) -> Result<Value, String> {
@@ -385,7 +386,11 @@ async fn model_connection_export_requires_an_explicit_pairing_grant() {
         .unwrap();
     assert_eq!(
         health["capabilities"],
-        json!([MODEL_CONNECTION_SYNC_CAPABILITY, PHONE_CONTROL_CAPABILITY])
+        json!([
+            MODEL_CONNECTION_SYNC_CAPABILITY,
+            PHONE_CONTROL_CAPABILITY,
+            nexa_remote::WORKSPACE_CAPABILITY
+        ])
     );
     let request = || {
         client
@@ -422,6 +427,31 @@ async fn model_connection_export_requires_an_explicit_pairing_grant() {
             request().bearer_auth(token).send().await.unwrap().status(),
             401
         );
+    }
+    for workspace in [false, true] {
+        let grant = if workspace {
+            vec![nexa_remote::WORKSPACE_CAPABILITY]
+        } else {
+            vec![]
+        };
+        let paired:Value=client.post(format!("{origin}/api/pair")).header("Origin",&origin)
+            .json(&json!({"code":server.pairing_with_workspace(workspace).code,"name":"Field phone","clientNonce":uuid::Uuid::new_v4().to_string(),"capabilities":grant})).send().await.unwrap().json().await.unwrap();
+        let token = paired["token"].as_str().unwrap();
+        let result = client
+            .post(format!("{origin}/api/rpc"))
+            .header("Origin", &origin)
+            .bearer_auth(token)
+            .json(&json!({"method":"workspace.exchange","params":{"request":{"action":"offers"}}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), if workspace { 200 } else { 403 });
+        if workspace {
+            assert_eq!(
+                result.json::<Value>().await.unwrap()["result"]["owner"],
+                paired["device"]["id"]
+            );
+        }
     }
     server.stop().await;
 }

@@ -884,17 +884,31 @@ pub(crate) fn build_file_preview(
     focus_slide: Option<u32>,
 ) -> Result<FilePreview, String> {
     let resolved = resolve_local_file(db, raw_path)?;
-    let file=std::fs::File::open(&resolved.canonical).map_err(|e|e.to_string())?;
-    build_resolved_preview(resolved,file,app_data_dir,start_line,focus_slide,false)
+    let file = std::fs::File::open(&resolved.canonical).map_err(|e| e.to_string())?;
+    build_resolved_preview(
+        db,
+        resolved,
+        file,
+        app_data_dir,
+        start_line,
+        focus_slide,
+        false,
+    )
 }
 
 /// The remote caller supplies an already authorized file handle. Only parsers
 /// requiring a pathname receive a private, size-bounded temporary snapshot.
 pub(crate) fn build_resolved_preview(
-    resolved:ResolvedLocalFile, mut original:std::fs::File, app_data_dir:Option<&Path>, start_line:Option<u32>,focus_slide:Option<u32>, paired:bool,
-)->Result<FilePreview,String>{
+    db: &Database,
+    resolved: ResolvedLocalFile,
+    mut original: std::fs::File,
+    app_data_dir: Option<&Path>,
+    start_line: Option<u32>,
+    focus_slide: Option<u32>,
+    paired: bool,
+) -> Result<FilePreview, String> {
     use std::io::Seek;
-    let metadata=original.metadata().map_err(|e|e.to_string())?;
+    let metadata = original.metadata().map_err(|e| e.to_string())?;
     let size_bytes = metadata.len();
     let ext = extension_lower(&resolved.canonical);
     let mime_type = nexa_core::parse::detect_mime_type(&resolved.canonical);
@@ -957,7 +971,11 @@ pub(crate) fn build_resolved_preview(
         window = Some(result);
         hash
     } else {
-        {let mut h=blake3::Hasher::new();h.update_reader(&mut original).map_err(|e|e.to_string())?;h.finalize().to_hex().to_string()}
+        {
+            let mut h = blake3::Hasher::new();
+            h.update_reader(&mut original).map_err(|e| e.to_string())?;
+            h.finalize().to_hex().to_string()
+        }
     };
 
     let mut content: Option<String> = None;
@@ -973,15 +991,27 @@ pub(crate) fn build_resolved_preview(
     if direct_media || (presentation && size_bytes <= PREVIEW_PARSE_BYTES_LIMIT) {
         // The player handles media. Presentation text comes from the structured read below.
     } else if is_document_preview_type(&mime_type) && size_bytes <= PREVIEW_PARSE_BYTES_LIMIT {
-        let mut snapshot=None;
-        if paired{
-            let temp=tempfile::Builder::new().suffix(&ext).tempfile().map_err(|e|e.to_string())?;
-            original.rewind().map_err(|e|e.to_string())?;
-            let written=std::io::copy(&mut original.take(PREVIEW_PARSE_BYTES_LIMIT+1),&mut temp.as_file()).map_err(|e|e.to_string())?;
-            if written>PREVIEW_PARSE_BYTES_LIMIT{return Err("The document grew during preview.".into());}
-            snapshot=Some(temp);
+        let mut snapshot = None;
+        if paired {
+            let temp = tempfile::Builder::new()
+                .suffix(&ext)
+                .tempfile()
+                .map_err(|e| e.to_string())?;
+            original.rewind().map_err(|e| e.to_string())?;
+            let written = std::io::copy(
+                &mut original.take(PREVIEW_PARSE_BYTES_LIMIT + 1),
+                &mut temp.as_file(),
+            )
+            .map_err(|e| e.to_string())?;
+            if written > PREVIEW_PARSE_BYTES_LIMIT {
+                return Err("The document grew during preview.".into());
+            }
+            snapshot = Some(temp);
         }
-        let parse_path=snapshot.as_ref().map(|f|f.path()).unwrap_or(&resolved.canonical);
+        let parse_path = snapshot
+            .as_ref()
+            .map(|f| f.path())
+            .unwrap_or(&resolved.canonical);
         match nexa_core::parse::parse_file(
             parse_path,
             None,
@@ -1130,7 +1160,8 @@ pub(crate) fn build_resolved_preview(
         content,
         encoding,
         editable,
-        agent_edit_allowed: first_line == 1
+        agent_edit_allowed: !paired
+            && first_line == 1
             && nexa_core::tools::agent_can_access_local_file(db, &resolved.canonical),
         size_bytes,
         modified_at: modified_at_iso(&resolved.canonical),

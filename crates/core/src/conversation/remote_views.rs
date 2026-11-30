@@ -31,7 +31,18 @@ impl Database {
 
     pub fn remote_conversations(&self, before: Option<&str>) -> Result<Value, CoreError> {
         let conn = self.conn();
-        let mut query=conn.prepare("SELECT id,title,model,updated_at,provider,agent_config_id,model_selection_json,project_id,EXISTS(SELECT 1 FROM conversation_pins p WHERE p.conversation_id=conversations.id) FROM conversations WHERE archived_at IS NULL AND parent_conversation_id IS NULL AND (?1 IS NULL OR (updated_at,id)<(SELECT updated_at,id FROM conversations WHERE id=?1 AND parent_conversation_id IS NULL)) ORDER BY updated_at DESC,id DESC LIMIT 51")?;
+        let mut query = conn.prepare(
+            "WITH before AS (
+                SELECT EXISTS(SELECT 1 FROM conversation_pins WHERE conversation_id=b.id),b.updated_at,b.id
+                FROM conversations b WHERE b.id=?1 AND b.parent_conversation_id IS NULL
+            )
+            SELECT c.id,c.title,c.model,c.updated_at,c.provider,c.agent_config_id,c.model_selection_json,c.project_id,
+                   (p.conversation_id IS NOT NULL) AS pinned
+            FROM conversations c LEFT JOIN conversation_pins p ON p.conversation_id=c.id
+            WHERE c.archived_at IS NULL AND c.parent_conversation_id IS NULL
+              AND (?1 IS NULL OR ((p.conversation_id IS NOT NULL),c.updated_at,c.id)<(SELECT * FROM before))
+            ORDER BY pinned DESC,c.updated_at DESC,c.id DESC LIMIT 51"
+        )?;
         let mut rows=query.query_map([before],|row|Ok(json!({"id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,"model":row.get::<_,String>(2)?,"updatedAt":row.get::<_,String>(3)?,"provider":row.get::<_,String>(4)?,"agentConfigId":row.get::<_,Option<String>>(5)?,"modelSelection":super::model_selection::read_selection(row,6)?,"projectId":row.get::<_,Option<String>>(7)?,"pinned":row.get::<_,bool>(8)?})))?.collect::<Result<Vec<_>,_>>()?;
         let more = rows.len() > 50;
         rows.truncate(50);

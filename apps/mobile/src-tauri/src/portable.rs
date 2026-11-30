@@ -91,7 +91,7 @@ async fn download_original(
         let value = exchange(
             app,
             host,
-            json!({"action":"readPart","path":path,"offset":offset}),
+            json!({"action":"readPart","path":path,"offset":offset,"expectedHash":hash}),
         )
         .await?;
         let size = value["size"].as_u64().ok_or("Missing document size.")?;
