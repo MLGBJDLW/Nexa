@@ -14,6 +14,18 @@ use uuid::Uuid;
     deny_unknown_fields
 )]
 enum Request {
+    ReadPart {
+        path: String,
+        offset: u64,
+    },
+    UploadPart {
+        transfer_id: Uuid,
+        project_id: String,
+        name: String,
+        offset: u64,
+        data: String,
+        finish_hash: Option<String>,
+    },
     PreparePack {
         kind: String,
         id: String,
@@ -69,11 +81,6 @@ enum Request {
         transfer_id: Uuid,
         chat: portable::Transcript,
     },
-    ReceiveFile {
-        project_id: String,
-        name: String,
-        data: String,
-    },
     Assets,
     ExportAsset {
         kind: String,
@@ -84,25 +91,88 @@ enum Request {
     },
 }
 
+pub(crate) struct Upload {
+    transfer_id: Uuid,
+    project_id: String,
+    name: String,
+    stage: portable::OriginalStage,
+}
+
 pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Value, String> {
     let req: Request = serde_json::from_value(request).map_err(|e| e.to_string())?;
     let state = app.state::<AppState>();
-    if let Request::ReceiveFile {
+    if let Request::UploadPart {
+        transfer_id,
         project_id,
         name,
+        offset,
         data,
+        finish_hash,
     } = req
     {
+        let owner = owner.to_owned();
+        let remote = app.state::<crate::remote::RemoteState>();
+        let transfers = remote.uploads.clone();
+        let directory = app.path().app_cache_dir().map_err(|e| e.to_string())?;
         let db = state.db.clone();
         let scan = state.scan_lock.clone();
         return tokio::task::spawn_blocking(move || -> Result<Value, String> {
-            let _scan = scan.lock().unwrap_or_else(|e| e.into_inner());
             let bytes = STANDARD
                 .decode(data)
-                .map_err(|_| "Invalid file encoding.")?;
-            portable::receive_project_file(&db, &project_id, &name, &bytes)
-                .map(|path| json!(path))
-                .map_err(|e| e.to_string())
+                .map_err(|_| "Invalid document data.")?;
+            let finished = {
+                let mut guard = transfers.lock().map_err(|e| e.to_string())?;
+                if offset == 0 {
+                    let project = db.get_project(&project_id).map_err(|e| e.to_string())?;
+                    if project
+                        .workspace_roots
+                        .as_ref()
+                        .and_then(|r| r.first())
+                        .is_none()
+                    {
+                        return Err("Choose a project with a workspace folder.".into());
+                    }
+                    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+                    guard.insert(
+                        owner.clone(),
+                        Upload {
+                            transfer_id,
+                            project_id: project_id.clone(),
+                            name: name.clone(),
+                            stage: portable::OriginalStage::new(&directory)
+                                .map_err(|e| e.to_string())?,
+                        },
+                    );
+                }
+                let upload = guard
+                    .get_mut(&owner)
+                    .filter(|u| {
+                        u.transfer_id == transfer_id && u.project_id == project_id && u.name == name
+                    })
+                    .ok_or("Restart this file transfer.")?;
+                upload
+                    .stage
+                    .append(offset, &bytes)
+                    .map_err(|e| e.to_string())?;
+                if finish_hash.is_some() {
+                    guard.remove(&owner)
+                } else {
+                    None
+                }
+            };
+            if let (Some(upload), Some(hash)) = (finished, finish_hash) {
+                let _scan = scan.lock().unwrap_or_else(|e| e.into_inner());
+                return portable::receive_project_stage(
+                    &db,
+                    &project_id,
+                    &name,
+                    upload.stage,
+                    &hash,
+                )
+                .map(|p| json!(p))
+                .map_err(|e| e.to_string());
+            }
+            Ok(Value::Null)
         })
         .await
         .map_err(|e| e.to_string())?;
@@ -111,7 +181,8 @@ pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Val
     let notify_assets = matches!(&req, Request::OfferAsset { .. });
     let read_only = matches!(
         &req,
-        Request::PackPage { .. }
+        Request::ReadPart { .. }
+            | Request::PackPage { .. }
             | Request::Tree { .. }
             | Request::Offers
             | Request::Projects
@@ -129,6 +200,10 @@ pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Val
     let operation = move |db: &nexa_core::db::Database| {
         use Request::*;
         Ok(match req {
+            ReadPart { path, offset } => {
+                let (file, _) = portable::open_paired_file(db, &path)?;
+                portable::file_part(file, offset)?
+            }
             PreparePack { kind, id } => json!(portable::offer_pack(db, &owner, &kind, &id)?),
             PackPage { id, after } => portable::pack_page(db, &owner, &id, after)?,
             Tree {
@@ -222,7 +297,7 @@ pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Val
                     &saved.id
                 )?)
             }
-            ReceiveFile { .. } => unreachable!("file transfer uses the ingestion worker"),
+            UploadPart { .. } => unreachable!("file transfer uses the ingestion worker"),
             Assets => json!(portable::assets(db)?),
             ExportAsset { kind, id } => json!(portable::export_asset(db, &kind, &id, &store)?),
             OfferAsset { asset } => json!(portable::offer_asset(db, &owner, asset)?),

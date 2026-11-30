@@ -2,6 +2,16 @@
 
 [Documentation](../README.md) / [Category overview](README.md)
 
+## Work with a paired phone
+
+In desktop **Connect**, enable **Share desktop projects, sources, and selected files with this phone** when creating the pairing code. Select the same option on the phone. The grant belongs to that device and can be revoked in **Connect**.
+
+- **Send a collection or project.** Open the desktop collection or project, select a paired phone, and choose **Copy to phone**. A project uses the knowledge sources selected in its settings. On the phone, open **Working sets**, choose that computer, and accept the offered pack. The computer must be reachable until the transfer finishes. Each original is copied in chunks and checked against its evidence hash before the pack is published.
+- **Read a saved pack.** In **Working sets**, choose **This phone** to search the local index. Tap a result to open its saved original at the evidence location. The phone's knowledge tool can search the same passages and return their source identifiers, hashes and locators. Removing a pack removes its index entries. Saved original files are managed in **Files**.
+- **Choose conversation scope.** In a paired chat, open the source selector to see the effective desktop sources, choose explicit sources, or restore the project default. The pin button changes the pin shared with the desktop sidebar.
+- **Transfer a file or conversation.** In the phone's **Working sets**, select a phone file and a desktop project with a workspace folder. **Copy to computer** writes the document to the project's Inbox and runs incremental ingestion. The conversation controls copy visible messages and attachments to a new conversation on the receiving device, using its configured model connection.
+- **Transfer a personal asset.** Select an individual user skill, theme or redaction rule. Review incoming assets on the receiver before accepting. New skills arrive disabled. An existing asset with different content is preserved and a conflict is reported.
+
 ## Paired screens
 
 In desktop **Connect**, expand a connected device's **Screen** controls. On Windows,

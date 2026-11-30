@@ -29,10 +29,16 @@ fn open_directory(root: &File, relative: &Path) -> io::Result<File> {
 }
 
 #[derive(serde::Serialize)]
-#[serde(rename_all="camelCase")]
-pub struct Entry {pub path:String, pub size:u64, pub modified_ms:Option<u64>}
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub path: String,
+    pub size: u64,
+    pub modified_ms: Option<u64>,
+}
 
-pub fn list(root:&File)->io::Result<Vec<String>>{Ok(entries(root)?.into_iter().map(|f|f.path).collect())}
+pub fn list(root: &File) -> io::Result<Vec<String>> {
+    Ok(entries(root)?.into_iter().map(|f| f.path).collect())
+}
 
 pub fn entries(root: &File) -> io::Result<Vec<Entry>> {
     let mut paths = Vec::new();
@@ -54,16 +60,51 @@ pub fn entries(root: &File) -> io::Result<Vec<Entry>> {
             if kind.is_dir() {
                 directories.push(PathBuf::from(path));
             } else if kind.is_file() {
-                let metadata=match entry.metadata(){Err(e) if e.kind()==ErrorKind::NotFound=>continue, result=>result?};
-                let modified_ms=metadata.modified().ok().and_then(|t|t.into_std().duration_since(std::time::UNIX_EPOCH).ok()).map(|d|d.as_millis() as u64);
-                paths.push(Entry{path,size:metadata.len(),modified_ms});
+                let metadata = match entry.metadata() {
+                    Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                    result => result?,
+                };
+                let modified_ms = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.into_std().duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64);
+                paths.push(Entry {
+                    path,
+                    size: metadata.len(),
+                    modified_ms,
+                });
             }
         }
     }
-    paths.sort_unstable_by(|a,b|a.path.cmp(&b.path));
+    paths.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     Ok(paths)
 }
 
+pub fn read(root: &File, path: &Path) -> io::Result<File> {
+    let mut parts = path.components();
+    let Some(Component::Normal(leaf)) = parts.next_back() else {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "Choose a phone file.",
+        ));
+    };
+    let directory = open_directory(root, parts.as_path())?;
+    let file = fs::open(
+        &directory,
+        Path::new(leaf),
+        fs::OpenOptions::new()
+            .read(true)
+            ._cap_fs_ext_follow(fs::FollowSymlinks::No),
+    )?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "Choose a regular phone file.",
+        ));
+    }
+    Ok(file)
+}
 pub fn delete(root: &File, path: &Path) -> io::Result<()> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(io::Error::new(

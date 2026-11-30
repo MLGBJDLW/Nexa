@@ -172,3 +172,13 @@ test('opening an archive preview while a draft file is loading preserves the act
   await page.locator('.native-plus').click();
   await expect(page.locator('#remote-composer-options')).toContainText('notes.txt');
 });
+
+test('accepts a desktop pack and searches the phone workspace after leaving the computer', async ({page})=>{
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&working-set');
+  const dialog=page.getByRole('dialog',{name:'Working sets'});
+  await dialog.getByRole('button',{name:'Save collection offline · Notebook'}).click();
+  await expect(dialog.getByRole('status')).toHaveText('Saved');
+  await dialog.locator('select').first().selectOption('');
+  await expect(dialog.getByText('Amber sandstone')).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'Field report'})).toBeVisible();
+});

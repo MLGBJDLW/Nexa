@@ -10,12 +10,13 @@ CREATE TABLE IF NOT EXISTS pocket_evidence (
     reference TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, original TEXT NOT NULL,
     UNIQUE(host, block_id, revision)
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS pocket_evidence_fts USING fts5(title, content, content='pocket_evidence', content_rowid='id');
+CREATE VIEW IF NOT EXISTS pocket_fts_content AS SELECT id,nexa_lexical_v1(title) AS title,nexa_lexical_v1(content) AS content FROM pocket_evidence;
+CREATE VIRTUAL TABLE IF NOT EXISTS pocket_evidence_fts USING fts5(title, content, content='pocket_fts_content', content_rowid='id');
 CREATE TRIGGER IF NOT EXISTS pocket_evidence_insert AFTER INSERT ON pocket_evidence BEGIN
-    INSERT INTO pocket_evidence_fts(rowid,title,content) VALUES (new.id,new.title,new.content);
+    INSERT INTO pocket_evidence_fts(rowid,title,content) VALUES (new.id,nexa_lexical_v1(new.title),nexa_lexical_v1(new.content));
 END;
 CREATE TRIGGER IF NOT EXISTS pocket_evidence_delete AFTER DELETE ON pocket_evidence BEGIN
-    INSERT INTO pocket_evidence_fts(pocket_evidence_fts,rowid,title,content) VALUES('delete',old.id,old.title,old.content);
+    INSERT INTO pocket_evidence_fts(pocket_evidence_fts,rowid,title,content) VALUES('delete',old.id,nexa_lexical_v1(old.title),nexa_lexical_v1(old.content));
 END;
 CREATE TABLE IF NOT EXISTS workspace_offers (
     id TEXT PRIMARY KEY, device_id TEXT NOT NULL, kind TEXT NOT NULL, source_id TEXT NOT NULL, title TEXT NOT NULL,

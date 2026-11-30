@@ -1,3 +1,5 @@
+import { WorkspaceSheet } from '../../../mobile/src/WorkspaceSheet';
+import { mockIPC } from '@tauri-apps/api/mocks';
 import { createRoot } from 'react-dom/client';
 import { applyTheme, getInitialTheme } from '../../src/lib/theme';
 import { I18nProvider } from '../../src/i18n';
@@ -9,6 +11,23 @@ export function renderMobileContinuity() {
   const params = new URLSearchParams(location.search);
   localStorage.setItem('nexa-locale', params.get('locale') ?? 'en');
   localStorage.removeItem('nexa.remote.chat.mobile-fixture');
+  if(params.has('working-set')){
+    let stored=false;
+    mockIPC((cmd,args)=>{
+      const input=args as {action?:string;request?:{action:string};params?:{request?:{action:string}}};
+      const action=input.request?.action??input.params?.request?.action;
+      if(cmd==='mobile_workspace'&&action==='savePack'){stored=true;return null;}
+      if(cmd==='mobile_workspace'&&action==='listPacks')return stored?[{host:'pc',id:'set',title:'Notebook',count:1}]:[];
+      if(cmd==='mobile_workspace'&&action==='offline')return stored?[{id:1,title:'Field report',path:'Inbox/field.txt',content:'Amber sandstone',reference:{documentHash:'hash'}}]:[];
+      if(cmd==='mobile_remote'&&action==='offers')return stored?[]:[{id:'offer',title:'Notebook'}];
+      if(cmd==='mobile_remote'&&action==='projects')return {projects:[],memberships:{}};
+      if(cmd==='mobile_local'||(cmd==='mobile_remote'&&!action))return {items:[],nextCursor:null};
+      return [];
+    },{shouldMockEvents:true});
+    const grant=['portable-workspace-v1'];const node=document.createElement('main');document.body.append(node);
+    createRoot(node).render(<I18nProvider><WorkspaceSheet initialHost="pc" hosts={[{id:'pc',endpoint:'https://pc.local',token:'fixture',device:{id:'phone',name:'Phone',capabilities:grant},manifest:{hostName:'Desk',serverId:'pc',endpoints:[],reconnectGraceSeconds:30,capabilities:grant}}]} onClose={()=>{}}/></I18nProvider>);
+    return;
+  }
   const actions: {method:string;params:any}[] = [];
   const listeners = new Set<(event:RemoteEnvelope)=>void>();
   let chats = [{id:'old',title:'Previous work',model:'model'}];

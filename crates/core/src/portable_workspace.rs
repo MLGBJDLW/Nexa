@@ -397,9 +397,74 @@ pub fn import_chat(
 /// supplies a display filename, never a directory. Directory handles keep the
 /// checked destination stable while a local task renames files concurrently.
 pub fn receive_file(root: &std::path::Path, name: &str, bytes: &[u8]) -> Result<String, CoreError> {
+    publish_original(root, name, bytes, bytes.len() as u64, blake3::hash(bytes))
+}
+
+pub const FILE_PART_BYTES: usize = 512 * 1024;
+pub fn file_part(mut file: std::fs::File, offset: u64) -> Result<Value, CoreError> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::io::{Read, Seek, SeekFrom};
+    let size = file.metadata()?.len();
+    if offset > size {
+        return Err(invalid("File changed during transfer."));
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file.take(FILE_PART_BYTES as u64).read_to_end(&mut bytes)?;
+    Ok(json!({"size":size,"data":STANDARD.encode(bytes)}))
+}
+
+/// Private staging outside the editable workspace. Offset checks reject
+/// reordered chunks, and the final digest ties all pieces to the cited original.
+pub struct OriginalStage {
+    file: std::fs::File,
+    hasher: blake3::Hasher,
+    pub bytes: u64,
+}
+impl OriginalStage {
+    pub fn new(private: &std::path::Path) -> Result<Self, CoreError> {
+        Ok(Self {
+            file: tempfile::tempfile_in(private)?,
+            hasher: blake3::Hasher::new(),
+            bytes: 0,
+        })
+    }
+    pub fn append(&mut self, offset: u64, bytes: &[u8]) -> Result<(), CoreError> {
+        use std::io::Write;
+        if offset != self.bytes || bytes.len() > FILE_PART_BYTES {
+            return Err(invalid("Invalid file transfer offset."));
+        }
+        self.file.write_all(bytes)?;
+        self.hasher.update(bytes);
+        self.bytes += bytes.len() as u64;
+        Ok(())
+    }
+    pub fn publish(
+        mut self,
+        root: &std::path::Path,
+        name: &str,
+        expected: &str,
+    ) -> Result<String, CoreError> {
+        use std::io::Seek;
+        let hash = self.hasher.finalize();
+        if hash.to_hex().as_str() != expected {
+            return Err(invalid("Original document hash mismatch."));
+        }
+        self.file.rewind()?;
+        publish_original(root, name, self.file, self.bytes, hash)
+    }
+}
+
+fn publish_original(
+    root: &std::path::Path,
+    name: &str,
+    mut data: impl std::io::Read,
+    size: u64,
+    hash: blake3::Hash,
+) -> Result<String, CoreError> {
     use cap_primitives::{ambient_authority, fs};
     use std::{
-        io::{ErrorKind, Read, Write},
+        io::{ErrorKind, Read},
         path::Path,
     };
     let leaf = root
@@ -437,7 +502,6 @@ pub fn receive_file(root: &std::path::Path, name: &str, bytes: &[u8]) -> Result<
         _ => (),
     }
     let inbox = fs::open_dir_nofollow(&root, Path::new("Inbox"))?;
-    let hash = blake3::hash(bytes);
     let output = format!("{}-{}", hash.to_hex(), name);
     let target = Path::new(&output);
     let pending_name = format!(".nexa-transfer-{}", Uuid::new_v4());
@@ -448,7 +512,7 @@ pub fn receive_file(root: &std::path::Path, name: &str, bytes: &[u8]) -> Result<
         fs::OpenOptions::new().write(true).create_new(true),
     )?;
     let publish = (|| -> std::io::Result<()> {
-        file.write_all(bytes)?;
+        std::io::copy(&mut data, &mut file)?;
         file.sync_all()?;
         drop(file);
         match fs::hard_link(&parent, pending, &inbox, target) {
@@ -467,7 +531,7 @@ pub fn receive_file(root: &std::path::Path, name: &str, bytes: &[u8]) -> Result<
                     ));
                 }
                 let mut hasher = blake3::Hasher::new();
-                std::io::copy(&mut file.take(bytes.len() as u64 + 1), &mut hasher)?;
+                std::io::copy(&mut file.take(size.saturating_add(1)), &mut hasher)?;
                 if hasher.finalize() != hash {
                     return Err(std::io::Error::new(
                         ErrorKind::AlreadyExists,
@@ -490,6 +554,23 @@ pub fn receive_project_file(
     id: &str,
     name: &str,
     bytes: &[u8],
+) -> Result<String, CoreError> {
+    receive_project_document(db, id, name, |root| receive_file(root, name, bytes))
+}
+pub fn receive_project_stage(
+    db: &Database,
+    id: &str,
+    name: &str,
+    stage: OriginalStage,
+    hash: &str,
+) -> Result<String, CoreError> {
+    receive_project_document(db, id, name, |root| stage.publish(root, name, hash))
+}
+fn receive_project_document(
+    db: &Database,
+    id: &str,
+    name: &str,
+    publish: impl FnOnce(&std::path::Path) -> Result<String, CoreError>,
 ) -> Result<String, CoreError> {
     use std::path::Path;
     let ext = Path::new(name)
@@ -528,7 +609,7 @@ pub fn receive_project_file(
         .and_then(|r| r.first())
         .ok_or_else(|| invalid("Choose a project with a workspace folder."))?;
     let root = Path::new(root);
-    let relative = receive_file(root, name, bytes)?;
+    let relative = publish(root)?;
     let folder = root.join("Inbox");
     let registered = db
         .list_sources()?
@@ -554,7 +635,7 @@ pub enum PortableAsset {
     Skill(crate::skills::SaveSkillInput),
     Theme {
         #[serde(flatten)]
-        plugin: crate::theme_resource_plugin::ThemeResourcePlugin,
+        plugin: Box<crate::theme_resource_plugin::ThemeResourcePlugin>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         background_data: Option<String>,
     },
@@ -603,7 +684,7 @@ pub fn export_asset(
             })
             .transpose()?;
         return Ok(PortableAsset::Theme {
-            plugin,
+            plugin: Box::new(plugin),
             background_data,
         });
     }
@@ -668,6 +749,7 @@ fn import_asset(
             plugin: theme,
             background_data,
         } => {
+            let theme = *theme;
             if let Some(id) = theme.theme.background.asset_id.as_deref() {
                 if let Some(data) = background_data {
                     let bytes = STANDARD
@@ -858,6 +940,23 @@ impl PackStage {
         Ok(())
     }
 }
+pub fn pocket_packs(db: &Database) -> Result<Value, CoreError> {
+    let conn = db.conn();
+    let mut stmt=conn.prepare("SELECT host,collection_id,title,count(*) FROM pocket_pack_members GROUP BY host,collection_id,title ORDER BY title")?;
+    let rows=stmt.query_map([],|r|Ok(json!({"host":r.get::<_,String>(0)?,"id":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,"count":r.get::<_,i64>(3)?})))?.collect::<Result<Vec<_>,_>>()?;
+    Ok(json!(rows))
+}
+pub fn remove_pack(db: &Database, host: &str, pack: &str) -> Result<(), CoreError> {
+    let mut conn = db.conn();
+    let tx = conn.transaction()?;
+    tx.execute(
+        "DELETE FROM pocket_pack_members WHERE host=?1 AND collection_id=?2",
+        [host, pack],
+    )?;
+    tx.execute("DELETE FROM pocket_evidence WHERE NOT EXISTS(SELECT 1 FROM pocket_pack_members m WHERE m.evidence_id=pocket_evidence.id)",[])?;
+    tx.commit()?;
+    Ok(())
+}
 pub fn pocket_search(db: &Database, query: &str, offset: u32) -> Result<Vec<Value>, CoreError> {
     let conn = db.conn();
     let mut stmt=conn.prepare(if query.trim().is_empty(){
@@ -865,7 +964,10 @@ pub fn pocket_search(db: &Database, query: &str, offset: u32) -> Result<Vec<Valu
     }else{
         "SELECT e.id,e.reference,e.title,substr(e.content,1,3000),e.original,e.host FROM pocket_evidence_fts f JOIN pocket_evidence e ON e.id=f.rowid WHERE pocket_evidence_fts MATCH ?1 ORDER BY rank,e.id LIMIT 20 OFFSET ?2"
     })?;
-    let term = format!("\"{}\"", query.trim().replace('"', "\"\""));
+    let term = crate::lexical::query(query);
+    if !query.trim().is_empty() && term.is_empty() {
+        return Ok(Vec::new());
+    }
     let rows = stmt.query_map(params![term, offset], |r| {
         Ok((
             r.get::<_, i64>(0)?,
@@ -908,11 +1010,21 @@ mod tests {
             .unwrap();
         let bytes = b"The archive contains amber sandstone.";
         let relative = receive_project_file(&desktop, &project.id, "field.txt", bytes).unwrap();
-        let path = source.join(&relative);
+        let written = source.join(&relative);
+        let (document_id, path): (String, String) = desktop
+            .conn()
+            .query_row("SELECT id,path FROM documents", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .expect("transferred inbox document is indexed");
+        assert_eq!(
+            std::fs::canonicalize(written).unwrap(),
+            std::fs::canonicalize(path).unwrap()
+        );
         let reference = desktop
-            .resolve_collection_passage(None, Some(path.to_str().unwrap()), "amber")
+            .resolve_collection_passage(Some(&document_id), None, "amber", &Default::default())
             .unwrap()
-            .unwrap();
+            .expect("short field note has a citable passage");
         let collection = desktop.create_evidence_collection("Notebook").unwrap();
         desktop
             .save_collection_evidence(&collection.id, &reference)

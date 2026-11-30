@@ -20,6 +20,12 @@ pub(crate) enum Request {
         offer_id: Option<String>,
         collection_id: Option<String>,
     },
+    ListPacks,
+    PendingAssets,
+    RemovePack {
+        host: String,
+        id: String,
+    },
     Offline {
         query: String,
         #[serde(default)]
@@ -70,16 +76,56 @@ async fn exchange(app: &AppHandle, id: &str, input: Value) -> Result<Value, Stri
     )
     .await
 }
-fn transfer_bytes(data: Value) -> Result<Vec<u8>, String> {
-    let data = data
-        .as_str()
-        .and_then(|d| d.strip_prefix("data:"))
-        .and_then(|d| d.split_once(";base64,"))
-        .ok_or("Invalid file transfer.")?
-        .1;
-    STANDARD
-        .decode(data)
-        .map_err(|_| "Invalid file data.".into())
+async fn download_original(
+    app: &AppHandle,
+    host: &str,
+    root: &Path,
+    path: &str,
+    hash: &str,
+) -> Result<String, String> {
+    let private = root.parent().ok_or("Private workspace unavailable.")?;
+    let mut stage = portable::OriginalStage::new(private).map_err(|e| e.to_string())?;
+    let mut total = None;
+    loop {
+        let offset = stage.bytes;
+        let value = exchange(
+            app,
+            host,
+            json!({"action":"readPart","path":path,"offset":offset}),
+        )
+        .await?;
+        let size = value["size"].as_u64().ok_or("Missing document size.")?;
+        if total.get_or_insert(size) != &size {
+            return Err("Document changed during transfer.".into());
+        }
+        let bytes = STANDARD
+            .decode(value["data"].as_str().ok_or("Missing document data.")?)
+            .map_err(|e| e.to_string())?;
+        if bytes.is_empty() && offset < size {
+            return Err("Incomplete document transfer.".into());
+        }
+        stage = tokio::task::spawn_blocking(move || {
+            stage.append(offset, &bytes)?;
+            Ok::<_, nexa_core::error::CoreError>(stage)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        if stage.bytes >= size {
+            break;
+        }
+    }
+    let path = path
+        .rsplit(['/', '\\'])
+        .next()
+        .ok_or("Missing filename.")?
+        .to_owned();
+    let root = root.to_owned();
+    let hash = hash.to_owned();
+    tokio::task::spawn_blocking(move || stage.publish(&root, &path, &hash))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 #[tauri::command]
 pub(crate) async fn mobile_workspace(
@@ -134,30 +180,8 @@ pub(crate) async fn mobile_workspace(
                     let original = if let Some(original) = originals.get(&hash) {
                         String::clone(original)
                     } else {
-                        let value = remote::rpc(
-                            &app,
-                            &host_id,
-                            "files.data".into(),
-                            Some(json!({"path":item.path,"expectedHash":hash})),
-                        )
-                        .await?;
-                        let bytes = transfer_bytes(value)?;
-                        let name = item
-                            .path
-                            .rsplit(['/', '\\'])
-                            .next()
-                            .ok_or("Missing original filename.")?
-                            .to_owned();
-                        let dest = root.clone();
-                        let expected = hash.clone();
-                        let saved = tokio::task::spawn_blocking(move || {
-                            if blake3::hash(&bytes).to_hex().as_str() != expected {
-                                return Err("Original document hash mismatch.".to_string());
-                            }
-                            portable::receive_file(&dest, &name, &bytes).map_err(|e| e.to_string())
-                        })
-                        .await
-                        .map_err(|e| e.to_string())??;
+                        let saved =
+                            download_original(&app, &host_id, &root, &item.path, &hash).await?;
                         originals.insert(hash, saved.clone());
                         saved
                     };
@@ -174,6 +198,25 @@ pub(crate) async fn mobile_workspace(
                 .await
                 .map_err(|e| e.to_string())?;
             exchange(&app, &host_id, json!({"action":"acknowledge","id":offer})).await?;
+        }
+        Request::PendingAssets => {
+            return db
+                .read(portable::pending_assets)
+                .await
+                .map(|r| json!(r.value))
+                .map_err(|e| e.to_string())
+        }
+        Request::ListPacks => {
+            return db
+                .read(portable::pocket_packs)
+                .await
+                .map(|r| r.value)
+                .map_err(|e| e.to_string())
+        }
+        Request::RemovePack { host, id } => {
+            db.write(move |db| portable::remove_pack(db, &host, &id))
+                .await
+                .map_err(|e| e.to_string())?;
         }
         Request::Offline { query, offset } => {
             return db
@@ -234,61 +277,49 @@ pub(crate) async fn mobile_workspace(
             project_id,
             path,
         } => {
-            let data = crate::file_preview::read(
-                &root,
-                &path,
-                crate::file_preview::ReadOptions {
-                    data: true,
-                    verify_hash: false,
-                    start_line: None,
-                    focus_slide: None,
-                    expected_hash: None,
-                },
+            use tokio::io::AsyncReadExt;
+            let directory = crate::workspace_files::open(
+                root.parent().ok_or("Private workspace unavailable.")?,
             )
-            .await?;
-            let encoded = data
-                .as_str()
-                .and_then(|d| d.split_once(";base64,"))
-                .ok_or("File data unavailable.")?
-                .1;
+            .map_err(|e| e.to_string())?;
+            let raw = crate::workspace_files::read(&directory, Path::new(&path))
+                .map_err(|e| e.to_string())?;
+            let size = raw.metadata().map_err(|e| e.to_string())?.len();
+            let mut file = tokio::fs::File::from_std(raw);
             let name = Path::new(&path)
                 .file_name()
-                .and_then(|v| v.to_str())
-                .ok_or("Missing filename.")?;
-            return exchange(
-                &app,
-                &host_id,
-                json!({"action":"receiveFile","projectId":project_id,"name":name,"data":encoded}),
-            )
-            .await;
+                .and_then(|s| s.to_str())
+                .ok_or("Invalid filename.")?;
+            let id = Uuid::new_v4();
+            let mut offset = 0;
+            let mut hasher = blake3::Hasher::new();
+            loop {
+                let mut chunk = vec![
+                    0;
+                    portable::FILE_PART_BYTES
+                        .min((size - offset).try_into().unwrap_or(usize::MAX))
+                ];
+                file.read_exact(&mut chunk)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                hasher.update(&chunk);
+                let end = offset + chunk.len() as u64;
+                let finish = (end == size).then(|| hasher.finalize().to_hex().to_string());
+                let result=exchange(&app,&host_id,json!({"action":"uploadPart","projectId":project_id,"name":name,"transferId":id,"data":STANDARD.encode(chunk),"offset":offset,"finishHash":finish})).await?;
+                if end == size {
+                    return Ok(result);
+                }
+                offset = end;
+            }
         }
         Request::SaveFile {
             host_id,
             path,
             expected_hash,
         } => {
-            let value = remote::rpc(
-                &app,
-                &host_id,
-                "files.data".into(),
-                Some(json!({"path":path,"expectedHash":expected_hash})),
-            )
-            .await?;
-            let bytes = transfer_bytes(value)?;
-            return tokio::task::spawn_blocking(move || {
-                if blake3::hash(&bytes).to_hex().as_str() != expected_hash {
-                    return Err("Original document hash mismatch.".into());
-                }
-                let name = path
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .ok_or("Invalid file name.")?;
-                portable::receive_file(&root, name, &bytes)
-                    .map(|v| json!(v))
-                    .map_err(|e| e.to_string())
-            })
-            .await
-            .map_err(|e| e.to_string())?;
+            return download_original(&app, &host_id, &root, &path, &expected_hash)
+                .await
+                .map(|v| json!(v));
         }
         Request::DecideAsset { id, accept } => {
             db.write(move |db| portable::decide_asset(db, &id, accept, None, &store))
