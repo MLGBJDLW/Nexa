@@ -135,7 +135,7 @@ pub fn open_paired_file(
                 Err(_) => continue,
             }
         } else {
-            request
+            request.strip_prefix(".").unwrap_or(request)
         };
         if relative
             .components()
@@ -1390,6 +1390,7 @@ mod tests {
         desktop.save_privacy_config(&policy).unwrap();
         assert!(open_paired_file(&desktop, private.to_str().unwrap()).is_err());
         assert!(open_paired_file(&desktop, source.join(&relative).to_str().unwrap()).is_ok());
+        assert!(open_paired_file(&desktop, &format!("./{relative}")).is_ok());
         for (kind, id) in [
             ("project", project.id),
             ("collection", collection.id.clone()),
