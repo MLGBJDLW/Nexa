@@ -6,7 +6,7 @@ import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { WizardFooter } from './WizardFooter';
 import { useTranslation } from '../../i18n';
-import { PROVIDER_PRESETS, type ProviderPreset } from '../../lib/providerPresets';
+import { catalogModelsForSnapshot, PROVIDER_PRESETS, type ProviderPreset } from '../../lib/providerPresets';
 import { ProviderIcon } from '../../lib/providerIcons';
 import * as api from '../../lib/api';
 import { ProviderCapabilityPrompt } from '../settings/ProviderCapabilityPrompt';
@@ -31,8 +31,34 @@ interface Step3ProviderProps {
   onTestResult: (result: ConnectionTestResult, saved: boolean) => void;
 }
 
-/** Top 4 presets matching the spec (OpenAI / Anthropic / Google / Ollama). */
-const WIZARD_PROVIDER_IDS = ['openai', 'anthropic', 'google', 'ollama'] as const;
+const WIZARD_PROVIDER_IDS = ['openai', 'anthropic', 'google', 'ollama', 'strata'] as const;
+
+function wizardConnectionInput(
+  preset: ProviderPreset, apiKey: string, savedAccount: AgentConfig | null, model?: ProviderPreset['models'][number],
+): SaveAgentConfigInput {
+  return {
+    id: savedAccount?.id ?? null,
+    name: preset.name,
+    provider: preset.provider,
+    apiKey: apiKey.trim(),
+    baseUrl: preset.baseUrl,
+    model: model?.id ?? '',
+    providerEndpointId: model?.descriptor.endpointIds[0] ?? null,
+    modelId: model?.descriptor.id ?? null,
+    temperature: null,
+    maxTokens: null,
+    contextWindow: null,
+    isDefault: true,
+    reasoningEnabled: null,
+    thinkingBudget: null,
+    reasoningEffort: null,
+    maxIterations: null,
+    summarizationModel: null,
+    summarizationProvider: null,
+    imageGenerationModel: null,
+    subagentAllowedTools: null,
+  };
+}
 
 /**
  * Step 3 — LLM provider configuration.
@@ -59,6 +85,30 @@ export function Step3Provider({
   const [linkSource, setLinkSource] = useState<AgentConfig | null>(null);
   const [testing, setTesting] = useState(false);
   const [selectedModelId, setSelectedModelId] = useState('');
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveredModels, setDiscoveredModels] = useState<ProviderPreset['models']>([]);
+  const models = selectedPreset?.id === 'strata' ? discoveredModels : selectedPreset?.models;
+
+  const refreshStrataModels = async () => {
+    if (selectedPreset?.id !== 'strata') return;
+    setDiscovering(true);
+    setDiscoveredModels([]);
+    setSelectedModelId('');
+    onTestResult(null, false);
+    try {
+      const snapshot = await api.refreshProviderModelCatalog(wizardConnectionInput(selectedPreset, apiKey, null));
+      if (snapshot.liveDiscoverySucceeded) {
+        setDiscoveredModels(catalogModelsForSnapshot(snapshot));
+        toast.success(t('settings.modelCatalogRefreshed', { count: snapshot.models.length }));
+      } else {
+        toast.error(t('settings.modelCatalogRefreshFailed'));
+      }
+    } catch {
+      toast.error(t('settings.modelCatalogRefreshFailed'));
+    } finally {
+      setDiscovering(false);
+    }
+  };
 
   const presets = WIZARD_PROVIDER_IDS
     .map(id => PROVIDER_PRESETS.find(p => p.id === id))
@@ -72,32 +122,11 @@ export function Step3Provider({
     setTesting(true);
     onTestResult(null, false);
     try {
-      const selectedModel = resolveExplicitModelSelection(selectedPreset.models, selectedModelId);
+      const selectedModel = resolveExplicitModelSelection(models ?? [], selectedModelId);
       if (!selectedModel) return;
       const previous = savedAccount?.provider === selectedPreset.provider && savedAccount.baseUrl === selectedPreset.baseUrl
         ? savedAccount : null;
-      const config: SaveAgentConfigInput = {
-        id: previous?.id ?? null,
-        name: selectedPreset.name,
-        provider: selectedPreset.provider,
-        apiKey: apiKey.trim(),
-        baseUrl: selectedPreset.baseUrl,
-        model: selectedModel.id,
-        providerEndpointId: selectedModel.descriptor.endpointIds[0] ?? null,
-        modelId: selectedModel.descriptor.id,
-        temperature: null,
-        maxTokens: null,
-        contextWindow: null,
-        isDefault: true,
-        reasoningEnabled: null,
-        thinkingBudget: null,
-        reasoningEffort: null,
-        maxIterations: null,
-        summarizationModel: null,
-        summarizationProvider: null,
-        imageGenerationModel: null,
-        subagentAllowedTools: null,
-      };
+      const config = wizardConnectionInput(selectedPreset, apiKey, previous, selectedModel);
       const catalog = await api.testAgentConnection(config);
       if (catalog.models.length > 0) {
         const saved = await api.saveAgentConfig(config);
@@ -118,7 +147,7 @@ export function Step3Provider({
     } finally {
       setTesting(false);
     }
-  }, [selectedPreset, selectedModelId, apiKey, savedAccount, onSavedAccount, onTestResult, t]);
+  }, [selectedPreset, selectedModelId, models, apiKey, savedAccount, onSavedAccount, onTestResult, t]);
 
   const needsKey = selectedPreset?.requiresApiKey ?? false;
   const canTest = Boolean(selectedPreset && selectedModelId)
@@ -149,8 +178,11 @@ export function Step3Provider({
           <button
             key={p.id}
             type="button"
+            disabled={testing || discovering}
             onClick={() => {
+              if (selectedPreset?.id !== p.id) onApiKeyChange('');
               onPresetChange(p);
+              setDiscoveredModels([]);
               setSelectedModelId('');
               onTestResult(null, false);
             }}
@@ -170,28 +202,41 @@ export function Step3Provider({
 
       {selectedPreset && (
         <div className="mb-4 w-full space-y-2 text-left text-sm font-medium text-text-primary">
-          <span>{t('settings.defaultModel')}</span>
+          <div className="flex items-center justify-between">
+            <span>{t('settings.defaultModel')}</span>
+            {selectedPreset.id === 'strata' && (
+              <Button variant="secondary" size="sm" onClick={refreshStrataModels}
+                disabled={testing || discovering} loading={discovering}>
+                {t('settings.refreshModelCatalog')}
+              </Button>
+            )}
+          </div>
           <CatalogModelPicker
             value={selectedModelId}
             onValueChange={(model) => {
               setSelectedModelId(model);
               onTestResult(null, false);
             }}
-            models={selectedPreset.models}
+            models={models ?? []}
             surface="text"
           />
         </div>
       )}
 
-      {selectedPreset && needsKey && (
+      {selectedPreset && (needsKey || selectedPreset.id === 'strata') && (
         <div className="w-full space-y-3 mb-4">
           <div className="relative">
             <Input
               type={showApiKey ? 'text' : 'password'}
-              placeholder={t('wizard.apiKey')}
+              placeholder={needsKey ? t('wizard.apiKey') : `${t('wizard.apiKey')} (${t('search.optional')})`}
+              disabled={testing || discovering}
               value={apiKey}
               onChange={e => {
                 onApiKeyChange(e.target.value);
+                if (selectedPreset.id === 'strata') {
+                  setDiscoveredModels([]);
+                  setSelectedModelId('');
+                }
                 onTestResult(null, false);
               }}
               className="pr-10"
@@ -205,6 +250,11 @@ export function Step3Provider({
               {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
             </button>
           </div>
+        </div>
+      )}
+
+      {selectedPreset && (
+        <div className="w-full mb-4">
           <Button
             variant="secondary"
             size="md"
@@ -218,23 +268,6 @@ export function Step3Provider({
             ) : connectionTest === 'success' ? (
               <CheckCircle size={14} className="text-success" />
             ) : null}
-            {connectionTest === 'success'
-              ? t('wizard.connectionSuccess')
-              : t('wizard.testConnection')}
-          </Button>
-        </div>
-      )}
-
-      {selectedPreset && !needsKey && (
-        <div className="w-full mb-4">
-          <Button
-            variant="secondary"
-            size="md"
-            onClick={handleTest}
-            loading={testing}
-            disabled={!canTest}
-            className="w-full"
-          >
             {connectionTest === 'success'
               ? t('wizard.connectionSuccess')
               : t('wizard.testConnection')}

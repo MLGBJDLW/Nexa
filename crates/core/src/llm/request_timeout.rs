@@ -4,10 +4,7 @@ use super::{configured_request_timeout, ProviderConfig, ProviderType};
 use std::time::Duration;
 
 pub(crate) fn model_default(provider: Option<ProviderType>, model: &str) -> Duration {
-    if matches!(
-        provider,
-        Some(ProviderType::Ollama | ProviderType::LmStudio)
-    ) {
+    if provider.is_some_and(ProviderType::is_local_runtime) {
         return Duration::from_secs(300);
     }
     let normalized = model.trim().to_ascii_lowercase();

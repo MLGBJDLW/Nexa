@@ -552,6 +552,7 @@
   "providerGoogleGemini": "Google Gemini",
   "providerDeepSeek": "DeepSeek",
   "providerOllama": "Ollama",
+  "providerStrata": "Strata",
   "providerLMStudio": "LM Studio",
   "providerAzure": "Azure",
   "providerAzureOpenAI": "Azure OpenAI",

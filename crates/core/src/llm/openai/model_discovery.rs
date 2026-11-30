@@ -47,12 +47,12 @@ struct RawModelEntry {
 
 impl From<RawModelEntry> for ModelEntry {
     fn from(raw: RawModelEntry) -> Self {
-        raw.into_model(false)
+        raw.into_model(None)
     }
 }
 
 impl RawModelEntry {
-    fn into_model(mut self, native_deepseek: bool) -> ModelEntry {
+    fn into_model(mut self, provider: Option<&OpenAiProvider>) -> ModelEntry {
         fn take<T: serde::de::DeserializeOwned>(
             fields: &mut serde_json::Map<String, serde_json::Value>,
             key: &str,
@@ -62,25 +62,36 @@ impl RawModelEntry {
         // OpenAI-compatible vendors add differently shaped optional metadata.
         // Keep valid IDs when an optional field uses an unfamiliar schema.
         let fields = &mut self.fields;
-        let (context_length, max_output_tokens, reasoning) = if native_deepseek {
-            let effort: Option<DeepSeekEffort> = take(fields, "effort");
-            (
-                take(fields, "context_window"),
-                take(fields, "max_output_tokens"),
-                effort.map(|effort| Reasoning {
-                    supported_efforts: effort.supported_levels,
-                    default_effort: effort.default_level,
-                    ..Reasoning::default()
-                }),
-            )
-        } else {
-            let top: Option<TopProvider> = take(fields, "top_provider");
-            (
-                take(fields, "context_length"),
-                top.and_then(|top| top.max_completion_tokens),
-                take(fields, "reasoning"),
-            )
-        };
+        let (context_length, max_output_tokens, reasoning) =
+            if provider.is_some_and(OpenAiProvider::uses_native_deepseek_catalog) {
+                let effort: Option<DeepSeekEffort> = take(fields, "effort");
+                (
+                    take(fields, "context_window"),
+                    take(fields, "max_output_tokens"),
+                    effort.map(|effort| Reasoning {
+                        supported_efforts: effort.supported_levels,
+                        default_effort: effort.default_level,
+                        ..Reasoning::default()
+                    }),
+                )
+            } else {
+                let top: Option<TopProvider> = take(fields, "top_provider");
+                let output = if provider
+                    .is_some_and(|p| p.config.provider_type == super::super::ProviderType::Strata)
+                {
+                    fields
+                        .get("limit")
+                        .and_then(|limit| limit.get("output"))
+                        .and_then(serde_json::Value::as_u64)
+                } else {
+                    top.and_then(|top| top.max_completion_tokens)
+                };
+                (
+                    take(fields, "context_length"),
+                    output,
+                    take(fields, "reasoning"),
+                )
+            };
         ModelEntry {
             id: self.id,
             name: take(fields, "name"),
@@ -297,7 +308,6 @@ impl OpenAiProvider {
             let mut seen = HashSet::new();
             let mut rows = Vec::new();
             let mut total = None;
-            let native_deepseek = self.uses_native_deepseek_catalog();
             loop {
                 if url.origin() != initial.origin()
                     || !url.username().is_empty()
@@ -307,13 +317,7 @@ impl OpenAiProvider {
                     return Err(CoreError::Llm("Invalid model catalog pagination".into()));
                 }
                 let response = self
-                    .request_headers(
-                        transport
-                            .client()
-                            .get(url.clone())
-                            .bearer_auth(self.api_key()?),
-                        None,
-                    )
+                    .request_headers(transport.client().get(url.clone()), None)?
                     .send()
                     .await
                     .map_err(|error| {
@@ -337,11 +341,7 @@ impl OpenAiProvider {
                             super::super::transport::describe_http_error(&error)
                         ))
                     })?;
-                rows.extend(
-                    page.data
-                        .into_iter()
-                        .map(|row| row.into_model(native_deepseek)),
-                );
+                rows.extend(page.data.into_iter().map(|row| row.into_model(Some(self))));
                 total = page.total_count.or(total);
                 let Some(next) = page.links.next.filter(|next| !next.is_empty()) else {
                     break;
@@ -411,7 +411,7 @@ impl OpenAiProvider {
     }
 }
 
-fn snapshot_from_models(
+pub(super) fn snapshot_from_models(
     provider: &OpenAiProvider,
     models: Option<&[ModelEntry]>,
     refreshed_at: Option<&str>,
@@ -715,6 +715,53 @@ mod tests {
     }
 
     #[test]
+    fn strata_reads_server_metadata_and_supports_optional_bearer_auth() {
+        use crate::provider_registry::provider_type_for_parts;
+        let mut config = provider().config;
+        config.provider_type = ProviderType::Strata;
+        config.base_url = None;
+        config.api_key = None;
+        let mut local = OpenAiProvider::new(config).unwrap();
+        for (key, expected) in [
+            (None, None),
+            (Some(""), None),
+            (Some("instance-key"), Some("Bearer instance-key")),
+        ] {
+            local.config.api_key = key.map(str::to_owned);
+            let get = reqwest::Client::new().get(local.base_url());
+            let request = local.request_headers(get, None).unwrap().build().unwrap();
+            assert_eq!(
+                request
+                    .headers()
+                    .get("authorization")
+                    .map(|value| value.to_str().unwrap()),
+                expected
+            );
+        }
+        assert_eq!(
+            provider_type_for_parts("custom", Some(local.base_url())),
+            ProviderType::Custom
+        );
+        assert_eq!(
+            provider_type_for_parts("strata", Some(local.base_url())),
+            ProviderType::Strata
+        );
+        let raw: RawModelEntry = serde_json::from_value(serde_json::json!({
+            "id":"served-alias", "status":{"value":"loaded"}, "context_length":32768,
+            "limit":{"context":32768,"output":32760},
+            "architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}
+        }))
+        .unwrap();
+        let models = [raw.into_model(Some(&local))];
+        let snapshot = snapshot_from_models(&local, Some(&models), None, None);
+        let model = snapshot.descriptors.first().unwrap();
+        assert_eq!(model.id, "served-alias");
+        assert_eq!(model.limits.context_tokens, Some(32768));
+        assert_eq!(model.limits.max_output_tokens, Some(32760));
+        assert!(model.capabilities.vision);
+    }
+
+    #[test]
     fn deepseek_catalog_reads_declared_limits_and_effort_on_the_direct_endpoint() {
         let raw = serde_json::json!({
             "id": "deepseek-future", "name": "Future Flash",
@@ -729,7 +776,7 @@ mod tests {
         assert!(direct.uses_live_capability_catalog());
         let decode = |provider: &OpenAiProvider| {
             let row: RawModelEntry = serde_json::from_value(raw.clone()).unwrap();
-            row.into_model(provider.uses_native_deepseek_catalog())
+            row.into_model(Some(provider))
         };
         let models = [decode(&direct)];
         let snapshot = snapshot_from_models(&direct, Some(&models), None, None);
@@ -762,6 +809,7 @@ mod tests {
             (ProviderType::OpenRouter, "https://openrouter.ai/api/v1"),
             (ProviderType::Moonshot, "https://api.moonshot.ai/v1"),
             (ProviderType::LmStudio, "http://127.0.0.1:1234/v1"),
+            (ProviderType::Strata, "http://127.0.0.1:8080/v1"),
         ] {
             config.provider_type = kind;
             config.base_url = None;

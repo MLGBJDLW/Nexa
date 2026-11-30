@@ -30107,6 +30107,16 @@
     ]
   },
   {
+    "id": "strata",
+    "name": "Strata",
+    "provider": "strata",
+    "baseUrl": "http://127.0.0.1:8080/v1",
+    "requiresApiKey": false,
+    "icon": "💻",
+    "description": "Discover models served by your Strata inference server.",
+    "models": []
+  },
+  {
     "id": "lmstudio",
     "name": "LM Studio",
     "provider": "lm_studio",

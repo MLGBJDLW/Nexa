@@ -641,15 +641,14 @@ fn infer_discovery_strategy(
     api_style: &str,
     requires_api_key: bool,
 ) -> DiscoveryStrategy {
-    if !requires_api_key {
-        return DiscoveryStrategy::Static;
-    }
     if surface == CatalogSurface::Text && api_style.starts_with("openai") {
         DiscoveryStrategy::OpenAiModels
-    } else if matches!(
-        surface,
-        CatalogSurface::TextToSpeech | CatalogSurface::SpeechToText
-    ) {
+    } else if requires_api_key
+        && matches!(
+            surface,
+            CatalogSurface::TextToSpeech | CatalogSurface::SpeechToText
+        )
+    {
         DiscoveryStrategy::ProviderCatalog
     } else {
         DiscoveryStrategy::Static

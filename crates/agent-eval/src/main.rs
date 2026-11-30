@@ -33,13 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     } else {
         None
     };
-    if mode == EvalMode::Live
-        && api_key.is_none()
-        && !matches!(
-            config.provider,
-            nexa_core::llm::ProviderType::Ollama | nexa_core::llm::ProviderType::LmStudio
-        )
-    {
+    if mode == EvalMode::Live && api_key.is_none() && !config.provider.is_local_runtime() {
         return Err("Set NEXA_EVAL_API_KEY for the explicitly configured live route".into());
     }
     let report = run_suite(mode, &config, api_key.as_deref(), filter.as_deref()).await?;

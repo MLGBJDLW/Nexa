@@ -844,10 +844,7 @@ fn build_desktop_vision_provider_routes(
 
 pub(crate) fn provider_config_is_local(config: &ProviderConfig) -> bool {
     let Some(base_url) = config.base_url.as_deref() else {
-        return matches!(
-            config.provider_type,
-            ProviderType::Ollama | ProviderType::LmStudio
-        );
+        return config.provider_type.is_local_runtime();
     };
     let Ok(url) = reqwest::Url::parse(base_url) else {
         return false;

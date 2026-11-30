@@ -122,6 +122,7 @@ export function ProvidersSettingsTab({
     deep_seek: t('settings.providerDeepSeek'),
     ollama: t('settings.providerOllama'),
     lm_studio: t('settings.providerLMStudio'),
+    strata: t('settings.providerStrata'),
     azure_open_ai: t('settings.providerAzure'),
     zhipu: t('settings.providerZhipu'),
     moonshot: t('settings.providerMoonshot'),

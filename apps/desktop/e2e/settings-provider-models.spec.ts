@@ -8,6 +8,41 @@ const imageProviderPresets = JSON.parse(
   readFileSync(new URL("../../../shared/image-provider-presets.json", import.meta.url), "utf8"),
 ) as unknown[];
 
+test('Strata discovers a served model and saves the instance credential', async ({ page }) => {
+  await page.goto('/settings');
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const original = host.invoke;
+    host.invoke = async (command: string, args: any) => {
+      if (command === 'refresh_provider_model_catalog_cmd' && args.config.provider === 'strata') {
+        return {
+          provider: 'strata', baseUrl: args.config.baseUrl, refreshedAt: new Date().toISOString(),
+          liveDiscoverySucceeded: true, models: [{
+            id: 'my-served-model', name: 'my-served-model', source: 'discovered', status: 'active',
+            recommended: false, regions: ['local'], lastVerifiedAt: null, modalities: ['text'],
+            supportsTools: null, supportsStructuredOutput: null, reasoningEfforts: [],
+          }],
+        };
+      }
+      return original(command, args);
+    };
+  });
+  await page.getByRole('tab', { name: 'AI Providers', exact: true }).click();
+  await page.getByRole('button', { name: 'Add Provider', exact: true }).click();
+  await page.locator('[data-provider-preset-id="strata"]').click();
+  const form = page.locator('form').filter({ has: page.getByRole('button', { name: 'Save', exact: true }) });
+  await expect(form.getByPlaceholder('http://127.0.0.1:8080/v1')).toHaveValue('http://127.0.0.1:8080/v1');
+  const refresh = form.getByTestId('refresh-provider-models');
+  await expect(refresh).toBeEnabled();
+  await form.locator('input[type="password"]').fill('local-instance-key');
+  await refresh.click();
+  await selectControl(form.getByTestId('default-model-picker'), 'my-served-model');
+  await form.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__savedAgentConfig)).toMatchObject({
+    provider: 'strata', model: 'my-served-model', apiKey: 'local-instance-key',
+  });
+});
+
 test('GLM Coding Plan shows a credential entry and does not treat ZCode sign-in as ACP authentication', async ({ page }, testInfo) => {
   await page.goto('/settings');
   await page.evaluate(() => {

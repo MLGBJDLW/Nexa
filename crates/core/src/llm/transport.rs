@@ -350,10 +350,7 @@ fn normalized_endpoint(config: &ProviderConfig) -> String {
 }
 
 fn initial_transport_mode(provider_type: ProviderType, endpoint: &str) -> HttpTransportMode {
-    if matches!(
-        provider_type,
-        ProviderType::Custom | ProviderType::Ollama | ProviderType::LmStudio
-    ) {
+    if provider_type == ProviderType::Custom || provider_type.is_local_runtime() {
         return HttpTransportMode::Http1;
     }
     if is_official_endpoint(endpoint) {
@@ -487,6 +484,7 @@ pub(super) fn default_endpoint(provider_type: ProviderType) -> &'static str {
         ProviderType::DeepSeek => "https://api.deepseek.com/v1",
         ProviderType::Ollama => "http://127.0.0.1:11434",
         ProviderType::LmStudio => "http://127.0.0.1:1234/v1",
+        ProviderType::Strata => "http://127.0.0.1:8080/v1",
         ProviderType::Zhipu => "https://open.bigmodel.cn/api/paas/v4",
         ProviderType::Moonshot => "https://api.moonshot.ai/v1",
         ProviderType::Qwen | ProviderType::AlibabaModelStudio => {

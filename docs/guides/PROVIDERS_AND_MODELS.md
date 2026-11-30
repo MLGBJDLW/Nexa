@@ -141,6 +141,15 @@ protocol, context limit, reasoning control, or credential route.
 
 ## Choose a connection
 
+**Strata** connects to the local inference server from Niko1221/Strata. Start
+your model in Strata, then choose **Strata** in onboarding or under **Settings →
+AI Providers → Add Provider**. Use **Refresh models**, choose the served model
+ID, and test the connection. The default base URL is `http://127.0.0.1:8080/v1`.
+In Settings you can change it to the address printed by your server. Enter the
+instance's API key if you enabled authentication. Nexa reads the model ID,
+context length and input modalities from `GET /v1/models` and uses
+`POST /v1/chat/completions` for chat. [Strata API reference](https://github.com/Niko1221/Strata/blob/main/docs/AI_REFERENCE.md)
+
 **GitHub Copilot API** is available in API models, separately from the SDK and ACP
 external agents. It accepts a Copilot-enabled GitHub account token or an explicit
 import from `gh auth login`. Refresh models after importing: available IDs, tools,

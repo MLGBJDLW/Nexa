@@ -851,6 +851,7 @@ pub enum ProviderType {
     DeepSeek,
     Ollama,
     LmStudio,
+    Strata,
     AzureOpenAi,
     Zhipu,
     Moonshot,
@@ -861,6 +862,12 @@ pub enum ProviderType {
     Yi,
     Baichuan,
     Custom,
+}
+
+impl ProviderType {
+    pub fn is_local_runtime(self) -> bool {
+        matches!(self, Self::Ollama | Self::LmStudio | Self::Strata)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1359,7 +1366,7 @@ pub fn model_supports_vision(provider_type: &ProviderType, model: &str) -> bool 
         ProviderType::SiliconFlow => {
             m.contains("vl") || m.contains("vision") || m.contains("glm-4.5v")
         }
-        ProviderType::Ollama | ProviderType::LmStudio => {
+        ProviderType::Ollama | ProviderType::LmStudio | ProviderType::Strata => {
             // Local models: allow if name hints at vision capability
             m.contains("vision")
                 || m.contains("llava")

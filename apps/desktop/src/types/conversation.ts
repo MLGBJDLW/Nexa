@@ -858,6 +858,7 @@ export type ProviderType =
   | 'deep_seek'
   | 'ollama'
   | 'lm_studio'
+  | 'strata'
   | 'azure_open_ai'
   | 'zhipu'
   | 'moonshot'

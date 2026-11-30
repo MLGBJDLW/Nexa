@@ -660,6 +660,7 @@ pub fn provider_type_id(provider_type: Option<ProviderType>) -> &'static str {
         Some(ProviderType::Bedrock) => "bedrock",
         Some(ProviderType::DeepSeek) => "deep_seek",
         Some(ProviderType::Ollama) => "ollama",
+        Some(ProviderType::Strata) => "strata",
         Some(ProviderType::LmStudio) => "lm_studio",
         Some(ProviderType::AzureOpenAi) => "azure_open_ai",
         Some(ProviderType::Zhipu) => "zhipu",
@@ -682,7 +683,7 @@ pub fn usage_cost_metadata(
     provider_type: Option<ProviderType>,
 ) -> (Option<u64>, Option<&'static str>, Option<&'static str>) {
     match provider_type {
-        Some(ProviderType::Ollama | ProviderType::LmStudio) => {
+        Some(provider) if provider.is_local_runtime() => {
             (Some(0), Some("USD"), Some("local-api-v1"))
         }
         _ => (None, None, None),
