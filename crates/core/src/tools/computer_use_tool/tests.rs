@@ -1767,6 +1767,26 @@ fn windows_computer_control_helper_window() {
             }
             return LRESULT(0);
         }
+        if message == WM_APP + 97 {
+            // Simulate a distant repaint without taking focus from the checkbox.
+            let panel = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    windows::core::w!("STATIC"),
+                    windows::core::w!(""),
+                    WS_CHILD | WS_VISIBLE | WINDOW_STYLE(4 /* SS_BLACKRECT */),
+                    30,
+                    75,
+                    530,
+                    90,
+                    Some(window),
+                    None,
+                    None,
+                    None,
+                )
+            };
+            return LRESULT(panel.is_ok() as isize);
+        }
         if message == WM_TIMER && wparam.0 == 909 {
             let mut cursor = windows::Win32::Foundation::POINT::default();
             if unsafe { GetCursorPos(&mut cursor) }.is_ok()
@@ -3003,6 +3023,25 @@ fn windows_control_smoke(
                 };
             }
             let click_tracker = ControlCommitTracker::default();
+            if !verify_hover_change {
+                let painted = unsafe {
+                    SendMessageW(
+                        hwnd,
+                        windows::Win32::UI::WindowsAndMessaging::WM_APP + 97,
+                        None,
+                        None,
+                    )
+                };
+                if painted.0 == 0 {
+                    return Err("could not repaint the distant fixture panel".into());
+                }
+                let changed =
+                    platform::capture_window(&fresh.snapshot, CaptureOptions::pixels_only())
+                        .map_err(|error| error.to_string())?;
+                if screenshot_signatures_match(&fresh.signature, &changed.signature) {
+                    return Err("fixture repaint must materially change the whole window".into());
+                }
+            }
             let clicked = platform::control_window(
                 ControlAction::Click,
                 &click,

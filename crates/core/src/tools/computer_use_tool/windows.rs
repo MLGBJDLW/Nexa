@@ -2035,12 +2035,7 @@ fn ensure_observation_fresh_after_focus(
     let WindowPixels {
         snapshot, image, ..
     } = capture_model_pixels(window, None)?;
-    if snapshot.title != observed.snapshot.title
-        || snapshot.x != observed.snapshot.x
-        || snapshot.y != observed.snapshot.y
-        || snapshot.width != observed.snapshot.width
-        || snapshot.height != observed.snapshot.height
-    {
+    if !same_capture_surface(&snapshot, &observed.snapshot) {
         return Err(invalid(
             "Target geometry or title changed while acquiring focus. Re-observe before input.",
         ));
@@ -2062,8 +2057,13 @@ fn ensure_target_patch_fresh(
     let expected = observed.screenshot_guard.as_ref().ok_or_else(|| {
         invalid("Target-local freshness data is unavailable. Capture the window again.")
     })?;
-    let image = capture_model_pixels(window, None)?.image;
-    let current = super::frame_guard(&image);
+    let pixels = capture_model_pixels(window, None)?;
+    if !same_capture_surface(&pixels.snapshot, &observed.snapshot) {
+        return Err(invalid(
+            "The approved target window moved or changed identity. Observe it again.",
+        ));
+    }
+    let current = super::frame_guard(&pixels.image);
     let normalized_x = if window.width <= 1 {
         0.0
     } else {
@@ -2963,7 +2963,10 @@ pub(super) fn control_window(
         pre_action_capture.as_ref(),
     ) {
         let screenshot_changed = !screenshot_signatures_match(expected, &capture.signature);
-        if screenshot_changed {
+        if screenshot_changed
+            && (action == ControlAction::Key
+                || (action == ControlAction::TypeText && args.element_id.is_none()))
+        {
             return Err(ControlFailure::pre_commit_as(
                 PreCommitFailureKind::ObservationStale,
                 invalid(
@@ -3165,10 +3168,6 @@ pub(super) fn control_window(
                 PreCommitFailureKind::FocusUnavailable,
                 focus_window(&current, commit_tracker, false),
             )?;
-            commit_tracker.result_as(
-                PreCommitFailureKind::ObservationStale,
-                ensure_observation_fresh_after_focus(observed, &current),
-            )?;
             let target = commit_tracker.result_as(
                 PreCommitFailureKind::CoordinateTransform,
                 resolve_pointer_target(
@@ -3223,10 +3222,6 @@ pub(super) fn control_window(
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
                 focus_window(&current, commit_tracker, false),
-            )?;
-            commit_tracker.result_as(
-                PreCommitFailureKind::ObservationStale,
-                ensure_observation_fresh_after_focus(observed, &current),
             )?;
             let target = commit_tracker.result_as(
                 PreCommitFailureKind::CoordinateTransform,
@@ -3343,10 +3338,6 @@ pub(super) fn control_window(
                 PreCommitFailureKind::FocusUnavailable,
                 focus_window(&current, commit_tracker, false),
             )?;
-            commit_tracker.result_as(
-                PreCommitFailureKind::ObservationStale,
-                ensure_observation_fresh_after_focus(observed, &current),
-            )?;
             let from = commit_tracker.result_as(
                 PreCommitFailureKind::CoordinateTransform,
                 resolve_pointer_target(
@@ -3415,10 +3406,6 @@ pub(super) fn control_window(
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
                 focus_window(&current, commit_tracker, false),
-            )?;
-            commit_tracker.result_as(
-                PreCommitFailureKind::ObservationStale,
-                ensure_observation_fresh_after_focus(observed, &current),
             )?;
             let target = commit_tracker.result_as(
                 PreCommitFailureKind::CoordinateTransform,
@@ -3514,10 +3501,17 @@ pub(super) fn control_window(
                 PreCommitFailureKind::FocusUnavailable,
                 focus_window(&current, commit_tracker, false),
             )?;
-            commit_tracker.result_as(
-                PreCommitFailureKind::ObservationStale,
-                ensure_observation_fresh_after_focus(observed, &current),
-            )?;
+            if args.element_id.is_none() {
+                commit_tracker.result_as(
+                    PreCommitFailureKind::ObservationStale,
+                    ensure_observation_fresh_after_focus(observed, &current),
+                )?;
+            } else {
+                let (_, focused) = commit_tracker.result(current_window(&current))?;
+                if !same_capture_surface(&observed.snapshot, &focused) {
+                    return Err(commit_tracker.failure_as(PreCommitFailureKind::ObservationStale, invalid("The approved text target window moved or changed identity after focusing.")));
+                }
+            }
             commit_tracker.result_as(
                 PreCommitFailureKind::UserTakeover,
                 ensure_target_foreground(&current),
