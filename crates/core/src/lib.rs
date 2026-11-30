@@ -52,6 +52,7 @@ pub mod error;
 pub mod eval_harness;
 pub mod event_claim_graph;
 pub mod evidence;
+pub mod evidence_collections;
 pub mod evidence_verifier;
 pub mod evolution;
 pub mod execution_environment;

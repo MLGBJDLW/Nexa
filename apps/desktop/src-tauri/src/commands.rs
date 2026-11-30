@@ -141,6 +141,8 @@ mod realtime_transcript;
 mod realtime_transcription;
 pub(crate) mod remote_voice;
 mod skills_mcp;
+mod collections;
+pub use collections::*;
 mod sources;
 pub(crate) mod subscription_accounts;
 mod terminal;
