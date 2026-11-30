@@ -2507,6 +2507,12 @@ pub fn default_tool_registry() -> ToolRegistry {
     if let Ok(desktop) = computer_use_tool::x11_desktop::X11Desktop::connect() {
         registry.register(Box::new(computer_use_tool::ReadOnlyDesktopTool(desktop)));
     }
+    #[cfg(all(target_os = "macos", feature = "desktop-control"))]
+    if let Ok(desktop) = computer_use_tool::macos_desktop::MacDesktop::connect() {
+        registry.register(Box::new(computer_use_tool::ReadOnlyDesktopTool(Arc::new(
+            desktop,
+        ))));
+    }
     #[cfg(all(target_os = "windows", feature = "desktop-control"))]
     registry.register(Box::new(computer_use_tool::ComputerControlTool));
     registry.register(Box::new(desktop_automation_tool::DesktopAutomationTool));

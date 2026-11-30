@@ -87,6 +87,12 @@ libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "=1.0.2", default-features = false, features = ["keychain"] }
+block2 = { version = "0.6.2", optional = true }
+objc2 = { version = "0.6.4", optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSBitmapImageRep", "NSImageRep", "objc2-core-graphics"], optional = true }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGWindow", "CGImage", "CGDirectDisplay", "CGDisplayConfiguration", "libc"], optional = true }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError"], optional = true }
+objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "SCScreenshotManager", "SCShareableContent", "SCStream", "block2", "objc2-core-graphics"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["net"], optional = true }
@@ -97,7 +103,11 @@ zbus-secret-service-keyring-store = { version = "=1.0.1", default-features = fal
 default = ["host-tools", "ocr", "local-embeddings"]
 host-tools = ["headless-browser", "desktop-control", "document-processing"]
 headless-browser = ["dep:headless_chrome"]
-desktop-control = ["dep:windows-capture", "dep:rustix", "dep:x11rb"]
+desktop-control = [
+    "dep:windows-capture", "dep:rustix", "dep:x11rb",
+    "dep:block2", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-core-graphics",
+    "dep:objc2-foundation", "dep:objc2-screen-capture-kit",
+]
 document-processing = ["dep:lopdf", "dep:calamine"]
 onnx-runtime = ["dep:ort", "dep:ndarray"]
 local-embeddings = ["onnx-runtime", "dep:tokenizers"]

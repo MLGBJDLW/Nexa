@@ -19,6 +19,8 @@ use crate::error::CoreError;
 
 use super::{Tool, ToolCategory, ToolDef, ToolOutput, ToolOutputAttachment, ToolResult};
 
+#[cfg(all(target_os = "macos", feature = "desktop-control"))]
+pub(super) mod macos_desktop;
 #[cfg(all(windows, feature = "desktop-control"))]
 pub mod monitors;
 #[cfg(all(target_os = "linux", feature = "desktop-control"))]
@@ -1481,8 +1483,10 @@ fn exact_observed_window_for_read(
     observed_window(conversation_id, token, window)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const DESKTOP_CAPTURE_CONSENT: &str = "Share one screenshot of the entire Windows desktop, including every active monitor and visible application, with the configured model provider? This observation grants no input access.";
+#[cfg(target_os = "macos")]
+const DESKTOP_CAPTURE_CONSENT: &str = "Share one screenshot of the main macOS display, including its visible applications, with the configured model provider? This observation grants no input access.";
 #[cfg(target_os = "linux")]
 const DESKTOP_CAPTURE_CONSENT: &str = "Share one screenshot of the host's default X11 screen, including its visible applications, with the configured model provider? This observation grants no input access.";
 
@@ -1493,7 +1497,16 @@ pub(super) fn check_desktop_observation_available() -> Result<(), String> {
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
-    #[cfg(not(all(target_os = "linux", feature = "desktop-control")))]
+    #[cfg(all(target_os = "macos", feature = "desktop-control"))]
+    {
+        macos_desktop::MacDesktop::connect()
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "macos"),
+        feature = "desktop-control"
+    )))]
     {
         if cfg!(all(windows, feature = "desktop-control")) {
             Ok(())
