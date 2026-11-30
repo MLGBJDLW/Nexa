@@ -5,11 +5,14 @@ import { nativeSpeechErrorKey } from './nativeSpeechErrors';
 // Tauri commands can reject with a string, an Error, or a serialized plugin error.
 export function nativeErrorDetail(value: unknown): string {
   if (typeof value === 'string') return value || 'Error';
-  if (value instanceof Error) return value.message || value.name;
   if (value && typeof value === 'object') {
     const { code, message } = value as { code?: unknown; message?: unknown };
-    const parts = [code, message].filter(part => typeof part === 'string' || typeof part === 'number');
-    if (parts.length) return parts.join(' · ');
+    const identifier = typeof code === 'string' || typeof code === 'number' ? String(code) : '';
+    if (typeof message === 'string' && message) {
+      return identifier && identifier !== message ? `${identifier} · ${message}` : message;
+    }
+    if (identifier) return identifier;
+    if (value instanceof Error) return value.name;
   }
   return String(value);
 }
