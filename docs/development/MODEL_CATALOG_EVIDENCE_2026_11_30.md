@@ -21,6 +21,8 @@ The [ACP registry](https://cdn.agentclientprotocol.com/registry/v1/latest/regist
 
 At 03:54 UTC the audit counted 96 endpoint presets and 1,568 model records after the Beijing addition. The seven shared preset files feed Nexa's endpoint-specific pickers and adapters. Counts include historical IDs and the same ID under different contracts.
 
+Desktop Settings imports the shared chat, subscription and external-agent presets. Phone Settings reuses that catalog for direct API-key connections and filters out runtime providers, Bedrock, Vertex and the Copilot gateway. The bundled Rust chat catalog and request profile resolve the saved provider, endpoint and model before serializing a request. [Desktop provider selection](../../apps/desktop/src/lib/providerPresets.ts) · [Phone selection](../../apps/mobile/src/PhoneSettingsSheet.tsx) · [Rust catalog](../../crates/core/src/provider_catalog.rs) · [Request profiles](../../crates/core/src/llm/reasoning_profile.rs)
+
 | Surface | Endpoints | Records | Public inventory, before operation filtering |
 | --- | ---: | ---: | --- |
 | Chat | 27 | 1,078 | [OpenRouter](https://openrouter.ai/api/v1/models) returned 474 |
