@@ -62,6 +62,17 @@
 
 * **models:** share the selected-model connection probe across hosts ([5160923](https://github.com/MLGBJDLW/Nexa/commit/5160923a4f7ee1d2e66f27e5234209531ad5040a))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at a322d68430f213dacdb15f52fda8e00951380c15 -->
+
+### What's Changed
+* fix(catalog): retain retired paid Nemotron Safety route by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/613
+* feat(workspace): carry verified evidence across desktop and Android by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/615
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.21.2...nexa-monorepo-v0.22.0
+<!-- nexa:merged-prs:end -->
+
 ## [0.21.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.21.1...nexa-monorepo-v0.21.2) (2026-11-29)
 
 ### Improvements
