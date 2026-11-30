@@ -38,13 +38,52 @@ pub fn pins(
     Ok(result)
 }
 
-/// Resolve a paired reader under a registered workspace. Open through directory
-/// handles so a renamed directory cannot redirect reads outside the grant.
+// Walk the registered root and each relative component without following links.
+// In particular, a link within a source cannot alias a privacy-excluded file.
+fn open_registered_file(
+    root: &std::path::Path,
+    relative: &std::path::Path,
+) -> std::io::Result<std::fs::File> {
+    use cap_primitives::{ambient_authority, fs};
+    use std::path::{Component, Path};
+    let mut dir = if let (Some(parent), Some(leaf)) = (root.parent(), root.file_name()) {
+        let parent = fs::open_ambient_dir(
+            if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            },
+            ambient_authority(),
+        )?;
+        fs::open_dir_nofollow(&parent, Path::new(leaf))?
+    } else {
+        fs::open_ambient_dir(root, ambient_authority())?
+    };
+    let mut parts = relative.components().peekable();
+    while let Some(Component::Normal(part)) = parts.next() {
+        let component = Path::new(part);
+        if parts.peek().is_none() {
+            return fs::open(
+                &dir,
+                component,
+                fs::OpenOptions::new()
+                    .read(true)
+                    ._cap_fs_ext_follow(fs::FollowSymlinks::No),
+            );
+        }
+        dir = fs::open_dir_nofollow(&dir, component)?;
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "Expected a relative document path.",
+    ))
+}
+
+/// Resolve a paired reader under a registered workspace.
 pub fn open_paired_file(
     db: &Database,
     raw: &str,
 ) -> Result<(std::fs::File, std::path::PathBuf), CoreError> {
-    use cap_primitives::{ambient_authority, fs};
     use std::path::{Component, Path, PathBuf};
     let request = Path::new(raw);
     if raw.is_empty()
@@ -55,16 +94,17 @@ pub fn open_paired_file(
     {
         return Err(invalid("Choose a workspace file."));
     }
-    let mut roots: Vec<PathBuf> = db
-        .list_sources()?
-        .into_iter()
-        .map(|s| s.root_path.into())
+    let sources = db.list_sources()?;
+    let mut roots: Vec<(PathBuf, Option<&crate::models::Source>)> = sources
+        .iter()
+        .map(|source| (PathBuf::from(&source.root_path), Some(source)))
         .collect();
+    let privacy = crate::ingest::build_glob_set(&db.load_privacy_config()?.exclude_patterns)?;
     roots.extend(
         db.list_projects()?
             .into_iter()
             .flat_map(|p| p.workspace_roots.unwrap_or_default())
-            .map(PathBuf::from),
+            .map(|path| (PathBuf::from(path), None)),
     );
     {
         let conn = db.conn();
@@ -74,12 +114,15 @@ pub fn open_paired_file(
             stmt.query_map([], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?
                 .into_iter()
-                .map(PathBuf::from),
+                .map(|path| (PathBuf::from(path), None)),
         );
     }
-    roots.push(std::env::temp_dir().join("nexa/generated-image-previews"));
+    roots.push((
+        std::env::temp_dir().join("nexa/generated-image-previews"),
+        None,
+    ));
     let mut found = None;
-    for root in roots {
+    for (root, source) in roots {
         let Ok(canonical) = std::fs::canonicalize(&root) else {
             continue;
         };
@@ -100,16 +143,19 @@ pub fn open_paired_file(
         {
             continue;
         }
-        let Ok(dir) = fs::open_ambient_dir(&canonical, ambient_authority()) else {
+        let normalized = relative.to_string_lossy().replace('\\', "/");
+        if privacy.is_match(&normalized) || privacy.is_match(canonical.join(relative)) {
             continue;
-        };
-        let Ok(file) = fs::open(
-            &dir,
-            relative,
-            fs::OpenOptions::new()
-                .read(true)
-                ._cap_fs_ext_follow(fs::FollowSymlinks::No),
-        ) else {
+        }
+        if let Some(source) = source {
+            if (!source.include_globs.is_empty()
+                && !crate::ingest::build_glob_set(&source.include_globs)?.is_match(&normalized))
+                || crate::ingest::build_glob_set(&source.exclude_globs)?.is_match(&normalized)
+            {
+                continue;
+            }
+        }
+        let Ok(file) = open_registered_file(&root, relative) else {
             continue;
         };
         if !file.metadata()?.is_file() {
@@ -134,7 +180,6 @@ pub fn open_evidence_original(
     path: &str,
     expected: &str,
 ) -> Result<std::fs::File, CoreError> {
-    use cap_primitives::{ambient_authority, fs};
     use std::path::{Component, Path};
     let sid: String = db
         .conn()
@@ -167,14 +212,7 @@ pub fn open_evidence_original(
             "This document is excluded by the current source or privacy settings.",
         ));
     }
-    let parent = fs::open_ambient_dir(root, ambient_authority())?;
-    let file = fs::open(
-        &parent,
-        relative,
-        fs::OpenOptions::new()
-            .read(true)
-            ._cap_fs_ext_follow(fs::FollowSymlinks::No),
-    )?;
+    let file = open_registered_file(root, relative)?;
     if !file.metadata()?.is_file() {
         return Err(invalid("Choose a regular document."));
     }
@@ -1265,6 +1303,13 @@ mod tests {
             serde_json::from_value(json!({"sourceScope":[reference.source_id.to_string()]}))
                 .unwrap();
         desktop.update_project(&project.id, &setting).unwrap();
+        let private = source.join("private-notes.txt");
+        std::fs::write(&private, b"Draft").unwrap();
+        let mut policy = desktop.load_privacy_config().unwrap();
+        policy.exclude_patterns.push("**/private-notes.txt".into());
+        desktop.save_privacy_config(&policy).unwrap();
+        assert!(open_paired_file(&desktop, private.to_str().unwrap()).is_err());
+        assert!(open_paired_file(&desktop, source.join(&relative).to_str().unwrap()).is_ok());
         for (kind, id) in [("project", project.id), ("collection", collection.id)] {
             let offer = offer_pack(&desktop, "phone-a", kind, &id).unwrap();
             assert!(pack_page(&desktop, "phone-b", &offer, 0).is_err());
