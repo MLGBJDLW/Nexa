@@ -1073,7 +1073,9 @@ pub(crate) fn build_resolved_preview(
     if let Some(bytes) = document_bytes {
         let options = nexa_core::preview::PreviewBuildOptions {
             focus_slide,
+            inline_embedded_images: paired,
             asset_cache_dir: app_data_dir
+                .filter(|_| !paired)
                 .map(|data_dir| data_dir.join("preview-cache").join("assets")),
         };
         match nexa_core::preview::build_structured_preview_from_reader(

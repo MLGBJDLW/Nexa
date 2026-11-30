@@ -600,6 +600,11 @@ impl RemoteHost for DesktopHost {
                     let file=original.try_clone().map_err(|e|e.to_string())?;
                     let resolved=commands::ResolvedLocalFile{canonical,source:None};
                     let mut preview=commands::build_resolved_preview(&db,resolved,file,Some(&data),start_line,focus_slide,true)?;
+                    if matches!(&preview.structured_preview, Some(nexa_core::preview::StructuredPreview::Document { assets, .. }) if !assets.is_empty()) {
+                        // Source sharing may change during parsing. Images and document
+                        // text leave the host together, under the current parent grant.
+                        nexa_core::portable_workspace::open_paired_file(&db,&preview.path).map_err(|e|e.to_string())?;
+                    }
                     if verify_content_hash.unwrap_or(false)&&preview.hash.starts_with("metadata:"){original.rewind().map_err(|e|e.to_string())?;let mut h=blake3::Hasher::new();h.update_reader(original).map_err(|e|e.to_string())?;preview.hash=h.finalize().to_hex().to_string();}
                     preview.editable=false;preview.agent_edit_allowed=false;Ok(preview)
                 }).await.map_err(|e|e.to_string())??;

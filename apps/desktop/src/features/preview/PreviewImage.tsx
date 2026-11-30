@@ -3,9 +3,11 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 import { useFilePreview } from './filePreviewContext';
 import { localFileReference, isInlineFileReference } from './localFileReference';
 import { ImagePreview } from '../../components/ui/ImagePreview';
+import { useTranslation } from '../../i18n';
 
 export function PreviewImage({ src, node: _node, ...props }: ComponentPropsWithoutRef<'img'> & { node?: unknown }) {
   const { resolveFileUrl, openFilePreview, openWebLink } = useFilePreview();
+  const { t } = useTranslation();
   const [url, setUrl] = useState('');
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -21,6 +23,9 @@ export function PreviewImage({ src, node: _node, ...props }: ComponentPropsWitho
     }
     return () => { active = false; };
   }, [src, resolveFileUrl]);
+  if (failed && /^data:/i.test(src ?? '')) {
+    return <span className="text-xs text-text-tertiary">{t('preview.unsupported')}</span>;
+  }
   if (failed) return <button type="button" className="text-sm text-accent underline" onClick={() => {
     if (src) /^https?:/i.test(src) ? openWebLink(src) : openFilePreview(localFileReference(src));
   }}>{props.alt || src}</button>;

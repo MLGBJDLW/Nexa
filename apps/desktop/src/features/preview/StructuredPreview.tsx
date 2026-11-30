@@ -342,7 +342,7 @@ function DocumentBlockView({
       if (!asset) {
         return (
           <div className="my-4 rounded-md border border-border bg-surface-0 px-3 py-2 text-xs text-text-tertiary">
-            {block.alt ?? block.assetId}
+            {block.alt ?? labels.unsupported}
           </div>
         );
       }

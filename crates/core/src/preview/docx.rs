@@ -53,6 +53,16 @@ struct Relationship {
     rel_type: String,
 }
 
+impl Relationship {
+    fn is_internal_image(&self) -> bool {
+        self.rel_type.ends_with("/image")
+            && self
+                .target_mode
+                .as_deref()
+                .is_none_or(|mode| mode.eq_ignore_ascii_case("Internal"))
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct Numbering {
     num_to_format: HashMap<String, String>,
@@ -125,21 +135,25 @@ pub fn preview_docx(
         assets: HashMap::new(),
     };
 
-    extract_image_assets(&mut archive, content_hash, options, &mut ctx)?;
-
     let body = document
         .child("document")
         .and_then(|node| node.child("body"))
         .or_else(|| document.child("body"))
         .ok_or_else(|| "DOCX missing word/document.xml body".to_string())?;
+    if !options.inline_embedded_images {
+        extract_image_assets(&mut archive, content_hash, options, &mut ctx)?;
+    }
     let mut blocks = parse_blocks(body, &ctx);
+    if options.inline_embedded_images {
+        inline_image_assets(&mut archive, &blocks, &mut ctx);
+    }
     if blocks.is_empty() {
         blocks.push(PreviewBlock::Unsupported {
             message: "No structured DOCX content was found.".to_string(),
         });
     }
 
-    let mut assets: Vec<PreviewAsset> = ctx.assets.values().cloned().collect();
+    let mut assets: Vec<PreviewAsset> = ctx.assets.into_values().collect();
     assets.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(StructuredPreview::Document { blocks, assets })
 }
@@ -344,6 +358,75 @@ fn collect_descendants_named<'a>(node: &'a XmlNode, name: &str, out: &mut Vec<&'
     }
 }
 
+/// A paired preview carries its images in the authorized response. No filesystem
+/// path or reusable capability leaves the host. Keep the aggregate raw bytes
+/// within the same 8 MiB budget as a single remote file-data response.
+fn inline_image_assets<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    blocks: &[PreviewBlock],
+    ctx: &mut DocxContext,
+) {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    fn image_ids<'a>(blocks: &'a [PreviewBlock], ids: &mut Vec<&'a str>) {
+        for block in blocks {
+            match block {
+                PreviewBlock::Image { asset_id, .. } => ids.push(asset_id),
+                PreviewBlock::Table { rows, .. } => {
+                    for row in rows {
+                        for cell in &row.cells {
+                            image_ids(&cell.blocks, ids);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut ids = Vec::new();
+    image_ids(blocks, &mut ids);
+    let mut remaining = 8 * 1024 * 1024_u64;
+    let mut seen = std::collections::HashSet::new();
+    for id in ids {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(rel) = ctx.relationships.get(id) else {
+            continue;
+        };
+        let part = resolve_part_path("word/document.xml", &rel.target);
+        let Ok(entry) = archive.by_name(&part) else {
+            continue;
+        };
+        if entry.size() > remaining || entry.size() == 0 {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        let read = entry.take(remaining + 1).read_to_end(&mut bytes);
+        let size = bytes.len() as u64;
+        if size > remaining {
+            break;
+        }
+        remaining -= size;
+        if read.is_err() {
+            continue;
+        }
+        let Some(mime) = crate::managed_assets::detect_image_media_type(&bytes) else {
+            continue;
+        };
+        ctx.assets.insert(
+            id.to_owned(),
+            PreviewAsset {
+                id: id.to_owned(),
+                kind: "image".into(),
+                mime_type: mime.into(),
+                path: format!("data:{mime};base64,{}", STANDARD.encode(bytes)),
+                width: None,
+                height: None,
+            },
+        );
+    }
+}
+
 fn extract_image_assets<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     content_hash: &str,
@@ -357,7 +440,7 @@ fn extract_image_assets<R: Read + std::io::Seek>(
     fs::create_dir_all(&asset_dir).map_err(|e| e.to_string())?;
 
     for (rid, rel) in ctx.relationships.clone() {
-        if !rel.rel_type.ends_with("/image") {
+        if !rel.is_internal_image() {
             continue;
         }
         let part = resolve_part_path("word/document.xml", &rel.target);
@@ -698,7 +781,13 @@ fn collect_image_refs(node: &XmlNode, ctx: &DocxContext, paragraph: &mut ParsedP
         let Some(id) = blip.attr("embed").or_else(|| blip.attr("link")) else {
             continue;
         };
-        if ctx.assets.contains_key(id) {
+        if ctx.assets.contains_key(id)
+            || (blip.attr("embed").is_some()
+                && ctx
+                    .relationships
+                    .get(id)
+                    .is_some_and(Relationship::is_internal_image))
+        {
             paragraph.images.push(id.to_string());
         }
     }
@@ -781,6 +870,99 @@ mod tests {
         );
         write_entry(&mut zip, "word/media/image1.png", b"png");
         zip.finish().unwrap();
+    }
+
+    #[test]
+    fn paired_docx_returns_only_its_referenced_images_without_reusable_file_paths() {
+        use crate::{
+            db::Database, portable_workspace::open_paired_file, sources::CreateSourceInput,
+        };
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use image::{DynamicImage, Rgb, RgbImage};
+        use std::io::Cursor;
+
+        fn png(color: [u8; 3]) -> Vec<u8> {
+            let mut cursor = Cursor::new(Vec::new());
+            DynamicImage::ImageRgb8(RgbImage::from_pixel(1, 1, Rgb(color)))
+                .write_to(&mut cursor, image::ImageFormat::Png)
+                .unwrap();
+            cursor.into_inner()
+        }
+        fn document(path: &Path, first: &[u8], second: &[u8]) {
+            let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+            write_entry(&mut zip, "[Content_Types].xml", b"<Types/>");
+            write_entry(&mut zip, "word/document.xml", br#"<w:document xmlns:w="urn:w" xmlns:a="urn:a" xmlns:r="urn:r"><w:body>
+                <w:p><w:r><w:drawing><a:blip r:embed="one"/><a:blip r:embed="two"/><a:blip r:embed="external"/><a:blip r:embed="wrong-type"/><a:blip r:link="linked"/></w:drawing></w:r></w:p>
+                <w:customXml><a:blip r:embed="unreferenced"/></w:customXml>
+            </w:body></w:document>"#);
+            write_entry(&mut zip, "word/_rels/document.xml.rels", br#"<Relationships>
+                <Relationship Id="one" Type="drawing/image" Target="media/one/same.png"/>
+                <Relationship Id="two" Type="drawing/image" Target="media/two/same.png"/>
+                <Relationship Id="external" Type="drawing/image" TargetMode="External" Target="media/one/same.png"/>
+                <Relationship Id="unreferenced" Type="drawing/image" Target="media/two/same.png"/>
+                <Relationship Id="linked" Type="drawing/image" Target="media/two/same.png"/>
+                <Relationship Id="wrong-type" Type="drawing/image" Target="document.xml"/>
+            </Relationships>"#);
+            write_entry(&mut zip, "word/media/one/same.png", first);
+            write_entry(&mut zip, "word/media/two/same.png", second);
+            zip.finish().unwrap();
+        }
+        let dir = tempdir().unwrap();
+        let workspace = dir.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let path = workspace.join("notes.docx");
+        let db = Database::open_memory().unwrap();
+        let source = db
+            .add_source(CreateSourceInput {
+                root_path: workspace.to_str().unwrap().into(),
+                include_globs: vec![],
+                exclude_globs: vec![],
+                watch_enabled: false,
+            })
+            .unwrap();
+        let cache = dir.path().join("assets");
+        let options = PreviewBuildOptions {
+            inline_embedded_images: true,
+            asset_cache_dir: Some(cache.clone()),
+            ..Default::default()
+        };
+        let red = png([255, 0, 0]);
+        let blue = png([0, 0, 255]);
+        // Each new preview must use its own ZIP even if the filename, image
+        // basenames and relationship IDs all match the previous document.
+        for (one, two) in [(&red, &blue), (&blue, &red)] {
+            document(&path, one, two);
+            let (file, _) = open_paired_file(&db, path.to_str().unwrap()).unwrap();
+            let StructuredPreview::Document { assets, .. } =
+                preview_docx(file, "unused", &options).unwrap()
+            else {
+                panic!("expected document");
+            };
+            assert_eq!(assets.len(), 2);
+            for (asset, id, bytes) in [(&assets[0], "one", one), (&assets[1], "two", two)] {
+                assert_eq!(asset.id, id);
+                let payload = asset.path.strip_prefix("data:image/png;base64,").unwrap();
+                assert_eq!(STANDARD.decode(payload).unwrap(), *bytes);
+                assert!(open_paired_file(&db, &asset.path).is_err());
+            }
+            assert!(!cache.exists());
+        }
+        let mut oversized = red;
+        oversized.resize(8 * 1024 * 1024 + 1, 0);
+        document(&path, &oversized, &blue);
+        let (file, _) = open_paired_file(&db, path.to_str().unwrap()).unwrap();
+        let StructuredPreview::Document { assets, blocks } =
+            preview_docx(file, "unused", &options).unwrap()
+        else {
+            panic!("expected document");
+        };
+        assert_eq!(assets.len(), 1);
+        assert_eq!(assets[0].id, "two");
+        assert!(blocks.iter().any(
+            |block| matches!(block, PreviewBlock::Image { asset_id, .. } if asset_id == "one")
+        ));
+        db.delete_source(&source.id).unwrap();
+        assert!(open_paired_file(&db, path.to_str().unwrap()).is_err());
     }
 
     #[test]

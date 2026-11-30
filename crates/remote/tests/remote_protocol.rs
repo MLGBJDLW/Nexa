@@ -132,7 +132,7 @@ async fn reverse_phone_control_requires_opt_in_and_authenticates_results() {
 }
 
 #[tokio::test]
-async fn html_preview_is_opaque_bounded_and_revoked_with_its_owner() {
+async fn previews_are_owner_scoped_and_revoked_with_the_paired_device() {
     let directory = tempfile::tempdir().unwrap();
     let server = RemoteServer::new(
         AuthStore::open(directory.path()).unwrap(),
@@ -190,7 +190,34 @@ async fn html_preview_is_opaque_bounded_and_revoked_with_its_owner() {
     assert!(server
         .create_html_preview(owner, "x".repeat(512 * 1024 + 1))
         .is_err());
+    let other: Value = client.post(format!("{origin}/api/pair")).header("Origin", &origin)
+        .json(&json!({"code":server.pairing().code,"name":"Second phone","clientNonce":uuid::Uuid::new_v4().to_string()}))
+        .send().await.unwrap().json().await.unwrap();
+    let file_preview = |phone: &Value| {
+        client
+            .post(format!("{origin}/api/rpc"))
+            .header("Origin", &origin)
+            .bearer_auth(phone["token"].as_str().unwrap())
+            .json(&json!({"method":"files.preview","params":{"path":"notes.docx"}}))
+    };
+    let authorized: Value = file_preview(&paired)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(authorized["result"]["owner"], owner);
     server.revoke(owner).await.unwrap();
+    assert_eq!(file_preview(&paired).send().await.unwrap().status(), 401);
+    let authorized: Value = file_preview(&other)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(authorized["result"]["owner"], other["device"]["id"]);
     assert_eq!(
         client
             .get(format!("{origin}{path}/document"))
