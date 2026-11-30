@@ -1247,6 +1247,19 @@ pub(super) fn capture_window(
     )
 }
 
+pub(super) fn capture_for_wait(
+    expected: &WindowSnapshot,
+    options: CaptureOptions,
+    baseline: Option<super::WaitBaseline>,
+) -> Result<Option<CapturedWindow>, CoreError> {
+    let pixels = capture_model_pixels(expected, options.detail_region)?;
+    if baseline.is_some_and(|baseline| baseline.can_discard(&super::frame_signature(&pixels.image)))
+    {
+        return Ok(None);
+    }
+    observe_window_pixels(pixels, options).map(Some)
+}
+
 fn observe_window_pixels(
     pixels: WindowPixels,
     options: CaptureOptions,

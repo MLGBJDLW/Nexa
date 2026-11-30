@@ -3043,6 +3043,25 @@ where
     result
 }
 
+#[derive(Clone)]
+#[cfg_attr(
+    not(any(all(windows, feature = "desktop-control"), test)),
+    allow(dead_code)
+)]
+struct WaitBaseline {
+    signature: Arc<[u8]>,
+    deadline: Instant,
+}
+
+#[cfg(any(all(windows, feature = "desktop-control"), test))]
+impl WaitBaseline {
+    fn can_discard(&self, signature: &[u8]) -> bool {
+        Instant::now() < self.deadline
+            && screenshot_difference(&self.signature, signature)
+                .is_some_and(|diff| !diff.materially_changed)
+    }
+}
+
 /// Poll on the async scheduler so stopping a turn cannot leave a native worker
 /// capturing the desktop for the rest of the wait interval. At most the current
 /// OS capture may finish; no further probe or final capture is dispatched.
@@ -3054,8 +3073,8 @@ async fn wait_for_window_change<F, Fut>(
     mut capture: F,
 ) -> Result<WaitOutcome, CoreError>
 where
-    F: FnMut(WindowSnapshot, CaptureOptions) -> Fut,
-    Fut: std::future::Future<Output = Result<CapturedWindow, CoreError>>,
+    F: FnMut(WindowSnapshot, CaptureOptions, Option<WaitBaseline>) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<CapturedWindow>, CoreError>>,
 {
     let expected_signature = observed.screenshot_signature.as_deref().ok_or_else(|| {
         CoreError::InvalidInput("wait_for_change requires a captured-window observation.".into())
@@ -3063,12 +3082,25 @@ where
     let compare =
         |frame: &CapturedWindow| screenshot_difference(expected_signature, &frame.signature);
     let started = Instant::now();
+    let baseline = WaitBaseline {
+        signature: Arc::from(expected_signature),
+        deadline: started + timeout,
+    };
     let mut sampled_frames = 0_u16;
     let mut transient_change_observed = false;
     let mut last_snapshot = observed.snapshot.clone();
     let (capture, difference) = loop {
-        let mut frame = capture(last_snapshot, CaptureOptions::pixels_only()).await?;
+        let candidate = capture(
+            last_snapshot.clone(),
+            CaptureOptions::pixels_only(),
+            Some(baseline.clone()),
+        )
+        .await?;
         sampled_frames = sampled_frames.saturating_add(1);
+        let Some(mut frame) = candidate else {
+            tokio::time::sleep(poll_interval.min(timeout.saturating_sub(started.elapsed()))).await;
+            continue;
+        };
         let mut difference = compare(&frame);
         let changed = difference.is_some_and(|diff| diff.materially_changed);
         transient_change_observed |= changed;
@@ -3077,7 +3109,13 @@ where
                 || options.mode != CaptureMode::Raw
                 || options.detail_region.is_some()
             {
-                frame = capture(frame.snapshot, options).await?;
+                frame = capture(frame.snapshot, options, None)
+                    .await?
+                    .ok_or_else(|| {
+                        CoreError::Internal(
+                            "The requested final window capture was missing.".into(),
+                        )
+                    })?;
                 difference = compare(&frame);
             }
             // A repaint can disappear while collecting accessibility evidence.
@@ -3500,8 +3538,10 @@ impl Tool for ComputerObserveTool {
                         timeout,
                         poll_interval,
                         capture_options,
-                        |snapshot, options| {
-                            blocking(move || platform::capture_window(&snapshot, options))
+                        |snapshot, options, baseline| {
+                            blocking(move || {
+                                platform::capture_for_wait(&snapshot, options, baseline)
+                            })
                         },
                     )
                     .await
@@ -4189,6 +4229,14 @@ mod platform {
         _expected: &WindowSnapshot,
         _options: CaptureOptions,
     ) -> Result<CapturedWindow, CoreError> {
+        unsupported()
+    }
+
+    pub(super) fn capture_for_wait(
+        _expected: &WindowSnapshot,
+        _options: CaptureOptions,
+        _baseline: Option<super::WaitBaseline>,
+    ) -> Result<Option<CapturedWindow>, CoreError> {
         unsupported()
     }
 

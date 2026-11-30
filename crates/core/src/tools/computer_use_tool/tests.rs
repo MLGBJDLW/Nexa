@@ -339,7 +339,7 @@ async fn computer_wait_change_is_proved_by_the_returned_frame() {
         Duration::ZERO,
         Duration::from_millis(10),
         options,
-        |snapshot, options| {
+        |snapshot, options, _baseline| {
             assert_eq!(snapshot.id, 42);
             let level = if options.include_elements {
                 finals += 1;
@@ -374,10 +374,11 @@ async fn computer_wait_continues_after_a_transient_until_the_returned_frame_chan
             include_elements: true,
             ..CaptureOptions::pixels_only()
         },
-        |_, options| {
+        |_, options, baseline| {
             let (enriched, level) = frames.next().expect("unexpected extra capture");
             assert_eq!(options.include_elements, enriched);
-            async move { Ok(wait_capture_fixture(level)) }
+            assert_eq!(baseline.is_none(), enriched);
+            async move { Ok(Some(wait_capture_fixture(level))) }
         },
     )
     .await
@@ -397,9 +398,9 @@ async fn pixel_only_wait_returns_the_observed_change_without_another_capture() {
         Duration::from_secs(1),
         Duration::from_millis(10),
         CaptureOptions::pixels_only(),
-        |_, _| {
+        |_, _, _baseline| {
             captures += 1;
-            async { Ok(wait_capture_fixture(255)) }
+            async { Ok(Some(wait_capture_fixture(255))) }
         },
     )
     .await
@@ -427,7 +428,7 @@ async fn computer_wait_cancellation_stops_new_probes_and_final_capture() {
         Duration::from_secs(10),
         Duration::from_millis(100),
         options,
-        |_, options| {
+        |_, options, baseline| {
             let probes = &probes;
             let finals = &finals;
             async move {
@@ -436,7 +437,11 @@ async fn computer_wait_cancellation_stops_new_probes_and_final_capture() {
                 } else {
                     probes.fetch_add(1, AtomicOrdering::SeqCst);
                 }
-                Ok(wait_capture_fixture(0))
+                let frame = wait_capture_fixture(0);
+                if baseline.is_some_and(|baseline| baseline.can_discard(&frame.signature)) {
+                    return Ok(None);
+                }
+                Ok(Some(frame))
             }
         },
     );
