@@ -1483,7 +1483,7 @@ fn insert_visual_artifact_chunks(
 }
 
 /// Build a `GlobSet` from a list of glob pattern strings.
-fn build_glob_set(patterns: &[String]) -> Result<GlobSet, CoreError> {
+pub(crate) fn build_glob_set(patterns: &[String]) -> Result<GlobSet, CoreError> {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
         let glob = Glob::new(pattern).map_err(|e| {

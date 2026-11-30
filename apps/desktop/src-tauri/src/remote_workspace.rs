@@ -14,15 +14,19 @@ use uuid::Uuid;
     deny_unknown_fields
 )]
 enum Request {
+    ExportPayload {
+        selection: portable::Selection,
+    },
     ReadPart {
-        path: String,
-        expected_hash: String,
+        ticket: Uuid,
         offset: u64,
+    },
+    ReleasePayload {
+        ticket: Uuid,
     },
     UploadPart {
         transfer_id: Uuid,
-        project_id: String,
-        name: String,
+        destination: portable::Destination,
         offset: u64,
         data: String,
         finish_hash: Option<String>,
@@ -72,139 +76,197 @@ enum Request {
         conversation_id: String,
         pinned: bool,
     },
-    ExportChat {
-        conversation_id: String,
-    },
-    ImportChat {
-        transfer_id: Uuid,
-        chat: portable::Transcript,
-    },
     Assets,
-    ExportAsset {
-        kind: String,
-        id: String,
-    },
-    OfferAsset {
-        asset: portable::PortableAsset,
-    },
 }
 
 pub(crate) struct Upload {
     transfer_id: Uuid,
-    project_id: String,
-    name: String,
+    destination: portable::Destination,
     stage: portable::OriginalStage,
+}
+pub(crate) struct Download {
+    ticket: Uuid,
+    payload: portable::ExportedPayload,
 }
 
 pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Value, String> {
     let req: Request = serde_json::from_value(request).map_err(|e| e.to_string())?;
     let state = app.state::<AppState>();
-    if let Request::UploadPart {
-        transfer_id,
-        project_id,
-        name,
-        offset,
-        data,
-        finish_hash,
-    } = req
-    {
-        let owner = owner.to_owned();
-        let remote = app.state::<crate::remote::RemoteState>();
-        let transfers = remote.uploads.clone();
-        let directory = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-        let db = state.db.clone();
-        let scan = state.scan_lock.clone();
-        return tokio::task::spawn_blocking(move || -> Result<Value, String> {
-            let bytes = STANDARD
-                .decode(data)
-                .map_err(|_| "Invalid document data.")?;
-            let finished = {
-                let mut guard = transfers.lock().map_err(|e| e.to_string())?;
-                if offset == 0 {
-                    let project = db.get_project(&project_id).map_err(|e| e.to_string())?;
-                    if project
-                        .workspace_roots
-                        .as_ref()
-                        .and_then(|r| r.first())
-                        .is_none()
-                    {
-                        return Err("Choose a project with a workspace folder.".into());
-                    }
-                    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-                    guard.insert(
-                        owner.clone(),
-                        Upload {
-                            transfer_id,
-                            project_id: project_id.clone(),
-                            name: name.clone(),
-                            stage: portable::OriginalStage::new(&directory)
-                                .map_err(|e| e.to_string())?,
-                        },
-                    );
-                }
-                let upload = guard
-                    .get_mut(&owner)
-                    .filter(|u| {
-                        u.transfer_id == transfer_id && u.project_id == project_id && u.name == name
-                    })
-                    .ok_or("Restart this file transfer.")?;
-                upload
-                    .stage
-                    .append(offset, &bytes)
+    let transfers = app.state::<crate::remote::RemoteState>();
+    let downloads = transfers.downloads.clone();
+    let owner = owner.to_owned();
+    match req {
+        Request::ExportPayload { selection } => {
+            let directory = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+            let store = asset_store(app)?;
+            let payload = state
+                .db_executor
+                .read(move |db| {
+                    std::fs::create_dir_all(&directory)?;
+                    portable::export_payload(db, selection, &store, &directory)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .value;
+            let ticket = Uuid::new_v4();
+            let reply = json!({"ticket":ticket,"hash":payload.hash});
+            downloads
+                .lock()
+                .map_err(|e| e.to_string())?
+                .insert(owner, Download { ticket, payload });
+            return Ok(reply);
+        }
+        Request::ReadPart { ticket, offset } => {
+            return tokio::task::spawn_blocking(move || {
+                let downloads = downloads.lock().map_err(|e| e.to_string())?;
+                let selected = downloads
+                    .get(&owner)
+                    .filter(|d| d.ticket == ticket)
+                    .ok_or("Transfer is no longer available.")?;
+                let file = selected
+                    .payload
+                    .file
+                    .try_clone()
                     .map_err(|e| e.to_string())?;
-                if finish_hash.is_some() {
-                    guard.remove(&owner)
-                } else {
-                    None
-                }
-            };
-            if let (Some(upload), Some(hash)) = (finished, finish_hash) {
-                let _scan = scan.lock().unwrap_or_else(|e| e.into_inner());
-                return portable::receive_project_stage(
-                    &db,
-                    &project_id,
-                    &name,
-                    upload.stage,
-                    &hash,
-                )
-                .map(|p| json!(p))
-                .map_err(|e| e.to_string());
+                portable::file_part(file, offset).map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+        Request::ReleasePayload { ticket } => {
+            let mut downloads = downloads.lock().map_err(|e| e.to_string())?;
+            if downloads.get(&owner).is_some_and(|d| d.ticket == ticket) {
+                downloads.remove(&owner);
             }
-            Ok(Value::Null)
-        })
-        .await
-        .map_err(|e| e.to_string())?;
+            return Ok(Value::Null);
+        }
+        Request::UploadPart {
+            transfer_id,
+            destination,
+            offset,
+            data,
+            finish_hash,
+        } => {
+            let uploads = transfers.uploads.clone();
+            let directory = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+            let db = state.db.clone();
+            let scan = state.scan_lock.clone();
+            let notify =
+                matches!(destination, portable::Destination::Asset) && finish_hash.is_some();
+            let result = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                let bytes = STANDARD
+                    .decode(data)
+                    .map_err(|_| "Invalid transfer data.")?;
+                let finished = {
+                    let mut uploads = uploads.lock().map_err(|e| e.to_string())?;
+                    if offset == 0 {
+                        std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+                        if let portable::Destination::File { project_id, .. } = &destination {
+                            if db
+                                .get_project(project_id)
+                                .map_err(|e| e.to_string())?
+                                .workspace_roots
+                                .as_ref()
+                                .and_then(|r| r.first())
+                                .is_none()
+                            {
+                                return Err("Choose a project with a workspace folder.".into());
+                            }
+                        }
+                        uploads.insert(
+                            owner.clone(),
+                            Upload {
+                                transfer_id,
+                                destination,
+                                stage: portable::OriginalStage::new(&directory)
+                                    .map_err(|e| e.to_string())?,
+                            },
+                        );
+                    } else if !uploads.get(&owner).is_some_and(|u| {
+                        u.transfer_id == transfer_id && u.destination == destination
+                    }) {
+                        return Err("Restart this transfer.".into());
+                    }
+                    let upload = uploads.get_mut(&owner).ok_or("Restart this transfer.")?;
+                    upload
+                        .stage
+                        .append(offset, &bytes)
+                        .map_err(|e| e.to_string())?;
+                    if finish_hash.is_some() {
+                        uploads.remove(&owner)
+                    } else {
+                        None
+                    }
+                };
+                let (Some(upload), Some(hash)) = (finished, finish_hash) else {
+                    return Ok(Value::Null);
+                };
+                match upload.destination {
+                    portable::Destination::File { project_id, name } => {
+                        let _scan = scan.lock().unwrap_or_else(|e| e.into_inner());
+                        portable::receive_project_stage(
+                            &db,
+                            &project_id,
+                            &name,
+                            upload.stage,
+                            &hash,
+                        )
+                        .map(|p| json!(p))
+                        .map_err(|e| e.to_string())
+                    }
+                    portable::Destination::Chat => {
+                        let saved = db
+                            .get_default_agent_config()
+                            .map_err(|e| e.to_string())?
+                            .ok_or("Configure a desktop model connection first.")?;
+                        let file = upload.stage.seal(&hash).map_err(|e| e.to_string())?;
+                        portable::import_chat_file(
+                            &db,
+                            transfer_id,
+                            file,
+                            &hash,
+                            &saved.provider,
+                            &saved.model,
+                            &saved.id,
+                        )
+                        .map(|id| json!(id))
+                        .map_err(|e| e.to_string())
+                    }
+                    portable::Destination::Asset => {
+                        let file = upload.stage.seal(&hash).map_err(|e| e.to_string())?;
+                        let asset = serde_json::from_reader(std::io::BufReader::new(file))
+                            .map_err(|e| e.to_string())?;
+                        portable::offer_asset(&db, &owner, asset)
+                            .map(|id| json!(id))
+                            .map_err(|e| e.to_string())
+                    }
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            if notify {
+                let _ = app.emit("workspace:assets", ());
+            }
+            return Ok(result);
+        }
+        _ => (),
     }
     let notify_pins = matches!(&req, Request::Pin { .. });
-    let notify_assets = matches!(&req, Request::OfferAsset { .. });
     let read_only = matches!(
         &req,
-        Request::ReadPart { .. }
-            | Request::PackPage { .. }
+        Request::PackPage { .. }
             | Request::Tree { .. }
             | Request::Offers
             | Request::Projects
             | Request::Sources
             | Request::Collections
-            | Request::ExportChat { .. }
             | Request::Search { .. }
             | Request::ChatScope { .. }
             | Request::Assets
-            | Request::ExportAsset { .. }
     );
-    let owner = owner.to_owned();
-    let store = asset_store(app)?;
     let operation = move |db: &nexa_core::db::Database| {
         use Request::*;
         Ok(match req {
-            ReadPart {
-                path,
-                offset,
-                expected_hash,
-            } => {
-                let file = portable::open_evidence_original(db, &path, &expected_hash)?;
-                portable::file_part(file, offset)?
-            }
             PreparePack { kind, id } => json!(portable::offer_pack(db, &owner, &kind, &id)?),
             PackPage { id, after } => portable::pack_page(db, &owner, &id, after)?,
             Tree {
@@ -283,24 +345,10 @@ pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Val
                 db.require_remote_conversation(&conversation_id)?;
                 json!(portable::pins(db, &[], Some((&conversation_id, pinned)))?)
             }
-            ExportChat { conversation_id } => json!(portable::export_chat(db, &conversation_id)?),
-            ImportChat { transfer_id, chat } => {
-                let saved = db.get_default_agent_config()?.ok_or_else(|| {
-                    portable::invalid("Configure a desktop model connection first.")
-                })?;
-                json!(portable::import_chat(
-                    db,
-                    transfer_id,
-                    chat,
-                    &saved.provider,
-                    &saved.model,
-                    &saved.id
-                )?)
+            ExportPayload { .. } | ReadPart { .. } | ReleasePayload { .. } | UploadPart { .. } => {
+                unreachable!("handled transfer")
             }
-            UploadPart { .. } => unreachable!("file transfer uses the ingestion worker"),
             Assets => json!(portable::assets(db)?),
-            ExportAsset { kind, id } => json!(portable::export_asset(db, &kind, &id, &store)?),
-            OfferAsset { asset } => json!(portable::offer_asset(db, &owner, asset)?),
         })
     };
     let result = if read_only {
@@ -309,9 +357,6 @@ pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Val
         state.db_executor.write(operation).await
     }
     .map_err(|e| e.to_string())?;
-    if notify_assets {
-        let _ = app.emit("workspace:assets", ());
-    }
     if notify_pins {
         let _ = app.emit("workspace:pins", ());
     }
@@ -376,15 +421,24 @@ pub async fn workspace_asset_inbox(
 ) -> Result<Vec<Value>, String> {
     let layout = state.user_extensions.clone();
     let store = asset_store(&app)?;
-    state
+    let (pending, appearance) = state
         .db_executor
         .write(move |db| {
             if let (Some(id), Some(accept)) = (id, accept) {
                 portable::decide_asset(db, &id, accept, Some(&layout), &store)?;
             }
-            portable::pending_assets(db)
+            let appearance = if accept == Some(true) {
+                Some(db.load_appearance_registry()?)
+            } else {
+                None
+            };
+            Ok((portable::pending_assets(db)?, appearance))
         })
         .await
         .map(|r| r.value)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if let Some(appearance) = appearance {
+        let _ = app.emit("appearance://changed", appearance);
+    }
+    Ok(pending)
 }

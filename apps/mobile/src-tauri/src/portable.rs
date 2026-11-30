@@ -76,14 +76,42 @@ async fn exchange(app: &AppHandle, id: &str, input: Value) -> Result<Value, Stri
     )
     .await
 }
-async fn download_original(
+async fn fetch_payload(
     app: &AppHandle,
     host: &str,
-    root: &Path,
-    path: &str,
-    hash: &str,
-) -> Result<String, String> {
-    let private = root.parent().ok_or("Private workspace unavailable.")?;
+    private: &Path,
+    selection: portable::Selection,
+) -> Result<(portable::OriginalStage, String), String> {
+    #[derive(Deserialize)]
+    struct Offer {
+        ticket: Uuid,
+        hash: String,
+    }
+    let offer: Offer = serde_json::from_value(
+        exchange(
+            app,
+            host,
+            json!({"action":"exportPayload","selection":selection}),
+        )
+        .await?,
+    )
+    .map_err(|e| e.to_string())?;
+    let ticket = offer.ticket;
+    let result = fetch_parts(app, host, private, ticket).await;
+    let _ = exchange(
+        app,
+        host,
+        json!({"action":"releasePayload","ticket":ticket}),
+    )
+    .await;
+    Ok((result?, offer.hash))
+}
+async fn fetch_parts(
+    app: &AppHandle,
+    host: &str,
+    private: &Path,
+    ticket: Uuid,
+) -> Result<portable::OriginalStage, String> {
     let mut stage = portable::OriginalStage::new(private).map_err(|e| e.to_string())?;
     let mut total = None;
     loop {
@@ -91,7 +119,7 @@ async fn download_original(
         let value = exchange(
             app,
             host,
-            json!({"action":"readPart","path":path,"offset":offset,"expectedHash":hash}),
+            json!({"action":"readPart","ticket":ticket,"offset":offset}),
         )
         .await?;
         let size = value["size"].as_u64().ok_or("Missing document size.")?;
@@ -115,6 +143,29 @@ async fn download_original(
             break;
         }
     }
+    Ok(stage)
+}
+async fn download_original(
+    app: &AppHandle,
+    host: &str,
+    root: &Path,
+    path: &str,
+    hash: &str,
+) -> Result<String, String> {
+    let private = root.parent().ok_or("Private workspace unavailable.")?;
+    let (stage, received) = fetch_payload(
+        app,
+        host,
+        private,
+        portable::Selection::Original {
+            path: path.into(),
+            expected_hash: hash.into(),
+        },
+    )
+    .await?;
+    if received != hash {
+        return Err("Original document hash mismatch.".into());
+    }
     let path = path
         .rsplit(['/', '\\'])
         .next()
@@ -126,6 +177,37 @@ async fn download_original(
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
+}
+async fn upload_file(
+    app: &AppHandle,
+    host: &str,
+    id: Uuid,
+    file: std::fs::File,
+    destination: portable::Destination,
+) -> Result<Value, String> {
+    use tokio::io::AsyncReadExt;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    let mut file = tokio::fs::File::from_std(file);
+    let mut offset = 0;
+    let mut hasher = blake3::Hasher::new();
+    loop {
+        let mut bytes = vec![
+            0;
+            portable::FILE_PART_BYTES
+                .min((size - offset).try_into().unwrap_or(usize::MAX))
+        ];
+        file.read_exact(&mut bytes)
+            .await
+            .map_err(|e| e.to_string())?;
+        hasher.update(&bytes);
+        let next = offset + bytes.len() as u64;
+        let hash = (next == size).then(|| hasher.finalize().to_hex().to_string());
+        let result=exchange(app,host,json!({"action":"uploadPart","destination":destination,"transferId":id,"offset":offset,"data":STANDARD.encode(bytes),"finishHash":hash})).await?;
+        if next == size {
+            return Ok(result);
+        }
+        offset = next;
+    }
 }
 #[tauri::command]
 pub(crate) async fn mobile_workspace(
@@ -230,15 +312,26 @@ pub(crate) async fn mobile_workspace(
             conversation_id,
             transfer_id,
         } => {
-            let chat = db
-                .read(move |db| portable::export_chat(db, &conversation_id))
+            let payload = db
+                .read(move |db| {
+                    portable::export_payload(
+                        db,
+                        portable::Selection::Chat {
+                            id: conversation_id,
+                        },
+                        &store,
+                        &directory,
+                    )
+                })
                 .await
                 .map_err(|e| e.to_string())?
                 .value;
-            return exchange(
+            return upload_file(
                 &app,
                 &host_id,
-                json!({"action":"importChat","chat":chat,"transferId":transfer_id}),
+                transfer_id,
+                payload.file,
+                portable::Destination::Chat,
             )
             .await;
         }
@@ -248,21 +341,22 @@ pub(crate) async fn mobile_workspace(
             transfer_id,
         } => {
             let saved = connections::get(&app, None).await?;
-            let chat = serde_json::from_value(
-                exchange(
-                    &app,
-                    &host_id,
-                    json!({"action":"exportChat","conversationId":conversation_id}),
-                )
-                .await?,
+            let (stage, hash) = fetch_payload(
+                &app,
+                &host_id,
+                &directory,
+                portable::Selection::Chat {
+                    id: conversation_id,
+                },
             )
-            .map_err(|e| e.to_string())?;
+            .await?;
             return db
                 .write(move |db| {
-                    portable::import_chat(
+                    portable::import_chat_file(
                         db,
                         transfer_id,
-                        chat,
+                        stage.seal(&hash)?,
+                        &hash,
                         &saved.provider,
                         &saved.model,
                         &saved.id,
@@ -277,40 +371,25 @@ pub(crate) async fn mobile_workspace(
             project_id,
             path,
         } => {
-            use tokio::io::AsyncReadExt;
-            let directory = crate::workspace_files::open(
+            let folder = crate::workspace_files::open(
                 root.parent().ok_or("Private workspace unavailable.")?,
             )
             .map_err(|e| e.to_string())?;
-            let raw = crate::workspace_files::read(&directory, Path::new(&path))
+            let file = crate::workspace_files::read(&folder, Path::new(&path))
                 .map_err(|e| e.to_string())?;
-            let size = raw.metadata().map_err(|e| e.to_string())?.len();
-            let mut file = tokio::fs::File::from_std(raw);
             let name = Path::new(&path)
                 .file_name()
-                .and_then(|s| s.to_str())
-                .ok_or("Invalid filename.")?;
-            let id = Uuid::new_v4();
-            let mut offset = 0;
-            let mut hasher = blake3::Hasher::new();
-            loop {
-                let mut chunk = vec![
-                    0;
-                    portable::FILE_PART_BYTES
-                        .min((size - offset).try_into().unwrap_or(usize::MAX))
-                ];
-                file.read_exact(&mut chunk)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                hasher.update(&chunk);
-                let end = offset + chunk.len() as u64;
-                let finish = (end == size).then(|| hasher.finalize().to_hex().to_string());
-                let result=exchange(&app,&host_id,json!({"action":"uploadPart","projectId":project_id,"name":name,"transferId":id,"data":STANDARD.encode(chunk),"offset":offset,"finishHash":finish})).await?;
-                if end == size {
-                    return Ok(result);
-                }
-                offset = end;
-            }
+                .and_then(|p| p.to_str())
+                .ok_or("Invalid file name.")?
+                .to_owned();
+            return upload_file(
+                &app,
+                &host_id,
+                Uuid::new_v4(),
+                file,
+                portable::Destination::File { project_id, name },
+            )
+            .await;
         }
         Request::SaveFile {
             host_id,
@@ -322,9 +401,18 @@ pub(crate) async fn mobile_workspace(
                 .map(|v| json!(v));
         }
         Request::DecideAsset { id, accept } => {
-            db.write(move |db| portable::decide_asset(db, &id, accept, None, &store))
+            let appearance = db
+                .write(move |db| {
+                    portable::decide_asset(db, &id, accept, None, &store)?;
+                    db.load_appearance_registry()
+                })
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string())?
+                .value;
+            if accept {
+                use tauri::Emitter;
+                let _ = app.emit("appearance://changed", appearance);
+            }
         }
         Request::Assets => {
             return db
@@ -334,17 +422,20 @@ pub(crate) async fn mobile_workspace(
                 .map_err(|e| e.to_string())
         }
         Request::PullAsset { host_id, kind, id } => {
-            let asset = serde_json::from_value(
-                exchange(
-                    &app,
-                    &host_id,
-                    json!({"action":"exportAsset","kind":kind,"id":id}),
-                )
-                .await?,
+            let (stage, hash) = fetch_payload(
+                &app,
+                &host_id,
+                &directory,
+                portable::Selection::Asset {
+                    asset_kind: kind,
+                    id,
+                },
             )
-            .map_err(|e| e.to_string())?;
+            .await?;
             return db
                 .write(move |db| {
+                    let asset =
+                        serde_json::from_reader(std::io::BufReader::new(stage.seal(&hash)?))?;
                     let id = portable::offer_asset(db, &host_id, asset)?;
                     portable::pending_assets(db)?
                         .into_iter()
@@ -356,12 +447,29 @@ pub(crate) async fn mobile_workspace(
                 .map_err(|e| e.to_string());
         }
         Request::PushAsset { host_id, kind, id } => {
-            let asset = db
-                .read(move |db| portable::export_asset(db, &kind, &id, &store))
+            let payload = db
+                .read(move |db| {
+                    portable::export_payload(
+                        db,
+                        portable::Selection::Asset {
+                            asset_kind: kind,
+                            id,
+                        },
+                        &store,
+                        &directory,
+                    )
+                })
                 .await
                 .map_err(|e| e.to_string())?
                 .value;
-            return exchange(&app, &host_id, json!({"action":"offerAsset","asset":asset})).await;
+            return upload_file(
+                &app,
+                &host_id,
+                Uuid::new_v4(),
+                payload.file,
+                portable::Destination::Asset,
+            )
+            .await;
         }
     }
     Ok(Value::Null)

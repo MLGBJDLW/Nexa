@@ -136,8 +136,17 @@ pub fn open_evidence_original(
 ) -> Result<std::fs::File, CoreError> {
     use cap_primitives::{ambient_authority, fs};
     use std::path::{Component, Path};
-    let source:String=db.conn().query_row("SELECT s.root_path FROM documents d JOIN sources s ON s.id=d.source_id WHERE d.path=?1 AND d.content_hash=?2 LIMIT 1",params![path,expected],|r|r.get(0)).optional()?.ok_or_else(||invalid("The cited original is no longer indexed at this revision."))?;
-    let root = Path::new(&source);
+    let sid: String = db
+        .conn()
+        .query_row(
+            "SELECT source_id FROM documents WHERE path=?1 AND content_hash=?2 LIMIT 1",
+            params![path, expected],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| invalid("The cited original is no longer indexed at this revision."))?;
+    let source = db.get_source(&sid)?;
+    let root = Path::new(&source.root_path);
     let relative = Path::new(path)
         .strip_prefix(root)
         .map_err(|_| invalid("The indexed document is outside its source."))?;
@@ -146,6 +155,17 @@ pub fn open_evidence_original(
         .any(|part| !matches!(part, Component::Normal(_)))
     {
         return Err(invalid("Invalid indexed document path."));
+    }
+    let normalized = relative.to_string_lossy().replace('\\', "/");
+    let mut exclusions = source.exclude_globs;
+    exclusions.extend(db.load_privacy_config()?.exclude_patterns);
+    if (!source.include_globs.is_empty()
+        && !crate::ingest::build_glob_set(&source.include_globs)?.is_match(&normalized))
+        || crate::ingest::build_glob_set(&exclusions)?.is_match(&normalized)
+    {
+        return Err(invalid(
+            "This document is excluded by the current source or privacy settings.",
+        ));
     }
     let parent = fs::open_ambient_dir(root, ambient_authority())?;
     let file = fs::open(
@@ -333,10 +353,78 @@ pub fn projects(db: &Database) -> Result<Value, CoreError> {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Transcript {
-    pub title: String,
-    pub messages: Vec<Turn>,
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Selection {
+    Chat { id: String },
+    Asset { asset_kind: String, id: String },
+    Original { path: String, expected_hash: String },
+}
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Destination {
+    Chat,
+    Asset,
+    File { project_id: String, name: String },
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TranscriptHeader {
+    version: u8,
+    title: String,
+}
+pub struct ExportedPayload {
+    pub file: std::fs::File,
+    pub hash: String,
+}
+
+pub fn export_payload(
+    db: &Database,
+    selection: Selection,
+    store: &crate::managed_assets::ManagedLocalAssetStore,
+    private: &std::path::Path,
+) -> Result<ExportedPayload, CoreError> {
+    use std::io::{Seek, Write};
+    let mut file = tempfile::tempfile_in(private)?;
+    let expected = match &selection {
+        Selection::Original { expected_hash, .. } => Some(expected_hash.clone()),
+        _ => None,
+    };
+    {
+        let mut writer = std::io::BufWriter::new(&mut file);
+        match selection {
+            Selection::Original {
+                path,
+                expected_hash,
+            } => {
+                let mut original = open_evidence_original(db, &path, &expected_hash)?;
+                std::io::copy(&mut original, &mut writer)?;
+            }
+            Selection::Chat { id } => export_chat(db, &id, &mut writer)?,
+            Selection::Asset { asset_kind, id } => {
+                serde_json::to_writer(&mut writer, &export_asset(db, &asset_kind, &id, store)?)?
+            }
+        }
+        writer.flush()?;
+    }
+    file.rewind()?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(&mut file)?;
+    file.rewind()?;
+    let hash = hasher.finalize().to_hex().to_string();
+    if expected.is_some_and(|v| v != hash) {
+        return Err(invalid("The cited document changed before transfer."));
+    }
+    Ok(ExportedPayload { file, hash })
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -353,34 +441,43 @@ struct Attachment {
     base64_data: String,
 }
 
-pub fn export_chat(db: &Database, id: &str) -> Result<Transcript, CoreError> {
-    db.require_remote_conversation(id)?;
-    let title = db.get_conversation(id)?.title;
+fn export_chat(db: &Database, id: &str, writer: &mut impl std::io::Write) -> Result<(), CoreError> {
     let conn = db.conn();
-    let mut stmt=conn.prepare("SELECT role,content,COALESCE(image_attachments_json,'[]') FROM messages WHERE conversation_id=?1 AND role IN ('user','assistant') AND COALESCE(display_artifact_kind,'') NOT IN ('checkpointContinuation','replayableRuntimeContext') AND (content<>'' OR image_attachments_json IS NOT NULL) ORDER BY sort_order")?;
-    let mut rows = stmt.query([id])?;
-    let mut messages = Vec::new();
-    let mut bytes = 0usize;
-    while let Some(row) = rows.next()? {
-        let content: String = row.get(1)?;
-        let raw: String = row.get(2)?;
-        bytes = bytes
-            .saturating_add(content.len())
-            .saturating_add(raw.len());
-        if bytes > 8 * 1024 * 1024 {
-            return Err(invalid(
-                "This conversation exceeds the paired transfer envelope.",
-            ));
+    let tx = conn.unchecked_transaction()?;
+    let title = tx.query_row(
+        "SELECT title FROM conversations WHERE id=?1 AND parent_conversation_id IS NULL",
+        [id],
+        |r| r.get(0),
+    )?;
+    serde_json::to_writer(&mut *writer, &TranscriptHeader { version: 1, title })?;
+    writer.write_all(b"\n")?;
+    {
+        let mut stmt=tx.prepare("SELECT role,content,COALESCE(image_attachments_json,'[]') FROM messages WHERE conversation_id=?1 AND role IN ('user','assistant') AND COALESCE(display_artifact_kind,'') NOT IN ('checkpointContinuation','replayableRuntimeContext') AND (content<>'' OR image_attachments_json IS NOT NULL) ORDER BY sort_order,id")?;
+        let mut rows = stmt.query([id])?;
+        while let Some(row) = rows.next()? {
+            let raw: String = row.get(2)?;
+            let turn = Turn {
+                role: row.get(0)?,
+                content: row.get(1)?,
+                attachments: serde_json::from_str::<Option<Vec<Attachment>>>(&raw)?
+                    .unwrap_or_default(),
+            };
+            serde_json::to_writer(&mut *writer, &turn)?;
+            writer.write_all(b"\n")?;
         }
-        messages.push(Turn {
-            role: row.get(0)?,
-            content,
-            attachments: serde_json::from_str::<Option<Vec<Attachment>>>(&raw)?.unwrap_or_default(),
-        });
     }
-    Ok(Transcript { title, messages })
+    tx.commit()?;
+    Ok(())
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Transcript {
+    pub title: String,
+    pub messages: Vec<Turn>,
+}
+
+/// Local screen handoffs retain their original request digest across upgrades.
 pub fn import_chat(
     db: &Database,
     transfer: Uuid,
@@ -389,10 +486,54 @@ pub fn import_chat(
     model: &str,
     route: &str,
 ) -> Result<String, CoreError> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::io::Write;
     let digest = blake3::hash(&serde_json::to_vec(&chat)?)
         .to_hex()
         .to_string();
+    let mut data = Vec::new();
+    serde_json::to_writer(
+        &mut data,
+        &TranscriptHeader {
+            version: 1,
+            title: chat.title,
+        },
+    )?;
+    data.write_all(b"\n")?;
+    for turn in chat.messages {
+        serde_json::to_writer(&mut data, &turn)?;
+        data.write_all(b"\n")?;
+    }
+    import_chat_file(
+        db,
+        transfer,
+        std::io::Cursor::new(data),
+        &digest,
+        provider,
+        model,
+        route,
+    )
+}
+
+pub fn import_chat_file(
+    db: &Database,
+    transfer: Uuid,
+    file: impl std::io::Read,
+    digest: &str,
+    provider: &str,
+    model: &str,
+    route: &str,
+) -> Result<String, CoreError> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::io::{BufRead, BufReader};
+    let mut records = BufReader::new(file).lines();
+    let header: TranscriptHeader = serde_json::from_str(
+        &records
+            .next()
+            .ok_or_else(|| invalid("Missing transcript header."))??,
+    )?;
+    if header.version != 1 {
+        return Err(invalid("Unsupported transcript version."));
+    }
     let mut conn = db.conn();
     let tx = conn.transaction()?;
     if let Some((previous, id)) = tx
@@ -412,8 +553,9 @@ pub fn import_chat(
         };
     }
     let id = Uuid::new_v4().to_string();
-    tx.execute("INSERT INTO conversations(id,title,provider,model,agent_config_id,title_is_auto) VALUES(?1,?2,?3,?4,?5,0)",params![id,chat.title,provider,model,route])?;
-    for (order, turn) in chat.messages.into_iter().enumerate() {
+    tx.execute("INSERT INTO conversations(id,title,provider,model,agent_config_id,title_is_auto) VALUES(?1,?2,?3,?4,?5,0)",params![id,header.title,provider,model,route])?;
+    for (order, line) in records.enumerate() {
+        let turn: Turn = serde_json::from_str(&line?)?;
         if !matches!(turn.role.as_str(), "assistant" | "user")
             || (!turn.attachments.is_empty() && turn.role != "user")
         {
@@ -482,6 +624,14 @@ impl OriginalStage {
         self.hasher.update(bytes);
         self.bytes += bytes.len() as u64;
         Ok(())
+    }
+    pub fn seal(mut self, expected: &str) -> Result<std::fs::File, CoreError> {
+        use std::io::Seek;
+        if self.hasher.finalize().to_hex().as_str() != expected {
+            return Err(invalid("Transferred data hash mismatch."));
+        }
+        self.file.rewind()?;
+        Ok(self.file)
     }
     pub fn publish(
         mut self,
@@ -719,11 +869,6 @@ pub fn export_asset(
             .as_deref()
             .map(|id| -> Result<_, CoreError> {
                 let file = store.resolve_theme_background(id)?;
-                if file.bytes > 8 * 1024 * 1024 {
-                    return Err(invalid(
-                        "This theme background exceeds the paired transfer envelope.",
-                    ));
-                }
                 Ok(STANDARD.encode(std::fs::read(file.path)?))
             })
             .transpose()?;
@@ -843,9 +988,11 @@ fn import_asset(
 
 pub fn offer_asset(db: &Database, sender: &str, asset: PortableAsset) -> Result<String, CoreError> {
     let payload = serde_json::to_string(&asset)?;
-    let id = blake3::hash(format!("{sender}\\0{payload}").as_bytes())
-        .to_hex()
-        .to_string();
+    let mut fingerprint = blake3::Hasher::new();
+    fingerprint.update(sender.as_bytes());
+    fingerprint.update(b"\\0");
+    fingerprint.update(payload.as_bytes());
+    let id = fingerprint.finalize().to_hex().to_string();
     db.conn().execute(
         "INSERT OR IGNORE INTO workspace_asset_inbox VALUES(?1,?2,?3)",
         params![id, sender, payload],
@@ -894,29 +1041,27 @@ pub fn review_asset(asset: &PortableAsset) -> Result<Value, CoreError> {
 
 pub fn pending_assets(db: &Database) -> Result<Vec<Value>, CoreError> {
     let conn = db.conn();
-    let mut stmt =
-        conn.prepare("SELECT id,sender,payload FROM workspace_asset_inbox ORDER BY rowid")?;
-    let raw = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut result = Vec::new();
-    for (id, sender, payload) in raw {
+    let mut stmt=conn.prepare("SELECT id,sender,json_remove(payload,'$.item.background_data','$.item.backgroundData') FROM workspace_asset_inbox ORDER BY rowid")?;
+    let mut rows = stmt.query([])?;
+    let mut results = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let sender: String = row.get(1)?;
+        let payload: String = row.get(2)?;
         let asset: PortableAsset = serde_json::from_str(&payload)?;
-        let value: Value = serde_json::from_str(&payload)?;
-        let mut summary = review_asset(&asset)?;
-        summary["id"] = json!(id);
-        summary["sender"] = json!(sender);
-        summary["kind"] = value["kind"].clone();
-        summary["name"] = value["item"]["name"].clone();
-        result.push(summary);
+        let (kind, name) = match &asset {
+            PortableAsset::Skill(s) => ("skill", &s.name),
+            PortableAsset::Theme { plugin, .. } => ("theme", &plugin.name),
+            PortableAsset::Redaction(r) => ("redaction", &r.name),
+        };
+        let mut review = review_asset(&asset)?;
+        review["id"] = json!(id);
+        review["sender"] = json!(sender);
+        review["kind"] = json!(kind);
+        review["name"] = json!(name);
+        results.push(review);
     }
-    Ok(result)
+    Ok(results)
 }
 pub fn decide_asset(
     db: &Database,
@@ -1145,26 +1290,143 @@ mod tests {
         );
     }
     #[test]
+    fn large_theme_and_image_transcript_round_trip_in_file_parts() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use std::io::BufReader;
+        fn transfer(payload: &ExportedPayload, private: &std::path::Path) -> std::fs::File {
+            let mut stage = OriginalStage::new(private).unwrap();
+            loop {
+                let part = file_part(payload.file.try_clone().unwrap(), stage.bytes).unwrap();
+                let data = STANDARD.decode(part["data"].as_str().unwrap()).unwrap();
+                stage.append(stage.bytes, &data).unwrap();
+                if stage.bytes == part["size"].as_u64().unwrap() {
+                    break;
+                }
+            }
+            assert!(stage.bytes > 8 * 1024 * 1024);
+            stage.seal(&payload.hash).unwrap()
+        }
+        let desktop_dir = tempfile::tempdir().unwrap();
+        let phone_dir = tempfile::tempdir().unwrap();
+        let desktop = Database::open_memory().unwrap();
+        let phone = Database::open_memory().unwrap();
+        let desktop_store = crate::managed_assets::ManagedLocalAssetStore::new(
+            desktop_dir.path(),
+            desktop_dir.path(),
+        );
+        let phone_store =
+            crate::managed_assets::ManagedLocalAssetStore::new(phone_dir.path(), phone_dir.path());
+        let photo = desktop_dir.path().join("field.png");
+        let mut bits = 1u32;
+        let pixels = image::RgbImage::from_fn(2048, 1536, |_, _| {
+            bits ^= bits << 13;
+            bits ^= bits >> 17;
+            bits ^= bits << 5;
+            let bytes = bits.to_le_bytes();
+            image::Rgb([bytes[0], bytes[1], bytes[2]])
+        });
+        pixels.save(&photo).unwrap();
+        drop(pixels);
+        let asset = desktop_store.import_theme_background(&photo).unwrap();
+        assert!(asset.bytes > 8 * 1024 * 1024);
+        let plugin=crate::theme_resource_plugin::ThemeResourcePlugin::from_generated_value(json!({"name":"Field theme","theme":{"baseTheme":"dark","mode":"dark","colors":{"surface0":"#111111","accent":"#334455"},"background":{"kind":"image","assetId":asset.asset_id}}}),"Field theme").unwrap();
+        let id = plugin.id.clone();
+        desktop.apply_appearance_plugin(plugin).unwrap();
+        let payload = export_payload(
+            &desktop,
+            Selection::Asset {
+                asset_kind: "theme".into(),
+                id,
+            },
+            &desktop_store,
+            desktop_dir.path(),
+        )
+        .unwrap();
+        let received: PortableAsset =
+            serde_json::from_reader(BufReader::new(transfer(&payload, phone_dir.path()))).unwrap();
+        let approval = offer_asset(&phone, "desktop", received).unwrap();
+        assert!(phone_store
+            .resolve_theme_background(&asset.asset_id)
+            .is_err());
+        decide_asset(&phone, &approval, true, None, &phone_store).unwrap();
+        assert_eq!(
+            std::fs::read(
+                phone_store
+                    .resolve_theme_background(&asset.asset_id)
+                    .unwrap()
+                    .path
+            )
+            .unwrap(),
+            std::fs::read(&photo).unwrap()
+        );
+
+        let encoded = STANDARD.encode(std::fs::read(photo).unwrap());
+        let chat:Transcript=serde_json::from_value(json!({"title":"Field observations","messages":[{"role":"user","content":"First observation","attachments":[{"originalName":"field.png","mediaType":"image/png","base64Data":encoded}]},{"role":"assistant","content":"Received.","attachments":[]},{"role":"user","content":"Second observation","attachments":[{"originalName":"detail.png","mediaType":"image/png","base64Data":encoded}]}]})).unwrap();
+        let id = import_chat(
+            &desktop,
+            Uuid::new_v4(),
+            chat,
+            "p",
+            "desktop",
+            "desktop-route",
+        )
+        .unwrap();
+        let payload = export_payload(
+            &desktop,
+            Selection::Chat { id },
+            &desktop_store,
+            desktop_dir.path(),
+        )
+        .unwrap();
+        let id = import_chat_file(
+            &phone,
+            Uuid::new_v4(),
+            transfer(&payload, phone_dir.path()),
+            &payload.hash,
+            "p",
+            "phone",
+            "phone-route",
+        )
+        .unwrap();
+        let exported = export_payload(
+            &phone,
+            Selection::Chat { id },
+            &phone_store,
+            phone_dir.path(),
+        )
+        .unwrap();
+        assert_eq!(exported.hash, payload.hash);
+    }
+    #[test]
     fn handoff_is_idempotent_and_uses_the_receiving_route() {
         let db = Database::open_memory().unwrap();
-        let transcript = || {
-            serde_json::from_value(json!({"title":"Trip","messages":[{"role":"user","content":"hello","attachments":[]}]})).unwrap()
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            crate::managed_assets::ManagedLocalAssetStore::new(directory.path(), directory.path());
+        let input=b"{\"version\":1,\"title\":\"Trip\"}\n{\"role\":\"user\",\"content\":\"hello\",\"attachments\":[]}\n";
+        let digest = blake3::hash(input).to_hex().to_string();
+        let stage = || {
+            let mut stage = OriginalStage::new(directory.path()).unwrap();
+            stage.append(0, input).unwrap();
+            stage.seal(&digest).unwrap()
         };
         let transfer = Uuid::new_v4();
-        let id = import_chat(
+        let id = import_chat_file(
             &db,
             transfer,
-            transcript(),
+            stage(),
+            &digest,
             "openai",
             "local-model",
             "local-account",
         )
         .unwrap();
         assert_eq!(
-            import_chat(
+            import_chat_file(
                 &db,
                 transfer,
-                transcript(),
+                stage(),
+                &digest,
                 "openai",
                 "local-model",
                 "local-account"
@@ -1172,10 +1434,15 @@ mod tests {
             .unwrap(),
             id
         );
-        let row = db.get_conversation(&id).unwrap();
-        assert_eq!(row.model, "local-model");
-        let exported = export_chat(&db, &id).unwrap();
-        assert_eq!(exported.messages[0].content, "hello");
+        assert_eq!(db.get_conversation(&id).unwrap().model, "local-model");
+        let outgoing = export_payload(
+            &db,
+            Selection::Chat { id: id.clone() },
+            &store,
+            directory.path(),
+        )
+        .unwrap();
+        assert_eq!(outgoing.hash, digest);
         assert_eq!(pins(&db, &[id.clone()], None).unwrap(), [id.clone()]);
         assert!(is_pinned(&db, &id).unwrap());
         pins(&db, &[], Some((&id, false))).unwrap();
