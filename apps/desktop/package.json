@@ -86,7 +86,10 @@
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
-    "sonner": "^2.0.7"
+    "sonner": "^2.0.7",
+    "docx": "9.16.2",
+    "pptxgenjs": "4.0.1",
+    "image-size": "file:../../vendor/image-size-safe"
   },
   "devDependencies": {
     "@playwright/test": "^1.54.2",
@@ -103,6 +106,9 @@
   },
   "overrides": {
     "katex": "$katex",
-    "picomatch": "$picomatch"
+    "picomatch": "$picomatch",
+    "pptxgenjs": {
+      "image-size": "$image-size"
+    }
   }
 }

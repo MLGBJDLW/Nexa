@@ -677,6 +677,14 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     // Persist only the minimal durable launch tuple before acknowledging. The
     // database allocates sort order inside this same transaction, avoiding a
     // full history read and a concurrent MAX(sort_order) race on the hot path.
+    // Keep the local review decision out of persisted chat content and replay.
+    let mut user_artifacts = user_artifacts;
+    let review_requested = user_artifacts
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|object| object.remove("reviewNextDisclosure"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
     let mut persisted_user_artifacts = annotate_user_artifacts_with_execution_mode(
         user_artifacts,
         execution_mode,
@@ -1026,7 +1034,25 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     );
 
     let stream_event_seq_for_task = Arc::clone(&stream_event_seq);
-    let task = tokio::spawn(async move {
+    let disclosure_review = review_requested.then(|| {
+        let app = app_handle.clone();
+        let cancel = cancel_token.clone();
+        nexa_core::privacy::disclosure::DisclosureReview::new(move |summary, decision| {
+            use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+            let cancel = cancel.clone();
+            app.dialog()
+                .message(summary)
+                .title("Nexa · Review outgoing model request")
+                .buttons(MessageDialogButtons::OkCancel)
+                .show(move |accepted| {
+                    if !accepted {
+                        cancel.cancel();
+                    }
+                    decision(accepted);
+                });
+        })
+    });
+    let initialize_turn = async move {
         let _workspace_lease = workspace_lease;
         let _foreground_work_lease = background_work.foreground_lease();
         let initialization = async {
@@ -1700,7 +1726,11 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             })
             .await;
         }
-    });
+    };
+    let task = tokio::spawn(nexa_core::privacy::disclosure::with_disclosure_review(
+        disclosure_review,
+        initialize_turn,
+    ));
 
     // Register the background initializer before acknowledging the launch so
     // cancellation and steering are available immediately.

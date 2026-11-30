@@ -1,3 +1,5 @@
+import { NativeError, nativeErrorDetail } from '../../desktop/src/features/remote/nativeError';
+import { ServiceAccountSharing } from '../../desktop/src/features/remote/ServiceAccountSharing';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Check, ChevronRight, Loader2, Plus, RefreshCw, Search, X } from 'lucide-react';
@@ -30,16 +32,17 @@ function PhoneStorageSettings() {
     let active = true;
     void invoke<{data: string; cache: string}>('mobile_storage', { action: 'locations' })
       .then(value => { if (active) setLocations(value); })
-      .catch(error => { if (active) setError(String(error)); });
+      .catch(error => { if (active) setError(nativeErrorDetail(error)); });
     return () => { active = false; };
   }, []);
   return <><StorageUsageCard mobile service={phoneStorage}/>
     <section className="mobile-settings-section"><h3>{t('settings.storageSection')}</h3>
-      {error && <p role="status" className="mobile-error">{error}</p>}
+      {error && <div role="status" className="mobile-error"><NativeError detail={error}/></div>}
       {locations && <dl className="text-xs break-all"><dt>{t('settings.storageInternalState')}</dt><dd className="py-2 font-mono">{locations.data}</dd><dt>{t('settings.storageRuntime')}</dt><dd className="py-2 font-mono">{locations.cache}</dd></dl>}
     </section></>;
 }
 
+const defaultExpandedGroups = { connections: true, storage: true };
 const presets = PROVIDER_PRESETS.filter(preset => !preset.runtime && preset.requiresApiKey && !['bedrock','vertex','github_copilot_api'].includes(preset.provider));
 type PhonePreset = Pick<ProviderPreset, 'id' | 'name' | 'provider' | 'baseUrl' | 'models' | 'retired'>;
 function presetFor(record?: PhoneConnection): PhonePreset {
@@ -119,13 +122,14 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
   const [name, setName] = useState(initialRecord?.name ?? '');
   const [provider, setProvider] = useState(initial.id);
   const [model, setModel] = useState(initialRecord?.model ?? selectImplicitDefault(initial.models)?.id ?? '');
+  const [probeResult, setProbeResult] = useState('');
   const [customModel, setCustomModel] = useState(false);
   const [baseUrl, setBaseUrl] = useState(initialRecord ? initialRecord.baseUrl ?? '' : initial.baseUrl);
   const [apiKey, setApiKey] = useState('');
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [tab, setTab] = useState<'general' | 'data_privacy'>('general');
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(defaultExpandedGroups);
   const [searchCollapsed, setSearchCollapsed] = useState<Record<string, boolean>>({});
   const [editingConnection, setEditingConnection] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
@@ -142,6 +146,7 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
   const modelToSave = !retired && (customModel || !catalogModels.length || catalogSelection) ? model.trim() : '';
   const loadRecord = (record?: PhoneConnection) => {
     const preset = presetFor(record);
+    setProbeResult('');
     setSelectedId(record?.id ?? ''); setName(record?.name ?? ''); setProvider(preset.id);
     setCustomModel(Boolean(record && !preset.models.some(item => item.id === record.model || item.descriptor.aliases.includes(record.model))));
     setModel(record?.model ?? selectImplicitDefault(preset.models)?.id ?? ''); setBaseUrl(record ? record.baseUrl ?? '' : preset.baseUrl); setApiKey(''); setError('');
@@ -151,10 +156,10 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
     if (open) {
       setSavedKey(null);
       loadRecord(state.connections?.find(record => record.id === state.activeConnectionId));
-      setEditingConnection(null); setExpanded({}); setSearchCollapsed({}); setSearch(''); setTab('general');
+      setEditingConnection(null); setExpanded(defaultExpandedGroups); setSearchCollapsed({}); setSearch(''); setTab('general');
     }
   }, [open]);
-  const action = async (run: () => Promise<void>) => { setError(''); setBusy(true); try { await run(); await onChanged(); } catch (error) { setError(String(error)); } finally { setBusy(false); } };
+  const action = async (run: () => Promise<void>) => { setError(''); setBusy(true); try { await run(); await onChanged(); } catch (error) { setError(nativeErrorDetail(error)); } finally { setBusy(false); } };
   const groups = {
     connections: [t('remote.mobileConnections'), t('settings.provider'), t('remote.model'), t('settings.apiKey'), t('settings.baseUrl'), 'LLM', ...choices.map(item => item.name), ...(state.connections ?? []).map(item => `${item.name} ${item.model}`)],
     sync: [t('remote.mobileConnectionSync'), t('remote.mobileAllowComputerControl'), ...state.hosts.map(hostLabel)],
@@ -168,7 +173,7 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
   type GroupId = keyof typeof groups;
   const query = search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const matches = (id: GroupId) => (query.length > 0 || (id === 'storage') === (tab === 'data_privacy')) && (id !== 'sync' || state.hosts.length > 0) && query.every(word => groups[id].join(' ').toLocaleLowerCase().includes(word));
-  const isExpanded = (id: GroupId) => query.length ? !searchCollapsed[id] : (expanded[id] ?? id === 'storage');
+  const isExpanded = (id: GroupId) => query.length ? !searchCollapsed[id] : !!expanded[id];
   const editorOpen = !selectedId || (editingConnection ?? query.length > 0);
   const group = (id: GroupId, children: ReactNode) => <details className="mobile-settings-group" hidden={!matches(id)} open={isExpanded(id)}>
     <summary onClick={event => { event.preventDefault(); (query.length ? setSearchCollapsed : setExpanded)(current => ({ ...current, [id]: !current[id] })); }}>
@@ -186,12 +191,21 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
       </nav>
       <SettingsSearch value={search} onChange={value => { setSearch(value); setSearchCollapsed({}); }}/>
       {!(Object.keys(groups) as GroupId[]).some(matches) && <p role="status" className="mobile-section-hint">{t('remote.mobileSettingsNoResults')}</p>}
-      {error && <p role="alert" className="mobile-error">{error}</p>}
+      {error && <div role="alert" className="mobile-error"><NativeError detail={error}/></div>}
       {group('connections', <>
       {!!state.connections?.length && <label className="mobile-connection-picker">{t('remote.mobileConnections')}<select aria-label={t('remote.mobileConnections')} value={selectedId} disabled={busy} onChange={event => {
         const record = state.connections?.find(record => record.id === event.target.value);
         if (record) void action(async () => { await invoke('mobile_connection', { action: 'select', id: record.id }); loadRecord(record); });
       }}><option value="" disabled>{t('remote.mobileAddConnection')}</option>{state.connections.map(record => <option key={record.id} value={record.id}>{record.name} · {record.model}</option>)}</select></label>}
+      {selectedId && <div className="mobile-settings-section">
+        <small>{state.hosts.filter(computer => state.connections?.find(item => item.id === selectedId)?.syncedWith?.includes(computer.id)).map(hostLabel).join(', ') || t('remote.mobilePhone')}</small>
+        <button disabled={busy} onClick={() => void action(async () => {
+          setProbeResult('');
+          await invoke('mobile_connection', {action: 'test', id: selectedId});
+          setProbeResult(t('settings.connectionSuccess'));
+        })}>{t('settings.testConnection')}</button>
+        {probeResult && <p role="status">{probeResult}</p>}
+      </div>}
       <button className="mobile-add-connection" disabled={busy} onClick={() => { loadRecord(); setEditingConnection(true); }}><Plus size={16}/>{t('remote.mobileAddConnection')}</button>
       <details className="mobile-connection-editor" open={editorOpen}>
       <summary hidden={!selectedId} onClick={event => { event.preventDefault(); setEditingConnection(!editorOpen); }}>
@@ -235,8 +249,9 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
             {summary && <p className="mobile-section-hint">{summary.supported ? t('remote.mobileSyncSummary', { count: summary.connections }) : t('remote.mobileSyncUnsupported')}</p>}
             {!!summary?.conflicts && <p className="mobile-section-hint">{t('remote.mobileSyncConflicts', { count: summary.conflicts })}</p>}
             {!!summary?.deviceOnly && <p className="mobile-section-hint">{t('remote.mobileSyncDeviceOnly', { count: summary.deviceOnly })}</p>}
-            {syncErrors[computer.id] && <p className="mobile-error" role="status">{syncErrors[computer.id]}</p>}
+            {syncErrors[computer.id] && <div className="mobile-error" role="status"><NativeError detail={syncErrors[computer.id]}/></div>}
             <button disabled={!!syncBusy[computer.id]} onClick={() => void action(async () => { await onSync(computer.id); })}>{syncBusy[computer.id] ? t('remote.mobileSyncing') : t('remote.mobileSyncNow')}{syncBusy[computer.id] ? <Loader2 size={16} className="animate-spin"/> : <RefreshCw size={16}/>}</button>
+            {computer.device.capabilities?.includes('model-connection-sync-v1') && <ServiceAccountSharing peer={computer.id} phone/>}
           </div>;
         })}
       </section>)}

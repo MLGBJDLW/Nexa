@@ -9,11 +9,12 @@ import { formatUserError } from '../../lib/userError';
 import { evidenceLocationLabel } from '../../lib/evidenceLocation';
 import { isWebUrl } from '../../lib/sourceDisplay';
 import type { EvidenceContext, EvidenceRef, DocumentOutline } from '../../types/evidence';
+import { CollectEvidence } from '../knowledge/CollectEvidence';
 import { useFilePreview } from './filePreviewContext';
 
 export function EvidenceReader({ reference, onClose }: { reference: EvidenceRef; onClose: () => void }) {
   const { t } = useTranslation();
-  const { openFilePreview, openWebLink, loadEvidenceContext = api.getEvidenceContext, loadDocumentOutline = api.getDocumentOutline } = useFilePreview();
+  const { remote, openFilePreview, openWebLink, loadEvidenceContext = api.getEvidenceContext, loadDocumentOutline = api.getDocumentOutline } = useFilePreview();
   const [selected, setSelected] = useState(reference);
   const [loaded, setData] = useState<EvidenceContext | null>(null);
   const data = loaded?.reference.blockId === selected.blockId && loaded.reference.revision === selected.revision ? loaded : null;
@@ -85,6 +86,7 @@ export function EvidenceReader({ reference, onClose }: { reference: EvidenceRef;
         </nav>
         <div className="max-h-[55vh] overflow-y-auto space-y-3" aria-busy={loading}>
           {loading ? <p role="status" className="flex gap-2 p-4 text-sm text-text-tertiary"><Loader2 size={16} className="animate-spin" />{t('common.loading')}</p> : data?.cards.map((card) => <div key={`${card.chunkId}:${card.evidenceRef?.contentHash}`} ref={card.chunkId === selected.blockId ? selectedBlock : undefined} data-testid={card.chunkId === selected.blockId ? 'selected-evidence-block' : 'adjacent-evidence-block'} className={`rounded-lg border p-3 ${card.chunkId === selected.blockId ? 'border-accent/50 bg-accent/5' : 'border-border bg-surface-1'}`}>
+            {!remote && card.evidenceRef && <CollectEvidence reference={card.evidenceRef}/>}
             <p className="mb-2 text-[11px] text-text-tertiary">{card.evidenceRef && evidenceLocationLabel(card.evidenceRef.locator, t)}</p>
             <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-text-secondary">{card.content}</p>
           </div>)}

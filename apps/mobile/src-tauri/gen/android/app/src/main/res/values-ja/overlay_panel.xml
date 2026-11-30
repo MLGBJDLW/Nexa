@@ -1,0 +1,9 @@
+<resources>
+    <string name="overlay_continue_chat">チャットで続ける</string>
+    <string name="overlay_ready">準備完了</string>
+    <string name="overlay_capturing">キャプチャ中</string>
+    <string name="overlay_reading">読取中</string>
+    <string name="overlay_live_status">ライブ</string>
+    <string name="overlay_saving">チャットを開いています…</string>
+    <string name="overlay_translation_unpositioned">翻訳の位置情報がありません。チャットで回答を確認できます。</string>
+</resources>

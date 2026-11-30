@@ -169,6 +169,15 @@ impl std::fmt::Display for ReasoningEffort {
 }
 
 impl ReasoningEffort {
+    fn deepseek_level(&self) -> Self {
+        match self {
+            Self::None => Self::None,
+            Self::Minimal | Self::Low => Self::Low,
+            Self::Medium | Self::High | Self::XHigh => Self::High,
+            Self::Max | Self::Ultra => Self::Max,
+        }
+    }
+
     pub fn from_wire(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "none" => Some(Self::None),
@@ -1187,6 +1196,7 @@ impl LlmProvider for MessageValidatingProvider {
 
     async fn complete(&self, request: &CompletionRequest) -> Result<CompletionResponse, CoreError> {
         let projected = self.checked_request(request)?;
+        crate::privacy::disclosure::review_request(self.name(), &projected).await?;
         self.inner.complete(&projected).await
     }
 
@@ -1195,6 +1205,7 @@ impl LlmProvider for MessageValidatingProvider {
         request: &CompletionRequest,
     ) -> Result<(CompletionResponse, provider_turn::RouteSnapshot), CoreError> {
         let projected = self.checked_request(request)?;
+        crate::privacy::disclosure::review_request(self.name(), &projected).await?;
         self.inner.complete_with_route(&projected).await
     }
 
@@ -1203,6 +1214,7 @@ impl LlmProvider for MessageValidatingProvider {
         request: &CompletionRequest,
     ) -> Result<BoxStream<'_, ProviderStreamEvent>, CoreError> {
         let projected = self.checked_request(request)?;
+        crate::privacy::disclosure::review_request(self.name(), &projected).await?;
         self.inner.stream_events(&projected).await
     }
 

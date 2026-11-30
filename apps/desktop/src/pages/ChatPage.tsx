@@ -2124,11 +2124,8 @@ export function ChatPage() {
                 ? { duration: 0 }
                 : { type: 'spring', stiffness: 220, damping: 28, mass: 0.9 }}
             >
-              {!chat.activeId && initialProjectId && !routeState?.startConversation ? (
-                <ProjectConversationStart projectId={initialProjectId} onStart={() => navigate('/chat', {
-                  replace: true, flushSync: true, state: { ...routeState, projectId: initialProjectId, startConversation: true } satisfies ChatRouteState,
-                })} />
-              ) : <><ExternalAgentProgress events={chat.traceEvents} active={chat.isStreaming} /><ChatInput
+              {!chat.activeId && initialProjectId && !routeState?.startConversation && <ProjectConversationStart projectId={initialProjectId} />}
+              <ExternalAgentProgress events={chat.traceEvents} active={chat.isStreaming} /><ChatInput
               agentRuntime={selectedAgentConfig && findProviderPreset(selectedAgentConfig)?.runtime === 'acp' ? 'acp' : manualCompactionAvailable ? 'api' : 'subscription'}
               onSend={handleComposerSend}
               onStop={chat.stop}
@@ -2136,7 +2133,7 @@ export function ChatPage() {
               isStreaming={chat.isStreaming}
               disabled={!chat.agentConfig || chat.loadingMsgs}
               conversationId={chat.activeId ?? undefined}
-              projectId={initialProjectId}
+              projectId={chat.activeConversation?.projectId ?? initialProjectId}
               agentId={selectedAgentConfig?.id ?? chat.agentConfig?.id}
               draftModel={selectedAgentConfig?.model}
               inputHistory={chatInputHistory}
@@ -2184,7 +2181,7 @@ export function ChatPage() {
               } : undefined}
               onBranchCheckpoint={handleCheckpointBranch}
               placement={centerComposer ? 'center' : 'bottom'}
-              /></>}
+              />
             </motion.div>
             )}
             {chat.activeId && !isArchivedConversation && (

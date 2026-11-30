@@ -192,8 +192,10 @@ test('expanded settings keep compact spacing and controls inside narrow content'
   await page.setViewportSize({ width: 480, height: 900 });
   await page.goto('/settings');
   const settings = page.getByTestId('settings-page');
+  const category = settings.getByRole('combobox', { name: 'Settings', exact: true });
   for (const tabName of ['Appearance', 'Theme', 'Models & Embedding', 'AI Providers', 'Media Processing', 'Data & Privacy', 'Extensions']) {
-    await page.getByRole('tab', { name: tabName, exact: true }).click();
+    await category.selectOption({ label: tabName });
+    await expect(settings.getByRole('tabpanel', { name: tabName, exact: true })).toBeVisible();
     const disclosures = settings.locator('section > button[aria-expanded="false"]');
     while (await disclosures.count()) await disclosures.first().click();
     if (tabName === 'Appearance') {
@@ -2713,14 +2715,16 @@ test("web search settings keep model-native search distinct and persist sortable
   await page.screenshot({ path: testInfo.outputPath('search-settings-narrow.png') });
   await selectControl(section.getByRole('combobox', { name: 'Search execution', exact: true }), 'nexaRouter');
   await page.evaluate(() => localStorage.setItem('fail-app-config-read', '1'));
-  await page.getByRole('tab', { name: 'Appearance', exact: true }).click();
+  const category = page.getByRole('combobox', { name: 'Settings', exact: true });
+  await category.selectOption({ label: 'Appearance' });
   await page.getByRole('dialog').getByRole('button', { name: 'Discard changes', exact: true }).click();
   await expect(page.getByTestId('app-config-load-error')).toBeVisible();
   await expectNexaValue(section.getByRole('combobox', { name: 'Search execution', exact: true }), 'nexaRouter');
   await page.evaluate(() => localStorage.removeItem('fail-app-config-read'));
   await page.getByRole('dialog').getByRole('button', { name: 'Discard changes', exact: true }).click();
-  await expect(page.getByRole('tab', { name: 'Appearance', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await page.getByRole('tab', { name: 'Extensions', exact: true }).click();
+  await expect(category).toHaveValue('appearance');
+  await expect(page.getByRole('tabpanel', { name: 'Appearance', exact: true })).toBeVisible();
+  await category.selectOption({ label: 'Extensions' });
   await section.getByRole('button').first().click();
   await expectNexaValue(section.getByRole('combobox', { name: 'Search execution', exact: true }), 'hybrid');
 });
@@ -3184,7 +3188,7 @@ for (const [name, provider, presetId] of [
   test(`ACP external agent ${name} saves a verified launch separately from API credentials`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 680, height: 850 });
     await page.goto('/settings');
-    await page.getByRole('tab', { name: 'AI Providers', exact: true }).click();
+    await page.getByRole('combobox', { name: 'Settings', exact: true }).selectOption({ label: 'AI Providers' });
     await page.getByRole('button', { name: 'Add Provider', exact: true }).click();
     await expect(page.locator(`[data-provider-preset-id="${presetId}"]`)).toHaveCount(0);
     await page.getByRole('tab', { name: 'External agents', exact: true }).click();
@@ -3437,7 +3441,7 @@ test('image generation source follows chat or explicitly selects subscription an
 test('bottom-edge model and provider menus stay inside the viewport and reach their last option', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 680, height: 300 });
   await page.goto('/settings');
-  await page.getByRole('tab', { name: 'AI Providers' }).click();
+  await page.getByRole('combobox', { name: 'Settings', exact: true }).selectOption({ label: 'AI Providers' });
   const panel = page.getByTestId('image-generation-settings-panel');
   await panel.getByRole('button', { name: 'Expand image generation settings' }).click();
   const triggers = panel.locator('[data-nexa-select-trigger]:not(#image-generation-source)');

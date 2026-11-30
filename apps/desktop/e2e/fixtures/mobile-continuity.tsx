@@ -1,3 +1,7 @@
+import { WorkspaceSheet } from '../../../mobile/src/WorkspaceSheet';
+import { LocalChat } from '../../../mobile/src/LocalChat';
+import { mockIPC } from '@tauri-apps/api/mocks';
+import { emit as emitNative } from '@tauri-apps/api/event';
 import { createRoot } from 'react-dom/client';
 import { applyTheme, getInitialTheme } from '../../src/lib/theme';
 import { I18nProvider } from '../../src/i18n';
@@ -8,7 +12,52 @@ import '../../../mobile/src/mobile.css';
 export function renderMobileContinuity() {
   const params = new URLSearchParams(location.search);
   localStorage.setItem('nexa-locale', params.get('locale') ?? 'en');
-  localStorage.removeItem('nexa.remote.chat.mobile-fixture');
+  if(params.has('working-set')){
+    let stored=false;
+    let access: 'available' | 'protected' | 'unavailable' = 'available';
+    const media = params.get('working-set') === 'image';
+    const path = 'pocket://fixture-citation/' + (media ? 'field.png' : 'field.txt');
+    const calls: {action?:string;relativePath?:string;expectedHash?:string}[] = [];
+    let pause = false;
+    let release: (()=>void) | undefined;
+    (window as any).__POCKET__ = {
+      calls, hold:() => { pause = true; }, pending:() => !!release, release:() => release?.(),
+      revise:async (status: typeof access) => { access=status; stored=false; await emitNative('privacy:revoked',{revision:status}); },
+    };
+    mockIPC(async (cmd,args)=>{
+      const input=args as {action?:string;relativePath?:string;expectedHash?:string;request?:{action:string;query?:string};params?:{request?:{action:string}}};
+      const action=input.request?.action??input.params?.request?.action;
+      if(cmd==='mobile_workspace'&&action==='savePack'){stored=true;return null;}
+      if(cmd==='mobile_workspace'&&action==='listPacks')return stored?[{host:'pc',id:'set',title:'Notebook',count:1}]:[];
+      if(cmd==='mobile_workspace'&&action==='offline') {
+        const content=access==='available'?'Amber sandstone':'Permitted passage';
+        return stored && (!input.request?.query || content.includes(input.request.query)) ? [{
+          id:1,title:'Field report',originalStatus:access,
+          path:access==='available'?path:access==='unavailable'?'Inbox/legacy.txt':null,content,
+          reference:{documentHash:'hash',locator:media?{kind:'unknown'}:{kind:'text',lineStart:1,lineEnd:1}},
+        }]:[];
+      }
+      if(cmd==='mobile_files'){
+        if(input.action==='list')return [];
+        calls.push({...input});
+        if(access!=='available' || input.relativePath!==path)throw new Error('The offline original was revoked.');
+        if(input.action==='preview')return {path,displayName:media?'field.png':'field.txt',kind:media?'image':'text',
+          extension:media?'.png':'.txt',content:media?null:'Private document body',hash:'hash'};
+        if(input.action==='data'){
+          if(input.expectedHash!=='hash')throw new Error('Expected a verified revision.');
+          if(pause)await new Promise<void>(resolve=>{release=resolve;});
+          return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+        }
+      }
+      if(cmd==='mobile_remote'&&action==='offers')return stored?[]:[{id:'offer',title:'Notebook'}];
+      if(cmd==='mobile_remote'&&action==='projects')return {projects:[],memberships:{}};
+      if(cmd==='mobile_local'||(cmd==='mobile_remote'&&!action))return {items:[],nextCursor:null};
+      return [];
+    },{shouldMockEvents:true});
+    const grant=['portable-workspace-v1'];const node=document.createElement('main');document.body.append(node);
+    createRoot(node).render(<I18nProvider><WorkspaceSheet initialHost="pc" hosts={[{id:'pc',endpoint:'https://pc.local',token:'fixture',device:{id:'phone',name:'Phone',capabilities:grant},manifest:{hostName:'Desk',serverId:'pc',endpoints:[],reconnectGraceSeconds:30,capabilities:grant}}]} onClose={()=>{}}/></I18nProvider>);
+    return;
+  }
   const actions: {method:string;params:any}[] = [];
   const listeners = new Set<(event:RemoteEnvelope)=>void>();
   let chats = [{id:'old',title:'Previous work',model:'model'}];
@@ -55,7 +104,8 @@ export function renderMobileContinuity() {
   let run: any = null;
   let messages: any[] = [];
   let historicalContentReads = 0;
-  const mediaFixture = params.has('media');
+  const fieldTarget = params.get('field-note');
+  const mediaFixture = params.has('media') || !!fieldTarget;
   let media: any[] = mediaFixture ? JSON.parse(sessionStorage.getItem('fixture-media') || '[]') : [];
   if (mediaFixture && media.length) {
     localStorage.setItem('nexa.remote.chat.mobile-fixture', 'created');
@@ -191,8 +241,48 @@ export function renderMobileContinuity() {
       throw new Error(method);
     },
   } as unknown as RemoteChatClient;
+  const pngHash = '62439026688e1c3693767c6bbe3763b232867f9f111f2f35e00f912b480ce149';
+  const pngUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const field = {
+    saved: [] as {name:string; content:string; photo:boolean; path:string}[],
+    reads: [] as {path:string; expectedHash?:string}[],
+    fail: false, hold: false, release: () => {},
+  };
+  if (fieldTarget) (window as any).__FIELD_NOTES__ = field;
+  const captures = fieldTarget ? {
+    saveCapture: async (name:string, content:string, photo:boolean) => {
+      const path = 'Inbox/' + pngHash + '-' + name;
+      field.saved.push({name, content, photo, path});
+      return path;
+    },
+    readCapturePhoto: fieldTarget === 'computer' ? async (path:string, expectedHash?:string) => {
+      field.reads.push({path, expectedHash});
+      if (field.hold) await new Promise<void>(resolve => { field.release = resolve; });
+      if (field.fail) throw new Error('Phone photo is missing');
+      if (expectedHash !== pngHash) throw new Error('The file changed since its preview was opened.');
+      return pngUrl;
+    } : undefined,
+  } : {};
   (window as any).__MOBILE_CONTINUITY__={actions,emit,historyReads:()=>historicalContentReads,resetHistoryReads:()=>{historicalContentReads=0;},removeArchived:(id:string)=>{archived=archived.filter(item=>item.id!==id);},restoreArchived:(id:string)=>{chats.push(...archived.filter(item=>item.id===id));archived=archived.filter(item=>item.id!==id);},seedArchives:()=>{archived=['a','b','c','d','e'].map(id=>({id,title:'Archived '+id,model:'model'}));},finish:(content='Final report: all three sections are consistent.')=>{messages=[{id:'intro',role:'assistant',content:'I will inspect the report.',totalChars:26,sortOrder:1,intermediate:true},{id:'final',role:'assistant',content,totalChars:[...content].length,sortOrder:2}];run={...run,status:'completed',finalMessageId:'final'};emit('done',{status:'completed'});},holdArchive:()=>{holdArchive=true;},archivePending:()=>!!releaseArchive,releaseArchive:()=>releaseArchive?.()};
   const host=document.createElement('div');host.className='mobile-app';host.style.cssText='position:fixed;inset:0;z-index:1000;background:var(--color-surface-0)';document.body.appendChild(host);
+  if (fieldTarget === 'phone') {
+    // Use the actual local client and its user Markdown renderer. Only the native IPC is simulated.
+    mockIPC(async (command,args) => {
+      const {action, input, relativePath, expectedHash} = args as any;
+      if (command === 'mobile_files' && action === 'data') {
+        field.reads.push({path:relativePath, expectedHash});
+        if (expectedHash !== pngHash) throw new Error('The file changed since its preview was opened.');
+        return pngUrl;
+      }
+      if (command === 'mobile_local') {
+        const methods: Record<string,string> = {connections:'connections.list',list:'chat.list',create:'chat.create',start:'chat.start',messages:'chat.read',events:'chat.resume',approvals:'approvals.list',interactions:'interactions.list'};
+        if (methods[action]) return client.rpc(methods[action], action === 'start' ? input.options : input);
+      }
+      return null;
+    }, {shouldMockEvents:true});
+    createRoot(host).render(<I18nProvider><LocalChat settings={{providerType:'fixture',baseUrl:null,model:'model'}} presentation={{heading:'Phone',drawerFooter:null,caption:'',onConfigure:()=>{},onFiles:()=>{},...captures}}/></I18nProvider>);
+    return;
+  }
   createRoot(host).render(<I18nProvider><RemoteChat client={client} initialDraft="" onDraftConsumed={()=>{}} mobile={{heading:activityFixture ? 'Nexa' : 'Phone',drawerFooter:null,caption:'',onConfigure:()=>{},onFiles:()=>{},
-    projectStore: projectsFixture ? phoneChatProjects(hostId) : undefined}}/></I18nProvider>);
+    ...captures, projectStore: projectsFixture ? phoneChatProjects(hostId) : undefined}}/></I18nProvider>);
 }

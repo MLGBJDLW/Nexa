@@ -95,7 +95,14 @@ pub fn list_source_tree(
     }
 
     let include_set = build_globset(&source.include_globs)?;
-    let exclude_set = build_globset(&source.exclude_globs)?;
+    let mut exclusions = source.exclude_globs.clone();
+    exclusions.extend(db.load_privacy_config()?.exclude_patterns);
+    let exclude_set = build_globset(&exclusions)?;
+    if !rel.is_empty() && is_excluded(&rel, &exclude_set) {
+        return Err(CoreError::InvalidInput(
+            "Folder is excluded by the current source or privacy settings".into(),
+        ));
+    }
     let indexed = indexed_documents(db, &source, &root)?;
     let depth = depth.unwrap_or(1).min(MAX_TREE_DEPTH);
     let limit = limit.unwrap_or(DEFAULT_TREE_LIMIT).clamp(1, MAX_TREE_LIMIT);

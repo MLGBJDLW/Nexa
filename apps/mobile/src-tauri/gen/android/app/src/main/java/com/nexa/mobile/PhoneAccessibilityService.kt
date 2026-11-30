@@ -75,11 +75,12 @@ class PhoneAccessibilityService : AccessibilityService() {
         }
     }
     override fun onInterrupt() { overlay.stopControl(); invalidate() }
-    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) { super.onConfigurationChanged(newConfig); invalidate(); overlay.reposition() }
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) { super.onConfigurationChanged(newConfig); invalidate(); overlay.reposition(); overlay.refreshTheme() }
     override fun onDestroy() {
         activeRequest?.let { reply(it, JSObject().apply { put("code", "control_disconnected"); put("retryable", false); put("message", "Phone control disconnected. Observe after reconnecting; do not repeat an uncertain action.") }) }
         capture.close(); nativeInputWorker.shutdownNow(); main.removeCallbacksAndMessages(null); overlay.hide(); invalidate(); instance = null; super.onDestroy()
     }
+    fun refreshOverlayTheme() = overlay.refreshTheme()
     fun setOverlay(enabled: Boolean) { if (enabled) overlay.show() else overlay.hide() }
     fun overlayResult(result: JSObject) = overlay.result(result)
     fun isScreenRequestActive(id: String) = overlay.isScreenRequestActive(id)

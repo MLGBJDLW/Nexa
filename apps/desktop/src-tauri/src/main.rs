@@ -20,6 +20,7 @@ mod phone_control;
 mod preview_tool;
 mod remote;
 mod remote_screen;
+mod remote_workspace;
 mod subagent_lifecycle;
 mod subagent_tool;
 mod terminal_agent_tool;
@@ -871,6 +872,16 @@ fn main() {
             commands::get_source_index_health,
             commands::get_knowledge_services_config,
             commands::save_knowledge_services_config,
+            commands::resolve_collection_passage,
+            commands::project_has_git_workspace,
+            commands::preview_chat_disclosure,
+            commands::save_evidence_report,
+            commands::list_evidence_collections,
+            commands::get_evidence_collection,
+            commands::create_evidence_collection,
+            commands::save_collection_evidence,
+            commands::review_collection_evidence,
+            commands::delete_evidence_collection,
             commands::list_research_sets,
             commands::get_research_set,
             commands::create_research_set,
@@ -895,6 +906,9 @@ fn main() {
             commands::rebuild_index,
             // Playbooks
             commands::create_playbook,
+            remote_workspace::workspace_send_pack,
+            remote_workspace::workspace_pins,
+            remote_workspace::workspace_asset_inbox,
             commands::list_playbooks,
             commands::get_playbook,
             commands::update_playbook,
@@ -950,6 +964,7 @@ fn main() {
             remote::stop_remote_cmd,
             remote::revoke_remote_device_cmd,
             remote::remote_pairing_cmd,
+            remote::remote_service_accounts_cmd,
             commands::prepare_html_preview_cmd,
             commands::release_html_preview_cmd,
             preview_tool::pending_preview_requests_cmd,

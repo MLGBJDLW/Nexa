@@ -132,7 +132,7 @@ async fn reverse_phone_control_requires_opt_in_and_authenticates_results() {
 }
 
 #[tokio::test]
-async fn html_preview_is_opaque_bounded_and_revoked_with_its_owner() {
+async fn previews_are_owner_scoped_and_revoked_with_the_paired_device() {
     let directory = tempfile::tempdir().unwrap();
     let server = RemoteServer::new(
         AuthStore::open(directory.path()).unwrap(),
@@ -190,7 +190,34 @@ async fn html_preview_is_opaque_bounded_and_revoked_with_its_owner() {
     assert!(server
         .create_html_preview(owner, "x".repeat(512 * 1024 + 1))
         .is_err());
+    let other: Value = client.post(format!("{origin}/api/pair")).header("Origin", &origin)
+        .json(&json!({"code":server.pairing().code,"name":"Second phone","clientNonce":uuid::Uuid::new_v4().to_string()}))
+        .send().await.unwrap().json().await.unwrap();
+    let file_preview = |phone: &Value| {
+        client
+            .post(format!("{origin}/api/rpc"))
+            .header("Origin", &origin)
+            .bearer_auth(phone["token"].as_str().unwrap())
+            .json(&json!({"method":"files.preview","params":{"path":"notes.docx"}}))
+    };
+    let authorized: Value = file_preview(&paired)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(authorized["result"]["owner"], owner);
     server.revoke(owner).await.unwrap();
+    assert_eq!(file_preview(&paired).send().await.unwrap().status(), 401);
+    let authorized: Value = file_preview(&other)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(authorized["result"]["owner"], other["device"]["id"]);
     assert_eq!(
         client
             .get(format!("{origin}{path}/document"))
@@ -348,6 +375,7 @@ impl RemoteHost for Host {
         vec![
             MODEL_CONNECTION_SYNC_CAPABILITY.into(),
             PHONE_CONTROL_CAPABILITY.into(),
+            nexa_remote::WORKSPACE_CAPABILITY.into(),
         ]
     }
     async fn execute(&self, owner: &str, _command: RemoteCommand) -> Result<Value, String> {
@@ -385,7 +413,11 @@ async fn model_connection_export_requires_an_explicit_pairing_grant() {
         .unwrap();
     assert_eq!(
         health["capabilities"],
-        json!([MODEL_CONNECTION_SYNC_CAPABILITY, PHONE_CONTROL_CAPABILITY])
+        json!([
+            MODEL_CONNECTION_SYNC_CAPABILITY,
+            PHONE_CONTROL_CAPABILITY,
+            nexa_remote::WORKSPACE_CAPABILITY
+        ])
     );
     let request = || {
         client
@@ -394,6 +426,12 @@ async fn model_connection_export_requires_an_explicit_pairing_grant() {
             .json(&json!({"method":"sync.connections","params":{"input":{}}}))
     };
     assert_eq!(request().send().await.unwrap().status(), 401);
+    let standalone =
+        || {
+            client.post(format!("{origin}/api/rpc")).header("Origin",&origin)
+        .json(&json!({"method":"sync.serviceCredentials","params":{"request":{"action":"list"}}}))
+        };
+    assert_eq!(standalone().send().await.unwrap().status(), 401);
     for grant in [false, true] {
         let mut body = json!({"code":server.pairing().code,"name":"Phone","clientNonce":uuid::Uuid::new_v4().to_string()});
         if grant {
@@ -414,6 +452,9 @@ async fn model_connection_export_requires_an_explicit_pairing_grant() {
         assert_eq!(reply.status(), if grant { 200 } else { 403 });
         assert_eq!(reply.headers()["cache-control"], "no-store");
         assert_eq!(host.calls.load(Ordering::SeqCst), usize::from(grant));
+        let review = standalone().bearer_auth(token).send().await.unwrap();
+        assert_eq!(review.status(), if grant { 200 } else { 403 });
+        assert_eq!(review.headers()["cache-control"], "no-store");
         server
             .revoke(paired["device"]["id"].as_str().unwrap())
             .await
@@ -422,6 +463,40 @@ async fn model_connection_export_requires_an_explicit_pairing_grant() {
             request().bearer_auth(token).send().await.unwrap().status(),
             401
         );
+        assert_eq!(
+            standalone()
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+    }
+    for workspace in [false, true] {
+        let grant = if workspace {
+            vec![nexa_remote::WORKSPACE_CAPABILITY]
+        } else {
+            vec![]
+        };
+        let paired:Value=client.post(format!("{origin}/api/pair")).header("Origin",&origin)
+            .json(&json!({"code":server.pairing_with_workspace(workspace).code,"name":"Field phone","clientNonce":uuid::Uuid::new_v4().to_string(),"capabilities":grant})).send().await.unwrap().json().await.unwrap();
+        let token = paired["token"].as_str().unwrap();
+        let result = client
+            .post(format!("{origin}/api/rpc"))
+            .header("Origin", &origin)
+            .bearer_auth(token)
+            .json(&json!({"method":"workspace.exchange","params":{"request":{"action":"offers"}}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), if workspace { 200 } else { 403 });
+        if workspace {
+            assert_eq!(
+                result.json::<Value>().await.unwrap()["result"]["owner"],
+                paired["device"]["id"]
+            );
+        }
     }
     server.stop().await;
 }

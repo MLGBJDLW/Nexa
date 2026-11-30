@@ -5,7 +5,7 @@ import { useTranslation } from '../../i18n';
 import type { NativeSpeech } from './remoteClient';
 import type { DictationControls } from '../voice/useHoldToDictate';
 import type { VoiceDictationEvent } from '../voice/voiceDraftProjection';
-import { nativeSpeechErrorKey } from './nativeSpeechErrors';
+import { NativeError, nativeErrorDetail } from './nativeError';
 
 export function NativeDictationInput({ speech, disabled, onEvent, onBusy, controls, continuous = false }: {
   speech: NativeSpeech; disabled: boolean; onEvent: (event: VoiceDictationEvent) => void; onBusy: (busy: boolean) => void;
@@ -59,7 +59,7 @@ export function NativeDictationInput({ speech, disabled, onEvent, onBusy, contro
       if (!text.trim()) throw new Error('speech_no_match');
       if (active.current === request) { callbacks.current.onEvent({ kind:'final', text }); receivedFinal = true; }
     } catch (cause) {
-      if (active.current === request && !String(cause).includes('speech_cancelled')) setError(t(nativeSpeechErrorKey(cause)));
+      if (active.current === request && !nativeErrorDetail(cause).includes('speech_cancelled')) setError(nativeErrorDetail(cause));
     } finally {
       if (active.current === request) { active.current = null; setBusy(false); setFinishing(false); callbacks.current.onBusy(false); callbacks.current.onEvent({ kind:'end' }); }
       // System recognition can finalize after a pause. Only a successful
@@ -76,7 +76,7 @@ export function NativeDictationInput({ speech, disabled, onEvent, onBusy, contro
     if (!speech.finish || !request.prepared) { cancel(); return; }
     request.finishing = true; setFinishing(true);
     try { await speech.finish(request.id); }
-    catch (cause) { if (active.current === request) { cancel(); setError(t(nativeSpeechErrorKey(cause))); } }
+    catch (cause) { if (active.current === request) { cancel(); setError(nativeErrorDetail(cause)); } }
   }
   const readActiveId = () => active.current?.id ?? null;
   useImperativeHandle(controls, () => ({
@@ -91,6 +91,6 @@ export function NativeDictationInput({ speech, disabled, onEvent, onBusy, contro
       {finishing ? <Loader2 size={18} className="animate-spin"/> : busy ? <Square size={15}/> : <Mic size={18}/>}
       {busy && !finishing && <MicrophoneWaveform analyser={null} subscribeLevel={subscribeLevel} barCount={13} label={t('voice.waveformLabel')}/>}
     </button>
-    {error && <p className="native-dictation-error" role="alert">{error}<button type="button" aria-label={t('common.close')} onClick={() => setError('')}>×</button></p>}
+    {error && <div className="native-dictation-error" role="alert"><NativeError detail={error} fallback="remote.speechFailed"/><button type="button" aria-label={t('common.close')} onClick={() => setError('')}>×</button></div>}
   </div>;
 }

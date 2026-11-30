@@ -7,6 +7,7 @@ export interface ChatProjectSnapshot {
 }
 
 export interface ChatProjectStore {
+  readonly foldersReadOnly?: boolean;
   list(): Promise<ChatProjectSnapshot>;
   create(projectId: string, name: string): Promise<ChatProjectSnapshot>;
   setIcon?(projectId: string, icon: string): Promise<ChatProjectSnapshot>;
@@ -99,7 +100,7 @@ export function useMobileChatProjects(
   }, [client, conversations, cursor, drawerOpen, selectedId, snapshot, store]);
 
   const projectView = store && {
-    ...(snapshot ?? emptyProjects), selectedId, select, loading: (!snapshot && !error) || readingHistory,
+    foldersReadOnly: store.foldersReadOnly, ...(snapshot ?? emptyProjects), selectedId, select, loading: (!snapshot && !error) || readingHistory,
     error: error || historyError, retry: refresh,
     create: async (name: string) => {
       const id = crypto.randomUUID();

@@ -88,7 +88,7 @@ internal object PhoneScheduleJobs {
 
 class PhoneScheduleClockReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_TIME_CHANGED) PhoneScheduleJobs.clockChanged(context)
+        if (intent.action == Intent.ACTION_TIME_CHANGED || intent.action == Intent.ACTION_TIMEZONE_CHANGED) PhoneScheduleJobs.clockChanged(context)
     }
 }
 

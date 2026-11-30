@@ -2,6 +2,19 @@
 
 [Documentation](../README.md) / [Category overview](README.md)
 
+## Work with a paired phone
+
+In desktop **Connect**, enable **Share desktop projects, sources, and selected files with this phone** when creating the pairing code. Select the same option on the phone. The grant belongs to that device and can be revoked in **Connect**.
+
+- **Send a collection or project.** Open the desktop collection or project, select a paired phone, and choose **Copy to phone**. A project uses its selected knowledge sources. With the default scope, it includes sources registered in its workspace folders. On the phone, open **Working sets**, choose that computer, and accept the offered pack. The computer must be reachable until the transfer finishes. The desktop verifies a private snapshot against the cited original before sending any bytes. The phone verifies the received copy before publishing the pack.
+- **Read a saved pack.** In **Working sets**, choose **This phone** to search saved passages and see each source location. Tap the document title to preview an available original. Pack originals live in private storage. Removing the last pack that uses an original removes access to it. Files you import separately remain available in **Files**.
+- **Refresh after a privacy change.** Adding a path exclusion or enabling, tightening, or changing an active redaction rule withdraws existing offline packs on this phone. Their passages and search entries disappear, and open originals close. Select the paired computer and save the collection again to import evidence allowed by the current rules. If a replacement contains no permitted passages, the phone keeps any existing pack that still satisfies its rules.
+- **Read protected evidence.** A permitted passage can remain readable with its source location even when an Office document or PDF contains material the phone cannot safely inspect in full. Expand **Original protected by privacy rules** for the reason. The phone's knowledge tool searches the same permitted passages.
+- **Upgrade an older pack.** Packs saved before private original storage (database version 166) did not record the source directory. With any path exclusions, including the default `.ssh` and `.git` exclusions, save these packs again from the paired computer. On a phone with no path exclusions, compatible passages and verifiable originals can migrate under its current content rules. Existing Inbox files from that version stay in **Files**, as do files imported separately.
+- **Choose conversation scope.** In a paired chat, open the source selector to see the effective desktop sources, choose explicit sources, or restore the project default. The pin button changes the pin shared with the desktop sidebar.
+- **Transfer a file or conversation.** In the phone's **Working sets**, select a phone file and a desktop project with a workspace folder. **Copy to computer** writes the document to the project's Inbox and runs incremental ingestion. The conversation controls copy visible messages and attachments to a new conversation on the receiving device, using its configured model connection. Messages and attachments travel in chunks, and the receiving device publishes the conversation only when every chunk passes verification.
+- **Transfer a personal asset.** Select an individual user skill, theme or redaction rule. Review incoming assets on the receiver before accepting. Managed theme backgrounds use the same chunked transfer as documents and retain their content identifier. New skills arrive disabled. An existing asset with different content is preserved and a conflict is reported.
+
 ## Paired screens
 
 In desktop **Connect**, expand a connected device's **Screen** controls. On Windows,
@@ -187,6 +200,12 @@ capture cleanup, and record limits.
 | Microphone unavailable | Use trusted HTTPS/localhost and grant microphone access; configure desktop speech recognition for dictation |
 | Reconnection never completes | Confirm Nexa is still running; check the latest route on the desktop and rescan if the saved temporary addresses are gone |
 | Device was revoked | Pair again only if the desktop user intends to restore access |
+
+## Standalone search and speech accounts
+
+Open **Remote access → Devices** on the computer or **Phone settings → Paired connection sync** on the phone. Under the paired device, expand **Share search and speech accounts**. Select the individual Web search, dictation, or read-aloud accounts and choose **Offer selected accounts**. On the other device, refresh the same panel, check the service and endpoint under **Received offers**, select the accounts, and accept them. Selections start empty on both devices. Accepting replaces the corresponding account configuration and preserves device-specific preferences.
+
+Offers expire after ten minutes and can be withdrawn from **Sent offers**. The native connection manager transfers credentials over the authenticated pairing and saves them using the receiving device's encrypted settings storage. The workspace asset transfer has a separate protocol.
 
 ## Implementation and verification
 

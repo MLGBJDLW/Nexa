@@ -54,6 +54,7 @@ hayro = { version = "=0.8.0", optional = true }
 calamine = { version = "0.36", optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 base64 = "0.22"
+cap-primitives = "4.0.3"
 bytes = "1"
 crc32fast = "1"
 aes-gcm = "0.10"
@@ -65,6 +66,7 @@ candle-nn = { version = "0.9", optional = true }
 candle-transformers = { version = "0.9", optional = true }
 hound = "3.5"
 tempfile = "3"
+memmap2 = "0.9"
 zip = { version = "9.0.3", default-features = false, features = ["deflate"] }
 flate2 = "1"
 bzip2 = "0.6.1"
@@ -77,7 +79,7 @@ similar = { version = "3.2.0", default-features = false, features = ["text", "st
 reqwest = { version = "0.12", features = ["native-tls"], default-features = false }
 windows-registry = "0.6"
 windows-native-keyring-store = { version = "=1.1.0", default-features = false }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 windows-capture = { version = "2.0.0", optional = true }
 
 [target.'cfg(unix)'.dependencies]

@@ -9,6 +9,22 @@ use crate::{
 use serde::Serialize;
 use std::time::Duration;
 
+/// Probe the selected model with the same minimal request on every host.
+pub fn connection_probe_request(
+    model: &str,
+    provider: crate::llm::ProviderType,
+) -> crate::llm::CompletionRequest {
+    use crate::llm::{CompletionRequest, Message, Role};
+    CompletionRequest {
+        model: model.trim().to_owned(),
+        messages: vec![Message::text(Role::User, "Reply with exactly: OK")],
+        temperature: Some(0.0),
+        max_tokens: Some(8),
+        provider_type: Some(provider),
+        ..Default::default()
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelChoice {

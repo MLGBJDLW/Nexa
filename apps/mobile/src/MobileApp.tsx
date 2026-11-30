@@ -1,3 +1,5 @@
+import { NativeError, nativeErrorDetail } from '../../desktop/src/features/remote/nativeError';
+import { useOverlayPalette } from './useOverlayPalette';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -13,11 +15,12 @@ import { hostLabel, NativeClient, type NativeHost } from './nativeClient';
 import type { PhoneSettings } from './localClient';
 import { phoneChatProjects } from './phoneChatProjects';
 import { PhoneFiles } from './PhoneFiles';
+import { WorkspaceSheet, desktopProjects, sharesWorkspace } from './WorkspaceSheet';
 
 const LocalChat = lazy(() => import('./LocalChat').then(module => ({ default: module.LocalChat })));
 const ComputerChat = lazy(() => import('./ComputerChat'));
 const PhoneSettingsSheet = lazy(() => import('./PhoneSettingsSheet'));
-export interface PhoneConnection { id: string; name: string; provider: string; model: string; baseUrl: string | null; supportsDeepseekSearch?: boolean }
+export interface PhoneConnection { id: string; name: string; provider: string; model: string; baseUrl: string | null; supportsDeepseekSearch?: boolean; syncedWith?: string[] }
 export interface ConnectionSyncSummary { supported: boolean; checkedAt: string; connections: number; received: number; sent: number; conflicts: number; deviceOnly: number }
 export interface PhoneCapabilities { accessibility: boolean; accessibilityEnabled?: boolean; accessibilityStatus?: 'connected' | 'disconnected' | 'disabled'; notifications: boolean; restrictedSettingsMayApply?: boolean; batteryOptimized?: boolean; backgroundRestricted?: boolean; manufacturer?: string; androidVersion?: number; screenCapture?: boolean; assistantOverlay?: boolean; remoteControlHost?: string }
 export interface MobileState { experimentalCodeMode?: boolean; appearance?: AppearanceRegistry; version: string; settings: PhoneSettings | null; activeConnectionId?: string | null; connections?: PhoneConnection[]; connectionSync?: Record<string, ConnectionSyncSummary>; hosts: NativeHost[]; capabilities: PhoneCapabilities }
@@ -32,24 +35,36 @@ export function MobileApp() {
   const [state, setState] = useState<MobileState | null>(null);
   const [target, setTarget] = useState(() => localStorage.getItem('nexa.mobile.target') || 'phone');
   const [setupSkipped, setSetupSkipped] = useState(() => localStorage.getItem('nexa.mobile.setupSkipped') === 'true');
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [shareWorkspace,setShareWorkspace] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [targetsOpen, setTargetsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [notificationTarget, setNotificationTarget] = useState<MobileChatPresentation['notificationTarget']>(null);
+  const [quickAction, setQuickAction] = useState<'notes' | 'voice' | 'schedule' | null>(null);
+  const scanShortcut = useRef(false);
+  const [sharePending, setSharePending] = useState(false);
   const [overlayDraft, setOverlayDraft] = useState('');
   const consumeOverlayDraft = useCallback(() => setOverlayDraft(''), []);
-  const notificationRequest = useRef<Promise<(NonNullable<MobileChatPresentation['notificationTarget']> & {draft?: string}) | null> | null>(null);
+  const notificationRequest = useRef<Promise<(NonNullable<MobileChatPresentation['notificationTarget']> & {draft?: string; shared?: boolean; shortcut?: 'notes' | 'voice' | 'pair' | 'schedule'}) | null> | null>(null);
   const onNotificationHandled = useCallback(() => setNotificationTarget(null), []);
   useEffect(() => {
     let active = true;
     const consume = async () => {
       if (document.visibilityState === 'hidden') return;
       // StrictMode can replace this effect while the native, consuming call is in flight.
-      const request = notificationRequest.current ??= invoke<NonNullable<MobileChatPresentation['notificationTarget']> & {draft?: string}>('mobile_notification_target').catch(() => null);
+      const request = notificationRequest.current ??= invoke<NonNullable<MobileChatPresentation['notificationTarget']> & {draft?: string; shared?: boolean; shortcut?: 'notes' | 'voice' | 'pair' | 'schedule'}>('mobile_notification_target').catch(() => null);
       const destination = await request;
       if (!active || notificationRequest.current !== request) return;
       notificationRequest.current = null;
+      if (destination?.shortcut) {
+        if (destination.shortcut === 'pair') { setTarget('pair'); scanShortcut.current = true; }
+        else { setTarget('phone'); setSetupSkipped(true); setQuickAction(destination.shortcut); }
+        setSettingsOpen(false); setTargetsOpen(false); setDrawerOpen(false); setFilesOpen(false);
+        return;
+      }
+      if (destination?.shared) { setSharePending(true); return; }
       if (!destination?.conversationId && !destination?.draft) return;
       if (destination.conversationId) setNotificationTarget(destination);
       if (destination.draft) setOverlayDraft(destination.draft);
@@ -72,6 +87,12 @@ export function MobileApp() {
   const pairRequest = useRef(crypto.randomUUID());
   const [connection, setConnection] = useState<RemoteConnection>({ phase: 'connecting', endpoint: null });
   const [filesOpen, setFilesOpen] = useState(false);
+  useEffect(() => {
+    const update = () => { void invoke('mobile_remote', {hostId: '', action: 'visibility', params: {hidden: document.hidden}}).catch(() => {}); };
+    update();
+    document.addEventListener('visibilitychange', update);
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
   // One foreground check polls durable schedules for all phone conversations.
   useEffect(() => {
     let checking = false;
@@ -96,11 +117,12 @@ export function MobileApp() {
   const [syncResults, setSyncResults] = useState<Record<string, ConnectionSyncSummary>>({});
   const host = state?.hosts.find(item => item.id === target);
   const client = clients.current.get(target)?.client ?? null;
+  useOverlayPalette();
   const appearance = useRemoteAppearance(client, false, target === 'phone' ? state?.appearance : undefined);
   const refresh = useCallback(async () => {
     const generation = ++reads.current;
     try { const next = await invoke<MobileState>('mobile_state'); if (generation === reads.current) setState(next); }
-    catch (error) { if (generation === reads.current) setError(String(error)); }
+    catch (error) { if (generation === reads.current) setError(nativeErrorDetail(error)); }
   }, []);
   useEffect(() => {
     let disposed = false;
@@ -125,7 +147,7 @@ export function MobileApp() {
           if (!entry.again || !clients.current.has(id)) throw error;
         }
       }
-    })().catch(error => { setSyncErrors(current => ({ ...current, [id]: String(error) })); throw error; })
+    })().catch(error => { setSyncErrors(current => ({ ...current, [id]: nativeErrorDetail(error) })); throw error; })
       .finally(() => { syncRequests.current.delete(id); setSyncBusy(current => ({ ...current, [id]: false })); });
     syncRequests.current.set(id, entry);
     return entry.promise;
@@ -139,7 +161,7 @@ export function MobileApp() {
       const changed = () => { void syncConnections(host.id, true).catch(() => {}); };
       const off = client.subscribe(event => { if (event.event === 'connections:changed' || event.event === 'connection:resync') changed(); });
       clients.current.set(host.id, { client, stop: () => { off(); client.close(); } });
-      void client.start().catch(error => setSyncErrors(current => ({ ...current, [host.id]: String(error) })));
+      void client.start().catch(error => setSyncErrors(current => ({ ...current, [host.id]: nativeErrorDetail(error) })));
     }
     setClientVersion(value => value + 1);
   }, [pairingIds, syncConnections]);
@@ -168,39 +190,48 @@ export function MobileApp() {
   }, [client]);
   const action = async (run: () => Promise<unknown>) => {
     setBusy(true); setError('');
-    try { await run(); await refresh(); } catch (error) { setError(String(error)); } finally { setBusy(false); }
+    try { await run(); await refresh(); } catch (error) { setError(nativeErrorDetail(error)); } finally { setBusy(false); }
   };
   const openSettings = useCallback(() => { setSettingsLoaded(true); setSettingsOpen(true); }, []);
   const openFiles = useCallback(() => setFilesOpen(true), []);
   const targetLabel = target === 'phone' ? t('remote.mobilePhone') : t('remote.mobileComputer');
-  const heading = <button className="mobile-target-button" onClick={() => setTargetsOpen(true)} aria-label={t('remote.mobileTarget')}><Logo size={26} decorative/><span><strong>Nexa</strong><small>{targetLabel}<ChevronDown size={12}/></small></span></button>;
-  const drawerFooter = <><button onClick={() => setTargetsOpen(true)}><Smartphone size={18}/>{t('remote.mobileTarget')}</button><button onClick={openFiles}><FolderOpen size={18}/>{t('remote.mobileFiles')}</button><button onClick={openSettings}><Settings size={18}/>{t('remote.mobileSettings')}</button></>;
-  const projectStore = useMemo(() => phoneChatProjects(target === 'phone' ? null : target), [target]);
-  const presentation: MobileChatPresentation = { heading, drawerFooter, projectStore, notificationTarget:target==='phone'?notificationTarget:null, onNotificationHandled, caption: target === 'phone' ? t('remote.mobileLocalBoundary') : t('remote.mobileRemoteBoundary'), onConfigure: openSettings, onFiles: openFiles };
+  const heading = <button className="mobile-target-button" onClick={() => setTargetsOpen(true)} aria-label={t('remote.mobileTarget')}><Logo size={26} decorative/><span><strong>Nexa</strong><small>{target === 'phone' ? targetLabel : [host ? hostLabel(host) : targetLabel, connection.phase === 'connected' ? (connection.endpoint?.kind === 'lan' ? t('remote.lan') : connection.endpoint?.kind === 'ssh' ? 'SSH' : t('remote.online')) : t(connection.phase === 'revoked' ? 'remote.revoked' : 'remote.reconnecting')].join(' · ')}<ChevronDown size={12}/></small></span></button>;
+  const drawerFooter = <><button onClick={() => setWorkspaceOpen(true)}><FolderOpen size={18}/>{t('remote.workingSets')}</button><button onClick={() => setTargetsOpen(true)}><Smartphone size={18}/>{t('remote.mobileTarget')}</button><button onClick={openFiles}><FolderOpen size={18}/>{t('remote.mobileFiles')}</button><button onClick={openSettings}><Settings size={18}/>{t('remote.mobileSettings')}</button></>;
+  const projectStore = useMemo(() => client && sharesWorkspace(client.paired) ? desktopProjects(client) : phoneChatProjects(target === 'phone' ? null : target), [target,client]);
+  const presentation: MobileChatPresentation = { heading, drawerFooter, projectStore, saveCapture: (relativePath,content,photo) => invoke('mobile_files', {action:photo?'savePhoto':'saveNote',relativePath,content}),
+    readCapturePhoto: target === 'phone' ? undefined : (relativePath,expectedHash) => invoke('mobile_files',{action:'data',relativePath,expectedHash}),
+    quickAction, onQuickActionHandled: () => setQuickAction(null), notificationTarget:target==='phone'?notificationTarget:null, onNotificationHandled, caption: target === 'phone' ? t('remote.mobileLocalBoundary') : t('remote.mobileRemoteBoundary'), onConfigure: openSettings, onFiles: openFiles };
   const activeChat = !!state && (target === 'phone' ? !!state.settings || setupSkipped : !!client);
   const skipSetup = () => { localStorage.setItem('nexa.mobile.setupSkipped', 'true'); setSetupSkipped(true); setTarget('phone'); };
   const scanPairing = () => action(async () => {
     const result = await invoke<{ url: string | null }>('mobile_scan_pairing');
     if (!result.url) return;
-    const url = new URL(result.url);
+    let url: URL;
+    try { url = new URL(result.url); } catch { throw new Error('Invalid pairing link.'); }
     const fragment = new URLSearchParams(url.hash.slice(1));
-    if (url.protocol !== 'https:' || url.username || url.password || !fragment.get('pair') || !fragment.get('server')) throw new Error(t('remote.mobileScanInvalid'));
+    if (url.protocol !== 'https:' || url.username || url.password || !fragment.get('pair') || !fragment.get('server')) throw new Error('Invalid pairing link.');
     setPairUrl(result.url); pairRequest.current = crypto.randomUUID();
+  });
+  useEffect(() => {
+    if (target === 'pair' && scanShortcut.current) {
+      scanShortcut.current = false;
+      void scanPairing();
+    }
   });
   const loading = <div className="mobile-loading"><Loader2 size={22} className="animate-spin"/></div>;
 
   return <main className="mobile-app" data-testid="native-mobile-app" data-themed={appearance.themed || undefined}>
     {appearance.themed && <ThemeBackdrop theme={appearance.activeTheme} resolve={client ? appearance.resolveMedia : resolvePhoneThemeMedia} />}
-    {error && <div className="mobile-error" role="alert">{error}<button onClick={() => setError('')} aria-label={t('common.close')}>×</button></div>}
+    {error && <div className="mobile-error" role="alert"><NativeError detail={error}/><button onClick={() => setError('')} aria-label={t('common.close')}>×</button></div>}
     {!activeChat && <MobileChatHeader center={heading} onMenu={() => setDrawerOpen(true)}/>}
     {!state ? loading : target === 'phone' ? state.settings || setupSkipped ? <Suspense fallback={loading}><LocalChat settings={state.settings} presentation={presentation} overlayDraft={overlayDraft} onOverlayDraftConsumed={consumeOverlayDraft}/></Suspense>
       : <section className="mobile-onboarding"><Logo size={56}/><h1>{t('remote.mobilePhoneTitle')}</h1><p>{t('remote.mobilePhoneHint')}</p><div className="mobile-setup-choices"><button className="mobile-primary" onClick={() => setTarget('pair')}><Monitor size={17}/>{t('remote.mobileConnectComputer')}<ArrowRight size={17}/></button>{state.hosts.map(computer => <button key={computer.id} onClick={() => setTarget(computer.id)}><Monitor size={17}/>{hostLabel(computer)}<ArrowRight size={17}/></button>)}<button onClick={openSettings}><Smartphone size={17}/>{t('remote.mobileConfigure')}<ArrowRight size={17}/></button><button onClick={skipSetup}>{t('remote.mobileSkipSetup')}</button></div></section>
       : client ? <Suspense fallback={loading}><ComputerChat key={client.paired.id} client={client} presentation={presentation}/></Suspense> : host ? loading
       : <section className="mobile-pair"><Logo size={40}/><h1>{t('remote.mobilePairTitle')}</h1><p>{t('remote.mobilePairHint')}</p><button className="mobile-scan-button mobile-primary" disabled={busy} onClick={() => void scanPairing()}><ScanLine size={20}/>{t('remote.mobileScanPairing')}</button><form onSubmit={event => { event.preventDefault(); void action(async () => {
-        const paired = await invoke<NativeHost>('mobile_pair', { url: pairUrl.trim(), name: 'Nexa Mobile', requestId: pairRequest.current });
+        const paired = await invoke<NativeHost>('mobile_pair', { url: pairUrl.trim(), name: 'Nexa Mobile', requestId: pairRequest.current, shareWorkspace });
         setPairUrl(''); pairRequest.current = crypto.randomUUID(); setTarget(paired.id);
-      }); }}><label>{t('remote.mobilePairLink')}<textarea aria-label={t('remote.mobilePairLink')} rows={3} value={pairUrl} onChange={event => { setPairUrl(event.target.value); pairRequest.current = crypto.randomUUID(); }} placeholder="https://…/phone#pair=…" autoCapitalize="none" autoCorrect="off" spellCheck={false}/></label><p className="mobile-section-hint">{t('remote.mobileSyncTrustedHint')}</p><button className="mobile-primary" disabled={busy || !pairUrl.trim()}>{busy ? <Loader2 size={17} className="animate-spin"/> : <ArrowRight size={17}/>} {t('remote.pair')}</button></form><p className="mobile-footnote">{t('remote.pairAuthority')}</p><button className="mobile-skip" onClick={skipSetup}>{t('remote.mobileSkipSetup')}</button></section>}
-    {!activeChat && <p className="mobile-version">Nexa Mobile {state?.version ?? '0.1.0'}</p>}
+      }); }}><label>{t('remote.mobilePairLink')}<textarea aria-label={t('remote.mobilePairLink')} rows={3} value={pairUrl} onChange={event => { setPairUrl(event.target.value); pairRequest.current = crypto.randomUUID(); }} placeholder="https://…/phone#pair=…" autoCapitalize="none" autoCorrect="off" spellCheck={false}/></label><label><input type="checkbox" checked={shareWorkspace} onChange={e=>setShareWorkspace(e.target.checked)}/>{t('remote.workspaceGrant')}</label><p className="mobile-section-hint">{t('remote.mobileSyncTrustedHint')}</p><button className="mobile-primary" disabled={busy || !pairUrl.trim()}>{busy ? <Loader2 size={17} className="animate-spin"/> : <ArrowRight size={17}/>} {t('remote.pair')}</button></form><p className="mobile-footnote">{t('remote.pairAuthority')}</p><button className="mobile-skip" onClick={skipSetup}>{t('remote.mobileSkipSetup')}</button></section>}
+    {!activeChat && <p className="mobile-version">Nexa Mobile {state?.version}</p>}
     {activeChat && target !== 'phone' && connection.phase === 'revoked' && <p className="mobile-error">{t('remote.revokedHint')}</p>}
     <MobileDialog open={drawerOpen} side title="Nexa" onClose={() => setDrawerOpen(false)}><div className="mobile-drawer-footer" onClick={() => setDrawerOpen(false)}>{drawerFooter}</div></MobileDialog>
     <MobileDialog open={targetsOpen} title={t('remote.mobileTarget')} onClose={() => setTargetsOpen(false)}><div className="mobile-target-list">
@@ -208,7 +239,13 @@ export function MobileApp() {
       {state?.hosts.map(item => <button key={item.id} className={target === item.id ? 'selected' : ''} onClick={() => { setTarget(item.id); setTargetsOpen(false); }}><Monitor size={21}/><span><strong>{t('remote.mobileComputer')}</strong><small>{hostLabel(item)}</small></span>{target === item.id && <Check size={18}/>}</button>)}
       <button onClick={() => { setTarget('pair'); setTargetsOpen(false); }}><Plus size={21}/><span>{t('remote.addDevice')}</span><ArrowRight size={17}/></button>
     </div></MobileDialog>
+    {workspaceOpen && <WorkspaceSheet hosts={state?.hosts ?? []} initialHost={target} onClose={()=>setWorkspaceOpen(false)}/>}
     {settingsLoaded && state && <Suspense fallback={null}><PhoneSettingsSheet open={settingsOpen} state={{ ...state, connectionSync: { ...state.connectionSync, ...syncResults } }} host={host} syncBusy={syncBusy} syncErrors={syncErrors} onSync={id => syncConnections(id)} onClose={() => setSettingsOpen(false)} onChanged={refresh} onForgot={() => { setTarget('phone'); void refresh(); }}/></Suspense>}
+    <MobileDialog open={sharePending} title={t('remote.mobileFiles')} onClose={() => setSharePending(false)}>
+      <button className="mobile-primary" disabled={busy} onClick={() => void action(async () => {
+        await invoke('mobile_files', {action:'receive'}); setSharePending(false); setFilesOpen(true);
+      })}>{t('remote.importDocuments')} → Inbox</button>
+    </MobileDialog>
     <MobileDialog open={filesOpen} title={t('remote.mobileFiles')} onClose={() => setFilesOpen(false)}><PhoneFiles/></MobileDialog>
   </main>;
 }

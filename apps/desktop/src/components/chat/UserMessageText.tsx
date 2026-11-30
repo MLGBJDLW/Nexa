@@ -1,16 +1,18 @@
-import { memo, useEffect, useId, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { createContext, memo, useContext, useEffect, useId, useRef, useState } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useTranslation } from '../../i18n';
 import { pauseScrollFollowForReading } from '../../lib/scrollFollow';
 
 const messagePlugins = [remarkGfm];
+export const UserMarkdownImage = createContext<NonNullable<Components['img']>>(({ alt }) => <span>{alt}</span>);
 
 export const UserMarkdown = memo(function UserMarkdown({ text }: { text: string }) {
+  const image = useContext(UserMarkdownImage);
   return <div className="user-markdown prose-chat min-w-0 [overflow-wrap:anywhere]">
     <ReactMarkdown remarkPlugins={messagePlugins} components={{
       a: ({ children, href }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>,
-      img: ({ alt }) => <span>{alt}</span>,
+      img: image,
     }}>{text}</ReactMarkdown>
   </div>;
 });

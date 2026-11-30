@@ -29,9 +29,9 @@ export function PromptUpgrade({draft, model, refine, onApply}: {
       setPending(false);
     }
   }
-  return <div className="min-w-0 px-2 text-xs">
+  return <div className="prompt-upgrade min-w-0 px-2 text-xs">
     <button type="button" disabled={pending} aria-expanded={!!active} className="inline-flex min-h-9 max-w-full items-center gap-2 text-text-secondary"
-      onClick={() => void show()}><WandSparkles size={15}/>{t('remote.improvePrompt')}{refine && model && <span className="truncate">· {model}</span>}</button>
+      onClick={() => void show()}><WandSparkles size={15}/><span className="prompt-upgrade-label">{t('remote.improvePrompt')}</span>{refine && model && <span className="prompt-upgrade-model truncate">· {model}</span>}</button>
     {active && <div className="max-h-52 overflow-auto rounded-lg border border-border p-3">
       {active.error ? <p role="alert">{active.error}</p> : active.text ? <>
         <p className="whitespace-pre-wrap break-words">{active.text}</p>

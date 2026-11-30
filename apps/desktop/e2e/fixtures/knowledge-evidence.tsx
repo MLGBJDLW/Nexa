@@ -38,11 +38,13 @@ function FileLinkFixture() {
   const hash = 'b'.repeat(64);
   const page = new URLSearchParams({ loc: JSON.stringify({ kind: 'pdf', page: 3 }), rev: hash });
   return <FilePreviewContext.Provider value={{
+    pocketOriginals: new URLSearchParams(location.search).has('pocket'),
     openFilePreview: (path, position) => setOpened(JSON.stringify({ path, position })),
     openWebLink: () => undefined,
   }}>
     <StreamingMarkdown content={`[Budget · L2–4](<file:///C:/notes/cost%20%23%25.md#L2-L4@${hash}>) and [file:/tmp/old.md:2-4|old.md] and [PDF p. 3](<file:///tmp/report.pdf#${page}>)`} isStreaming={false} reduceMotion />
     <output data-testid="file-link-target">{opened}</output>
+    <StreamingMarkdown content="[Offline field report](<pocket://9ca477bd-8cc8-42b9-b345-cd8cb7145a96/Field%20Report.txt>)" isStreaming={false} reduceMotion />
   </FilePreviewContext.Provider>;
 }
 const pdfRun = (text: string) => ({ text, bold: false, italic: false, underline: false });

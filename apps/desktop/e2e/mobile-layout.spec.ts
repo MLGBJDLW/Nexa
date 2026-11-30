@@ -1,6 +1,48 @@
 import { expectDraft } from './draft-editor';
 import { test, expect } from '@playwright/test';
 
+for (const side of ['desktop','phone'] as const) {
+  test(`${side} service accounts require separate selections to offer and accept`, async ({page}) => {
+    await page.goto('/e2e/fixtures/mobile-shell.html?kind=service-'+side);
+    await page.getByText('Share search and speech accounts').click();
+    const send = page.getByRole('button',{name:'Offer selected accounts'});
+    const accept = page.getByRole('button',{name:'Accept selected accounts'});
+    await expect(send).toBeDisabled(); await expect(accept).toBeDisabled();
+    await page.getByRole('checkbox',{name:/Web search · Brave/}).check();
+    await send.click(); await expect(accept).toBeDisabled();
+    await page.getByRole('checkbox',{name:/Read aloud · TTS/}).check();
+    await accept.click();
+    await expect(page.getByRole('checkbox',{name:/Read aloud · TTS/})).toHaveCount(0);
+    const command=side==='phone'?'mobile_service_accounts':'remote_service_accounts_cmd';
+    const peer=side==='phone'?{hostId:'paired'}:{deviceId:'paired'};
+    expect(await page.evaluate(command=>(window as any).__MOBILE_SETTINGS__.filter((call:any)=>call.command===command).map((call:any)=>call.args),command))
+      .toEqual([{...peer,action:'list',ids:[]},{...peer,action:'offer',ids:['search-a']},{...peer,action:'accept',ids:['offer-b']}]);
+  });
+}
+
+test('open phone editors receive accepted accounts and preserve unrelated drafts', async ({page}) => {
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=web&account-refresh');
+  const tavily=page.getByTestId('web-search-source-tavily');
+  await tavily.locator('button[aria-controls]').first().click();
+  await tavily.locator('input[type=password]').fill('unsaved-tavily');
+  await page.evaluate(()=>(window as any).__IMPORT_SERVICE_ACCOUNTS__());
+  const brave=page.getByTestId('web-search-source-brave');
+  await brave.locator('button[aria-controls]').first().click();
+  await expect(brave.locator('input[type=password]')).toHaveValue('__NEXA_SAVED_KEY__');
+  await page.getByTestId('web-search-settings').getByRole('button',{name:'Save',exact:true}).click();
+  const saved=await page.evaluate(()=>(window as any).__MOBILE_SETTINGS__.findLast((entry:any)=>entry.args.action==='save').args.webSearch.customProviders);
+  expect(saved.find((provider:any)=>provider.preset==='tavily').apiKey).toBe('unsaved-tavily');
+  expect(saved.find((provider:any)=>provider.preset==='brave').baseUrl).toBe('https://new.search.example/api');
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=speech&account-refresh');
+  const speech=page.getByTestId('phone-speech-settings');
+  await speech.locator('select').first().selectOption('cloud');
+  await speech.getByLabel('Read-aloud service',{exact:true}).selectOption('cloud');
+  await page.getByTestId('phone-cloud-output').locator('input[type=password]').fill('unsaved-output');
+  await page.evaluate(()=>(window as any).__IMPORT_SERVICE_ACCOUNTS__());
+  await expect(page.getByTestId('phone-cloud-input').getByLabel('Model',{exact:true})).toHaveValue('imported-transcriber');
+  await expect(page.getByTestId('phone-cloud-output').locator('input[type=password]')).toHaveValue('unsaved-output');
+});
+
 test('phone conversation actions stay compact at narrow widths', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat');
@@ -171,13 +213,14 @@ test('phone settings search reveals matching sections and keeps other groups col
   await expect(page.getByText('/phone/data', {exact:true})).toBeVisible();
   await expect(page.getByText('/phone/cache', {exact:true})).toBeVisible();
   await page.locator('.mobile-settings-tabs button').first().click();
-  await expect(page.locator('.mobile-settings-group[open]:visible')).toHaveCount(0);
+  await expect(page.locator('.mobile-settings-group[open]:visible')).toHaveCount(1);
   const connections = page.locator('.mobile-settings-group > summary').filter({hasText:'Model connections'});
-  await connections.click();
+  await expect(page.getByRole('button', {name:'Test Connection', exact:true})).toBeVisible();
   await expect(page.getByRole('button', {name:'Provider', exact:true})).not.toBeVisible();
   await page.locator('.mobile-connection-editor > summary').click();
   await expect(page.getByRole('button', {name:'Provider', exact:true})).toHaveText('legacy_protocol');
   await connections.click();
+  await expect(page.getByRole('button', {name:'Test Connection', exact:true})).not.toBeVisible();
   await expect(page.getByTestId('phone-speech-settings')).not.toBeVisible();
   await search.fill('voice');
   await expect(page.getByTestId('phone-speech-settings')).toBeVisible();
@@ -189,13 +232,17 @@ test('phone settings search reveals matching sections and keeps other groups col
   expect(await page.locator('.mobile-dialog').evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({path:info.outputPath('mobile-settings-search.png')});
   await page.setViewportSize({width:360,height:460});
-  await page.locator('.mobile-sheet').evaluate(node => { node.scrollTop = 220; });
+  const sheet = page.locator('.mobile-sheet');
   const reopen = page.getByRole('button', {name:'Search settings'});
+  await sheet.evaluate(node => { node.scrollTop = 0; });
+  await expect(reopen).toHaveAttribute('aria-expanded','true');
+  await sheet.hover();
+  await page.mouse.wheel(0, 220);
   await expect(reopen).toHaveAttribute('aria-expanded','false');
   await reopen.click();
   await expect(search).toBeFocused();
   // Browser/IME scroll adjustment after focus must not fold the field again.
-  await page.locator('.mobile-sheet').evaluate(async node => {
+  await sheet.evaluate(async node => {
     node.scrollTop += 52;
     await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
   });
@@ -207,7 +254,6 @@ test('phone settings search reveals matching sections and keeps other groups col
 test('phone links the selected speech routes to the newly saved account and retries without creating it again', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=all&link=1');
-  await page.locator('.mobile-settings-group > summary').filter({hasText:'Model connections'}).click();
   await page.locator('.mobile-add-connection').click();
   await page.getByRole('button', {name:'Provider', exact:true}).click();
   await page.locator('[role="option"][data-value="alibaba-model-studio"]').click();
@@ -235,7 +281,6 @@ test('phone links the selected speech routes to the newly saved account and retr
 test('phone model defaults skip gated models and preserve saved selections', async ({page}) => {
   await page.setViewportSize({width:360,height:780});
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=all&gated=1');
-  await page.locator('.mobile-settings-group > summary').filter({hasText:'Model connections'}).click();
   await page.locator('.mobile-connection-editor > summary').click();
   const model = page.getByRole('button', {name:'Model connection', exact:true});
   await expect(model).toHaveAttribute('data-value','claude-mythos-5-2');
@@ -399,6 +444,12 @@ test('phone task navigation isolates drafts and meeting notes and prompt upgrade
   const meeting = page.getByRole('dialog',{name:'Meeting notes'});
   await meeting.getByRole('button',{name:'Voice input'}).click();
   await meeting.getByRole('button',{name:'Stop',exact:true}).click();
+  await expect(meeting.getByRole('textbox')).toHaveValue('Hello from dictation');
+  await meeting.getByRole('button', {name: 'Close', exact: true}).click();
+  await expect(meeting).not.toBeVisible();
+  await page.reload();
+  await page.getByRole('button',{name:'Conversation',exact:true}).click();
+  await page.getByRole('button',{name:'Meeting notes'}).click();
   await expect(meeting.getByRole('textbox')).toHaveValue('Hello from dictation');
   await meeting.getByRole('button',{name:'Create summary'}).click();
   await expectDraft(input, /Hello from dictation/);

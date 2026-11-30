@@ -1,3 +1,5 @@
+import { useWorkspaceStudio } from '../lib/useWorkspaceStudio';
+import { useActiveProject } from '../components/chat/ProjectSwitcher';
 import { useState, useEffect, useCallback, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -79,6 +81,8 @@ function checkTypeIcon(ct: CheckType) {
 /* ── Component ─────────────────────────────────────────────────────── */
 
 export function KnowledgePage() {
+  const { activeProjectId } = useActiveProject();
+  const [studio] = useWorkspaceStudio(activeProjectId);
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<Tab>('compile');
@@ -630,7 +634,7 @@ export function KnowledgePage() {
                               onChange={(event) => setArtifactDraft({ ...artifactDraft, summary: event.target.value })}
                             />
                           </label>
-                          <div className="grid gap-3 lg:grid-cols-2">
+                          {studio && <div className="grid gap-3 lg:grid-cols-2">
                             <label className="block space-y-1">
                               <span className="text-xs text-text-tertiary">{t('knowledge.dreamingPayload')}</span>
                               <textarea
@@ -647,7 +651,7 @@ export function KnowledgePage() {
                                 onChange={(event) => setArtifactDraft({ ...artifactDraft, evidenceJson: event.target.value })}
                               />
                             </label>
-                          </div>
+                          </div>}
                           <div className="flex justify-end gap-2">
                             <Button
                               variant="ghost"
@@ -744,14 +748,14 @@ export function KnowledgePage() {
                           <div className="flex flex-wrap items-center gap-2 text-[11px] text-text-tertiary">
                             <span>{new Date(artifact.createdAt).toLocaleString()}</span>
                           </div>
-                          <details className="border-t border-border pt-2">
+                          {studio && <details className="border-t border-border pt-2">
                             <summary className="cursor-pointer text-[11px] text-text-tertiary">
                               {t('knowledge.dreamingEvidence')}: {evidenceCount(artifact.evidenceJson)}
                             </summary>
                             <pre className="mt-2 max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-2 p-2 text-[11px] leading-relaxed text-text-secondary">
                               {formatArtifactJson(artifact.evidenceJson)}
                             </pre>
-                          </details>
+                          </details>}
                         </>
                       )}
                     </motion.div>

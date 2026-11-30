@@ -132,6 +132,12 @@ impl RemoteServer {
             .unwrap_or_else(|e| e.into_inner())
             .rotate_pairing()
     }
+    pub fn pairing_with_workspace(&self, workspace: bool) -> PairingCode {
+        self.auth
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rotate_pairing_with_workspace(workspace)
+    }
     pub fn pairing_device_id(&self) -> Option<String> {
         self.auth
             .lock()
@@ -150,6 +156,19 @@ impl RemoteServer {
     pub fn manifest(&self) -> ConnectionManifest {
         ConnectionManifest {
             server_id: self.server_id(),
+            host_name: std::env::var("COMPUTERNAME")
+                .or_else(|_| std::env::var("HOSTNAME"))
+                .ok()
+                .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+                .map(|value| {
+                    value
+                        .trim()
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(96)
+                        .collect::<String>()
+                })
+                .filter(|name| !name.is_empty()),
             endpoints: self
                 .endpoints
                 .read()
@@ -711,17 +730,36 @@ async fn rpc(
             Err(error) => failure(StatusCode::BAD_REQUEST, error),
         };
     }
-    if matches!(&input.command, crate::RemoteCommand::SyncConnections { .. })
+    if matches!(&input.command, crate::RemoteCommand::Workspace { .. })
         && !device
             .capabilities
             .iter()
-            .any(|capability| capability == crate::MODEL_CONNECTION_SYNC_CAPABILITY)
+            .any(|cap| cap == crate::WORKSPACE_CAPABILITY)
+    {
+        return failure(
+            StatusCode::FORBIDDEN,
+            "Pair again with workspace sharing enabled",
+        );
+    }
+    if matches!(
+        &input.command,
+        crate::RemoteCommand::SyncConnections { .. }
+            | crate::RemoteCommand::ServiceCredentials { .. }
+    ) && !device
+        .capabilities
+        .iter()
+        .any(|capability| capability == crate::MODEL_CONNECTION_SYNC_CAPABILITY)
     {
         return failure(
             StatusCode::FORBIDDEN,
             "Pair this device again to enable model connection sharing",
         );
     }
+    let hide_workspace = matches!(&input.command, crate::RemoteCommand::Conversations { .. })
+        && !device
+            .capabilities
+            .iter()
+            .any(|cap| cap == crate::WORKSPACE_CAPABILITY);
     let request = server.host.execute(&device.id, input.command);
     let result = tokio::select! {biased; _ = server.shutdown.cancelled()=>Err("Remote access has stopped".into()),_=server.revoked(&device.id)=>Err("Device was revoked".into()),result=tokio::time::timeout(Duration::from_secs(150),request)=>result.unwrap_or_else(|_|Err("Remote request timed out".into()))};
     if !server
@@ -733,7 +771,19 @@ async fn rpc(
         return unauthorized();
     }
     match result {
-        Ok(value) => Json(json!({"id":input.id,"result":value})).into_response(),
+        Ok(mut value) => {
+            if hide_workspace {
+                if let Some(items) = value["items"].as_array_mut() {
+                    for row in items {
+                        if let Some(row) = row.as_object_mut() {
+                            row.remove("pinned");
+                            row.remove("projectId");
+                        }
+                    }
+                }
+            }
+            Json(json!({"id":input.id,"result":value})).into_response()
+        }
         Err(error) => failure(StatusCode::BAD_REQUEST, error),
     }
 }

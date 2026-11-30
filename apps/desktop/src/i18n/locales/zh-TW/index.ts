@@ -14,12 +14,14 @@ import evidence from './evidence.json';
 import knowledge from './knowledge.json';
 import live from './live.json';
 import media from './media.json';
+import nativeError from './nativeError.json';
 import nav from './nav.json';
 import preview from './preview.json';
 import project from './project.json';
 import providers from './providers.json';
 import remote from './remote.json';
 import search from './search.json';
+import serviceAccounts from './serviceAccounts.json';
 import settings from './settings.json';
 import shortcuts from './shortcuts.json';
 import sidebar from './sidebar.json';
@@ -49,12 +51,14 @@ export const zhTW: TranslationKeys = flattenTranslationNamespaces({
   knowledge,
   live,
   media,
+  nativeError,
   nav,
   preview,
   project,
   providers,
   remote,
   search,
+  serviceAccounts,
   settings,
   shortcuts,
   sidebar,

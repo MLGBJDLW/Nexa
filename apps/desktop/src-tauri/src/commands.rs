@@ -131,6 +131,7 @@ pub(crate) mod live;
 pub use live::*;
 mod monitor_capture;
 pub use monitor_capture::*;
+mod collections;
 pub(crate) mod external_agents;
 mod media;
 mod media_generation;
@@ -141,6 +142,7 @@ mod realtime_transcript;
 mod realtime_transcription;
 pub(crate) mod remote_voice;
 mod skills_mcp;
+pub use collections::*;
 mod sources;
 pub(crate) mod subscription_accounts;
 mod terminal;
@@ -644,21 +646,10 @@ fn select_agent_config_for_conversation(
 }
 
 fn build_connection_probe_request(config: &SaveAgentConfigInput) -> CompletionRequest {
-    CompletionRequest {
-        model: config.model.trim().to_string(),
-        messages: vec![Message::text(Role::User, "Reply with exactly: OK")],
-        temperature: Some(0.0),
-        max_tokens: Some(8),
-        tools: None,
-        stop: None,
-        thinking_budget: None,
-        reasoning_enabled: None,
-        reasoning_effort: None,
-        provider_type: Some(provider_type_for_input(config)),
-        service_tier: None,
-        routing_session_id: None,
-        parallel_tool_calls: true,
-    }
+    nexa_core::model_choices::connection_probe_request(
+        &config.model,
+        provider_type_for_input(config),
+    )
 }
 
 /// Convert a DB [`ConversationMessage`] to an LLM [`Message`].

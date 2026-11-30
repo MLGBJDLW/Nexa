@@ -1,3 +1,5 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { ConversationHistorySearch, type HistoryHit, type HistoryPage } from './ConversationHistorySearch';
 import type { WorkflowAutomation } from "../../types/workflows";
 import { ConversationScheduleBadge } from "./ConversationSchedules";
@@ -84,10 +86,6 @@ function getPinnedIds(): Set<string> {
     if (raw) return new Set(JSON.parse(raw) as string[]);
   } catch { /* ignore */ }
   return new Set();
-}
-
-function savePinnedIds(ids: Set<string>) {
-  localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify([...ids]));
 }
 
 function getTimeGroup(iso: string): TimeGroup {
@@ -198,6 +196,8 @@ function ConversationItem({
   t: (key: TranslationKey) => string;
 }) {
   const [hovered, setHovered] = useState(false);
+  const [focusWithin, setFocusWithin] = useState(false);
+  const showQuickActions = hovered || focusWithin;
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [actionsOpen, setActionsOpen] = useState(false);
@@ -239,6 +239,10 @@ function ConversationItem({
       data-testid={`conversation-item-${conv.id}`}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onFocusCapture={() => setFocusWithin(true)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocusWithin(false);
+      }}
       className={`group relative flex min-h-8 items-center gap-2 rounded-lg px-2.5 py-1.5
         transition-colors duration-fast ease-out text-sm
         ${isActive
@@ -349,22 +353,10 @@ function ConversationItem({
         </span>
       )}
 
-      {/* Hover actions */}
-      {!isSelectMode && (hovered || isPinned || actionsOpen) && !editing && (
+      {/* Keep the pin at the trailing edge when other actions appear. */}
+      {!isSelectMode && (showQuickActions || isPinned || actionsOpen) && !editing && (
         <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            onClick={onTogglePin}
-            className={`p-1 rounded transition-colors cursor-pointer ${
-              isPinned
-                ? 'text-warning hover:text-warning/70'
-                : 'text-text-tertiary hover:text-warning'
-            } ${!hovered && isPinned ? '' : 'hover:bg-surface-3'}`}
-            aria-label={t('chat.pinned')}
-          >
-            <Star className={`h-3 w-3 ${isPinned ? 'fill-current' : ''}`} />
-          </button>
-          {hovered && (
+          {showQuickActions && (
             <>
               <button
                 type="button"
@@ -435,6 +427,19 @@ function ConversationItem({
               </div>
             </>
           )}
+          <button
+            type="button"
+            onClick={onTogglePin}
+            className={`p-1 rounded transition-colors cursor-pointer ${
+              isPinned
+                ? 'text-warning hover:text-warning/70'
+                : 'text-text-tertiary hover:text-warning'
+            } ${!showQuickActions && isPinned ? '' : 'hover:bg-surface-3'}`}
+            aria-pressed={isPinned}
+            aria-label={t('chat.pinned')}
+          >
+            <Star className={`h-3 w-3 ${isPinned ? 'fill-current' : ''}`} />
+          </button>
         </div>
       )}
     </motion.div>
@@ -579,19 +584,31 @@ function ChatSidebarComponent({
     );
   }, [conversations]);
 
-  // Persist pinned state
   useEffect(() => {
-    savePinnedIds(pinnedIds);
-  }, [pinnedIds]);
-
-  const togglePin = useCallback((id: string) => {
-    setPinnedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    let active = true;
+    let generation = 0;
+    const refresh = async () => {
+      const mine = ++generation;
+      try {
+        const ids = await invoke<string[]>('workspace_pins', { legacy: [...getPinnedIds()] });
+        if (active && mine === generation && Array.isArray(ids)) {
+          setPinnedIds(new Set(ids));
+          localStorage.removeItem(PINNED_STORAGE_KEY);
+        }
+      } catch { /* Keep the previous projection until the next refresh. */ }
+    };
+    void refresh();
+    const off = listen('workspace:pins', refresh).catch(() => () => {});
+    window.addEventListener('focus', refresh);
+    return () => { active = false; void off.then(stop => stop()); window.removeEventListener('focus', refresh); };
   }, []);
+
+  const togglePin = useCallback(async (id: string) => {
+    try {
+      const ids = await invoke<string[]>('workspace_pins', { id, pinned: !pinnedIds.has(id) });
+      setPinnedIds(new Set(ids));
+    } catch (cause) { toast.error(String(cause)); }
+  }, [pinnedIds]);
 
   const groups = useMemo(() => groupConversations(projectFiltered, pinnedIds), [projectFiltered, pinnedIds]);
   const findHistory = useCallback((query: string, before: HistoryPage['next']) =>

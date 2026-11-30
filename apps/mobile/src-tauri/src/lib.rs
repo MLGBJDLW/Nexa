@@ -1,13 +1,16 @@
 mod chat_ui_preview;
 mod connections;
 mod file_preview;
+mod inbox;
 #[cfg(target_os = "android")]
 mod job_bridge;
 mod local;
 mod overlay;
 mod phone_host;
 mod platform;
+mod portable;
 mod remote;
+mod service_accounts;
 mod speech;
 mod speech_connections;
 mod web_settings;
@@ -97,6 +100,20 @@ async fn mobile_connection(
     id: String,
 ) -> Result<Value, String> {
     match action.as_str() {
+        "test" => {
+            let account = connections::get(&app, Some(&id)).await?;
+            let config = connections::provider_config(&account)?;
+            let request = nexa_core::model_choices::connection_probe_request(
+                &account.model,
+                config.provider_type,
+            );
+            nexa_core::llm::create_provider(config)
+                .map_err(|err| err.to_string())?
+                .complete(&request)
+                .await
+                .map_err(|err| err.to_string())?;
+            Ok(Value::Null)
+        }
         "select" => connections::select(&app, &id).await.map(|()| Value::Null),
         "remove" => connections::remove(&app, &id).await.map(|()| Value::Null),
         "capabilities" => {
@@ -171,6 +188,7 @@ async fn mobile_local(
             .ok_or_else(|| format!("Missing {key}."))
     };
     match action.as_str() {
+        "overlayTheme" => platform::call(&app, "overlayTheme", input).await,
         "appearanceBackground" => {
             let id = string("assetId")?;
             let directory = app.path().app_data_dir().map_err(|err| err.to_string())?;
@@ -289,11 +307,12 @@ async fn mobile_local(
             .map_err(|e| e.to_string())
         }
         "tasks" => {
+            let today = input["scheduledToday"].as_bool().unwrap_or(false);
             let before =
                 serde_json::from_value(input["before"].clone()).map_err(|e| e.to_string())?;
             state
                 .db_executor
-                .read(move |db| db.remote_tasks(before))
+                .read(move |db| db.remote_task_page(before, today))
                 .await
                 .map(|result| result.value)
                 .map_err(|e| e.to_string())
@@ -456,13 +475,35 @@ async fn mobile_local(
                 input["durableHighWater"].as_u64(),
             )
             .map_err(|e| e.to_string()),
+        "interactions" => state
+            .db_executor
+            .remote_pending_interactions(input["conversationId"].as_str().map(str::to_owned))
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|items| serde_json::to_value(items).map_err(|error| error.to_string())),
+        "respondInteraction" => {
+            let response = serde_json::from_value(input).map_err(|e| e.to_string())?;
+            let stored = state
+                .db_executor
+                .write(move |db| db.submit_interaction_response(&response))
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(stored.value).map_err(|e| e.to_string())
+        }
         "approve" => {
             state
                 .respond(
                     &string("requestId")?,
-                    input["allow"]
-                        .as_bool()
-                        .ok_or("Select Allow once or Deny.")?,
+                    nexa_core::approval::ApprovalDecision::parse(
+                        input["decision"].as_str().unwrap_or_else(|| {
+                            if input["allow"] == true {
+                                "allow_once"
+                            } else {
+                                "deny"
+                            }
+                        }),
+                    )
+                    .ok_or("Choose an available approval decision.")?,
                 )
                 .await?;
             Ok(Value::Null)
@@ -909,8 +950,16 @@ async fn mobile_pair(
     url: String,
     name: String,
     request_id: String,
+    share_workspace: Option<bool>,
 ) -> Result<Value, String> {
-    remote::pair(&app, url, name, request_id).await
+    remote::pair(
+        &app,
+        url,
+        name,
+        request_id,
+        share_workspace.unwrap_or(false),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -925,31 +974,106 @@ async fn mobile_files(
     runtime: State<'_, RuntimeSlot>,
     action: String,
     relative_path: Option<String>,
+    content: Option<String>,
     verify_content_hash: Option<bool>,
     start_line: Option<u32>,
     focus_slide: Option<u32>,
     expected_hash: Option<String>,
 ) -> Result<Value, String> {
     let state = runtime.get(&app).await?;
+    if relative_path
+        .as_deref()
+        .is_some_and(|path| path.starts_with("pocket://"))
+        && !matches!(action.as_str(), "preview" | "data")
+    {
+        return Err(
+            "Offline evidence originals are only available in the protected preview.".into(),
+        );
+    }
     match action.as_str() {
-        "preview" | "data" => {
-            file_preview::read(
-                &state.workspace_dir(),
-                relative_path.as_deref().ok_or("Choose a file")?,
-                file_preview::ReadOptions {
-                    data: action == "data",
-                    verify_hash: verify_content_hash.unwrap_or(false),
-                    start_line,
-                    focus_slide,
-                    expected_hash: expected_hash.as_deref(),
-                },
-            )
+        "saveNote" | "savePhoto" => {
+            let name = relative_path.ok_or("Missing capture name.")?;
+            let data = content.ok_or("Missing capture content.")?;
+            let photo = action == "savePhoto";
+            let root = state.workspace_dir();
+            let path = tokio::task::spawn_blocking(move || {
+                if data.len() > 11_200_000 {
+                    return Err("This capture exceeds the 8 MiB limit.".into());
+                }
+                let bytes = if photo {
+                    use base64::Engine;
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .map_err(|error| error.to_string())?;
+                    let supported = (name.ends_with(".jpg")
+                        && bytes.starts_with(&[0xff, 0xd8, 0xff]))
+                        || (name.ends_with(".png") && bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
+                        || (name.ends_with(".webp")
+                            && bytes.starts_with(b"RIFF")
+                            && bytes.get(8..12) == Some(b"WEBP"));
+                    if !supported {
+                        return Err("Choose a JPEG, PNG or WebP photo.".into());
+                    }
+                    bytes
+                } else {
+                    if !name.ends_with(".md") {
+                        return Err("Choose a Markdown note.".into());
+                    }
+                    data.into_bytes()
+                };
+                if bytes.len() > 8 * 1024 * 1024 {
+                    return Err("This capture exceeds the 8 MiB limit.".into());
+                }
+                inbox::save(&root, &name, &bytes)
+            })
             .await
+            .map_err(|e| e.to_string())??;
+            if !photo {
+                inbox::index(state.clone(), vec![path.clone()]).await?;
+            }
+            Ok(json!(path))
         }
-        "list" | "delete" => {
+        "import" | "receive" => {
+            let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+            let staging = tempfile::tempdir_in(cache).map_err(|e| e.to_string())?;
+            let reply = platform::call(
+                &app,
+                "importFiles",
+                json!({"staging": staging.path(), "shared": action == "receive"}),
+            )
+            .await?;
+            let documents =
+                serde_json::from_value(reply["documents"].clone()).map_err(|e| e.to_string())?;
+            inbox::import_documents(state.clone(), staging, documents)
+                .await
+                .map(|paths| json!(paths))
+        }
+        "preview" | "data" => {
+            let path = relative_path.as_deref().ok_or("Choose a file")?;
+            let options = file_preview::ReadOptions {
+                data: action == "data",
+                verify_hash: verify_content_hash.unwrap_or(false),
+                start_line,
+                focus_slide,
+                expected_hash: expected_hash.as_deref(),
+            };
+            if path.starts_with("pocket://") {
+                let private = app.path().app_data_dir().map_err(|e| e.to_string())?;
+                return portable::preview_original(state, &private, path, options).await;
+            }
+            file_preview::read(&state.workspace_dir(), path, options).await
+        }
+        "entries" | "list" | "delete" => {
+            let db = state.db.clone();
             let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
             tokio::task::spawn_blocking(move || {
                 let root = workspace_files::open(&data).map_err(|e| e.to_string())?;
+                if action == "entries" {
+                    return workspace_files::entries(&root)
+                        .map(|rows| json!(rows))
+                        .map_err(|e| e.to_string());
+                }
                 if action == "list" {
                     return workspace_files::list(&root)
                         .map(|paths| json!(paths))
@@ -957,6 +1081,9 @@ async fn mobile_files(
                 }
                 let path = relative_path.as_deref().ok_or("Choose a phone file.")?;
                 workspace_files::delete(&root, path.as_ref()).map_err(|e| e.to_string())?;
+                let file = data.join(workspace_files::DIRECTORY).join(path);
+                db.delete_document_by_path(&file.to_string_lossy())
+                    .map_err(|err| err.to_string())?;
                 Ok(Value::Null)
             })
             .await
@@ -1003,6 +1130,46 @@ async fn mobile_remote(
     params: Option<Value>,
 ) -> Result<Value, String> {
     match action.as_str() {
+        "audio" => {
+            let input = params.ok_or("Missing audio frame.")?;
+            state
+                .audio(
+                    &host_id,
+                    connection_id
+                        .as_deref()
+                        .ok_or("Missing connection owner.")?,
+                    input["sessionId"]
+                        .as_str()
+                        .ok_or("Missing live session.")?
+                        .to_owned(),
+                    input["data"]
+                        .as_str()
+                        .ok_or("Missing audio data.")?
+                        .to_owned(),
+                )
+                .await?;
+            Ok(Value::Null)
+        }
+        "recoverAudio" => {
+            state
+                .reconnect(
+                    &host_id,
+                    connection_id
+                        .as_deref()
+                        .ok_or("Missing connection owner.")?,
+                )
+                .await;
+            Ok(Value::Null)
+        }
+        "visibility" => {
+            state.background.send_replace(
+                params
+                    .as_ref()
+                    .and_then(|input| input["hidden"].as_bool())
+                    .unwrap_or(false),
+            );
+            Ok(Value::Null)
+        }
         "connect" => {
             state
                 .connect(
@@ -1089,6 +1256,7 @@ pub fn run() {
             mobile_save_settings,
             mobile_connection,
             mobile_sync_connections,
+            service_accounts::mobile_service_accounts,
             mobile_local,
             mobile_permission,
             mobile_scan_pairing,
@@ -1102,6 +1270,7 @@ pub fn run() {
             mobile_web_settings,
             mobile_pair,
             mobile_remote,
+            portable::mobile_workspace,
             mobile_files
         ])
         .run(tauri::generate_context!())

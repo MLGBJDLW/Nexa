@@ -5651,13 +5651,14 @@ impl Database {
         conversation_id: &str,
         source_ids: &[String],
     ) -> Result<(), CoreError> {
-        let conn = self.conn();
-        conn.execute(
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
             "DELETE FROM conversation_sources WHERE conversation_id = ?1",
             rusqlite::params![conversation_id],
         )?;
         if !source_ids.is_empty() {
-            let mut stmt = conn.prepare(
+            let mut stmt = tx.prepare(
                 "INSERT INTO conversation_sources (conversation_id, source_id)
                  VALUES (?1, ?2)",
             )?;
@@ -5665,6 +5666,7 @@ impl Database {
                 stmt.execute(rusqlite::params![conversation_id, sid])?;
             }
         }
+        tx.commit()?;
         Ok(())
     }
 }

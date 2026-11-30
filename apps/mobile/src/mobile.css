@@ -200,8 +200,8 @@
 .mobile-app .remote-tool pre, .mobile-app .remote-tool code { font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
 .mobile-language { margin-top: 22px; }
 .mobile-model-controls { display: flex; flex-direction: column; gap: 16px; padding-bottom: 18px; }
-.mobile-app .mobile-approval-chip { position: relative; display: flex; align-items: center; justify-content: center; width: 32px; min-width: 32px; height: 38px; color: var(--color-text-secondary); }
-.mobile-app .mobile-approval-chip select { position: absolute; inset: 0; opacity: 0; cursor: pointer; padding: 0; min-height: 38px; }
+.mobile-app .mobile-approval-chip { position: relative; display: flex; align-items: center; justify-content: center; width: 44px; min-width: 44px; height: 44px; color: var(--color-text-secondary); }
+.mobile-app .mobile-approval-chip select { position: absolute; inset: 0; opacity: 0; cursor: pointer; padding: 0; min-height: 44px; }
 .mobile-app .mobile-approval-chip:focus-within { outline: 2px solid var(--color-accent); border-radius: 8px; }
 .mobile-app .mobile-approval-chip[data-mode="allow_all"] { color: var(--color-accent); background: var(--color-surface-1); border-radius: 10px; }
 .remote-followups { display: flex; gap: 7px; overflow-x: auto; padding-bottom: 10px; }
@@ -315,7 +315,7 @@
   .mobile-settings-group > summary svg { transition: none; }
 }
 
-.mobile-app .mobile-plan-chip { flex: 0 0 32px; height: 38px; display: inline-flex; align-items: center; justify-content: center; border-radius: 10px; color: var(--color-text-secondary); transition: background-color 180ms ease, color 180ms ease; }
+.mobile-app .mobile-plan-chip { flex: 0 0 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border-radius: 10px; color: var(--color-text-secondary); transition: background-color 180ms ease, color 180ms ease; }
 .mobile-plan-chip:focus-visible { outline: 2px solid var(--color-accent); }
 .mobile-app .mobile-plan-chip[aria-pressed="true"] { color: var(--color-accent); background: var(--color-surface-1); }
 .mobile-plan-chip svg { transform: scale(.94); transition: transform 210ms cubic-bezier(.2,1.5,.5,1); }
@@ -330,3 +330,27 @@
 .mobile-meeting { display: grid; gap: 14px; padding: 12px 16px 20px; }
 .mobile-meeting-recorder { display: flex; justify-content: space-between; align-items: center; }
 .mobile-meeting textarea { display: block; margin-top: 6px; }
+
+.mobile-drawer-tools, .mobile-drawer-footer { display: grid; grid-template-columns: repeat(auto-fit,minmax(76px,1fr)); gap: 4px; }
+.mobile-drawer-tools button, .mobile-drawer-footer button { justify-content: center; flex-direction: column; gap: 3px; padding: 5px 2px; text-align: center; font-size: 12px; }
+.mobile-project-list { display: flex; max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+.mobile-project-entry { flex: none; max-width: 85%; }
+.native-composer-actions > .mobile-model-chip { flex: 0 1 auto; }
+.mobile-app .mobile-read-aloud { min-width: 44px; min-height: 44px; }
+
+.native-composer .prompt-upgrade { position: absolute; z-index: 2; right: 8px; top: 8px; padding: 0; }
+.native-composer .prompt-upgrade > button { display: grid; place-items: center; width: 44px; height: 44px; }
+.native-composer .prompt-upgrade-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.native-composer .prompt-upgrade-model { display: none; }
+.native-composer .prompt-upgrade > div { position: absolute; bottom: 100%; right: 0; width: min(78vw, 360px); background: var(--color-surface-0); }
+.native-composer:has(.prompt-upgrade) .native-composer-input { padding-inline-end: 44px; }
+.mobile-jump-latest { position: sticky; top: 8px; float: right; z-index: 2; width: 44px; height: 44px; border-radius: 50%; background: var(--color-surface-1); }
+
+.mobile-drawer .mobile-dialog-body > .mobile-drawer-footer:first-of-type:last-child { margin-top: 0; }
+
+.mobile-drawer .history-search-bar { margin-inline: 0; }
+.mobile-drawer .history-search-bar .mobile-drawer-new { display: flex; flex: 1; width: auto; justify-content: flex-start; }
+.mobile-drawer .history-search-trigger { min-width: 44px; min-height: 44px; }
+
+.mobile-field-camera { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.mobile-field-camera video { width: 100%; max-height: 32dvh; object-fit: contain; }

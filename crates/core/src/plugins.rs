@@ -217,6 +217,7 @@ const KNOWLEDGE_PACKAGE: CapabilityPackageDeclaration = CapabilityPackageDeclara
     surface: EcosystemSurfaceKind::CorePlatform,
     tools: &[
         "search_knowledge_base",
+        "search_pocket_evidence",
         "retrieve_evidence",
         "list_sources",
         "list_documents",

@@ -1,3 +1,4 @@
+import { captureVideoFrame } from './captureVideoFrame';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useVoiceRecorder } from '../voice/useVoiceRecorder';
 import { LiveAudioQueue } from './liveAudioQueue';
@@ -8,20 +9,14 @@ export type LiveVideoSource = 'none' | 'camera' | 'screen' | `monitor:${string}`
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 async function captureFrame(video: HTMLVideoElement): Promise<string | null> {
-  if (!video.videoWidth || video.readyState < 2) return null;
-  const canvas = document.createElement('canvas');
-  const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
-  canvas.width = Math.round(video.videoWidth * scale); canvas.height = Math.round(video.videoHeight * scale);
-  canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height);
-  for (const quality of [0.65, 0.4, 0.2]) {
-    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
-    if (!blob || blob.size > 190 * 1024) continue;
-    return new Promise<string>((resolve, reject) => {
-      const reader = new FileReader(); reader.onerror = () => reject(new Error('Unable to encode Live frame'));
-      reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.readAsDataURL(blob);
-    });
-  }
-  throw new Error('Live frame is too large. Use a smaller capture area.');
+  const blob = await captureVideoFrame(video, 960, 190 * 1024, [0.65, 0.4, 0.2]);
+  if (!blob) return null;
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Unable to encode Live frame'));
+    reader.onload = () => resolve(String(reader.result).split(',')[1]);
+    reader.readAsDataURL(blob);
+  });
 }
 
 export function useLiveSession(transport: LiveTransport) {

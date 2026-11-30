@@ -247,6 +247,7 @@ test.beforeEach(async ({ page }) => {
       color: '#3b82f6', systemPrompt: 'Current live project prompt', sourceScope: null,
       archived: false, createdAt: nowIso, updatedAt: nowIso,
     }];
+    const pins = new Set<string>();
     const commands: string[] = [];
     const createConversationArgs: Array<Record<string, unknown>> = [];
 
@@ -297,6 +298,17 @@ test.beforeEach(async ({ page }) => {
           return 1047576;
         case 'get_wizard_state_cmd':
           return { completed: true, language: 'en', aiProvider: 'open_ai', sourceAdded: true };
+        case 'workspace_pins':
+          if (Array.isArray(args.legacy)) {
+            for (const id of args.legacy) {
+              if ([...active, ...archived].some(conversation => conversation.id === id)) pins.add(id);
+            }
+          }
+          if (typeof args.id === 'string') {
+            if (args.pinned === true) pins.add(args.id);
+            if (args.pinned === false) pins.delete(args.id);
+          }
+          return [...pins];
         case 'search_chat_history_cmd':
           return { items: args?.query === '藏在正文' ? [{ id: 'conv-active', title: 'Active conversation', messageId: 'm-anchor', messageOrder: 1, snippet: '藏在正文里的句子' }] : [], next: null };
         case 'list_conversations_cmd':
@@ -514,12 +526,23 @@ test('conversation quick actions remain individually clickable', async ({ page }
     })).toBe(true);
   }
 
+  // Leave the hovered row and operate its quick actions from the keyboard.
+  await page.mouse.move(0, 0);
+  await item.getByTestId('conversation-select-conv-active').focus();
+  await page.keyboard.press('Tab');
+  await expect(edit).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(move).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(item.getByTestId('conversation-actions-trigger-conv-active')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(pin).toBeFocused();
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('Space');
+  await expect(pin).toHaveAttribute('aria-pressed', 'true');
   await pin.click();
-  await expect.poll(() => page.evaluate(() =>
-    JSON.parse(localStorage.getItem('chat-pinned-conversations') ?? '[]') as string[],
-  )).toContain('conv-active');
-
   await item.hover();
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
   await item.getByRole('button', { name: 'Edit' }).click();
   await expect(item.getByRole('textbox')).toBeVisible();
   await item.getByRole('button', { name: 'Cancel' }).click();
@@ -692,16 +715,14 @@ test('creating a project opens its own new conversation and first send uses that
   await expect(page.getByTestId('project-new-conversation')).toContainText('Fresh project');
   await expect(page.getByTestId('task-home')).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__PROJECT_CREATE_INPUT__.workspaceRoots)).toEqual(['D:\\work\\fresh-project']);
-  await expect(page.getByRole('textbox', { name: 'Type a message...' })).toHaveCount(0);
-  await expect(page.getByTestId('chat-input-toolbar')).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: 'Type a message...' })).toBeVisible();
+  await expect(page.getByTestId('chat-input-toolbar')).toBeVisible();
   await expect(sidebar.getByTestId('conversation-item-conv-active')).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__CREATE_CONVERSATION_ARGS__.length)).toBe(0);
   await page.screenshot({ path: testInfo.outputPath('new-project-conversation.png') });
   await page.setViewportSize({ width: 680, height: 820 });
   await expect.poll(() => page.getByTestId('chat-workspace-surface').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({ path: testInfo.outputPath('new-project-conversation-narrow.png') });
-  await page.getByTestId('project-start-chat').click();
-  await expect(page.getByTestId('project-new-conversation')).toHaveCount(0);
   await expect(page.getByTestId('task-home')).toHaveCount(0);
   await expectDraft(page.getByRole('textbox', { name: 'Type a message...' }), '');
   await page.getByRole('textbox', { name: 'Type a message...' }).fill('First task in the fresh project');
@@ -732,14 +753,11 @@ test('project drafts remain separate and browser navigation restores the selecte
   await sidebar.getByRole('button', { name: 'New Project', exact: true }).click();
   await page.getByPlaceholder('Enter project name...').fill('Fresh project');
   await page.getByTestId('project-save').click();
-  await page.getByTestId('project-start-chat').click();
   await expectDraft(input, '');
   await input.fill('Unsent fresh project draft');
   await sidebar.getByRole('button', { name: 'Fresh project', exact: true }).click();
   await sidebar.getByRole('button', { name: 'Legacy project', exact: true }).click();
   await expect(page.getByTestId('project-new-conversation')).toContainText('Legacy project');
-  await expect(input).toHaveCount(0);
-  await page.getByTestId('project-start-chat').click();
   await expectDraft(input, 'Unsent legacy project draft');
   await page.evaluate(() => {
     const host = (window as any).__TAURI_INTERNALS__;

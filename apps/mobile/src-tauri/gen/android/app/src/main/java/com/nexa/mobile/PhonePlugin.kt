@@ -26,6 +26,11 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     override fun load(webView: android.webkit.WebView) { instance = this }
     fun taskStopped() { trigger("taskStop",JSObject()) }
     fun overlayRequest(value: JSObject) { trigger("overlayRequest", value) }
+    @Command fun overlayTheme(invoke: Invoke) = activity.runOnUiThread {
+        OverlayPalette(activity).apply { update(invoke.getArgs()); applySystemBars(activity) }
+        PhoneAccessibilityService.instance?.refreshOverlayTheme()
+        invoke.resolve(JSObject())
+    }
     @Command fun overlayResult(invoke: Invoke) = activity.runOnUiThread {
         PhoneAccessibilityService.instance?.overlayResult(invoke.getArgs()); invoke.resolve(JSObject())
     }
@@ -34,7 +39,8 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     }
     private val secrets = SecretStore(activity)
     private val speech = PhoneSpeech(activity)
-    private var foreground = true
+    @Volatile private var foreground = true
+    @Volatile private var foregroundOnly = false
     private var pendingListen: Invoke? = null
     private var preparedListenId: String? = null
     private var captureOwnerId: String? = null
@@ -45,8 +51,8 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
         activity.getSystemService(NotificationManager::class.java).cancel(TaskService.REPLY_NOTIFICATION)
         pendingListen?.let { pendingListen = null; speech.listen(it) }
     }
-    override fun onPause(activity: androidx.appcompat.app.AppCompatActivity) { foreground = false; speech.stop() }
-    override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) { cancelPendingSpeech("speech_interrupted"); speech.destroy(); if (instance === this) instance = null }
+    override fun onPause(activity: androidx.appcompat.app.AppCompatActivity) { foreground = false; speech.stop(); if (foregroundOnly) { TaskService.stopRequested.set(true); taskStopped() } }
+    override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) { cancelPendingSpeech("speech_interrupted"); speech.destroy(); imports.shutdown(); if (instance === this) instance = null }
     private fun cancelPendingSpeech(reason: String) {
         pendingListen?.reject(reason); pendingListen = null
         permissionListen?.reject(reason); permissionListen = null
@@ -102,6 +108,32 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     }
     private fun guarded(invoke: Invoke, action: () -> JSObject) { try { invoke.resolve(action()) } catch (error: Exception) { invoke.reject(error.message ?: "Native service unavailable.") } }
     @Command fun secureRead(invoke: Invoke) = guarded(invoke) { JSObject().apply { put("value",secrets.read(invoke.getArgs().getString("key"))) } }
+    private val imports = java.util.concurrent.Executors.newSingleThreadExecutor()
+    @Command fun importFiles(invoke: Invoke) = activity.runOnUiThread {
+        if (invoke.getArgs().optBoolean("shared")) {
+            val incoming = activity.intent
+            if (incoming == null || incoming.action !in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) {
+                invoke.resolve(JSObject().apply { put("documents", org.json.JSONArray()) })
+                return@runOnUiThread
+            }
+            val sources = PhoneImports.uris(incoming)
+            incoming.action = null
+            copyDocuments(invoke, sources)
+        } else {
+            val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            try { startActivityForResult(invoke, picker, "documentsSelected") } catch (e: Exception) { invoke.reject(e.message ?: "File picker unavailable.") }
+        }
+    }
+    @ActivityCallback private fun documentsSelected(invoke: Invoke, result: ActivityResult) {
+        copyDocuments(invoke, result.data?.takeIf { result.resultCode == Activity.RESULT_OK }?.let(PhoneImports::uris).orEmpty())
+    }
+    private fun copyDocuments(invoke: Invoke, sources: List<android.net.Uri>) {
+        val staging = invoke.getArgs().getString("staging") ?: return invoke.reject("Workspace unavailable.")
+        imports.execute { guarded(invoke) {
+            JSObject().apply { put("documents", PhoneImports.stage(activity, java.io.File(staging), sources)) }
+        } }
+    }
     @Command fun scanPairing(invoke: Invoke) {
         try {
             val options = ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
@@ -133,12 +165,21 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
         }; JSObject()
     }
     @Command fun taskService(invoke: Invoke) {
-        if (!invoke.getArgs().getBoolean("active")) { TaskService.stopAndWait(activity, invoke); return }
+        if (!invoke.getArgs().getBoolean("active")) {
+            if (foregroundOnly) { foregroundOnly = false; invoke.resolve(JSObject()); return }
+            TaskService.stopAndWait(activity, invoke); return
+        }
         guarded(invoke) {
         val intent = Intent(activity,TaskService::class.java)
         if(invoke.getArgs().getBoolean("active")) {
             check(TaskService.remoteHost == null) { "Turn off computer phone control before starting a local phone task." }
-            check(activity.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) { "Enable task notifications first so Stop remains reachable." }
+            if (!TaskService.canShowStatus(activity)) {
+                check(foreground) { "Open Nexa to run a task without notifications." }
+                TaskService.stopRequested.set(false)
+                foregroundOnly = true
+                if (!foreground) { foregroundOnly = false; error("Open Nexa to run a task without notifications.") }
+                return@guarded JSObject()
+            }
             TaskService.stopRequested.set(false); TaskService.localTaskActive = true
             try { ContextCompat.startForegroundService(activity,intent) } catch (error: Exception) { TaskService.localTaskActive = false; throw error }
         }
@@ -149,6 +190,7 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
         try {
             if (invoke.getArgs().getString("action") == "status") invoke.resolve(PhoneAccess.status(activity))
             else {
+                check(!foregroundOnly && TaskService.localTaskActive && TaskService.canShowStatus(activity)) { "Enable task notifications before using phone control." }
                 val service = PhoneAccessibilityService.instance
                 if (service == null) invoke.resolve(PhoneAccess.recovery(activity)) else service.execute(invoke)
             }
@@ -164,10 +206,10 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
                 "status" -> invoke.resolve(JSObject().apply { put("enabled", TaskService.remoteHost == host && !TaskService.stopRequested.get()) })
                 "enable" -> {
                     require(host.isNotBlank() && host.length <= 128) { "Choose a paired computer." }
-                    check(!TaskService.localTaskActive) { "Stop the local phone task before enabling computer control." }
+                    check(!TaskService.localTaskActive && !foregroundOnly) { "Stop the local phone task before enabling computer control." }
                       check(TaskService.remoteHost == null || TaskService.remoteHost == host) { "Turn off the current computer's phone control before enabling another computer." }
                     check(PhoneAccessibilityService.instance != null) { "Enable phone control access first." }
-                    check(activity.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) { "Enable task notifications so Stop remains reachable." }
+                    check(TaskService.canShowStatus(activity)) { "Enable task notifications so Stop remains reachable." }
                     TaskService.remoteHost = host; TaskService.stopRequested.set(false)
                     try { ContextCompat.startForegroundService(activity, Intent(activity, TaskService::class.java)) }
                     catch (error: Exception) { TaskService.remoteHost = null; throw error }
@@ -230,6 +272,18 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     }
     @Command fun notificationTarget(invoke: Invoke) = activity.runOnUiThread {
         guarded(invoke) {
+            val incoming = activity.intent
+            consumeShortcut(activity, incoming)?.let { shortcut ->
+                return@guarded JSObject().apply { put("shortcut", shortcut) }
+            }
+            if (incoming?.action in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) {
+                val share = requireNotNull(incoming)
+                val uris = PhoneImports.uris(share)
+                if (uris.isNotEmpty()) return@guarded JSObject().apply { put("shared", true) }
+                val draft = share.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                share.action = null
+                return@guarded JSObject().apply { put("draft", draft) }
+            }
             val target = PhoneReplies.consume(activity.intent)
             JSObject().apply {
                 if (target != null) { put("conversationId", target.first); put("schedules", target.second) }
@@ -242,14 +296,22 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
             val notifications = activity.getSystemService(NotificationManager::class.java)
             if (args.getBoolean("cancel",false)) { TaskService.answer(id,false); notifications.cancel(id.hashCode()); invoke.resolve(JSObject()); return }
             TaskService.pending(id,invoke)
+            if (!notifications.areNotificationsEnabled()) return
             fun action(allow: Boolean): PendingIntent = PendingIntent.getService(activity,31*id.hashCode()+if(allow)1 else 0,
                 Intent(activity,TaskService::class.java).setAction(if(allow) "allow" else "deny").putExtra("approvalId",id),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             TaskService.ensureChannels(activity)
-            notifications.notify(id.hashCode(),NotificationCompat.Builder(activity,TaskService.CHANNEL)
+            val notice = NotificationCompat.Builder(activity,TaskService.CHANNEL)
                 .setSmallIcon(R.drawable.ic_nexa_notification).setContentTitle(activity.getString(R.string.approval_title))
-                .setContentText(args.getString("reason")).setStyle(NotificationCompat.BigTextStyle().bigText(args.getString("reason")))
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setOngoing(true).setOnlyAlertOnce(true).setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
-                .addAction(0,activity.getString(R.string.approval_allow),action(true)).addAction(0,activity.getString(R.string.approval_deny),action(false)).build())
+                .setContentIntent(PendingIntent.getActivity(activity, 0, PhoneReplies.openIntent(activity, args.getString("conversationId")!!),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            if (!args.getBoolean("hasChoices", false)) {
+                notice.addAction(NotificationCompat.Action.Builder(0, activity.getString(R.string.approval_allow), action(true))
+                    .setAuthenticationRequired(true).build())
+            }
+            notice.addAction(0, activity.getString(R.string.approval_deny), action(false))
+            notifications.notify(id.hashCode(), notice.build())
         } catch(error: Exception) { invoke.reject(error.message ?: "Approval notification failed.") }
     }
 }

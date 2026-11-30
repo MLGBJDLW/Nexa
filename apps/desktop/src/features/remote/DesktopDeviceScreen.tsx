@@ -1,3 +1,4 @@
+import { NativeError, nativeErrorDetail } from './nativeError';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -57,7 +58,7 @@ export function DesktopDeviceScreen({ deviceId, connected, phoneControlEnabled }
           setSource(share.source.startsWith('picker:') ? 'picker' : share.source);
           setControl(share.control);
         }
-      } catch (error) { if (!disposed && mine === revision) setError(String(error)); }
+      } catch (error) { if (!disposed && mine === revision) setError(nativeErrorDetail(error)); }
     };
     refresh(); let unlisten: (() => void) | undefined;
     void listen('remote:screen-changed', refresh).then(stop => { if (disposed) stop(); else unlisten = stop; }).catch(() => {});
@@ -77,7 +78,7 @@ export function DesktopDeviceScreen({ deviceId, connected, phoneControlEnabled }
       const id = await invoke<string>('remote_phone_screen_open_cmd', {deviceId});
       if (mine !== opening.current) { await invoke('remote_phone_screen_stop_cmd', {sessionId:id}); return; }
       setView(id);
-    } catch (error) { if (mine === opening.current) setError(String(error)); }
+    } catch (error) { if (mine === opening.current) setError(nativeErrorDetail(error)); }
   };
   const share = async (start: boolean) => {
     if (change.current) return;
@@ -89,15 +90,15 @@ export function DesktopDeviceScreen({ deviceId, connected, phoneControlEnabled }
       const status = start && selected === 'picker' ? await shareFromSystemPicker(deviceId, pending.signal)
         : await invoke<{sessionId?: string}>('remote_screen_share_cmd', {deviceId, source: start ? selected : null, sessionId: sharing, control: windowSelected && control});
       if (!pending.signal.aborted) setSharing(status.sessionId ?? null);
-    } catch (error) { if (!pending.signal.aborted) setError(String(error)); }
+    } catch (error) { if (!pending.signal.aborted) setError(nativeErrorDetail(error)); }
     finally {
       if (change.current === pending) { change.current = null; setChanging(false); }
     }
   };
   return <div className="w-full space-y-3">
-    <button className={remoteButton} disabled={!connected} onClick={() => { if (expanded) { opening.current++; if (view) void transport.stop().catch(error => setError(String(error))); setView(null); } setExpanded(value => !value); }}>{t('remote.screenTitle')}</button>
+    <button className={remoteButton} disabled={!connected} onClick={() => { if (expanded) { opening.current++; if (view) void transport.stop().catch(error => setError(nativeErrorDetail(error))); setView(null); } setExpanded(value => !value); }}>{t('remote.screenTitle')}</button>
     {expanded && <div className="space-y-3">
-      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+      {error && <div role="alert" className="text-xs text-danger"><NativeError detail={error} fallback="remote.screenUnavailable"/></div>}
       {!supported && windows.supported === false ? <p className="text-xs text-text-secondary">{t('remote.screenHostUnsupported')}</p> : <><label className="block space-y-2 text-xs"><span>{t('remote.screenShareSource')}</span><select className={remoteField} value={selected} onChange={event => { setSource(event.target.value); setControl(false); }} disabled={Boolean(sharing) || changing}>
         {!selectedAvailable && <option value={selected} disabled>{t('remote.screenChooseSource')}</option>}
         {monitors.map((monitor, index) => <option key={monitor.id} value={`monitor:${monitor.id}`}>{t('live.screen')} {index + 1} · {monitor.width} × {monitor.height}</option>)}

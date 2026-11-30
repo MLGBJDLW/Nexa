@@ -31,8 +31,19 @@ impl Database {
 
     pub fn remote_conversations(&self, before: Option<&str>) -> Result<Value, CoreError> {
         let conn = self.conn();
-        let mut query=conn.prepare("SELECT id,title,model,updated_at,provider,agent_config_id,model_selection_json FROM conversations WHERE archived_at IS NULL AND parent_conversation_id IS NULL AND (?1 IS NULL OR (updated_at,id)<(SELECT updated_at,id FROM conversations WHERE id=?1 AND parent_conversation_id IS NULL)) ORDER BY updated_at DESC,id DESC LIMIT 51")?;
-        let mut rows=query.query_map([before],|row|Ok(json!({"id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,"model":row.get::<_,String>(2)?,"updatedAt":row.get::<_,String>(3)?,"provider":row.get::<_,String>(4)?,"agentConfigId":row.get::<_,Option<String>>(5)?,"modelSelection":super::model_selection::read_selection(row,6)?})))?.collect::<Result<Vec<_>,_>>()?;
+        let mut query = conn.prepare(
+            "WITH before AS (
+                SELECT EXISTS(SELECT 1 FROM conversation_pins WHERE conversation_id=b.id),b.updated_at,b.id
+                FROM conversations b WHERE b.id=?1 AND b.parent_conversation_id IS NULL
+            )
+            SELECT c.id,c.title,c.model,c.updated_at,c.provider,c.agent_config_id,c.model_selection_json,c.project_id,
+                   (p.conversation_id IS NOT NULL) AS pinned
+            FROM conversations c LEFT JOIN conversation_pins p ON p.conversation_id=c.id
+            WHERE c.archived_at IS NULL AND c.parent_conversation_id IS NULL
+              AND (?1 IS NULL OR ((p.conversation_id IS NOT NULL),c.updated_at,c.id)<(SELECT * FROM before))
+            ORDER BY pinned DESC,c.updated_at DESC,c.id DESC LIMIT 51"
+        )?;
+        let mut rows=query.query_map([before],|row|Ok(json!({"id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,"model":row.get::<_,String>(2)?,"updatedAt":row.get::<_,String>(3)?,"provider":row.get::<_,String>(4)?,"agentConfigId":row.get::<_,Option<String>>(5)?,"modelSelection":super::model_selection::read_selection(row,6)?,"projectId":row.get::<_,Option<String>>(7)?,"pinned":row.get::<_,bool>(8)?})))?.collect::<Result<Vec<_>,_>>()?;
         let more = rows.len() > 50;
         rows.truncate(50);
         let cursor = more.then(|| rows.last().unwrap()["id"].clone());
@@ -40,12 +51,23 @@ impl Database {
     }
     /// Lightweight task history for the same top-level chats visible on the phone.
     pub fn remote_tasks(&self, before: Option<[String; 3]>) -> Result<Value, CoreError> {
+        self.remote_task_page(before, false)
+    }
+
+    pub fn remote_task_page(
+        &self,
+        before: Option<[String; 3]>,
+        scheduled_today: bool,
+    ) -> Result<Value, CoreError> {
         let conn = self.conn();
         let mut query = conn.prepare(
             "SELECT r.id, r.conversation_id, substr(COALESCE(NULLIF(r.title,''), NULLIF(c.title,''), r.model),1,180),
                     r.status, r.updated_at, r.created_at
              FROM agent_task_runs r JOIN conversations c ON c.id=r.conversation_id
              WHERE c.parent_conversation_id IS NULL AND c.archived_at IS NULL
+               AND (?4 = 0 OR EXISTS (SELECT 1 FROM workflow_automation_runs w
+                    WHERE w.task_run_id = r.id AND w.scheduled_for IS NOT NULL
+                      AND date(COALESCE(w.finished_at, w.created_at),'localtime') = date('now','localtime')))
                AND (?1 IS NULL OR (r.updated_at,r.created_at,r.id)<(?1,?2,?3))
              ORDER BY r.updated_at DESC,r.created_at DESC,r.id DESC LIMIT 51"
         )?;
@@ -54,7 +76,7 @@ impl Database {
             .map(|cursor| cursor.each_ref().map(String::as_str).map(Some))
             .unwrap_or([None; 3]);
         let mut items = query
-            .query_map(params![updated, created, id], |row| {
+            .query_map(params![updated, created, id, scheduled_today], |row| {
                 Ok(json!({
                     "id":row.get::<_,String>(0)?, "conversationId":row.get::<_,String>(1)?,
                     "title":row.get::<_,Option<String>>(2)?, "status":row.get::<_,String>(3)?,

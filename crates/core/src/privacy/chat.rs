@@ -53,8 +53,25 @@ impl Redactor {
     }
 
     fn project_text<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        if super::disclosure::counting_matches() {
+            let mut matches = 0;
+            let projected = self.project_text_counted(text, Some(&mut matches));
+            super::disclosure::count_matches(matches);
+            return projected;
+        }
+        self.project_text_counted(text, None)
+    }
+
+    fn project_text_counted<'a>(
+        &self,
+        text: &'a str,
+        mut matches: Option<&mut usize>,
+    ) -> Cow<'a, str> {
         let mut projected = Cow::Borrowed(text);
         for (pattern, replacement) in &self.rules {
+            if let Some(count) = matches.as_deref_mut() {
+                *count += pattern.find_iter(&projected).count();
+            }
             if let Cow::Owned(updated) = pattern.replace_all(&projected, replacement.as_str()) {
                 projected = Cow::Owned(updated);
             }
@@ -319,6 +336,17 @@ fn redact_context_messages(policy: &ChatPrivacyPolicy, messages: &mut [Message])
     }
 }
 
+impl crate::db::Database {
+    pub fn preview_chat_disclosure(&self, text: &str) -> Result<(String, usize), CoreError> {
+        let policy = ChatPrivacyPolicy::load(&self.conn())?;
+        let mut matches = 0;
+        let projected = policy
+            .redactor
+            .project_text_counted(text, Some(&mut matches));
+        Ok((projected.into_owned(), matches))
+    }
+}
+
 pub struct ChatPrivacyPolicy {
     pub(super) config: PrivacyConfig,
     redactor: Redactor,
@@ -348,6 +376,12 @@ impl ChatPrivacyPolicy {
     }
     pub fn redact_text(&self, text: &str) -> String {
         self.project_text(text).into_owned()
+    }
+    pub(crate) fn matches_protected_text(&self, text: &str) -> bool {
+        self.redactor
+            .rules
+            .iter()
+            .any(|(pattern, _)| pattern.is_match(text))
     }
     pub(crate) fn project_text<'a>(&self, text: &'a str) -> Cow<'a, str> {
         self.redactor.project_text(text)

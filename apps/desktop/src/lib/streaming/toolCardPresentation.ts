@@ -47,7 +47,7 @@ function normalizeOneLine(value: string): string {
   return value.trim().replace(/\s+/g, ' ');
 }
 
-function parseArgsRecord(raw?: string): Record<string, unknown> | null {
+export function parseArgsRecord(raw?: string): Record<string, unknown> | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);

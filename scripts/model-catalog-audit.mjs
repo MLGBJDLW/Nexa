@@ -7,8 +7,10 @@ import {
   driftDetected,
   fetchCatalogPages,
   googleCatalogMethod,
+  mistralCatalogCapability,
   normalizeCatalogModel,
   normalizeGoogleCatalog,
+  normalizeMistralCatalog,
   siliconFlowCatalogSubtype,
   supportsCatalogOperation,
   summarizeSpeechInventory,
@@ -181,14 +183,16 @@ async function probeEndpoint(endpoint) {
   // controls anonymous access, not which operation contract gets queried.
   const publicPath = publicCatalogPaths.get(endpoint.endpointId);
   const siliconFlowSubtype = siliconFlowCatalogSubtype(endpoint);
+  const mistralCapability = mistralCatalogCapability(endpoint);
   const catalogPath = publicPath ?? (siliconFlowSubtype ? `/models?sub_type=${siliconFlowSubtype}` : undefined);
+  const operationSpecific = Boolean(catalogPath || mistralCapability);
   const google = endpoint.provider === 'google' && endpoint.baseUrl.includes('generativelanguage.googleapis.com');
   const anthropic = endpoint.provider === 'anthropic';
-  if ((google && !googleCatalogMethod(endpoint)) || !supportsCatalogOperation(endpoint, catalogPath)) {
+  if ((google && !googleCatalogMethod(endpoint)) || !supportsCatalogOperation(endpoint, operationSpecific)) {
     return { endpointId: endpoint.endpointId, status: 'skipped', reason: 'operation_catalog_not_supported' };
   }
   if (!endpoint.baseUrl || endpoint.baseUrl.includes('example.com')
-    || (!catalogPath && !google && !anthropic && (!String(endpoint.apiStyle).startsWith('openai')
+    || (!operationSpecific && !google && !anthropic && (!String(endpoint.apiStyle).startsWith('openai')
       || ['vertex', 'bedrock', 'github_copilot_api', 'ollama', 'lm_studio'].includes(endpoint.provider)))) {
     return { endpointId: endpoint.endpointId, status: 'skipped', reason: 'discovery_not_supported' };
   }
@@ -197,15 +201,17 @@ async function probeEndpoint(endpoint) {
   }
 
   try {
-    const rows = await fetchCatalogPages(`${endpoint.baseUrl}${catalogPath ?? '/models'}`, {
+    const catalogUrl = mistralCapability ? 'https://api.mistral.ai/v1/models' : `${endpoint.baseUrl}${catalogPath ?? '/models'}`;
+    const rows = await fetchCatalogPages(catalogUrl, {
       headers: credential ? google ? { 'x-goog-api-key': credential }
         : anthropic ? { 'x-api-key': credential, 'anthropic-version': '2023-06-01' }
           : { Authorization: `Bearer ${credential}` } : undefined,
     });
-    const liveModels = google ? normalizeGoogleCatalog(endpoint, rows) : rows;
+    const liveModels = google ? normalizeGoogleCatalog(endpoint, rows)
+      : mistralCapability ? normalizeMistralCatalog(mistralCapability, rows) : rows;
     const comparison = compareCatalogInventory({
       ...endpoint,
-      operationSpecific: Boolean(catalogPath) && endpoint.endpointId !== 'embedding:jina',
+      operationSpecific: operationSpecific && endpoint.endpointId !== 'embedding:jina',
     }, liveModels);
     return {
       endpointId: endpoint.endpointId,

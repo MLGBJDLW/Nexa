@@ -1,5 +1,6 @@
 import { MobileTasks } from './MobileTasks';
 import { MobileMeeting } from './MobileMeeting';
+import { remoteAttachmentsFit } from '../../lib/chatAttachments';
 import { findProviderPreset } from '../../lib/providerPresets';
 import { portableCommands } from '../../lib/portableChatCommands';
 import { resolveSlashCommandSelection } from '../../lib/slashCommands';
@@ -17,6 +18,7 @@ import { CalendarClock } from 'lucide-react';
 import { AnimatePresence } from 'framer-motion';
 import { MobileProjectHistory } from './MobileProjectHistory';
 
+import { PairedChatScope } from './PairedChatScope';
 import { MobileChatHeader, MobileDialog, type MobileChatPresentation } from './MobileChatShell';
 import { useTranslation } from "../../i18n";
 import type { RemoteChatClient } from "./remoteClient";
@@ -27,7 +29,7 @@ import { readChatModelDraft, resolveChatModel, type ChatConnection as Connection
 import { RemoteVoiceInput } from './RemoteVoiceInput';
 import { useHoldToDictate, type DictationControls } from '../voice/useHoldToDictate';
 import { NativeDictationInput } from './NativeDictationInput';
-import { nativeSpeechErrorKey } from './nativeSpeechErrors';
+import { NativeError, nativeErrorDetail } from './nativeError';
 import { NexaCombobox } from '../../components/ui/overlay/Combobox';
 import { finalAnswerToSpeechText } from '../../lib/autoSpeech';
 import { defaultFollowupSuggestions, latestFollowupSuggestions } from '../../lib/followupSuggestions';
@@ -122,6 +124,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape); };
   }, [optionsOpen]);
   const contentScroll = useRef<HTMLDivElement>(null);
+  const [awayFromTail, setAwayFromTail] = useState(false);
   const composerInput = useRef<DraftEditorHandle>(null);
   const followOutput = useRef(true);
   const [connections, setConnections] = useState<Connection[]>([]);
@@ -257,6 +260,18 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
   const [archivedCursor, setArchivedCursor] = useState<string | null>(null);
   const [tasksOpen, setTasksOpen] = useState(false);
   const [meetingOpen, setMeetingOpen] = useState(false);
+  const [todayOpen, setTodayOpen] = useState(false);
+  const [voiceShortcut, setVoiceShortcut] = useState(false);
+  useEffect(() => {
+    if (!mobile?.quickAction) return;
+    if (mobile.quickAction === 'notes') setMeetingOpen(true);
+    if (mobile.quickAction === 'schedule') setTodayOpen(true);
+    if (mobile.quickAction === 'voice') {
+      if (conversationId) void create();
+      setVoiceShortcut(true);
+    }
+    mobile.onQuickActionHandled?.();
+  }, [mobile?.quickAction, mobile?.onQuickActionHandled]);
   const slashQuery = mobile && /^\/[\w-]*$/.test(draft) ? draft.slice(1).toLowerCase() : null;
   const matchingCommands = slashQuery === null ? [] : portableCommands.filter(command => command.name.startsWith(slashQuery));
   const [schedulesOpen, setSchedulesOpen] = useState(false);
@@ -334,6 +349,12 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     client.paired.manifest.capabilities?.includes('chat-steering-v1');
   const submittingSteer = canSteer && !!draft.trim() && !attachments.length;
   const dictationControls = useRef<DictationControls>(null);
+  useEffect(() => {
+    if (!voiceShortcut || conversationId || !dictationControls.current) return;
+    setVoiceShortcut(false);
+    dictationControls.current.start();
+  }, [voiceShortcut, conversationId]);
+
   const heldControls = useRef<DictationControls | null>(null);
   const hasDictation = client.nativeSpeech ? !!client.nativeSpeech.finish : client.voiceAvailable !== false;
   const holdHandlers = useHoldToDictate({
@@ -369,6 +390,20 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     attachments: ImageAttachment[];
     settings: RemoteComposerSettings;
   } | null>(null);
+  const readWhole = useCallback(async (message: ChatMessage, current: () => boolean = () => true) => {
+    const parts = [message.content];
+    let offset = Array.from(message.content).length;
+    while (offset < message.totalChars) {
+      if (!current() || selectedConversation.current !== conversationId) throw new Error('cancelled');
+      const page = await client.rpc<{content: string}>('chat.message', {conversationId, messageId: message.id, offset});
+      const count = Array.from(page.content).length;
+      if (!count) throw new Error('incomplete_message');
+      parts.push(page.content);
+      offset += count;
+    }
+    if (!current() || selectedConversation.current !== conversationId) throw new Error('cancelled');
+    return parts.join('');
+  }, [client, conversationId]);
   const speak = useCallback(async (message: ChatMessage) => {
     const speech = client.nativeSpeech; if (!speech) return;
     const generation = ++speechGeneration.current;
@@ -377,24 +412,14 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     if (stopping || generation !== speechGeneration.current) return;
     setSpeakingId(message.id);
     try {
-      const parts = [message.content];
-      let offset = [...message.content].length;
-      while (offset < message.totalChars) {
-        const page = await client.rpc<{ content: string; totalChars: number }>('chat.message', {
-          conversationId, messageId: message.id, offset,
-        });
-        if (generation !== speechGeneration.current) return;
-        const count = [...page.content].length;
-        if (!count) throw new Error('speech_failed');
-        parts.push(page.content); offset += count;
-      }
-      if (generation === speechGeneration.current) await speech.speak(finalAnswerToSpeechText(parts.join('')), locale);
+      const text = await readWhole(message, () => generation === speechGeneration.current);
+      if (generation === speechGeneration.current) await speech.speak(finalAnswerToSpeechText(text), locale);
     }
-    catch (error) { if (generation === speechGeneration.current) setError(t(nativeSpeechErrorKey(error))); }
+    catch (error) { if (generation === speechGeneration.current) setError(nativeErrorDetail(error)); }
     finally { if (generation === speechGeneration.current) setSpeakingId(null); }
-  }, [client, conversationId, locale, speakingId, t]);
+  }, [client, readWhole, locale, speakingId, t]);
   const errorText = (error: unknown) =>
-    setError(error instanceof Error ? error.message : String(error));
+    setError(nativeErrorDetail(error));
   const list = useCallback(
     async (before: string | null = null) => {
       const generation = ++listGeneration.current;
@@ -975,7 +1000,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
         ),
       );
     } catch (error) {
-      if (valid()) setError(error instanceof Error ? error.message : String(error));
+      if (valid()) setError(nativeErrorDetail(error));
     }
   }, [client, conversationId]);
   const lastMessage = messages[messages.length - 1];
@@ -1013,7 +1038,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
           {!connectionId && <option value="">{t('remote.providerConnection')}</option>}
         {connections.map((item) => (
           <option key={item.id} value={item.id}>
-            {item.name} 路 {item.model}
+            {item.name} · {item.model}
           </option>
         ))}
       </select>)}
@@ -1064,8 +1089,11 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
           onOpen={item => { selectConversation(item.id); pendingSend.current = null; followOutput.current = true; setDrawerOpen(false); }}
           hasMore={!!cursor} onMore={() => void list(cursor).catch(errorText)}/>;
   const history = mobile ? projectHistory : conversationControls;
-  const searchableHistory = client.paired.manifest.capabilities?.includes('chat-search-v1')
-    ? <ConversationHistorySearch find={findHistory} onPick={hit => {
+  const newDrawerChat = <button className="mobile-drawer-new" disabled={sending || !connections.length}
+          onClick={event => void create(event.currentTarget.closest('dialog'))}><SquarePen size={18}/>{t('remote.newChat')}</button>;
+  const historySearchAvailable = client.paired.manifest.capabilities?.includes('chat-search-v1');
+  const searchableHistory = historySearchAvailable
+    ? <ConversationHistorySearch leadingAction={mobile ? newDrawerChat : undefined} find={findHistory} onPick={hit => {
         selectChatFolder(hit.id);
         selectConversation(hit.id, hit);
         pendingSend.current = null;
@@ -1091,6 +1119,10 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     {archivedCursor && <button onClick={() => void listArchived(archivedCursor).catch(errorText)}>{t('remote.moreChats')}</button>}
   </>;
   const transcript = <>
+    {mobile && awayFromTail && !searchAnchor && <button className="mobile-jump-latest" aria-label={t('chat.scrollToBottom')} onClick={() => {
+      const view = contentScroll.current;
+      if (view) view.scrollTop = view.scrollHeight;
+    }}>↓</button>}
     {searchAnchor && <button type="button" className={remoteButton} onClick={() => {
       followOutput.current = true;
       const latest = { ...searchAnchor, messageOrder: null, messageId: null };
@@ -1098,12 +1130,13 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     }}>{t('chat.scrollToBottom')}</button>}
     {beforeOrder !== null && <button className={remoteButton} onClick={() => void older()}>{t('remote.older')}</button>}
     <div className="remote-transcript" aria-live="polite" aria-busy={syncingHistory}>
-      <RemoteTranscript messages={messages} focusMessageId={searchAnchor?.messageId} timeline={searchAnchor || archivePreview ? [] : timeline}
+      <RemoteTranscript readWhole={readWhole} onRetry={running || sending || archivePreview || searchAnchor || !connectionId || !!draft || attachments.length ? undefined : text => void send(text)} onReuse={archivePreview || running ? undefined : text => { setDraft(current => [current,text].filter(Boolean).join('\n\n')); composerInput.current?.focus(); }} messages={messages} focusMessageId={searchAnchor?.messageId} timeline={searchAnchor || archivePreview ? [] : timeline}
         running={!archivePreview && !searchAnchor && running} finalMessageId={searchAnchor || archivePreview ? null : finalMessageId}
         runUserId={searchAnchor || archivePreview ? null : runUserId} runId={timelineRunId} answerRef={markReplyRead ? setRenderedReply : undefined}
         more={more} speak={client.nativeSpeech ? speak : undefined} speakingId={speakingId} loadAttachment={loadAttachment}/>
     </div>
   </>;
+  const errorNotice = client.nativeSpeech ? <NativeError detail={error}/> : error;
   if (archivedHit && mobile) return <main className="native-chat" data-testid="remote-chat">
     <header className="native-chat-header">
       <button className="mobile-icon-button" aria-label={t('chat.backToConversations')} onClick={() => {
@@ -1114,7 +1147,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
       <button className={`${remoteButton} shrink-0`} disabled={managing} onClick={() => void restoreConversation(archivedHit.id)}>{t('chat.restoreConversation')}</button>
     </header>
     <div ref={contentScroll} className="native-chat-content">
-      {error && <p role="alert" className="mobile-error">{error} <button onClick={() => { setError(''); refreshRef.current(); }}>{t('common.retry')}</button></p>}
+      {error && <div role="alert" className="mobile-error">{errorNotice} <button onClick={() => { setError(''); refreshRef.current(); }}>{t('common.retry')}</button></div>}
       {opened ? transcript : syncingHistory && <Loader2 className="mx-auto animate-spin text-accent" />}
     </div>
     <p className="native-chat-caption">{t('chat.restoreToContinue')}</p>
@@ -1125,8 +1158,8 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
       data-testid="remote-chat"
     >
       {mobile ? <><MobileChatHeader center={mobile.heading} onMenu={() => setDrawerOpen(true)} onNew={() => void create()} disabled={sending || !connections.length}/>
-        <MobileDialog open={drawerOpen} side title={t('remote.conversation')} onClose={() => setDrawerOpen(false)}><button className="mobile-drawer-new" disabled={sending || !connections.length}
-          onClick={event => void create(event.currentTarget.closest('dialog'))}><SquarePen size={18}/>{t('remote.newChat')}</button>{searchableHistory}
+        {conversationId && client.paired.device.capabilities?.includes('portable-workspace-v1') && client.paired.manifest.capabilities?.includes('portable-workspace-v1') && <PairedChatScope key={conversationId} client={client} id={conversationId} onPin={pinned=>setConversations(items=>items.map(item=>item.id===conversationId?{...item,pinned}:item))}/>}
+        <MobileDialog open={drawerOpen} side title={t('remote.conversation')} onClose={() => setDrawerOpen(false)}>{!historySearchAvailable && newDrawerChat}{searchableHistory}
         {client.conversationManagementAvailable && <>
           <div className="mobile-archive-heading">
             <button className="mobile-add-connection" aria-expanded={archivesOpen} onClick={() => {
@@ -1136,38 +1169,47 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
             {archivesOpen && client.archivedDeletionAvailable && archived.length > 0 &&
               <button className="mobile-icon-button" disabled={managing} aria-label={t('chat.deleteAll')} title={t('chat.deleteAll')} onClick={() => void prepareDeleteArchived()}><Trash2 size={17}/></button>}
           </div>
-          {archivesOpen && <>{error && <p role="alert" className="mobile-error">{error}</p>}
+          {archivesOpen && <>{error && <div role="alert" className="mobile-error">{errorNotice}</div>}
             {client.paired.manifest.capabilities?.includes('chat-archive-search-v1') ?
               <ConversationHistorySearch archived find={findArchivedHistory} onPick={openArchivedHit}>{archiveList}</ConversationHistorySearch> : archiveList}
           </>}
         </>}
-        {client.paired.manifest.capabilities?.includes('chat-tasks-v1') && <button className="mobile-drawer-new" onClick={() => { setDrawerOpen(false); setTasksOpen(true); }}><ClipboardList size={17}/>{t('taskCenter.title')}</button>}
+        <div className="mobile-drawer-tools">{client.paired.manifest.capabilities?.includes('chat-tasks-v1') && <button className="mobile-drawer-new" onClick={() => { setDrawerOpen(false); setTasksOpen(true); }}><ClipboardList size={17}/>{t('taskCenter.title')}</button>}
         {client.nativeSpeech && <button className="mobile-drawer-new" onClick={() => { setDrawerOpen(false); setMeetingOpen(true); }}><Mic size={17}/>{t('remote.meetingNotes')}</button>}
         {client.paired.manifest.capabilities?.includes('chat-schedules-v1') && <button className="mobile-drawer-new" onClick={() => { setDrawerOpen(false); setSchedulesOpen(true); }}><CalendarClock size={17}/>{t('chat.scheduledTasks')}</button>}
-        <div className="mobile-drawer-footer" onClick={() => setDrawerOpen(false)}>{mobile.drawerFooter}</div></MobileDialog>
-        {tasksOpen && <MobileTasks client={client} onClose={() => setTasksOpen(false)} onOpen={id => {
-          setTasksOpen(false); selectConversation(id); pendingSend.current = null; followOutput.current = true;
+        </div><div className="mobile-drawer-footer" onClick={() => setDrawerOpen(false)}>{mobile.drawerFooter}</div></MobileDialog>
+        {(tasksOpen || todayOpen) && <MobileTasks client={client} scheduledToday={todayOpen} onClose={() => {setTasksOpen(false); setTodayOpen(false);}} onOpen={id => {
+          setTasksOpen(false); setTodayOpen(false); selectConversation(id); pendingSend.current = null; followOutput.current = true;
         }}/>}
-        {client.nativeSpeech && <MobileMeeting key={conversationId} open={meetingOpen} speech={client.nativeSpeech} onClose={() => setMeetingOpen(false)}
-          onInsert={text => setDraft(current => [current, text].filter(Boolean).join('\n\n'))}/>}
+        {client.nativeSpeech && <MobileMeeting key={conversationId} draftKey={JSON.stringify([client.paired.manifest.serverId,conversationId])} saveCapture={mobile.saveCapture} readCapturePhoto={mobile.readCapturePhoto} open={meetingOpen} speech={client.nativeSpeech} onClose={() => setMeetingOpen(false)} canInsert={!archivePreview && !sending && !loadingAttachments}
+          onInsert={(text, photos) => {
+            if (draftOwner.current !== conversationId || selectedConversation.current !== conversationId) return t('nativeError.refresh');
+            if (photos.length) {
+              if (client.composerOptionsAvailable === false) return t('remote.attachmentUnsupported', {name: photos[0].originalName});
+              const files = [...attachmentsRef.current, ...photos];
+              if (!remoteAttachmentsFit(files)) return t('remote.attachmentLimit');
+              updateDraftFiles(files); setOptionsOpen(true);
+            }
+            setDraft(current => [current, text].filter(Boolean).join('\n\n'));
+          }}/>}
         {schedulesOpen && <MobileSchedules client={client} conversationId={conversationId} onClose={()=>setSchedulesOpen(false)} ensureChat={async () => {
           const item = await client.rpc<Conversation>('chat.create', {connectionId,modelSelection});
           rememberCreated(item); selectConversation(item.id);
           if (projectView?.selectedId) await projectView.move(item.id, projectView.selectedId);
           return item.id;
         }}/>}
-        <MobileDialog open={!!manageTarget} title={t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')} onClose={() => { if (!managing) setManageTarget(null); }}>{error && <p role="alert" className="mobile-error">{error}</p>}<p>{manageTarget?.item.title || t('remote.newChat')}</p><p className="mobile-section-hint">{t(manageTarget?.action === 'archive' ? 'remote.archiveChatHint' : 'remote.deleteChatHint')}</p><div className="mobile-confirm-actions"><button disabled={managing} onClick={() => setManageTarget(null)}>{t('common.cancel')}</button><button className="mobile-primary" disabled={managing} onClick={() => void manageConversation()}>{t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')}</button></div></MobileDialog>
-        <MobileDialog open={deleteArchivedIds !== null} title={t('chat.deleteAll')} onClose={() => { if (!managing) setDeleteArchivedIds(null); }}><p>{t('chat.archivedConversations')}</p><p className="mobile-section-hint">{t('chat.deleteAllConfirmDesc', { count: deleteArchivedIds?.length ?? 0 })}</p>{error && <p role="alert" className="mobile-error">{error}</p>}<div className="mobile-confirm-actions"><button disabled={managing} onClick={() => setDeleteArchivedIds(null)}>{t('common.cancel')}</button><button className="mobile-primary" disabled={managing || !deleteArchivedIds?.length} onClick={() => void deleteArchived()}>{t('chat.deleteAll')}</button></div></MobileDialog>
+        <MobileDialog open={!!manageTarget} title={t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')} onClose={() => { if (!managing) setManageTarget(null); }}>{error && <div role="alert" className="mobile-error">{errorNotice}</div>}<p>{manageTarget?.item.title || t('remote.newChat')}</p><p className="mobile-section-hint">{t(manageTarget?.action === 'archive' ? 'remote.archiveChatHint' : 'remote.deleteChatHint')}</p><div className="mobile-confirm-actions"><button disabled={managing} onClick={() => setManageTarget(null)}>{t('common.cancel')}</button><button className="mobile-primary" disabled={managing} onClick={() => void manageConversation()}>{t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')}</button></div></MobileDialog>
+        <MobileDialog open={deleteArchivedIds !== null} title={t('chat.deleteAll')} onClose={() => { if (!managing) setDeleteArchivedIds(null); }}><p>{t('chat.archivedConversations')}</p><p className="mobile-section-hint">{t('chat.deleteAllConfirmDesc', { count: deleteArchivedIds?.length ?? 0 })}</p>{error && <div role="alert" className="mobile-error">{errorNotice}</div>}<div className="mobile-confirm-actions"><button disabled={managing} onClick={() => setDeleteArchivedIds(null)}>{t('common.cancel')}</button><button className="mobile-primary" disabled={managing || !deleteArchivedIds?.length} onClick={() => void deleteArchived()}>{t('chat.deleteAll')}</button></div></MobileDialog>
         <MobileDialog open={modelOpen} title={t('remote.model')} onClose={() => setModelOpen(false)}><div className="mobile-model-controls">{providerControls}</div></MobileDialog>
       </> : <>{searchableHistory}{providerControls}</>}
-      <div ref={contentScroll} className={mobile ? 'native-chat-content' : 'contents'} onScroll={mobile ? event => { const view = event.currentTarget; followOutput.current = view.scrollHeight - view.scrollTop - view.clientHeight < 80; } : undefined}>
+      <div ref={contentScroll} className={mobile ? 'native-chat-content' : 'contents'} onScroll={mobile ? event => { const view = event.currentTarget; const gap = view.scrollHeight - view.scrollTop - view.clientHeight; followOutput.current = gap < 80; setAwayFromTail(gap > view.clientHeight); } : undefined}>
       {error && (
-        <p
+        <div
           role="alert"
           className="rounded-xl border border-danger/30 bg-danger/5 p-3 text-sm text-danger"
         >
-          {error}
-        </p>
+          {errorNotice}
+        </div>
       )}
       {loading && <Loader2 className="mx-auto animate-spin text-accent" />}
       {transcript}

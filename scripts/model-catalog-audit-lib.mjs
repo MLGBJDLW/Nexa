@@ -172,6 +172,38 @@ export function googleCatalogMethod(endpoint) {
   return { text: 'generateContent', embedding: 'embedContent' }[endpoint.endpointId.split(':')[0]] ?? null;
 }
 
+/** Mistral publishes file and realtime transcription as separate model capabilities. */
+export function mistralCatalogCapability(endpoint) {
+  const [base, provider, capability] = {
+    'text:mistral': ['https://api.mistral.ai/v1', 'open_ai', 'completion_chat'],
+    'speech_to_text:mistral': ['https://api.mistral.ai/v1', 'mistral', 'audio_transcription'],
+    'speech_to_text:mistral-realtime': ['https://api.mistral.ai/v1/audio/transcriptions/realtime', 'mistral', 'audio_transcription_realtime'],
+    'text_to_speech:mistral': ['https://api.mistral.ai/v1', 'mistral', 'audio_speech'],
+  }[endpoint.endpointId] ?? [];
+  if (endpoint.baseUrl !== base || endpoint.provider !== provider) return null;
+  return capability ?? null;
+}
+
+export function normalizeMistralCatalog(capability, rows) {
+  if (rows.some(row => typeof row?.id !== 'string' || !row.id.trim()
+    || !row.capabilities || typeof row.capabilities !== 'object' || Array.isArray(row.capabilities)
+    || (row.capabilities[capability] !== undefined && typeof row.capabilities[capability] !== 'boolean'))) {
+    throw new Error('invalid_catalog');
+  }
+  return rows.filter(row => row.capabilities[capability] === true).map(row => {
+    const { capabilities, ...model } = row;
+    if (capability !== 'completion_chat') return model;
+    return {
+      ...model,
+      context_length: model.max_context_length,
+      capabilities: {
+        ...(typeof capabilities.vision === 'boolean' ? { vision: capabilities.vision } : {}),
+        ...(typeof capabilities.function_calling === 'boolean' ? { toolCalling: capabilities.function_calling } : {}),
+      },
+    };
+  });
+}
+
 // SiliconFlow returns ordinary model IDs. The authenticated query identifies the operation.
 export function siliconFlowCatalogSubtype(endpoint) {
   const [surface, preset] = endpoint.endpointId.split(':');
@@ -185,9 +217,9 @@ export function siliconFlowCatalogSubtype(endpoint) {
 }
 
 /** Untyped OpenAI-compatible /models inventories do not identify operations. */
-export function supportsCatalogOperation(endpoint, knownOperationPath) {
+export function supportsCatalogOperation(endpoint, operationSpecific) {
   const surface = endpoint.endpointId.split(':')[0];
-  if (surface === 'text' || knownOperationPath) return true;
+  if (surface === 'text' || operationSpecific) return true;
   if (endpoint.endpointId === 'embedding:baidu-qianfan' && endpoint.baseUrl === 'https://qianfan.baidubce.com/v2') return true;
   return surface === 'embedding' && endpoint.provider === 'google'
     && endpoint.baseUrl?.includes('generativelanguage.googleapis.com');

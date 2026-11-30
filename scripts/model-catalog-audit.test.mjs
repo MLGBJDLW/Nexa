@@ -4,11 +4,13 @@ import {
   compareCatalogInventory,
   fetchCatalogPages,
   googleCatalogMethod,
+  mistralCatalogCapability,
   supportsCatalogOperation,
   driftDetected,
   normalizeCatalogModel,
   normalizeDiscoveredModel,
   normalizeGoogleCatalog,
+  normalizeMistralCatalog,
   siliconFlowCatalogSubtype,
   summarizeSpeechInventory,
   summarizeTranscriptionInventory,
@@ -36,7 +38,35 @@ assert.deepEqual(changed.lifecycleChanged, [{ id: 'model-a', curated: 'active', 
 assert.equal(changed.regionChanged.length, 1);
 assert.equal(driftDetected(changed), true);
 
-const isolated = compareEndpointModels(endpoint, [{ id: 'tenant-b-only-model' }]);
+const mistralBase = 'https://api.mistral.ai/v1';
+const mistralRows = [
+  { id: 'voxtral-chat', max_context_length: 128000, capabilities: { completion_chat: true, function_calling: true, vision: false } },
+  { id: 'voxtral-file', capabilities: { audio_transcription: true } },
+  { id: 'voxtral-realtime', capabilities: { audio_transcription_realtime: true } },
+  { id: 'voxtral-speech', capabilities: { audio_speech: true } },
+];
+for (const [id, baseUrl, provider, expected] of [
+  ['text:mistral', mistralBase, 'open_ai', 'voxtral-chat'],
+  ['speech_to_text:mistral', mistralBase, 'mistral', 'voxtral-file'],
+  ['speech_to_text:mistral-realtime', mistralBase + '/audio/transcriptions/realtime', 'mistral', 'voxtral-realtime'],
+  ['text_to_speech:mistral', mistralBase, 'mistral', 'voxtral-speech'],
+]) {
+  const scope = { endpointId: id, baseUrl, provider };
+  const operation = mistralCatalogCapability(scope);
+  const rows = normalizeMistralCatalog(operation, mistralRows);
+  assert.deepEqual(rows.map(row => row.id), [expected]);
+  assert.deepEqual(compareCatalogInventory({ ...scope, operationSpecific: true, models: [] }, rows).newIds, [expected]);
+  assert.equal(mistralCatalogCapability({ ...scope, baseUrl: 'https://example.org/v1' }), null);
+  if (id === 'text:mistral') {
+    const model = normalizeDiscoveredModel(id, rows[0]);
+    assert.deepEqual(model.limits, { contextTokens: 128000 });
+    assert.deepEqual(model.capabilities, { vision: false, toolCalling: true });
+  }
+}
+assert.equal(mistralCatalogCapability({ endpointId: 'text_to_speech:mistral-realtime', provider: 'mistral', baseUrl: mistralBase }), null);
+assert.throws(() => normalizeMistralCatalog('audio_speech', [{ id: 'unknown' }]), /invalid_catalog/);
+assert.throws(() => normalizeMistralCatalog('completion_chat', [{ id: 'unknown', capabilities: { completion_chat: 'false' } }]), /invalid_catalog/);
+
 const announced = compareEndpointModels(endpoint, [{ id: 'model-a', expiration_date: '2026-11-18' }]);
 assert.deepEqual(announced.lifecycleChanged, [{ id:'model-a', curated:'active', discovered:'deprecated' }]);
 assert.deepEqual(announced.expirationChanged, [{ id:'model-a', curated:null, discovered:'2026-11-18' }]);
@@ -58,6 +88,7 @@ assert.deepEqual(directDeepSeek.limits, { contextTokens: 1_048_576, maxOutputTok
 assert.deepEqual(directDeepSeek.capabilities.reasoning, { effortLevels: ['high', 'low', 'max'], defaultEffort: 'high' });
 assert.deepEqual(normalizeDiscoveredModel('text:openrouter', nativeDeepSeek).limits, {});
 assert.equal(normalizeDiscoveredModel('text:openrouter', nativeDeepSeek).capabilities.reasoning, undefined);
+const isolated = compareEndpointModels(endpoint, [{ id: 'tenant-b-only-model' }]);
 assert.deepEqual(isolated.newIds, ['tenant-b-only-model']);
 assert.deepEqual(isolated.missingIds, ['model-a']);
 assert.equal(isolated.capabilityChanged.length, 0);

@@ -7,7 +7,6 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
@@ -21,7 +20,7 @@ use super::reasoning_profile::{
 };
 use super::transport::{shared_http_transport, HttpTransport};
 use super::{
-    next_stream_item_with_idle_timeout, send_stream_start_request, serialized_json_body,
+    send_stream_start_request, serialized_json_body,
     streaming::{parse_sse_events_with_idle_timeout, SseReplayCapture},
     with_request_timeout, CompletionRequest, CompletionResponse, ContentPart, FinishReason,
     LlmProvider, Message, ProviderConfig, ProviderHostedToolEvent, ProviderHostedToolKind,
@@ -37,6 +36,8 @@ use std::sync::Arc;
 mod responses_input;
 use responses_input::responses_input_items;
 mod model_discovery;
+mod responses_stream;
+use responses_stream::parse_responses_sse_stream;
 
 #[cfg(test)]
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
@@ -1559,21 +1560,16 @@ fn build_responses_request_with_tools(
             body["reasoning"] = serde_json::to_value(reasoning)?;
         }
     } else if dialect == super::native_search::NativeSearchDialect::DeepSeekResponses {
-        let effort = if request.reasoning_enabled == Some(false)
-            || request.reasoning_effort == Some(ReasoningEffort::None)
-        {
-            Some("none")
+        let effort = if request.reasoning_enabled == Some(false) {
+            Some(ReasoningEffort::None)
         } else {
-            match request.reasoning_effort.as_ref() {
-                Some(ReasoningEffort::Minimal | ReasoningEffort::Low) => Some("low"),
-                Some(ReasoningEffort::Medium | ReasoningEffort::High | ReasoningEffort::XHigh) => {
-                    Some("high")
-                }
-                Some(ReasoningEffort::Max | ReasoningEffort::Ultra) => Some("max"),
-                Some(ReasoningEffort::None) => Some("none"),
-                None if request.reasoning_enabled == Some(true) => Some("high"),
-                None => None,
-            }
+            request
+                .reasoning_effort
+                .as_ref()
+                .map(ReasoningEffort::deepseek_level)
+                .or_else(|| {
+                    (request.reasoning_enabled == Some(true)).then_some(ReasoningEffort::High)
+                })
         };
         if let Some(effort) = effort {
             body["reasoning"] = serde_json::json!({ "effort": effort });
@@ -2995,129 +2991,6 @@ fn project_responses_stream_event(
     }
 }
 
-fn drain_responses_sse_lines(buffer: &mut Vec<u8>) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut start = 0usize;
-    while let Some(relative_newline) = buffer[start..].iter().position(|byte| *byte == b'\n') {
-        let newline = start + relative_newline;
-        let mut bytes = &buffer[start..newline];
-        if bytes.ends_with(b"\r") {
-            bytes = &bytes[..bytes.len().saturating_sub(1)];
-        }
-        lines.push(String::from_utf8_lossy(bytes).into_owned());
-        start = newline + 1;
-    }
-    if start > 0 {
-        buffer.drain(..start);
-    }
-    lines
-}
-
-async fn dispatch_responses_sse_data(
-    data_lines: &mut Vec<String>,
-    tx: &mpsc::Sender<ProviderStreamEvent>,
-    projection: &mut ResponsesAssembler,
-    dialect: super::native_search::NativeSearchDialect,
-    capability: crate::model_catalog::NativeWebSearchCapability,
-) -> Result<bool, CoreError> {
-    if data_lines.is_empty() {
-        return Ok(false);
-    }
-    let data = data_lines.join("\n");
-    data_lines.clear();
-    let data = data.trim();
-    if data == "[DONE]" {
-        return if projection.terminal_seen {
-            Ok(true)
-        } else {
-            Err(CoreError::StreamIncomplete(
-                "Responses stream ended before a terminal response event".to_string(),
-            ))
-        };
-    }
-    let value = serde_json::from_str::<serde_json::Value>(data)
-        .map_err(|error| CoreError::Llm(format!("Responses SSE JSON parse error: {error}")))?;
-    let events = project_responses_stream_event(value, projection, dialect, capability)?;
-    for event in events {
-        if tx.send(event).await.is_err() {
-            return Ok(true);
-        }
-    }
-    Ok(projection.terminal_seen)
-}
-
-async fn parse_responses_sse_stream(
-    response: reqwest::Response,
-    tx: mpsc::Sender<ProviderStreamEvent>,
-    dialect: super::native_search::NativeSearchDialect,
-    capability: crate::model_catalog::NativeWebSearchCapability,
-    stream_idle_timeout: Duration,
-    mut projection: ResponsesAssembler,
-) -> Result<(), CoreError> {
-    let mut byte_stream = response.bytes_stream();
-    let mut buffer = Vec::new();
-    let mut data_lines = Vec::new();
-
-    while let Some(chunk_result) = next_stream_item_with_idle_timeout(
-        &mut byte_stream,
-        stream_idle_timeout,
-        "Responses SSE stream",
-    )
-    .await?
-    {
-        let chunk = chunk_result.map_err(|error| {
-            let message = super::transport::describe_http_error(&error);
-            if super::transport::is_retriable_http_error(&error) {
-                CoreError::TransientLlm(format!("Responses stream interrupted: {message}"))
-            } else {
-                CoreError::Llm(format!("Responses stream read error: {message}"))
-            }
-        })?;
-        buffer.extend_from_slice(&chunk);
-        for line in drain_responses_sse_lines(&mut buffer) {
-            if line.is_empty() {
-                if dispatch_responses_sse_data(
-                    &mut data_lines,
-                    &tx,
-                    &mut projection,
-                    dialect,
-                    capability,
-                )
-                .await?
-                {
-                    return Ok(());
-                }
-                continue;
-            }
-            if let Some(data) = line
-                .strip_prefix("data: ")
-                .or_else(|| line.strip_prefix("data:"))
-            {
-                data_lines.push(data.to_string());
-            }
-        }
-    }
-
-    if !buffer.is_empty() {
-        let line = String::from_utf8_lossy(&buffer);
-        if let Some(data) = line
-            .strip_prefix("data: ")
-            .or_else(|| line.strip_prefix("data:"))
-        {
-            data_lines.push(data.to_string());
-        }
-    }
-    if dispatch_responses_sse_data(&mut data_lines, &tx, &mut projection, dialect, capability)
-        .await?
-        || projection.terminal_seen
-    {
-        return Ok(());
-    }
-    Err(CoreError::StreamIncomplete(
-        "Responses stream ended without a terminal response event".to_string(),
-    ))
-}
-
 // ---------------------------------------------------------------------------
 // Provider
 // ---------------------------------------------------------------------------
@@ -4145,6 +4018,7 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     };
+    use std::time::Duration;
 
     use super::*;
 
@@ -5277,6 +5151,86 @@ mod tests {
         assert_eq!(private_body["stop"], serde_json::json!(["stop"]));
         assert_eq!(private_body["parallel_tool_calls"], true);
         assert!(private_body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn xing_preview_uses_the_beijing_chat_contract() {
+        const MODEL: &str = "Xing/Xing4.1-Preview";
+        let mut request = endpoint_reasoning_request(MODEL);
+        request.tools = Some(vec![ToolDefinition {
+            name: "read_file".into(),
+            description: "Read a file".into(),
+            parameters: serde_json::json!({"type":"object","properties":{}}),
+        }]);
+        for (provider, base, beijing) in [
+            (
+                ProviderType::AlibabaModelStudio,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                true,
+            ),
+            (
+                ProviderType::AlibabaModelStudio,
+                "https://workspace123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                true,
+            ),
+            (
+                ProviderType::AlibabaModelStudio,
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                false,
+            ),
+            (
+                ProviderType::Qwen,
+                "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                false,
+            ),
+        ] {
+            let config = endpoint_config(provider, base);
+            let preset = crate::provider_catalog::find_provider_preset(
+                crate::provider_registry::canonical_provider_key(provider),
+                Some(base),
+            )
+            .unwrap();
+            let model = preset.models.iter().find(|model| model.id == MODEL);
+            assert_eq!(model.is_some(), beijing);
+            if let Some(model) = model {
+                assert_eq!(model.context_tokens, Some(1_048_576));
+                assert_eq!(model.max_output_tokens, Some(131_072));
+                assert_eq!(model.supports_tools, Some(true));
+                assert_eq!(model.supports_structured_output, Some(true));
+                assert_eq!(model.recommended, Some(false));
+            }
+            for enabled in [None, Some(false), Some(true)] {
+                request.reasoning_enabled = enabled;
+                request.reasoning_effort = None;
+                request.thinking_budget = None;
+                if enabled == Some(true) {
+                    request.reasoning_effort = Some(ReasoningEffort::High);
+                    request.thinking_budget = Some(2048);
+                }
+                let body = serde_json::to_value(build_request_body_with_config(
+                    &request,
+                    true,
+                    Some(&config),
+                ))
+                .unwrap();
+                assert_eq!(body["model"], MODEL);
+                assert_eq!(body["tools"][0]["function"]["name"], "read_file");
+                assert_eq!(body["stream_options"]["include_usage"], true);
+                assert_eq!(
+                    body["enable_thinking"].as_bool(),
+                    beijing.then_some(enabled != Some(false))
+                );
+                for field in [
+                    "thinking_budget",
+                    "reasoning_effort",
+                    "preserve_thinking",
+                    "tool_stream",
+                    "enable_search",
+                ] {
+                    assert!(body.get(field).is_none(), "{base}: {field}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -8282,6 +8236,105 @@ data: [DONE]
 
         assert_eq!(body["thinking"]["type"], "enabled");
         assert_eq!(body["reasoning_effort"], "max");
+    }
+
+    #[test]
+    fn siliconflow_flash_and_xing_keep_their_own_request_controls() {
+        let base = "https://api.siliconflow.cn/v1";
+        let config = endpoint_config(ProviderType::SiliconFlow, base);
+        let mut request = endpoint_reasoning_request("deepseek-ai/DeepSeek-V4-Flash");
+        request.thinking_budget = Some(4096);
+        for (effort, expected) in [
+            (ReasoningEffort::Low, "high"),
+            (ReasoningEffort::Medium, "high"),
+            (ReasoningEffort::XHigh, "max"),
+            (ReasoningEffort::Max, "max"),
+        ] {
+            request.reasoning_effort = Some(effort);
+            let body = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&config),
+            ))
+            .unwrap();
+            assert_eq!(body["reasoning_effort"], expected);
+            assert_eq!(body["enable_thinking"], true);
+            assert!(body.get("thinking_budget").is_none());
+        }
+        request.reasoning_enabled = Some(false);
+        let disabled = serde_json::to_value(build_request_body_with_config(
+            &request,
+            true,
+            Some(&config),
+        ))
+        .unwrap();
+        assert_eq!(disabled["enable_thinking"], false);
+        assert!(disabled.get("reasoning_effort").is_none());
+
+        request.reasoning_enabled = Some(true);
+        for (id, base) in [
+            ("XingChenAGI/Xing4.1-Preview", base),
+            ("deepseek-ai/DeepSeek-V4.1-Flash", base),
+            ("deepseek-ai/DeepSeek-V4-Flash", "https://example.org/v1"),
+        ] {
+            request.model = id.into();
+            let config = endpoint_config(ProviderType::SiliconFlow, base);
+            let body = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&config),
+            ))
+            .unwrap();
+            for field in ["enable_thinking", "reasoning_effort", "thinking_budget"] {
+                assert!(body.get(field).is_none(), "{base}/{id} sent {field}");
+            }
+        }
+    }
+
+    #[test]
+    fn direct_deepseek_effort_aliases_match_in_chat_and_responses() {
+        let config = endpoint_config(ProviderType::DeepSeek, "https://api.deepseek.com");
+        let mut request = endpoint_reasoning_request("deepseek-flash");
+        request.provider_type = Some(ProviderType::DeepSeek);
+        request.reasoning_enabled = None;
+        request.thinking_budget = None;
+        for (effort, expected) in [
+            (ReasoningEffort::Minimal, "low"),
+            (ReasoningEffort::Medium, "high"),
+            (ReasoningEffort::XHigh, "high"),
+            (ReasoningEffort::Ultra, "max"),
+            (ReasoningEffort::None, "none"),
+        ] {
+            request.reasoning_effort = Some(effort);
+            let chat = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&config),
+            ))
+            .unwrap();
+            let responses = build_generic_responses_request(
+                &request,
+                super::super::native_search::NativeSearchDialect::DeepSeekResponses,
+            )
+            .unwrap();
+            assert_eq!(responses["reasoning"]["effort"], expected);
+            if expected == "none" {
+                assert_eq!(chat["thinking"]["type"], "disabled");
+                assert!(chat.get("reasoning_effort").is_none());
+            } else {
+                assert_eq!(chat["thinking"]["type"], "enabled");
+                assert_eq!(chat["reasoning_effort"], expected);
+            }
+        }
+        request.reasoning_effort = None;
+        let chat = serde_json::to_value(build_request_body_with_config(
+            &request,
+            true,
+            Some(&config),
+        ))
+        .unwrap();
+        assert_eq!(chat["thinking"]["type"], "enabled");
+        assert_eq!(chat["reasoning_effort"], "high");
     }
 
     #[test]

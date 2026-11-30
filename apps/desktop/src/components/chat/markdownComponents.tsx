@@ -172,7 +172,7 @@ function decodeCitationTarget(value: string): string {
 /** Route web links through Nexa Browser, or render local/citation references. */
 function MarkdownLink({ href, children, ...rest }: ComponentPropsWithoutRef<'a'>) {
   const citationCtx = useContext(CitationContext);
-  const { openFilePreview, openWebLink, remote } = useFilePreview();
+  const { openFilePreview, openWebLink, remote, pocketOriginals } = useFilePreview();
 
   // Detect citation links: href="cite:CHUNK_ID"
   if (href && href.startsWith('cite:')) {
@@ -203,14 +203,16 @@ function MarkdownLink({ href, children, ...rest }: ComponentPropsWithoutRef<'a'>
     );
   }
 
-  // File reference: open in default app
-  if (href && href.startsWith('file:')) {
+  // Private originals can only open through the phone that holds the pack.
+  const pocket = href?.startsWith('pocket://');
+  if (pocket && !pocketOriginals) return <span>{children}</span>;
+  if (href && (href.startsWith('file:') || pocket)) {
     const { path: filePath, position } = fileLinkTarget(href);
     return (
       <button
         type="button"
         onClick={() => {
-          if (position || remote || canPreviewInApp(filePath)) {
+          if (pocket || position || remote || canPreviewInApp(filePath)) {
             openFilePreview(filePath, position);
           } else {
             openFileInDefaultApp(filePath);
@@ -1130,12 +1132,17 @@ function rehypeWindowsFileReferences() {
 
 /** Pre-built rehype plugin list for ReactMarkdown */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const rehypePlugins: any[] = [
+const buildRehypePlugins = (schema: typeof sanitizeSchema): any[] => [
   rehypeRaw,
   rehypeWindowsFileReferences,
-  [rehypeSanitize, sanitizeSchema],
+  [rehypeSanitize, schema],
   [rehypeKatex, { throwOnError: false, strict: 'ignore', trust: false, output: 'htmlAndMathml', maxExpand: 1000 }],
 ];
+export const rehypePlugins = buildRehypePlugins(sanitizeSchema);
+export const pocketRehypePlugins = buildRehypePlugins({
+  ...sanitizeSchema,
+  protocols: { ...sanitizeSchema.protocols, href: [...sanitizeSchema.protocols.href, 'pocket'] },
+});
 
 /** Shared markdown component map for ReactMarkdown */
 export const markdownComponents: Record<string, React.ComponentType<ComponentPropsWithoutRef<any>>> = {

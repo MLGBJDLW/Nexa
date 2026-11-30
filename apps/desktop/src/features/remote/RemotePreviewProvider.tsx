@@ -1,3 +1,4 @@
+import { NativeError, nativeErrorDetail } from './nativeError';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Download, Loader2, X } from 'lucide-react';
 import { FilePreviewContext } from '../preview/filePreviewContext';
@@ -25,7 +26,7 @@ function TextPassage({ content, start, end }: { content: string; start: number; 
   </>;
 }
 
-export function RemotePreviewProvider({ client, children }: { client: RemoteChatClient; children: ReactNode }) {
+export function RemotePreviewProvider({ client, children, pocketOriginals = false }: { client: RemoteChatClient; children: ReactNode; pocketOriginals?: boolean }) {
   const { t } = useTranslation();
   const [path, setPath] = useState('');
   const [preview, setPreview] = useState<FilePreview | null>(null);
@@ -35,6 +36,15 @@ export function RemotePreviewProvider({ client, children }: { client: RemoteChat
   const [evidenceRef, setEvidenceRef] = useState<EvidenceRef | null>(null);
   const [previewLocation, setPreviewLocation] = useState<PreviewLocation | null>(null);
   const generation = useRef(0);
+  const activePath = useRef('');
+  const closePreview = useCallback(() => {
+    generation.current++; activePath.current = '';
+    setPath(''); setPreview(null); setMedia(''); setError(''); setLoading(false); setPreviewLocation(null); setEvidenceRef(null);
+  }, []);
+  useEffect(() => pocketOriginals ? client.subscribe(({event}) => {
+    if (event === 'privacy:revoked' || (event === 'mobile:pocket-changed' && activePath.current.startsWith('pocket://'))) closePreview();
+  }) : undefined, [client, closePreview, pocketOriginals]);
+  useEffect(() => () => { generation.current++; }, []);
   const labels = useMemo(() => createPreviewLabels(t), [t]);
   const resolveFileUrl = useCallback((path: string) => client.rpc<string>('files.data', { path }), [client]);
   const createHtmlPreview = useCallback(async (html: string) => {
@@ -47,7 +57,9 @@ export function RemotePreviewProvider({ client, children }: { client: RemoteChat
     try { if (/^https?:$/.test(new URL(url).protocol)) window.open(url, '_blank', 'noopener,noreferrer'); } catch { /* Unsupported protocols never execute. */ }
   }, []);
   const openFilePreview = useCallback((path: string, position?: PreviewLocation) => {
+    if (path.startsWith('pocket://') && !pocketOriginals) return;
     const mine = ++generation.current;
+    activePath.current = path;
     setPath(path); setPreview(null); setMedia(''); setError(''); setLoading(true);
     const params = { path, ...(position?.expectedHash ? { verifyContentHash: true } : {}) };
     const locator = position?.locator;
@@ -60,6 +72,7 @@ export function RemotePreviewProvider({ client, children }: { client: RemoteChat
     void request.then(async next => {
       if (mine !== generation.current) return;
       const changed = Boolean(position?.expectedHash && position.expectedHash !== next.hash);
+      if (path.startsWith('pocket://') && (next.path !== path || changed)) throw new Error('The offline original was revoked.');
       if (changed) next.warning = t('citation.fileChanged');
       setPreviewLocation(changed ? null : position ?? null);
       setPreview(next);
@@ -67,7 +80,7 @@ export function RemotePreviewProvider({ client, children }: { client: RemoteChat
       if (['image', 'audio', 'video'].includes(next.kind) || (next.extension === '.pdf' && !anchoredPdf)) {
         const data = !changed && position?.expectedHash
           ? await client.rpc<string>('files.data', { path: next.path, expectedHash: position.expectedHash }).catch(error => {
-            if (!String(error).includes('expectedHash')) throw error;
+            if (path.startsWith('pocket://') || !String(error).includes('expectedHash')) throw error;
             if (mine === generation.current) {
               setPreviewLocation(null);
               setPreview({ ...next, warning: t('citation.previewLocationMissing') });
@@ -76,14 +89,14 @@ export function RemotePreviewProvider({ client, children }: { client: RemoteChat
           }) : await resolveFileUrl(next.path);
         if (mine === generation.current) setMedia(data);
       }
-    }).catch(error => { if (mine === generation.current) setError(error instanceof Error ? error.message : String(error)); })
+    }).catch(error => { if (mine === generation.current) setError(nativeErrorDetail(error)); })
       .finally(() => { if (mine === generation.current) setLoading(false); });
-  }, [client, resolveFileUrl, t]);
-  const context = useMemo(() => ({ openFilePreview, openWebLink, createHtmlPreview, resolveFileUrl, remote:true, openEvidence: setEvidenceRef,
+  }, [client, resolveFileUrl, t, pocketOriginals]);
+  const context = useMemo(() => ({ openFilePreview, openWebLink, createHtmlPreview, resolveFileUrl, remote:true, pocketOriginals, openEvidence: setEvidenceRef,
     loadEvidence:(chunkId: string, reference?: EvidenceRef) => client.rpc<Awaited<ReturnType<typeof getEvidenceCard>>>('evidence.get', { chunkId, reference }),
     loadEvidenceContext:(reference: EvidenceRef) => client.rpc<EvidenceContext>('evidence.context', { reference }),
     loadDocumentOutline:(reference: EvidenceRef, afterIndex?: number | null) => client.rpc<DocumentOutline>('evidence.outline', { reference, afterIndex }),
-  }), [client, openFilePreview, openWebLink, createHtmlPreview, resolveFileUrl]);
+  }), [client, openFilePreview, openWebLink, createHtmlPreview, resolveFileUrl, pocketOriginals]);
   async function download() {
     if (!preview) return;
     try {
@@ -92,19 +105,20 @@ export function RemotePreviewProvider({ client, children }: { client: RemoteChat
       const blob = await (await fetch(data)).blob(); const url = URL.createObjectURL(blob);
       const link = document.createElement('a'); link.href = url; link.download = preview.displayName; link.click();
       setTimeout(() => URL.revokeObjectURL(url), 30_000);
-    } catch (error) { setError(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { setError(nativeErrorDetail(error)); }
   }
   return <FilePreviewContext.Provider value={context}>{children}
     {path && <div className="fixed inset-0 z-50 flex flex-col bg-surface-0" role="dialog" aria-modal="true" aria-label={t('preview.title')}>
       <header className="flex shrink-0 items-center gap-2 border-b border-border p-3"><strong className="min-w-0 flex-1 truncate text-sm">{preview?.displayName || path}</strong>
-        <button className={remoteButton} onClick={() => void download()} disabled={!preview} aria-label={t('remote.download')}><Download size={16} /></button>
-        <button className={remoteButton} autoFocus onClick={() => { generation.current++; setPath(''); }} aria-label={t('common.close')}><X size={18} /></button>
+        {!path.startsWith('pocket://') && <button className={remoteButton} onClick={() => void download()} disabled={!preview} aria-label={t('remote.download')}><Download size={16} /></button>}
+        <button data-android-dismiss className={remoteButton} autoFocus onClick={closePreview} aria-label={t('common.close')}><X size={18} /></button>
       </header>
       <div className="min-h-0 flex-1 overflow-auto p-4">
-        {loading && <Loader2 className="animate-spin" />}{error && <p role="alert" className="mb-4 text-sm text-danger">{error}</p>}
+        {loading && <Loader2 className="animate-spin" />}{error && <div role="alert" className="mb-4 text-sm text-danger">{client.nativeSpeech ? <NativeError detail={error}/> : error}</div>}
         {preview?.warning && <p className="mb-3 text-xs text-text-secondary">{preview.warning}</p>}
         {preview && (preview.content != null && previewLocation?.locator?.kind === 'text'
           ? <TextPassage content={preview.content} start={previewLocation.locator.lineStart - (preview.firstLine ?? 1) + 1} end={previewLocation.locator.lineEnd - (preview.firstLine ?? 1) + 1} />
+          : path.startsWith('pocket://') && preview.content != null ? <pre className="whitespace-pre-wrap break-words text-xs">{preview.content}</pre>
           : ['.html', '.htm'].includes(preview.extension) && preview.content != null ? <HtmlPreviewFrame source={preview.content} />
           : preview.kind === 'image' && media ? <img src={media} alt={preview.displayName} className="mx-auto max-h-full max-w-full object-contain" />
           : preview.kind === 'audio' && media ? <audio src={media} controls onLoadedMetadata={(event) => { if (previewLocation?.locator?.kind === 'media') event.currentTarget.currentTime = previewLocation.locator.startMs / 1000; }} className="w-full" />

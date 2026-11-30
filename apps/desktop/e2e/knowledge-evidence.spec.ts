@@ -167,6 +167,16 @@ test('direct file links open the original path and pass a hash-bound line range'
   }));
 });
 
+test('offline citations only open in the phone preview that owns their private address', async ({page}) => {
+  const link=page.getByRole('button',{name:'Offline field report'});
+  await page.goto('/e2e/fixtures/knowledge-evidence.html?mode=file-links');
+  await expect(page.getByText('Offline field report')).toBeVisible();
+  await expect(link).toHaveCount(0);
+  await page.goto('/e2e/fixtures/knowledge-evidence.html?mode=file-links&pocket');
+  await link.click();
+  await expect(page.getByTestId('file-link-target')).toHaveText(JSON.stringify({path:'pocket://9ca477bd-8cc8-42b9-b345-cd8cb7145a96/Field Report.txt'}));
+});
+
 test('structured PDF preview highlights only the cited extracted lines', async ({ page }) => {
   await page.goto('/e2e/fixtures/knowledge-evidence.html?mode=pdf-lines');
   const selected = page.locator('[data-evidence-anchor="true"]');

@@ -14,7 +14,7 @@ export class LocalClient implements RemoteChatClient {
   readonly nativeSpeech = phoneSpeech;
   readonly voiceAvailable = false;
   readonly extendedModesAvailable = false;
-  readonly imagesOnly = true;
+  readonly imagesOnly = false;
   readonly createHtmlPreview = createNativeHtmlPreview;
   readonly exportFile = (path: string) => invoke('mobile_files', { action: 'share', relativePath: path });
   readonly approvalModeAvailable = true;
@@ -34,6 +34,8 @@ export class LocalClient implements RemoteChatClient {
       listen<{ conversationId: string; event: AgentRunEvent }>('mobile:run', ({ payload }) => this.emit({ event:'agent://run-event',payload:{ conversationId:payload.conversationId,runEvent:payload.event } })),
       listen('mobile:conversations', ({ payload }) => this.emit({ event:'conversations:changed',payload })),
       listen('mobile:refresh', () => this.emit({ event:'connection:resync',payload:{} })),
+      listen('privacy:revoked', () => this.emit({event:'privacy:revoked',payload:{}})),
+      listen('mobile:pocket-changed', () => this.emit({event:'mobile:pocket-changed',payload:{}})),
       listen('mobile:connections', () => { this.models.invalidate(); this.emit({event:'connections:changed',payload:{}}); }),
     ]);
     if (this.closed) subscriptions.forEach(off => off()); else this.unlisteners = subscriptions;
@@ -77,8 +79,9 @@ export class LocalClient implements RemoteChatClient {
       }
       case 'chat.resume':
         return local('events',{conversationId:params.conversationId,runId:params.runId,afterSequence:params.afterSequence,durableHighWater:params.durableHighWater});
-      case 'approvals.respond': return local('approve',{requestId:params.requestId,allow:params.decision === 'allow_once'});
-      case 'interactions.list': return [];
+      case 'approvals.respond': return local('approve',{requestId:params.requestId,decision:params.decision});
+      case 'interactions.list': return local('interactions', params);
+      case 'interactions.respond': return local('respondInteraction', params.input);
       default: throw new Error(`This operation is unavailable on the phone: ${method}`);
     }
   }

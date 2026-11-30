@@ -57,6 +57,8 @@ pub fn prefers_internal_preview(path: &Path) -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct PreviewBuildOptions {
     pub asset_cache_dir: Option<PathBuf>,
+    /// Return supported embedded images with an authorized document snapshot.
+    pub inline_embedded_images: bool,
     pub focus_slide: Option<u32>,
 }
 

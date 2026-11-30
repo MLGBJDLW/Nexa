@@ -21,6 +21,7 @@ import { Badge } from './ui/Badge';
 import { Tooltip } from './ui/Tooltip';
 import { useTranslation } from '../i18n';
 import { openFileInDefaultApp, showInFileExplorer } from '../lib/api';
+import { CollectEvidence } from '../features/knowledge/CollectEvidence';
 import { canPreviewInApp, useFilePreview } from '../features/preview';
 import { VideoPreviewModal } from './media/VideoPreviewModal';
 import { isWebUrl, sourceBasename, sourceDirectory, sourceKindLabel } from '../lib/sourceDisplay';
@@ -144,7 +145,7 @@ export function EvidenceCardComponent({
   const [expanded, setExpanded] = useState(false);
   const [videoPreviewPath, setVideoPreviewPath] = useState<string | null>(null);
   const { t } = useTranslation();
-  const { openFilePreview, openWebLink, openEvidence } = useFilePreview();
+  const { remote, openFilePreview, openWebLink, openEvidence } = useFilePreview();
 
   const previewText = card.snippet || card.content;
   const needsTruncation = previewText.length > TRUNCATE_LENGTH;
@@ -342,6 +343,7 @@ export function EvidenceCardComponent({
             </Tooltip>
           )}
 
+          {!remote && card.evidenceRef && <CollectEvidence reference={card.evidenceRef}/>}
           {onAskAbout && (
             <Tooltip content={t('chat.askAboutThis')}>
               <button

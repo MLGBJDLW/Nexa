@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState, useEffect, useMemo, useRef, type CSSProperties } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { motion, useReducedMotion } from 'framer-motion';
-import { Search, FolderOpen, MessageCircle, Settings, Brain, BotMessageSquare, ClipboardList, Workflow, CalendarClock, Download, AlertCircle, RefreshCw, Radio, Command } from 'lucide-react';
+import { Search, FolderOpen, MessageCircle, Settings, Brain, BotMessageSquare, ClipboardList, Workflow, Library, Download, AlertCircle, RefreshCw, Radio, Command } from 'lucide-react';
 import {
   DndContext,
   PointerSensor,
@@ -54,7 +54,7 @@ const NAV_ORDER_KEY = 'sidebar-nav-order';
 const LAST_ROUTE_KEY = 'last-route';
 const INSTANT_TRANSITION = { duration: 0 };
 const WALLPAPER_ADAPTED_PAGE_ROUTES = ['/settings', '/tasks', '/workflows'] as const;
-const UNIFIED_READING_CANVAS_ROUTES = ['/', '/sources', '/knowledge'] as const;
+const UNIFIED_READING_CANVAS_ROUTES = ['/', '/sources', '/knowledge', '/collections'] as const;
 
 type NavItem = { to: string; labelKey: TranslationKey; icon: typeof Search };
 
@@ -66,7 +66,7 @@ const CANONICAL_NAV_ITEMS: NavItem[] = [
   { to: '/chat', labelKey: 'nav.chat', icon: MessageCircle },
   { to: '/tasks', labelKey: 'nav.tasks', icon: ClipboardList },
   { to: '/workflows', labelKey: 'nav.workflows', icon: Workflow },
-  { to: '/workflows?tab=automations', labelKey: 'nav.schedules', icon: CalendarClock },
+  { to: '/collections', labelKey: 'evidence.collections', icon: Library },
 ];
 
 function loadOrderedNavItems(): NavItem[] {
@@ -135,14 +135,14 @@ function SortableNavItem({ item, label, isCurrentPage, shouldReduceMotion }: Sor
   };
 
   return (
-    <div ref={setNodeRef} style={style} {...attributes} {...listeners} className="mx-auto w-10">
+    <div ref={setNodeRef} style={style} {...attributes} {...listeners} className="mx-auto w-10 lg:w-full">
       <Tooltip content={label} side="right" delay={180}>
         <Link
           to={item.to}
           aria-label={label}
           aria-current={isCurrentPage ? 'page' : undefined}
           className={
-            `relative flex h-10 w-10 items-center justify-center rounded-md text-sm transition-colors duration-fast ease-out
+            `relative flex h-10 w-10 items-center justify-center rounded-md text-sm lg:w-full lg:justify-start lg:gap-2 lg:px-3 transition-colors duration-fast ease-out
             ${isCurrentPage
               ? 'bg-accent-subtle text-accent-hover'
               : 'text-text-secondary hover:bg-surface-2 hover:text-text-primary'
@@ -157,6 +157,7 @@ function SortableNavItem({ item, label, isCurrentPage, shouldReduceMotion }: Sor
             transition={shouldReduceMotion ? INSTANT_TRANSITION : { duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
           />
           <Icon className="h-4.5 w-4.5 shrink-0" />
+          <span className="hidden min-w-0 truncate text-xs lg:block">{label}</span>
         </Link>
       </Tooltip>
     </div>
@@ -170,8 +171,7 @@ export function Layout() {
   const updater = useUpdater(true);
   const shouldReduceMotion = useReducedMotion();
   const location = useLocation();
-  const isSchedulesView = location.pathname === '/workflows'
-    && new URLSearchParams(location.search).get('tab') === 'automations';
+
   const navigate = useNavigate();
   const [navItems, setNavItems] = useState<NavItem[]>(() => loadOrderedNavItems());
 
@@ -250,7 +250,7 @@ export function Layout() {
     >
       {/* Sidebar */}
       <aside
-        className="relative z-10 flex w-14 shrink-0 flex-col overflow-hidden border-r border-border bg-surface-1"
+        className="relative z-10 flex w-14 lg:w-32 shrink-0 flex-col overflow-hidden border-r border-border bg-surface-1"
         aria-label={t('nav.mainNav')}
         data-testid="app-navigation-rail"
       >
@@ -279,11 +279,7 @@ export function Layout() {
             <SortableContext items={navIds} strategy={verticalListSortingStrategy}>
               {navItems.map((item) => {
                 const label = t(item.labelKey);
-                const isCurrentPage = item.to === '/workflows?tab=automations'
-                  ? isSchedulesView
-                  : item.to === '/workflows'
-                    ? location.pathname === '/workflows' && !isSchedulesView
-                    : item.to === '/'
+                const isCurrentPage = item.to === '/'
                       ? location.pathname === item.to
                       : location.pathname === item.to || location.pathname.startsWith(`${item.to}/`);
                 return (
@@ -301,7 +297,7 @@ export function Layout() {
         </nav>
 
         {/* Stable metadata and update controls */}
-        <div className="shrink-0 space-y-1 border-t border-border px-2 py-2" data-theme-density-part="rail-footer">
+        <div className="flex shrink-0 flex-col items-start gap-1 border-t border-border px-2 py-2" data-theme-density-part="rail-footer">
           <AttentionInboxButton />
           <RemoteSidebarLink />
           <Tooltip content={t('nav.settings')} side="right" delay={180}>

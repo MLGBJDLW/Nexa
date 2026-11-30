@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { NativeError, nativeErrorDetail } from './nativeError';
 import { ArrowLeft, ArrowDown, ArrowUp, Home, Monitor, Pause, Play, Send, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { remoteButton, remoteField } from './remoteUi';
@@ -24,7 +25,7 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
   const [active, setActive] = useState(true);
   const [control, setControl] = useState(false);
   const [text, setText] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ReactNode>(null);
   const [captureError, setCaptureError] = useState('');
   const [fresh, setFresh] = useState(false);
   const [acting, setActing] = useState(false);
@@ -78,14 +79,15 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
         const image = next.unchanged && !replaced && next.frameId && next.frameId === before?.frameId ? before.image : next.image;
         if (!image) {
           current.current = null; setFrame(null);
-          throw new Error(next.message || t('remote.screenUnavailable'));
+          const detail = (next.message || next.code) ? nativeErrorDetail(next) : t('remote.screenUnavailable');
+          throw new Error(detail);
         }
         const received = {...next, image};
         current.current = received; setFrame(received); setCaptureError(''); setFresh(true); captureValid.current = true;
         delay = next.unchanged ? Math.min(delay + 500, 3000) : 1000;
       } catch (error) {
         if (mine === generation.current && visibility === visibilityEpoch) {
-          setCaptureError(String(error)); setFresh(false); captureValid.current = false;
+          setCaptureError(nativeErrorDetail(error)); setFresh(false); captureValid.current = false;
           delay = Math.min(delay * 2, 8000);
         }
       } finally {
@@ -117,14 +119,17 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
       const result = await transport.input(transport.phone
         ? { action, observationId: observed.observationId, packageName: observed.packageName, ...values }
         : { action, observation_id: observed.observationId, window_id: observed.windowId, ...values }, observed.sessionId);
-      if (result && typeof result === 'object' && 'code' in result) throw new Error(String((result as ScreenFrame).message || (result as ScreenFrame).code));
+      if (result && typeof result === 'object' && 'code' in result) throw new Error(nativeErrorDetail(result));
       if (mine !== generation.current || epoch !== inputEpoch.current) return;
       if (result && typeof result === 'object' && 'accepted' in result) {
-        if (!result.accepted) throw new Error(t('deliveryStatus' in result && result.deliveryStatus === 'not_committed' ? 'remote.screenInputNotSent' : 'remote.screenInputUncertain'));
+        if (!result.accepted) {
+          setError(t('deliveryStatus' in result && result.deliveryStatus === 'not_committed' ? 'remote.screenInputNotSent' : 'remote.screenInputUncertain'));
+          return;
+        }
         setReceipt(t('verified' in result && result.verified ? 'remote.screenInputVerified' : 'remote.screenInputDelivered'));
       }
       if (action === 'type_text' || action === 'set_text') setText(draft => draft === values.text ? '' : draft);
-    } catch (error) { if (mine === generation.current && epoch === inputEpoch.current) setError(String(error)); }
+    } catch (error) { if (mine === generation.current && epoch === inputEpoch.current) setError(<NativeError detail={nativeErrorDetail(error)}/>); }
     finally { working.current = false; inputPending.current = false; if (mine === generation.current) { captureValid.current = false; setFresh(false); setActing(false); void refresh.current(); } }
   };
   const scrollDesktop = (direction: number) => {
@@ -136,7 +141,7 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
     generation.current++; inputEpoch.current++; captureValid.current = false;
     setActive(false); setFresh(false); setControl(false);
     try { await transport.stop?.(frame?.sessionId); setFrame(null); onClose?.(); }
-    catch (error) { setError(String(error)); }
+    catch (error) { setError(<NativeError detail={nativeErrorDetail(error)}/>); }
   };
   const scrollNode = frame?.nodes?.find(node => node.scrollable)?.nodeId;
   const editor = frame?.nodes?.find(node => node.focused && node.editable)?.nodeId;
@@ -149,7 +154,7 @@ export function DeviceScreen({ transport, onClose }: { transport: ScreenTranspor
       <button className={button} onClick={stop} aria-label={t('remote.screenStop')}><X size={16}/></button>
     </div>
     <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={control} onChange={event => { inputEpoch.current++; setControl(event.target.checked); }} disabled={!active || !fresh || !frame?.observationId || frame.controlAvailable === false}/>{t('remote.screenControl')}</label>
-    {(error || captureError) && <p role="alert" className="break-words text-xs text-danger">{error || captureError}</p>}
+    {(error || captureError) && <div role="alert" className="break-words text-xs text-danger">{error || <NativeError detail={captureError} fallback="remote.screenUnavailable"/>}</div>}
     {receipt && !error && <p role="status" className="text-xs text-text-secondary">{receipt}</p>}
     <div className={`relative min-h-40 max-h-[65dvh] overflow-auto rounded-lg bg-black ${acting ? 'ring-2 ring-accent' : ''}`}>
       <div className={`grid min-h-40 min-w-full place-items-center ${zoom === 1 ? 'w-full' : 'w-max'}`}>

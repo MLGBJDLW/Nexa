@@ -1,0 +1,9 @@
+<resources>
+    <string name="overlay_continue_chat">在 Nexa 中繼續追問</string>
+    <string name="overlay_ready">就緒</string>
+    <string name="overlay_capturing">正在擷取畫面</string>
+    <string name="overlay_reading">正在辨識</string>
+    <string name="overlay_live_status">即時</string>
+    <string name="overlay_saving">正在開啟對話…</string>
+    <string name="overlay_translation_unpositioned">譯文沒有位置資訊，可在對話中查看完整回答。</string>
+</resources>

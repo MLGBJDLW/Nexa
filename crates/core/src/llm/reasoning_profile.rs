@@ -69,6 +69,8 @@ pub enum ReasoningEffortMapping {
     OpenAiCompatible,
     Qwen38Chat,
     Qwen4Max,
+    DeepSeek,
+    SiliconFlowDeepSeekFlash,
     ArkSeed,
     ArkGlm,
     ArkDeepSeek,
@@ -291,13 +293,13 @@ impl ReasoningProfile {
                 ReasoningEffort::Medium | ReasoningEffort::High => ReasoningEffort::High,
                 _ => ReasoningEffort::Max,
             },
-            ReasoningEffortMapping::ArkDeepSeek => match effort {
-                ReasoningEffort::None => ReasoningEffort::None,
-                ReasoningEffort::Minimal | ReasoningEffort::Low => ReasoningEffort::Low,
-                ReasoningEffort::Medium | ReasoningEffort::High | ReasoningEffort::XHigh => {
-                    ReasoningEffort::High
-                }
-                _ => ReasoningEffort::Max,
+            ReasoningEffortMapping::DeepSeek | ReasoningEffortMapping::ArkDeepSeek => {
+                effort.deepseek_level()
+            }
+            ReasoningEffortMapping::SiliconFlowDeepSeekFlash => match effort {
+                ReasoningEffort::Low | ReasoningEffort::Medium => ReasoningEffort::High,
+                ReasoningEffort::XHigh => ReasoningEffort::Max,
+                _ => effort.clone(),
             },
             ReasoningEffortMapping::ArkGlm52 => match effort {
                 ReasoningEffort::XHigh | ReasoningEffort::Max | ReasoningEffort::Ultra => {
@@ -1133,10 +1135,11 @@ pub fn resolve_reasoning_profile(
                 "deepseek-direct-thinking-v1",
                 ThinkingModeControl::ThinkingType,
                 ReasoningEffortField::TopLevel,
-                ReasoningEffortMapping::Exact,
+                ReasoningEffortMapping::DeepSeek,
                 (&accepted_efforts, default_effort),
                 ReasoningBudgetField::None,
             );
+            value.default_enabled = Some(true);
             value.preserve_reasoning_history = true;
             value.replay_policy = ReasoningReplayPolicy::RequiredOnToolCall;
             value.omit_temperature_when_reasoning = true;
@@ -1354,6 +1357,19 @@ pub fn resolve_reasoning_profile(
                 )
             });
         let beijing_payg = is_alibaba_model_studio_payg_endpoint(provider, base_url);
+        if beijing_payg && model == "xing/xing4.1-preview" {
+            let mut value = profile(
+                key,
+                "alibaba-xing41-preview-v1",
+                ThinkingModeControl::EnableThinking,
+                ReasoningEffortField::None,
+                ReasoningEffortMapping::Exact,
+                (&[], None),
+                ReasoningBudgetField::None,
+            );
+            value.default_enabled = Some(true);
+            return value;
+        }
         if beijing_payg && model == "antdigital/ling-3.1-flash" {
             let mut value = profile(
                 key,
@@ -1829,6 +1845,20 @@ pub fn resolve_reasoning_profile(
     }
 
     if provider == ProviderType::SiliconFlow && is_siliconflow_public_endpoint(provider, base_url) {
+        if model == "deepseek-ai/deepseek-v4-flash" {
+            return profile(
+                key,
+                "siliconflow-deepseek-v4-flash-v1",
+                ThinkingModeControl::EnableThinking,
+                ReasoningEffortField::TopLevel,
+                ReasoningEffortMapping::SiliconFlowDeepSeekFlash,
+                (
+                    &[ReasoningEffort::High, ReasoningEffort::Max],
+                    Some(ReasoningEffort::High),
+                ),
+                ReasoningBudgetField::None,
+            );
+        }
         if matches!(
             model.as_str(),
             "tencent/hy4-preview"
@@ -1841,6 +1871,7 @@ pub fn resolve_reasoning_profile(
                 | "qwen/qwen3.6-35b-a3b"
                 | "qwen/qwen3.6-27b"
                 | "xingchenagi/xing4.0-29b"
+                | "xingchenagi/xing4.1-preview"
                 | "meituan-longcat/longcat-2.0"
         ) {
             let mut value = profile(
@@ -1856,7 +1887,8 @@ pub fn resolve_reasoning_profile(
                 (&[], None),
                 ReasoningBudgetField::None,
             );
-            value.preserve_reasoning_history = true;
+            // The Xing preview card documents reasoning output but no replay contract.
+            value.preserve_reasoning_history = model != "xingchenagi/xing4.1-preview";
             return value;
         }
         let mut value = profile(
