@@ -822,6 +822,10 @@ impl RemoteHost for DesktopHost {
                 Ok(Value::Null)
             }
             LiveStop { session_id } => value(live::stop(app, owner, &session_id).await?),
+            LiveTruncatePlayback { session_id, item_id, content_index, audio_end_ms } => {
+                app.state::<LiveState>().manager.truncate_playback(owner, &session_id, item_id, content_index, audio_end_ms)?;
+                Ok(Value::Null)
+            }
             LiveSummarize { session_id, connection_id, model_selection } => {
                 let selection = model_selection.map(serde_json::from_value).transpose().map_err(|e| e.to_string())?;
                 value(live::summarize(app, owner, &session_id, &connection_id, selection).await?)

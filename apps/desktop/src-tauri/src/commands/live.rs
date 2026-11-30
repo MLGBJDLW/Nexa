@@ -45,6 +45,7 @@ pub struct LiveConnection {
     model: String,
     is_default: bool,
     native_protocols: Vec<NativeLiveProtocol>,
+    voice_conversation: bool,
     vision: &'static str,
 }
 
@@ -57,6 +58,8 @@ pub struct StartLiveRequest {
     pub native_model: Option<String>,
     pub native_endpoint: Option<String>,
     pub microphone: bool,
+    #[serde(default)]
+    pub voice_conversation: bool,
     pub images: bool,
     pub purpose: String,
     pub interval_seconds: u64,
@@ -93,6 +96,7 @@ fn connection(config: &DbAgentConfig) -> LiveConnection {
         name: config.name.clone(),
         model: config.model.clone(),
         is_default: config.is_default,
+        voice_conversation: !protocols.is_empty(),
         native_protocols: protocols,
         vision,
     }
@@ -151,6 +155,9 @@ pub async fn start(
 ) -> Result<LiveSnapshot, String> {
     if !input.microphone && !input.images {
         return Err("Choose microphone, camera, or screen input".into());
+    }
+    if input.voice_conversation && (input.protocol.is_none() || !input.microphone) {
+        return Err("Voice conversation requires a native Live protocol and microphone".into());
     }
     let saved = config(app, &input.connection_id).await?;
     let cfg = input
@@ -236,6 +243,7 @@ pub async fn start(
         owner,
         route,
         LiveOptions {
+            voice_conversation: input.voice_conversation,
             purpose: input.purpose,
             interval: Duration::from_secs(input.interval_seconds),
             transcription_sample_rate: rate,
@@ -551,6 +559,18 @@ pub async fn live_audio_cmd(
         B64.decode(data).map_err(|_| "Invalid audio encoding")?,
     )
     .await
+}
+#[tauri::command]
+pub fn truncate_live_playback_cmd(
+    state: State<'_, LiveState>,
+    session_id: String,
+    item_id: String,
+    content_index: u32,
+    audio_end_ms: u32,
+) -> Result<(), String> {
+    state
+        .manager
+        .truncate_playback("desktop", &session_id, item_id, content_index, audio_end_ms)
 }
 #[tauri::command]
 pub async fn stop_live_cmd(app: AppHandle, session_id: String) -> Result<LiveSnapshot, String> {

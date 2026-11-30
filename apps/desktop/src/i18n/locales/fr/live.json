@@ -1,4 +1,8 @@
 {
+  "replies": "Réponses",
+  "voiceConversation": "Conversation vocale",
+  "voiceConversationHint": "Parlez au modèle et écoutez sa réponse. Reprenez la parole pour l’interrompre.",
+  "speaking": "Réponse vocale en cours",
   "title": "Observation en direct",
   "subtitle": "Écoutez, observez et consignez les événements à mesure qu’ils se déroulent.",
   "setup": "Capture et modèles",

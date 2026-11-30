@@ -12,6 +12,7 @@ export const desktopLiveTransport: LiveTransport = {
   snapshot: sessionId => invoke('live_snapshot_cmd', { sessionId }),
   frame: (sessionId, mimeType, data) => invoke('live_frame_cmd', { sessionId, mimeType, data }),
   audio: (sessionId, data) => invoke('live_audio_cmd', { sessionId, data: encodeLiveAudio(data) }),
+  truncatePlayback: (sessionId, position) => invoke('truncate_live_playback_cmd', { sessionId, ...position }),
   stop: sessionId => invoke('stop_live_cmd', { sessionId }),
   summarize: (sessionId, connectionId, modelSelection) => invoke('summarize_live_cmd', { sessionId, connectionId, modelSelection }),
   list: () => invoke('list_live_records_cmd'),

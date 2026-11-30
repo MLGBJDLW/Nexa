@@ -1,4 +1,8 @@
 {
+  "replies": "Replies",
+  "voiceConversation": "Voice conversation",
+  "voiceConversationHint": "Speak to the model and hear its reply. Speak again to interrupt.",
+  "speaking": "Speaking",
   "title": "Live observation",
   "subtitle": "Listen, observe, and build a useful record as events unfold.",
   "setup": "Capture and models",

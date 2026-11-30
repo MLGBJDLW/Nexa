@@ -1,4 +1,8 @@
 {
+  "replies": "Antworten",
+  "voiceConversation": "Sprachgespräch",
+  "voiceConversationHint": "Sprechen Sie mit dem Modell und hören Sie seine Antwort. Sie können es beim Sprechen unterbrechen.",
+  "speaking": "Spricht",
   "title": "Live-Beobachtung",
   "subtitle": "Zuhören, beobachten und Ereignisse während ihres Ablaufs festhalten.",
   "setup": "Aufnahme und Modelle",

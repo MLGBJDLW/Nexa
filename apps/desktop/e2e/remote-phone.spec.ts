@@ -302,6 +302,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
               model: "qwen-vl",
               isDefault: true,
               nativeProtocols: ["qwenRealtime"],
+              voiceConversation: true,
               vision: "supported",
             },
           ];
@@ -416,6 +417,9 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
   };
   return {
     enableScreen: () => { manifest.capabilities.push('screen-view-v2'); },
+    liveEvent: (event: Record<string, unknown>) => {
+      socket?.send(JSON.stringify({event:'live:event',payload:{...event,sessionId:live.id,sequence:++live.sequence}}));
+    },
     shareScreen: (session: string | null) => { screenSession = session; socket?.send(JSON.stringify({event:'screen:share',payload:{active:Boolean(session),sessionId:session}})); },
     pendingConnections: () => connectionReplies.length,
     releaseConnections: () => { deferConnections = false; connectionReplies.splice(0).forEach(resolve => resolve()); },
@@ -943,6 +947,25 @@ test("remote Chat and Live choose provider models independently of saved desktop
   await page.getByRole('button', { name:'Start Live', exact:true }).click();
   await expect.poll(() => app.counts().actions.find(item => item.method === 'live.start')?.params.request.modelSelection?.model).toBe('qwen-plus');
   await page.getByRole('button', { name:'Stop capture', exact:true }).click();
+});
+
+test("paired phone plays native voice replies and interrupts without ending microphone capture", async ({page, context}) => {
+  await context.grantPermissions(['microphone']);
+  const app = await fixture(page);
+  await page.goto('/phone.html#pair=123456&server=desktop-1');
+  await page.getByRole('button', {name:'Live',exact:true}).click();
+  await selectControl(page.getByLabel('Analysis mode'), 'qwenRealtime');
+  await page.getByRole('checkbox', {name:/Voice conversation/}).check();
+  await page.getByRole('button', {name:'Start Live',exact:true}).click();
+  await expect.poll(() => app.counts().audio).toBeGreaterThan(1);
+  expect(app.counts().actions.find(item => item.method === 'live.start').params.request.voiceConversation).toBe(true);
+  app.liveEvent({type:'outputAudio',itemId:'reply-1',contentIndex:0,data:Buffer.alloc(96_000).toString('base64')});
+  await expect(page.getByText('Speaking', {exact:true})).toBeVisible();
+  app.liveEvent({type:'playbackInterrupted'});
+  await expect(page.getByText('Speaking', {exact:true})).toHaveCount(0);
+  const sent = app.counts().audio;
+  await expect.poll(() => app.counts().audio).toBeGreaterThan(sent + 1);
+  await page.getByRole('button', {name:'Stop capture',exact:true}).click();
 });
 
 test("remote Live sustains microphone capture with 350 ms acknowledgement latency", async ({ page, context }) => {

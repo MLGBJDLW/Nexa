@@ -1,0 +1,90 @@
+import type { PlaybackPosition } from './liveTransport';
+
+const OUTPUT_RATE = 24_000;
+const MAX_QUEUED_SECONDS = 45;
+
+interface ScheduledChunk {
+  source: AudioBufferSourceNode;
+  itemId: string;
+  contentIndex: number;
+  firstSample: number;
+  start: number;
+}
+
+/** Native WebSocket adapters negotiate mono, little-endian PCM16 at 24 kHz. */
+export class LivePlayback {
+  private readonly chunks = new Set<ScheduledChunk>();
+  private nextStart = 0;
+  private itemId = '';
+  private contentIndex = 0;
+  private samples = 0;
+  private interruptedItem = '';
+
+  constructor(private context: AudioContext, private onSpeaking: (active: boolean) => void) {}
+
+  play(itemId: string, contentIndex: number, encoded: string) {
+    if (itemId === this.interruptedItem) return;
+    if (this.context.state !== 'running') throw new Error('Audio output was suspended. Restart Live to resume the conversation.');
+    const binary = atob(encoded);
+    if (!binary.length || binary.length % 2) throw new Error('Invalid PCM16 audio from the Live provider');
+    const count = binary.length / 2;
+    const start = Math.max(this.context.currentTime, this.nextStart);
+    if (this.chunks.size >= 1024 || start + count / OUTPUT_RATE - this.context.currentTime > MAX_QUEUED_SECONDS) {
+      throw new Error('Live audio playback fell behind. Restart the conversation to continue.');
+    }
+    const buffer = this.context.createBuffer(1, count, OUTPUT_RATE);
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < count; i++) {
+      const sample = binary.charCodeAt(2 * i) | (binary.charCodeAt(2 * i + 1) << 8);
+      channel[i] = (sample >= 0x8000 ? sample - 0x10000 : sample) / 32768;
+    }
+    if (itemId !== this.itemId || contentIndex !== this.contentIndex) {
+      this.itemId = itemId;
+      this.contentIndex = contentIndex;
+      this.samples = 0;
+    }
+    const source = this.context.createBufferSource();
+    const chunk = { source, itemId, contentIndex, firstSample: this.samples, start };
+    source.buffer = buffer;
+    source.connect(this.context.destination);
+    source.onended = () => {
+      this.chunks.delete(chunk);
+      source.disconnect();
+      if (!this.chunks.size) this.onSpeaking(false);
+    };
+    source.start(start);
+    if (!this.chunks.size) this.onSpeaking(true);
+    this.chunks.add(chunk);
+    this.samples += count;
+    this.nextStart = start + count / OUTPUT_RATE;
+  }
+
+  interrupt(): PlaybackPosition[] {
+    const positions: PlaybackPosition[] = [];
+    const now = this.context.getOutputTimestamp?.().contextTime ?? this.context.currentTime;
+    for (const chunk of this.chunks) {
+      let position = positions[positions.length - 1];
+      if (!position || position.itemId !== chunk.itemId || position.contentIndex !== chunk.contentIndex) {
+        position = { itemId: chunk.itemId, contentIndex: chunk.contentIndex, audioEndMs: Math.floor(chunk.firstSample * 1000 / OUTPUT_RATE) };
+        positions.push(position);
+      }
+      if (chunk.start <= now) {
+        const played = Math.min(chunk.source.buffer!.length, (now - chunk.start) * OUTPUT_RATE);
+        position.audioEndMs = Math.floor((chunk.firstSample + played) * 1000 / OUTPUT_RATE);
+      }
+      chunk.source.onended = null;
+      chunk.source.stop();
+      chunk.source.disconnect();
+    }
+    this.chunks.clear();
+    this.interruptedItem = this.itemId;
+    this.nextStart = 0;
+    this.onSpeaking(false);
+    return positions;
+  }
+
+  close() {
+    this.interrupt();
+    void this.context.close().catch(() => {});
+  }
+}

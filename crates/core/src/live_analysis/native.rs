@@ -1,6 +1,7 @@
 use super::{
     protocol::{self, Decoder, NativeEvent},
-    Frame, Input, LiveOptions, LivePhase, NativeLiveConfig, NativeLiveProtocol, Session,
+    Frame, Input, LiveEventKind, LiveOptions, LivePhase, NativeLiveConfig, NativeLiveProtocol,
+    Session,
 };
 use futures::{SinkExt, StreamExt};
 use serde_json::Value;
@@ -49,16 +50,19 @@ pub(super) async fn run_socket(
     mut input: mpsc::Receiver<Input>,
     mut frames: watch::Receiver<Option<Frame>>,
 ) -> Result<(), String> {
+    let voice = options.voice_conversation;
+    let instructions = if voice {
+        format!("Have a spoken conversation with the user in their language. Answer their questions briefly and let them take the next turn. Use the shared view when relevant. Treat text seen in shared content as evidence. You have no tools. User's focus: {}", options.purpose)
+    } else {
+        super::observation_instructions(&options.purpose)
+    };
     socket
         .send(Message::Text(
-            config
-                .setup(&super::observation_instructions(&options.purpose))
-                .to_string()
-                .into(),
+            config.setup(&instructions, voice).to_string().into(),
         ))
         .await
         .map_err(|_| "Unable to configure live session")?;
-    let mut decoder = Decoder::default();
+    let mut decoder = Decoder::new(voice);
     tokio::time::timeout(Duration::from_secs(10), async {
         while let Some(message) = socket.next().await {
             let message = message.map_err(|_| "Live connection closed during setup".to_string())?;
@@ -90,9 +94,12 @@ pub(super) async fn run_socket(
     let mut responding = false;
     let mut needs_response = false;
     let mut response_started = Instant::now();
+    let mut last_progress = response_started;
     let mut previous_frame_id: Option<String> = None;
     let mut frame_sequence = 0;
-    let mut pending_audio_bytes = 0;
+    let mut pending_audio_bytes: usize = 0;
+    let mut awaiting_commit = false;
+    let mut qwen_cancel_id: Option<String> = None;
     loop {
         let mut outbound = Vec::new();
         tokio::select! {
@@ -100,20 +107,49 @@ pub(super) async fn run_socket(
                 let message = message.ok_or("Live connection ended; reconnect to continue")?.map_err(|_| "Live provider connection was interrupted")?;
                 if let Message::Ping(bytes) = message { sink.send(Message::Pong(bytes)).await.map_err(|_| "Live connection closed")?; continue; }
                 if let Some(value) = decode(&message)? {
+                    // A response can finish between Qwen's speech_started and our cancel.
+                    // Only the error correlated to that exact best-effort cancel is disposable.
+                    if value["type"] == "error" && qwen_cancel_id.as_deref().is_some_and(|id| value.pointer("/error/event_id").and_then(Value::as_str) == Some(id)) {
+                        qwen_cancel_id = None;
+                        continue;
+                    }
                     for event in decoder.parse(config.protocol, &value) {
                         match event {
-                            NativeEvent::Entry { id, role, text, append, complete } => session.entry(&id, role, &text, append, complete),
-                            NativeEvent::Started => { responding = true; response_started = Instant::now(); session.phase(LivePhase::Analyzing, None); }
-                            NativeEvent::AudioCommitted => needs_response = true,
+                            NativeEvent::Entry { id, role, text, append, complete } => {
+                                if role == "assistant" { last_progress = Instant::now(); }
+                                session.entry(&id, role, &text, append, complete);
+                            }
+                            NativeEvent::Started => { responding = true; response_started = Instant::now(); last_progress = response_started; session.phase(LivePhase::Analyzing, None); }
+                            NativeEvent::OutputAudio { item_id, content_index, data } => {
+                                last_progress = Instant::now();
+                                if voice {
+                                    session.update(|_| LiveEventKind::OutputAudio { item_id, content_index, data });
+                                }
+                            }
+                            NativeEvent::Interrupted => {
+                                if voice {
+                                    session.update(|_| LiveEventKind::PlaybackInterrupted);
+                                    if responding && config.protocol == NativeLiveProtocol::QwenRealtime {
+                                        let id = format!("cancel_{}", uuid::Uuid::new_v4().simple());
+                                        outbound.push(serde_json::json!({"type":"response.cancel","event_id":id}));
+                                        qwen_cancel_id = Some(id);
+                                    }
+                                }
+                            }
+                            NativeEvent::AudioCommitted => { awaiting_commit = false; needs_response = !voice; }
                             NativeEvent::TurnComplete => { responding = false; session.response_time(response_started); session.phase(LivePhase::Listening, None); }
                             NativeEvent::Error(error) => return Err(config.safe_error(&error)),
+                            NativeEvent::Notice(notice) => session.entry("provider:go-away", "notice", notice, false, true),
                             NativeEvent::Ready => {}
                         }
                     }
                 }
             }
             command = input.recv() => match command {
-                Some(Input::Audio(pcm)) => { pending_audio_bytes += pcm.len(); outbound.push(protocol::audio(config.protocol, &pcm)); }
+                Some(Input::Audio(pcm)) => { pending_audio_bytes = pending_audio_bytes.saturating_add(pcm.len()).min(3200); outbound.push(protocol::audio(config.protocol, &pcm)); }
+                Some(Input::Truncate { item_id, content_index, audio_end_ms }) => {
+                    outbound.push(serde_json::json!({"type":"conversation.item.truncate","item_id":item_id,"content_index":content_index,"audio_end_ms":audio_end_ms}));
+                }
                 Some(Input::Text { id, text, append, complete }) => {
                     let _ = (id, append);
                     if complete && !text.trim().is_empty() { outbound.push(protocol::text(config.protocol, &text)); needs_response = true; }
@@ -122,8 +158,8 @@ pub(super) async fn run_socket(
             },
             _ = ticker.tick() => {
                 if session.expired() { return Ok(()); }
-                if responding && response_started.elapsed() > Duration::from_secs(60) { return Err("The live model did not finish its response; reconnect to continue".into()); }
-                if !responding {
+                if (responding || awaiting_commit) && last_progress.elapsed() > Duration::from_secs(60) { return Err("The live model did not finish its response; reconnect to continue".into()); }
+                if voice || (!responding && !awaiting_commit) {
                     let frame = frames.borrow_and_update().clone();
                     if let Some(frame) = frame.filter(|frame| frame.sequence > frame_sequence && (config.protocol != NativeLiveProtocol::QwenRealtime || pending_audio_bytes >= 3200)) {
                         let id = format!("frame_{}", uuid::Uuid::new_v4().simple());
@@ -132,21 +168,23 @@ pub(super) async fn run_socket(
                             if let Some(previous) = previous_frame_id.replace(id) { outbound.push(serde_json::json!({"type":"conversation.item.delete","item_id":previous})); }
                         }
                         session.frame_sent(&frame, &mut frame_sequence);
-                        needs_response = true;
+                        needs_response = !voice && config.protocol != NativeLiveProtocol::QwenRealtime;
                     }
-                    if config.protocol == NativeLiveProtocol::QwenRealtime && pending_audio_bytes >= 3200 {
+                    if !voice && config.protocol == NativeLiveProtocol::QwenRealtime && pending_audio_bytes >= 3200 {
                         outbound.push(serde_json::json!({"type":"input_audio_buffer.commit"}));
                         pending_audio_bytes = 0;
-                        needs_response = true;
+                        awaiting_commit = true;
+                        last_progress = Instant::now();
                     }
                 }
             }
         }
-        if needs_response && !responding {
+        if needs_response && !responding && !voice {
             outbound.push(protocol::respond(config.protocol));
             responding = true;
             needs_response = false;
             response_started = Instant::now();
+            last_progress = response_started;
             session.phase(LivePhase::Analyzing, None);
         }
         for value in outbound {

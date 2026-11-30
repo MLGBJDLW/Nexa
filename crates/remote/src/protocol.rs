@@ -204,6 +204,13 @@ pub enum RemoteCommand {
     },
     #[serde(rename = "live.audio")]
     LiveAudio { session_id: String, data: String },
+    #[serde(rename = "live.truncatePlayback")]
+    LiveTruncatePlayback {
+        session_id: String,
+        item_id: String,
+        content_index: u32,
+        audio_end_ms: u32,
+    },
     #[serde(rename = "live.stop")]
     LiveStop { session_id: String },
     #[serde(rename = "live.summarize")]

@@ -1,4 +1,8 @@
 {
+  "replies": "模型回复",
+  "voiceConversation": "语音对话",
+  "voiceConversationHint": "直接开口提问，收听模型回复。模型说话时也可以开口打断。",
+  "speaking": "正在说话",
   "title": "实时观察",
   "subtitle": "持续聆听与观察，把正在发生的事情整理成有用的记录。",
   "setup": "采集与模型",
