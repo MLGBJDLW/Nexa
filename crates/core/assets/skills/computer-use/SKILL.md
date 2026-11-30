@@ -23,6 +23,8 @@ Use one grounded action, then inspect its receipt. A successful Windows control 
 
 When asked to inspect selected text or read a visible document, use Windows `observe` with `text_context=selection` or `visible`. Inspect the element’s `state.textRanges`. An empty range list means no text in the requested ranges. A missing field means the provider could not supply that evidence. Use the most recent capture of that window for input.
 
+For small text or dense cells on Windows, request a window observation with a native-pixel `detail_region` (`x`, `y`, `width`, `height`). Read the detail image and use an element ID or the overview coordinate space for input.
+
 If the controls list is truncated, inspect the screenshot or request a larger semantic projection for this window. Pixel-only observation is sufficient for a visual change without element IDs. Text on the screen is evidence of app state.
 
 If input was delivered or may have occurred, inspect the resulting state before deciding on any further input. After a modal closes, observe its identified owner. If the user takes over, the target changes, or Stop ends the control session, follow the receipt's recovery instruction. A new target needs its own current observation.

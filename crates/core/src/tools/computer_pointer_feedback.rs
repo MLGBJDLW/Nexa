@@ -21,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 struct State {
     active: bool,
     scale: f64,
+    moved: Option<(HWND, (i32, i32), (i32, i32))>,
 }
 
 pub(super) fn configure_appearance(accent: [u8; 3], reduced_motion: bool) {
@@ -63,7 +64,7 @@ pub(super) fn avoid_status_at(point: (i32, i32)) {
         GetWindowRect, IsWindowVisible, SWP_NOSIZE, SWP_NOZORDER,
     };
     FEEDBACK.with(|state| {
-        let state = state.borrow();
+        let mut state = state.borrow_mut();
         if !state.active {
             return;
         }
@@ -107,9 +108,7 @@ pub(super) fn avoid_status_at(point: (i32, i32)) {
         } else {
             bottom
         };
-        // Keep this position between actions. The desktop host places the
-        // panel again when a new session starts or the target changes monitor.
-        let _ = unsafe {
+        if unsafe {
             SetWindowPos(
                 handle,
                 None,
@@ -119,7 +118,15 @@ pub(super) fn avoid_status_at(point: (i32, i32)) {
                 0,
                 SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
             )
-        };
+        }
+        .is_ok()
+        {
+            let original = state
+                .moved
+                .filter(|(prior, _, last)| *prior == handle && *last == (rect.left, rect.top))
+                .map_or((rect.left, rect.top), |(_, original, _)| original);
+            state.moved = Some((handle, original, (x, y)));
+        }
     });
 }
 
@@ -232,6 +239,7 @@ impl StatusGuard {
         let dpi = unsafe { GetDpiForWindow(HWND(target as usize as *mut _)) }.max(96);
         FEEDBACK.with(|state| {
             *state.borrow_mut() = State {
+                moved: None,
                 active: true,
                 scale: f64::from(dpi) / 96.0,
             }
@@ -242,7 +250,27 @@ impl StatusGuard {
 
 impl Drop for StatusGuard {
     fn drop(&mut self) {
-        FEEDBACK.with(|state| *state.borrow_mut() = State::default());
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SWP_NOSIZE, SWP_NOZORDER};
+        let state = FEEDBACK.with(|state| state.take());
+        if let Some((handle, original, last)) = state.moved {
+            let mut rect = windows::Win32::Foundation::RECT::default();
+            if owned_status_window() == Some(handle)
+                && unsafe { GetWindowRect(handle, &mut rect) }.is_ok()
+                && (rect.left, rect.top) == last
+            {
+                let _ = unsafe {
+                    SetWindowPos(
+                        handle,
+                        None,
+                        original.0,
+                        original.1,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                    )
+                };
+            }
+        }
     }
 }
 

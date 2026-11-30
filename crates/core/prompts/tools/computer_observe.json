@@ -63,6 +63,18 @@
         "enum": ["selection", "visible"],
         "description": "Optional on a Windows observation. Return bounded text ranges for the focused editor or a unique document via state.textRanges, when available. An empty ranges list means a successful empty read. Omitted means unavailable. Requires include_elements."
       },
+      "detail_region": {
+        "type": "object",
+        "description": "Optional for window observation or wait_for_change. Return an additional native-resolution crop from the same frame. Origin and size are in native window pixels. Use the main screenshot or element IDs for subsequent input.",
+        "properties": {
+          "x": { "type": "integer", "minimum": 0 },
+          "y": { "type": "integer", "minimum": 0 },
+          "width": { "type": "integer", "minimum": 1, "maximum": 1568 },
+          "height": { "type": "integer", "minimum": 1, "maximum": 1568 }
+        },
+        "required": ["x", "y", "width", "height"],
+        "additionalProperties": false
+      },
       "capture_mode": {
         "type": "string",
         "enum": [

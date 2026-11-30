@@ -71,15 +71,17 @@ use windows_capture::window::Window;
 mod capture;
 #[path = "windows/menus.rs"]
 mod menus;
+#[cfg(test)]
+use super::{screenshot_guard, screenshot_signature};
 use capture::capture_rgba;
 
 use super::{
-    before_control_commit, before_control_commit_as, screenshot_difference, screenshot_guard,
-    screenshot_guard_patch_matches, screenshot_signature, screenshot_signatures_match, CaptureMode,
-    CaptureOptions, CapturedWindow, ControlAction, ControlArgs, ControlCommitTracker,
-    ControlFailure, ControlOutcome, CoordinateSpace, CoreError, ElementBounds, ModalHandoff,
-    ObservedWindow, PreCommitFailureKind, TextRangeEvidence, TextRangeKind, UiElementSnapshot,
-    UiElementState, UiElementValue, VisualVerification, WindowSnapshot,
+    before_control_commit, before_control_commit_as, screenshot_difference,
+    screenshot_guard_patch_matches, screenshot_signatures_match, CaptureMode, CaptureOptions,
+    CapturedWindow, ControlAction, ControlArgs, ControlCommitTracker, ControlFailure,
+    ControlOutcome, CoordinateSpace, CoreError, ElementBounds, ModalHandoff, ObservedWindow,
+    PreCommitFailureKind, TextRangeEvidence, TextRangeKind, UiElementSnapshot, UiElementState,
+    UiElementValue, VisualVerification, WindowSnapshot,
 };
 
 // Coordinate-bearing screenshots must already fit the same pixel envelope
@@ -646,24 +648,35 @@ pub(super) fn capture_user_share_window(source_id: &str) -> Result<String, CoreE
     Ok(base64::engine::general_purpose::STANDARD.encode(encoded))
 }
 
-fn resized_png(image: RgbaImage) -> Result<(Vec<u8>, u32, u32, u32, u32), CoreError> {
+fn model_pixels(image: RgbaImage) -> RgbaImage {
     let native_width = image.width();
     let native_height = image.height();
     let longest = native_width.max(native_height);
-    let (image_width, image_height, image) = if longest > MAX_CAPTURE_EDGE {
-        let scale = MAX_CAPTURE_EDGE as f64 / longest as f64;
-        let width = ((native_width as f64 * scale).round() as u32).max(1);
-        let height = ((native_height as f64 * scale).round() as u32).max(1);
-        (
-            width,
-            height,
-            image::imageops::resize(&image, width, height, FilterType::Triangle),
-        )
-    } else {
-        (native_width, native_height, image)
-    };
+    if longest <= MAX_CAPTURE_EDGE {
+        return image;
+    }
+    let scale = MAX_CAPTURE_EDGE as f64 / longest as f64;
+    let width = ((native_width as f64 * scale).round() as u32).max(1);
+    let height = ((native_height as f64 * scale).round() as u32).max(1);
+    image::imageops::resize(&image, width, height, FilterType::Triangle)
+}
+
+fn resized_png(image: RgbaImage) -> Result<(Vec<u8>, u32, u32, u32, u32), CoreError> {
+    let (native_width, native_height) = image.dimensions();
+    let image = model_pixels(image);
+    let (image_width, image_height) = image.dimensions();
+    Ok((
+        encode_png(&image)?,
+        image_width,
+        image_height,
+        native_width,
+        native_height,
+    ))
+}
+
+fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, CoreError> {
     let mut png = Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(image)
+    image
         .write_to(&mut png, ImageFormat::Png)
         .map_err(|error| platform_error("encode window screenshot", error))?;
     let png = png.into_inner();
@@ -674,7 +687,7 @@ fn resized_png(image: RgbaImage) -> Result<(Vec<u8>, u32, u32, u32, u32), CoreEr
             MAX_SCREENSHOT_PNG_BYTES
         )));
     }
-    Ok((png, image_width, image_height, native_width, native_height))
+    Ok(png)
 }
 
 fn same_capture_surface(left: &WindowSnapshot, right: &WindowSnapshot) -> bool {
@@ -1304,9 +1317,16 @@ fn glyph_rows(character: char) -> Option<[u8; 7]> {
 }
 
 fn annotate_elements(png: &[u8], elements: &[UiElementSnapshot]) -> Result<Vec<u8>, CoreError> {
-    let mut image = image::load_from_memory(png)
+    let image = image::load_from_memory(png)
         .map_err(|error| platform_error("decode screenshot for set-of-marks", error))?
         .to_rgba8();
+    annotate_pixels(image, elements)
+}
+
+fn annotate_pixels(
+    mut image: RgbaImage,
+    elements: &[UiElementSnapshot],
+) -> Result<Vec<u8>, CoreError> {
     let width = image.width();
     let height = image.height();
     let outline = image::Rgba([0, 235, 150, 255]);
@@ -1388,6 +1408,54 @@ pub(super) fn capture_window(
     Ok(capture)
 }
 
+struct WindowPixels {
+    snapshot: WindowSnapshot,
+    image: RgbaImage,
+    detail: Option<(super::DetailRegion, Vec<u8>)>,
+    native_dimensions: (u32, u32),
+    backend: &'static str,
+}
+
+fn capture_model_pixels(
+    expected: &WindowSnapshot,
+    detail_region: Option<super::DetailRegion>,
+) -> Result<WindowPixels, CoreError> {
+    let _physical_pixels = PhysicalPixels::enter()?;
+    let (window, current) = current_window_for_access(expected, true)?;
+    if current.minimized {
+        return Err(invalid(format!(
+            "Window {} is minimized. Focus or restore it before capture.",
+            current.id
+        )));
+    }
+    let modal_owner = observed_modal_owner(&current);
+    let frame = capture_rgba(window, &current)?;
+    let capture_backend = frame.backend;
+    let image = frame.image;
+    let mut post_capture = current_window_for_access(&current, true)?.1;
+    capture::ensure_visible(&post_capture)?;
+    if !same_capture_surface(&current, &post_capture) {
+        return Err(invalid(
+            "Target identity, title, or geometry changed during screenshot capture. Capture again.",
+        ));
+    }
+    post_capture.input_epoch = current.input_epoch;
+    post_capture.modal_owner = modal_owner;
+    let detail = detail_region
+        .map(|region| -> Result<_, CoreError> {
+            Ok((region, encode_png(&region.pixels(&image)?)?))
+        })
+        .transpose()?;
+    let dimensions = image.dimensions();
+    Ok(WindowPixels {
+        detail,
+        snapshot: post_capture,
+        image: model_pixels(image),
+        native_dimensions: dimensions,
+        backend: capture_backend,
+    })
+}
+
 fn capture_window_with_elements(
     expected: &WindowSnapshot,
     options: CaptureOptions,
@@ -1403,26 +1471,18 @@ fn capture_window_with_elements(
     // not become fresh evidence merely because its provider returned late.
     let started_at = Instant::now();
     let observation_captured_at_ms = observation_time_ms();
-    let (window, current) = current_window_for_access(expected, true)?;
-    let modal_owner = observed_modal_owner(&current);
-    if current.minimized {
-        return Err(invalid(format!(
-            "Window {} is minimized. Focus or restore it before capture.",
-            current.id
-        )));
-    }
-    let frame = capture_rgba(window, &current)?;
-    let capture_backend = frame.backend;
-    let image = frame.image;
-    let post_capture = current_window_for_access(&current, true)?.1;
-    capture::ensure_visible(&post_capture)?;
-    if !same_capture_surface(&current, &post_capture) {
-        return Err(invalid(
-            "Target identity, title, or geometry changed during screenshot capture. Capture again.",
-        ));
-    }
-    let (png, image_width, image_height, native_image_width, native_image_height) =
-        resized_png(image)?;
+    let WindowPixels {
+        detail,
+        snapshot: post_capture,
+        image,
+        native_dimensions: (native_image_width, native_image_height),
+        backend: capture_backend,
+    } = capture_model_pixels(expected, options.detail_region)?;
+    let modal_owner = post_capture.modal_owner.clone();
+    let (image_width, image_height) = image.dimensions();
+    let rgb = image::buffer::ConvertBuffer::convert(&image);
+    let signature = super::frame_signature(&rgb);
+    let guard = super::frame_guard(&rgb);
     let (mut elements, truncated, mut semantic_error) = if options.include_elements {
         match collect(&post_capture, image_width, image_height, options) {
             Ok((elements, truncated)) => (elements, truncated, None),
@@ -1447,26 +1507,15 @@ fn capture_window_with_elements(
             ));
         }
         let verification_image = capture_rgba(verification_window, &verification_snapshot)?.image;
-        let (verification_png, verification_width, verification_height, _, _) =
-            resized_png(verification_image)?;
-        let consistent = verification_width == image_width
-            && verification_height == image_height
-            && screenshot_signature(&png)
-                .zip(screenshot_signature(&verification_png))
-                .is_some_and(|(before, after)| screenshot_signatures_match(&before, &after));
-        if !consistent {
-            if !final_snapshot.observation_only {
-                return Err(invalid(
-                    "Window pixels changed while collecting UI semantics. Capture again to avoid a mixed observation.",
-                ));
-            }
-            // The host may stream its own tool progress during observation.
-            // Its pixels remain useful evidence, but mismatched element IDs
-            // must not describe that frame. Host input is always prohibited.
-            elements.clear();
-            semantic_error = Some(
-                "Window pixels changed while collecting UI semantics. Returned the read-only host screenshot without element mappings.".into(),
+        let verification = model_pixels(verification_image);
+        let consistent = verification.dimensions() == image.dimensions()
+            && screenshot_signatures_match(
+                &signature,
+                &super::frame_signature(&DynamicImage::ImageRgba8(verification).into_rgb8()),
             );
+        if !consistent {
+            elements.clear();
+            semantic_error = Some("Window pixels changed while collecting UI semantics. Element mappings were withheld; observe again for current controls.".into());
         }
     }
     if !modal_owner_matches(
@@ -1477,22 +1526,26 @@ fn capture_window_with_elements(
             "The modal owner relationship changed during capture. Observe again.",
         ));
     }
-    if current.input_epoch != super::super::computer_input::window_epoch(current.id) {
+    if post_capture.input_epoch != super::super::computer_input::window_epoch(post_capture.id) {
         elements.clear();
         semantic_error = Some("The target changed during capture. Pixels remain read-only evidence; capture again before input. Element mappings were withheld.".into());
     }
-    final_snapshot.input_epoch = current.input_epoch;
+    final_snapshot.input_epoch = post_capture.input_epoch;
     final_snapshot.modal_owner = modal_owner;
     let annotated_png = if options.mode == CaptureMode::SetOfMarks {
-        Some(annotate_elements(&png, &elements)?)
+        Some(annotate_pixels(image.clone(), &elements)?)
     } else {
         None
     };
+    let png = encode_png(&image)?;
     Ok(CapturedWindow {
+        detail,
         menu_images: Vec::new(),
         started_at,
         snapshot: final_snapshot,
         png,
+        signature,
+        guard,
         capture_backend,
         image_width,
         image_height,
@@ -2087,18 +2140,31 @@ fn hwnd(window_id: u64) -> HWND {
 fn focus_window(
     window: &WindowSnapshot,
     commit_tracker: &ControlCommitTracker,
+    requested_focus: bool,
 ) -> Result<(), CoreError> {
+    let before_focus = || {
+        if requested_focus {
+            commit_tracker.mark()
+        } else {
+            commit_tracker.check_input_target()
+        }
+    };
+    let confirm_focus = || {
+        if requested_focus {
+            commit_tracker.interaction.confirm_input_sent();
+        }
+    };
     let handle = hwnd(window.id);
     unsafe {
         if !IsWindow(Some(handle)).as_bool() {
             return Err(invalid(format!("Window {} is no longer valid.", window.id)));
         }
         if IsIconic(handle).as_bool() {
-            commit_tracker.mark()?;
+            before_focus()?;
             let _ = ShowWindow(handle, SW_RESTORE);
             thread::sleep(INPUT_SETTLE);
             if !IsIconic(handle).as_bool() {
-                commit_tracker.interaction.confirm_input_sent();
+                confirm_focus();
             } else {
                 return Err(invalid(
                     "Window restoration was not confirmed; observe before retrying.",
@@ -2106,14 +2172,14 @@ fn focus_window(
             }
         }
         if GetForegroundWindow() != handle {
-            commit_tracker.mark()?;
+            before_focus()?;
             if !SetForegroundWindow(handle).as_bool() {
                 return Err(invalid(format!(
                     "Windows refused to focus window {}. Bring it to the foreground and retry.",
                     window.id
                 )));
             }
-            commit_tracker.interaction.confirm_input_sent();
+            confirm_focus();
         }
     }
     thread::sleep(INPUT_SETTLE);
@@ -2150,19 +2216,20 @@ fn ensure_observation_fresh_after_focus(
         .screenshot_signature
         .as_deref()
         .ok_or_else(|| invalid("Foreground input requires a captured-window observation."))?;
-    let capture = capture_window(window, CaptureOptions::pixels_only())?;
-    if capture.snapshot.title != observed.snapshot.title
-        || capture.snapshot.x != observed.snapshot.x
-        || capture.snapshot.y != observed.snapshot.y
-        || capture.snapshot.width != observed.snapshot.width
-        || capture.snapshot.height != observed.snapshot.height
+    let WindowPixels {
+        snapshot, image, ..
+    } = capture_model_pixels(window, None)?;
+    if snapshot.title != observed.snapshot.title
+        || snapshot.x != observed.snapshot.x
+        || snapshot.y != observed.snapshot.y
+        || snapshot.width != observed.snapshot.width
+        || snapshot.height != observed.snapshot.height
     {
         return Err(invalid(
             "Target geometry or title changed while acquiring focus. Re-observe before input.",
         ));
     }
-    let current_signature = screenshot_signature(&capture.png)
-        .ok_or_else(|| invalid("Could not verify the focused window screenshot."))?;
+    let current_signature = super::frame_signature(&DynamicImage::ImageRgba8(image).into_rgb8());
     if !screenshot_signatures_match(expected_signature, &current_signature) {
         return Err(invalid(
             "Target content changed while acquiring focus. No input was sent; re-observe the window.",
@@ -2179,9 +2246,8 @@ fn ensure_target_patch_fresh(
     let expected = observed.screenshot_guard.as_ref().ok_or_else(|| {
         invalid("Target-local freshness data is unavailable. Capture the window again.")
     })?;
-    let capture = capture_window(window, CaptureOptions::pixels_only())?;
-    let current = screenshot_guard(&capture.png)
-        .ok_or_else(|| invalid("Could not build target-local freshness evidence."))?;
+    let image = capture_model_pixels(window, None)?.image;
+    let current = super::frame_guard(&DynamicImage::ImageRgba8(image).into_rgb8());
     let normalized_x = if window.width <= 1 {
         0.0
     } else {
@@ -2621,6 +2687,9 @@ fn named_key(value: &str) -> Result<VIRTUAL_KEY, CoreError> {
             }
             VIRTUAL_KEY(VK_F1.0 + number - 1)
         }
+        value if value.len() == 1 && value.as_bytes()[0].is_ascii_alphanumeric() => {
+            VIRTUAL_KEY(value.as_bytes()[0].to_ascii_uppercase() as u16)
+        }
         "plus" => {
             let mapped = unsafe { VkKeyScanW('+' as u16) };
             if mapped == -1 {
@@ -3058,8 +3127,7 @@ pub(super) fn control_window(
         observed.screenshot_signature.as_ref(),
         pre_action_capture.as_ref(),
     ) {
-        let screenshot_changed = screenshot_signature(&capture.png)
-            .is_none_or(|signature| !screenshot_signatures_match(expected, &signature));
+        let screenshot_changed = !screenshot_signatures_match(expected, &capture.signature);
         if screenshot_changed {
             return Err(ControlFailure::pre_commit_as(
                 PreCommitFailureKind::ObservationStale,
@@ -3076,7 +3144,7 @@ pub(super) fn control_window(
         .unwrap_or_else(|| "unavailable_before_restore".to_string());
     let pre_action_signature = pre_action_capture
         .as_ref()
-        .and_then(|capture| screenshot_signature(&capture.png));
+        .map(|capture| capture.signature.clone());
     let coordinate_space =
         before_control_commit(CoordinateSpace::parse(args.coordinate_space.as_deref()))?;
     let mut route = "global_input";
@@ -3144,7 +3212,7 @@ pub(super) fn control_window(
             route = "window_focus";
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
-                focus_window(&current, commit_tracker),
+                focus_window(&current, commit_tracker, true),
             )?;
             current = commit_tracker.result(current_window(&current))?.1;
             format!("Focused and restored window {}.", current.id)
@@ -3260,7 +3328,7 @@ pub(super) fn control_window(
         ControlAction::MoveMouse => {
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
-                focus_window(&current, commit_tracker),
+                focus_window(&current, commit_tracker, false),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
@@ -3319,7 +3387,7 @@ pub(super) fn control_window(
         ControlAction::Click => {
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
-                focus_window(&current, commit_tracker),
+                focus_window(&current, commit_tracker, false),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
@@ -3438,7 +3506,7 @@ pub(super) fn control_window(
         ControlAction::Drag => {
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
-                focus_window(&current, commit_tracker),
+                focus_window(&current, commit_tracker, false),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
@@ -3511,7 +3579,7 @@ pub(super) fn control_window(
         ControlAction::Scroll => {
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
-                focus_window(&current, commit_tracker),
+                focus_window(&current, commit_tracker, false),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
@@ -3609,7 +3677,7 @@ pub(super) fn control_window(
         ControlAction::TypeText => {
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
-                focus_window(&current, commit_tracker),
+                focus_window(&current, commit_tracker, false),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
@@ -3669,7 +3737,7 @@ pub(super) fn control_window(
         ControlAction::Key => {
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
-                focus_window(&current, commit_tracker),
+                focus_window(&current, commit_tracker, false),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
@@ -3719,10 +3787,15 @@ pub(super) fn control_window(
             thread::sleep(POST_ACTION_SAMPLE_INTERVAL);
             continue;
         }
-        if let Ok(capture) = capture_window(&last_snapshot, CaptureOptions::pixels_only()) {
+        if let Ok(WindowPixels {
+            snapshot, image, ..
+        }) = capture_model_pixels(&last_snapshot, None)
+        {
             sampled_frames = sampled_frames.saturating_add(1);
-            last_snapshot = capture.snapshot;
-            if let Some(signature) = screenshot_signature(&capture.png) {
+            last_snapshot = snapshot;
+            {
+                let signature =
+                    super::frame_signature(&DynamicImage::ImageRgba8(image).into_rgb8());
                 if previous_signature
                     .as_deref()
                     .is_some_and(|previous| screenshot_signatures_match(previous, &signature))
@@ -3791,7 +3864,7 @@ pub(super) fn control_window(
     };
     let after_signature = capture
         .as_ref()
-        .and_then(|capture| screenshot_signature(&capture.png))
+        .map(|capture| capture.signature.clone())
         .or(latest_signature);
     let difference = pre_action_signature
         .as_deref()
@@ -3954,7 +4027,7 @@ $form.Controls.Add($button)
             thread::sleep(Duration::from_millis(50));
         };
         let setup = ControlCommitTracker::default();
-        focus_window(&target, &setup).unwrap();
+        focus_window(&target, &setup, true).unwrap();
         let (_, target) = current_window(&target).unwrap();
         let _pixels = PhysicalPixels::enter().unwrap();
         let mut point = windows::Win32::Foundation::POINT { x: 160, y: 90 };
@@ -4252,6 +4325,7 @@ $window.ShowDialog() | Out-Null
         );
         let deadline = Instant::now() + Duration::from_secs(12);
         let options = CaptureOptions {
+            detail_region: None,
             text_context: Some(TextRangeKind::Selection),
             include_elements: true,
             max_elements: 20,
@@ -4335,12 +4409,21 @@ $window.ShowDialog() | Out-Null
         assert_eq!(target.pid, std::process::id());
         assert!(target.observation_only);
         let options = CaptureOptions {
+            detail_region: Some(super::super::DetailRegion {
+                x: 5,
+                y: 5,
+                width: 55,
+                height: 35,
+            }),
             text_context: None,
             include_elements: true,
             max_elements: 120,
             mode: CaptureMode::SetOfMarks,
         };
         let stable = capture_window(&target, options).expect("same-process UIA capture");
+        let (_, detail) = stable.detail.as_ref().expect("native detail requested");
+        let detail = image::load_from_memory(detail).unwrap();
+        assert_eq!((detail.width(), detail.height()), (55, 35));
         assert!(
             stable.semantic_error.is_none(),
             "{:?}",

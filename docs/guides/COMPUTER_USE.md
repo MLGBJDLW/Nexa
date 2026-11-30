@@ -298,3 +298,17 @@ image reads, native/interpreted routing and privacy. Interactive Windows helper
 tests cover physical screenshot-coordinate clicks, semantic value/checkbox effects,
 clean capture evidence, input-transparent monitor edges and worker cleanup. Frontend
 tests cover grouped live receipts, compact layout, waiting status and Stop.
+
+### Window detail and observation history
+
+On Windows, `computer_use` with `target.kind=window` and `action=observe` can
+include `detail_region` with `x`, `y`, `width` and `height` in native window
+pixels. The original capture supplies both the overview and the 1:1
+`window-detail.png` attachment. Each side of the crop can be up to 1,568
+pixels. Read the native frame dimensions in the observation when choosing a
+region. Subsequent pointer input uses the overview's coordinate space or an
+observed element ID.
+
+Within a running turn, the three most recent screen observation rounds keep
+their full images. Older rounds retain their action receipts. File evidence
+and images attached by the user remain available.

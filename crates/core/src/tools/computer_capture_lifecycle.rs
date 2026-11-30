@@ -72,15 +72,19 @@ impl CaptureCleanupPool {
         let (sender, receiver) = mpsc::sync_channel(1);
         self.sender
             .try_send(Box::new(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation))
-                    .unwrap_or_else(|_| Err("Native capture cleanup panicked".into()));
-                if result.is_err() {
-                    // Failed teardown may have detached a still-running driver
-                    // worker. Quarantine this slot instead of admitting more.
-                    permit.forget();
-                } else {
-                    drop(permit);
-                }
+                let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation))
+                {
+                    Ok(result) => {
+                        // Native capture jobs own their worker until join, including error returns.
+                        drop(permit);
+                        result
+                    }
+                    Err(_) => {
+                        // A panic could unwind past a native JoinHandle and detach its worker.
+                        permit.forget();
+                        Err("Native capture cleanup panicked".into())
+                    }
+                };
                 let _ = sender.send(result);
             }))
             .map_err(|_| "Native capture cleanup queue is unavailable".to_string())?;
@@ -158,8 +162,6 @@ mod tests {
                 Duration::from_secs(1)
             )
             .is_err());
-        let remaining = pool.acquire().unwrap();
-        assert!(pool.acquire().is_err());
-        drop(remaining);
+        assert_eq!(pool.slots.available_permits(), 2);
     }
 }

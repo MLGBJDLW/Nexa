@@ -31,12 +31,14 @@ pub const CAPTURED_IMAGE_COORDINATE_SPACE: &str = "captured_image_pixels";
 const OBSERVATION_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_OBSERVATIONS_PER_CONVERSATION: usize = 8;
 const MAX_OBSERVATIONS: usize = 64;
+#[cfg(any(all(windows, feature = "desktop-control"), test))]
 const SCREENSHOT_SIGNATURE_EDGE: u32 = 32;
 const SCREENSHOT_PIXEL_DIFF_THRESHOLD: u8 = 24;
 const MAX_SCREENSHOT_CHANGED_RATIO: f64 = 0.08;
 const MAX_SCREENSHOT_MEAN_DIFF: f64 = 10.0;
 const DEFAULT_MAX_ELEMENTS: usize = 120;
 const MAX_ELEMENTS: usize = 300;
+#[cfg(any(all(windows, feature = "desktop-control"), test))]
 const SCREENSHOT_GUARD_EDGE: u32 = 256;
 
 #[derive(Clone, Default)]
@@ -401,17 +403,14 @@ impl ObservedWindow {
     }
 
     fn from_capture(capture: &CapturedWindow) -> Self {
-        let rgb = image::load_from_memory(&capture.png)
-            .ok()
-            .map(|frame| frame.to_rgb8());
         Self {
             snapshot: capture.snapshot.clone(),
             image_width: Some(capture.image_width),
             image_height: Some(capture.image_height),
             native_image_width: Some(capture.native_image_width),
             native_image_height: Some(capture.native_image_height),
-            screenshot_signature: rgb.as_ref().map(frame_signature),
-            screenshot_guard: rgb.as_ref().map(frame_guard),
+            screenshot_signature: Some(capture.signature.clone()),
+            screenshot_guard: Some(capture.guard.clone()),
             elements: capture
                 .elements
                 .iter()
@@ -425,12 +424,14 @@ impl ObservedWindow {
     }
 }
 
+#[cfg(test)]
 fn screenshot_signature(png: &[u8]) -> Option<Vec<u8>> {
     Some(frame_signature(
         &image::load_from_memory(png).ok()?.to_rgb8(),
     ))
 }
 
+#[cfg(any(all(windows, feature = "desktop-control"), test))]
 fn frame_signature(image: &image::RgbImage) -> Vec<u8> {
     image::imageops::resize(
         image,
@@ -441,11 +442,12 @@ fn frame_signature(image: &image::RgbImage) -> Vec<u8> {
     .into_raw()
 }
 
-#[cfg(all(target_os = "windows", feature = "desktop-control"))]
+#[cfg(all(test, target_os = "windows", feature = "desktop-control"))]
 fn screenshot_guard(png: &[u8]) -> Option<ScreenshotGuard> {
     Some(frame_guard(&image::load_from_memory(png).ok()?.to_rgb8()))
 }
 
+#[cfg(any(all(windows, feature = "desktop-control"), test))]
 fn frame_guard(image: &image::RgbImage) -> ScreenshotGuard {
     let longest = image.width().max(image.height()).max(1);
     let scale = (SCREENSHOT_GUARD_EDGE as f64 / longest as f64).min(1.0);
@@ -702,24 +704,25 @@ fn store_observation(
             }
         }
     }
-    while store
+    let obsolete = |record: &ObservationRecord| record.superseded || record.claimed_for_control;
+    let in_conversation =
+        |record: &ObservationRecord| record.conversation_id.as_deref() == conversation_id;
+    if store
         .iter()
-        .filter(|record| record.conversation_id.as_deref() == conversation_id)
+        .filter(|record| in_conversation(record))
         .count()
         >= MAX_OBSERVATIONS_PER_CONVERSATION
     {
         if let Some(index) = store
             .iter()
-            .position(|record| record.conversation_id.as_deref() == conversation_id)
+            .position(|r| in_conversation(r) && obsolete(r))
+            .or_else(|| store.iter().position(in_conversation))
         {
             store.remove(index);
         }
     }
-    while store.len() >= MAX_OBSERVATIONS {
-        let index = store
-            .iter()
-            .position(|record| record.claimed_for_control)
-            .unwrap_or(0);
+    if store.len() >= MAX_OBSERVATIONS {
+        let index = store.iter().position(obsolete).unwrap_or(0);
         store.remove(index);
     }
     store.push_back(ObservationRecord {
@@ -867,6 +870,8 @@ struct ObserveArgs {
     text_context: Option<TextRangeKind>,
     #[serde(default)]
     capture_mode: Option<String>,
+    #[serde(default)]
+    detail_region: Option<DetailRegion>,
     #[serde(default)]
     timeout_ms: Option<u64>,
     #[serde(default)]
@@ -1111,6 +1116,7 @@ impl CaptureMode {
     allow(dead_code)
 )]
 struct CaptureOptions {
+    detail_region: Option<DetailRegion>,
     include_elements: bool,
     max_elements: usize,
     text_context: Option<TextRangeKind>,
@@ -1125,6 +1131,7 @@ impl CaptureOptions {
             ));
         }
         Ok(Self {
+            detail_region: args.detail_region,
             text_context: args.text_context,
             include_elements: args.include_elements.unwrap_or(true),
             max_elements: bounded_max_elements(args.max_elements)?,
@@ -1134,6 +1141,7 @@ impl CaptureOptions {
 
     fn from_control(args: &ControlArgs) -> Result<Self, CoreError> {
         Ok(Self {
+            detail_region: None,
             text_context: None,
             include_elements: args.include_elements.unwrap_or(true),
             max_elements: bounded_max_elements(args.max_elements)?,
@@ -1145,6 +1153,7 @@ impl CaptureOptions {
         Self {
             include_elements: false,
             max_elements: 0,
+            detail_region: None,
             text_context: None,
             mode: CaptureMode::Raw,
         }
@@ -1514,12 +1523,46 @@ struct MenuImage {
     height: u32,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DetailRegion {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+#[cfg(all(target_os = "windows", feature = "desktop-control"))]
+impl DetailRegion {
+    fn pixels(self, image: &image::RgbaImage) -> Result<image::RgbaImage, CoreError> {
+        let limit = crate::media::MAX_LLM_IMAGE_DIMENSION;
+        if self.width == 0
+            || self.height == 0
+            || self.width.max(self.height) > limit
+            || self
+                .x
+                .checked_add(self.width)
+                .is_none_or(|end| end > image.width())
+            || self
+                .y
+                .checked_add(self.height)
+                .is_none_or(|end| end > image.height())
+        {
+            return Err(CoreError::InvalidInput(format!("detail_region must fit within the native {}x{} frame with sides between 1 and {limit} pixels.", image.width(), image.height())));
+        }
+        Ok(image::imageops::crop_imm(image, self.x, self.y, self.width, self.height).to_image())
+    }
+}
+
 #[derive(Debug)]
 struct CapturedWindow {
+    detail: Option<(DetailRegion, Vec<u8>)>,
     menu_images: Vec<MenuImage>,
     started_at: Instant,
     snapshot: WindowSnapshot,
     png: Vec<u8>,
+    signature: Vec<u8>,
+    guard: ScreenshotGuard,
     capture_backend: &'static str,
     image_width: u32,
     image_height: u32,
@@ -1908,12 +1951,18 @@ impl ControlCommitTracker {
     }
 
     #[cfg(any(all(target_os = "windows", feature = "desktop-control"), test))]
-    fn mark(&self) -> Result<(), CoreError> {
+    fn check_input_target(&self) -> Result<(), CoreError> {
         self.ensure_running()?;
         #[cfg(all(windows, feature = "desktop-control"))]
         if let Some(target) = self.modal_target.get() {
             platform::verify_modal_target(target)?;
         }
+        Ok(())
+    }
+
+    #[cfg(any(all(target_os = "windows", feature = "desktop-control"), test))]
+    fn mark(&self) -> Result<(), CoreError> {
+        self.check_input_target()?;
         self.interaction.before_effect();
         self.progress(crate::observed_interaction::InteractionPhase::Committing);
         Ok(())
@@ -2193,7 +2242,23 @@ fn screenshot_attachments(capture: &CapturedWindow) -> Vec<ToolOutputAttachment>
             data: serde_json::json!({"base64": STANDARD.encode(&menu.png)}),
         });
     }
+    if let Some((_, png)) = &capture.detail {
+        images.push(ToolOutputAttachment {
+            name: "window-detail.png".into(),
+            mime_type: "image/png".into(),
+            data: serde_json::json!({"base64": STANDARD.encode(png)}),
+        });
+    }
     images
+}
+
+fn detail_image(capture: &CapturedWindow) -> Option<serde_json::Value> {
+    capture.detail.as_ref().map(|(region, _)| serde_json::json!({
+        "attachment":"window-detail.png",
+        "nativePixelRegion":region,
+        "nativeFrameSize":{"width":capture.native_image_width,"height":capture.native_image_height},
+        "coordinateSpace":"native_window_pixels"
+    }))
 }
 
 fn menu_images(capture: &CapturedWindow) -> Vec<serde_json::Value> {
@@ -2272,6 +2337,7 @@ fn capture_data(observation_id: &str, capture: &CapturedWindow) -> serde_json::V
         "semanticHash": semantic_hash,
         "stateFingerprint": state_fingerprint,
         "captureMode": if capture.annotated_png.is_some() { "som" } else { "raw" },
+        "detailImage": detail_image(capture),
         "menuImages": menu_images(capture),
         "elements": capture.elements,
         "semanticObservation": {
@@ -2323,6 +2389,7 @@ fn semantic_observation_for_llm(observation_id: &str, capture: &CapturedWindow) 
             "height": capture.image_height
         },
         "coordinateSpaces": [CAPTURED_IMAGE_COORDINATE_SPACE, "normalized_0_1", "normalized_0_1000"],
+        "detailImage": detail_image(capture),
         "menuImages": menu_images(capture),
         "elements": capture.elements,
         "semanticStatus": if !capture.semantic_enabled { "disabled" } else if capture.semantic_error.is_some() { "error" } else { "available" },
@@ -2676,14 +2743,12 @@ fn validate_control_args(args: &ControlArgs, action: ControlAction) -> Result<()
                 ));
             }
             if final_key.chars().count() == 1
-                && !final_key
-                    .chars()
-                    .next()
-                    .is_some_and(|character| character.is_ascii_alphanumeric())
+                && !final_key.chars().next().is_some_and(|character| {
+                    character.is_ascii_alphanumeric() || r#"-=,./;'[\]`"#.contains(character)
+                })
             {
                 return Err(CoreError::InvalidInput(
-                    "Single-character shortcut keys are limited to ASCII letters and digits."
-                        .to_string(),
+                    "Unsupported single-character shortcut key.".to_string(),
                 ));
             }
         }
@@ -2985,11 +3050,8 @@ where
     let expected_signature = observed.screenshot_signature.as_deref().ok_or_else(|| {
         CoreError::InvalidInput("wait_for_change requires a captured-window observation.".into())
     })?;
-    let compare = |frame: &CapturedWindow| {
-        screenshot_signature(&frame.png)
-            .as_deref()
-            .and_then(|current| screenshot_difference(expected_signature, current))
-    };
+    let compare =
+        |frame: &CapturedWindow| screenshot_difference(expected_signature, &frame.signature);
     let started = Instant::now();
     let mut sampled_frames = 0_u16;
     let mut transient_change_observed = false;
@@ -3001,7 +3063,10 @@ where
         let changed = difference.is_some_and(|diff| diff.materially_changed);
         transient_change_observed |= changed;
         if changed || started.elapsed() >= timeout {
-            if options.include_elements || options.mode != CaptureMode::Raw {
+            if options.include_elements
+                || options.mode != CaptureMode::Raw
+                || options.detail_region.is_some()
+            {
                 frame = capture(frame.snapshot, options).await?;
                 difference = compare(&frame);
             }

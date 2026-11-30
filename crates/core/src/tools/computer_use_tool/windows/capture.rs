@@ -143,15 +143,33 @@ fn wgc(window: Window, output: FrameSender) -> Result<(), String> {
     match receiver.recv_timeout(Duration::from_secs(2)) {
         Ok(frame) => {
             let _ = output.try_send(frame);
-            control
-                .wait()
-                .map_err(|error| format!("Join capture worker: {error}"))
+            // wait() consumes and joins the worker even when the callback returned an error.
+            if let Err(error) = control.wait() {
+                tracing::debug!(%error, "Capture worker exited with an error");
+            }
+            Ok(())
         }
         Err(error) => {
             let _ = output.try_send(Err(format!("Windows Graphics Capture frame: {error}")));
+            // stop() can discard its JoinHandle if posting WM_QUIT fails. Keep
+            // ownership until the OS thread exits, including a window-close race.
+            use std::os::windows::io::AsRawHandle;
+            use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
+            use windows::Win32::System::Threading::GetThreadId;
+            use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
             control
-                .stop()
-                .map_err(|error| format!("Stop capture worker: {error}"))
+                .halt_handle()
+                .store(true, std::sync::atomic::Ordering::Release);
+            let worker = control.into_thread_handle();
+            let thread_id = unsafe { GetThreadId(HANDLE(worker.as_raw_handle())) };
+            while !worker.is_finished() {
+                if unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = worker.join();
+            Ok(())
         }
     }
 }

@@ -47,7 +47,7 @@ fn owned_popup(window: HWND, parent: HWND) -> bool {
         let Ok(owner) = (unsafe { GetWindow(current, GW_OWNER) }) else {
             return false;
         };
-        if owner == parent {
+        if owner == parent || unsafe { GetAncestor(owner, GA_ROOT) } == parent {
             return true;
         }
         if owner == current || owner.0.is_null() {
@@ -98,14 +98,28 @@ fn surfaces(parent: &WindowSnapshot) -> Vec<HWND> {
 }
 
 // A window can own dialogs, tooltips and unrelated tool palettes. Only collect
-// pixels for an owned custom popup when its UIA root or direct child is a menu.
-fn is_menu_provider(handle: HWND) -> Result<bool, CoreError> {
-    use windows::Win32::UI::Accessibility::UIA_MenuControlTypeId;
+// pixels for an owned popup whose UIA root or content child is a menu, list or tree.
+fn is_selectable_popup(handle: HWND) -> Result<bool, CoreError> {
+    use windows::Win32::UI::Accessibility::{
+        UIA_ListControlTypeId, UIA_MenuControlTypeId, UIA_TreeControlTypeId,
+    };
+    let selectable = |element: &IUIAutomationElement| {
+        unsafe { element.CurrentControlType() }
+            .ok()
+            .is_some_and(|id| {
+                [
+                    UIA_MenuControlTypeId,
+                    UIA_ListControlTypeId,
+                    UIA_TreeControlTypeId,
+                ]
+                .contains(&id)
+            })
+    };
     let _apartment = ComApartment::initialize()?;
     let automation = create_automation()?;
     let root = unsafe { automation.ElementFromHandle(handle) }
         .map_err(|e| platform_error("identify popup root", e))?;
-    if unsafe { root.CurrentControlType() }.ok() == Some(UIA_MenuControlTypeId) {
+    if selectable(&root) {
         return Ok(true);
     }
     let walker = unsafe { automation.ControlViewWalker() }
@@ -113,7 +127,7 @@ fn is_menu_provider(handle: HWND) -> Result<bool, CoreError> {
     // Only the first content child of a popup wrapper may establish menu scope;
     // a menu bar somewhere in an owned application window is insufficient.
     if let Ok(child) = unsafe { walker.GetFirstChildElement(&root) } {
-        return Ok(unsafe { child.CurrentControlType() }.ok() == Some(UIA_MenuControlTypeId));
+        return Ok(selectable(&child));
     }
     Ok(false)
 }
@@ -137,7 +151,7 @@ fn verify_surface(
                 && menu_thread(parent) == Some(thread)
                 && menu_handle(window) == Some(menu)
         }
-        None => owned_popup(window, hwnd(parent.id)) && is_menu_provider(window)?,
+        None => owned_popup(window, hwnd(parent.id)) && is_selectable_popup(window)?,
     };
     if !linked {
         return Err(invalid(
@@ -239,7 +253,7 @@ pub(super) fn observe(
         let menu = if native {
             Some(menu_handle(handle).ok_or_else(|| invalid("Menu closed before capture."))?)
         } else if owned_popup(handle, hwnd(parent.snapshot.id))
-            && is_menu_provider(handle).unwrap_or(false)
+            && is_selectable_popup(handle).unwrap_or(false)
         {
             None
         } else {
@@ -270,6 +284,7 @@ pub(super) fn observe(
             let frame = capture_window_with_elements(
                 &surface,
                 CaptureOptions {
+                    detail_region: None,
                     mode: CaptureMode::Raw,
                     text_context: None,
                     ..options
@@ -280,7 +295,10 @@ pub(super) fn observe(
             let mut items: Vec<_> = frame
                 .elements
                 .into_iter()
-                .filter(|e| e.role == "menu_item")
+                .filter(|e| {
+                    matches!(e.role.as_str(), "menu_item" | "list_item" | "tree_item")
+                        && e.actions.iter().any(|action| action == "click")
+                })
                 .collect();
             truncated |= items.len() > remaining;
             items.truncate(remaining);
@@ -332,15 +350,14 @@ pub(super) fn observe(
     // Some UIA providers also project a popup's items into the owner's tree.
     // Keep the projection bound to the actual menu image and its own hit test.
     parent.elements.retain(|e| {
-        e.role != "menu_item"
-            || !menu_items.iter().any(|item| {
-                e.name == item.name && {
-                    let x = e.screen_bounds.x + (e.screen_bounds.width / 2) as i32;
-                    let y = e.screen_bounds.y + (e.screen_bounds.height / 2) as i32;
-                    let b = item.screen_bounds;
-                    x >= b.x && x.abs_diff(b.x) < b.width && y >= b.y && y.abs_diff(b.y) < b.height
-                }
-            })
+        !menu_items.iter().any(|item| {
+            e.role == item.role && e.name == item.name && {
+                let x = e.screen_bounds.x + (e.screen_bounds.width / 2) as i32;
+                let y = e.screen_bounds.y + (e.screen_bounds.height / 2) as i32;
+                let b = item.screen_bounds;
+                x >= b.x && x.abs_diff(b.x) < b.width && y >= b.y && y.abs_diff(b.y) < b.height
+            }
+        })
     });
     let remaining = options.max_elements - menu_items.len();
     parent.semantic_truncated |= truncated || parent.elements.len() > remaining;

@@ -148,6 +148,7 @@ fn wait_capture_fixture(level: u8) -> CapturedWindow {
     let mut png = std::io::Cursor::new(Vec::new());
     image.write_to(&mut png, image::ImageFormat::Png).unwrap();
     CapturedWindow {
+        detail: None,
         menu_images: vec![],
         started_at: Instant::now(),
         snapshot: serde_json::from_value(serde_json::json!({
@@ -157,6 +158,8 @@ fn wait_capture_fixture(level: u8) -> CapturedWindow {
         }))
         .unwrap(),
         png: png.into_inner(),
+        signature: frame_signature(&image),
+        guard: frame_guard(&image),
         capture_backend: "fixture",
         image_width: 32,
         image_height: 32,
@@ -325,6 +328,7 @@ async fn computer_wait_change_is_proved_by_the_returned_frame() {
     let mut probes = 0;
     let mut finals = 0;
     let options = CaptureOptions {
+        detail_region: None,
         text_context: None,
         include_elements: true,
         max_elements: 20,
@@ -412,6 +416,7 @@ async fn computer_wait_cancellation_stops_new_probes_and_final_capture() {
     let finals = AtomicUsize::new(0);
     let observed = wait_observed_fixture();
     let options = CaptureOptions {
+        detail_region: None,
         text_context: None,
         include_elements: true,
         max_elements: 20,
@@ -1448,6 +1453,7 @@ fn verify_tree_and_menu(wpf: bool) {
     );
     let deadline = Instant::now() + Duration::from_secs(16);
     let options = CaptureOptions {
+        detail_region: None,
         include_elements: true,
         max_elements: 80,
         mode: CaptureMode::Raw,
@@ -1491,15 +1497,14 @@ fn verify_tree_and_menu(wpf: bool) {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|e| name == "Folder" || e.get("menuImage").is_some() || name == "Open commands")
             .find(|e| {
                 if name == "Folder" {
                     e["actions"]
                         .as_array()
                         .is_some_and(|a| a.iter().any(|v| v == "expand"))
-                        && e["role"] != "menu_item"
+                        && e["role"] == "tree_item"
                 } else {
-                    e["name"] == name
+                    e["name"] == name && (matches!(name, "Open commands" | "Choose layout") || e.get("menuImage").is_some())
                 }
             })
             .expect(name);
@@ -1580,6 +1585,20 @@ fn verify_tree_and_menu(wpf: bool) {
         assert_eq!(images, 1);
         assert_eq!(dismissed["inputDelivered"], true);
         assert_eq!(dismissed["interaction"]["condition"], "pending");
+
+        let (opened, images) = run(&dismissed["observation"], "expand", "Choose layout", None);
+        let popup = &opened["observation"];
+        assert_eq!(images, 2, "parent and native combo dropdown: {popup}");
+        let entry = popup["elements"].as_array().unwrap().iter()
+            .find(|e| e["name"] == "Wide layout" && e["role"] == "list_item")
+            .expect("observed ComboLBox list item");
+        assert_eq!(entry["menuImage"], popup["menuImages"][0]["image"]);
+        assert!(platform::capture_window(&other, options).unwrap().menu_images.is_empty());
+        let (selected, images) = run(popup, "click", "Wide layout", Some("Nexa selected Wide layout"));
+        assert_eq!(selected["route"], "menu_item_click");
+        assert_eq!(selected["interaction"]["condition"], "matched");
+        assert_eq!(selected["observation"]["window"]["title"], "Nexa selected Wide layout");
+        assert_eq!(images, 1);
     }
 }
 
@@ -2110,6 +2129,7 @@ fn owned_modal_handoff_smoke(confirm_exit: bool) {
             std::thread::sleep(Duration::from_millis(50));
         };
         let options = CaptureOptions {
+            detail_region: None,
             text_context: None,
             include_elements: true,
             max_elements: 120,
@@ -2503,6 +2523,7 @@ fn windows_control_smoke(
         let mut capture = platform::capture_window(
             &target,
             CaptureOptions {
+                detail_region: None,
                 text_context: None,
                 include_elements: true,
                 max_elements: 120,
@@ -3112,6 +3133,7 @@ fn windows_window_capture_smoke_test() {
     let capture = platform::capture_window(
         &target,
         CaptureOptions {
+            detail_region: None,
             text_context: None,
             include_elements: true,
             max_elements: 120,
@@ -3170,6 +3192,7 @@ fn windows_host_window_observation_smoke_test() {
         let capture = platform::capture_window(
             &target,
             CaptureOptions {
+                detail_region: None,
                 text_context: None,
                 include_elements: true,
                 max_elements: 120,
