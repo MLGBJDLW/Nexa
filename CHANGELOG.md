@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.22.1](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.0...nexa-monorepo-v0.22.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **desktop:** restore the centered icon-only navigation rail ([02d1a27](https://github.com/MLGBJDLW/Nexa/commit/02d1a278423e066ce8963c8cefa4dcc9fe0209ac))
+* **desktop:** restore the centered icon-only navigation rail ([f5174f2](https://github.com/MLGBJDLW/Nexa/commit/f5174f250a142961215e9a3b97f87a86d11baf57))
+
 ## [0.22.0](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.21.2...nexa-monorepo-v0.22.0) (2026-11-30)
 
 ### Improvements
