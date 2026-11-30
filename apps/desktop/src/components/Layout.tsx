@@ -1,6 +1,5 @@
 import { lazy, Suspense, useState, useEffect, useMemo, useRef, type CSSProperties } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
-import { motion, useReducedMotion } from 'framer-motion';
 import { Search, FolderOpen, MessageCircle, Settings, Brain, BotMessageSquare, ClipboardList, Workflow, Library, Download, AlertCircle, RefreshCw, Radio, Command } from 'lucide-react';
 import {
   DndContext,
@@ -52,7 +51,6 @@ function useAppVersion() {
 
 const NAV_ORDER_KEY = 'sidebar-nav-order';
 const LAST_ROUTE_KEY = 'last-route';
-const INSTANT_TRANSITION = { duration: 0 };
 const WALLPAPER_ADAPTED_PAGE_ROUTES = ['/settings', '/tasks', '/workflows'] as const;
 const UNIFIED_READING_CANVAS_ROUTES = ['/', '/sources', '/knowledge', '/collections'] as const;
 
@@ -113,10 +111,9 @@ interface SortableNavItemProps {
   item: NavItem;
   label: string;
   isCurrentPage: boolean;
-  shouldReduceMotion: boolean;
 }
 
-function SortableNavItem({ item, label, isCurrentPage, shouldReduceMotion }: SortableNavItemProps) {
+function SortableNavItem({ item, label, isCurrentPage }: SortableNavItemProps) {
   const Icon = item.icon;
   const {
     attributes,
@@ -135,29 +132,21 @@ function SortableNavItem({ item, label, isCurrentPage, shouldReduceMotion }: Sor
   };
 
   return (
-    <div ref={setNodeRef} style={style} {...attributes} {...listeners} className="mx-auto w-10 lg:w-full">
+    <div ref={setNodeRef} style={style} {...attributes} {...listeners} className="mx-auto grid w-10">
       <Tooltip content={label} side="right" delay={180}>
         <Link
           to={item.to}
           aria-label={label}
           aria-current={isCurrentPage ? 'page' : undefined}
           className={
-            `relative flex h-10 w-10 items-center justify-center rounded-md text-sm lg:w-full lg:justify-start lg:gap-2 lg:px-3 transition-colors duration-fast ease-out
+            `grid size-10 place-items-center rounded-md transition-colors duration-fast ease-out
             ${isCurrentPage
               ? 'bg-accent-subtle text-accent-hover'
               : 'text-text-secondary hover:bg-surface-2 hover:text-text-primary'
             }`
           }
         >
-          {/* Active indicator bar */}
-          <motion.span
-            className="absolute -left-2 top-1/2 w-0.75 -translate-y-1/2 rounded-r-full bg-accent"
-            initial={false}
-            animate={{ height: isCurrentPage ? 20 : 0, opacity: isCurrentPage ? 1 : 0 }}
-            transition={shouldReduceMotion ? INSTANT_TRANSITION : { duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-          />
           <Icon className="h-4.5 w-4.5 shrink-0" />
-          <span className="hidden min-w-0 truncate text-xs lg:block">{label}</span>
         </Link>
       </Tooltip>
     </div>
@@ -169,7 +158,6 @@ export function Layout() {
   const { t } = useTranslation();
   const appVersion = useAppVersion();
   const updater = useUpdater(true);
-  const shouldReduceMotion = useReducedMotion();
   const location = useLocation();
 
   const navigate = useNavigate();
@@ -250,7 +238,7 @@ export function Layout() {
     >
       {/* Sidebar */}
       <aside
-        className="relative z-10 flex w-14 lg:w-32 shrink-0 flex-col overflow-hidden border-r border-border bg-surface-1"
+        className="relative z-10 flex w-14 shrink-0 flex-col overflow-hidden border-r border-border bg-surface-1"
         aria-label={t('nav.mainNav')}
         data-testid="app-navigation-rail"
       >
@@ -264,12 +252,12 @@ export function Layout() {
         </div>
 
         {/* Navigation */}
-        <div className="shrink-0 px-2 pb-2">
+        <div className="grid shrink-0 place-items-center pb-2">
           <Tooltip content={t('nav.commandPalette')} side="right" delay={180}>
             <button type="button" data-testid="open-command-palette" aria-label={t('nav.commandPalette')} onClick={openCommandPalette} className="grid h-10 w-10 place-items-center rounded-lg text-text-secondary hover:bg-surface-2 hover:text-text-primary"><Command size={18} /></button>
           </Tooltip>
         </div>
-        <nav className="min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto px-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="navigation">
+        <nav className="min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="navigation">
           <DndContext
             sensors={sensors}
             collisionDetection={closestCenter}
@@ -288,7 +276,6 @@ export function Layout() {
                     item={item}
                     label={label}
                     isCurrentPage={isCurrentPage}
-                    shouldReduceMotion={!!shouldReduceMotion}
                   />
                 );
               })}
@@ -296,8 +283,8 @@ export function Layout() {
           </DndContext>
         </nav>
 
-        {/* Stable metadata and update controls */}
-        <div className="flex shrink-0 flex-col items-start gap-1 border-t border-border px-2 py-2" data-theme-density-part="rail-footer">
+        {/* Footer tools */}
+        <div className="flex shrink-0 flex-col items-center border-t border-border" data-theme-density-part="rail-footer">
           <AttentionInboxButton />
           <RemoteSidebarLink />
           <Tooltip content={t('nav.settings')} side="right" delay={180}>
@@ -310,29 +297,27 @@ export function Layout() {
             </NavLink>
           </Tooltip>
           <NexaPopover>
-          <NexaPopoverTrigger asChild>
-            <button
-              type="button"
-              data-testid="sidebar-update-toggle"
-              aria-label={updateLabel}
-              data-update-status={updater.status}
-              className={`relative grid h-10 w-10 place-items-center rounded-md transition-colors hover:bg-surface-2 ${updater.status === 'error' ? 'text-danger' : updater.status === 'available' ? 'text-warning' : updater.status === 'ready' ? 'text-success' : 'text-text-tertiary hover:text-text-primary'}`}
-            >
-              {updater.status === 'idle' || updater.status === 'up-to-date' ? (
-                <span data-testid="app-version" className="select-none font-serif text-[10px] font-semibold italic tracking-tight text-text-secondary" style={{ fontFamily: 'Literata, Georgia, serif' }}>
-                  {appVersion ? `v${appVersion}` : 'v—'}
-                </span>
-              ) : updater.status === 'checking' || updater.status === 'downloading' || updater.status === 'ready'
-                ? <UpdateActivity status={updater.status === 'downloading' && updater.progress === 100 ? 'installing' : updater.status} progress={updater.progress} />
-                : <UpdateIcon className="h-4.5 w-4.5" />}
-              {(updater.status === 'available' || updater.status === 'ready') && (
-                <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-current shadow-[0_0_7px_currentColor]" />
-              )}
-            </button>
-          </NexaPopoverTrigger>
-          <NexaPopoverContent side="right" align="end" aria-label={t('update.appUpdate')} className="max-h-[min(85dvh,760px)] w-[min(560px,calc(100vw-5rem))] overflow-y-auto rounded-xl border border-border bg-surface-1 p-3 text-text-primary shadow-xl" data-testid="sidebar-update-panel">
-            <UpdateSettingsPanel appVersion={appVersion} updater={updater} />
-          </NexaPopoverContent>
+            <Tooltip content={appVersion ? `${updateLabel} · v${appVersion}` : updateLabel} side="right" delay={180}>
+              <NexaPopoverTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="sidebar-update-toggle"
+                  aria-label={updateLabel}
+                  data-update-status={updater.status}
+                  className={`relative grid h-10 w-10 place-items-center rounded-md transition-colors hover:bg-surface-2 ${updater.status === 'error' ? 'text-danger' : updater.status === 'available' ? 'text-warning' : updater.status === 'ready' ? 'text-success' : 'text-text-tertiary hover:text-text-primary'}`}
+                >
+                  {updater.status === 'checking' || updater.status === 'downloading' || updater.status === 'ready'
+                    ? <UpdateActivity status={updater.status === 'downloading' && updater.progress === 100 ? 'installing' : updater.status} progress={updater.progress} />
+                    : <UpdateIcon className="h-4.5 w-4.5" />}
+                  {(updater.status === 'available' || updater.status === 'ready') && (
+                    <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-current shadow-[0_0_7px_currentColor]" />
+                  )}
+                </button>
+              </NexaPopoverTrigger>
+            </Tooltip>
+            <NexaPopoverContent side="right" align="end" aria-label={t('update.appUpdate')} className="max-h-[min(85dvh,760px)] w-[min(560px,calc(100vw-5rem))] overflow-y-auto rounded-xl border border-border bg-surface-1 p-3 text-text-primary shadow-xl" data-testid="sidebar-update-panel">
+              <UpdateSettingsPanel appVersion={appVersion} updater={updater} />
+            </NexaPopoverContent>
           </NexaPopover>
         </div>
       </aside>

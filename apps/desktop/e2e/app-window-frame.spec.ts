@@ -19,6 +19,8 @@ test.beforeEach(async ({ page }) => {
     const invoke = async (cmd: string, args: Record<string, unknown> = {}) => {
       if (cmd.startsWith('plugin:window|')) windowCommands.push(cmd);
       switch (cmd) {
+        case 'plugin:app|version':
+          return '1.2.3';
         case 'plugin:event|listen': {
           const remaining = Number(localStorage.getItem('nexa-test-listener-failures') ?? '0');
           if (args.event === 'agent://heartbeat' && remaining > 0) {
@@ -131,28 +133,44 @@ test('uses a themed window frame with working native controls', async ({ page })
   ]));
 });
 
-test('keeps the navigation rail fixed, optically centered, and metadata visible', async ({ page }) => {
+test('keeps the navigation rail icon-only and centered at wide and narrow widths', async ({ page }) => {
   await page.goto('/missing-route');
 
   const rail = page.getByTestId('app-navigation-rail');
-  await expect(rail.getByRole('link', { name: 'Collections' }).getByText('Collections')).toBeVisible();
-  await page.setViewportSize({ width: 900, height: 800 });
-  await expect(rail).toHaveCSS('width', '56px');
-  await expect(page.getByTestId('app-version')).toBeVisible();
+  const update = rail.getByTestId('sidebar-update-toggle');
+  await expect(rail.getByRole('link', { name: 'Collections' })).toBeVisible();
+  const controls = [
+    rail.getByRole('link', { name: 'Nexa', exact: true }),
+    rail.getByTestId('open-command-palette'),
+    ...await rail.getByRole('navigation').getByRole('link').all(),
+    rail.getByTestId('attention-inbox-toggle'),
+    rail.getByTestId('remote-sidebar-link'),
+    rail.getByRole('link', { name: 'Settings', exact: true }),
+    update,
+  ];
 
-  const axes = await Promise.all([
-    rail.boundingBox(),
-    page.getByRole('link', { name: 'Nexa' }).boundingBox(),
-    page.getByRole('link', { name: 'Search' }).boundingBox(),
-    page.getByTestId('app-version').boundingBox(),
-  ]);
-  const [railBox, logoBox, searchBox, versionBox] = axes;
-  expect(railBox && logoBox && searchBox && versionBox).toBeTruthy();
-  const railAxis = railBox!.x + railBox!.width / 2;
-  for (const box of [logoBox!, searchBox!, versionBox!]) {
-    expect(Math.abs(box.x + box.width / 2 - railAxis)).toBeLessThanOrEqual(1);
+  for (const width of [1360, 900]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(rail).toHaveCSS('width', '56px');
+    const railBox = (await rail.boundingBox())!;
+    const railAxis = railBox.x + railBox.width / 2;
+    for (const control of controls) {
+      await expect(control).toHaveText('', { useInnerText: true });
+      await expect(control).toHaveAccessibleName(/\S/);
+      const [target, icon] = await Promise.all([
+        control.boundingBox(),
+        control.locator('svg').first().boundingBox(),
+      ]);
+      expect(target).toMatchObject({ width: 40, height: 40 });
+      expect(Math.abs(icon!.x + icon!.width / 2 - railAxis)).toBeLessThanOrEqual(1);
+    }
   }
-  expect(versionBox!.y + versionBox!.height).toBeLessThanOrEqual(railBox!.y + railBox!.height);
+
+  await update.hover();
+  await expect(page.getByRole('tooltip')).toContainText('v1.2.3');
+  await update.click();
+  await expect(page.getByTestId('sidebar-update-panel').getByText('v1.2.3', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
 
   const chat = rail.getByRole('link', { name: 'Chat' });
   const tip = page.getByRole('tooltip', { name: 'Chat' });
