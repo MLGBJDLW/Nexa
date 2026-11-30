@@ -176,7 +176,7 @@ $form.Add_Shown({
     if ($env:NEXA_FIXTURE_COMBO -eq '1' -or $dateCase -or $inputCase) {
         $form.TopMost = $true
         $form.Activate()
-        if ($dateCase) {
+        if (!$inputCase) {
             $point = $form.PointToScreen([Drawing.Point]::new(30,220))
             [FixtureMenu]::ActivateFixture($form.Handle,$point.X,$point.Y)
         }
