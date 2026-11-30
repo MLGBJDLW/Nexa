@@ -20,4 +20,5 @@
     <string name="shortcut_notes">Полевые заметки</string>
     <string name="shortcut_pair">Подключить компьютер</string>
     <string name="shortcut_schedule">Задачи по расписанию</string>
+    <string name="shortcut_voice">Голосовой вопрос</string>
 </resources>

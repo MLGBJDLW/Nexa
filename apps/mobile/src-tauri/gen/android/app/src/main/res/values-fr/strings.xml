@@ -20,4 +20,5 @@
     <string name="shortcut_notes">Notes de terrain</string>
     <string name="shortcut_pair">Associer un ordinateur</string>
     <string name="shortcut_schedule">Tâches planifiées</string>
+    <string name="shortcut_voice">Question vocale</string>
 </resources>

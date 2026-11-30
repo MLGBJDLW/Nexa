@@ -96,7 +96,7 @@ export function MobileDialog({ title, side = false, open = true, children, onClo
 
 export interface MobileChatPresentation {
   saveCapture?: (name:string, content:string, photo:boolean) => Promise<string>;
-  quickAction?: 'notes' | 'schedule' | null;
+  quickAction?: 'notes' | 'voice' | 'schedule' | null;
   onQuickActionHandled?: () => void;
   notificationTarget?: { conversationId: string; schedules?: boolean } | null;
   onNotificationHandled?: () => void;

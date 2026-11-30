@@ -42,23 +42,24 @@ export function MobileApp() {
   const [targetsOpen, setTargetsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [notificationTarget, setNotificationTarget] = useState<MobileChatPresentation['notificationTarget']>(null);
-  const [quickAction, setQuickAction] = useState<'notes' | 'schedule' | null>(null);
+  const [quickAction, setQuickAction] = useState<'notes' | 'voice' | 'schedule' | null>(null);
+  const scanShortcut = useRef(false);
   const [sharePending, setSharePending] = useState(false);
   const [overlayDraft, setOverlayDraft] = useState('');
   const consumeOverlayDraft = useCallback(() => setOverlayDraft(''), []);
-  const notificationRequest = useRef<Promise<(NonNullable<MobileChatPresentation['notificationTarget']> & {draft?: string; shared?: boolean; shortcut?: 'notes' | 'pair' | 'schedule'}) | null> | null>(null);
+  const notificationRequest = useRef<Promise<(NonNullable<MobileChatPresentation['notificationTarget']> & {draft?: string; shared?: boolean; shortcut?: 'notes' | 'voice' | 'pair' | 'schedule'}) | null> | null>(null);
   const onNotificationHandled = useCallback(() => setNotificationTarget(null), []);
   useEffect(() => {
     let active = true;
     const consume = async () => {
       if (document.visibilityState === 'hidden') return;
       // StrictMode can replace this effect while the native, consuming call is in flight.
-      const request = notificationRequest.current ??= invoke<NonNullable<MobileChatPresentation['notificationTarget']> & {draft?: string; shared?: boolean; shortcut?: 'notes' | 'pair' | 'schedule'}>('mobile_notification_target').catch(() => null);
+      const request = notificationRequest.current ??= invoke<NonNullable<MobileChatPresentation['notificationTarget']> & {draft?: string; shared?: boolean; shortcut?: 'notes' | 'voice' | 'pair' | 'schedule'}>('mobile_notification_target').catch(() => null);
       const destination = await request;
       if (!active || notificationRequest.current !== request) return;
       notificationRequest.current = null;
       if (destination?.shortcut) {
-        if (destination.shortcut === 'pair') setTarget('pair');
+        if (destination.shortcut === 'pair') { setTarget('pair'); scanShortcut.current = true; }
         else { setTarget('phone'); setSetupSkipped(true); setQuickAction(destination.shortcut); }
         setSettingsOpen(false); setTargetsOpen(false); setDrawerOpen(false); setFilesOpen(false);
         return;
@@ -208,6 +209,12 @@ export function MobileApp() {
     const fragment = new URLSearchParams(url.hash.slice(1));
     if (url.protocol !== 'https:' || url.username || url.password || !fragment.get('pair') || !fragment.get('server')) throw new Error('Invalid pairing link.');
     setPairUrl(result.url); pairRequest.current = crypto.randomUUID();
+  });
+  useEffect(() => {
+    if (target === 'pair' && scanShortcut.current) {
+      scanShortcut.current = false;
+      void scanPairing();
+    }
   });
   const loading = <div className="mobile-loading"><Loader2 size={22} className="animate-spin"/></div>;
 

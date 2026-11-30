@@ -270,9 +270,7 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     @Command fun notificationTarget(invoke: Invoke) = activity.runOnUiThread {
         guarded(invoke) {
             val incoming = activity.intent
-            val shortcut = incoming?.action?.removePrefix("com.nexa.mobile.shortcut.")
-            if (shortcut in setOf("notes","pair","schedule") && incoming?.action?.startsWith("com.nexa.mobile.shortcut.") == true) {
-                incoming.action = null
+            consumeShortcut(activity, incoming)?.let { shortcut ->
                 return@guarded JSObject().apply { put("shortcut", shortcut) }
             }
             if (incoming?.action in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) {

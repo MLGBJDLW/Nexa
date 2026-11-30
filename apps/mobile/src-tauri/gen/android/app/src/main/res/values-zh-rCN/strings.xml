@@ -37,4 +37,5 @@
     <string name="shortcut_notes">现场闪记</string>
     <string name="shortcut_pair">配对电脑</string>
     <string name="shortcut_schedule">定时任务</string>
+    <string name="shortcut_voice">语音提问</string>
 </resources>

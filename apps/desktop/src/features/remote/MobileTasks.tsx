@@ -14,7 +14,7 @@ const statusKeys: Record<string, TranslationKey> = {
   waiting_input: 'taskCenter.waitingUser', awaiting_user_input: 'taskCenter.waitingUser', timed_out: 'taskCenter.timedOut',
 };
 
-export function MobileTasks({client, onOpen, onClose}: {client: RemoteChatClient; onOpen: (id: string) => void; onClose: () => void}) {
+export function MobileTasks({client, scheduledToday = false, onOpen, onClose}: {scheduledToday?: boolean; client: RemoteChatClient; onOpen: (id: string) => void; onClose: () => void}) {
   const {t, locale} = useTranslation();
   const [page, setPage] = useState<Page>({items: [], nextCursor: null});
   const [busy, setBusy] = useState(true);
@@ -24,7 +24,7 @@ export function MobileTasks({client, onOpen, onClose}: {client: RemoteChatClient
     const generation = ++revision.current;
     setBusy(true); setError('');
     try {
-      const next = await client.rpc<Page>('chat.tasks', {before});
+      const next = await client.rpc<Page>('chat.tasks', scheduledToday ? {before, scheduledToday: true} : {before});
       if (revision.current === generation) setPage(current => {
         const merged = new Map((before ? current.items : []).map(item => [item.id, item]));
         for (const task of next.items) merged.set(task.id, task);
@@ -32,12 +32,12 @@ export function MobileTasks({client, onOpen, onClose}: {client: RemoteChatClient
       });
     } catch (cause) { if (generation === revision.current) setError(String(cause)); }
     finally { if (generation === revision.current) setBusy(false); }
-  }, [client]);
+  }, [client, scheduledToday]);
   useEffect(() => {
     void load();
     return () => { revision.current++; };
   }, [load]);
-  return <MobileDialog title={t('taskCenter.title')} onClose={onClose}>
+  return <MobileDialog title={scheduledToday ? [t('chat.today'),t('chat.scheduledTasks')].join(' · ') : t('taskCenter.title')} onClose={onClose}>
     <button className="mobile-drawer-new" disabled={busy} onClick={() => void load()}><RefreshCw size={16}/>{t('taskCenter.refresh')}</button>
     {error && <p role="alert" className="mobile-error">{error}</p>}
     {busy && <p role="status">{t('taskCenter.loading')}</p>}

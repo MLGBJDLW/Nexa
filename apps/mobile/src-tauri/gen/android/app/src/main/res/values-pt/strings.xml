@@ -20,4 +20,5 @@
     <string name="shortcut_notes">Notas de campo</string>
     <string name="shortcut_pair">Emparelhar computador</string>
     <string name="shortcut_schedule">Tarefas agendadas</string>
+    <string name="shortcut_voice">Pergunta por voz</string>
 </resources>

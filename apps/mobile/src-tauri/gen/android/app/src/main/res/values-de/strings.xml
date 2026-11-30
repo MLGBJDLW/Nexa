@@ -20,4 +20,5 @@
     <string name="shortcut_notes">Feldnotizen</string>
     <string name="shortcut_pair">Computer koppeln</string>
     <string name="shortcut_schedule">Geplante Aufgaben</string>
+    <string name="shortcut_voice">Sprachfrage</string>
 </resources>

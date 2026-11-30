@@ -259,9 +259,16 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
   const [archivedCursor, setArchivedCursor] = useState<string | null>(null);
   const [tasksOpen, setTasksOpen] = useState(false);
   const [meetingOpen, setMeetingOpen] = useState(false);
+  const [todayOpen, setTodayOpen] = useState(false);
+  const [voiceShortcut, setVoiceShortcut] = useState(false);
   useEffect(() => {
     if (!mobile?.quickAction) return;
-    if (mobile.quickAction === 'notes') setMeetingOpen(true); else setSchedulesOpen(true);
+    if (mobile.quickAction === 'notes') setMeetingOpen(true);
+    if (mobile.quickAction === 'schedule') setTodayOpen(true);
+    if (mobile.quickAction === 'voice') {
+      if (conversationId) void create();
+      setVoiceShortcut(true);
+    }
     mobile.onQuickActionHandled?.();
   }, [mobile?.quickAction, mobile?.onQuickActionHandled]);
   const slashQuery = mobile && /^\/[\w-]*$/.test(draft) ? draft.slice(1).toLowerCase() : null;
@@ -341,6 +348,12 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     client.paired.manifest.capabilities?.includes('chat-steering-v1');
   const submittingSteer = canSteer && !!draft.trim() && !attachments.length;
   const dictationControls = useRef<DictationControls>(null);
+  useEffect(() => {
+    if (!voiceShortcut || conversationId || !dictationControls.current) return;
+    setVoiceShortcut(false);
+    dictationControls.current.start();
+  }, [voiceShortcut, conversationId]);
+
   const heldControls = useRef<DictationControls | null>(null);
   const hasDictation = client.nativeSpeech ? !!client.nativeSpeech.finish : client.voiceAvailable !== false;
   const holdHandlers = useHoldToDictate({
@@ -1164,8 +1177,8 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
         {client.nativeSpeech && <button className="mobile-drawer-new" onClick={() => { setDrawerOpen(false); setMeetingOpen(true); }}><Mic size={17}/>{t('remote.meetingNotes')}</button>}
         {client.paired.manifest.capabilities?.includes('chat-schedules-v1') && <button className="mobile-drawer-new" onClick={() => { setDrawerOpen(false); setSchedulesOpen(true); }}><CalendarClock size={17}/>{t('chat.scheduledTasks')}</button>}
         </div><div className="mobile-drawer-footer" onClick={() => setDrawerOpen(false)}>{mobile.drawerFooter}</div></MobileDialog>
-        {tasksOpen && <MobileTasks client={client} onClose={() => setTasksOpen(false)} onOpen={id => {
-          setTasksOpen(false); selectConversation(id); pendingSend.current = null; followOutput.current = true;
+        {(tasksOpen || todayOpen) && <MobileTasks client={client} scheduledToday={todayOpen} onClose={() => {setTasksOpen(false); setTodayOpen(false);}} onOpen={id => {
+          setTasksOpen(false); setTodayOpen(false); selectConversation(id); pendingSend.current = null; followOutput.current = true;
         }}/>}
         {client.nativeSpeech && <MobileMeeting key={conversationId} draftKey={JSON.stringify([client.paired.manifest.serverId,conversationId])} saveCapture={mobile.saveCapture} open={meetingOpen} speech={client.nativeSpeech} onClose={() => setMeetingOpen(false)}
           onInsert={text => setDraft(current => [current, text].filter(Boolean).join('\n\n'))}/>}

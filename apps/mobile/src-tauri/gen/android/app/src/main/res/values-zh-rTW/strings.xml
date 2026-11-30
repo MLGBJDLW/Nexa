@@ -37,4 +37,5 @@
     <string name="shortcut_notes">現場筆記</string>
     <string name="shortcut_pair">配對電腦</string>
     <string name="shortcut_schedule">排程工作</string>
+    <string name="shortcut_voice">語音提問</string>
 </resources>

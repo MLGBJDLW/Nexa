@@ -20,4 +20,5 @@
     <string name="shortcut_notes">현장 노트</string>
     <string name="shortcut_pair">컴퓨터 페어링</string>
     <string name="shortcut_schedule">예약 작업</string>
+    <string name="shortcut_voice">음성 질문</string>
 </resources>

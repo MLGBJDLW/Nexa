@@ -20,4 +20,5 @@
     <string name="shortcut_notes">Notas de campo</string>
     <string name="shortcut_pair">Vincular equipo</string>
     <string name="shortcut_schedule">Tareas programadas</string>
+    <string name="shortcut_voice">Pregunta de voz</string>
 </resources>

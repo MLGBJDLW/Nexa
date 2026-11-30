@@ -306,11 +306,12 @@ async fn mobile_local(
             .map_err(|e| e.to_string())
         }
         "tasks" => {
+            let today = input["scheduledToday"].as_bool().unwrap_or(false);
             let before =
                 serde_json::from_value(input["before"].clone()).map_err(|e| e.to_string())?;
             state
                 .db_executor
-                .read(move |db| db.remote_tasks(before))
+                .read(move |db| db.remote_task_page(before, today))
                 .await
                 .map(|result| result.value)
                 .map_err(|e| e.to_string())

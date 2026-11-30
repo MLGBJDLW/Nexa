@@ -37,4 +37,5 @@
     <string name="shortcut_notes">Field notes</string>
     <string name="shortcut_pair">Pair computer</string>
     <string name="shortcut_schedule">Scheduled tasks</string>
+    <string name="shortcut_voice">Voice question</string>
 </resources>
