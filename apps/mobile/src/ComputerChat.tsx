@@ -2,7 +2,7 @@ import { RemoteChat } from '../../desktop/src/features/remote/RemoteChat';
 import { RemotePreviewProvider } from '../../desktop/src/features/remote/RemotePreviewProvider';
 import type { MobileChatPresentation } from '../../desktop/src/features/remote/MobileChatShell';
 import type { NativeClient } from './nativeClient';
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { MobileDialog } from '../../desktop/src/features/remote/MobileChatShell';
 import { remoteLiveTransport } from '../../desktop/src/features/remote/remoteLiveTransport';
 
@@ -15,6 +15,11 @@ export default function ComputerChat({ client, presentation }: { client: NativeC
   const [draft, setDraft] = useState('');
   const { t } = useTranslation();
   const transport = useMemo(() => remoteLiveTransport(client), [client]);
+  useEffect(() => {
+    const leaveLive = () => setPanel(current => current === 'live' ? null : current);
+    window.addEventListener('nexa:activityStopped', leaveLive);
+    return () => window.removeEventListener('nexa:activityStopped', leaveLive);
+  }, []);
   const footer = <>{presentation.drawerFooter}
     {supportsRemoteScreen(client.paired.manifest.capabilities) && <button onClick={() => setPanel('screen')}>{t('remote.screenTitle')}</button>}
     <button onClick={() => setPanel('live')}>{t('live.title')}</button>

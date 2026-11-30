@@ -31,7 +31,7 @@ export class NativeClient implements RemoteChatClient {
   private connections = new Set<(state: RemoteConnection) => void>();
   private unlisten?: UnlistenFn;
   private closed = false;
-  private readonly connectionId = crypto.randomUUID();
+  readonly connectionId = crypto.randomUUID();
   constructor(readonly paired: NativeHost) {}
   subscribe(listener: (event: RemoteEnvelope) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   subscribeConnection(listener: (state: RemoteConnection) => void) { this.connections.add(listener); listener(this.state); return () => { this.connections.delete(listener); }; }
