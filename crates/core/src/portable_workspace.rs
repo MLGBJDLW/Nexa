@@ -38,27 +38,55 @@ pub fn pins(
     Ok(result)
 }
 
-// Walk the registered root and each relative component without following links.
-// In particular, a link within a source cannot alias a privacy-excluded file.
+#[cfg(windows)]
+mod windows_publish;
+
+fn open_workspace_root(root: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        };
+        options
+            .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0);
+    }
+    let directory = options.open(root.components().collect::<std::path::PathBuf>())?;
+    let metadata = directory.metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(std::io::Error::other(
+                "Expected a workspace directory, not a link.",
+            ));
+        }
+    }
+    if !metadata.is_dir() {
+        return Err(std::io::Error::other("Expected a workspace directory."));
+    }
+    Ok(directory)
+}
+
+// Walk each relative component without following links, including aliases to
+// another file within the same source.
 fn open_registered_file(
     root: &std::path::Path,
     relative: &std::path::Path,
 ) -> std::io::Result<std::fs::File> {
-    use cap_primitives::{ambient_authority, fs};
+    use cap_primitives::fs;
     use std::path::{Component, Path};
-    let mut dir = if let (Some(parent), Some(leaf)) = (root.parent(), root.file_name()) {
-        let parent = fs::open_ambient_dir(
-            if parent.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                parent
-            },
-            ambient_authority(),
-        )?;
-        fs::open_dir_nofollow(&parent, Path::new(leaf))?
-    } else {
-        fs::open_ambient_dir(root, ambient_authority())?
-    };
+    let mut dir = open_workspace_root(root)?;
     let mut parts = relative.components().peekable();
     while let Some(Component::Normal(part)) = parts.next() {
         let component = Path::new(part);
@@ -788,20 +816,9 @@ fn publish_original(
     size: u64,
     hash: blake3::Hash,
 ) -> Result<String, CoreError> {
-    use cap_primitives::{ambient_authority, fs};
-    use std::{
-        io::{ErrorKind, Read},
-        path::Path,
-    };
-    let leaf = root
-        .file_name()
-        .ok_or_else(|| invalid("Choose a workspace folder."))?;
-    let parent = fs::open_ambient_dir(
-        root.parent()
-            .ok_or_else(|| invalid("Workspace parent unavailable."))?,
-        ambient_authority(),
-    )?;
-    let root = fs::open_dir_nofollow(&parent, Path::new(leaf))?;
+    use cap_primitives::fs;
+    use std::{io::ErrorKind, path::Path};
+    let root = open_workspace_root(root)?;
     let name: String = name
         .rsplit(['/', '\\'])
         .next()
@@ -830,78 +847,170 @@ fn publish_original(
     let inbox = fs::open_dir_nofollow(&root, Path::new("Inbox"))?;
     let output = format!("{}-{}", hash.to_hex(), name);
     let target = Path::new(&output);
+    // A retry usually finds a complete document and needs no staging space.
+    match verify_published_file(&inbox, target, size, hash) {
+        Ok(()) => return Ok(format!("Inbox/{output}")),
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
     let pending_name = format!(".nexa-transfer-{}", Uuid::new_v4());
     let pending = Path::new(&pending_name);
-    let mut file = fs::open(
-        &parent,
-        pending,
-        fs::OpenOptions::new().write(true).create_new(true),
-    )?;
+    #[cfg(unix)]
+    let permissions = {
+        let mut options = fs::DirOptions::new();
+        fs::DirBuilderExt::mode(&mut options, 0o700);
+        options
+    };
+    #[cfg(not(unix))]
+    let permissions = fs::DirOptions::new();
+    fs::create_dir(&inbox, pending, &permissions)?;
+    let stage = fs::open_dir_nofollow(&inbox, pending)?;
+    let part = Path::new("part");
     let publish = (|| -> std::io::Result<()> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(windows)]
+        windows_publish::prepare(&mut options);
+        #[cfg(unix)]
+        fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = fs::open(&stage, part, &options)?;
         std::io::copy(&mut data, &mut file)?;
         file.sync_all()?;
-        drop(file);
-        #[cfg(not(target_os = "android"))]
-        let published = fs::hard_link(&parent, pending, &inbox, target);
-        #[cfg(target_os = "android")]
-        let published = {
-            use std::{ffi::CString, os::fd::AsRawFd};
-            let from = CString::new(pending_name.as_str())?;
-            let to = CString::new(output.as_str())?;
-            // Android's app sandbox forbids hard links. Both names are single
-            // components relative to pinned directories, and the kernel atomically
-            // rejects any existing destination. The C strings live across the call.
-            let rc = unsafe {
-                libc::syscall(
-                    libc::SYS_renameat2,
-                    parent.as_raw_fd(),
-                    from.as_ptr(),
-                    inbox.as_raw_fd(),
-                    to.as_ptr(),
-                    libc::RENAME_NOREPLACE,
-                )
-            };
-            if rc < 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        };
-        match published {
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                let file = fs::open(
-                    &inbox,
-                    target,
-                    fs::OpenOptions::new()
-                        .read(true)
-                        ._cap_fs_ext_follow(fs::FollowSymlinks::No),
-                )?;
-                if !file.metadata()?.is_file() {
-                    return Err(std::io::Error::new(
-                        ErrorKind::InvalidData,
-                        "Expected a regular inbox file.",
-                    ));
-                }
-                let mut hasher = blake3::Hasher::new();
-                std::io::copy(&mut file.take(size.saturating_add(1)), &mut hasher)?;
-                if hasher.finalize() != hash {
-                    return Err(std::io::Error::new(
-                        ErrorKind::AlreadyExists,
-                        "Existing inbox file has changed.",
-                    ));
-                }
-                Ok(())
-            }
-            result => result,
+        // The target must never receive unverified source bytes, even when
+        // a caller's input file changes during the copy.
+        verify_document(&file, size, hash)?;
+        #[cfg(windows)]
+        let renamed = windows_publish::rename_inbox_file(&file, &inbox, target);
+        #[cfg(unix)]
+        let renamed = rename_inbox_file(&file, &stage, &inbox, target);
+        match renamed {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
+            result => result?,
         }
+        // Compare the bytes actually installed at the name. A concurrent
+        // publisher may have won, or an editable directory entry changed.
+        verify_published_file(&inbox, target, size, hash)
     })();
-    let cleanup = fs::remove_file(&parent, pending);
+    let cleanup_file = fs::remove_file(&stage, part);
+    let cleanup_dir = fs::remove_open_dir(stage);
     publish?;
-    match cleanup {
+    match cleanup_file {
         Err(e) if e.kind() == ErrorKind::NotFound => (),
         result => result?,
     }
+    cleanup_dir?;
     Ok(format!("Inbox/{output}"))
+}
+
+fn verify_document(mut file: &std::fs::File, size: u64, hash: blake3::Hash) -> std::io::Result<()> {
+    use std::io::{Read, Seek};
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() != size {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Inbox document has changed.",
+        ));
+    }
+    file.rewind()?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(file.take(size.saturating_add(1)))?;
+    if hasher.finalize() != hash {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Inbox document has changed.",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_published_file(
+    inbox: &std::fs::File,
+    name: &std::path::Path,
+    size: u64,
+    hash: blake3::Hash,
+) -> std::io::Result<()> {
+    use cap_primitives::fs;
+    let mut options = fs::OpenOptions::new();
+    options
+        .read(true)
+        ._cap_fs_ext_follow(fs::FollowSymlinks::No);
+    #[cfg(windows)]
+    {
+        use windows::Win32::Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        fs::OpenOptionsExt::share_mode(
+            &mut options,
+            (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0,
+        );
+    }
+    verify_document(&fs::open(inbox, name, &options)?, size, hash)
+}
+
+#[cfg(unix)]
+fn rename_inbox_file(
+    file: &std::fs::File,
+    stage: &std::fs::File,
+    inbox: &std::fs::File,
+    name: &std::path::Path,
+) -> std::io::Result<()> {
+    use cap_primitives::fs;
+    use std::{
+        ffi::CString,
+        os::{
+            fd::AsRawFd,
+            unix::{ffi::OsStrExt, fs::MetadataExt},
+        },
+        path::Path,
+    };
+    let named = fs::open(
+        stage,
+        Path::new("part"),
+        fs::OpenOptions::new()
+            .read(true)
+            ._cap_fs_ext_follow(fs::FollowSymlinks::No),
+    )?
+    .metadata()?;
+    let opened = file.metadata()?;
+    if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
+        return Err(std::io::Error::other(
+            "Transfer staging file changed before publication.",
+        ));
+    }
+    let to = CString::new(name.as_os_str().as_bytes())?;
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    // Both directories are pinned handles and both names have one component.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            stage.as_raw_fd(),
+            c"part".as_ptr(),
+            inbox.as_raw_fd(),
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    #[cfg(target_vendor = "apple")]
+    // RENAME_EXCL makes destination creation atomic even on non-linkable media.
+    let rc = unsafe {
+        libc::renameatx_np(
+            stage.as_raw_fd(),
+            c"part".as_ptr(),
+            inbox.as_raw_fd(),
+            to.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    #[cfg(any(target_vendor = "apple", target_os = "android", target_os = "linux"))]
+    if rc < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "linux")))]
+    {
+        fs::hard_link(stage, Path::new("part"), inbox, name)
+    }
 }
 
 pub fn receive_project_file(
@@ -1498,6 +1607,65 @@ mod tests {
                 .unwrap()
                 .enabled
         );
+    }
+
+    #[test]
+    fn publication_uses_only_the_inbox_and_verifies_concurrent_retries() {
+        use std::{
+            io::{Cursor, Read},
+            path::Path,
+        };
+        struct Incoming<'a> {
+            root: &'a Path,
+            data: Cursor<&'a [u8]>,
+        }
+        impl Read for Incoming<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let has_stage = |dir: &Path| -> std::io::Result<bool> {
+                    Ok(std::fs::read_dir(dir)?.any(|e| {
+                        e.unwrap()
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(".nexa-transfer-")
+                    }))
+                };
+                assert!(has_stage(&self.root.join("Inbox"))?);
+                assert!(!has_stage(self.root.parent().unwrap())?);
+                self.data.read(buf)
+            }
+        }
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o555))
+                .unwrap();
+        }
+        let bytes = b"selected";
+        let hash = blake3::hash(bytes);
+        let incoming = Incoming {
+            root: &root,
+            data: Cursor::new(b"modified"),
+        };
+        assert!(publish_original(&root, "data.txt", incoming, bytes.len() as u64, hash).is_err());
+        assert_eq!(std::fs::read_dir(root.join("Inbox")).unwrap().count(), 0);
+        std::thread::scope(|s| {
+            let writers: Vec<_> = (0..4)
+                .map(|_| s.spawn(|| receive_file(&root, "data.txt", bytes).unwrap()))
+                .collect();
+            let paths: Vec<_> = writers.into_iter().map(|t| t.join().unwrap()).collect();
+            assert!(paths.iter().all(|p| p == &paths[0]));
+            assert_eq!(std::fs::read(root.join(&paths[0])).unwrap(), bytes);
+        });
+        assert_eq!(std::fs::read_dir(root.join("Inbox")).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
     }
     #[test]
     fn large_theme_and_image_transcript_round_trip_in_file_parts() {
