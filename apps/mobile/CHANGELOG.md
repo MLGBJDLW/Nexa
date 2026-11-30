@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.0](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.5.2...nexa-mobile-v0.6.0) (2026-11-30)
+
+### Improvements
+
+- Enable workspace sharing on both devices when pairing, then open **Working sets** to browse the computer’s shared projects and sources. Accept a collection or project for offline use, send a phone file to a desktop project’s Inbox, or continue a conversation on the other device.
+- In **This phone**, search saved passages offline and open their cited locations when the original is available. Default privacy rules protect full PDF and Office originals. Their permitted passages remain searchable with citations, and you can explicitly copy the full file to **Files**. Tightening privacy settings withdraws saved packs. Save them again to apply the new rules.
+- Share documents into Nexa from Android or use the system file picker. Supported documents are indexed in the phone Inbox for local chat. Field notes keep timestamped observations and photos together, and you can reopen a photo from the saved conversation.
+- Use the Quick Settings tile or home-screen widget to open frequent actions. Start a foreground chat with notifications turned off. Android Back closes the active preview or panel first. The floating assistant keeps a screen translation temporary until you choose to continue it in chat.
+- Review skills, themes and redaction rules sent from a paired computer before accepting them. New skills arrive disabled. Selected search, dictation and read-aloud credentials can also be shared with recipient review.
+
 ## [0.5.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.5.1...nexa-mobile-v0.5.2) (2026-11-29)
 
 ### Improvements
