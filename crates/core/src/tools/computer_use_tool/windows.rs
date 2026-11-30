@@ -2087,7 +2087,13 @@ fn ensure_target_patch_fresh(
     } else {
         (point.1 - window.y) as f64 / window.height.saturating_sub(1) as f64
     };
-    if !screenshot_guard_patch_matches(expected, &current, normalized_x, normalized_y) {
+    if !screenshot_guard_patch_matches(
+        expected,
+        &current,
+        normalized_x,
+        normalized_y,
+        !observed.snapshot.focused && pixels.snapshot.focused,
+    ) {
         return Err(invalid(
             "The approved target region changed since observation. Capture the window again before further input.",
         ));
@@ -4317,12 +4323,12 @@ $window.ShowDialog() | Out-Null
                 Duration::from_secs(10),
                 Duration::from_millis(50),
                 options,
-                |window, options| {
+                |window, options, baseline| {
                     unsafe {
                         let _ = ShowWindow(patch, visibility.next().expect("unexpected capture"));
                         DwmFlush().unwrap();
                     }
-                    std::future::ready(capture_window(&window, options))
+                    std::future::ready(capture_for_wait(&window, options, baseline))
                 },
             ))
             .unwrap();

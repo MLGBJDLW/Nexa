@@ -1669,7 +1669,8 @@ fn target_patch_guard_detects_local_changes_without_rejecting_distant_changes() 
         &expected,
         &target_changed,
         0.5,
-        0.5
+        0.5,
+        true,
     ));
 
     let mut distant_change = expected.clone();
@@ -1678,7 +1679,25 @@ fn target_patch_guard_detects_local_changes_without_rejecting_distant_changes() 
         &expected,
         &distant_change,
         0.5,
-        0.5
+        0.5,
+        false,
+    ));
+
+    let mut textured = expected.clone();
+    for row in (0..32).step_by(2) {
+        textured.rgb[row * 96..(row + 1) * 96].fill(180);
+    }
+    let mut tinted = textured.clone();
+    tinted.rgb.iter_mut().for_each(|value| *value += 18);
+    assert!(screenshot_guard_patch_matches(
+        &textured, &tinted, 0.5, 0.5, true
+    ));
+    assert!(!screenshot_guard_patch_matches(
+        &textured, &tinted, 0.5, 0.5, false
+    ));
+    tinted.rgb[(16 * 32 + 16) * 3] = 0;
+    assert!(!screenshot_guard_patch_matches(
+        &textured, &tinted, 0.5, 0.5, true
     ));
 }
 

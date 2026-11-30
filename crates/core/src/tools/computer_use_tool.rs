@@ -478,6 +478,7 @@ fn screenshot_guard_patch_matches(
     current: &ScreenshotGuard,
     normalized_x: f64,
     normalized_y: f64,
+    gained_focus: bool,
 ) -> bool {
     if expected.width != current.width
         || expected.height != current.height
@@ -498,10 +499,27 @@ fn screenshot_guard_patch_matches(
     let mut changed = 0_usize;
     let mut difference = 0_u64;
     let mut samples = 0_usize;
+    let (mut darkest, mut lightest) = (u16::MAX, 0_u16);
+    let (mut min_shift, mut max_shift) = (i16::MAX, i16::MIN);
     for y in top..=bottom {
         for x in left..=right {
             let offset = ((y as u32 * expected.width + x as u32) * 3) as usize;
+            if gained_focus {
+                let light = expected.rgb[offset..offset + 3]
+                    .iter()
+                    .map(|&v| u16::from(v))
+                    .sum::<u16>()
+                    / 3;
+                darkest = darkest.min(light);
+                lightest = lightest.max(light);
+            }
             for channel in 0..3 {
+                if gained_focus {
+                    let shift = i16::from(current.rgb[offset + channel])
+                        - i16::from(expected.rgb[offset + channel]);
+                    min_shift = min_shift.min(shift);
+                    max_shift = max_shift.max(shift);
+                }
                 let delta = expected.rgb[offset + channel].abs_diff(current.rgb[offset + channel]);
                 difference += u64::from(delta);
                 changed += usize::from(delta > 16);
@@ -509,9 +527,19 @@ fn screenshot_guard_patch_matches(
             }
         }
     }
-    samples > 0
-        && changed as f64 / samples as f64 <= 0.05
-        && difference as f64 / samples as f64 <= 6.0
+    if samples == 0 {
+        return false;
+    }
+    let unchanged =
+        changed as f64 / samples as f64 <= 0.05 && difference as f64 / samples as f64 <= 6.0;
+    // A neutral focus tint preserves edges. A flat patch supplies no geometric
+    // evidence, and a changed label, outline, or hue must still be observed again.
+    unchanged
+        || (gained_focus
+            && lightest.saturating_sub(darkest) >= 32
+            && min_shift >= -32
+            && max_shift <= 32
+            && max_shift - min_shift <= 3)
 }
 
 fn screenshot_difference(expected: &[u8], current: &[u8]) -> Option<VisualDifference> {
