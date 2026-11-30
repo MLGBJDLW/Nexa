@@ -1,3 +1,4 @@
+import { NativeError, nativeErrorDetail } from './nativeError';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Download, Loader2, X } from 'lucide-react';
 import { FilePreviewContext } from '../preview/filePreviewContext';
@@ -76,7 +77,7 @@ export function RemotePreviewProvider({ client, children }: { client: RemoteChat
           }) : await resolveFileUrl(next.path);
         if (mine === generation.current) setMedia(data);
       }
-    }).catch(error => { if (mine === generation.current) setError(error instanceof Error ? error.message : String(error)); })
+    }).catch(error => { if (mine === generation.current) setError(nativeErrorDetail(error)); })
       .finally(() => { if (mine === generation.current) setLoading(false); });
   }, [client, resolveFileUrl, t]);
   const context = useMemo(() => ({ openFilePreview, openWebLink, createHtmlPreview, resolveFileUrl, remote:true, openEvidence: setEvidenceRef,
@@ -92,7 +93,7 @@ export function RemotePreviewProvider({ client, children }: { client: RemoteChat
       const blob = await (await fetch(data)).blob(); const url = URL.createObjectURL(blob);
       const link = document.createElement('a'); link.href = url; link.download = preview.displayName; link.click();
       setTimeout(() => URL.revokeObjectURL(url), 30_000);
-    } catch (error) { setError(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { setError(nativeErrorDetail(error)); }
   }
   return <FilePreviewContext.Provider value={context}>{children}
     {path && <div className="fixed inset-0 z-50 flex flex-col bg-surface-0" role="dialog" aria-modal="true" aria-label={t('preview.title')}>
@@ -101,7 +102,7 @@ export function RemotePreviewProvider({ client, children }: { client: RemoteChat
         <button data-android-dismiss className={remoteButton} autoFocus onClick={() => { generation.current++; setPath(''); }} aria-label={t('common.close')}><X size={18} /></button>
       </header>
       <div className="min-h-0 flex-1 overflow-auto p-4">
-        {loading && <Loader2 className="animate-spin" />}{error && <p role="alert" className="mb-4 text-sm text-danger">{error}</p>}
+        {loading && <Loader2 className="animate-spin" />}{error && <div role="alert" className="mb-4 text-sm text-danger">{client.nativeSpeech ? <NativeError detail={error}/> : error}</div>}
         {preview?.warning && <p className="mb-3 text-xs text-text-secondary">{preview.warning}</p>}
         {preview && (preview.content != null && previewLocation?.locator?.kind === 'text'
           ? <TextPassage content={preview.content} start={previewLocation.locator.lineStart - (preview.firstLine ?? 1) + 1} end={previewLocation.locator.lineEnd - (preview.firstLine ?? 1) + 1} />

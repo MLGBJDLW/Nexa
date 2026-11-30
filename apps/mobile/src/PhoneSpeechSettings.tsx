@@ -1,9 +1,9 @@
+import { NativeError, nativeErrorDetail } from '../../desktop/src/features/remote/nativeError';
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ChevronRight, Mic, Square, Volume2 } from 'lucide-react';
 import { useTranslation } from '../../desktop/src/i18n';
-import { nativeSpeechErrorKey } from '../../desktop/src/features/remote/nativeSpeechErrors';
 import { PhoneCloudSpeechFields, bindSpeechConnection, inputDefaults, outputDefaults, phoneInputPresets, phoneOutputPresets,
   type PhoneSpeechConnection, type PhoneSpeechInput, type PhoneSpeechOutput } from './PhoneCloudSpeechFields';
 
@@ -44,7 +44,6 @@ export function PhoneSpeechSettings({ open }: { open: boolean }) {
   const [saving, setSaving] = useState(false);
   const generation = useRef(0);
   const dirty = useRef(false);
-  const translate = useRef(t); translate.current = t;
   useEffect(() => {
     if (!open) return;
     setListening(false); setSpeaking(false); setFinishing(false);
@@ -56,7 +55,7 @@ export function PhoneSpeechSettings({ open }: { open: boolean }) {
         if (!active || request !== sequence) return;
         setState(current => dirty.current && current ? { ...current, speechConnections: value.speechConnections ?? [],
           systemAvailable: value.systemAvailable, onDeviceAvailable: value.onDeviceAvailable, microphoneGranted: value.microphoneGranted } : editable(value));
-      }).catch(error => { if (active && request === sequence) setError(translate.current(nativeSpeechErrorKey(error))); });
+      }).catch(error => { if (active && request === sequence) setError(nativeErrorDetail(error)); });
     };
     let stop: (() => void) | undefined;
     void listen('mobile:connections', refresh).then(off => { if (active) stop = off; else off(); }).catch(() => {});
@@ -71,11 +70,11 @@ export function PhoneSpeechSettings({ open }: { open: boolean }) {
       const saved = await invoke<SpeechState>('mobile_speech', { action: 'configure', mode: state.mode, outputMode: state.outputMode, language: state.language,
         speechToText: state.mode === 'cloud' ? state.speechToText : undefined, textToSpeech: state.outputMode === 'cloud' ? state.textToSpeech : undefined });
       dirty.current = false; setState(editable(saved)); return true;
-    } catch (error) { setError(t(nativeSpeechErrorKey(error))); return false; } finally { setSaving(false); }
+    } catch (error) { setError(nativeErrorDetail(error)); return false; } finally { setSaving(false); }
   };
   const test = async () => {
     if (listening) {
-      if (!finishing) { setFinishing(true); await invoke('mobile_speech', { action: 'finish' }).catch(error => setError(t(nativeSpeechErrorKey(error)))); }
+      if (!finishing) { setFinishing(true); await invoke('mobile_speech', { action: 'finish' }).catch(error => setError(nativeErrorDetail(error))); }
       else { generation.current++; setListening(false); await invoke('mobile_speech', { action: 'cancel' }).catch(() => {}); }
       return;
     }
@@ -83,7 +82,7 @@ export function PhoneSpeechSettings({ open }: { open: boolean }) {
     const request = ++generation.current;
     setError(''); setSample(''); setListening(true); setFinishing(false);
     try { const result = await invoke<{ text: string }>('mobile_speech', { action: 'listen', language: state?.language }); if (!result.text.trim()) throw new Error('speech_no_match'); if (generation.current === request) setSample(result.text); }
-    catch (error) { if (generation.current === request && !String(error).includes('speech_cancelled')) setError(t(nativeSpeechErrorKey(error))); }
+    catch (error) { if (generation.current === request && !nativeErrorDetail(error).includes('speech_cancelled')) setError(nativeErrorDetail(error)); }
     finally { if (generation.current === request) setListening(false); }
   };
   const readSample = async () => {
@@ -91,16 +90,16 @@ export function PhoneSpeechSettings({ open }: { open: boolean }) {
     if (!(await save())) return;
     const request = ++generation.current; setSpeaking(true);
     try { await invoke('mobile_speech', { action: 'speak', text: sample || t('remote.mobileSpeechSample'), language: state?.language }); }
-    catch (error) { if (generation.current === request) setError(t(nativeSpeechErrorKey(error))); }
+    catch (error) { if (generation.current === request) setError(nativeErrorDetail(error)); }
     finally { if (generation.current === request) setSpeaking(false); }
   };
-  const settings = (mode: string) => { void invoke('mobile_speech', { action: 'settings', mode }).catch(error => setError(String(error))); };
+  const settings = (mode: string) => { void invoke('mobile_speech', { action: 'settings', mode }).catch(error => setError(nativeErrorDetail(error))); };
   const available = state?.mode === 'cloud' || (state?.mode === 'on_device' ? state.onDeviceAvailable : state?.systemAvailable || state?.onDeviceAvailable);
   const busy = saving || listening || speaking;
   return <section className="mobile-settings-section" data-testid="phone-speech-settings">
     <h3>{t('remote.mobileSpeechSettings')}</h3>
     <p className="mobile-section-hint">{t('remote.mobileSpeechChoiceHint')}</p>
-    {error && <p className="mobile-error" role="alert">{error}</p>}
+    {error && <div className="mobile-error" role="alert"><NativeError detail={error} fallback="remote.speechFailed"/></div>}
     {state && <div className="mobile-settings-form">
       <label>{t('remote.mobileSpeechEngine')}<select disabled={busy} value={state.mode} onChange={event => change({ mode: event.target.value as SpeechState['mode'] })}>
         <option value="system">{t('remote.mobileSpeechSystem')}</option><option value="on_device">{t('remote.mobileSpeechOnDevice')}</option><option value="cloud">{t('remote.mobileSpeechCloud')}</option>

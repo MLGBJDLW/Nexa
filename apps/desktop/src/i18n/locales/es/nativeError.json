@@ -1,0 +1,23 @@
+{
+  "failed": "Nexa no pudo completar esta acción.",
+  "network": "Comprueba el acceso remoto y la conexión de red del ordenador y vuelve a conectarte.",
+  "trustedEndpoint": "Utiliza una dirección HTTPS con un certificado de confianza.",
+  "identity": "La identidad del ordenador no coincide con el emparejamiento guardado. Verifica el ordenador antes de volver a emparejarlo.",
+  "model": "Elige un modelo y una conexión disponibles en Ajustes.",
+  "credentials": "Comprueba la clave API de esta conexión en Ajustes.",
+  "selectFile": "Elige un archivo compatible en el espacio de trabajo o impórtalo a la bandeja de entrada.",
+  "importLimit": "Elige un archivo de hasta 128 MiB para importarlo.",
+  "sizeLimit": "Este elemento supera el límite de tamaño para esta operación. Elige uno más pequeño.",
+  "changed": "El contenido ha cambiado o no se pudo verificar. Vuelve a abrir la fuente o solicita una copia nueva.",
+  "conflict": "Otro elemento ya utiliza este nombre o identificador. Revísalo antes de importar.",
+  "workspace": "Abre el espacio de trabajo y elige un proyecto, una colección o un documento disponible.",
+  "noEvidence": "Selecciona una fuente de conocimiento indexada antes de enviar la colección.",
+  "desktopOnly": "Abre este proyecto en su ordenador para administrarlo.",
+  "refresh": "Esta vista ya no está al día. Vuelve a abrirla para actualizar la información.",
+  "taskBusy": "Espera a que termine la tarea activa en el teléfono o detenla antes de continuar.",
+  "unlock": "Activa y desbloquea el teléfono para continuar.",
+  "control": "Comprueba el acceso al control del teléfono en los ajustes de accesibilidad de Android.",
+  "notifications": "Activa las notificaciones de tareas en el teléfono para poder detenerlas.",
+  "uncertainInput": "Es posible que el teléfono ya haya recibido la acción. Revisa la pantalla antes de continuar.",
+  "unsupported": "Esta operación no está disponible aquí. Comprueba el dispositivo y la versión de la aplicación."
+}

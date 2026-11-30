@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from '../../i18n';
 import { Button } from '../ui/Button';
 import { Modal } from '../ui/Modal';
@@ -17,13 +17,14 @@ interface Props {
   options: CapabilityLinkOption[];
   onApply: (ids: string[]) => Promise<void>;
   onDismiss: () => void;
+  renderError?: (cause: unknown) => ReactNode;
 }
 
-export function CapabilityLinkDialog({ providerName, options, onApply, onDismiss }: Props) {
+export function CapabilityLinkDialog({ providerName, options, onApply, onDismiss, renderError }: Props) {
   const { t } = useTranslation();
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<ReactNode>(null);
   const saving = useRef(false);
   const available = options.filter(option => !option.disabled && !option.linked);
   function toggle(option: CapabilityLinkOption) {
@@ -53,7 +54,7 @@ export function CapabilityLinkDialog({ providerName, options, onApply, onDismiss
       await onApply(selected);
       onDismiss();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(renderError ? renderError(cause) : cause instanceof Error ? cause.message : String(cause));
     } finally {
       saving.current = false;
       setBusy(false);
@@ -80,6 +81,6 @@ export function CapabilityLinkDialog({ providerName, options, onApply, onDismiss
         </label>
       </li>)}
     </ul>
-    {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
+    {error && <div role="alert" className="mt-2 text-sm text-danger">{error}</div>}
   </Modal>;
 }

@@ -1,3 +1,4 @@
+import { NativeError, nativeErrorDetail } from '../../desktop/src/features/remote/nativeError';
 import { useOverlayPalette } from './useOverlayPalette';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
@@ -120,7 +121,7 @@ export function MobileApp() {
   const refresh = useCallback(async () => {
     const generation = ++reads.current;
     try { const next = await invoke<MobileState>('mobile_state'); if (generation === reads.current) setState(next); }
-    catch (error) { if (generation === reads.current) setError(String(error)); }
+    catch (error) { if (generation === reads.current) setError(nativeErrorDetail(error)); }
   }, []);
   useEffect(() => {
     let disposed = false;
@@ -145,7 +146,7 @@ export function MobileApp() {
           if (!entry.again || !clients.current.has(id)) throw error;
         }
       }
-    })().catch(error => { setSyncErrors(current => ({ ...current, [id]: String(error) })); throw error; })
+    })().catch(error => { setSyncErrors(current => ({ ...current, [id]: nativeErrorDetail(error) })); throw error; })
       .finally(() => { syncRequests.current.delete(id); setSyncBusy(current => ({ ...current, [id]: false })); });
     syncRequests.current.set(id, entry);
     return entry.promise;
@@ -159,7 +160,7 @@ export function MobileApp() {
       const changed = () => { void syncConnections(host.id, true).catch(() => {}); };
       const off = client.subscribe(event => { if (event.event === 'connections:changed' || event.event === 'connection:resync') changed(); });
       clients.current.set(host.id, { client, stop: () => { off(); client.close(); } });
-      void client.start().catch(error => setSyncErrors(current => ({ ...current, [host.id]: String(error) })));
+      void client.start().catch(error => setSyncErrors(current => ({ ...current, [host.id]: nativeErrorDetail(error) })));
     }
     setClientVersion(value => value + 1);
   }, [pairingIds, syncConnections]);
@@ -188,7 +189,7 @@ export function MobileApp() {
   }, [client]);
   const action = async (run: () => Promise<unknown>) => {
     setBusy(true); setError('');
-    try { await run(); await refresh(); } catch (error) { setError(String(error)); } finally { setBusy(false); }
+    try { await run(); await refresh(); } catch (error) { setError(nativeErrorDetail(error)); } finally { setBusy(false); }
   };
   const openSettings = useCallback(() => { setSettingsLoaded(true); setSettingsOpen(true); }, []);
   const openFiles = useCallback(() => setFilesOpen(true), []);
@@ -202,16 +203,17 @@ export function MobileApp() {
   const scanPairing = () => action(async () => {
     const result = await invoke<{ url: string | null }>('mobile_scan_pairing');
     if (!result.url) return;
-    const url = new URL(result.url);
+    let url: URL;
+    try { url = new URL(result.url); } catch { throw new Error('Invalid pairing link.'); }
     const fragment = new URLSearchParams(url.hash.slice(1));
-    if (url.protocol !== 'https:' || url.username || url.password || !fragment.get('pair') || !fragment.get('server')) throw new Error(t('remote.mobileScanInvalid'));
+    if (url.protocol !== 'https:' || url.username || url.password || !fragment.get('pair') || !fragment.get('server')) throw new Error('Invalid pairing link.');
     setPairUrl(result.url); pairRequest.current = crypto.randomUUID();
   });
   const loading = <div className="mobile-loading"><Loader2 size={22} className="animate-spin"/></div>;
 
   return <main className="mobile-app" data-testid="native-mobile-app" data-themed={appearance.themed || undefined}>
     {appearance.themed && <ThemeBackdrop theme={appearance.activeTheme} resolve={client ? appearance.resolveMedia : resolvePhoneThemeMedia} />}
-    {error && <div className="mobile-error" role="alert">{error}<button onClick={() => setError('')} aria-label={t('common.close')}>×</button></div>}
+    {error && <div className="mobile-error" role="alert"><NativeError detail={error}/><button onClick={() => setError('')} aria-label={t('common.close')}>×</button></div>}
     {!activeChat && <MobileChatHeader center={heading} onMenu={() => setDrawerOpen(true)}/>}
     {!state ? loading : target === 'phone' ? state.settings || setupSkipped ? <Suspense fallback={loading}><LocalChat settings={state.settings} presentation={presentation} overlayDraft={overlayDraft} onOverlayDraftConsumed={consumeOverlayDraft}/></Suspense>
       : <section className="mobile-onboarding"><Logo size={56}/><h1>{t('remote.mobilePhoneTitle')}</h1><p>{t('remote.mobilePhoneHint')}</p><div className="mobile-setup-choices"><button className="mobile-primary" onClick={() => setTarget('pair')}><Monitor size={17}/>{t('remote.mobileConnectComputer')}<ArrowRight size={17}/></button>{state.hosts.map(computer => <button key={computer.id} onClick={() => setTarget(computer.id)}><Monitor size={17}/>{hostLabel(computer)}<ArrowRight size={17}/></button>)}<button onClick={openSettings}><Smartphone size={17}/>{t('remote.mobileConfigure')}<ArrowRight size={17}/></button><button onClick={skipSetup}>{t('remote.mobileSkipSetup')}</button></div></section>

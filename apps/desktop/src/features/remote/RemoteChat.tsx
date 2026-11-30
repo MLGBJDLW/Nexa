@@ -28,7 +28,7 @@ import { readChatModelDraft, resolveChatModel, type ChatConnection as Connection
 import { RemoteVoiceInput } from './RemoteVoiceInput';
 import { useHoldToDictate, type DictationControls } from '../voice/useHoldToDictate';
 import { NativeDictationInput } from './NativeDictationInput';
-import { nativeSpeechErrorKey } from './nativeSpeechErrors';
+import { NativeError, nativeErrorDetail } from './nativeError';
 import { NexaCombobox } from '../../components/ui/overlay/Combobox';
 import { finalAnswerToSpeechText } from '../../lib/autoSpeech';
 import { defaultFollowupSuggestions, latestFollowupSuggestions } from '../../lib/followupSuggestions';
@@ -401,11 +401,11 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
       const text = await readWhole(message, () => generation === speechGeneration.current);
       if (generation === speechGeneration.current) await speech.speak(finalAnswerToSpeechText(text), locale);
     }
-    catch (error) { if (generation === speechGeneration.current) setError(t(nativeSpeechErrorKey(error))); }
+    catch (error) { if (generation === speechGeneration.current) setError(nativeErrorDetail(error)); }
     finally { if (generation === speechGeneration.current) setSpeakingId(null); }
   }, [client, readWhole, locale, speakingId, t]);
   const errorText = (error: unknown) =>
-    setError(error instanceof Error ? error.message : String(error));
+    setError(nativeErrorDetail(error));
   const list = useCallback(
     async (before: string | null = null) => {
       const generation = ++listGeneration.current;
@@ -986,7 +986,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
         ),
       );
     } catch (error) {
-      if (valid()) setError(error instanceof Error ? error.message : String(error));
+      if (valid()) setError(nativeErrorDetail(error));
     }
   }, [client, conversationId]);
   const lastMessage = messages[messages.length - 1];
@@ -1122,6 +1122,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
         more={more} speak={client.nativeSpeech ? speak : undefined} speakingId={speakingId} loadAttachment={loadAttachment}/>
     </div>
   </>;
+  const errorNotice = client.nativeSpeech ? <NativeError detail={error}/> : error;
   if (archivedHit && mobile) return <main className="native-chat" data-testid="remote-chat">
     <header className="native-chat-header">
       <button className="mobile-icon-button" aria-label={t('chat.backToConversations')} onClick={() => {
@@ -1132,7 +1133,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
       <button className={`${remoteButton} shrink-0`} disabled={managing} onClick={() => void restoreConversation(archivedHit.id)}>{t('chat.restoreConversation')}</button>
     </header>
     <div ref={contentScroll} className="native-chat-content">
-      {error && <p role="alert" className="mobile-error">{error} <button onClick={() => { setError(''); refreshRef.current(); }}>{t('common.retry')}</button></p>}
+      {error && <div role="alert" className="mobile-error">{errorNotice} <button onClick={() => { setError(''); refreshRef.current(); }}>{t('common.retry')}</button></div>}
       {opened ? transcript : syncingHistory && <Loader2 className="mx-auto animate-spin text-accent" />}
     </div>
     <p className="native-chat-caption">{t('chat.restoreToContinue')}</p>
@@ -1154,7 +1155,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
             {archivesOpen && client.archivedDeletionAvailable && archived.length > 0 &&
               <button className="mobile-icon-button" disabled={managing} aria-label={t('chat.deleteAll')} title={t('chat.deleteAll')} onClick={() => void prepareDeleteArchived()}><Trash2 size={17}/></button>}
           </div>
-          {archivesOpen && <>{error && <p role="alert" className="mobile-error">{error}</p>}
+          {archivesOpen && <>{error && <div role="alert" className="mobile-error">{errorNotice}</div>}
             {client.paired.manifest.capabilities?.includes('chat-archive-search-v1') ?
               <ConversationHistorySearch archived find={findArchivedHistory} onPick={openArchivedHit}>{archiveList}</ConversationHistorySearch> : archiveList}
           </>}
@@ -1174,18 +1175,18 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
           if (projectView?.selectedId) await projectView.move(item.id, projectView.selectedId);
           return item.id;
         }}/>}
-        <MobileDialog open={!!manageTarget} title={t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')} onClose={() => { if (!managing) setManageTarget(null); }}>{error && <p role="alert" className="mobile-error">{error}</p>}<p>{manageTarget?.item.title || t('remote.newChat')}</p><p className="mobile-section-hint">{t(manageTarget?.action === 'archive' ? 'remote.archiveChatHint' : 'remote.deleteChatHint')}</p><div className="mobile-confirm-actions"><button disabled={managing} onClick={() => setManageTarget(null)}>{t('common.cancel')}</button><button className="mobile-primary" disabled={managing} onClick={() => void manageConversation()}>{t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')}</button></div></MobileDialog>
-        <MobileDialog open={deleteArchivedIds !== null} title={t('chat.deleteAll')} onClose={() => { if (!managing) setDeleteArchivedIds(null); }}><p>{t('chat.archivedConversations')}</p><p className="mobile-section-hint">{t('chat.deleteAllConfirmDesc', { count: deleteArchivedIds?.length ?? 0 })}</p>{error && <p role="alert" className="mobile-error">{error}</p>}<div className="mobile-confirm-actions"><button disabled={managing} onClick={() => setDeleteArchivedIds(null)}>{t('common.cancel')}</button><button className="mobile-primary" disabled={managing || !deleteArchivedIds?.length} onClick={() => void deleteArchived()}>{t('chat.deleteAll')}</button></div></MobileDialog>
+        <MobileDialog open={!!manageTarget} title={t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')} onClose={() => { if (!managing) setManageTarget(null); }}>{error && <div role="alert" className="mobile-error">{errorNotice}</div>}<p>{manageTarget?.item.title || t('remote.newChat')}</p><p className="mobile-section-hint">{t(manageTarget?.action === 'archive' ? 'remote.archiveChatHint' : 'remote.deleteChatHint')}</p><div className="mobile-confirm-actions"><button disabled={managing} onClick={() => setManageTarget(null)}>{t('common.cancel')}</button><button className="mobile-primary" disabled={managing} onClick={() => void manageConversation()}>{t(manageTarget?.action === 'archive' ? 'chat.archive' : 'common.delete')}</button></div></MobileDialog>
+        <MobileDialog open={deleteArchivedIds !== null} title={t('chat.deleteAll')} onClose={() => { if (!managing) setDeleteArchivedIds(null); }}><p>{t('chat.archivedConversations')}</p><p className="mobile-section-hint">{t('chat.deleteAllConfirmDesc', { count: deleteArchivedIds?.length ?? 0 })}</p>{error && <div role="alert" className="mobile-error">{errorNotice}</div>}<div className="mobile-confirm-actions"><button disabled={managing} onClick={() => setDeleteArchivedIds(null)}>{t('common.cancel')}</button><button className="mobile-primary" disabled={managing || !deleteArchivedIds?.length} onClick={() => void deleteArchived()}>{t('chat.deleteAll')}</button></div></MobileDialog>
         <MobileDialog open={modelOpen} title={t('remote.model')} onClose={() => setModelOpen(false)}><div className="mobile-model-controls">{providerControls}</div></MobileDialog>
       </> : <>{searchableHistory}{providerControls}</>}
       <div ref={contentScroll} className={mobile ? 'native-chat-content' : 'contents'} onScroll={mobile ? event => { const view = event.currentTarget; const gap = view.scrollHeight - view.scrollTop - view.clientHeight; followOutput.current = gap < 80; setAwayFromTail(gap > view.clientHeight); } : undefined}>
       {error && (
-        <p
+        <div
           role="alert"
           className="rounded-xl border border-danger/30 bg-danger/5 p-3 text-sm text-danger"
         >
-          {error}
-        </p>
+          {errorNotice}
+        </div>
       )}
       {loading && <Loader2 className="mx-auto animate-spin text-accent" />}
       {transcript}

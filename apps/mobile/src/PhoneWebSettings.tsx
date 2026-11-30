@@ -1,3 +1,4 @@
+import { NativeError, nativeErrorDetail } from '../../desktop/src/features/remote/nativeError';
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { WebSearchSettingsPanel } from '../../desktop/src/components/settings/WebSearchSettingsPanel';
@@ -10,7 +11,7 @@ export function PhoneWebSettings({ connections = [] }: { connections?: PhoneConn
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => { let active = true; void invoke<AppConfig>('mobile_web_settings', { action: 'read' }).then(value => { if (active) setConfig(value); }).catch(error => { if (active) setError(String(error)); }); return () => { active = false; }; }, []);
+  useEffect(() => { let active = true; void invoke<AppConfig>('mobile_web_settings', { action: 'read' }).then(value => { if (active) setConfig(value); }).catch(error => { if (active) setError(nativeErrorDetail(error)); }); return () => { active = false; }; }, []);
   async function save() {
     if (!config || busy) return;
     const submitted = config;
@@ -19,7 +20,7 @@ export function PhoneWebSettings({ connections = [] }: { connections?: PhoneConn
       const saved = await invoke<AppConfig>('mobile_web_settings', { action: 'save', webSearch: submitted.webSearch });
       setConfig(current => current === submitted ? saved : current);
     }
-    catch (error) { setError(String(error)); }
+    catch (error) { setError(nativeErrorDetail(error)); }
     finally { setBusy(false); }
   }
   const deepseek = connections.filter(connection => connection.supportsDeepseekSearch);
@@ -30,9 +31,9 @@ export function PhoneWebSettings({ connections = [] }: { connections?: PhoneConn
     try {
       const saved = await invoke<AppConfig>('mobile_web_settings', { action: 'use_deepseek', connectionId, webSearch: submitted.webSearch });
       setConfig(current => current === submitted ? saved : current);
-    } catch (error) { setError(String(error)); } finally { setBusy(false); }
+    } catch (error) { setError(nativeErrorDetail(error)); } finally { setBusy(false); }
   }
-  return <section className="mobile-settings-section mobile-web-settings">{error && <p role="alert" className="mobile-error">{error}</p>}
+  return <section className="mobile-settings-section mobile-web-settings">{error && <div role="alert" className="mobile-error"><NativeError detail={error}/></div>}
     {!!deepseek.length && <div className="mobile-settings-form"><p className="mobile-section-hint">{t('remote.mobileDeepseekConnectionHint')}</p>{deepseek.map(connection => <button key={connection.id} disabled={busy} onClick={() => void useConnection(connection.id)}>{t('remote.mobileDeepseekConnection', { name: connection.name })}</button>)}</div>}
     {config && <WebSearchSettingsPanel mobile appConfig={config} loading={busy} onChange={setConfig} onMarkDirty={() => {}} onSave={() => void save()} getStatus={status}/>}</section>;
 }

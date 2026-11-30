@@ -1,3 +1,4 @@
+import { NativeError, nativeErrorDetail } from '../../desktop/src/features/remote/nativeError';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from '../../desktop/src/i18n';
@@ -44,10 +45,10 @@ function Pocket(){
   const [input,setInput]=useState(''); const [query,setQuery]=useState(''); const [page,setPage]=useState(0);
   const [results,setResults]=useState<OfflineCard[]>([]);const [error,setError]=useState('');
   useEffect(()=>{let active=true;setError('');phone<OfflineCard[]>({action:'offline',query,offset:page*20})
-    .then(rows=>{if(active)setResults(rows);}).catch(e=>{if(active)setError(String(e));});return()=>{active=false;};},[query,page]);
+    .then(rows=>{if(active)setResults(rows);}).catch(e=>{if(active)setError(nativeErrorDetail(e));});return()=>{active=false;};},[query,page]);
   return <section className="mobile-settings-section"><h3>{t('remote.offlineEvidence')}</h3><p>{t('remote.workspaceOfflineHint')}</p>
     <form onSubmit={e=>{e.preventDefault();setPage(0);setQuery(input);}}><input aria-label={t('nav.search')} value={input} onChange={e=>setInput(e.target.value)}/><button className="mobile-primary">{t('nav.search')}</button></form>
-    {error&&<p role="alert">{error}</p>}{results.map(item=><article key={item.id}><button className="mobile-drawer-new" onClick={()=>openFilePreview(item.path,{locator:item.reference.locator,expectedHash:item.reference.documentHash,focusText:item.content})}>{item.title}</button><p>{item.content}</p></article>)}
+    {error&&<div role="alert"><NativeError detail={error}/></div>}{results.map(item=><article key={item.id}><button className="mobile-drawer-new" onClick={()=>openFilePreview(item.path,{locator:item.reference.locator,expectedHash:item.reference.documentHash,focusText:item.content})}>{item.title}</button><p>{item.content}</p></article>)}
     {page>0&&<button onClick={()=>setPage(page-1)}>{t('search.previous')}</button>}
     {results.length===20&&<button onClick={()=>setPage(page+1)}>{t('search.next')}</button>}
   </section>;
@@ -68,16 +69,16 @@ function Workspace({host}:{host:string}){
   const [remoteAsset,setRemoteAsset]=useState('');const [localAsset,setLocalAsset]=useState('');
   const [busy,setBusy]=useState(false);const [message,setMessage]=useState('');const [error,setError]=useState('');
   const transferIds=useRef(new Map<string,string>());const inFlight=useRef(false);
-  useEffect(()=>{let live=true;const refresh=()=>exchange<Collection[]>(host,{action:'offers'}).then(r=>{if(live)setOffers(r);}).catch(e=>{if(live)setError(String(e));});void refresh();window.addEventListener('focus',refresh);return()=>{live=false;window.removeEventListener('focus',refresh);};},[host]);
-  useEffect(()=>{let live=true;setTree([]);if(source)exchange<{nodes:TreeNode[]}>(host,{action:'tree',sourceId:source,relativePath:folder}).then(r=>{if(live)setTree(r.nodes);}).catch(e=>{if(live)setError(String(e));});return()=>{live=false;};},[source,folder,host]);
+  useEffect(()=>{let live=true;const refresh=()=>exchange<Collection[]>(host,{action:'offers'}).then(r=>{if(live)setOffers(r);}).catch(e=>{if(live)setError(nativeErrorDetail(e));});void refresh();window.addEventListener('focus',refresh);return()=>{live=false;window.removeEventListener('focus',refresh);};},[host]);
+  useEffect(()=>{let live=true;setTree([]);if(source)exchange<{nodes:TreeNode[]}>(host,{action:'tree',sourceId:source,relativePath:folder}).then(r=>{if(live)setTree(r.nodes);}).catch(e=>{if(live)setError(nativeErrorDetail(e));});return()=>{live=false;};},[source,folder,host]);
   const chats=(remote:boolean,before:string|null)=>remote?rpc<{items:Collection[];nextCursor:string|null}>(host,'chat.list',{before}):invoke<{items:Collection[];nextCursor:string|null}>('mobile_local',{action:'list',input:{before}});
   useEffect(()=>{let active=true;
     Promise.all([exchange<Choice[]>(host,{action:'sources'}),exchange<Collection[]>(host,{action:'collections'}),exchange<ChatProjectSnapshot>(host,{action:'projects'}),invoke<string[]>('mobile_files',{action:'list'}),chats(true,null),chats(false,null),exchange<Asset[]>(host,{action:'assets'}),phone<Asset[]>({action:'assets'})]).then(([src,cols,prj,paths,rem,loc,ra,la])=>{
       if(!active)return;setSources(src);setCollections(cols);setCollection(cols[0]?.id||'');setProjects(prj.projects);setFiles(paths);
       setRemoteChats(rem.items);setRemoteCursor(rem.nextCursor);setLocalChats(loc.items);setLocalCursor(loc.nextCursor);setRemoteAssets(ra);setLocalAssets(la);
-    }).catch(e=>{if(active)setError(String(e));});return()=>{active=false;};},[host]);
+    }).catch(e=>{if(active)setError(nativeErrorDetail(e));});return()=>{active=false;};},[host]);
   async function act(run:()=>Promise<unknown>,notify=true){if(inFlight.current)return;inFlight.current=true;setBusy(true);setMessage('');setError('');
-    try{await run();if(notify)setMessage(t('remote.workspaceSaved'));}catch(e){setError(String(e));}finally{inFlight.current=false;setBusy(false);}}
+    try{await run();if(notify)setMessage(t('remote.workspaceSaved'));}catch(e){setError(nativeErrorDetail(e));}finally{inFlight.current=false;setBusy(false);}}
   function search(offset:number){void act(async()=>{const r=await exchange<{evidenceCards:RecordCard[]}>(host,{action:'search',query,sourceIds:source?[source]:[],offset});setCards(r.evidenceCards);setPage(offset);},false);}
   async function handoff(pull:boolean){
     const id=pull?remoteChat:localChat;const key=String(pull)+id;const transferId=transferIds.current.get(key)??crypto.randomUUID();transferIds.current.set(key,transferId);
@@ -86,7 +87,7 @@ function Workspace({host}:{host:string}){
   function choose(label:string,value:string,options:Choice[],change:(id:string)=>void){return <select aria-label={label} value={value} onChange={e=>change(e.target.value)}><option value="">{label}</option>{options.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select>;}
   const assetKey=(a:Asset)=>JSON.stringify([a.kind,a.id]);
   return <fieldset disabled={busy} className="mobile-settings-form">
-    {error&&<p role="alert" className="mobile-error">{error}</p>}{message&&<p role="status">{message}</p>}
+    {error&&<div role="alert" className="mobile-error"><NativeError detail={error}/></div>}{message&&<p role="status">{message}</p>}
     {!!offers.length&&<section><h3>{t('remote.offlineEvidence')}</h3>{offers.map(item=><button className="mobile-drawer-new" key={item.id} onClick={()=>void act(async()=>{await phone({action:'savePack',hostId:host,offerId:item.id});setOffers(rows=>rows.filter(r=>r.id!==item.id));})}>{t('remote.downloadPack')} · {item.title}</button>)}</section>}
     <section><h3>{t('nav.search')}</h3>{choose(t('knowledge.sources'),source,sources,id=>{setSource(id);setFolder('');})}
       {source&&<details><summary>{t('remote.mobileFiles')}</summary>{folder&&<button onClick={()=>setFolder(folder.split('/').slice(0,-1).join('/'))}>↑ {folder}</button>}<ul>{tree.map(n=><li key={n.relativePath}>{n.kind==='directory'?<button onClick={()=>setFolder(n.relativePath)}>{n.name}/</button>:<span>{n.name}</span>}</li>)}</ul></details>}

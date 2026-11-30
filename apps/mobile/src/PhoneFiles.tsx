@@ -1,3 +1,4 @@
+import { NativeError, nativeErrorDetail } from '../../desktop/src/features/remote/nativeError';
 import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { File, Share2, Trash2, Upload } from 'lucide-react';
@@ -26,7 +27,7 @@ function FileList() {
     let active = true;
     void invoke<Entry[]>('mobile_files', { action: 'entries' }).then(paths => {
       if (active) setFiles(paths);
-    }).catch(cause => { if (active) setError(String(cause)); });
+    }).catch(cause => { if (active) setError(nativeErrorDetail(cause)); });
     return () => { active = false; };
   }, []);
 
@@ -41,7 +42,7 @@ function FileList() {
         setTarget(null);
       }
     } catch (cause) {
-      setError(String(cause));
+      setError(nativeErrorDetail(cause));
     } finally {
       setBusy(false);
     }
@@ -53,7 +54,7 @@ function FileList() {
 
   return <>
     <button type="button" className="mobile-drawer-new" disabled={busy} onClick={() => void run('import')}><Upload size={17}/>{t('remote.importDocument')}</button>
-    {!target && error && <p className="mobile-error" role="alert">{error}</p>}
+    {!target && error && <div className="mobile-error" role="alert"><NativeError detail={error}/></div>}
     {!error && !files && <p role="status">{t('common.loading')}</p>}
     {files?.length === 0 && <p role="status">{t('sources.emptyFolder')}</p>}
     <div className="mobile-file-list">{files?.map(({path,size,modifiedMs}) =>
@@ -69,7 +70,7 @@ function FileList() {
     <MobileDialog open={target !== null} title={t('common.delete')} onClose={closeConfirmation}>
       <p>{target}</p>
       <p className="mobile-section-hint">{t('remote.deletePhoneFileHint')}</p>
-      {error && <p className="mobile-error" role="alert">{error}</p>}
+      {error && <div className="mobile-error" role="alert"><NativeError detail={error}/></div>}
       <div className="mobile-confirm-actions">
         <button disabled={busy} onClick={closeConfirmation}>{t('common.cancel')}</button>
         <button className="mobile-primary" disabled={busy || !target} onClick={() => { if (target) void run('delete', target); }}>{t('common.delete')}</button>

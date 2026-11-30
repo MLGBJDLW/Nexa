@@ -1,0 +1,23 @@
+{
+  "failed": "Nexa konnte diese Aktion nicht abschließen.",
+  "network": "Prüfe den Fernzugriff und die Netzwerkverbindung des Computers und verbinde dich erneut.",
+  "trustedEndpoint": "Verwende eine HTTPS-Adresse mit einem vertrauenswürdigen Zertifikat.",
+  "identity": "Die Identität des Computers stimmt nicht mit der gespeicherten Kopplung überein. Prüfe den Computer vor der erneuten Kopplung.",
+  "model": "Wähle in den Einstellungen ein verfügbares Modell und eine Verbindung.",
+  "credentials": "Prüfe den API-Schlüssel dieser Verbindung in den Einstellungen.",
+  "selectFile": "Wähle eine unterstützte Datei im Arbeitsbereich oder importiere sie in den Posteingang.",
+  "importLimit": "Wähle zum Importieren eine Datei mit höchstens 128 MiB.",
+  "sizeLimit": "Dieses Element ist für den Vorgang zu groß. Wähle ein kleineres Element.",
+  "changed": "Der Inhalt hat sich geändert oder konnte nicht geprüft werden. Öffne die Quelle erneut oder fordere eine neue Kopie an.",
+  "conflict": "Ein anderes Element verwendet bereits diesen Namen oder diese ID. Prüfe es vor dem Import.",
+  "workspace": "Öffne den Arbeitsbereich und wähle ein verfügbares Projekt, eine Sammlung oder ein Dokument.",
+  "noEvidence": "Wähle eine indizierte Wissensquelle, bevor du die Sammlung sendest.",
+  "desktopOnly": "Öffne das Projekt zur Verwaltung auf seinem Computer.",
+  "refresh": "Die Ansicht ist veraltet. Öffne sie erneut, um aktuelle Informationen zu laden.",
+  "taskBusy": "Warte, bis die laufende Aufgabe auf dem Smartphone beendet ist, oder stoppe sie vor dem Fortfahren.",
+  "unlock": "Aktiviere und entsperre das Smartphone, um fortzufahren.",
+  "control": "Prüfe den Zugriff auf die Telefonsteuerung in den Android-Einstellungen für Bedienungshilfen.",
+  "notifications": "Aktiviere Aufgabenbenachrichtigungen auf dem Smartphone, damit du Aufgaben stoppen kannst.",
+  "uncertainInput": "Das Smartphone hat die Aktion möglicherweise bereits empfangen. Prüfe zuerst den Bildschirm.",
+  "unsupported": "Dieser Vorgang ist hier nicht verfügbar. Prüfe das Gerät und die App-Version."
+}

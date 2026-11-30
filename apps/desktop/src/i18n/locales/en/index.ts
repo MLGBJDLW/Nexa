@@ -14,6 +14,7 @@ import evidence from './evidence.json';
 import knowledge from './knowledge.json';
 import live from './live.json';
 import media from './media.json';
+import nativeError from './nativeError.json';
 import nav from './nav.json';
 import preview from './preview.json';
 import project from './project.json';
@@ -49,6 +50,7 @@ export const en: TranslationKeys = flattenTranslationNamespaces({
   knowledge,
   live,
   media,
+  nativeError,
   nav,
   preview,
   project,

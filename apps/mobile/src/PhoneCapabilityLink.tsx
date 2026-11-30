@@ -1,3 +1,4 @@
+import { NativeError, nativeErrorDetail } from '../../desktop/src/features/remote/nativeError';
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { CapabilityLinkDialog, type CapabilityLinkOption } from '../../desktop/src/components/settings/CapabilityLinkDialog';
@@ -30,11 +31,11 @@ export function PhoneCapabilityLink({ id, name, connections, onDismiss }: {
     let active = true;
     setError('');
     void read(id).then(result => { if (active) setCaps(result); })
-      .catch(cause => { if (active) setError(String(cause)); });
+      .catch(cause => { if (active) setError(nativeErrorDetail(cause)); });
     return () => { active = false; };
   }, [id, attempt]);
   if (!caps) return <MobileDialog title={t('providers.capabilityTitle', { name })} onClose={onDismiss}>
-    <p role={error ? 'alert' : 'status'}>{error || t('common.loading')}</p>
+    <div role={error ? 'alert' : 'status'}>{error ? <NativeError detail={error}/> : t('common.loading')}</div>
     <div className="mobile-confirm-actions">
       <button type="button" onClick={onDismiss}>{t('providers.capabilitySkip')}</button>
       {error && <button type="button" className="mobile-primary" onClick={() => retry(value => value + 1)}>{t('common.retry')}</button>}
@@ -89,5 +90,5 @@ export function PhoneCapabilityLink({ id, name, connections, onDismiss }: {
     const web = ids.find(selected => selected === 'deepseek' || selected === 'native');
     if (web) await invoke('mobile_web_settings', { action: web === 'deepseek' ? 'use_deepseek' : 'use_native', connectionId: id });
   }
-  return <CapabilityLinkDialog providerName={caps.name} options={options} onApply={apply} onDismiss={onDismiss}/>;
+  return <CapabilityLinkDialog providerName={caps.name} options={options} onApply={apply} onDismiss={onDismiss} renderError={cause => <NativeError detail={nativeErrorDetail(cause)}/>}/>;
 }

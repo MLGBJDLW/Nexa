@@ -1,3 +1,4 @@
+import { NativeError, nativeErrorDetail } from '../../desktop/src/features/remote/nativeError';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Check, ChevronRight, Loader2, Plus, RefreshCw, Search, X } from 'lucide-react';
@@ -30,12 +31,12 @@ function PhoneStorageSettings() {
     let active = true;
     void invoke<{data: string; cache: string}>('mobile_storage', { action: 'locations' })
       .then(value => { if (active) setLocations(value); })
-      .catch(error => { if (active) setError(String(error)); });
+      .catch(error => { if (active) setError(nativeErrorDetail(error)); });
     return () => { active = false; };
   }, []);
   return <><StorageUsageCard mobile service={phoneStorage}/>
     <section className="mobile-settings-section"><h3>{t('settings.storageSection')}</h3>
-      {error && <p role="status" className="mobile-error">{error}</p>}
+      {error && <div role="status" className="mobile-error"><NativeError detail={error}/></div>}
       {locations && <dl className="text-xs break-all"><dt>{t('settings.storageInternalState')}</dt><dd className="py-2 font-mono">{locations.data}</dd><dt>{t('settings.storageRuntime')}</dt><dd className="py-2 font-mono">{locations.cache}</dd></dl>}
     </section></>;
 }
@@ -156,7 +157,7 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
       setEditingConnection(null); setExpanded({}); setSearchCollapsed({}); setSearch(''); setTab('general');
     }
   }, [open]);
-  const action = async (run: () => Promise<void>) => { setError(''); setBusy(true); try { await run(); await onChanged(); } catch (error) { setError(String(error)); } finally { setBusy(false); } };
+  const action = async (run: () => Promise<void>) => { setError(''); setBusy(true); try { await run(); await onChanged(); } catch (error) { setError(nativeErrorDetail(error)); } finally { setBusy(false); } };
   const groups = {
     connections: [t('remote.mobileConnections'), t('settings.provider'), t('remote.model'), t('settings.apiKey'), t('settings.baseUrl'), 'LLM', ...choices.map(item => item.name), ...(state.connections ?? []).map(item => `${item.name} ${item.model}`)],
     sync: [t('remote.mobileConnectionSync'), t('remote.mobileAllowComputerControl'), ...state.hosts.map(hostLabel)],
@@ -188,7 +189,7 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
       </nav>
       <SettingsSearch value={search} onChange={value => { setSearch(value); setSearchCollapsed({}); }}/>
       {!(Object.keys(groups) as GroupId[]).some(matches) && <p role="status" className="mobile-section-hint">{t('remote.mobileSettingsNoResults')}</p>}
-      {error && <p role="alert" className="mobile-error">{error}</p>}
+      {error && <div role="alert" className="mobile-error"><NativeError detail={error}/></div>}
       {group('connections', <>
       {!!state.connections?.length && <label className="mobile-connection-picker">{t('remote.mobileConnections')}<select aria-label={t('remote.mobileConnections')} value={selectedId} disabled={busy} onChange={event => {
         const record = state.connections?.find(record => record.id === event.target.value);
@@ -246,7 +247,7 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
             {summary && <p className="mobile-section-hint">{summary.supported ? t('remote.mobileSyncSummary', { count: summary.connections }) : t('remote.mobileSyncUnsupported')}</p>}
             {!!summary?.conflicts && <p className="mobile-section-hint">{t('remote.mobileSyncConflicts', { count: summary.conflicts })}</p>}
             {!!summary?.deviceOnly && <p className="mobile-section-hint">{t('remote.mobileSyncDeviceOnly', { count: summary.deviceOnly })}</p>}
-            {syncErrors[computer.id] && <p className="mobile-error" role="status">{syncErrors[computer.id]}</p>}
+            {syncErrors[computer.id] && <div className="mobile-error" role="status"><NativeError detail={syncErrors[computer.id]}/></div>}
             <button disabled={!!syncBusy[computer.id]} onClick={() => void action(async () => { await onSync(computer.id); })}>{syncBusy[computer.id] ? t('remote.mobileSyncing') : t('remote.mobileSyncNow')}{syncBusy[computer.id] ? <Loader2 size={16} className="animate-spin"/> : <RefreshCw size={16}/>}</button>
           </div>;
         })}

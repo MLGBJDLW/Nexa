@@ -1,0 +1,23 @@
+{
+  "failed": "O Nexa não conseguiu concluir esta ação.",
+  "network": "Verifique o acesso remoto e a conexão de rede do computador e conecte-se novamente.",
+  "trustedEndpoint": "Use um endereço HTTPS com um certificado confiável.",
+  "identity": "A identidade do computador não corresponde ao pareamento salvo. Confira o computador antes de pareá-lo novamente.",
+  "model": "Escolha um modelo e uma conexão disponíveis nas configurações.",
+  "credentials": "Confira a chave de API desta conexão nas configurações.",
+  "selectFile": "Escolha um arquivo compatível no espaço de trabalho ou importe-o para a caixa de entrada.",
+  "importLimit": "Escolha um arquivo de até 128 MiB para importar.",
+  "sizeLimit": "Este item excede o limite de tamanho desta operação. Escolha um item menor.",
+  "changed": "O conteúdo mudou ou não pôde ser verificado. Reabra a fonte ou solicite uma nova cópia.",
+  "conflict": "Outro item já usa esse nome ou ID. Confira o item existente antes de importar.",
+  "workspace": "Abra o espaço de trabalho e escolha um projeto, uma coleção ou um documento disponível.",
+  "noEvidence": "Selecione uma fonte de conhecimento indexada antes de enviar a coleção.",
+  "desktopOnly": "Abra este projeto no computador de origem para gerenciá-lo.",
+  "refresh": "Esta tela está desatualizada. Abra-a novamente para obter as informações atuais.",
+  "taskBusy": "Aguarde o fim da tarefa ativa no celular ou interrompa-a antes de continuar.",
+  "unlock": "Ative e desbloqueie o celular para continuar.",
+  "control": "Confira a permissão de controle do celular nas configurações de acessibilidade do Android.",
+  "notifications": "Ative as notificações de tarefas no celular para poder interrompê-las.",
+  "uncertainInput": "O celular pode já ter recebido a ação. Confira a tela antes de fazer outra coisa.",
+  "unsupported": "Esta operação não está disponível aqui. Confira o dispositivo e a versão do aplicativo."
+}
