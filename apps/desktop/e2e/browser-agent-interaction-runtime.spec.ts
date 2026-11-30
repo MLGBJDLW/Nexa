@@ -49,6 +49,29 @@ test('Browser pages retain draggable vertical and horizontal scrollbars', async 
   await expect.poll(gutters).toEqual({ vertical: 0, horizontal: 0 });
 });
 
+test('Portable input exposes custom options, respects editor cancellation and scrolls the target pane', async ({ page }) => {
+  await page.setContent(`<div style="height:80px;overflow:auto" id="pane">
+    <div role="option">Choice</div><div style="height:400px"></div></div>
+    <div contenteditable aria-label="Editor"><b>original</b></div>`);
+  await page.addScriptTag({ content: runtimeSource });
+  const evidence = await page.evaluate(() => {
+    const bridge = (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__;
+    const act = (role: string, action: string, fields: Record<string, unknown>) => {
+      const observation = bridge.observe();
+      const expected = observation.elements.find(el => el.role === role || el.name === role)!;
+      bridge.act({ ...observation, expected, targetRef: expected.ref, action, button: 'left', modifiers: [], ...fields });
+    };
+    act('option', 'scroll', { scrollY: 60 });
+    const editor = document.querySelector<HTMLElement>('[contenteditable]')!;
+    editor.addEventListener('beforeinput', event => event.preventDefault(), { once: true });
+    act('Editor', 'type', { text: 'blocked' });
+    const afterCancel = editor.innerHTML;
+    act('Editor', 'type', { text: 'replacement' });
+    return { afterCancel, text: editor.innerText, pane: document.getElementById('pane')!.scrollTop, page: scrollY };
+  });
+  expect(evidence).toEqual({ afterCancel: '<b>original</b>', text: 'replacement', pane: 60, page: 0 });
+});
+
 test('Capture without feedback does not depend on animation frames', async ({ page }) => {
   await page.setContent('<button>Target</button>');
   await page.addScriptTag({ content: runtimeSource });

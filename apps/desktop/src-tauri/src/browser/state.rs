@@ -3041,7 +3041,6 @@ impl BrowserState {
             "(() => {{ const bridge = window.__NEXA_BROWSER_RUNTIME__; if (!bridge) throw new Error('Browser interaction runtime is unavailable'); return bridge.{preparation_method}({action_input}); }})()"
         );
         self.require_visible_focused_host_window()?;
-        commit_tracker.mark_committed();
         let preparation = self.dispatch_agent_action(
             request.session_id,
             request.tab_id,

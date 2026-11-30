@@ -5,19 +5,19 @@
   // their documents. Keep native drag targets visible without changing any
   // page-owned overflow rules (including modal and nested-scroll locks).
   const scrollbarCss = `
-    :root, :root * { scrollbar-width: auto !important; scrollbar-color: auto !important; }
-    :root::-webkit-scrollbar, :root *::-webkit-scrollbar {
+    :root, body { scrollbar-width: auto !important; scrollbar-color: auto !important; }
+    :root::-webkit-scrollbar, body::-webkit-scrollbar {
       display: block !important; width: 12px !important; height: 12px !important;
     }
-    :root::-webkit-scrollbar-track, :root *::-webkit-scrollbar-track {
+    :root::-webkit-scrollbar-track, body::-webkit-scrollbar-track {
       background: rgba(128, 128, 128, .12) !important;
     }
-    :root::-webkit-scrollbar-thumb, :root *::-webkit-scrollbar-thumb {
+    :root::-webkit-scrollbar-thumb, body::-webkit-scrollbar-thumb {
       background: rgba(128, 128, 128, .65) !important;
       background-clip: padding-box !important; border: 2px solid transparent !important;
       border-radius: 6px !important; min-width: 24px !important; min-height: 24px !important;
     }
-    :root::-webkit-scrollbar-thumb:hover, :root *::-webkit-scrollbar-thumb:hover {
+    :root::-webkit-scrollbar-thumb:hover, body::-webkit-scrollbar-thumb:hover {
       background-color: rgba(128, 128, 128, .9) !important;
     }
   `;
@@ -101,7 +101,7 @@
     return null;
   };
   const roleOf = (el) => el.getAttribute?.('role') || (el.tagName === 'INPUT' && ({ checkbox: 'checkbox', radio: 'radio', range: 'slider', button: 'button', submit: 'button', reset: 'button' }[el.type])) || ({
-    A: 'link', BUTTON: 'button', INPUT: 'textbox', TEXTAREA: 'textbox', SELECT: 'combobox'
+    A: 'link', BUTTON: 'button', INPUT: 'textbox', TEXTAREA: 'textbox', SELECT: 'combobox', SUMMARY: 'button'
   }[el.tagName] || '');
   const composedParent = (element) => element.assignedSlot || element.parentElement || element.getRootNode?.().host;
   const deepElementFromPoint = (root, x, y) => {
@@ -198,12 +198,16 @@
     const style = getComputedStyle(element);
     return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
   };
+  const widgetSelector = ['button', 'link', 'textbox', 'checkbox', 'radio', 'switch', 'combobox',
+    'option', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'treeitem', 'slider', 'searchbox']
+    .map(role => `[role="${role}"]`).join(',');
+  const editableSelector = '[contenteditable=""],[contenteditable="true" i],[contenteditable="plaintext-only" i]';
+  const interactiveSelector = `a[href],button,input:not([type="hidden" i]),textarea,select,summary,${editableSelector},${widgetSelector},[tabindex]`;
   const interactiveElements = (rootList = roots()) => {
-    const selector = 'a[href],button,input:not([type="hidden" i]),textarea,select,[contenteditable="true"],[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="switch"],[role="combobox"],[tabindex]';
     const seen = new Set();
     const elements = [];
     for (const root of rootList) {
-      for (const element of root.querySelectorAll?.(selector) || []) {
+      for (const element of root.querySelectorAll?.(interactiveSelector) || []) {
         if (!seen.has(element) && (isObservable(element) || (element.tagName === 'INPUT' && element.type === 'file'))) { seen.add(element); elements.push(element); }
       }
     }
@@ -361,7 +365,7 @@
     }
     return (hash >>> 0).toString(16).padStart(8, '0');
   };
-  const contextControlSelector = 'a[href],button,input,textarea,select,[contenteditable="true"],[role="button"],[role="link"],[role="textbox"],[role="combobox"],[role="checkbox"],[role="switch"]';
+  const contextControlSelector = interactiveSelector;
   const contextDiscoveryControls = 'button,input,textarea,select,[contenteditable="true"],[role="button"],[role="textbox"],[role="combobox"],[role="checkbox"],[role="switch"]';
   const contextText = (container, cache) => {
     if (cache.has(container)) return cache.get(container);
@@ -557,7 +561,7 @@
     const frameLimitations = frameLimitationsOf(rootList);
     // DOM cannot distinguish a light-DOM-only custom element from one with a
     // closed shadow root. Do not use that uncertainty as proof of absence.
-    const opaqueCustomElement = rootList.some(root => Array.from(root.querySelectorAll('*'))
+    const opaqueCustomElement = textQuery !== null && rootList.some(root => Array.from(root.querySelectorAll('*'))
       .some(element => element.localName.includes('-') && !element.shadowRoot));
     const incompleteReason = frameLimitations.unavailableCount > 0 ? 'inaccessible_frame'
       : opaqueCustomElement ? 'custom_element_shadow_root_unavailable' : null;
@@ -978,6 +982,19 @@
     const { el } = validateAction(input);
     return { targetRef: input.targetRef, targetContext: targetContextFingerprint(el), verificationBaseline: actionVerificationBaseline() };
   };
+  const scrollSurface = (target, dx, dy) => {
+    const doc = target?.ownerDocument || document;
+    const view = doc.defaultView;
+    for (let node = target; node && node !== doc.scrollingElement; node = composedParent(node)) {
+      const style = view.getComputedStyle(node);
+      if ((dy && /^(auto|scroll|overlay)$/.test(style.overflowY) && node.scrollHeight > node.clientHeight)
+          || (dx && /^(auto|scroll|overlay)$/.test(style.overflowX) && node.scrollWidth > node.clientWidth)) {
+        node.scrollBy(dx, dy);
+        return;
+      }
+    }
+    view.scrollBy(dx, dy);
+  };
   runtime.act = (input) => {
     const { el, end } = validateAction(input);
     let inputSent = true;
@@ -998,14 +1015,28 @@
         el.focus();
         const realm = el.ownerDocument?.defaultView || window;
         if (el.isContentEditable) {
-          el.textContent = input.text || '';
+          const text = input.text || '';
+          const doc = el.ownerDocument;
+          const selection = realm.getSelection();
+          const range = doc.createRange();
+          range.selectNodeContents(el);
+          selection.removeAllRanges();
+          selection.addRange(range);
+          const inputType = text ? 'insertText' : 'deleteContentBackward';
+          const event = new realm.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType, data: text || null });
+          if (el.dispatchEvent(event) && (text || !selection.isCollapsed)) {
+            if (el !== deepActiveElement(doc) || !el.contains(selection.anchorNode) || !el.contains(selection.focusNode)) {
+              throw new Error('Editable target changed before text input');
+            }
+            if (!doc.execCommand(text ? 'insertText' : 'delete', false, text)) throw new Error('Browser editor declined text input');
+          }
         } else {
           const prototype = el instanceof realm.HTMLTextAreaElement ? realm.HTMLTextAreaElement.prototype : realm.HTMLInputElement.prototype;
           const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
           if (setter) setter.call(el, input.text || ''); else el.value = input.text || '';
+          el.dispatchEvent(new realm.InputEvent('input', { bubbles: true, inputType: 'insertText', data: input.text || '' }));
+          el.dispatchEvent(new realm.Event('change', { bubbles: true }));
         }
-        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: input.text || '' }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
       } else if (input.action === 'select') {
         const desired = new Set(requestedSelectOptions(el, input));
         const options = Array.from(el.options);
@@ -1052,7 +1083,7 @@
           throw new Error(`Unsupported browser key: ${key}`);
         }
       } else if (input.action === 'scroll') {
-        window.scrollBy(Number(input.scrollX || 0), Number(input.scrollY || 0));
+        scrollSurface(el || (input.point && deepElementFromPoint(document, input.point.x, input.point.y)), Number(input.scrollX || 0), Number(input.scrollY || 0));
       }
     } finally { runtime.synthetic = false; }
     return { inputSent };
