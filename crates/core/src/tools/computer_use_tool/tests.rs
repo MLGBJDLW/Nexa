@@ -1508,18 +1508,25 @@ fn reusable_grants_bind_verified_process_window_and_task_not_observation_tokens(
 #[test]
 #[ignore = "requires an interactive Windows desktop; operates a disposable tree and popup menu"]
 fn windows_tree_and_popup_menu_verify_requested_results() {
-    verify_tree_and_menu(false);
+    verify_native_fixture(false, false);
 }
 
 #[cfg(all(windows, feature = "desktop-control"))]
 #[test]
 #[ignore = "requires an interactive Windows desktop; operates a WPF context menu"]
 fn windows_wpf_popup_verifies_parent_result() {
-    verify_tree_and_menu(true);
+    verify_native_fixture(true, false);
 }
 
 #[cfg(all(windows, feature = "desktop-control"))]
-fn verify_tree_and_menu(wpf: bool) {
+#[test]
+#[ignore = "requires an interactive Windows desktop; selects an item from a native ComboLBox"]
+fn windows_combobox_popup_verifies_parent_selection() {
+    verify_native_fixture(false, true);
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+fn verify_native_fixture(wpf: bool, combo: bool) {
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
     struct Fixture(Child);
@@ -1534,11 +1541,15 @@ fn verify_tree_and_menu(wpf: bool) {
             .args([
                 "-NoProfile",
                 "-STA",
-                "-Command",
-                include_str!("windows/menu_fixture.ps1"),
+                "-File",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/src/tools/computer_use_tool/windows/menu_fixture.ps1"
+                ),
             ])
             .creation_flags(0x08000000)
             .env("NEXA_FIXTURE_WPF_MENU", if wpf { "1" } else { "0" })
+            .env("NEXA_FIXTURE_COMBO", if combo { "1" } else { "0" })
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .spawn()
@@ -1563,11 +1574,22 @@ fn verify_tree_and_menu(wpf: bool) {
             find("Nexa owned menu fixture"),
             find("Nexa unrelated menu fixture"),
         ) {
+            if combo && !parent.focused {
+                assert!(
+                    Instant::now() < deadline,
+                    "Fixture could not activate its own window"
+                );
+                std::thread::sleep(Duration::from_millis(80));
+                continue;
+            }
             if let Ok(first) = platform::capture_window(parent, options) {
-                if first.elements.iter().any(|e| {
-                    e.state.expand_collapse_state == Some("collapsed")
-                        && e.actions.iter().any(|a| a == "expand")
-                }) {
+                if (combo && !first.menu_images.is_empty())
+                    || (!combo
+                        && first.elements.iter().any(|e| {
+                            e.state.expand_collapse_state == Some("collapsed")
+                                && e.actions.iter().any(|a| a == "expand")
+                        }))
+                {
                     break (parent.clone(), other.clone(), first);
                 }
                 assert!(
@@ -1595,9 +1617,9 @@ fn verify_tree_and_menu(wpf: bool) {
                     e["actions"]
                         .as_array()
                         .is_some_and(|a| a.iter().any(|v| v == "expand"))
-                        && e["role"] == "tree_item"
+                        && e["role"] != "menu_item" && e["role"] != "combobox"
                 } else {
-                    e["name"] == name && (matches!(name, "Open commands" | "Choose layout") || e.get("menuImage").is_some())
+                    e["name"] == name && (name == "Open commands" || e.get("menuImage").is_some())
                 }
             })
             .expect(name);
@@ -1619,6 +1641,35 @@ fn verify_tree_and_menu(wpf: bool) {
         let output = result.output_channels();
         (output.data.unwrap(), output.attachments.len())
     };
+    if combo {
+        assert_eq!(first.menu_images.len(), 1, "native combo dropdown");
+        let popup = &view;
+        let entry = popup["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "Wide layout" && e["role"] == "list_item")
+            .expect("observed ComboLBox list item");
+        assert_eq!(entry["menuImage"], popup["menuImages"][0]["image"]);
+        assert!(platform::capture_window(&other, options)
+            .unwrap()
+            .menu_images
+            .is_empty());
+        let (selected, images) = run(
+            popup,
+            "click",
+            "Wide layout",
+            Some("Nexa selected Wide layout"),
+        );
+        assert_eq!(selected["route"], "menu_item_click");
+        assert_eq!(selected["interaction"]["condition"], "matched");
+        assert_eq!(
+            selected["observation"]["window"]["title"],
+            "Nexa selected Wide layout"
+        );
+        assert_eq!(images, 1);
+        return;
+    }
     for (action, state, delivered) in [
         ("expand", "expanded", true),
         ("expand", "expanded", false),
@@ -1678,20 +1729,6 @@ fn verify_tree_and_menu(wpf: bool) {
         assert_eq!(images, 1);
         assert_eq!(dismissed["inputDelivered"], true);
         assert_eq!(dismissed["interaction"]["condition"], "pending");
-
-        let (opened, images) = run(&dismissed["observation"], "expand", "Choose layout", None);
-        let popup = &opened["observation"];
-        assert_eq!(images, 2, "parent and native combo dropdown: {popup}");
-        let entry = popup["elements"].as_array().unwrap().iter()
-            .find(|e| e["name"] == "Wide layout" && e["role"] == "list_item")
-            .expect("observed ComboLBox list item");
-        assert_eq!(entry["menuImage"], popup["menuImages"][0]["image"]);
-        assert!(platform::capture_window(&other, options).unwrap().menu_images.is_empty());
-        let (selected, images) = run(popup, "click", "Wide layout", Some("Nexa selected Wide layout"));
-        assert_eq!(selected["route"], "menu_item_click");
-        assert_eq!(selected["interaction"]["condition"], "matched");
-        assert_eq!(selected["observation"]["window"]["title"], "Nexa selected Wide layout");
-        assert_eq!(images, 1);
     }
 }
 

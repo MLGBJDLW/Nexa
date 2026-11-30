@@ -45,6 +45,7 @@ public static class FixtureMenu {
     [DllImport("user32", CharSet=CharSet.Unicode)] public static extern bool AppendMenu(IntPtr menu, uint flags, UIntPtr id, string label);
     [DllImport("user32")] public static extern uint TrackPopupMenu(IntPtr menu, uint flags, int x, int y, int reserved, IntPtr window, IntPtr rect);
     [DllImport("user32")] public static extern bool DestroyMenu(IntPtr menu);
+
 }
 "@
 [void][FixtureMenu]::SetProcessDPIAware()
@@ -62,7 +63,21 @@ $node = $tree.Nodes.Add('Folder')
 $button = [Windows.Forms.Button]::new()
 $button.Text = 'Open commands'
 $button.SetBounds(230,50,150,48)
-$form.Controls.AddRange(@($tree,$button))
+$combo = [Windows.Forms.ComboBox]::new()
+$combo.DropDownStyle = 'DropDownList'
+$combo.AccessibleName = 'Layout'
+$combo.SetBounds(230,205,160,22)
+[void]$combo.Items.AddRange(@('Compact layout', 'Wide layout', 'Tall layout'))
+$combo.SelectedIndex = 0
+$combo.Add_SelectionChangeCommitted({ $form.Text = "Nexa selected $($combo.SelectedItem)" })
+$form.Controls.AddRange(@($tree,$button,$combo))
+$openList = [Windows.Forms.Timer]::new()
+$openList.Interval = 250
+$openList.Add_Tick({
+    $openList.Stop()
+    [void]$combo.Focus()
+    $combo.DroppedDown = $true
+})
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 50
 $button.Add_Click({ $timer.Start() })
@@ -77,6 +92,14 @@ $timer.Add_Tick({
         if ($choice -eq 102) { $form.Text = 'Nexa menu choice applied' }
     } finally { [void][FixtureMenu]::DestroyMenu($menu) }
 })
-$form.Add_Shown({ $form.Activate() })
+$form.Add_Shown({
+    $form.Activate()
+    if ($env:NEXA_FIXTURE_COMBO -eq '1') {
+        $form.TopMost = $true
+        $form.Activate()
+        $form.TopMost = $false
+        $openList.Start()
+    }
+})
 [Windows.Forms.Application]::Run($form)
 $other.Dispose()

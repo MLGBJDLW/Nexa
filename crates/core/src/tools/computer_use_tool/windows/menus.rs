@@ -4,11 +4,12 @@ use super::*;
 use crate::tools::computer_use_tool::{MenuImage, MenuTarget, NativeMenuItem};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{LPARAM, POINT};
+use windows::Win32::UI::Controls::{GetComboBoxInfo, COMBOBOXINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GetGUIThreadInfo, GetMenuBarInfo, GetMenuItemCount, GetMenuItemInfoW,
-    GetMenuItemRect, GetWindowLongPtrW, MenuItemFromPoint, GUITHREADINFO, GWL_STYLE, HMENU,
-    MENUBARINFO, MENUITEMINFOW, MFS_DISABLED, MFT_SEPARATOR, MIIM_FTYPE, MIIM_ID, MIIM_STATE,
-    MIIM_STRING, MIIM_SUBMENU, OBJID_CLIENT, WS_POPUP,
+    EnumChildWindows, EnumThreadWindows, GetGUIThreadInfo, GetMenuBarInfo, GetMenuItemCount,
+    GetMenuItemInfoW, GetMenuItemRect, GetWindowLongPtrW, MenuItemFromPoint, RealGetWindowClassW,
+    GUITHREADINFO, GWL_STYLE, HMENU, MENUBARINFO, MENUITEMINFOW, MFS_DISABLED, MFT_SEPARATOR,
+    MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, OBJID_CLIENT, WS_POPUP,
 };
 
 fn menu_thread(parent: &WindowSnapshot) -> Option<u32> {
@@ -34,9 +35,56 @@ fn menu_handle(window: HWND) -> Option<HMENU> {
     (!info.hMenu.0.is_null()).then_some(info.hMenu)
 }
 
+// A dropped Win32 combo list can have no GW_OWNER. Ask each native combo below
+// this exact window for its list instead of associating popups by thread or PID.
+fn owns_combo_list(parent: HWND, parent_pid: u32, list: HWND) -> bool {
+    struct ComboScan {
+        list: HWND,
+        pid: u32,
+        found: bool,
+    }
+    unsafe extern "system" fn match_combo(child: HWND, data: LPARAM) -> BOOL {
+        let scan = unsafe { &mut *(data.0 as *mut ComboScan) };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(child, Some(&mut pid)) };
+        let mut name = [0u16; 32];
+        let length = unsafe { RealGetWindowClassW(child, &mut name) } as usize;
+        if pid == scan.pid && String::from_utf16_lossy(&name[..length]).eq_ignore_ascii_case("ComboBox") {
+            let mut info = COMBOBOXINFO {
+                cbSize: size_of::<COMBOBOXINFO>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetComboBoxInfo(child, &mut info) }.is_ok()
+                && info.hwndCombo == child
+                && info.hwndList == scan.list
+            {
+                scan.found = true;
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+    let mut scan = ComboScan {
+        list,
+        pid: parent_pid,
+        found: false,
+    };
+    let _ = unsafe {
+        EnumChildWindows(
+            Some(parent),
+            Some(match_combo),
+            LPARAM(std::ptr::addr_of_mut!(scan) as isize),
+        )
+    };
+    scan.found
+}
+
 fn owned_popup(window: HWND, parent: HWND) -> bool {
     let mut parent_pid = 0;
     unsafe { GetWindowThreadProcessId(parent, Some(&mut parent_pid)) };
+    if window_class(window).is_ok_and(|class| class.eq_ignore_ascii_case("ComboLBox")) {
+        return owns_combo_list(parent, parent_pid, window);
+    }
     let mut current = window;
     for _ in 0..16 {
         let mut current_pid = 0;
@@ -67,10 +115,13 @@ fn surfaces(parent: &WindowSnapshot) -> Vec<HWND> {
     unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
         let scan = unsafe { &mut *(data.0 as *mut Scan) };
         if window != scan.parent && unsafe { IsWindowVisible(window) }.as_bool() {
-            let native = window_class(window).is_ok_and(|class| class == "#32768");
+            let class = window_class(window).unwrap_or_default();
+            let native = class == "#32768";
+            // Win32 gives its desktop-level combo list WS_CHILD even when open.
+            let popup_style = unsafe { GetWindowLongPtrW(window, GWL_STYLE) } & WS_POPUP.0 as isize != 0;
             if (native && scan.active_menu)
                 || (!native
-                    && unsafe { GetWindowLongPtrW(window, GWL_STYLE) } & WS_POPUP.0 as isize != 0
+                    && (popup_style || class.eq_ignore_ascii_case("ComboLBox"))
                     && owned_popup(window, scan.parent))
             {
                 scan.windows.push(window);
