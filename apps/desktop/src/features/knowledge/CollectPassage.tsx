@@ -7,37 +7,32 @@ import { activeCollection, collectEvidence } from '../../lib/evidenceCollections
 import type { EvidenceRef } from '../../types/evidence';
 import { toast } from 'sonner';
 
-export function CollectPassage({
-  documentId,
-  path,
-  quote,
-}: {
+interface PassageProps {
   documentId?: string;
   path?: string;
   quote?: string;
-}) {
+  anchor?: { sourceId?: string | null; documentHash?: string; page?: number };
+}
+export function CollectPassage({ documentId, path, quote, anchor }: PassageProps) {
   const { t } = useTranslation();
   const { openEvidence } = useFilePreview();
   const [busy, setBusy] = useState(false);
   const collect = async () => {
     const selected = quote?.trim() || window.getSelection()?.toString().trim() || '';
-    setBusy(true);
-    try {
-      const ref = await invoke<EvidenceRef | null>('resolve_collection_passage', {
+    const locate = (text: string) =>
+      invoke<EvidenceRef | null>('resolve_collection_passage', {
         documentId: documentId ?? null,
         path: path ?? null,
-        quote: selected,
+        anchor: anchor ?? null,
+        quote: text,
       });
+    setBusy(true);
+    try {
+      const ref = await locate(selected);
       if (!ref) {
         // A quotation may straddle two indexed chunks. Open the canonical reader
         // so the user can choose the right passage without saving a guess.
-        const first =
-          selected &&
-          (await invoke<EvidenceRef | null>('resolve_collection_passage', {
-            documentId: documentId ?? null,
-            path: path ?? null,
-            quote: '',
-          }));
+        const first = selected && (await locate(''));
         if (first && openEvidence) openEvidence(first);
         else toast.error(t('evidence.unavailable'));
         return;

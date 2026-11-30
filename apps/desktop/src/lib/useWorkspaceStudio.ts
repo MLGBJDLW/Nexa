@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { useDeveloperMode, hasDeveloperModePreference } from './developerMode';
+import { useDeveloperModePreference } from './developerMode';
 
 export function useWorkspaceStudio(projectId?: string | null) {
-  const [manual, setManual] = useDeveloperMode();
+  const [manual, setManual] = useDeveloperModePreference();
   const [repository, setRepository] = useState<string | null>(null);
-  const explicit = hasDeveloperModePreference();
+  const explicit = manual !== null;
   useEffect(() => {
     if (!projectId || explicit) return;
     let current = true;
@@ -20,5 +20,5 @@ export function useWorkspaceStudio(projectId?: string | null) {
       current = false;
     };
   }, [projectId, explicit]);
-  return [explicit ? manual : Boolean(projectId && repository === projectId), setManual] as const;
+  return [manual ?? Boolean(projectId && repository === projectId), setManual] as const;
 }

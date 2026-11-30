@@ -31,6 +31,7 @@ import type {
 import { useTranslation, type TranslationKey } from '../../i18n';
 import { Badge } from '../ui/Badge';
 import { FileBadge } from '../ui/FileBadge';
+import { CollectPassage } from '../../features/knowledge/CollectPassage';
 import { KnowledgeRelationList } from './KnowledgeRelationList';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
@@ -1931,7 +1932,11 @@ function RelationBundleDetail({
                       {evidenceTitle}
                     </div>
                   ) : null}
-                  {edge.evidencePath && <div className="mt-2"><FileBadge path={edge.evidencePath} /></div>}
+                  {(edge.evidencePath || edge.evidenceDocId) && <div className="mt-2 flex items-center gap-2">
+                    {edge.evidencePath && <FileBadge path={edge.evidencePath} />}
+                    <CollectPassage documentId={edge.evidenceDocId ?? undefined} path={edge.evidencePath ?? undefined}
+                      quote={edge.evidenceSnippet ?? undefined} />
+                  </div>}
                   {edge.evidenceSnippet ? (
                     <div className="mt-2 line-clamp-2 rounded bg-surface-2 px-2 py-1.5 text-[11px] leading-5 text-text-secondary">
                       {edge.evidenceSnippet}

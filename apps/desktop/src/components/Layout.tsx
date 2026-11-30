@@ -54,7 +54,7 @@ const NAV_ORDER_KEY = 'sidebar-nav-order';
 const LAST_ROUTE_KEY = 'last-route';
 const INSTANT_TRANSITION = { duration: 0 };
 const WALLPAPER_ADAPTED_PAGE_ROUTES = ['/settings', '/tasks', '/workflows'] as const;
-const UNIFIED_READING_CANVAS_ROUTES = ['/', '/sources', '/knowledge'] as const;
+const UNIFIED_READING_CANVAS_ROUTES = ['/', '/sources', '/knowledge', '/collections'] as const;
 
 type NavItem = { to: string; labelKey: TranslationKey; icon: typeof Search };
 
@@ -135,14 +135,14 @@ function SortableNavItem({ item, label, isCurrentPage, shouldReduceMotion }: Sor
   };
 
   return (
-    <div ref={setNodeRef} style={style} {...attributes} {...listeners} className="mx-auto w-10">
+    <div ref={setNodeRef} style={style} {...attributes} {...listeners} className="mx-auto w-10 lg:w-full">
       <Tooltip content={label} side="right" delay={180}>
         <Link
           to={item.to}
           aria-label={label}
           aria-current={isCurrentPage ? 'page' : undefined}
           className={
-            `relative flex h-10 w-10 items-center justify-center rounded-md text-sm transition-colors duration-fast ease-out
+            `relative flex h-10 w-10 items-center justify-center rounded-md text-sm lg:w-full lg:justify-start lg:gap-2 lg:px-3 transition-colors duration-fast ease-out
             ${isCurrentPage
               ? 'bg-accent-subtle text-accent-hover'
               : 'text-text-secondary hover:bg-surface-2 hover:text-text-primary'
@@ -157,6 +157,7 @@ function SortableNavItem({ item, label, isCurrentPage, shouldReduceMotion }: Sor
             transition={shouldReduceMotion ? INSTANT_TRANSITION : { duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
           />
           <Icon className="h-4.5 w-4.5 shrink-0" />
+          <span className="hidden min-w-0 truncate text-xs lg:block">{label}</span>
         </Link>
       </Tooltip>
     </div>
@@ -249,7 +250,7 @@ export function Layout() {
     >
       {/* Sidebar */}
       <aside
-        className="relative z-10 flex w-14 shrink-0 flex-col overflow-hidden border-r border-border bg-surface-1"
+        className="relative z-10 flex w-14 lg:w-32 shrink-0 flex-col overflow-hidden border-r border-border bg-surface-1"
         aria-label={t('nav.mainNav')}
         data-testid="app-navigation-rail"
       >

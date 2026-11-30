@@ -56,12 +56,12 @@ export function CollectionsPage() {
       current = false;
     };
   }, [id, revision]);
-  const run = async (action: () => Promise<void>) => {
+  const run = async (action: () => Promise<void>, refresh = true) => {
     setBusy(true);
     setError('');
     try {
       await action();
-      setRevision((n) => n + 1);
+      if (refresh) setRevision((n) => n + 1);
     } catch (cause) {
       setError(String(cause));
     } finally {
@@ -181,7 +181,7 @@ export function CollectionsPage() {
                   void run(async () => {
                     const { exportCollection } = await import('../features/knowledge/exportCollection');
                     await exportCollection(collection, format, t);
-                  })
+                  }, false)
                 }
               >
                 {t('evidence.exportReport')}

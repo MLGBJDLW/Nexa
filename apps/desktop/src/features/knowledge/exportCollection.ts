@@ -39,19 +39,32 @@ export async function exportCollection(collection: EvidenceCollection, format: F
   const references = t('evidence.references');
   let blob: Blob;
   if (format === 'docx') {
-    const { Document, Packer, Paragraph, HeadingLevel } = await import('docx');
+    const { Document, EndnoteReferenceRun, Packer, Paragraph, HeadingLevel, TextRun } = await import('docx');
     const document = new Document({
       title,
+      endnotes: Object.fromEntries(
+        notes.map((note, index) => [
+          index + 1,
+          {
+            children: note.citation.split('\n').map((line) => new Paragraph(line)),
+          },
+        ]),
+      ),
       sections: [
         {
           children: [
             new Paragraph({ text: title, heading: HeadingLevel.TITLE }),
-            ...notes.flatMap((note) => [
-              new Paragraph({ text: note.heading, heading: HeadingLevel.HEADING_2 }),
+            ...notes.flatMap((note, index) => [
+              new Paragraph({
+                children: [new TextRun(note.heading), new EndnoteReferenceRun(index + 1)],
+                heading: HeadingLevel.HEADING_2,
+              }),
               ...note.body.split(/\r?\n/).map((line) => new Paragraph(line)),
             ]),
-            new Paragraph({ text: references, heading: HeadingLevel.HEADING_1 }),
-            ...notes.flatMap((note) => note.citation.split('\n').map((line) => new Paragraph(line))),
+            new Paragraph({
+              text: references,
+              heading: HeadingLevel.HEADING_1,
+            }),
           ],
         },
       ],
@@ -93,18 +106,27 @@ export async function exportCollection(collection: EvidenceCollection, format: F
     notes.forEach((note) => add(references, note.citation));
     blob = (await ppt.write({ outputType: 'blob' })) as Blob;
   } else {
+    // Treat source text as literal evidence, including image/link syntax. A
+    // Markdown reader must not fetch an image merely by opening a report.
+    const literal = (value: string) =>
+      value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/([\\`*_\[\]])/g, '\\$1');
     const quote = (value: string) =>
       value
         .split(/\r?\n/)
-        .map((line) => '> ' + line.replace(/&/g, '&amp;').replace(/</g, '&lt;'))
+        .map((line) => '> ' + literal(line))
         .join('\n');
     blob = new Blob(
       [
         [
-          '# ' + title.replace(/[\r\n]/g, ' '),
-          ...notes.map((n) => n.heading + '\n\n' + quote(n.body)),
+          '# ' + literal(title.replace(/[\r\n]/g, ' ')),
+          ...notes.map((n, i) => n.heading + ' [^' + (i + 1) + ']\n\n' + quote(n.body)),
           '## ' + references,
-          ...notes.map((n) => quote(n.citation)),
+          ...notes.map(
+            (n, i) => '[^' + (i + 1) + ']: ' + n.citation.split('\n').map(literal).join('  \n    '),
+          ),
         ].join('\n\n'),
       ],
       { type: 'text/markdown;charset=utf-8' },

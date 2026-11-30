@@ -63,42 +63,44 @@ export function CollectEvidence({ reference }: { reference: EvidenceRef }) {
         {saved === reference.blockId + reference.revision ? <Check size={16} /> : <BookmarkPlus size={16} />}
       </button>
       {error && !open && <span role="alert">{error}</span>}
-      <Modal
-        open={open}
-        title={t('evidence.collect')}
-        onClose={() => {
-          if (!busy) setOpen(false);
-        }}
-      >
-        <div className="space-y-3">
-          <select
-            className="w-full rounded border border-border bg-surface-1 p-2"
-            aria-label={t('evidence.collections')}
-            value={selected}
-            onChange={(e) => setSelected(e.target.value)}
-          >
-            {choices.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.title}
-              </option>
-            ))}
-            <option value="">{t('evidence.newCollection')}</option>
-          </select>
-          {!selected && (
-            <input
+      {open && (
+        <Modal
+          open={open}
+          title={t('evidence.collect')}
+          onClose={() => {
+            if (!busy) setOpen(false);
+          }}
+        >
+          <div className="space-y-3">
+            <select
               className="w-full rounded border border-border bg-surface-1 p-2"
-              aria-label={t('evidence.collectionTitle')}
-              placeholder={t('evidence.collectionTitle')}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-          )}
-          {error && <p role="alert">{error}</p>}
-          <Button disabled={busy || (!selected && !title.trim())} onClick={() => void save(true)}>
-            {t('common.save')}
-          </Button>
-        </div>
-      </Modal>
+              aria-label={t('evidence.collections')}
+              value={selected}
+              onChange={(e) => setSelected(e.target.value)}
+            >
+              {choices.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.title}
+                </option>
+              ))}
+              <option value="">{t('evidence.newCollection')}</option>
+            </select>
+            {!selected && (
+              <input
+                className="w-full rounded border border-border bg-surface-1 p-2"
+                aria-label={t('evidence.collectionTitle')}
+                placeholder={t('evidence.collectionTitle')}
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+            )}
+            {error && <p role="alert">{error}</p>}
+            <Button disabled={busy || (!selected && !title.trim())} onClick={() => void save(true)}>
+              {t('common.save')}
+            </Button>
+          </div>
+        </Modal>
+      )}
     </>
   );
 }

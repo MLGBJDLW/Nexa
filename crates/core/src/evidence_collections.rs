@@ -33,31 +33,79 @@ pub struct EvidenceCollection {
     pub summary: CollectionSummary,
     pub items: Vec<CollectedEvidence>,
 }
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PassageAnchor {
+    pub source_id: Option<String>,
+    pub document_hash: Option<String>,
+    pub page: Option<u32>,
+}
+
 impl Database {
     pub fn resolve_collection_passage(
         &self,
         document_id: Option<&str>,
         path: Option<&str>,
         quote: &str,
+        anchor: &PassageAnchor,
     ) -> Result<Option<EvidenceRef>, CoreError> {
-        let (column, value) = match (document_id, path) {
-            (Some(id), _) => ("d.id", id),
-            (None, Some(path)) => ("d.path", path),
+        let document = match (document_id, path, anchor.source_id.as_deref()) {
+            (Some(id), _, _) => Some(id.to_owned()),
+            (None, Some(path), Some(source)) => {
+                self.get_document_in_source(source, path)?.map(|doc| doc.id)
+            }
+            (None, Some(path), None) => self.get_document_by_path(path)?.map(|doc| doc.0),
             _ => {
                 return Err(CoreError::InvalidInput(
                     "Choose an indexed document.".into(),
                 ))
             }
         };
-        let sql = format!("SELECT c.id FROM documents d JOIN chunks c ON c.document_id=d.id
-            WHERE {column}=?1 AND (?2='' OR instr(c.content,?2)>0) ORDER BY c.chunk_index,c.id LIMIT 1");
-        let chunk: Option<String> = self
-            .conn()
-            .query_row(&sql, params![value, quote], |r| r.get(0))
-            .optional()?;
-        match chunk {
-            Some(id) => Ok(crate::search::get_evidence_card(self, &id)?.evidence_ref),
-            None => Ok(None),
+        let Some(document) = document else {
+            return Ok(None);
+        };
+        let sql = "SELECT c.id, d.index_revision, d.content_hash, c.content_hash FROM documents d JOIN chunks c ON c.document_id=d.id
+            WHERE d.id=?1 AND (?2='' OR instr(c.content,?2)>0)
+            AND (?3 IS NULL OR d.source_id=?3) AND (?4 IS NULL OR d.content_hash=?4)
+            AND (?5 IS NULL OR CASE WHEN json_valid(c.metadata_json) THEN
+                COALESCE(json_extract(c.metadata_json,'$.locator.page'), json_extract(c.metadata_json,'$.locator.slide')) END=?5)
+            ORDER BY c.chunk_index,c.id LIMIT ?6";
+        // A repeated quotation does not identify a unique passage. Open the
+        // reader for manual selection instead of attributing it to the first hit.
+        let matches = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(sql)?;
+            let rows = stmt.query_map(
+                params![
+                    document,
+                    quote,
+                    anchor.source_id,
+                    anchor.document_hash,
+                    anchor.page,
+                    if quote.is_empty() { 1 } else { 2 }
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        match matches.as_slice() {
+            [(id, revision, doc_hash, block_hash)] => {
+                Ok(crate::search::get_evidence_card(self, id)?
+                    .evidence_ref
+                    .filter(|reference| {
+                        &reference.revision == revision
+                            && &reference.document_hash == doc_hash
+                            && &reference.content_hash == block_hash
+                    }))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -185,5 +233,47 @@ impl Database {
         self.conn()
             .execute("DELETE FROM evidence_collections WHERE id=?1", [id])?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn repeated_quotes_require_a_matching_source_revision_and_page() {
+        let db = Database::open_memory().unwrap();
+        let source = uuid::Uuid::new_v4().to_string();
+        let document = uuid::Uuid::new_v4().to_string();
+        {
+            let conn = db.conn();
+            conn.execute(
+                "INSERT INTO sources(id,root_path) VALUES(?1,'/test')",
+                [&source],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO documents(id,source_id,path,modified_at,content_hash) VALUES(?1,?2,'/test/report.pdf','now','raw')", params![document, source]).unwrap();
+            for page in 1..=2 {
+                conn.execute("INSERT INTO chunks(id,document_id,chunk_index,content,start_offset,end_offset,line_start,line_end,content_hash,metadata_json)
+                    VALUES(?1,?2,?3,'repeated text',0,13,1,1,'block',?4)",
+                    params![uuid::Uuid::new_v4().to_string(), document, page, serde_json::json!({"locator": {"kind":"pdf","page":page}}).to_string()]).unwrap();
+            }
+        }
+        let lookup = |anchor: &PassageAnchor| {
+            db.resolve_collection_passage(Some(&document), None, "repeated", anchor)
+                .unwrap()
+        };
+        let mut anchor = PassageAnchor {
+            source_id: Some(source),
+            document_hash: Some("raw".into()),
+            page: None,
+        };
+        assert!(lookup(&anchor).is_none());
+        anchor.page = Some(2);
+        assert!(matches!(
+            lookup(&anchor).unwrap().locator,
+            crate::evidence::EvidenceLocator::Pdf { page: 2, .. }
+        ));
+        anchor.document_hash = Some("stale".into());
+        assert!(lookup(&anchor).is_none());
     }
 }

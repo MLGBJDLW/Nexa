@@ -135,7 +135,8 @@ test('keeps the navigation rail fixed, optically centered, and metadata visible'
   await page.goto('/missing-route');
 
   const rail = page.getByTestId('app-navigation-rail');
-  await expect(rail).toBeVisible();
+  await expect(rail.getByRole('link', { name: 'Collections' }).getByText('Collections')).toBeVisible();
+  await page.setViewportSize({ width: 900, height: 800 });
   await expect(rail).toHaveCSS('width', '56px');
   await expect(page.getByTestId('app-version')).toBeVisible();
 

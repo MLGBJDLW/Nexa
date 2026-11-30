@@ -2133,7 +2133,7 @@ export function ChatPage() {
               isStreaming={chat.isStreaming}
               disabled={!chat.agentConfig || chat.loadingMsgs}
               conversationId={chat.activeId ?? undefined}
-              projectId={initialProjectId}
+              projectId={chat.activeConversation?.projectId ?? initialProjectId}
               agentId={selectedAgentConfig?.id ?? chat.agentConfig?.id}
               draftModel={selectedAgentConfig?.model}
               inputHistory={chatInputHistory}

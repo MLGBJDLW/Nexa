@@ -1568,10 +1568,17 @@ export function SettingsPage() {
 
       {/* Tab Navigation */}
       <div className="sticky top-0 z-10 bg-surface-0 py-1">
+        <select
+          className="w-full rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm md:hidden"
+          aria-label={t('settings.title')} value={activeTab} disabled={modelStorageSaving}
+          onChange={event => handleTabChange(event.target.value as SettingsTab)}
+        >
+          {tabs.map(tab => <option key={tab.id} value={tab.id}>{tab.label}</option>)}
+        </select>
         <div
           role="tablist"
           aria-label={t('settings.title')}
-          className="flex flex-wrap gap-1 rounded-lg border border-border bg-surface-1 p-1"
+          className="hidden flex-wrap gap-1 rounded-lg border border-border bg-surface-1 p-1 md:flex"
           data-theme-surface="chrome"
         >
           {tabs.map((tab) => (

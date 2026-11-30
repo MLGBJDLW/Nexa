@@ -8,11 +8,17 @@ pub async fn resolve_collection_passage(
     document_id: Option<String>,
     path: Option<String>,
     quote: String,
+    anchor: Option<nexa_core::evidence_collections::PassageAnchor>,
 ) -> Result<Option<EvidenceRef>, String> {
     state
         .db_executor
         .read(move |db| {
-            db.resolve_collection_passage(document_id.as_deref(), path.as_deref(), &quote)
+            db.resolve_collection_passage(
+                document_id.as_deref(),
+                path.as_deref(),
+                &quote,
+                &anchor.unwrap_or_default(),
+            )
         })
         .await
         .map(|r| r.value)

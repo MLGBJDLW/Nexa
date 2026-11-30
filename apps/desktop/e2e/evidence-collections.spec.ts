@@ -20,7 +20,7 @@ test('reviewed evidence exports readable Markdown, Word and PowerPoint reports w
       },
       title: 'Field report',
       path: '/reports/field.pdf',
-      content: 'Verified finding 演示',
+      content: 'Verified finding 演示\n![remote illustration](https://example.invalid/figure.png)',
       assessment: 'uncertain',
     };
     const reports: Record<string, number[]> = {};
@@ -63,13 +63,17 @@ test('reviewed evidence exports readable Markdown, Word and PowerPoint reports w
     await expect.poll(async () => Boolean(await readReport())).toBe(true);
     const bytes = Buffer.from((await readReport())!);
     let content = bytes.toString('utf8');
+    if (format === 'md') expect(content).toContain('!\\[remote illustration\\]');
     if (format !== 'md') {
       const archive = await JSZip.loadAsync(bytes);
       expect(archive.file('[Content_Types].xml')).toBeTruthy();
       const parts =
         format === 'docx'
-          ? ['word/document.xml']
+          ? ['word/document.xml', 'word/endnotes.xml']
           : Object.keys(archive.files).filter((path) => /^ppt\/slides\/slide\d+\.xml$/.test(path));
+      if (format === 'docx') {
+        expect(await archive.file('word/document.xml')!.async('string')).toContain('w:endnoteReference');
+      }
       content = (await Promise.all(parts.map((path) => archive.file(path)!.async('string')))).join('\n');
     }
     for (const expected of [

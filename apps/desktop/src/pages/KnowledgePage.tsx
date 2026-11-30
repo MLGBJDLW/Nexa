@@ -1,4 +1,5 @@
-import { useDeveloperMode } from '../lib/developerMode';
+import { useWorkspaceStudio } from '../lib/useWorkspaceStudio';
+import { useActiveProject } from '../components/chat/ProjectSwitcher';
 import { useState, useEffect, useCallback, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -80,7 +81,8 @@ function checkTypeIcon(ct: CheckType) {
 /* ── Component ─────────────────────────────────────────────────────── */
 
 export function KnowledgePage() {
-  const [studio] = useDeveloperMode();
+  const { activeProjectId } = useActiveProject();
+  const [studio] = useWorkspaceStudio(activeProjectId);
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<Tab>('compile');

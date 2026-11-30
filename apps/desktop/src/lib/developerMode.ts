@@ -3,16 +3,17 @@ import { useCallback, useEffect, useState } from 'react';
 const STORAGE_KEY = 'nexa-developer-mode';
 const CHANGE_EVENT = 'nexa-developer-mode-change';
 
-export function hasDeveloperModePreference(): boolean {
-  try { return localStorage.getItem(STORAGE_KEY) !== null; } catch { return false; }
+function storedMode(): boolean | null {
+  try {
+    const value = localStorage.getItem(STORAGE_KEY);
+    return value === null ? null : value === 'true';
+  } catch {
+    return null;
+  }
 }
 
 export function getDeveloperMode(): boolean {
-  try {
-    return localStorage.getItem(STORAGE_KEY) === 'true';
-  } catch {
-    return false;
-  }
+  return storedMode() ?? false;
 }
 
 export function setDeveloperMode(enabled: boolean): void {
@@ -24,11 +25,11 @@ export function setDeveloperMode(enabled: boolean): void {
   window.dispatchEvent(new CustomEvent<boolean>(CHANGE_EVENT, { detail: enabled }));
 }
 
-export function useDeveloperMode(): [boolean, (enabled: boolean) => void] {
-  const [enabled, setEnabled] = useState(getDeveloperMode);
+export function useDeveloperModePreference(): [boolean | null, (enabled: boolean) => void] {
+  const [enabled, setEnabled] = useState(storedMode);
   useEffect(() => {
     const onChange = (event: Event) => {
-      setEnabled((event as CustomEvent<boolean>).detail ?? getDeveloperMode());
+      setEnabled((event as CustomEvent<boolean>).detail ?? storedMode());
     };
     window.addEventListener(CHANGE_EVENT, onChange);
     return () => window.removeEventListener(CHANGE_EVENT, onChange);
@@ -38,4 +39,10 @@ export function useDeveloperMode(): [boolean, (enabled: boolean) => void] {
     setEnabled(next);
   }, []);
   return [enabled, update];
+}
+
+
+export function useDeveloperMode(): [boolean, (enabled: boolean) => void] {
+  const [preference, setPreference] = useDeveloperModePreference();
+  return [preference ?? false, setPreference];
 }

@@ -248,10 +248,12 @@ function buildAgentEditPrompt({
 }
 
 function OfficeRenderedPreview({
+  source,
   rendered,
   labels,
   locator,
 }: {
+  source: api.FilePreview;
   rendered: api.RenderedPreview;
   labels: PreviewLabels;
   locator?: PreviewLocation['locator'];
@@ -338,6 +340,9 @@ function OfficeRenderedPreview({
                 <span>
                   {labels.page} {page.page}
                 </span>
+                {source.sourceId && /^(pdf|pptx?)$/i.test(source.extension.replace(/^\./, '')) &&
+                  <CollectPassage path={source.path} anchor={{ sourceId: source.sourceId, page: page.page,
+                    documentHash: /^[0-9a-f]{64}$/i.test(source.hash) ? source.hash : undefined }} />}
               </figcaption>
               <div className="overflow-hidden rounded-md border border-border/70 bg-white shadow-[0_18px_45px_rgba(0,0,0,0.28)]">
                 <img
@@ -939,7 +944,10 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
                     </p>
                   )}
                 </div>
-                {preview && <CollectPassage path={preview.path}/>}
+                {preview?.sourceId && !dirty && (
+                  <CollectPassage path={preview.path} quote={selectedText?.text}
+                    anchor={{ sourceId: preview.sourceId, documentHash: /^[0-9a-f]{64}$/i.test(preview.hash) ? preview.hash : undefined }}/>
+                )}
                 <button
                   type="button"
                   onClick={() => void pickFile()}
@@ -1169,7 +1177,7 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
                     onOpenWebLink={openWebLink}
                   />
                 ) : hasRenderedPreview && mode === 'preview' && preview.renderedPreview ? (
-                  <OfficeRenderedPreview rendered={preview.renderedPreview} labels={labels} locator={previewLocation?.locator} />
+                  <OfficeRenderedPreview source={preview} rendered={preview.renderedPreview} labels={labels} locator={previewLocation?.locator} />
                 ) : preview.content ? (
                 <div
                   data-testid="file-preview-readable-content"
