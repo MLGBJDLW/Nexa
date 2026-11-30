@@ -196,6 +196,8 @@ function ConversationItem({
   t: (key: TranslationKey) => string;
 }) {
   const [hovered, setHovered] = useState(false);
+  const [focusWithin, setFocusWithin] = useState(false);
+  const showQuickActions = hovered || focusWithin;
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [actionsOpen, setActionsOpen] = useState(false);
@@ -237,6 +239,10 @@ function ConversationItem({
       data-testid={`conversation-item-${conv.id}`}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onFocusCapture={() => setFocusWithin(true)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocusWithin(false);
+      }}
       className={`group relative flex min-h-8 items-center gap-2 rounded-lg px-2.5 py-1.5
         transition-colors duration-fast ease-out text-sm
         ${isActive
@@ -347,22 +353,10 @@ function ConversationItem({
         </span>
       )}
 
-      {/* Hover actions */}
-      {!isSelectMode && (hovered || isPinned || actionsOpen) && !editing && (
+      {/* Keep the pin at the trailing edge when other actions appear. */}
+      {!isSelectMode && (showQuickActions || isPinned || actionsOpen) && !editing && (
         <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            onClick={onTogglePin}
-            className={`p-1 rounded transition-colors cursor-pointer ${
-              isPinned
-                ? 'text-warning hover:text-warning/70'
-                : 'text-text-tertiary hover:text-warning'
-            } ${!hovered && isPinned ? '' : 'hover:bg-surface-3'}`}
-            aria-label={t('chat.pinned')}
-          >
-            <Star className={`h-3 w-3 ${isPinned ? 'fill-current' : ''}`} />
-          </button>
-          {hovered && (
+          {showQuickActions && (
             <>
               <button
                 type="button"
@@ -433,6 +427,19 @@ function ConversationItem({
               </div>
             </>
           )}
+          <button
+            type="button"
+            onClick={onTogglePin}
+            className={`p-1 rounded transition-colors cursor-pointer ${
+              isPinned
+                ? 'text-warning hover:text-warning/70'
+                : 'text-text-tertiary hover:text-warning'
+            } ${!showQuickActions && isPinned ? '' : 'hover:bg-surface-3'}`}
+            aria-pressed={isPinned}
+            aria-label={t('chat.pinned')}
+          >
+            <Star className={`h-3 w-3 ${isPinned ? 'fill-current' : ''}`} />
+          </button>
         </div>
       )}
     </motion.div>

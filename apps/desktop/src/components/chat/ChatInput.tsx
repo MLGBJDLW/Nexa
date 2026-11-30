@@ -2193,7 +2193,7 @@ export function ChatInput({
               </NexaSelect>
             </label>}
 
-            {(studio || orchestrationProfile !== "balanced") && !nativeAgent && <><label
+            {(studio || orchestrationProfile !== "balanced") && !nativeAgent && <label
               data-testid="chat-quality-control"
               className={`flex h-8 shrink-0 items-center gap-1 rounded-md border px-1.5 text-xs transition-colors ${
                 orchestrationProfile !== "balanced"
@@ -2220,9 +2220,9 @@ export function ChatInput({
                 <option value="researchUltra">{t("chat.qualityProfile.researchUltra")}</option>
                 <option value="custom">{t("chat.qualityProfile.custom")}</option>
               </NexaSelect>
-            </label>
+            </label>}
 
-            <button
+            {!nativeAgent && <button
               type="button"
               data-testid="chat-nexus-mode"
               onClick={() => changeNexusMode()}
@@ -2237,9 +2237,7 @@ export function ChatInput({
             >
               <Sparkles className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Nexus</span>
-            </button>
-
-            </>}
+            </button>}
             {conversationId && onCompact && (
               <button
                 type="button"

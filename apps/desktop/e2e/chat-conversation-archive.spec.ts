@@ -247,6 +247,7 @@ test.beforeEach(async ({ page }) => {
       color: '#3b82f6', systemPrompt: 'Current live project prompt', sourceScope: null,
       archived: false, createdAt: nowIso, updatedAt: nowIso,
     }];
+    const pins = new Set<string>();
     const commands: string[] = [];
     const createConversationArgs: Array<Record<string, unknown>> = [];
 
@@ -297,6 +298,17 @@ test.beforeEach(async ({ page }) => {
           return 1047576;
         case 'get_wizard_state_cmd':
           return { completed: true, language: 'en', aiProvider: 'open_ai', sourceAdded: true };
+        case 'workspace_pins':
+          if (Array.isArray(args.legacy)) {
+            for (const id of args.legacy) {
+              if ([...active, ...archived].some(conversation => conversation.id === id)) pins.add(id);
+            }
+          }
+          if (typeof args.id === 'string') {
+            if (args.pinned === true) pins.add(args.id);
+            if (args.pinned === false) pins.delete(args.id);
+          }
+          return [...pins];
         case 'search_chat_history_cmd':
           return { items: args?.query === '藏在正文' ? [{ id: 'conv-active', title: 'Active conversation', messageId: 'm-anchor', messageOrder: 1, snippet: '藏在正文里的句子' }] : [], next: null };
         case 'list_conversations_cmd':
@@ -514,12 +526,23 @@ test('conversation quick actions remain individually clickable', async ({ page }
     })).toBe(true);
   }
 
+  // Leave the hovered row and operate its quick actions from the keyboard.
+  await page.mouse.move(0, 0);
+  await item.getByTestId('conversation-select-conv-active').focus();
+  await page.keyboard.press('Tab');
+  await expect(edit).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(move).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(item.getByTestId('conversation-actions-trigger-conv-active')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(pin).toBeFocused();
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('Space');
+  await expect(pin).toHaveAttribute('aria-pressed', 'true');
   await pin.click();
-  await expect.poll(() => page.evaluate(() =>
-    JSON.parse(localStorage.getItem('chat-pinned-conversations') ?? '[]') as string[],
-  )).toContain('conv-active');
-
   await item.hover();
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
   await item.getByRole('button', { name: 'Edit' }).click();
   await expect(item.getByRole('textbox')).toBeVisible();
   await item.getByRole('button', { name: 'Cancel' }).click();
