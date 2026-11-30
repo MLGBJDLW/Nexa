@@ -2,6 +2,7 @@ import { useTranslation } from '../../i18n';
 import type { KnowledgeGraphNode } from '../../types/knowledge';
 import { isUndirectedRelationType, relationArrow, type KnowledgeGraphRelationBundle } from '../../lib/knowledgeGraphRelations';
 import { Badge } from '../ui/Badge';
+import { CollectPassage } from '../../features/knowledge/CollectPassage';
 import { FileBadge } from '../ui/FileBadge';
 
 /** The same graph facts as the canvas, in reading order with evidence one click away. */
@@ -36,6 +37,7 @@ export function KnowledgeRelationList({ bundles, nodes, selectedId, onSelect }: 
                   <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-text-tertiary">
                     <Badge variant={edge.evidenceSource === 'cooccurrence' ? 'muted' : 'info'}>{t(edge.evidenceSource === 'cooccurrence' ? 'knowledge.sharedEvidence' : 'knowledge.explicitEvidence')}</Badge>
                     <span>{t('knowledge.strongestStrength')}: {edge.strength.toFixed(2)}</span>
+                    {edge.evidenceDocId && <CollectPassage documentId={edge.evidenceDocId} quote={edge.evidenceSnippet ?? undefined}/>}
                     {edge.evidencePath ? <FileBadge path={edge.evidencePath} /> : <span>{edge.evidenceTitle ?? t('knowledge.noEvidenceDocuments')}</span>}
                   </div>
                   {edge.evidenceSnippet && <blockquote className="mt-2 border-l-2 border-accent/25 pl-3 text-xs leading-5 text-text-secondary">{edge.evidenceSnippet}</blockquote>}

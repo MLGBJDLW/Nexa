@@ -118,6 +118,7 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     const testLocale = new URLSearchParams(window.location.search).get('locale') ?? 'en';
     localStorage.setItem('nexa-locale', testLocale);
+    localStorage.setItem('nexa-developer-mode','true');
 
     const nowIso = new Date().toISOString();
     const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;

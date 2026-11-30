@@ -242,7 +242,8 @@ const router = createBrowserRouter(
         <Route element={<Layout />}>
           <Route path="/" lazy={async () => ({ Component: withPageTransition((await import("./pages/SearchPage")).SearchPage) })} />
           <Route path="/sources" lazy={async () => ({ Component: withPageTransition((await import("./pages/SourcesPage")).SourcesPage) })} />
-          <Route path="/playbooks" element={<Navigate to="/" replace />} />
+          <Route path="/playbooks" element={<Navigate to="/collections" replace />} />
+          <Route path="/collections" lazy={async () => ({ Component: withPageTransition((await import("./pages/CollectionsPage")).CollectionsPage) })} />
           <Route path="/knowledge" lazy={async () => ({ Component: withPageTransition((await import("./pages/KnowledgePage")).KnowledgePage) })} />
           <Route path="/live" element={null} />
           <Route path="/remote" lazy={async () => ({ Component: withPageTransition((await import("./pages/RemotePage")).RemotePage) })} />

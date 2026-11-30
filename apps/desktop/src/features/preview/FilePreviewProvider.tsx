@@ -1,3 +1,4 @@
+import { CollectPassage } from '../knowledge/CollectPassage';
 import { createNativeHtmlPreview } from '../../lib/nativeHtmlPreview';
 import {
   useCallback,
@@ -938,6 +939,7 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
                     </p>
                   )}
                 </div>
+                {preview && <CollectPassage path={preview.path}/>}
                 <button
                   type="button"
                   onClick={() => void pickFile()}

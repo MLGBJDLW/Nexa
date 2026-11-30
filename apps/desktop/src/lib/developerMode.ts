@@ -3,6 +3,10 @@ import { useCallback, useEffect, useState } from 'react';
 const STORAGE_KEY = 'nexa-developer-mode';
 const CHANGE_EVENT = 'nexa-developer-mode-change';
 
+export function hasDeveloperModePreference(): boolean {
+  try { return localStorage.getItem(STORAGE_KEY) !== null; } catch { return false; }
+}
+
 export function getDeveloperMode(): boolean {
   try {
     return localStorage.getItem(STORAGE_KEY) === 'true';
@@ -13,8 +17,7 @@ export function getDeveloperMode(): boolean {
 
 export function setDeveloperMode(enabled: boolean): void {
   try {
-    if (enabled) localStorage.setItem(STORAGE_KEY, 'true');
-    else localStorage.removeItem(STORAGE_KEY);
+    localStorage.setItem(STORAGE_KEY, String(enabled));
   } catch {
     // Storage can be unavailable in hardened webviews.
   }

@@ -1196,6 +1196,7 @@ impl LlmProvider for MessageValidatingProvider {
 
     async fn complete(&self, request: &CompletionRequest) -> Result<CompletionResponse, CoreError> {
         let projected = self.checked_request(request)?;
+        crate::privacy::disclosure::review_request(self.name(), &projected).await?;
         self.inner.complete(&projected).await
     }
 
@@ -1204,6 +1205,7 @@ impl LlmProvider for MessageValidatingProvider {
         request: &CompletionRequest,
     ) -> Result<(CompletionResponse, provider_turn::RouteSnapshot), CoreError> {
         let projected = self.checked_request(request)?;
+        crate::privacy::disclosure::review_request(self.name(), &projected).await?;
         self.inner.complete_with_route(&projected).await
     }
 
@@ -1212,6 +1214,7 @@ impl LlmProvider for MessageValidatingProvider {
         request: &CompletionRequest,
     ) -> Result<BoxStream<'_, ProviderStreamEvent>, CoreError> {
         let projected = self.checked_request(request)?;
+        crate::privacy::disclosure::review_request(self.name(), &projected).await?;
         self.inner.stream_events(&projected).await
     }
 

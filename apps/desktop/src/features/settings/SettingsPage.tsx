@@ -1,7 +1,7 @@
 import { ProviderCapabilityPrompt } from '../../components/settings/ProviderCapabilityPrompt';
 import { useReducedMotionPreference as useReducedMotion } from '../../lib/uiMotion';
 import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { INSTANT_TRANSITION, SOFT_FADE_TRANSITION } from '../../lib/uiMotion';
 import { useBlocker, useNavigate, useSearchParams } from 'react-router';
 import {
@@ -12,8 +12,6 @@ import {
   Film,
   Blocks,
   ClipboardCheck,
-  ChevronLeft,
-  ChevronRight,
   ChartNoAxesCombined,
   Palette,
 } from 'lucide-react';
@@ -60,7 +58,6 @@ function settingsTabFromQuery(value: string | null): SettingsTab {
 }
 type SettingsTabItem = { id: SettingsTab; label: string; icon: ReactNode; developerOnly?: boolean };
 const MEMORY_CHAR_LIMIT = 240;
-const TAB_STRIP_EDGE_EPSILON = 4;
 export function SettingsPage() {
   const { t, locale, setLocale, availableLocales } = useTranslation();
   const reduceMotion = useReducedMotion();
@@ -68,14 +65,11 @@ export function SettingsPage() {
   const [searchParams] = useSearchParams();
   const requestedTab = settingsTabFromQuery(searchParams.get('tab'));
   const lastRequestedTab = useRef(requestedTab);
-  const tabStripRef = useRef<HTMLDivElement | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsTab>(requestedTab);
   const [developerMode, updateDeveloperMode] = useDeveloperMode();
   const [dirtyTabs, setDirtyTabs] = useState<Set<string>>(new Set());
   const [pendingTab, setPendingTab] = useState<SettingsTab | null>(null);
   const [discardingTabChanges, setDiscardingTabChanges] = useState(false);
-  const [showLeftTabIndicator, setShowLeftTabIndicator] = useState(false);
-  const [showRightTabIndicator, setShowRightTabIndicator] = useState(false);
   const [providerFormDirty, setProviderFormDirty] = useState(false);
   const [skillEditorDirty, setSkillEditorDirty] = useState(false);
   const [mcpFormDirty, setMcpFormDirty] = useState(false);
@@ -96,22 +90,6 @@ export function SettingsPage() {
     return dirtyTabs.has(tabId);
   }, [dirtyTabs]);
 
-  const updateTabStripIndicators = useCallback(() => {
-    const element = tabStripRef.current;
-    if (!element) return;
-
-    const hasOverflow = element.scrollWidth - element.clientWidth > TAB_STRIP_EDGE_EPSILON;
-    if (!hasOverflow) {
-      setShowLeftTabIndicator(false);
-      setShowRightTabIndicator(false);
-      return;
-    }
-
-    setShowLeftTabIndicator(element.scrollLeft > TAB_STRIP_EDGE_EPSILON);
-    setShowRightTabIndicator(
-      element.scrollLeft + element.clientWidth < element.scrollWidth - TAB_STRIP_EDGE_EPSILON
-    );
-  }, []);
 
   const markDirty = useCallback((tab: string) => {
     setDirtyTabs((prev) => {
@@ -899,26 +877,7 @@ export function SettingsPage() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [hasDirtyTabs]);
 
-  useEffect(() => {
-    const element = tabStripRef.current;
-    if (!element) return;
 
-    updateTabStripIndicators();
-    element.addEventListener('scroll', updateTabStripIndicators, { passive: true });
-
-    const resizeObserver = typeof ResizeObserver !== 'undefined'
-      ? new ResizeObserver(() => updateTabStripIndicators())
-      : null;
-
-    resizeObserver?.observe(element);
-    window.addEventListener('resize', updateTabStripIndicators);
-
-    return () => {
-      element.removeEventListener('scroll', updateTabStripIndicators);
-      resizeObserver?.disconnect();
-      window.removeEventListener('resize', updateTabStripIndicators);
-    };
-  }, [dirtyTabs, locale, updateTabStripIndicators]);
 
   useEffect(() => {
     if (providerFormDirty) {
@@ -1610,10 +1569,9 @@ export function SettingsPage() {
       {/* Tab Navigation */}
       <div className="sticky top-0 z-10 bg-surface-0 py-1">
         <div
-          ref={tabStripRef}
           role="tablist"
           aria-label={t('settings.title')}
-          className="flex gap-1 rounded-lg border border-border bg-surface-1 p-1 overflow-x-auto"
+          className="flex flex-wrap gap-1 rounded-lg border border-border bg-surface-1 p-1"
           data-theme-surface="chrome"
         >
           {tabs.map((tab) => (
@@ -1652,39 +1610,7 @@ export function SettingsPage() {
           ))}
         </div>
 
-        <AnimatePresence initial={false}>
-          {showLeftTabIndicator && (
-            <motion.div
-              key="settings-tab-strip-left-indicator"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.18 }}
-              className="pointer-events-none absolute inset-y-1 left-px flex w-12 items-center justify-start rounded-l-lg pl-2"
-              style={{ background: 'linear-gradient(90deg, var(--color-surface-1) 45%, transparent 100%)' }}
-              aria-hidden="true"
-            >
-              <ChevronLeft size={14} className="text-text-secondary/80" />
-            </motion.div>
-          )}
-        </AnimatePresence>
 
-        <AnimatePresence initial={false}>
-          {showRightTabIndicator && (
-            <motion.div
-              key="settings-tab-strip-right-indicator"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.18 }}
-              className="pointer-events-none absolute inset-y-1 right-px flex w-12 items-center justify-end rounded-r-lg pr-2"
-              style={{ background: 'linear-gradient(270deg, var(--color-surface-1) 45%, transparent 100%)' }}
-              aria-hidden="true"
-            >
-              <ChevronRight size={14} className="text-text-secondary/80" />
-            </motion.div>
-          )}
-        </AnimatePresence>
       </div>
 
       {/* ── Tab: Appearance ─────────────────────────────────────── */}

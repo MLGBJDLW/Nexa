@@ -13,6 +13,7 @@ use crate::error::CoreError;
 
 pub(crate) mod chat;
 pub(crate) mod chat_store;
+pub mod disclosure;
 pub(crate) mod runtime;
 pub use chat::ChatPrivacyPolicy;
 pub use runtime::PrivacyLease;

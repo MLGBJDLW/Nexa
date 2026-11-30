@@ -276,15 +276,15 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test('scheduled tasks have a dedicated sidebar entry with persistent navigation', async ({ page }, testInfo) => {
+test('scheduled tasks retain their link and tab when reopened', async ({ page }, testInfo) => {
   await page.goto('/workflows');
-  const schedules = page.getByRole('link', { name: 'Scheduled tasks', exact: true });
+  const schedules = page.getByRole('button', { name: 'Automations', exact: true });
   const workflows = page.getByRole('link', { name: 'Workflows', exact: true });
   await expect(workflows).toHaveAttribute('aria-current', 'page');
   await schedules.click();
   await expect(page).toHaveURL(/\/workflows\?tab=automations$/);
-  await expect(schedules).toHaveAttribute('aria-current', 'page');
-  await expect(workflows).not.toHaveAttribute('aria-current');
+  await expect(schedules).toHaveAttribute('aria-pressed', 'true');
+  await expect(workflows).toHaveAttribute('aria-current', 'page');
   await expect(page.getByRole('heading', { name: 'Scheduled tasks', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Saved tasks (1)', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Approved daily review', exact: true })).toBeVisible();
@@ -293,7 +293,7 @@ test('scheduled tasks have a dedicated sidebar entry with persistent navigation'
   await page.screenshot({ path: testInfo.outputPath('scheduled-tasks.png') });
   await workflows.click();
   await expect(workflows).toHaveAttribute('aria-current', 'page');
-  await expect(schedules).not.toHaveAttribute('aria-current');
+  await expect(schedules).toHaveAttribute('aria-pressed', 'false');
   await page.goBack();
   await expect(page.getByRole('heading', { name: 'Scheduled tasks', exact: true })).toBeVisible();
 });
@@ -314,7 +314,7 @@ test('scheduled tasks remain reachable without clipping the rail footer at minim
   const railBox = (await rail.boundingBox())!;
   const footerBox = (await footer.boundingBox())!;
   expect(footerBox.y + footerBox.height).toBeLessThanOrEqual(railBox.y + railBox.height);
-  const schedules = rail.getByRole('link', { name: 'Scheduled tasks', exact: true });
+  const schedules = page.getByRole('button', { name: 'Automations', exact: true });
   await schedules.scrollIntoViewIfNeeded();
   await schedules.click();
   await expect(page).toHaveURL(/\/workflows\?tab=automations$/);

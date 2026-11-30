@@ -34,6 +34,33 @@ pub struct EvidenceCollection {
     pub items: Vec<CollectedEvidence>,
 }
 impl Database {
+    pub fn resolve_collection_passage(
+        &self,
+        document_id: Option<&str>,
+        path: Option<&str>,
+        quote: &str,
+    ) -> Result<Option<EvidenceRef>, CoreError> {
+        let (column, value) = match (document_id, path) {
+            (Some(id), _) => ("d.id", id),
+            (None, Some(path)) => ("d.path", path),
+            _ => {
+                return Err(CoreError::InvalidInput(
+                    "Choose an indexed document.".into(),
+                ))
+            }
+        };
+        let sql = format!("SELECT c.id FROM documents d JOIN chunks c ON c.document_id=d.id
+            WHERE {column}=?1 AND (?2='' OR instr(c.content,?2)>0) ORDER BY c.chunk_index,c.id LIMIT 1");
+        let chunk: Option<String> = self
+            .conn()
+            .query_row(&sql, params![value, quote], |r| r.get(0))
+            .optional()?;
+        match chunk {
+            Some(id) => Ok(crate::search::get_evidence_card(self, &id)?.evidence_ref),
+            None => Ok(None),
+        }
+    }
+
     pub fn create_evidence_collection(&self, title: &str) -> Result<CollectionSummary, CoreError> {
         let title = title.trim();
         if title.is_empty() {

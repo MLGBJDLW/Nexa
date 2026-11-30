@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState, useEffect, useMemo, useRef, type CSSProperties } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { motion, useReducedMotion } from 'framer-motion';
-import { Search, FolderOpen, MessageCircle, Settings, Brain, BotMessageSquare, ClipboardList, Workflow, CalendarClock, Download, AlertCircle, RefreshCw, Radio, Command } from 'lucide-react';
+import { Search, FolderOpen, MessageCircle, Settings, Brain, BotMessageSquare, ClipboardList, Workflow, Library, Download, AlertCircle, RefreshCw, Radio, Command } from 'lucide-react';
 import {
   DndContext,
   PointerSensor,
@@ -66,7 +66,7 @@ const CANONICAL_NAV_ITEMS: NavItem[] = [
   { to: '/chat', labelKey: 'nav.chat', icon: MessageCircle },
   { to: '/tasks', labelKey: 'nav.tasks', icon: ClipboardList },
   { to: '/workflows', labelKey: 'nav.workflows', icon: Workflow },
-  { to: '/workflows?tab=automations', labelKey: 'nav.schedules', icon: CalendarClock },
+  { to: '/collections', labelKey: 'evidence.collections', icon: Library },
 ];
 
 function loadOrderedNavItems(): NavItem[] {
@@ -170,8 +170,7 @@ export function Layout() {
   const updater = useUpdater(true);
   const shouldReduceMotion = useReducedMotion();
   const location = useLocation();
-  const isSchedulesView = location.pathname === '/workflows'
-    && new URLSearchParams(location.search).get('tab') === 'automations';
+
   const navigate = useNavigate();
   const [navItems, setNavItems] = useState<NavItem[]>(() => loadOrderedNavItems());
 
@@ -279,11 +278,7 @@ export function Layout() {
             <SortableContext items={navIds} strategy={verticalListSortingStrategy}>
               {navItems.map((item) => {
                 const label = t(item.labelKey);
-                const isCurrentPage = item.to === '/workflows?tab=automations'
-                  ? isSchedulesView
-                  : item.to === '/workflows'
-                    ? location.pathname === '/workflows' && !isSchedulesView
-                    : item.to === '/'
+                const isCurrentPage = item.to === '/'
                       ? location.pathname === item.to
                       : location.pathname === item.to || location.pathname.startsWith(`${item.to}/`);
                 return (
