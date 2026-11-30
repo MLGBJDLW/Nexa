@@ -2,15 +2,10 @@
 
 ## [0.6.1](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.0...nexa-mobile-v0.6.1) (2026-11-30)
 
+### Improvements
 
-### Features
-
-* **runtime:** support duplex voice, local Strata and richer computer interaction ([d2eff53](https://github.com/MLGBJDLW/Nexa/commit/d2eff53639578e6173300c2239c1400bfbc64507))
-
-
-### Bug Fixes
-
-* **mobile:** release paired Live audio when leaving the Android activity ([fd11675](https://github.com/MLGBJDLW/Nexa/commit/fd116756fd6d8b94ec90a7bfb92f1958e4f3a0f5))
+- Hold a two-way voice conversation in a paired computer chat with OpenAI Realtime, Gemini Live or Qwen Realtime. Interrupt the reply and continue speaking. Older paired hosts keep their existing observation mode.
+- Android requests microphone access through the native permission dialog. Leaving Live, switching hosts or putting the app in the background releases active media. Reopen Live to start a new capture.
 
 ## [0.6.0](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.5.2...nexa-mobile-v0.6.0) (2026-11-30)
 
