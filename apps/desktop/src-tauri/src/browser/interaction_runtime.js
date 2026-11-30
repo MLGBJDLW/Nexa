@@ -198,11 +198,7 @@
     const style = getComputedStyle(element);
     return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
   };
-  const widgetSelector = ['button', 'link', 'textbox', 'checkbox', 'radio', 'switch', 'combobox',
-    'option', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'treeitem', 'slider', 'searchbox']
-    .map(role => `[role="${role}"]`).join(',');
-  const editableSelector = '[contenteditable=""],[contenteditable="true" i],[contenteditable="plaintext-only" i]';
-  const interactiveSelector = `a[href],button,input:not([type="hidden" i]),textarea,select,summary,${editableSelector},${widgetSelector},[tabindex]`;
+  const interactiveSelector = __NEXA_INTERACTIVE_SELECTOR__;
   const interactiveElements = (rootList = roots()) => {
     const seen = new Set();
     const elements = [];

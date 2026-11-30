@@ -3,6 +3,9 @@
 //! The desktop Browser Workspace owns its native WebView lifecycle directly.
 //! Keep only contracts with multiple real consumers here.
 
+/// Observation and later action lookup must enumerate the same control set on both hosts.
+pub const INTERACTIVE_SELECTOR: &str = include_str!("interactive-selector.txt");
+
 mod control_lease;
 mod native_pointer;
 mod policy;
