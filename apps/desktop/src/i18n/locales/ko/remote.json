@@ -282,5 +282,6 @@
   "meetingNotes": "회의록",
   "meetingInstructions": "결정 사항과 할 일을 정리하고 언급된 담당자와 기한을 포함하세요.",
   "importDocuments": "문서 가져오기",
-  "addTimestamp": "시간 표시"
+  "addTimestamp": "시간 표시",
+  "takePhoto": "사진 찍기"
 }

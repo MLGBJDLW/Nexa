@@ -282,5 +282,6 @@
   "meetingNotes": "Notes de réunion",
   "meetingInstructions": "Résume les décisions, actions, responsables et échéances mentionnés.",
   "importDocuments": "Importer des documents",
-  "addTimestamp": "Horodatage"
+  "addTimestamp": "Horodatage",
+  "takePhoto": "Prendre une photo"
 }

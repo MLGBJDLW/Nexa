@@ -400,6 +400,13 @@ test('phone task navigation isolates drafts and meeting notes and prompt upgrade
   await meeting.getByRole('button',{name:'Voice input'}).click();
   await meeting.getByRole('button',{name:'Stop',exact:true}).click();
   await expect(meeting.getByRole('textbox')).toHaveValue('Hello from dictation');
+  await meeting.getByRole('button', {name: 'Close', exact: true}).click();
+  await expect(meeting).not.toBeVisible();
+  await expect.poll(() => page.evaluate(() => Object.keys(localStorage)
+    .some(key => key.startsWith('nexa.meeting.') && localStorage.getItem(key)?.includes('Hello from dictation')))).toBe(true);
+  await page.getByRole('button',{name:'Conversation',exact:true}).click();
+  await page.getByRole('button',{name:'Meeting notes'}).click();
+  await expect(meeting.getByRole('textbox')).toHaveValue('Hello from dictation');
   await meeting.getByRole('button',{name:'Create summary'}).click();
   await expectDraft(input, /Hello from dictation/);
   expect(await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions.filter((item:any)=>item.method==='chat.start').length)).toBe(0);

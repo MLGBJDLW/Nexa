@@ -282,5 +282,6 @@
   "meetingNotes": "聆听与会议纪要",
   "meetingInstructions": "请整理会议决策、待办，以及原文明确提到的负责人和截止日期。",
   "importDocuments": "导入文档",
-  "addTimestamp": "时间标记"
+  "addTimestamp": "时间标记",
+  "takePhoto": "拍照"
 }

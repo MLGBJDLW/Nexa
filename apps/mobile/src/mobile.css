@@ -351,3 +351,6 @@
 .mobile-drawer .history-search-bar { margin-inline: 0; }
 .mobile-drawer .history-search-bar .mobile-drawer-new { display: flex; flex: 1; width: auto; justify-content: flex-start; }
 .mobile-drawer .history-search-trigger { min-width: 44px; min-height: 44px; }
+
+.mobile-field-camera { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.mobile-field-camera video { width: 100%; max-height: 32dvh; object-fit: contain; }

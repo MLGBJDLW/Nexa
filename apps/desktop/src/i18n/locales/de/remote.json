@@ -282,5 +282,6 @@
   "meetingNotes": "Besprechungsnotizen",
   "meetingInstructions": "Fasse Entscheidungen, Aufgaben sowie genannte Zuständigkeiten und Fristen zusammen.",
   "importDocuments": "Dokumente importieren",
-  "addTimestamp": "Zeitmarke"
+  "addTimestamp": "Zeitmarke",
+  "takePhoto": "Foto aufnehmen"
 }

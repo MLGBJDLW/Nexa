@@ -282,5 +282,6 @@
   "meetingNotes": "会議メモ",
   "meetingInstructions": "決定事項とタスクを整理し、発言で示された担当者と期限を記載してください。",
   "importDocuments": "文書を取り込む",
-  "addTimestamp": "時刻を記録"
+  "addTimestamp": "時刻を記録",
+  "takePhoto": "写真を撮る"
 }

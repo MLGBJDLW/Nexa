@@ -282,5 +282,6 @@
   "meetingNotes": "Meeting notes",
   "meetingInstructions": "Create meeting minutes with decisions, action items, owners and due dates when stated.",
   "importDocuments": "Import documents",
-  "addTimestamp": "Timestamp"
+  "addTimestamp": "Timestamp",
+  "takePhoto": "Take photo"
 }

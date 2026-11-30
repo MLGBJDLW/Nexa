@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { FieldPhotoCapture } from './FieldPhotoCapture';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, MessagesSquare } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { applyVoiceDictationEvent, type VoiceDraftSession } from '../voice/voiceDraftProjection';
@@ -16,15 +17,26 @@ export function MobileMeeting({speech, open, onClose, onInsert, draftKey, saveCa
   const [error, setError] = useState('');
   const [saving,setSaving] = useState(false);
   const [saved,setSaved] = useState('');
-  const camera = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const latest = useRef(text);
+  latest.current = text;
+  const persist = useCallback(() => {
+    try {
+      if (latest.current) localStorage.setItem(key, latest.current);
+      else localStorage.removeItem(key);
+    } catch (cause) { if (mounted.current) setError(String(cause)); }
+  }, [key]);
   useEffect(() => {
-    const persist = () => { try { if (text) localStorage.setItem(key,text); else localStorage.removeItem(key); } catch (cause) { if (mounted.current) setError(String(cause)); } };
     const timer = setTimeout(persist, 250);
-    window.addEventListener('pagehide',persist);
-    return () => { clearTimeout(timer); window.removeEventListener('pagehide',persist); persist(); };
-  },[key,text]);
+    return () => clearTimeout(timer);
+  }, [text, persist]);
+  useEffect(() => {
+    const hide = () => { if (document.hidden) persist(); };
+    window.addEventListener('pagehide', persist);
+    document.addEventListener('visibilitychange', hide);
+    return () => { window.removeEventListener('pagehide', persist); document.removeEventListener('visibilitychange', hide); persist(); };
+  }, [persist]);
   const append = (value:string) => setText(current => [current,value].filter(Boolean).join('\n'));
   async function addPhoto(file?:File) {
     if (!file || !saveCapture || saving) return;
@@ -42,7 +54,6 @@ export function MobileMeeting({speech, open, onClose, onInsert, draftKey, saveCa
     } catch (cause) { if (mounted.current) setError(String(cause)); } finally { if (mounted.current) setSaving(false); }
   }
   const [recording, setRecording] = useState(false);
-  const latest = useRef(text); latest.current = text;
   const session = useRef<VoiceDraftSession | null>(null);
   function insert(summary: boolean) {
     const transcript = latest.current.trim();
@@ -60,8 +71,7 @@ export function MobileMeeting({speech, open, onClose, onInsert, draftKey, saveCa
       </div>
       {saveCapture && <div className="mobile-meeting-recorder">
         <button type="button" onClick={()=>append('['+new Date().toLocaleTimeString()+'] ')}>{t('remote.addTimestamp')}</button>
-        <button type="button" disabled={saving} onClick={()=>camera.current?.click()}>{t('live.camera')}</button>
-        <input ref={camera} type="file" hidden accept="image/jpeg,image/png,image/webp" capture="environment" onChange={e=>{const file=e.target.files?.[0];e.target.value='';void addPhoto(file);}}/>
+        {open && <FieldPhotoCapture disabled={saving} onPhoto={addPhoto}/>}
       </div>}
       <label>{t('live.observations')}<textarea rows={7} value={text} onChange={event => { latest.current = event.target.value; setText(event.target.value); }}/></label>
       {saveCapture && <button type="button" disabled={saving || recording || !text.trim()} onClick={async()=>{
