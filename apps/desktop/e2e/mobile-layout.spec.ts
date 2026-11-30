@@ -1,6 +1,25 @@
 import { expectDraft } from './draft-editor';
 import { test, expect } from '@playwright/test';
 
+for (const side of ['desktop','phone'] as const) {
+  test(`${side} service accounts require separate selections to offer and accept`, async ({page}) => {
+    await page.goto('/e2e/fixtures/mobile-shell.html?kind=service-'+side);
+    await page.getByText('Share search and speech accounts').click();
+    const send = page.getByRole('button',{name:'Offer selected accounts'});
+    const accept = page.getByRole('button',{name:'Accept selected accounts'});
+    await expect(send).toBeDisabled(); await expect(accept).toBeDisabled();
+    await page.getByRole('checkbox',{name:/Web search · Brave/}).check();
+    await send.click(); await expect(accept).toBeDisabled();
+    await page.getByRole('checkbox',{name:/Read aloud · TTS/}).check();
+    await accept.click();
+    await expect(page.getByRole('checkbox',{name:/Read aloud · TTS/})).toHaveCount(0);
+    const command=side==='phone'?'mobile_service_accounts':'remote_service_accounts_cmd';
+    const peer=side==='phone'?{hostId:'paired'}:{deviceId:'paired'};
+    expect(await page.evaluate(command=>(window as any).__MOBILE_SETTINGS__.filter((call:any)=>call.command===command).map((call:any)=>call.args),command))
+      .toEqual([{...peer,action:'list',ids:[]},{...peer,action:'offer',ids:['search-a']},{...peer,action:'accept',ids:['offer-b']}]);
+  });
+}
+
 test('phone conversation actions stay compact at narrow widths', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat');

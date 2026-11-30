@@ -12,6 +12,7 @@ mod portable;
 mod remote;
 mod speech;
 mod speech_connections;
+mod service_accounts;
 mod web_settings;
 mod workspace_files;
 
@@ -1245,6 +1246,7 @@ pub fn run() {
             mobile_save_settings,
             mobile_connection,
             mobile_sync_connections,
+            service_accounts::mobile_service_accounts,
             mobile_local,
             mobile_permission,
             mobile_scan_pairing,

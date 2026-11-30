@@ -19,6 +19,7 @@ import type project from './locales/en/project.json';
 import type providers from './locales/en/providers.json';
 import type remote from './locales/en/remote.json';
 import type search from './locales/en/search.json';
+import type serviceAccounts from './locales/en/serviceAccounts.json';
 import type settings from './locales/en/settings.json';
 import type shortcuts from './locales/en/shortcuts.json';
 import type sidebar from './locales/en/sidebar.json';
@@ -70,6 +71,7 @@ export const translationNamespaces = [
   'providers',
   'remote',
   'search',
+  'serviceAccounts',
   'settings',
   'shortcuts',
   'sidebar',
@@ -109,6 +111,7 @@ type NamespaceKeyMap = {
   providers: typeof providers;
   remote: typeof remote;
   search: typeof search;
+  serviceAccounts: typeof serviceAccounts;
   settings: typeof settings;
   shortcuts: typeof shortcuts;
   sidebar: typeof sidebar;

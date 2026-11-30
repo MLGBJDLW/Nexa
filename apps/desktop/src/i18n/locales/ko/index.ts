@@ -21,6 +21,7 @@ import project from './project.json';
 import providers from './providers.json';
 import remote from './remote.json';
 import search from './search.json';
+import serviceAccounts from './serviceAccounts.json';
 import settings from './settings.json';
 import shortcuts from './shortcuts.json';
 import sidebar from './sidebar.json';
@@ -57,6 +58,7 @@ export const ko: TranslationKeys = flattenTranslationNamespaces({
   providers,
   remote,
   search,
+  serviceAccounts,
   settings,
   shortcuts,
   sidebar,

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ServiceAccountSharing } from './ServiceAccountSharing';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ArrowRight,
@@ -505,6 +506,7 @@ export function RemoteAccessPage() {
                 {t('remote.revoke')}
               </button>
               <DesktopDeviceScreen deviceId={device.id} connected={online.includes(device.id)} phoneControlEnabled={Boolean(status?.phoneControlEnabledIds?.includes(device.id))}/>
+              {device.capabilities?.includes('model-connection-sync-v1') && <ServiceAccountSharing peer={device.id}/>}
             </div>
           ))}
         </section>

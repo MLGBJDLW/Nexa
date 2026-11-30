@@ -1275,6 +1275,45 @@ impl Database {
         Ok(())
     }
 
+    pub fn import_service_accounts(
+        &self,
+        peer: &str,
+        ids: &[String],
+        accounts: &[crate::service_credentials::ServiceAccount],
+    ) -> Result<(), CoreError> {
+        crate::service_credentials::verify_received(ids, accounts)?;
+        // Apply legacy configuration migrations before opening the import transaction.
+        self.load_app_config()?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // The native acknowledgement may be lost after commit. A retry must not roll back a later local edit.
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS service_account_receipts(peer TEXT NOT NULL, offer TEXT NOT NULL, received INTEGER NOT NULL, PRIMARY KEY(peer,offer)); DELETE FROM service_account_receipts WHERE received < unixepoch()-86400")?;
+        let mut pending = Vec::new();
+        for (id, account) in ids.iter().zip(accounts) {
+            if tx.execute("INSERT OR IGNORE INTO service_account_receipts(peer,offer,received) VALUES(?1,?2,unixepoch())",params![peer,id])?>0 { pending.push(account.clone()); }
+        }
+        if pending.is_empty() {
+            tx.commit()?;
+            return Ok(());
+        }
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS app_config (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now')))")?;
+        let saved: Option<String> = tx
+            .query_row(
+                "SELECT value FROM app_config WHERE key=?1",
+                [APP_CONFIG_KEY],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let mut config = match saved {
+            Some(json) => decrypt_app_config_secrets(serde_json::from_str(&json)?)?,
+            None => AppConfig::default(),
+        };
+        crate::service_credentials::apply(&mut config, &pending)?;
+        write_app_config(&tx, &config)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Persist the UI locale independently from whole AppConfig snapshots.
     /// This prevents a stale renderer snapshot from reverting native surfaces.
     pub fn save_ui_locale(&self, locale: &str) -> Result<(), CoreError> {

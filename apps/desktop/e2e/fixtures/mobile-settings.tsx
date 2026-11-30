@@ -1,3 +1,4 @@
+import { ServiceAccountSharing } from '../../src/features/remote/ServiceAccountSharing';
 import { createRoot } from 'react-dom/client';
 import { I18nProvider, useTranslation } from '../../src/i18n';
 import PhoneSettingsSheet from '../../../mobile/src/PhoneSettingsSheet';
@@ -32,9 +33,19 @@ export function renderMobileSettings(kind = 'web') {
   let failLink = true;
   let savedAccount: Record<string, unknown> = {};
   let finish: ((value: {text:string})=>void) | null = null;
+  const accounts = {
+    local: [{id:'search-a',kind:'web',name:'Brave',endpoint:'https://search.example/api'}, {id:'voice-a',kind:'dictation',name:'STT',endpoint:'https://voice.example/v1'}],
+    incoming:[{id:'offer-b',kind:'readAloud',name:'TTS',endpoint:'https://tts.example/v1'}],
+    outgoing:[] as {id:string;kind:string;name:string;endpoint:string}[],
+  };
   (window as any).__TAURI_INTERNALS__ = {
     invoke: async (command: string, args: any) => {
       calls.push({ command, args });
+      if (command === 'mobile_service_accounts' || command === 'remote_service_accounts_cmd') {
+        if (args.action === 'offer') accounts.outgoing=accounts.local.filter(row=>args.ids.includes(row.id)).map(row=>({...row,id:'offered-'+row.id}));
+        if (args.action === 'accept') accounts.incoming=accounts.incoming.filter(row=>!args.ids.includes(row.id));
+        return structuredClone(accounts);
+      }
       if (command === 'mobile_save_settings') {
         savedAccount = { id: 'new-account', name: args.name, provider: args.settings.providerType, baseUrl: args.settings.baseUrl, model: args.settings.model };
         return savedAccount.id;
@@ -67,6 +78,10 @@ export function renderMobileSettings(kind = 'web') {
   };
   const host = document.createElement('div'); host.className = 'mobile-app';
   document.body.appendChild(host);
+  if (kind === 'service-desktop' || kind === 'service-phone') {
+    createRoot(host).render(<I18nProvider><ServiceAccountSharing peer="paired" phone={kind==='service-phone'}/></I18nProvider>);
+    return;
+  }
   const storage = { page:async()=>({entries:[{id:'chat',title:'Saved phone conversation'}],next:null}), archive:async(ids:string[])=>calls.push({action:'archive',ids}),remove:async(ids:string[])=>calls.push({action:'remove',ids}) } as unknown as StorageService;
   if (kind === 'all') {
     const saved = new URLSearchParams(location.search).has('gated')

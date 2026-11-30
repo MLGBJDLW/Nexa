@@ -16,6 +16,7 @@ use tauri::{AppHandle, Manager, State};
 
 #[derive(Default)]
 pub struct RemoteState {
+    credential_offers: Mutex<nexa_core::service_credentials::PendingOffers>,
     pub(crate) downloads:
         Arc<Mutex<std::collections::HashMap<String, crate::remote_workspace::Download>>>,
     pub(crate) uploads:
@@ -292,6 +293,7 @@ async fn build_remote_runtime(
 }
 #[tauri::command]
 pub async fn stop_remote_cmd(app: AppHandle, state: State<'_, RemoteState>) -> Result<(), String> {
+    *state.credential_offers.lock().map_err(|_| "Credential review is unavailable")? = Default::default();
     state
         .downloads
         .lock()
@@ -335,6 +337,7 @@ pub async fn revoke_remote_device_cmd(
     device_id: String,
 ) -> Result<(), String> {
     state.server()?.revoke(&device_id).await?;
+    state.credential_offers.lock().map_err(|_| "Credential review is unavailable")?.forget(&device_id);
     state
         .downloads
         .lock()
@@ -353,6 +356,67 @@ pub async fn revoke_remote_device_cmd(
     crate::app_events::emit_main_window_event(&app, "remote:status-changed", &());
     Ok(())
 }
+#[tauri::command]
+pub async fn remote_service_accounts_cmd(
+    app: AppHandle,
+    device_id: String,
+    action: String,
+    ids: Vec<String>,
+) -> Result<Value, String> {
+    use nexa_core::{error::CoreError, service_credentials as accounts};
+    let handle = app.clone();
+    let result = app
+        .state::<AppState>()
+        .db_executor
+        .write(move |db| {
+            let state = handle.state::<RemoteState>();
+            let mut offers = state
+                .credential_offers
+                .lock()
+                .map_err(|_| CoreError::Internal("Credential review is unavailable".into()))?;
+            let server = state.server().map_err(CoreError::InvalidInput)?;
+            if !server.devices().iter().any(|d| {
+                d.id == device_id
+                    && d.capabilities
+                        .iter()
+                        .any(|c| c == MODEL_CONNECTION_SYNC_CAPABILITY)
+            }) {
+                return Err(CoreError::InvalidInput(
+                    "Pair this device with connection sharing enabled".into(),
+                ));
+            }
+            match action.as_str() {
+                "list" => {}
+                "offer" => offers.offer(
+                    &device_id,
+                    true,
+                    &accounts::selected(&db.load_app_config()?, &ids)?,
+                )?,
+                "accept" => {
+                    db.import_service_accounts(
+                        &device_id,
+                        &ids,
+                        &offers.read(&device_id, false, &ids)?,
+                    )?;
+                    offers.dismiss(&device_id, &ids)?;
+                }
+                "dismiss" => offers.dismiss(&device_id, &ids)?,
+                _ => {
+                    return Err(CoreError::InvalidInput(
+                        "Unknown credential review action".into(),
+                    ))
+                }
+            }
+            Ok(accounts::Review {
+                local: accounts::available(&db.load_app_config()?),
+                offers: offers.list(&device_id, false),
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    value(result.value)
+}
+
 #[tauri::command]
 pub fn remote_pairing_cmd(
     app: AppHandle,
@@ -475,6 +539,7 @@ impl RemoteHost for DesktopHost {
     fn capabilities(&self) -> Vec<String> {
         vec![
             MODEL_CONNECTION_SYNC_CAPABILITY.into(),
+            "service-credential-offers-v1".into(),
             WORKSPACE_CAPABILITY.into(),
             PHONE_CONTROL_CAPABILITY.into(),
             SCREEN_VIEW_CAPABILITY.into(),
@@ -597,6 +662,33 @@ impl RemoteHost for DesktopHost {
                     crate::app_events::emit_app_event(app,"agent-configs-changed",&json!({}));
                 }
                 value(result)
+            }
+            ServiceCredentials { request } => {
+                use nexa_core::service_credentials::CredentialRequest;
+                let request: CredentialRequest =
+                    serde_json::from_value(request).map_err(|_| "Invalid service account request")?;
+                let state = app.state::<RemoteState>();
+                let mut offers = state
+                    .credential_offers
+                    .lock()
+                    .map_err(|_| "Credential review is unavailable")?;
+                let result = match request {
+                    CredentialRequest::List => value(offers.list(owner, true)),
+                    CredentialRequest::Read { ids } => {
+                        value(offers.read(owner, true, &ids).map_err(|e| e.to_string())?)
+                    }
+                    CredentialRequest::Offer { accounts } => {
+                        offers
+                            .offer(owner, false, &accounts)
+                            .map_err(|e| e.to_string())?;
+                        Ok(Value::Null)
+                    }
+                    CredentialRequest::Dismiss { ids } => {
+                        offers.dismiss(owner, &ids).map_err(|e| e.to_string())?;
+                        Ok(Value::Null)
+                    }
+                };
+                result
             }
             Models { connection_id } => value(commands::model_choices::model_choices(app, connection_id).await?),
             ScheduleDecision { conversation_id, run_id, allow } => {

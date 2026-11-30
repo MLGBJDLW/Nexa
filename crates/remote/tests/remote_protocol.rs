@@ -399,6 +399,9 @@ async fn model_connection_export_requires_an_explicit_pairing_grant() {
             .json(&json!({"method":"sync.connections","params":{"input":{}}}))
     };
     assert_eq!(request().send().await.unwrap().status(), 401);
+    let standalone = || client.post(format!("{origin}/api/rpc")).header("Origin",&origin)
+        .json(&json!({"method":"sync.serviceCredentials","params":{"request":{"action":"list"}}}));
+    assert_eq!(standalone().send().await.unwrap().status(),401);
     for grant in [false, true] {
         let mut body = json!({"code":server.pairing().code,"name":"Phone","clientNonce":uuid::Uuid::new_v4().to_string()});
         if grant {
@@ -419,6 +422,9 @@ async fn model_connection_export_requires_an_explicit_pairing_grant() {
         assert_eq!(reply.status(), if grant { 200 } else { 403 });
         assert_eq!(reply.headers()["cache-control"], "no-store");
         assert_eq!(host.calls.load(Ordering::SeqCst), usize::from(grant));
+        let review = standalone().bearer_auth(token).send().await.unwrap();
+        assert_eq!(review.status(),if grant {200} else {403});
+        assert_eq!(review.headers()["cache-control"],"no-store");
         server
             .revoke(paired["device"]["id"].as_str().unwrap())
             .await
@@ -427,6 +433,7 @@ async fn model_connection_export_requires_an_explicit_pairing_grant() {
             request().bearer_auth(token).send().await.unwrap().status(),
             401
         );
+        assert_eq!(standalone().bearer_auth(token).send().await.unwrap().status(),401);
     }
     for workspace in [false, true] {
         let grant = if workspace {

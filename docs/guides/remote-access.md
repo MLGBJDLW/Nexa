@@ -198,6 +198,12 @@ capture cleanup, and record limits.
 | Reconnection never completes | Confirm Nexa is still running; check the latest route on the desktop and rescan if the saved temporary addresses are gone |
 | Device was revoked | Pair again only if the desktop user intends to restore access |
 
+## Standalone search and speech accounts
+
+Open **Remote access → Devices** on the computer or **Phone settings → Paired connection sync** on the phone. Under the paired device, expand **Share search and speech accounts**. Select the individual Web search, dictation, or read-aloud accounts and choose **Offer selected accounts**. On the other device, refresh the same panel, check the service and endpoint under **Received offers**, select the accounts, and accept them. Selections start empty on both devices. Accepting replaces the corresponding account configuration and preserves device-specific preferences.
+
+Offers expire after ten minutes and can be withdrawn from **Sent offers**. The native connection manager transfers credentials over the authenticated pairing and saves them using the receiving device's encrypted settings storage. The workspace asset transfer has a separate protocol.
+
 ## Implementation and verification
 
 - [Remote crate](../../crates/remote/src/lib.rs): authenticated transport and host interface.

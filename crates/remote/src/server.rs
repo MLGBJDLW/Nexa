@@ -741,7 +741,7 @@ async fn rpc(
             "Pair again with workspace sharing enabled",
         );
     }
-    if matches!(&input.command, crate::RemoteCommand::SyncConnections { .. })
+    if matches!(&input.command, crate::RemoteCommand::SyncConnections { .. } | crate::RemoteCommand::ServiceCredentials { .. })
         && !device
             .capabilities
             .iter()

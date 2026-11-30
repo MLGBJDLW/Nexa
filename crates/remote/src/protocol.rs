@@ -85,6 +85,8 @@ pub enum RemoteCommand {
     Workspace { request: Value },
     #[serde(rename = "sync.connections")]
     SyncConnections { input: Value },
+    #[serde(rename = "sync.serviceCredentials")]
+    ServiceCredentials { request: Value },
     #[serde(rename = "chat.scheduleDecision")]
     ScheduleDecision {
         conversation_id: String,

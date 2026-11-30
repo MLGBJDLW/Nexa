@@ -1,4 +1,5 @@
 import { NativeError, nativeErrorDetail } from '../../desktop/src/features/remote/nativeError';
+import { ServiceAccountSharing } from '../../desktop/src/features/remote/ServiceAccountSharing';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Check, ChevronRight, Loader2, Plus, RefreshCw, Search, X } from 'lucide-react';
@@ -250,6 +251,7 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
             {!!summary?.deviceOnly && <p className="mobile-section-hint">{t('remote.mobileSyncDeviceOnly', { count: summary.deviceOnly })}</p>}
             {syncErrors[computer.id] && <div className="mobile-error" role="status"><NativeError detail={syncErrors[computer.id]}/></div>}
             <button disabled={!!syncBusy[computer.id]} onClick={() => void action(async () => { await onSync(computer.id); })}>{syncBusy[computer.id] ? t('remote.mobileSyncing') : t('remote.mobileSyncNow')}{syncBusy[computer.id] ? <Loader2 size={16} className="animate-spin"/> : <RefreshCw size={16}/>}</button>
+            {computer.device.capabilities?.includes('model-connection-sync-v1') && <ServiceAccountSharing peer={computer.id} phone/>}
           </div>;
         })}
       </section>)}

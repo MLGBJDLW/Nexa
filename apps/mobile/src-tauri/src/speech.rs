@@ -25,14 +25,7 @@ pub fn apply_input_language(
         .map(str::to_owned);
 }
 pub fn supports_input(api_style: &str) -> bool {
-    matches!(
-        api_style,
-        "openai_transcription"
-            | "dashscope_asr"
-            | "dashscope_audio_asr"
-            | "gemini_interactions_asr"
-            | "meta_asr"
-    )
+    nexa_core::service_credentials::supports_dictation(api_style)
 }
 pub fn validate_input(config: &SpeechToTextConfig) -> Result<(), String> {
     if !supports_input(&config.api_style) || !config.is_configured() {
@@ -41,18 +34,7 @@ pub fn validate_input(config: &SpeechToTextConfig) -> Result<(), String> {
     crate::validate_provider_url(config.base_url.as_deref().ok_or("speech_configuration")?)
 }
 pub fn supports_output(api_style: &str) -> bool {
-    matches!(
-        api_style,
-        "openai_speech"
-            | "elevenlabs_speech"
-            | "mistral_speech"
-            | "mistral_realtime_speech"
-            | "minimax_speech"
-            | "azure_speech"
-            | "dashscope_speech"
-            | "dashscope_audio_generation"
-            | "gemini_interactions_speech"
-    )
+    nexa_core::service_credentials::supports_read_aloud(api_style)
 }
 pub fn validate_output(config: &TextToSpeechConfig) -> Result<(), String> {
     if !supports_output(&config.api_style) || !config.is_configured() {

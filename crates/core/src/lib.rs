@@ -32,6 +32,7 @@ pub mod code_review;
 pub mod companion;
 pub mod compile;
 pub mod connection_sync;
+pub mod service_credentials;
 pub mod context_history;
 pub mod context_maintenance;
 pub mod context_pack;

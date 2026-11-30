@@ -964,6 +964,7 @@ fn main() {
             remote::stop_remote_cmd,
             remote::revoke_remote_device_cmd,
             remote::remote_pairing_cmd,
+            remote::remote_service_accounts_cmd,
             commands::prepare_html_preview_cmd,
             commands::release_html_preview_cmd,
             preview_tool::pending_preview_requests_cmd,
