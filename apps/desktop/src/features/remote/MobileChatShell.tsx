@@ -3,6 +3,7 @@ import { Menu, SquarePen, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { OverlayProvider } from '../../components/ui/overlay/OverlayProvider';
 import type { ChatProjectStore } from './useMobileChatProjects';
+import type { ReadCapturePhoto } from './fieldNotePhotos';
 
 export function MobileChatHeader({ center, onMenu, onNew, disabled }: { center: ReactNode; onMenu: () => void; onNew?: () => void; disabled?: boolean }) {
   const { t } = useTranslation();
@@ -95,6 +96,8 @@ export function MobileDialog({ title, side = false, open = true, children, onClo
 }
 
 export interface MobileChatPresentation {
+  /** Computer chats must read captured images from the phone before attaching them to a draft. */
+  readCapturePhoto?: ReadCapturePhoto;
   saveCapture?: (name:string, content:string, photo:boolean) => Promise<string>;
   quickAction?: 'notes' | 'voice' | 'schedule' | null;
   onQuickActionHandled?: () => void;

@@ -1,5 +1,5 @@
 import { expectDraft } from './draft-editor';
-import { devices, test, expect } from '@playwright/test';
+import { devices, test, expect, type Page } from '@playwright/test';
 
 test.describe('Android keyboard', () => {
   const { userAgent, viewport, hasTouch, isMobile } = devices['Pixel 7'];
@@ -221,4 +221,136 @@ test('phone image and camera attachments appear in chat and survive reloading hi
   await expect(restored).toBeVisible();
   await restored.click();
   await expect(page.getByTestId('image-lightbox')).toBeVisible();
+});
+
+const fieldPhoto = 'Photo-1730000000000.png';
+const fieldHash = '62439026688e1c3693767c6bbe3763b232867f9f111f2f35e00f912b480ce149';
+const originalLink = '![Camera](' + fieldHash + '-' + fieldPhoto + ')';
+const pngData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+async function openFieldNote(page: Page) {
+  await page.getByRole('button', {name:'Conversation', exact:true}).click();
+  await page.getByRole('button', {name:'Meeting notes', exact:true}).click();
+  return page.getByRole('dialog', {name:'Meeting notes'});
+}
+
+async function restoreComputerFieldNote(page: Page, text: string) {
+  await page.setViewportSize({width:360,height:780});
+  await page.addInitScript(note => localStorage.setItem('nexa.meeting.' + JSON.stringify(['mobile-fixture','']),note), text);
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&composer&field-note=computer');
+}
+
+test('field note saves a sibling link and opens its verified Inbox image from the sent phone message', async ({page}) => {
+  await page.setViewportSize({width:360,height:780});
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&composer&field-note=phone');
+  const note = await openFieldNote(page);
+  await note.getByRole('textbox').fill('Plant observation');
+  await note.locator('.mobile-field-camera input').setInputFiles({
+    name:'original.png', mimeType:'image/png', buffer:Buffer.from(pngData,'base64'),
+  });
+  await expect(note.getByRole('textbox')).toHaveValue(/!\[Camera\]\(Inbox\/[a-f0-9]{64}-Photo-\d+\.png\)/);
+  const path: string = await page.evaluate(() => (window as any).__FIELD_NOTES__.saved[0].path);
+  const basename = path.split('/').pop()!;
+  const original = await note.getByRole('textbox').inputValue();
+  const savedMarkdown = original.replace(']('+path+')', ']('+basename+')');
+  await note.getByRole('button', {name:'Save',exact:true}).click();
+  await expect(note.getByRole('status')).toContainText('.md');
+  expect(await page.evaluate(() => (window as any).__FIELD_NOTES__.saved[1].content)).toBe(savedMarkdown);
+  await page.reload();
+  await openFieldNote(page);
+  await expect(note.getByRole('textbox')).toHaveValue(original);
+  // Old plain-text drafts contain the same sibling link as an exported .md.
+  await note.getByRole('textbox').fill(savedMarkdown);
+  await note.getByRole('button', {name:'Continue in chat'}).click();
+  const message = page.getByRole('textbox', {name:'Message',exact:true});
+  await expectDraft(message, original);
+  expect(await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions.some((a:any) => a.method === 'chat.start'))).toBe(false);
+  const changed = path.replace(fieldHash, 'b'.repeat(64));
+  const examples = ['![Old capture]('+basename+')', '![Changed]('+changed+')', '![Network](https://example.org/image.png)', '![Other](Inbox/other.png)', ''].join('\n');
+  await message.focus();
+  await message.press('Control+Home');
+  await message.evaluate((element, text) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', text);
+    element.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles:true, cancelable:true}));
+  }, examples);
+  await expectDraft(message, examples + original);
+  await page.getByRole('button', {name:'Send',exact:true}).click();
+  const sent = page.locator('article.remote-message-user');
+  await expect(sent.getByText('Network',{exact:true})).toBeVisible();
+  await expect(sent.getByText('Other',{exact:true})).toBeVisible();
+  await expect(sent.getByRole('button',{name:/Preview (Network|Other)/})).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__FIELD_NOTES__.reads)).toEqual([]);
+  await sent.getByRole('button',{name:'Preview Changed',exact:true}).click();
+  await expect(sent.getByRole('alert')).toContainText('The file changed');
+  await expect(sent.locator('img')).toHaveCount(0);
+  for (const label of ['Camera','Old capture']) {
+    await sent.getByRole('button',{name:'Preview '+label,exact:true}).click();
+    const image = sent.getByRole('img',{name:label,exact:true});
+    await expect.poll(() => image.evaluate((node:HTMLImageElement) => node.naturalWidth)).toBe(1);
+    await image.click();
+    await expect(page.getByTestId('image-lightbox')).toBeVisible();
+    await page.getByTestId('image-lightbox').getByRole('button',{name:'Close',exact:true}).click();
+  }
+  expect(await page.evaluate(() => (window as any).__FIELD_NOTES__.reads)).toEqual([
+    {path:changed,expectedHash:'b'.repeat(64)}, {path,expectedHash:fieldHash}, {path,expectedHash:fieldHash},
+  ]);
+});
+
+test('field note brings phone photo bytes into a computer draft for editing and explicit send', async ({page}) => {
+  const unrelated = '![external](https://example.org/Photo-1.png) and `![example](Photo-2.jpg)`';
+  await restoreComputerFieldNote(page, ['Look at the leaf.', originalLink, originalLink.replace('](','](Inbox/'), unrelated].join('\n'));
+  const message = page.getByRole('textbox', {name:'Message',exact:true});
+  await message.fill('My introduction');
+  await page.getByRole('button',{name:'Attach files',exact:true}).click();
+  await page.locator('.composer-options input[type=file]').first().setInputFiles({
+    name:'earlier.png', mimeType:'image/png', buffer:Buffer.from(pngData,'base64'),
+  });
+  const remove = page.getByRole('button', {name:'Remove attachment', exact:true});
+  await expect(remove).toHaveCount(1);
+  const note = await openFieldNote(page);
+  await note.getByRole('button', {name:'Create summary'}).click();
+  await expectDraft(message, /My introduction[\s\S]+Look at the leaf\./);
+  await expectDraft(message, /Camera \(Photo-1730000000000\.png\)\nCamera \(Photo-1730000000000\.png\)/);
+  await expectDraft(message, /!\[external\]\(https:\/\/example.org\/Photo-1.png\) and `!\[example\]\(Photo-2.jpg\)`/);
+  await expect(remove).toHaveCount(2);
+  const fieldAttachment = page.locator('.composer-options span.flex').filter({hasText:fieldPhoto});
+  expect(await fieldAttachment.locator('img').getAttribute('src')).toBe('data:image/png;base64,'+pngData);
+  expect(await page.evaluate(() => (window as any).__FIELD_NOTES__.reads)).toEqual([{path:'Inbox/'+fieldHash+'-'+fieldPhoto, expectedHash:fieldHash}]);
+  expect(await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions.filter((a:any) => a.method === 'chat.start' || a.method.startsWith('files.')))).toEqual([]);
+  await remove.first().click();
+  await expect(remove).toHaveCount(1);
+  const finalPrompt = 'Final user-approved prompt\n![Typed remote capture](Inbox/'+fieldHash+'-'+fieldPhoto+')';
+  await message.fill(finalPrompt);
+  await page.getByRole('button',{name:'Send',exact:true}).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions.find((a:any) => a.method === 'chat.start')?.params)).toMatchObject({
+    message:finalPrompt,
+    attachments:[{originalName:fieldPhoto,mediaType:'image/png',base64Data:pngData}],
+  });
+  const sent = page.locator('article.remote-message-user');
+  await expect(sent.getByText('Typed remote capture',{exact:true})).toBeVisible();
+  await expect(sent.getByRole('button',{name:'Preview Typed remote capture'})).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__FIELD_NOTES__.reads)).toHaveLength(1);
+});
+
+test('field note keeps its source on read failure and discards a late photo after switching chats', async ({page}) => {
+  await restoreComputerFieldNote(page, originalLink);
+  const note = await openFieldNote(page);
+  await page.evaluate(() => { (window as any).__FIELD_NOTES__.fail = true; });
+  const insert = note.getByRole('button', {name:'Continue in chat',exact:true});
+  await insert.click();
+  await expect(note.getByRole('alert')).toContainText('Phone photo is missing');
+  await expect(note.getByRole('textbox')).toHaveValue(originalLink);
+  await page.evaluate(() => { const field = (window as any).__FIELD_NOTES__; field.fail = false; field.hold = true; });
+  await insert.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__FIELD_NOTES__.reads.length)).toBe(2);
+  await note.getByRole('button',{name:'Close',exact:true}).click();
+  await page.getByRole('button', {name:'Conversation',exact:true}).click();
+  await page.getByRole('button', {name:'Previous work',exact:true}).click();
+  await page.evaluate(() => (window as any).__FIELD_NOTES__.release());
+  await expectDraft(page.getByRole('textbox',{name:'Message',exact:true}), '');
+  await page.getByRole('button',{name:'Attach files',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Remove attachment'})).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('nexa.meeting.'+JSON.stringify(['mobile-fixture',''])))).toBe(originalLink);
+  expect(await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions.some((a:any) => a.method === 'chat.start' || a.method.startsWith('files.')))).toBe(false);
 });

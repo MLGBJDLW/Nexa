@@ -1,7 +1,7 @@
 import { Camera, ImagePlus, Paperclip, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useTranslation } from '../../i18n';
-import { getAllowedAttachmentMediaType } from '../../lib/chatAttachments';
+import { getAllowedAttachmentMediaType, remoteAttachmentsFit } from '../../lib/chatAttachments';
 import type { ImageAttachment } from '../../types/conversation';
 import { remoteButton, remoteField } from './remoteUi';
 
@@ -31,7 +31,7 @@ export function RemoteComposerOptions({ attachments, onAttachments, settings, on
     adding.current = true;
     setLoading(true); onBusy(true); setError('');
     try {
-      if (attachments.length + files.length > 8 || attachments.reduce((sum, item) => sum + item.base64Data.length * 0.75, 0) + files.reduce((sum, file) => sum + file.size, 0) > 8 * 1024 * 1024) throw new Error(t('remote.attachmentLimit'));
+      if (!remoteAttachmentsFit(attachments, files.map(file => file.size))) throw new Error(t('remote.attachmentLimit'));
       const next = await Promise.all(files.map(async file => {
         const mediaType = getAllowedAttachmentMediaType(file.type, file.name);
         if (!mediaType || (imagesOnly && !mediaType.startsWith('image/'))) throw new Error(t('remote.attachmentUnsupported', { name:file.name }));

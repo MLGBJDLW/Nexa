@@ -1,5 +1,6 @@
 import { MobileTasks } from './MobileTasks';
 import { MobileMeeting } from './MobileMeeting';
+import { remoteAttachmentsFit } from '../../lib/chatAttachments';
 import { findProviderPreset } from '../../lib/providerPresets';
 import { portableCommands } from '../../lib/portableChatCommands';
 import { resolveSlashCommandSelection } from '../../lib/slashCommands';
@@ -1180,8 +1181,17 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
         {(tasksOpen || todayOpen) && <MobileTasks client={client} scheduledToday={todayOpen} onClose={() => {setTasksOpen(false); setTodayOpen(false);}} onOpen={id => {
           setTasksOpen(false); setTodayOpen(false); selectConversation(id); pendingSend.current = null; followOutput.current = true;
         }}/>}
-        {client.nativeSpeech && <MobileMeeting key={conversationId} draftKey={JSON.stringify([client.paired.manifest.serverId,conversationId])} saveCapture={mobile.saveCapture} open={meetingOpen} speech={client.nativeSpeech} onClose={() => setMeetingOpen(false)}
-          onInsert={text => setDraft(current => [current, text].filter(Boolean).join('\n\n'))}/>}
+        {client.nativeSpeech && <MobileMeeting key={conversationId} draftKey={JSON.stringify([client.paired.manifest.serverId,conversationId])} saveCapture={mobile.saveCapture} readCapturePhoto={mobile.readCapturePhoto} open={meetingOpen} speech={client.nativeSpeech} onClose={() => setMeetingOpen(false)} canInsert={!archivePreview && !sending && !loadingAttachments}
+          onInsert={(text, photos) => {
+            if (draftOwner.current !== conversationId || selectedConversation.current !== conversationId) return t('nativeError.refresh');
+            if (photos.length) {
+              if (client.composerOptionsAvailable === false) return t('remote.attachmentUnsupported', {name: photos[0].originalName});
+              const files = [...attachmentsRef.current, ...photos];
+              if (!remoteAttachmentsFit(files)) return t('remote.attachmentLimit');
+              updateDraftFiles(files); setOptionsOpen(true);
+            }
+            setDraft(current => [current, text].filter(Boolean).join('\n\n'));
+          }}/>}
         {schedulesOpen && <MobileSchedules client={client} conversationId={conversationId} onClose={()=>setSchedulesOpen(false)} ensureChat={async () => {
           const item = await client.rpc<Conversation>('chat.create', {connectionId,modelSelection});
           rememberCreated(item); selectConversation(item.id);
