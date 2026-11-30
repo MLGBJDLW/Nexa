@@ -81,11 +81,94 @@ fn owns_combo_list(parent: HWND, parent_pid: u32, list: HWND) -> bool {
     scan.found
 }
 
+// A date picker returns the exact native month calendar. Newer common controls
+// put it inside a separate DropDown HWND whose UIA root is only a pane.
+fn month_calendar(parent: HWND, surface: HWND) -> Option<HWND> {
+    use windows::Win32::Foundation::WPARAM;
+    use windows::Win32::UI::Controls::DTM_GETMONTHCAL;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT,
+    };
+    let class = window_class(surface).ok()?;
+    if !matches!(class.as_str(), "DropDown" | "SysMonthCal32") {
+        return None;
+    }
+    struct DateScan {
+        surface: HWND,
+        pid: u32,
+        until: Instant,
+        calendar: Option<HWND>,
+    }
+    unsafe extern "system" fn match_picker(child: HWND, data: LPARAM) -> BOOL {
+        let scan = unsafe { &mut *(data.0 as *mut DateScan) };
+        if Instant::now() >= scan.until {
+            return BOOL(0);
+        }
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(child, Some(&mut pid)) };
+        let mut class = [0u16; 256];
+        let length = unsafe { RealGetWindowClassW(child, &mut class) } as usize;
+        let name = String::from_utf16_lossy(&class[..length]);
+        if pid == scan.pid
+            && (name.eq_ignore_ascii_case("SysDateTimePick32")
+                || name.starts_with("WindowsForms10.SysDateTimePick32.app."))
+        {
+            let mut result = 0;
+            let sent = unsafe {
+                SendMessageTimeoutW(
+                    child,
+                    DTM_GETMONTHCAL,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                    40,
+                    Some(&mut result),
+                )
+            };
+            let calendar = HWND(result as *mut _);
+            if sent.0 != 0
+                && result != 0
+                && unsafe { GetAncestor(calendar, GA_ROOT) } == scan.surface
+                && window_class(calendar).is_ok_and(|name| name == "SysMonthCal32")
+            {
+                unsafe { GetWindowThreadProcessId(calendar, Some(&mut pid)) };
+                if pid == scan.pid {
+                    scan.calendar = Some(calendar);
+                    return BOOL(0);
+                }
+            }
+        }
+        BOOL(1)
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(parent, Some(&mut pid)) };
+    if pid == 0 {
+        return None;
+    }
+    let mut scan = DateScan {
+        surface,
+        pid,
+        until: Instant::now() + Duration::from_millis(150),
+        calendar: None,
+    };
+    let _ = unsafe {
+        EnumChildWindows(
+            Some(parent),
+            Some(match_picker),
+            LPARAM(std::ptr::addr_of_mut!(scan) as isize),
+        )
+    };
+    scan.calendar
+}
+
 fn owned_popup(window: HWND, parent: HWND) -> bool {
     let mut parent_pid = 0;
     unsafe { GetWindowThreadProcessId(parent, Some(&mut parent_pid)) };
     if window_class(window).is_ok_and(|class| class.eq_ignore_ascii_case("ComboLBox")) {
         return owns_combo_list(parent, parent_pid, window);
+    }
+    if window_class(window).is_ok_and(|class| class == "SysMonthCal32") {
+        return month_calendar(parent, window).is_some();
     }
     let mut current = window;
     for _ in 0..16 {
@@ -153,7 +236,10 @@ fn surfaces(parent: &WindowSnapshot) -> Vec<HWND> {
 
 // A window can own dialogs, tooltips and unrelated tool palettes. Only collect
 // pixels for an owned popup whose UIA root or content child is a menu, list or tree.
-fn is_selectable_popup(handle: HWND) -> Result<bool, CoreError> {
+fn is_selectable_popup(handle: HWND, parent: HWND) -> Result<bool, CoreError> {
+    if month_calendar(parent, handle).is_some() {
+        return Ok(true);
+    }
     use windows::Win32::UI::Accessibility::{
         UIA_ListControlTypeId, UIA_MenuControlTypeId, UIA_TreeControlTypeId,
     };
@@ -205,7 +291,9 @@ fn verify_surface(
                 && menu_thread(parent) == Some(thread)
                 && menu_handle(window) == Some(menu)
         }
-        None => owned_popup(window, hwnd(parent.id)) && is_selectable_popup(window)?,
+        None => {
+            owned_popup(window, hwnd(parent.id)) && is_selectable_popup(window, hwnd(parent.id))?
+        }
     };
     if !linked {
         return Err(invalid(
@@ -307,7 +395,7 @@ pub(super) fn observe(
         let menu = if native {
             Some(menu_handle(handle).ok_or_else(|| invalid("Menu closed before capture."))?)
         } else if owned_popup(handle, hwnd(parent.snapshot.id))
-            && is_selectable_popup(handle).unwrap_or(false)
+            && is_selectable_popup(handle, hwnd(parent.snapshot.id)).unwrap_or(false)
         {
             None
         } else {
@@ -346,12 +434,20 @@ pub(super) fn observe(
                 collect_elements,
             )?;
             truncated |= frame.semantic_truncated || frame.semantic_error.is_some();
+            let calendar = month_calendar(hwnd(parent.snapshot.id), handle);
             let mut items: Vec<_> = frame
                 .elements
                 .into_iter()
                 .filter(|e| {
-                    matches!(e.role.as_str(), "menu_item" | "list_item" | "tree_item")
-                        && e.actions.iter().any(|action| action == "click")
+                    let admitted = if let Some(calendar) = calendar {
+                        let b = e.screen_bounds;
+                        matches!(e.role.as_str(), "button" | "data_item")
+                            && window_at((b.x + (b.width / 2) as i32, b.y + (b.height / 2) as i32))
+                                == calendar
+                    } else {
+                        matches!(e.role.as_str(), "menu_item" | "list_item" | "tree_item")
+                    };
+                    admitted && e.actions.iter().any(|action| action == "click")
                 })
                 .collect();
             truncated |= items.len() > remaining;
@@ -492,6 +588,14 @@ pub(super) fn click(
             live_element_point(&live, surface),
         )?
     };
+    if matches!(expected.role.as_str(), "data_item" | "button")
+        && month_calendar(hwnd(parent.id), hwnd(surface.id)) != Some(window_at(point))
+    {
+        return Err(tracker.failure_as(
+            PreCommitFailureKind::ObservationStale,
+            invalid("The approved date picker no longer owns the calendar at the selected date."),
+        ));
+    }
     tracker.result_as(
         PreCommitFailureKind::TargetOccluded,
         ensure_point_targets_window(point, surface),

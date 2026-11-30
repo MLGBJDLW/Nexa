@@ -62,11 +62,30 @@ if ($env:NEXA_FIXTURE_WPF_MENU -eq '1') {
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+$dateCase = $env:NEXA_FIXTURE_DATE -eq '1'
+if ($dateCase) { [Windows.Forms.Application]::EnableVisualStyles() }
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class FixtureMenu {
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+    [DllImport("user32")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flag);
+    [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] static extern bool GetCursorPos(out Point saved);
+    [DllImport("user32")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32")] static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
+    public static void ActivateFixture(IntPtr form, int x, int y) {
+        Point target = new Point { X=x, Y=y }, saved;
+        if (GetForegroundWindow()==form || GetAncestor(WindowFromPoint(target),2)!=form || !GetCursorPos(out saved)) return;
+        if (SetCursorPos(x,y) && GetAncestor(WindowFromPoint(target),2)==form) {
+            mouse_event(2,0,0,0,UIntPtr.Zero);
+            mouse_event(4,0,0,0,UIntPtr.Zero);
+        }
+        SetCursorPos(saved.X,saved.Y);
+    }
     [DllImport("user32")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr key, IntPtr data);
     [DllImport("user32")] public static extern IntPtr CreatePopupMenu();
     [DllImport("user32", CharSet=CharSet.Unicode)] public static extern bool AppendMenu(IntPtr menu, uint flags, UIntPtr id, string label);
     [DllImport("user32")] public static extern uint TrackPopupMenu(IntPtr menu, uint flags, int x, int y, int reserved, IntPtr window, IntPtr rect);
@@ -97,12 +116,28 @@ $combo.SetBounds(230,205,160,22)
 $combo.SelectedIndex = 0
 $combo.Add_SelectionChangeCommitted({ $form.Text = "Nexa selected $($combo.SelectedItem)" })
 $form.Controls.AddRange(@($tree,$button,$combo))
+if ($dateCase) {
+    $picker = [Windows.Forms.DateTimePicker]::new()
+    $picker.Format = 'Short'
+    $picker.RightToLeft = 'No'
+    $picker.SetBounds(220,125,160,24)
+    $picker.Value = [datetime]::new(2026,11,15)
+    $picker.Add_ValueChanged({ $form.Text = "Nexa selected $($picker.Value.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture))" })
+    $form.Controls.Add($picker)
+}
 $openList = [Windows.Forms.Timer]::new()
 $openList.Interval = 250
 $openList.Add_Tick({
     $openList.Stop()
-    [void]$combo.Focus()
-    $combo.DroppedDown = $true
+    if ($dateCase) {
+        [void]$picker.Focus()
+        # F4 on the fixture picker opens its real common-controls calendar.
+        [void][FixtureMenu]::SendMessage($picker.Handle,0x100,[IntPtr]115,[IntPtr]1)
+        [void][FixtureMenu]::SendMessage($picker.Handle,0x101,[IntPtr]115,[IntPtr]1)
+    } else {
+        [void]$combo.Focus()
+        $combo.DroppedDown = $true
+    }
 })
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 50
@@ -138,9 +173,13 @@ $timer.Add_Tick({
 })
 $form.Add_Shown({
     $form.Activate()
-    if ($env:NEXA_FIXTURE_COMBO -eq '1' -or $inputCase) {
+    if ($env:NEXA_FIXTURE_COMBO -eq '1' -or $dateCase -or $inputCase) {
         $form.TopMost = $true
         $form.Activate()
+        if ($dateCase) {
+            $point = $form.PointToScreen([Drawing.Point]::new(30,220))
+            [FixtureMenu]::ActivateFixture($form.Handle,$point.X,$point.Y)
+        }
         $form.TopMost = $false
         if (!$inputCase) { $openList.Start() } else { [void]$button.Focus() }
     }

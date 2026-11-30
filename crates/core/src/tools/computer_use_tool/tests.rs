@@ -1603,6 +1603,13 @@ fn windows_combobox_popup_verifies_parent_selection() {
 
 #[cfg(all(windows, feature = "desktop-control"))]
 #[test]
+#[ignore = "requires an interactive Windows desktop; selects a date from a native calendar popup"]
+fn windows_date_picker_popup_verifies_parent_date() {
+    verify_native_fixture(NativeFixture::Date);
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+#[test]
 #[ignore = "requires an interactive Windows desktop; delivers shortcuts and modified clicks"]
 fn windows_win32_ordered_input_reaches_requested_control() {
     verify_native_fixture(NativeFixture::Win32Input);
@@ -1620,6 +1627,7 @@ enum NativeFixture {
     Win32Menu,
     WpfMenu,
     Combo,
+    Date,
     Win32Input,
     WpfInput,
 }
@@ -1628,6 +1636,8 @@ enum NativeFixture {
 fn verify_native_fixture(case: NativeFixture) {
     let wpf = matches!(case, NativeFixture::WpfMenu | NativeFixture::WpfInput);
     let combo = matches!(case, NativeFixture::Combo);
+    let date = matches!(case, NativeFixture::Date);
+    let popup_case = combo || date;
     let input = matches!(case, NativeFixture::Win32Input | NativeFixture::WpfInput);
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
@@ -1652,6 +1662,7 @@ fn verify_native_fixture(case: NativeFixture) {
             .creation_flags(0x08000000)
             .env("NEXA_FIXTURE_WPF_MENU", if wpf { "1" } else { "0" })
             .env("NEXA_FIXTURE_INPUT", if input { "1" } else { "0" })
+            .env("NEXA_FIXTURE_DATE", if date { "1" } else { "0" })
             .env("NEXA_FIXTURE_COMBO", if combo { "1" } else { "0" })
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1677,7 +1688,7 @@ fn verify_native_fixture(case: NativeFixture) {
             find("Nexa owned menu fixture"),
             find("Nexa unrelated menu fixture"),
         ) {
-            if (combo || input) && !parent.focused {
+            if (popup_case || input) && !parent.focused {
                 assert!(
                     Instant::now() < deadline,
                     "Fixture could not activate its own window"
@@ -1686,8 +1697,8 @@ fn verify_native_fixture(case: NativeFixture) {
                 continue;
             }
             if let Ok(first) = platform::capture_window(parent, options) {
-                if (combo && !first.menu_images.is_empty())
-                    || (!combo
+                if (popup_case && !first.menu_images.is_empty())
+                    || (!popup_case
                         && first.elements.iter().any(|e| {
                             e.state.expand_collapse_state == Some("collapsed")
                                 && e.actions.iter().any(|a| a == "expand")
@@ -1773,15 +1784,41 @@ fn verify_native_fixture(case: NativeFixture) {
         }
         return;
     }
-    if combo {
-        assert_eq!(first.menu_images.len(), 1, "native combo dropdown");
+    if popup_case {
+        assert_eq!(first.menu_images.len(), 1, "owned native popup");
+        if date {
+            let next = view["elements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["role"] == "button" && e.get("menuImage").is_some())
+                .max_by_key(|e| e["bounds"]["x"].as_i64())
+                .expect("next month button in the LTR calendar");
+            let (changed, images) = run(&view, "click", next["name"].as_str().unwrap(), None);
+            assert_eq!(images, 2, "calendar remains open after navigating");
+            view = changed["observation"].clone();
+        }
         let popup = &view;
         let entry = popup["elements"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|e| e["name"] == "Wide layout" && e["role"] == "list_item")
-            .expect("observed ComboLBox list item");
+            .find(|e| {
+                if date {
+                    e["role"] == "data_item"
+                        && e["name"]
+                            .as_str()
+                            .is_some_and(|name| name.trim_matches(['\u{200e}', '\u{200f}']) == "16")
+                } else {
+                    e["name"] == "Wide layout" && e["role"] == "list_item"
+                }
+            })
+            .expect("observed item in the native popup");
+        let expected = if date {
+            "Nexa selected 2026-12-16"
+        } else {
+            "Nexa selected Wide layout"
+        };
         assert_eq!(entry["menuImage"], popup["menuImages"][0]["image"]);
         assert!(platform::capture_window(&other, options)
             .unwrap()
@@ -1790,15 +1827,12 @@ fn verify_native_fixture(case: NativeFixture) {
         let (selected, images) = run(
             popup,
             "click",
-            "Wide layout",
-            Some("Nexa selected Wide layout"),
+            entry["name"].as_str().unwrap(),
+            Some(expected),
         );
         assert_eq!(selected["route"], "menu_item_click");
         assert_eq!(selected["interaction"]["condition"], "matched");
-        assert_eq!(
-            selected["observation"]["window"]["title"],
-            "Nexa selected Wide layout"
-        );
+        assert_eq!(selected["observation"]["window"]["title"], expected);
         assert_eq!(images, 1);
         return;
     }
