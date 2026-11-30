@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.0...nexa-mobile-v0.6.1) (2026-11-30)
+
+### Improvements
+
+- Hold a two-way voice conversation in a paired computer chat with OpenAI Realtime, Gemini Live or Qwen Realtime. Interrupt the reply and continue speaking. Older paired hosts keep their existing observation mode.
+- Android requests microphone access through the native permission dialog. Leaving Live, switching hosts or putting the app in the background releases active media. Reopen Live to start a new capture.
+
 ## [0.6.0](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.5.2...nexa-mobile-v0.6.0) (2026-11-30)
 
 ### Improvements
