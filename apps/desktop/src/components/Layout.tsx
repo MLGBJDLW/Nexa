@@ -297,7 +297,7 @@ export function Layout() {
         </nav>
 
         {/* Stable metadata and update controls */}
-        <div className="shrink-0 space-y-1 border-t border-border px-2 py-2" data-theme-density-part="rail-footer">
+        <div className="flex shrink-0 flex-col items-start gap-1 border-t border-border px-2 py-2" data-theme-density-part="rail-footer">
           <AttentionInboxButton />
           <RemoteSidebarLink />
           <Tooltip content={t('nav.settings')} side="right" delay={180}>
