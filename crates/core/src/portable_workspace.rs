@@ -226,6 +226,80 @@ pub fn is_pinned(db: &Database, id: &str) -> Result<bool, CoreError> {
     )?)
 }
 
+// A privacy rule may change before the next background index scan. Check the
+// current rules once per source on each page that leaves the desktop.
+struct EvidenceAccess<'a> {
+    db: &'a Database,
+    privacy: globset::GlobSet,
+    sources: std::collections::HashMap<String, SourceRules>,
+}
+
+struct SourceRules {
+    root: std::path::PathBuf,
+    includes: globset::GlobSet,
+    excludes: globset::GlobSet,
+}
+
+impl<'a> EvidenceAccess<'a> {
+    fn new(db: &'a Database) -> Result<Self, CoreError> {
+        Ok(Self {
+            db,
+            privacy: crate::ingest::build_glob_set(&db.load_privacy_config()?.exclude_patterns)?,
+            sources: Default::default(),
+        })
+    }
+
+    fn allows(&mut self, source_id: &str, path: &str) -> Result<bool, CoreError> {
+        use std::{
+            collections::hash_map::Entry,
+            path::{Component, Path},
+        };
+        let rules = match self.sources.entry(source_id.to_owned()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let source = self.db.get_source(source_id)?;
+                entry.insert(SourceRules {
+                    root: source.root_path.into(),
+                    includes: crate::ingest::build_glob_set(&source.include_globs)?,
+                    excludes: crate::ingest::build_glob_set(&source.exclude_globs)?,
+                })
+            }
+        };
+        let Ok(relative) = Path::new(path).strip_prefix(&rules.root) else {
+            return Ok(false);
+        };
+        if relative
+            .components()
+            .any(|p| !matches!(p, Component::Normal(_)))
+        {
+            return Ok(false);
+        }
+        let normalized = relative.to_string_lossy().replace('\\', "/");
+        Ok(
+            (rules.includes.is_empty() || rules.includes.is_match(&normalized))
+                && !rules.excludes.is_match(&normalized)
+                && !self.privacy.is_match(&normalized),
+        )
+    }
+}
+
+pub fn search_workspace(
+    db: &Database,
+    query: crate::models::SearchQuery,
+) -> Result<Value, CoreError> {
+    let result = crate::search::search(db, &query)?;
+    let mut access = EvidenceAccess::new(db)?;
+    let mut cards = Vec::new();
+    for card in result.evidence_cards {
+        if access.allows(&card.source_id.to_string(), &card.document_path)? {
+            cards.push(card);
+        }
+    }
+    Ok(
+        json!({"evidenceCards":cards,"hasMore":result.total_matches > (query.offset as usize).saturating_add(query.limit as usize)}),
+    )
+}
+
 pub fn acknowledge_offer(db: &Database, owner: &str, id: &str) -> Result<(), CoreError> {
     db.conn().execute(
         "DELETE FROM workspace_offers WHERE id=?1 AND device_id=?2",
@@ -350,8 +424,14 @@ pub fn pack_page(db: &Database, device: &str, id: &str, after: i64) -> Result<Va
         None
     };
     let mut items = Vec::new();
+    let mut access = EvidenceAccess::new(db)?;
     for (_, block, revision, doc_hash, block_hash) in rows {
         let card = crate::search::get_evidence_card(db, &block)?;
+        if !access.allows(&card.source_id.to_string(), &card.document_path)? {
+            return Err(invalid(
+                "This pack contains a document excluded by the current source or privacy settings.",
+            ));
+        }
         let reference = card
             .evidence_ref
             .filter(|r| {
@@ -1288,8 +1368,8 @@ mod tests {
             })
             .expect("transferred inbox document is indexed");
         assert_eq!(
-            std::fs::canonicalize(written).unwrap(),
-            std::fs::canonicalize(path).unwrap()
+            std::fs::canonicalize(&written).unwrap(),
+            std::fs::canonicalize(&path).unwrap()
         );
         let reference = desktop
             .resolve_collection_passage(Some(&document_id), None, "amber", &Default::default())
@@ -1310,7 +1390,10 @@ mod tests {
         desktop.save_privacy_config(&policy).unwrap();
         assert!(open_paired_file(&desktop, private.to_str().unwrap()).is_err());
         assert!(open_paired_file(&desktop, source.join(&relative).to_str().unwrap()).is_ok());
-        for (kind, id) in [("project", project.id), ("collection", collection.id)] {
+        for (kind, id) in [
+            ("project", project.id),
+            ("collection", collection.id.clone()),
+        ] {
             let offer = offer_pack(&desktop, "phone-a", kind, &id).unwrap();
             assert!(pack_page(&desktop, "phone-b", &offer, 0).is_err());
             acknowledge_offer(&desktop, "phone-b", &offer).unwrap();
@@ -1331,6 +1414,35 @@ mod tests {
             stage.install(&phone, "desktop", &page.summary).unwrap();
             acknowledge_offer(&desktop, "phone-a", &offer).unwrap();
         }
+        let offer = offer_pack(&desktop, "phone-a", "collection", &collection.id).unwrap();
+        std::fs::write(&written, b"New revision waiting for indexing").unwrap();
+        let store =
+            crate::managed_assets::ManagedLocalAssetStore::new(directory.path(), directory.path());
+        let changed = export_payload(
+            &desktop,
+            Selection::Original {
+                path,
+                expected_hash: reference.document_hash.clone(),
+            },
+            &store,
+            directory.path(),
+        );
+        assert!(
+            matches!(changed, Err(CoreError::InvalidInput(message)) if message.contains("changed before transfer"))
+        );
+        policy.exclude_patterns.push("**/*field.txt".into());
+        desktop.save_privacy_config(&policy).unwrap();
+        assert!(pack_page(&desktop, "phone-a", &offer, 0).is_err());
+        let query = crate::models::SearchQuery {
+            text: "amber".into(),
+            filters: Default::default(),
+            limit: 20,
+            offset: 0,
+        };
+        assert!(search_workspace(&desktop, query).unwrap()["evidenceCards"]
+            .as_array()
+            .unwrap()
+            .is_empty());
         drop(desktop);
         let rows = pocket_search(&phone, "amber", 0).unwrap();
         assert_eq!(rows.len(), 1);

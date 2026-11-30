@@ -304,15 +304,15 @@ pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Val
                     source_ids,
                     ..Default::default()
                 };
-                json!(nexa_core::search::search(
+                portable::search_workspace(
                     db,
-                    &nexa_core::models::SearchQuery {
+                    nexa_core::models::SearchQuery {
                         text: query,
                         filters,
                         offset,
-                        limit: 20
-                    }
-                )?)
+                        limit: 20,
+                    },
+                )?
             }
             ChatScope { conversation_id } => {
                 db.require_remote_conversation(&conversation_id)?;

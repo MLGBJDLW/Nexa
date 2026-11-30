@@ -239,6 +239,7 @@ function Workspace({ host }: { host: string }) {
   const [localChat, setLocalChat] = useState('');
   const [query, setQuery] = useState('');
   const [cards, setCards] = useState<RecordCard[]>([]);
+  const [hasMore, setHasMore] = useState(false);
   const [page, setPage] = useState(0);
   const [remoteAssets, setRemoteAssets] = useState<Asset[]>([]);
   const [localAssets, setLocalAssets] = useState<Asset[]>([]);
@@ -360,13 +361,14 @@ function Workspace({ host }: { host: string }) {
   }
   function search(offset: number) {
     void act(async () => {
-      const r = await exchange<{ evidenceCards: RecordCard[] }>(host, {
+      const r = await exchange<{ evidenceCards: RecordCard[]; hasMore?: boolean }>(host, {
         action: 'search',
         query,
         sourceIds: source ? [source] : [],
         offset,
       });
       setCards(r.evidenceCards);
+      setHasMore(r.hasMore ?? r.evidenceCards.length === 20);
       setPage(offset);
     }, false);
   }
@@ -548,7 +550,7 @@ function Workspace({ host }: { host: string }) {
             {t('search.previous')}
           </button>
         )}
-        {cards.length === 20 && (
+        {hasMore && (
           <button onClick={() => search(page + 20)}>{t('search.next')}</button>
         )}
       </section>
