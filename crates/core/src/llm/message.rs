@@ -45,6 +45,8 @@ struct MessageBody {
     // Only set for host-generated screen observations in the active tool loop.
     // The smaller receipt replaces stale pixels and references after newer observations.
     historical_screen: Option<Message>,
+    // Host-assigned call IDs for screenshot parts in a synthetic visual message.
+    screen_tool_parts: Vec<(std::ops::Range<usize>, String)>,
 }
 
 /// Serializable message fields. This retains the existing JSON contract;
@@ -76,6 +78,7 @@ impl From<MessageData> for Message {
             revision: next_revision(),
             data,
             historical_screen: None,
+            screen_tool_parts: Vec::new(),
         }))
     }
 }
@@ -91,6 +94,7 @@ impl DerefMut for Message {
     fn deref_mut(&mut self) -> &mut Self::Target {
         let body = Arc::make_mut(&mut self.0);
         body.revision = next_revision();
+        body.screen_tool_parts.clear();
         &mut body.data
     }
 }
@@ -127,6 +131,23 @@ impl Message {
 
     pub(crate) fn historical_screen(&self) -> Option<&Message> {
         self.0.historical_screen.as_ref()
+    }
+
+    pub(crate) fn with_screen_tool_parts(
+        mut self,
+        parts: Vec<(std::ops::Range<usize>, String)>,
+    ) -> Self {
+        if parts.is_empty() && self.0.screen_tool_parts.is_empty() {
+            return self;
+        }
+        let body = Arc::make_mut(&mut self.0);
+        body.revision = next_revision();
+        body.screen_tool_parts = parts;
+        self
+    }
+
+    pub(crate) fn screen_tool_parts(&self) -> &[(std::ops::Range<usize>, String)] {
+        &self.0.screen_tool_parts
     }
 
     /// Consume a snapshot when an owner genuinely needs its individual fields.

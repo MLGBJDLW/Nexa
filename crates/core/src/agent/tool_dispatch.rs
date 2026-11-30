@@ -585,11 +585,16 @@ fn append_provider_safe_tool_round_context(
                         .collect(),
                 )
             });
-        let parts = visual_context
-            .into_iter()
-            .flat_map(|message| message.into_data().parts)
-            .collect();
-        let mut message = synthetic(parts);
+        let mut parts = Vec::new();
+        let mut origins = Vec::new();
+        for visual in visual_context {
+            let offset = parts.len();
+            origins.extend(visual.screen_tool_parts().iter().map(|(range, call_id)| {
+                (offset + range.start..offset + range.end, call_id.clone())
+            }));
+            parts.extend(visual.into_data().parts);
+        }
+        let mut message = synthetic(parts).with_screen_tool_parts(origins);
         if let Some(receipt) = receipt {
             message = message.with_historical_screen(receipt);
         }
@@ -883,12 +888,12 @@ pub(super) struct ToolDispatchRuntime<'a> {
     pub(super) tool_visual_interpreter: &'a Option<ToolVisualInterpreter>,
     pub(super) activity_runtime: &'a crate::activity::ActivityRuntime,
     pub(super) tool_scope: Option<&'a (String, Option<String>)>,
+    pub(super) anonymous_window_scope: &'a str,
 }
 
 impl AgentExecutor {
     pub(super) async fn dispatch_tool_calls(
         &self,
-    pub(super) anonymous_window_scope: &'a str,
         ctx: ToolDispatchContext<'_>,
         verified_tool_calls: &VerifiedToolCallBatch,
         tool_dispatch_block: Option<ToolDispatchBlock>,
@@ -905,12 +910,12 @@ impl AgentExecutor {
             tool_visual_interpreter: &self.tool_visual_interpreter,
             activity_runtime: &self.activity_runtime,
             tool_scope: self.tool_scope.as_ref(),
+            anonymous_window_scope: &self.anonymous_window_scope,
         }
         .dispatch_tool_calls(
             ctx,
             verified_tool_calls,
             tool_dispatch_block,
-            anonymous_window_scope: &self.anonymous_window_scope,
             tool_run_started_ids,
             DispatchOrigin::Model { child_budget: None },
         )
@@ -1198,11 +1203,6 @@ impl ToolDispatchRuntime<'_> {
                 let execution_call = execution_calls[index]
                     .as_ref()
                     .unwrap_or(&tool_calls[index]);
-                if execution_call.name == "computer_control" {
-                    // Snapshot only the host-owned observation metadata before
-                    // execution can consume its token or a timeout drops the
-                    // future. Never reconstruct target identity from an HWND
-                    // after the operation, when that handle may have been reused.
                 // Separate unnamed agents' window observations without changing
                 // conversation ownership for other tools.
                 let execution_conversation_id = if matches!(
@@ -1213,6 +1213,11 @@ impl ToolDispatchRuntime<'_> {
                 } else {
                     execution_conversation_id
                 };
+                if execution_call.name == "computer_control" {
+                    // Snapshot only the host-owned observation metadata before
+                    // execution can consume its token or a timeout drops the
+                    // future. Never reconstruct target identity from an HWND
+                    // after the operation, when that handle may have been reused.
                     if let Some(binding) = crate::tools::computer_use_tool::control_target_binding(
                         execution_conversation_id,
                         &scheduling.invocation.arguments.to_string(),
@@ -1283,11 +1288,6 @@ impl ToolDispatchRuntime<'_> {
                                 elapsed: Duration::ZERO,
                             };
                         }
-                        let tool_requires_confirm = self
-                            .tools
-                            .requires_confirmation(&execution_call.name, parsed_args)
-                            || invocation.access_profile.needs_approval;
-                        let hard_confirmation = execution_call.name == "computer_control"
                         let can_prompt = self.config.tool_approval_mode == ToolApprovalMode::Ask
                             && (self.approval_callback.is_some() || self.confirmation_callback.is_some());
                         let bound_public_args = match crate::tools::computer_use_tool::bind_first_window_capture(
@@ -1305,11 +1305,16 @@ impl ToolDispatchRuntime<'_> {
                             }
                         };
                         let parsed_args = &invocation.arguments;
+                        let tool_requires_confirm = self
+                            .tools
+                            .requires_confirmation(&execution_call.name, parsed_args)
+                            || invocation.access_profile.needs_approval;
+                        let hard_confirmation = execution_call.name == "computer_control"
                             || (matches!(execution_call.name.as_str(), "read_file" | "read_files")
                                 && crate::tools::document_utils::requests_native_image(parsed_args))
                             || (execution_call.name == "browser_session" && tool_requires_confirm)
                             || (execution_call.name == "computer_observe"
-                                && parsed_args
+                                && (crate::tools::computer_use_tool::requests_window_titles(parsed_args) || parsed_args
                                     .get("action")
                                     .and_then(serde_json::Value::as_str)
                                     .map(str::trim)
@@ -1317,7 +1322,7 @@ impl ToolDispatchRuntime<'_> {
                                         action.eq_ignore_ascii_case("capture_desktop")
                                             || action.eq_ignore_ascii_case("capture_window")
                                             || action.eq_ignore_ascii_case("wait_for_change")
-                                    }));
+                                    })));
                         let shell_requires_confirm = execution_call.name == "run_shell"
                             && self.config.shell_access_mode.requires_confirmation();
                         // Full access controls authorization, not target validity.
@@ -2541,7 +2546,9 @@ impl ToolDispatchRuntime<'_> {
                 let visual_message = if is_screen_tool(&completed.execution_name)
                     && visual_message.has_images()
                 {
+                    let parts = 0..visual_message.parts.len();
                     visual_message.with_historical_screen(Message::text(Role::User, "Earlier screen capture omitted. Use a fresh observation for current pixels and controls."))
+                        .with_screen_tool_parts(vec![(parts, tc.id.clone())])
                 } else {
                     visual_message
                 };
@@ -2845,12 +2852,23 @@ mod visual_attachment_tests {
             .iter()
             .map(|call| Message::text_with_name(Role::Tool, "captured", call.id.clone()))
             .collect();
-        let visual_context = vec![
-            Message::text(Role::User, "visual observation one"),
-            Message::text(Role::User, "visual observation two"),
-        ];
+        let visual_context = calls
+            .iter()
+            .map(|call| {
+                let mut visual = Message::text(Role::User, "visual observation");
+                visual.parts.push(ContentPart::Image {
+                    media_type: "image/png".into(),
+                    data: call.id.clone(),
+                });
+                visual.with_screen_tool_parts(vec![(0..2, call.id.clone())])
+            })
+            .collect();
 
         append_provider_safe_tool_round_context(&mut messages, tool_results, visual_context);
+        assert_eq!(
+            messages.last().unwrap().screen_tool_parts(),
+            &[(0..2, "call-1".into()), (2..4, "call-2".into())]
+        );
 
         assert_eq!(
             messages
