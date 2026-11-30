@@ -1,5 +1,15 @@
-import type { DiffStatsArtifact } from '../../components/chat/FileDiffPreview';
 import { formatToolTarget, parseArgsRecord } from './toolCardPresentation';
+
+export interface DiffStatsArtifact {
+  kind: 'diffStats';
+  filesChanged: number;
+  additions: number;
+  deletions: number;
+  hunks: number;
+  replacements?: number;
+  operation: string;
+  paths: string[];
+}
 
 const FILE_TARGET_ARG_KEYS = [
   'path',

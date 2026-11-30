@@ -85,9 +85,8 @@ import {
   FileDiffPreview,
   extractDiffStatsArtifact,
   extractFileDiffArtifact,
-  type DiffStatsArtifact,
 } from './FileDiffPreview';
-import { deriveFileChangeStatsFromArgs } from '../../lib/streaming/fileChangeStats';
+import { deriveFileChangeStatsFromArgs, type DiffStatsArtifact } from '../../lib/streaming/fileChangeStats';
 import { DiffStatsTicker } from './DiffStatsTicker';
 import {
   OfficeArtifactEvidencePanel,

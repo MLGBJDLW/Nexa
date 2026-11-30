@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, FileCode2, FilePenLine, FilePlus2 } from 'lucide-react';
 import { useTranslation } from '../../i18n';
+import type { DiffStatsArtifact } from '../../lib/streaming/fileChangeStats';
 import type { ArtifactPayload } from '../../types/conversation';
 import { FileBadge, isAbsoluteFileSystemPath } from '../ui/FileBadge';
 import { DiffStatsTicker } from './DiffStatsTicker';
@@ -32,17 +33,6 @@ export interface FileDiffArtifact {
   truncated?: boolean;
   omittedLineCount?: number;
   hunks: FileDiffHunk[];
-}
-
-export interface DiffStatsArtifact {
-  kind: 'diffStats';
-  filesChanged: number;
-  additions: number;
-  deletions: number;
-  hunks: number;
-  replacements?: number;
-  operation: string;
-  paths: string[];
 }
 
 function diffPathKey(path: string): string {
