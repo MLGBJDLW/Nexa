@@ -20,6 +20,29 @@ for (const side of ['desktop','phone'] as const) {
   });
 }
 
+test('open phone editors receive accepted accounts and preserve unrelated drafts', async ({page}) => {
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=web&account-refresh');
+  const tavily=page.getByTestId('web-search-source-tavily');
+  await tavily.locator('button[aria-controls]').first().click();
+  await tavily.locator('input[type=password]').fill('unsaved-tavily');
+  await page.evaluate(()=>(window as any).__IMPORT_SERVICE_ACCOUNTS__());
+  const brave=page.getByTestId('web-search-source-brave');
+  await brave.locator('button[aria-controls]').first().click();
+  await expect(brave.locator('input[type=password]')).toHaveValue('__NEXA_SAVED_KEY__');
+  await page.getByTestId('web-search-settings').getByRole('button',{name:'Save',exact:true}).click();
+  const saved=await page.evaluate(()=>(window as any).__MOBILE_SETTINGS__.findLast((entry:any)=>entry.args.action==='save').args.webSearch.customProviders);
+  expect(saved.find((provider:any)=>provider.preset==='tavily').apiKey).toBe('unsaved-tavily');
+  expect(saved.find((provider:any)=>provider.preset==='brave').baseUrl).toBe('https://new.search.example/api');
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=speech&account-refresh');
+  const speech=page.getByTestId('phone-speech-settings');
+  await speech.locator('select').first().selectOption('cloud');
+  await speech.getByLabel('Read-aloud service',{exact:true}).selectOption('cloud');
+  await page.getByTestId('phone-cloud-output').locator('input[type=password]').fill('unsaved-output');
+  await page.evaluate(()=>(window as any).__IMPORT_SERVICE_ACCOUNTS__());
+  await expect(page.getByTestId('phone-cloud-input').getByLabel('Model',{exact:true})).toHaveValue('imported-transcriber');
+  await expect(page.getByTestId('phone-cloud-output').locator('input[type=password]')).toHaveValue('unsaved-output');
+});
+
 test('phone conversation actions stay compact at narrow widths', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat');

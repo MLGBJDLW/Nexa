@@ -82,7 +82,7 @@ pub fn supports_read_aloud(style: &str) -> bool {
 }
 
 impl ServiceAccount {
-    fn slot(&self) -> &str {
+    pub fn slot(&self) -> &str {
         match self {
             Self::Web { preset, .. } => preset.as_str(),
             Self::Dictation { .. } => "dictation",

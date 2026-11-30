@@ -49,18 +49,25 @@ export function PhoneSpeechSettings({ open }: { open: boolean }) {
     setListening(false); setSpeaking(false); setFinishing(false);
     let active = true;
     let sequence = 0;
-    const refresh = () => {
+    const imported = new Set<string>();
+    const refresh = (slots: string[] = []) => {
+      for (const slot of slots) imported.add(slot);
       const request = ++sequence;
       void invoke<SpeechState>('mobile_speech', { action: 'status' }).then(value => {
         if (!active || request !== sequence) return;
+        const received = editable(value);
+        const input = imported.has('dictation'), output = imported.has('readAloud');
+        imported.clear();
         setState(current => dirty.current && current ? { ...current, speechConnections: value.speechConnections ?? [],
-          systemAvailable: value.systemAvailable, onDeviceAvailable: value.onDeviceAvailable, microphoneGranted: value.microphoneGranted } : editable(value));
+          ...(input && {speechToText:received.speechToText}), ...(output && {textToSpeech:received.textToSpeech}),
+          systemAvailable: value.systemAvailable, onDeviceAvailable: value.onDeviceAvailable, microphoneGranted: value.microphoneGranted } : received);
       }).catch(error => { if (active && request === sequence) setError(nativeErrorDetail(error)); });
     };
     let stop: (() => void) | undefined;
-    void listen('mobile:connections', refresh).then(off => { if (active) stop = off; else off(); }).catch(() => {});
-    refresh(); window.addEventListener('focus', refresh);
-    return () => { active = false; generation.current++; stop?.(); window.removeEventListener('focus', refresh); void invoke('mobile_speech', { action: 'cancel' }).catch(() => {}); void invoke('mobile_speech', { action: 'stop' }).catch(() => {}); };
+    void listen<{serviceAccounts?:string[]}>('mobile:connections', ({payload}) => refresh(payload.serviceAccounts)).then(off => { if (active) stop = off; else off(); }).catch(() => {});
+    const focus = () => refresh();
+    refresh(); window.addEventListener('focus', focus);
+    return () => { active = false; generation.current++; stop?.(); window.removeEventListener('focus', focus); void invoke('mobile_speech', { action: 'cancel' }).catch(() => {}); void invoke('mobile_speech', { action: 'stop' }).catch(() => {}); };
   }, [open]);
   const change = (patch: Partial<SpeechState>) => { dirty.current = true; setState(current => current ? { ...current, ...patch } : current); };
   const save = async () => {

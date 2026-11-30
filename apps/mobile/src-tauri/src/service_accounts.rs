@@ -3,7 +3,7 @@ use nexa_core::service_credentials::{
     self as accounts, CredentialRequest, Offers, Review, ServiceAccount,
 };
 use serde_json::{json, Value};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 
 async fn exchange(
     app: &AppHandle,
@@ -55,6 +55,11 @@ pub(crate) async fn mobile_service_accounts(
                 db.import_service_accounts(&host_id, &ids, &records)
                     .map_err(err)?;
             }
+            let slots: Vec<_> = records.iter().map(ServiceAccount::slot).collect();
+            let _ = app.emit(
+                "mobile:connections",
+                json!({"changed":false,"serviceAccounts":slots}),
+            );
             exchange(&app, &host_id, CredentialRequest::Dismiss { ids }).await?;
         }
         "dismiss" => {

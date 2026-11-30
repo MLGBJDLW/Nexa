@@ -1,4 +1,6 @@
 import { ServiceAccountSharing } from '../../src/features/remote/ServiceAccountSharing';
+import { emit } from '@tauri-apps/api/event';
+import { mockIPC } from '@tauri-apps/api/mocks';
 import { createRoot } from 'react-dom/client';
 import { I18nProvider, useTranslation } from '../../src/i18n';
 import PhoneSettingsSheet from '../../../mobile/src/PhoneSettingsSheet';
@@ -77,6 +79,21 @@ export function renderMobileSettings(kind = 'web') {
     },
   };
   const host = document.createElement('div'); host.className = 'mobile-app';
+  if (new URLSearchParams(location.search).has('account-refresh')) {
+    const base=(window as any).__TAURI_INTERNALS__.invoke;
+    let imported=false;
+    mockIPC(async (cmd,args) => {
+      const result=await base(cmd,args);
+      if (imported && cmd==='mobile_web_settings' && (args as any).action==='read') {
+        result.webSearch.customProviders=[{id:'brave',preset:'brave',name:'Imported Brave',apiKey:'__NEXA_SAVED_KEY__',enabled:false,baseUrl:'https://new.search.example/api',priority:10}];
+      }
+      if (imported && cmd==='mobile_speech' && (args as any).action==='status') {
+        result.speechToText={...result.speechToText,model:'imported-transcriber',apiKey:'__NEXA_SAVED_KEY__'};
+      }
+      return result;
+    },{shouldMockEvents:true});
+    (window as any).__IMPORT_SERVICE_ACCOUNTS__=async()=>{imported=true;await emit('mobile:connections',{changed:false,serviceAccounts:['brave','dictation']});};
+  }
   document.body.appendChild(host);
   if (kind === 'service-desktop' || kind === 'service-phone') {
     createRoot(host).render(<I18nProvider><ServiceAccountSharing peer="paired" phone={kind==='service-phone'}/></I18nProvider>);
