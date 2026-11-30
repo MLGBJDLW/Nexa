@@ -432,14 +432,24 @@ fn screenshot_signature(png: &[u8]) -> Option<Vec<u8>> {
 }
 
 #[cfg(any(all(windows, feature = "desktop-control"), test))]
-fn frame_signature(image: &image::RgbImage) -> Vec<u8> {
-    image::imageops::resize(
-        image,
-        SCREENSHOT_SIGNATURE_EDGE,
-        SCREENSHOT_SIGNATURE_EDGE,
-        image::imageops::FilterType::Triangle,
-    )
-    .into_raw()
+fn sampled_rgb<P: image::Pixel<Subpixel = u8> + 'static>(
+    image: &image::ImageBuffer<P, Vec<u8>>,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let sampled =
+        image::imageops::resize(image, width, height, image::imageops::FilterType::Triangle);
+    sampled
+        .pixels()
+        .flat_map(|pixel| pixel.to_rgb().0)
+        .collect()
+}
+
+#[cfg(any(all(windows, feature = "desktop-control"), test))]
+fn frame_signature<P: image::Pixel<Subpixel = u8> + 'static>(
+    image: &image::ImageBuffer<P, Vec<u8>>,
+) -> Vec<u8> {
+    sampled_rgb(image, SCREENSHOT_SIGNATURE_EDGE, SCREENSHOT_SIGNATURE_EDGE)
 }
 
 #[cfg(all(test, target_os = "windows", feature = "desktop-control"))]
@@ -448,17 +458,17 @@ fn screenshot_guard(png: &[u8]) -> Option<ScreenshotGuard> {
 }
 
 #[cfg(any(all(windows, feature = "desktop-control"), test))]
-fn frame_guard(image: &image::RgbImage) -> ScreenshotGuard {
+fn frame_guard<P: image::Pixel<Subpixel = u8> + 'static>(
+    image: &image::ImageBuffer<P, Vec<u8>>,
+) -> ScreenshotGuard {
     let longest = image.width().max(image.height()).max(1);
     let scale = (SCREENSHOT_GUARD_EDGE as f64 / longest as f64).min(1.0);
     let width = ((image.width() as f64 * scale).round() as u32).max(1);
     let height = ((image.height() as f64 * scale).round() as u32).max(1);
-    let image =
-        image::imageops::resize(image, width, height, image::imageops::FilterType::Triangle);
     ScreenshotGuard {
         width,
         height,
-        rgb: image.into_raw(),
+        rgb: sampled_rgb(image, width, height),
     }
 }
 

@@ -47,14 +47,14 @@ use windows::Win32::{
             UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
         },
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, IsWindowEnabled, SendInput, VkKeyScanW, INPUT, INPUT_0,
-            INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-            KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-            MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
-            MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
-            VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_LBUTTON,
-            VK_LEFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_NEXT, VK_PRIOR, VK_RBUTTON, VK_RETURN,
-            VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+            GetAsyncKeyState, GetKeyboardLayout, IsWindowEnabled, SendInput, VkKeyScanExW, HKL,
+            INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+            KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+            MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+            MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+            MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
+            VK_ESCAPE, VK_F1, VK_HOME, VK_LBUTTON, VK_LEFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_NEXT,
+            VK_PRIOR, VK_RBUTTON, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
         },
         WindowsAndMessaging::{
             GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow,
@@ -1275,9 +1275,8 @@ fn capture_window_with_elements(
     } = capture_model_pixels(expected, options.detail_region)?;
     let modal_owner = post_capture.modal_owner.clone();
     let (image_width, image_height) = image.dimensions();
-    let rgb = image::buffer::ConvertBuffer::convert(&image);
-    let signature = super::frame_signature(&rgb);
-    let guard = super::frame_guard(&rgb);
+    let signature = super::frame_signature(&image);
+    let guard = super::frame_guard(&image);
     let (mut elements, truncated, mut semantic_error) = if options.include_elements {
         match collect(&post_capture, image_width, image_height, options) {
             Ok((elements, truncated)) => (elements, truncated, None),
@@ -1304,10 +1303,7 @@ fn capture_window_with_elements(
         let verification_image = capture_rgba(verification_window, &verification_snapshot)?.image;
         let verification = model_pixels(verification_image);
         let consistent = verification.dimensions() == image.dimensions()
-            && screenshot_signatures_match(
-                &signature,
-                &super::frame_signature(&DynamicImage::ImageRgba8(verification).into_rgb8()),
-            );
+            && screenshot_signatures_match(&signature, &super::frame_signature(&verification));
         if !consistent {
             elements.clear();
             semantic_error = Some("Window pixels changed while collecting UI semantics. Element mappings were withheld; observe again for current controls.".into());
@@ -1975,9 +1971,9 @@ fn focus_window(
                 )));
             }
             confirm_focus();
+            thread::sleep(INPUT_SETTLE);
         }
     }
-    thread::sleep(INPUT_SETTLE);
     if unsafe { GetForegroundWindow() } != handle {
         return Err(invalid(format!(
             "Window {} did not become foreground; no input was sent.",
@@ -2024,7 +2020,7 @@ fn ensure_observation_fresh_after_focus(
             "Target geometry or title changed while acquiring focus. Re-observe before input.",
         ));
     }
-    let current_signature = super::frame_signature(&DynamicImage::ImageRgba8(image).into_rgb8());
+    let current_signature = super::frame_signature(&image);
     if !screenshot_signatures_match(expected_signature, &current_signature) {
         return Err(invalid(
             "Target content changed while acquiring focus. No input was sent; re-observe the window.",
@@ -2042,7 +2038,7 @@ fn ensure_target_patch_fresh(
         invalid("Target-local freshness data is unavailable. Capture the window again.")
     })?;
     let image = capture_model_pixels(window, None)?.image;
-    let current = super::frame_guard(&DynamicImage::ImageRgba8(image).into_rgb8());
+    let current = super::frame_guard(&image);
     let normalized_x = if window.width <= 1 {
         0.0
     } else {
@@ -2454,7 +2450,11 @@ fn send_scroll_steps(
     Ok(())
 }
 
-fn named_key(value: &str) -> Result<VIRTUAL_KEY, CoreError> {
+fn named_key(
+    value: &str,
+    layout: HKL,
+    modifiers: &[VIRTUAL_KEY],
+) -> Result<VIRTUAL_KEY, CoreError> {
     let normalized = value.trim().to_ascii_lowercase();
     let key = match normalized.as_str() {
         "ctrl" | "control" => VK_CONTROL,
@@ -2485,25 +2485,28 @@ fn named_key(value: &str) -> Result<VIRTUAL_KEY, CoreError> {
         value if value.len() == 1 && value.as_bytes()[0].is_ascii_alphanumeric() => {
             VIRTUAL_KEY(value.as_bytes()[0].to_ascii_uppercase() as u16)
         }
-        "plus" => {
-            let mapped = unsafe { VkKeyScanW('+' as u16) };
-            if mapped == -1 {
-                return Err(invalid("Current keyboard layout cannot represent plus."));
-            }
-            VIRTUAL_KEY(mapped as u16 & 0x00ff)
-        }
         _ => {
-            let mut chars = value.chars();
+            let mut chars = if normalized == "plus" { "+" } else { value }.chars();
             let Some(character) = chars.next() else {
                 return Err(invalid("Key sequence contains an empty key."));
             };
             if chars.next().is_some() {
                 return Err(invalid(format!("Unsupported key name '{value}'.")));
             }
-            let mapped = unsafe { VkKeyScanW(character as u16) };
+            let mapped = unsafe { VkKeyScanExW(character as u16, layout) };
             if mapped == -1 {
                 return Err(invalid(format!(
-                    "Current keyboard layout cannot represent key '{value}'."
+                    "The target window's keyboard layout cannot represent key '{value}'."
+                )));
+            }
+            let required = (mapped as u16) >> 8;
+            if required & !7 != 0
+                || [(1, VK_SHIFT), (2, VK_CONTROL), (4, VK_MENU)]
+                    .iter()
+                    .any(|(flag, key)| required & flag != 0 && !modifiers.contains(key))
+            {
+                return Err(invalid(format!(
+                    "The target window's keyboard layout requires additional explicit modifiers for '{value}'."
                 )));
             }
             VIRTUAL_KEY(mapped as u16 & 0x00ff)
@@ -2547,7 +2550,11 @@ fn virtual_key_input(key: VIRTUAL_KEY, key_up: bool) -> INPUT {
     }
 }
 
-fn send_key_sequence(sequence: &str, tracker: &ControlCommitTracker) -> Result<(), CoreError> {
+fn send_key_sequence(
+    window: HWND,
+    sequence: &str,
+    tracker: &ControlCommitTracker,
+) -> Result<(), CoreError> {
     let parts: Vec<&str> = sequence
         .split('+')
         .map(str::trim)
@@ -2558,10 +2565,17 @@ fn send_key_sequence(sequence: &str, tracker: &ControlCommitTracker) -> Result<(
             "key_sequence must contain between one and eight '+'-separated keys.",
         ));
     }
-    let keys: Vec<VIRTUAL_KEY> = parts
-        .iter()
-        .map(|part| named_key(part))
-        .collect::<Result<_, _>>()?;
+    let thread_id = unsafe { GetWindowThreadProcessId(window, None) };
+    if thread_id == 0 {
+        return Err(invalid(
+            "The target window disappeared before shortcut input.",
+        ));
+    }
+    let layout = unsafe { GetKeyboardLayout(thread_id) };
+    let mut keys = Vec::with_capacity(parts.len());
+    for part in parts {
+        keys.push(named_key(part, layout, &keys)?);
+    }
     if keys
         .iter()
         .any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0)
@@ -2577,6 +2591,7 @@ fn send_key_sequence(sequence: &str, tracker: &ControlCommitTracker) -> Result<(
     for key in keys.iter().rev() {
         inputs.push(virtual_key_input(*key, true));
     }
+    tracker.mark()?;
     let sent = send_input_tracked(&inputs, tracker) as usize;
     if sent != inputs.len() {
         let emergency_releases = keys
@@ -3550,8 +3565,11 @@ pub(super) fn control_window(
                 .key_sequence
                 .as_deref()
                 .expect("validated key_sequence");
-            commit_tracker.result(commit_tracker.mark())?;
-            commit_tracker.result(send_key_sequence(sequence, commit_tracker))?;
+            commit_tracker.result(send_key_sequence(
+                hwnd(current.id),
+                sequence,
+                commit_tracker,
+            ))?;
             format!("Sent an approved key sequence to window {}.", current.id)
         }
     };
@@ -3587,7 +3605,7 @@ pub(super) fn control_window(
         {
             sampled_frames = sampled_frames.saturating_add(1);
             last_snapshot = snapshot;
-            let signature = super::frame_signature(&DynamicImage::ImageRgba8(image).into_rgb8());
+            let signature = super::frame_signature(&image);
             if latest_signature
                 .as_deref()
                 .is_some_and(|previous| screenshot_signatures_match(previous, &signature))
