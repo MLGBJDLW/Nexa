@@ -38,10 +38,15 @@ fn main_display() -> Result<u32, CoreError> {
     Ok(id)
 }
 
-fn check_capture(display: u32, stopped: &CancellationToken) -> Result<(), CoreError> {
+fn check_running(stopped: &CancellationToken) -> Result<(), CoreError> {
     if stopped.is_cancelled() {
         return Err(CoreError::Cancelled("Desktop observation stopped.".into()));
     }
+    Ok(())
+}
+
+fn check_capture(display: u32, stopped: &CancellationToken) -> Result<(), CoreError> {
+    check_running(stopped)?;
     if main_display()? != display {
         return Err(CoreError::Conflict(
             "The main display changed during capture. Request another observation.".into(),
@@ -160,6 +165,7 @@ impl MacDesktop {
 
 impl DesktopScreenshotSource for MacDesktop {
     fn capture(&self, stopped: &CancellationToken) -> Result<ToolOutput, CoreError> {
+        check_running(stopped)?;
         let display = main_display()?;
         let pending = stopped.child_token();
         let _cancel_callbacks = pending.clone().drop_guard();
@@ -187,9 +193,7 @@ impl DesktopScreenshotSource for MacDesktop {
         drop(content);
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            if pending.is_cancelled() {
-                return Err(CoreError::Cancelled("Desktop observation stopped.".into()));
-            }
+            check_running(&pending)?;
             match receiver.recv_timeout(Duration::from_millis(100)) {
                 Ok(frame) => {
                     let (width, height, jpeg) = frame?;
@@ -239,7 +243,7 @@ mod tests {
         let stopped = CancellationToken::new();
         stopped.cancel();
         assert!(matches!(
-            check_capture(0, &stopped),
+            MacDesktop.capture(&stopped),
             Err(CoreError::Cancelled(_))
         ));
     }
