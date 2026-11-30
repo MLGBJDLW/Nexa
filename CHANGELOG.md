@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.22.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.1...nexa-monorepo-v0.22.2) (2026-11-30)
+
+### Improvements
+
+- Talk with OpenAI Realtime, Gemini Live and Qwen Realtime in the Live workspace. Interrupt a spoken reply and keep talking. If playback falls behind, Nexa records the interruption and keeps the conversation open.
+- Connect a local Strata server from provider settings, discover its installed models, and stream responses. Strata instances can use a custom address and a bearer token.
+- Inspect a Windows window at native resolution with a detail crop. Use installed local OCR to locate visible text in a custom-drawn interface. Work with native combo lists, date pickers, Ribbon key sequences and modifier-click selections.
+- Browser control can edit rich text, navigate the caret, scroll nested panels and recheck a clicked region even when another part of the page animates. Windows reuses fresh frames within an action and releases capture capacity after worker failures.
+- Running tasks retain receipts from older screen observations while keeping recent screenshots, user uploads and file evidence. Claude receives each tool screenshot with its original tool call.
+- Observe the main display on macOS 14 or later with Screen Recording permission, or the default screen in a local Linux X11 session. Each snapshot requires approval. Windows users can approve a filtered view of window titles when choosing between open documents.
+- Use the Kimi Pro Latest route on OpenRouter. The model picker reflects updated GLM and OpenRouter limits and discovers SiliconFlow models for the selected operation.
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at d2eff53639578e6173300c2239c1400bfbc64507 -->
+
+### What's Changed
+* feat(runtime): support duplex voice, local Strata and richer computer interaction by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/619
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.1...nexa-monorepo-v0.22.2
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.1](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.0...nexa-monorepo-v0.22.1) (2026-11-30)
 
 
