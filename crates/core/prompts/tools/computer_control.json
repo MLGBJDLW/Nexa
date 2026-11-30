@@ -96,6 +96,14 @@
         "maximum": 3,
         "description": "Number of clicks. Defaults to 1."
       },
+      "modifiers": {
+        "type": "array",
+        "items": { "type": "string", "enum": ["shift", "ctrl", "alt"] },
+        "minItems": 1,
+        "maxItems": 3,
+        "uniqueItems": true,
+        "description": "Optional foreground click modifiers, held only for the click."
+      },
       "scroll_x": {
         "type": "integer",
         "minimum": -20,
@@ -118,7 +126,14 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 120,
-        "description": "One chord such as ctrl+s, shift+tab, escape, or f5. Non-final keys must be modifiers; bare text-producing keys are rejected. Required for key."
+        "description": "One chord such as ctrl+s, shift+tab, escape, or f5. Non-final keys must be modifiers; bare text-producing keys are rejected. Supply either key_sequence or key_steps for key."
+      },
+      "key_steps": {
+        "type": "array",
+        "items": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "minItems": 2,
+        "maxItems": 8,
+        "description": "Shortcuts sent and released in order. For menu KeyTips use e.g. [\"alt\",\"h\",\"b\"]. Each step rechecks foreground focus."
       },
       "expected_window_title": {
         "type": "string",

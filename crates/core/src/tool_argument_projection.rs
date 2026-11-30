@@ -388,6 +388,27 @@ fn audit_safe_computer_control_arguments(arguments: &Value) -> Value {
             projected.insert(key.to_string(), value);
         }
     }
+    if let Some(raw) = object.get("key_steps") {
+        let summary = raw
+            .as_array()
+            .filter(|steps| steps.iter().all(Value::is_string))
+            .map(|steps| json!({"kind":"keySteps","chordCount":steps.len()}))
+            .unwrap_or_else(|| redacted_invalid_value("keySteps", raw));
+        projected.insert("key_steps".into(), summary);
+    }
+    if let Some(raw) = object.get("modifiers") {
+        let safe = raw.as_array().filter(|keys| {
+            keys.len() <= 3
+                && keys
+                    .iter()
+                    .all(|key| matches!(key.as_str(), Some("shift" | "ctrl" | "alt")))
+        });
+        projected.insert(
+            "modifiers".into(),
+            safe.map(|keys| Value::Array(keys.clone()))
+                .unwrap_or_else(|| redacted_invalid_value("modifiers", raw)),
+        );
+    }
     for key in ["key_sequence", "keySequence"] {
         if let Some(raw) = object.get(key) {
             let mut value = raw
@@ -434,6 +455,8 @@ fn audit_safe_computer_control_arguments(arguments: &Value) -> Value {
         "text",
         "key_sequence",
         "keySequence",
+        "key_steps",
+        "modifiers",
         "expected_window_title",
         "reason",
         "include_elements",
@@ -826,6 +849,19 @@ mod tests {
             .to_string()
             .contains("invalid-secret"));
         }
+    }
+
+    #[test]
+    fn ordered_shortcuts_redact_keytips_and_preserve_only_click_modifier_names() {
+        let projected = audit_safe_arguments(
+            "computer_control",
+            &json!({
+                "key_steps":["alt","private"], "modifiers":["ctrl","shift"]
+            }),
+        );
+        assert_eq!(projected["key_steps"]["chordCount"], 2);
+        assert_eq!(projected["modifiers"], json!(["ctrl", "shift"]));
+        assert!(!projected.to_string().contains("private"));
     }
 
     #[test]

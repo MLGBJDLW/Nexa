@@ -49,7 +49,9 @@ fn owns_combo_list(parent: HWND, parent_pid: u32, list: HWND) -> bool {
         unsafe { GetWindowThreadProcessId(child, Some(&mut pid)) };
         let mut name = [0u16; 32];
         let length = unsafe { RealGetWindowClassW(child, &mut name) } as usize;
-        if pid == scan.pid && String::from_utf16_lossy(&name[..length]).eq_ignore_ascii_case("ComboBox") {
+        if pid == scan.pid
+            && String::from_utf16_lossy(&name[..length]).eq_ignore_ascii_case("ComboBox")
+        {
             let mut info = COMBOBOXINFO {
                 cbSize: size_of::<COMBOBOXINFO>() as u32,
                 ..Default::default()
@@ -118,7 +120,8 @@ fn surfaces(parent: &WindowSnapshot) -> Vec<HWND> {
             let class = window_class(window).unwrap_or_default();
             let native = class == "#32768";
             // Win32 gives its desktop-level combo list WS_CHILD even when open.
-            let popup_style = unsafe { GetWindowLongPtrW(window, GWL_STYLE) } & WS_POPUP.0 as isize != 0;
+            let popup_style =
+                unsafe { GetWindowLongPtrW(window, GWL_STYLE) } & WS_POPUP.0 as isize != 0;
             if (native && scan.active_menu)
                 || (!native
                     && (popup_style || class.eq_ignore_ascii_case("ComboLBox"))
@@ -424,6 +427,7 @@ pub(super) fn observe(
 pub(super) fn click(
     parent: &WindowSnapshot,
     expected: &UiElementSnapshot,
+    modifiers: &[super::super::ClickModifier],
     tracker: &ControlCommitTracker,
 ) -> Result<(), ControlFailure> {
     let target = expected.menu_target.as_ref().expect("observed menu");
@@ -499,6 +503,10 @@ pub(super) fn click(
     tracker.result(ensure_mouse_button_not_physically_pressed(
         MouseButton::Left,
     ))?;
-    tracker.result(tracker.mark())?;
-    tracker.result(send_mouse_click(MouseButton::Left, Some(point), tracker))
+    tracker.result(send_mouse_click(
+        MouseButton::Left,
+        Some(point),
+        modifiers,
+        tracker,
+    ))
 }

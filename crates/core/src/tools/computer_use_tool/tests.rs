@@ -1331,10 +1331,12 @@ fn control_validation_accepts_normalized_targets_and_rejects_missing_semantic_id
         to_y: None,
         button: None,
         click_count: Some(1),
+        modifiers: None,
         scroll_x: None,
         scroll_y: None,
         text: None,
         key_sequence: None,
+        key_steps: None,
         reason: None,
         include_elements: None,
         max_elements: None,
@@ -1381,6 +1383,49 @@ fn semantic_click_requires_explicit_background_delivery() {
         let args: ControlArgs = serde_json::from_value(args).unwrap();
         validate_control_args(&args, ControlAction::Click).unwrap();
         assert_eq!(permits_semantic_click(&args), semantic);
+    }
+}
+
+#[test]
+fn ordered_shortcuts_validate_every_step_and_clicks_keep_modifiers_foreground() {
+    let validate = |action: &str, patch: serde_json::Value| {
+        let mut args = serde_json::json!({"action":action,"window_id":1,"observation_id":"00000000-0000-4000-8000-000000000001"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        serde_json::from_value::<ControlArgs>(args).is_ok_and(|args| {
+            validate_control_args(&args, ControlAction::parse(action).unwrap()).is_ok()
+        })
+    };
+    assert!(validate(
+        "key",
+        serde_json::json!({"key_steps":["alt","h","b"]})
+    ));
+    assert!(validate(
+        "key",
+        serde_json::json!({"key_steps":["ctrl+k","ctrl+s"]})
+    ));
+    for patch in [
+        serde_json::json!({"key_steps":["alt"]}),
+        serde_json::json!({"key_steps":["a","b"]}),
+        serde_json::json!({"key_steps":["alt","escape","b"]}),
+        serde_json::json!({"key_steps":["alt","ctrl+alt+delete"]}),
+        serde_json::json!({"key_steps":["alt","win+l"]}),
+        serde_json::json!({"key_steps":["alt","h"],"key_sequence":"f1"}),
+        serde_json::json!({"key_steps":["alt","a","a","a","a","a","a","a","a"]}),
+    ] {
+        assert!(!validate("key", patch));
+    }
+    assert!(validate(
+        "click",
+        serde_json::json!({"element_id":"e1","modifiers":["shift","ctrl","alt"]})
+    ));
+    for options in [
+        serde_json::json!({"element_id":"e1","modifiers":["ctrl","ctrl"]}),
+        serde_json::json!({"element_id":"e1","modifiers":["meta"]}),
+        serde_json::json!({"element_id":"e1","modifiers":["shift"],"delivery":"background"}),
+    ] {
+        assert!(!validate("click", options));
     }
 }
 
@@ -1508,25 +1553,51 @@ fn reusable_grants_bind_verified_process_window_and_task_not_observation_tokens(
 #[test]
 #[ignore = "requires an interactive Windows desktop; operates a disposable tree and popup menu"]
 fn windows_tree_and_popup_menu_verify_requested_results() {
-    verify_native_fixture(false, false);
+    verify_native_fixture(NativeFixture::Win32Menu);
 }
 
 #[cfg(all(windows, feature = "desktop-control"))]
 #[test]
 #[ignore = "requires an interactive Windows desktop; operates a WPF context menu"]
 fn windows_wpf_popup_verifies_parent_result() {
-    verify_native_fixture(true, false);
+    verify_native_fixture(NativeFixture::WpfMenu);
 }
 
 #[cfg(all(windows, feature = "desktop-control"))]
 #[test]
 #[ignore = "requires an interactive Windows desktop; selects an item from a native ComboLBox"]
 fn windows_combobox_popup_verifies_parent_selection() {
-    verify_native_fixture(false, true);
+    verify_native_fixture(NativeFixture::Combo);
 }
 
 #[cfg(all(windows, feature = "desktop-control"))]
-fn verify_native_fixture(wpf: bool, combo: bool) {
+#[test]
+#[ignore = "requires an interactive Windows desktop; delivers shortcuts and modified clicks"]
+fn windows_win32_ordered_input_reaches_requested_control() {
+    verify_native_fixture(NativeFixture::Win32Input);
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+#[test]
+#[ignore = "requires an interactive Windows desktop; delivers shortcuts and modified clicks"]
+fn windows_wpf_ordered_input_reaches_requested_control() {
+    verify_native_fixture(NativeFixture::WpfInput);
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+enum NativeFixture {
+    Win32Menu,
+    WpfMenu,
+    Combo,
+    Win32Input,
+    WpfInput,
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+fn verify_native_fixture(case: NativeFixture) {
+    let wpf = matches!(case, NativeFixture::WpfMenu | NativeFixture::WpfInput);
+    let combo = matches!(case, NativeFixture::Combo);
+    let input = matches!(case, NativeFixture::Win32Input | NativeFixture::WpfInput);
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
     struct Fixture(Child);
@@ -1549,6 +1620,7 @@ fn verify_native_fixture(wpf: bool, combo: bool) {
             ])
             .creation_flags(0x08000000)
             .env("NEXA_FIXTURE_WPF_MENU", if wpf { "1" } else { "0" })
+            .env("NEXA_FIXTURE_INPUT", if input { "1" } else { "0" })
             .env("NEXA_FIXTURE_COMBO", if combo { "1" } else { "0" })
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1574,7 +1646,7 @@ fn verify_native_fixture(wpf: bool, combo: bool) {
             find("Nexa owned menu fixture"),
             find("Nexa unrelated menu fixture"),
         ) {
-            if combo && !parent.focused {
+            if (combo || input) && !parent.focused {
                 assert!(
                     Instant::now() < deadline,
                     "Fixture could not activate its own window"
@@ -1607,23 +1679,8 @@ fn verify_native_fixture(wpf: bool, combo: bool) {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let first_id = remember_capture(None, &first).unwrap();
     let mut view = capture_data(&first_id, &first);
-    let run = |view: &serde_json::Value, action: &str, name: &str, expected: Option<&str>| {
-        let item = view["elements"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|e| {
-                if name == "Folder" {
-                    e["actions"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|v| v == "expand"))
-                        && e["role"] != "menu_item" && e["role"] != "combobox"
-                } else {
-                    e["name"] == name && (name == "Open commands" || e.get("menuImage").is_some())
-                }
-            })
-            .expect(name);
-        let args = serde_json::json!({"action":action, "window_id":parent.id, "observation_id":view["observationId"], "element_id":item["id"], "expected_window_title":expected}).to_string();
+    let execute = |args: serde_json::Value| {
+        let args = args.to_string();
         let call = uuid::Uuid::new_v4().to_string();
         let result = runtime
             .block_on(
@@ -1635,12 +1692,56 @@ fn verify_native_fixture(wpf: bool, combo: bool) {
             .unwrap();
         assert!(
             !result.is_error,
-            "{action} on {name}: {} {:?}",
+            "{args}: {} {:?}",
             result.content, result.artifacts
         );
         let output = result.output_channels();
         (output.data.unwrap(), output.attachments.len())
     };
+    let run = |view: &serde_json::Value, action: &str, name: &str, expected: Option<&str>| {
+        let item = view["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| {
+                if name == "Folder" {
+                    e["actions"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|v| v == "expand"))
+                        && e["role"] != "menu_item"
+                        && e["role"] != "combobox"
+                } else {
+                    e["name"] == name && (name == "Open commands" || e.get("menuImage").is_some())
+                }
+            })
+            .expect(name);
+        let args = serde_json::json!({"action":action, "window_id":parent.id, "observation_id":view["observationId"], "element_id":item["id"], "expected_window_title":expected});
+        execute(args)
+    };
+    if input {
+        let args = serde_json::json!({"action":"key","window_id":parent.id,
+            "observation_id":view["observationId"],"key_steps":["alt","h","b"]});
+        let (result, _) = execute(args);
+        view = result["observation"].clone();
+        assert_eq!(view["window"]["title"], "Nexa KeyTips completed");
+        for (keys, expected) in [
+            (vec!["shift"], "Nexa click 4"),
+            (vec!["ctrl", "alt"], "Nexa click 3"),
+        ] {
+            let button = view["elements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["name"] == "Open commands")
+                .expect("fixture input button");
+            let (result, _) = execute(serde_json::json!({"action":"click","window_id":parent.id,
+                "observation_id":view["observationId"],"element_id":button["id"],"modifiers":keys,"expected_window_title":expected}));
+            assert_eq!(result["interaction"]["condition"], "matched");
+            view = result["observation"].clone();
+            assert_eq!(view["window"]["title"], expected);
+        }
+        return;
+    }
     if combo {
         assert_eq!(first.menu_images.len(), 1, "native combo dropdown");
         let popup = &view;
@@ -2877,10 +2978,12 @@ fn windows_control_smoke(
             to_y: None,
             button: None,
             click_count: None,
+            modifiers: None,
             scroll_x: None,
             scroll_y: None,
             text: Some(" - Nexa 中文🙂\r\n第二行".to_string()),
             key_sequence: None,
+            key_steps: None,
             reason: Some("interactive smoke test".to_string()),
             include_elements: Some(true),
             max_elements: Some(120),

@@ -1,3 +1,4 @@
+$inputCase = $env:NEXA_FIXTURE_INPUT -eq '1'
 if ($env:NEXA_FIXTURE_WPF_MENU -eq '1') {
     Add-Type -AssemblyName PresentationFramework
     $other = [Windows.Window]::new()
@@ -28,7 +29,32 @@ if ($env:NEXA_FIXTURE_WPF_MENU -eq '1') {
     [void]$menu.Items.Add($apply)
     $menu.PlacementTarget = $button
     $menu.Placement = 'Right'
-    $button.Add_Click({ $menu.IsOpen = $true })
+    if ($inputCase) {
+        $form.Add_ContentRendered({ $form.Topmost = $true; [void]$form.Activate(); [void]$button.Focus(); $form.Topmost = $false })
+        Add-Type -AssemblyName System.Windows.Controls.Ribbon
+        $form.Width = 700
+        $form.Height = 420
+        $ribbon = [Windows.Controls.Ribbon.Ribbon]::new()
+        $tab = [Windows.Controls.Ribbon.RibbonTab]::new()
+        $tab.Header = 'Home'
+        $tab.KeyTip = 'H'
+        $group = [Windows.Controls.Ribbon.RibbonGroup]::new()
+        $group.Header = 'Format'
+        $bold = [Windows.Controls.Ribbon.RibbonButton]::new()
+        $bold.Label = 'Bold'
+        $bold.KeyTip = 'B'
+        $bold.Add_Click({ $form.Title = 'Nexa KeyTips completed' })
+        [void]$group.Items.Add($bold)
+        [void]$tab.Items.Add($group)
+        [void]$ribbon.Items.Add($tab)
+        $panel.Children.Insert(0,$ribbon)
+        $button.Add_PreviewMouseLeftButtonDown({
+            $keys = [Windows.Input.Keyboard]::Modifiers
+            $form.Title = "Nexa click $([int]$keys)"
+        })
+    } else {
+        $button.Add_Click({ $menu.IsOpen = $true })
+    }
     [void]$form.ShowDialog()
     $other.Close()
     return
@@ -80,7 +106,25 @@ $openList.Add_Tick({
 })
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 50
-$button.Add_Click({ $timer.Start() })
+if ($inputCase) {
+    $strip = [Windows.Forms.MenuStrip]::new()
+    $homeMenu = [Windows.Forms.ToolStripMenuItem]::new('&Home')
+    $bold = $homeMenu.DropDownItems.Add('&Bold')
+    $bold.Add_Click({ $form.Text = 'Nexa KeyTips completed' })
+    [void]$strip.Items.Add($homeMenu)
+    $form.MainMenuStrip = $strip
+    $form.Controls.Add($strip)
+    $button.Add_MouseDown({
+        $keys = [Windows.Forms.Control]::ModifierKeys
+        $mask = 0
+        if ($keys.HasFlag([Windows.Forms.Keys]::Alt)) { $mask += 1 }
+        if ($keys.HasFlag([Windows.Forms.Keys]::Control)) { $mask += 2 }
+        if ($keys.HasFlag([Windows.Forms.Keys]::Shift)) { $mask += 4 }
+        $form.Text = "Nexa click $mask"
+    })
+} else {
+    $button.Add_Click({ $timer.Start() })
+}
 $timer.Add_Tick({
     $timer.Stop()
     $menu = [FixtureMenu]::CreatePopupMenu()
@@ -94,11 +138,11 @@ $timer.Add_Tick({
 })
 $form.Add_Shown({
     $form.Activate()
-    if ($env:NEXA_FIXTURE_COMBO -eq '1') {
+    if ($env:NEXA_FIXTURE_COMBO -eq '1' -or $inputCase) {
         $form.TopMost = $true
         $form.Activate()
         $form.TopMost = $false
-        $openList.Start()
+        if (!$inputCase) { $openList.Start() } else { [void]$button.Focus() }
     }
 })
 [Windows.Forms.Application]::Run($form)

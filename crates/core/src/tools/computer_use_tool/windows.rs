@@ -54,7 +54,7 @@ use windows::Win32::{
             MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
             MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
             VK_ESCAPE, VK_F1, VK_HOME, VK_LBUTTON, VK_LEFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_NEXT,
-            VK_PRIOR, VK_RBUTTON, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+            VK_PRIOR, VK_RBUTTON, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
         },
         WindowsAndMessaging::{
             GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow,
@@ -1915,7 +1915,7 @@ fn native_checkbox_toggle(
     Ok(())
 }
 
-fn ensure_focused_target_is_not_password(window: &WindowSnapshot) -> Result<(), CoreError> {
+fn ensure_safe_keyboard_focus(window: &WindowSnapshot, key_tip: bool) -> Result<(), CoreError> {
     let _apartment = ComApartment::initialize().map_err(|error| {
         invalid(format!(
             "Cannot verify the focused element's password state: {error}"
@@ -1948,6 +1948,13 @@ fn ensure_focused_target_is_not_password(window: &WindowSnapshot) -> Result<(), 
                 "UI Automation reports that keyboard focus left the approved target window; no text was sent.",
             )
         })?;
+    }
+    if key_tip {
+        let role = unsafe { focused.CurrentControlType() }
+            .map_err(|e| platform_error("verify shortcut focus", e))?;
+        if role == UIA_EditControlTypeId || role == UIA_DocumentControlTypeId {
+            return Err(invalid("KeyTip input stopped because keyboard focus is in an editable document or field. Observe again."));
+        }
     }
     let password = unsafe { focused.CurrentIsPassword() }.map_err(|error| {
         invalid(format!(
@@ -2113,6 +2120,38 @@ fn record_input_dispatch(tracker: &ControlCommitTracker, dispatch: impl FnOnce()
 mod dispatch_tests {
     use super::*;
     use crate::observed_interaction::{InputDelivery, ObservedEvidence};
+
+    #[test]
+    fn partial_input_batches_release_only_nexas_accepted_presses() {
+        let pairs = [VK_CONTROL, VK_SHIFT, VK_MENU]
+            .map(|key| (virtual_key_input(key, false), virtual_key_input(key, true)));
+        for (accepted, expected) in [
+            (0, vec![]),
+            (1, vec![]),
+            (2, vec![VK_CONTROL]),
+            (3, vec![VK_SHIFT, VK_CONTROL]),
+            (4, vec![VK_MENU, VK_SHIFT, VK_CONTROL]),
+            (5, vec![VK_SHIFT, VK_CONTROL]),
+            (6, vec![VK_CONTROL]),
+        ] {
+            let mut first = true;
+            let mut released = Vec::new();
+            let result = dispatch_balanced_inputs(Some(INPUT::default()), &pairs, |batch| {
+                if first {
+                    first = false;
+                    return accepted;
+                }
+                for input in batch {
+                    let key = unsafe { input.Anonymous.ki };
+                    assert!(key.dwFlags.contains(KEYEVENTF_KEYUP));
+                    released.push(key.wVk);
+                }
+                batch.len()
+            });
+            assert!(result.is_err());
+            assert_eq!(released, expected);
+        }
+    }
 
     #[test]
     fn computer_partial_dispatch_survives_later_failure_and_zero_acceptance() {
@@ -2424,30 +2463,92 @@ fn ensure_mouse_button_not_physically_pressed(button: MouseButton) -> Result<(),
     Ok(())
 }
 
+// Press every input in order and release in reverse within one Windows batch.
+// SendInput reports the length of the accepted prefix. Recover only presses
+// Nexa actually delivered and did not already release.
+fn send_balanced_inputs(
+    prefix: Option<INPUT>,
+    pairs: &[(INPUT, INPUT)],
+    tracker: &ControlCommitTracker,
+) -> Result<(), CoreError> {
+    tracker.mark()?;
+    dispatch_balanced_inputs(prefix, pairs, |batch| {
+        send_input_tracked(batch, tracker) as usize
+    })
+}
+
+fn dispatch_balanced_inputs(
+    prefix: Option<INPUT>,
+    pairs: &[(INPUT, INPUT)],
+    mut dispatch: impl FnMut(&[INPUT]) -> usize,
+) -> Result<(), CoreError> {
+    let prefix_count = usize::from(prefix.is_some());
+    let inputs: Vec<_> = prefix
+        .into_iter()
+        .chain(pairs.iter().map(|(down, _)| *down))
+        .chain(pairs.iter().rev().map(|(_, up)| *up))
+        .collect();
+    let sent = dispatch(&inputs);
+    if sent == inputs.len() {
+        return Ok(());
+    }
+    let accepted = sent.saturating_sub(prefix_count);
+    let held = accepted
+        .min(pairs.len())
+        .saturating_sub(accepted.saturating_sub(pairs.len()));
+    let releases: Vec<_> = pairs[..held].iter().rev().map(|(_, up)| *up).collect();
+    let mut released = 0;
+    for _ in 0..2 {
+        if released == releases.len() {
+            break;
+        }
+        released += dispatch(&releases[released..]);
+    }
+    Err(invalid(format!("Windows accepted {sent} of {} input events. Released {released} of {held} remaining Nexa presses. Observe before retrying.", inputs.len())))
+}
+
+fn check_shortcut_conflicts(keys: &[VIRTUAL_KEY]) -> Result<(), CoreError> {
+    if [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+        .iter()
+        .chain(keys)
+        .any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0)
+    {
+        return Err(invalid(
+            "A shortcut key or modifier is physically held. Release it and observe again.",
+        ));
+    }
+    Ok(())
+}
+
 fn send_mouse_click(
     button: MouseButton,
     point: Option<(i32, i32)>,
+    modifiers: &[super::ClickModifier],
     tracker: &ControlCommitTracker,
 ) -> Result<(), CoreError> {
+    let keys: Vec<_> = modifiers
+        .iter()
+        .map(|key| match key {
+            super::ClickModifier::Shift => VK_SHIFT,
+            super::ClickModifier::Ctrl => VK_CONTROL,
+            super::ClickModifier::Alt => VK_MENU,
+        })
+        .collect();
+    let mut pairs: Vec<_> = keys
+        .iter()
+        .map(|key| {
+            (
+                virtual_key_input(*key, false),
+                virtual_key_input(*key, true),
+            )
+        })
+        .collect();
     let (down, up) = mouse_button_flags(button);
-    // Coordinates have no semantic identity to re-resolve after hovering. Keep
-    // pointer placement and the click in one ordered Windows input batch so
-    // our own hover styling cannot invalidate the observation between them.
-    let mut inputs = Vec::with_capacity(3);
-    if let Some(point) = point {
-        inputs.push(absolute_pointer_input(point)?);
-    }
-    inputs.extend([mouse_input(down, 0), mouse_input(up, 0)]);
-    let sent = send_input_tracked(&inputs, tracker) as usize;
-    if sent != inputs.len() {
-        let emergency = [mouse_input(up, 0)];
-        let released = send_input_tracked(&emergency, tracker);
-        return Err(CoreError::Internal(format!(
-            "Windows accepted {sent} of {} mouse-click events; emergency release accepted {released}. Mouse effect is uncertain.",
-            inputs.len()
-        )));
-    }
-    Ok(())
+    pairs.push((mouse_input(down, 0), mouse_input(up, 0)));
+    let motion = point.map(absolute_pointer_input).transpose()?;
+    check_shortcut_conflicts(&keys)?;
+    ensure_mouse_button_not_physically_pressed(button)?;
+    send_balanced_inputs(motion, &pairs, tracker)
 }
 
 fn send_mouse_button(
@@ -2594,61 +2695,74 @@ fn virtual_key_input(key: VIRTUAL_KEY, key_up: bool) -> INPUT {
     }
 }
 
-fn send_key_sequence(
-    window: HWND,
-    sequence: &str,
+fn shortcut_keys(sequence: &str, layout: HKL) -> Result<Vec<VIRTUAL_KEY>, CoreError> {
+    let mut keys = Vec::new();
+    for part in sequence.split('+') {
+        let key = named_key(part, layout, &keys)?;
+        if keys.contains(&key) {
+            return Err(invalid("A shortcut chord cannot press the same key twice."));
+        }
+        keys.push(key);
+    }
+    Ok(keys)
+}
+
+fn send_key_steps(
+    window: &WindowSnapshot,
+    args: &ControlArgs,
     tracker: &ControlCommitTracker,
 ) -> Result<(), CoreError> {
-    let parts: Vec<&str> = sequence
-        .split('+')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .collect();
-    if parts.is_empty() || parts.len() > 8 {
-        return Err(invalid(
-            "key_sequence must contain between one and eight '+'-separated keys.",
-        ));
-    }
-    let thread_id = unsafe { GetWindowThreadProcessId(window, None) };
+    let thread_id = unsafe { GetWindowThreadProcessId(hwnd(window.id), None) };
     if thread_id == 0 {
         return Err(invalid(
             "The target window disappeared before shortcut input.",
         ));
     }
     let layout = unsafe { GetKeyboardLayout(thread_id) };
-    let mut keys = Vec::with_capacity(parts.len());
-    for part in parts {
-        keys.push(named_key(part, layout, &keys)?);
-    }
-    if keys
+    let steps: Vec<_> = args
+        .key_sequence
         .iter()
-        .any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0)
-    {
-        return Err(invalid(
-            "A requested shortcut key is already physically pressed, indicating user takeover; no key input was sent.",
-        ));
-    }
-    let mut inputs = Vec::with_capacity(keys.len().saturating_mul(2));
-    for key in &keys {
-        inputs.push(virtual_key_input(*key, false));
-    }
-    for key in keys.iter().rev() {
-        inputs.push(virtual_key_input(*key, true));
-    }
-    tracker.mark()?;
-    let sent = send_input_tracked(&inputs, tracker) as usize;
-    if sent != inputs.len() {
-        let emergency_releases = keys
-            .iter()
-            .rev()
-            .map(|key| virtual_key_input(*key, true))
-            .collect::<Vec<_>>();
-        let released = send_input_tracked(&emergency_releases, tracker) as usize;
-        return Err(CoreError::Internal(format!(
-            "Windows accepted {sent} of {} shortcut events; emergency release accepted {released} of {}. Action effect is uncertain.",
-            inputs.len(),
-            emergency_releases.len()
-        )));
+        .chain(args.key_steps.iter().flatten())
+        .map(|step| {
+            Ok((
+                shortcut_keys(step, layout)?,
+                super::is_key_tip(step)
+                    .then(|| u16::from(step.trim().as_bytes()[0].to_ascii_uppercase())),
+            ))
+        })
+        .collect::<Result<_, CoreError>>()?;
+    for (index, (keys, key_tip)) in steps.iter().enumerate() {
+        if index > 0 {
+            thread::sleep(INPUT_SETTLE);
+        }
+        tracker.ensure_running()?;
+        ensure_target_foreground(window)?;
+        ensure_safe_keyboard_focus(window, key_tip.is_some())?;
+        if unsafe { GetKeyboardLayout(thread_id) } != layout {
+            return Err(invalid(
+                "The target keyboard layout changed between shortcut steps.",
+            ));
+        }
+        check_shortcut_conflicts(keys)?;
+        ensure_target_foreground(window)?;
+        // KeyTips are access characters. A composing IME can consume an
+        // ordinary virtual H/B before a WPF Ribbon receives its text event.
+        let pairs = if let Some(unit) = key_tip {
+            vec![(
+                unicode_key_input(*unit, false),
+                unicode_key_input(*unit, true),
+            )]
+        } else {
+            keys.iter()
+                .map(|key| {
+                    (
+                        virtual_key_input(*key, false),
+                        virtual_key_input(*key, true),
+                    )
+                })
+                .collect()
+        };
+        send_balanced_inputs(None, &pairs, tracker)?;
     }
     Ok(())
 }
@@ -2693,33 +2807,31 @@ fn text_input_operations(text: &str) -> Vec<TextInputOperation> {
     operations
 }
 
+fn unicode_key_input(unit: u16, key_up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: unit,
+                dwFlags: if key_up {
+                    KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                } else {
+                    KEYEVENTF_UNICODE
+                },
+                time: 0,
+                dwExtraInfo: 0x4E58_4132,
+            },
+        },
+    }
+}
+
 fn append_unicode_text_inputs(text: &str, inputs: &mut Vec<INPUT>) {
-    const NEXA_INPUT_MARKER: usize = 0x4E58_4132;
     for unit in text.encode_utf16() {
-        inputs.push(INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(0),
-                    wScan: unit,
-                    dwFlags: KEYEVENTF_UNICODE,
-                    time: 0,
-                    dwExtraInfo: NEXA_INPUT_MARKER,
-                },
-            },
-        });
-        inputs.push(INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(0),
-                    wScan: unit,
-                    dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                    time: 0,
-                    dwExtraInfo: NEXA_INPUT_MARKER,
-                },
-            },
-        });
+        inputs.extend([
+            unicode_key_input(unit, false),
+            unicode_key_input(unit, true),
+        ]);
     }
 }
 
@@ -2755,7 +2867,7 @@ fn type_text_checked(
             return Err(invalid("The semantic text target became a password field."));
         }
     } else {
-        ensure_focused_target_is_not_password(window)?;
+        ensure_safe_keyboard_focus(window, false)?;
     }
 
     let mut inputs = Vec::with_capacity(text.encode_utf16().count().saturating_mul(2));
@@ -3230,7 +3342,12 @@ pub(super) fn control_window(
         }
         ControlAction::Click if menu_item.is_some() => {
             let item = menu_item.expect("observed menu item");
-            menus::click(&current, item, commit_tracker)?;
+            menus::click(
+                &current,
+                item,
+                args.modifiers.as_deref().unwrap_or_default(),
+                commit_tracker,
+            )?;
             route = "menu_item_click";
             format!(
                 "Clicked menu item {} belonging to window {}.",
@@ -3330,10 +3447,10 @@ pub(super) fn control_window(
                     }
                     return Err(ControlFailure::effect_may_have_occurred(error));
                 }
-                commit_tracker.result(commit_tracker.mark())?;
                 commit_tracker.result(send_mouse_click(
                     button,
                     Some(target.point),
+                    args.modifiers.as_deref().unwrap_or_default(),
                     commit_tracker,
                 ))?;
                 if index + 1 < count {
@@ -3565,7 +3682,7 @@ pub(super) fn control_window(
             };
             commit_tracker.result_as(
                 PreCommitFailureKind::Refused,
-                ensure_focused_target_is_not_password(&current),
+                ensure_safe_keyboard_focus(&current, false),
             )?;
             let text = args.text.as_deref().expect("validated text");
             commit_tracker.result(commit_tracker.mark())?;
@@ -3595,19 +3712,7 @@ pub(super) fn control_window(
                 PreCommitFailureKind::UserTakeover,
                 ensure_target_foreground(&current),
             )?;
-            commit_tracker.result_as(
-                PreCommitFailureKind::Refused,
-                ensure_focused_target_is_not_password(&current),
-            )?;
-            let sequence = args
-                .key_sequence
-                .as_deref()
-                .expect("validated key_sequence");
-            commit_tracker.result(send_key_sequence(
-                hwnd(current.id),
-                sequence,
-                commit_tracker,
-            ))?;
+            commit_tracker.result(send_key_steps(&current, args, commit_tracker))?;
             format!("Sent an approved key sequence to window {}.", current.id)
         }
     };

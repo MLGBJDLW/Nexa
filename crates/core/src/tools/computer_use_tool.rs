@@ -1116,6 +1116,8 @@ struct ControlArgs {
     #[serde(default)]
     click_count: Option<u8>,
     #[serde(default)]
+    modifiers: Option<Vec<ClickModifier>>,
+    #[serde(default)]
     scroll_x: Option<i32>,
     #[serde(default)]
     scroll_y: Option<i32>,
@@ -1123,6 +1125,8 @@ struct ControlArgs {
     text: Option<String>,
     #[serde(default)]
     key_sequence: Option<String>,
+    #[serde(default)]
+    key_steps: Option<Vec<String>>,
     #[serde(default)]
     reason: Option<String>,
     #[serde(default)]
@@ -1173,9 +1177,28 @@ enum ControlDelivery {
     Foreground,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ClickModifier {
+    Shift,
+    Ctrl,
+    Alt,
+}
+
+impl ClickModifier {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Shift => "shift",
+            Self::Ctrl => "ctrl",
+            Self::Alt => "alt",
+        }
+    }
+}
+
 fn permits_semantic_click(args: &ControlArgs) -> bool {
     args.delivery == Some(ControlDelivery::Background)
         && args.element_id.is_some()
+        && args.modifiers.is_none()
         && args.click_count.unwrap_or(1) == 1
         && args
             .button
@@ -1643,8 +1666,22 @@ fn computer_control_approval_message(
             text.chars().count()
         ));
     }
+    if let Some(modifiers) = args.modifiers.as_deref() {
+        let names = modifiers.iter().map(|key| key.name()).collect::<Vec<_>>();
+        details.push(format!("Click modifiers: {}.", names.join(" + ")));
+    }
     if let Some(sequence) = args.key_sequence.as_deref() {
         details.push(format!("Key sequence: '{}'.", approval_label(sequence)));
+    }
+    if let Some(steps) = &args.key_steps {
+        details.push(format!(
+            "Ordered shortcuts: {}.",
+            steps
+                .iter()
+                .map(|step| approval_label(step))
+                .collect::<Vec<_>>()
+                .join(" then ")
+        ));
     }
     Ok(format!(
         "Allow one '{}' action in verified app '{}' window '{}' (window {})? After delivery, a fresh observation of the window and its open menus will enter the configured model context. {}",
@@ -1698,6 +1735,10 @@ fn computer_control_persistent_approval_message(
             text.chars().count()
         ));
     }
+    if let Some(modifiers) = args.modifiers.as_deref() {
+        let names = modifiers.iter().map(|key| key.name()).collect::<Vec<_>>();
+        details.push(format!("Click modifiers: {}.", names.join(" + ")));
+    }
     if let Some(sequence) = args.key_sequence.as_deref() {
         let key_count = sequence
             .split('+')
@@ -1705,6 +1746,12 @@ fn computer_control_persistent_approval_message(
             .filter(|key| !key.is_empty())
             .count();
         details.push(format!("Key sequence is redacted; {key_count} key(s)."));
+    }
+    if let Some(steps) = &args.key_steps {
+        details.push(format!(
+            "Ordered shortcuts are redacted; {} chord(s).",
+            steps.len()
+        ));
     }
     Ok(format!(
         "Allow one '{}' action in verified app '{}' ({}, window {})? After delivery, a fresh observation of the window and its open menus will enter the configured model context. {}",
@@ -2715,6 +2762,104 @@ fn supported_key_name(value: &str) -> bool {
     ) || value.chars().count() == 1
 }
 
+fn is_key_tip(chord: &str) -> bool {
+    let key = chord.trim().as_bytes();
+    key.len() == 1 && key[0].is_ascii_alphanumeric()
+}
+
+fn validate_shortcut_chord(sequence: &str, key_tip: bool) -> Result<(), CoreError> {
+    let key_count = sequence
+        .split('+')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .count();
+    if !(1..=8).contains(&key_count) {
+        return Err(CoreError::InvalidInput(
+            "key_sequence must contain between one and eight '+'-separated keys.".to_string(),
+        ));
+    }
+    if sequence.len() > 120 {
+        return Err(CoreError::InvalidInput(
+            "key_sequence must not exceed 120 bytes.".to_string(),
+        ));
+    }
+    let keys = sequence
+        .split('+')
+        .map(|key| key.trim().to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    if keys.iter().any(|key| !supported_key_name(key)) {
+        return Err(CoreError::InvalidInput(
+            "key_sequence contains an unsupported key name.".to_string(),
+        ));
+    }
+    if keys.iter().take(keys.len().saturating_sub(1)).any(|key| {
+        !matches!(
+            key.as_str(),
+            "ctrl"
+                | "control"
+                | "alt"
+                | "option"
+                | "shift"
+                | "meta"
+                | "win"
+                | "windows"
+                | "command"
+                | "cmd"
+        )
+    }) {
+        return Err(CoreError::InvalidInput(
+            "key_sequence supports one chord: every key except the final key must be a modifier."
+                .to_string(),
+        ));
+    }
+    let has_meta = keys
+        .iter()
+        .any(|key| matches!(key.as_str(), "meta" | "win" | "windows" | "command" | "cmd"));
+    let has_control = keys
+        .iter()
+        .any(|key| matches!(key.as_str(), "ctrl" | "control"));
+    let has_alt = keys
+        .iter()
+        .any(|key| matches!(key.as_str(), "alt" | "option"));
+    let locks_desktop = has_meta && keys.iter().any(|key| key == "l");
+    let secure_attention = has_control
+        && has_alt
+        && keys
+            .iter()
+            .any(|key| matches!(key.as_str(), "delete" | "del"));
+    if locks_desktop || secure_attention {
+        return Err(CoreError::InvalidInput(
+            "Lock-screen and secure-attention shortcuts are protected from computer control."
+                .to_string(),
+        ));
+    }
+    let final_key = keys.last().map(String::as_str).unwrap_or_default();
+    let produces_text =
+        final_key == "space" || final_key == "plus" || final_key.chars().count() == 1;
+    if produces_text && !has_control && !has_alt && !has_meta && !(key_tip && is_key_tip(sequence))
+    {
+        return Err(CoreError::InvalidInput(
+            "Text-producing bare keys are not allowed in key_sequence. Use type_text so the focused element and password state can be verified."
+                .to_string(),
+        ));
+    }
+    if final_key == "plus" && !keys.iter().any(|key| key == "shift") {
+        return Err(CoreError::InvalidInput(
+            "plus requires an explicit shift modifier in key_sequence.".to_string(),
+        ));
+    }
+    if final_key.chars().count() == 1
+        && !final_key.chars().next().is_some_and(|character| {
+            character.is_ascii_alphanumeric() || r#"-=,./;'[\]`"#.contains(character)
+        })
+    {
+        return Err(CoreError::InvalidInput(
+            "Unsupported single-character shortcut key.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 fn validate_control_args(args: &ControlArgs, action: ControlAction) -> Result<(), CoreError> {
     if args
         .drag_duration_ms
@@ -2858,108 +3003,43 @@ fn validate_control_args(args: &ControlArgs, action: ControlAction) -> Result<()
                 )));
             }
         }
-        ControlAction::Key => {
-            let sequence = args
-                .key_sequence
-                .as_deref()
-                .ok_or_else(|| CoreError::InvalidInput("key requires key_sequence.".to_string()))?;
-            let key_count = sequence
-                .split('+')
-                .map(str::trim)
-                .filter(|part| !part.is_empty())
-                .count();
-            if !(1..=8).contains(&key_count) {
-                return Err(CoreError::InvalidInput(
-                    "key_sequence must contain between one and eight '+'-separated keys."
-                        .to_string(),
-                ));
+        ControlAction::Key => match (&args.key_sequence, &args.key_steps) {
+            (Some(chord), None) => validate_shortcut_chord(chord, false)?,
+            (None, Some(steps)) if (2..=8).contains(&steps.len()) => {
+                let mut key_tips = false;
+                for chord in steps {
+                    validate_shortcut_chord(chord, key_tips)?;
+                    key_tips = matches!(chord.trim().to_ascii_lowercase().as_str(), "alt" | "f10")
+                        || (key_tips && is_key_tip(chord));
+                }
             }
-            if sequence.len() > 120 {
+            _ => {
                 return Err(CoreError::InvalidInput(
-                    "key_sequence must not exceed 120 bytes.".to_string(),
-                ));
+                    "key requires either one key_sequence chord or 2..8 ordered key_steps.".into(),
+                ))
             }
-            let keys = sequence
-                .split('+')
-                .map(|key| key.trim().to_ascii_lowercase())
-                .collect::<Vec<_>>();
-            if keys.iter().any(|key| !supported_key_name(key)) {
-                return Err(CoreError::InvalidInput(
-                    "key_sequence contains an unsupported key name.".to_string(),
-                ));
-            }
-            if keys.iter().take(keys.len().saturating_sub(1)).any(|key| {
-                !matches!(
-                    key.as_str(),
-                    "ctrl"
-                        | "control"
-                        | "alt"
-                        | "option"
-                        | "shift"
-                        | "meta"
-                        | "win"
-                        | "windows"
-                        | "command"
-                        | "cmd"
-                )
-            }) {
-                return Err(CoreError::InvalidInput(
-                    "key_sequence supports one chord: every key except the final key must be a modifier."
-                        .to_string(),
-                ));
-            }
-            let has_meta = keys
-                .iter()
-                .any(|key| matches!(key.as_str(), "meta" | "win" | "windows" | "command" | "cmd"));
-            let has_control = keys
-                .iter()
-                .any(|key| matches!(key.as_str(), "ctrl" | "control"));
-            let has_alt = keys
-                .iter()
-                .any(|key| matches!(key.as_str(), "alt" | "option"));
-            let locks_desktop = has_meta && keys.iter().any(|key| key == "l");
-            let secure_attention = has_control
-                && has_alt
-                && keys
-                    .iter()
-                    .any(|key| matches!(key.as_str(), "delete" | "del"));
-            if locks_desktop || secure_attention {
-                return Err(CoreError::InvalidInput(
-                    "Lock-screen and secure-attention shortcuts are protected from computer control."
-                        .to_string(),
-                ));
-            }
-            let final_key = keys.last().map(String::as_str).unwrap_or_default();
-            let produces_text =
-                final_key == "space" || final_key == "plus" || final_key.chars().count() == 1;
-            if produces_text && !has_control && !has_alt && !has_meta {
-                return Err(CoreError::InvalidInput(
-                    "Text-producing bare keys are not allowed in key_sequence. Use type_text so the focused element and password state can be verified."
-                        .to_string(),
-                ));
-            }
-            if final_key == "plus" && !keys.iter().any(|key| key == "shift") {
-                return Err(CoreError::InvalidInput(
-                    "plus requires an explicit shift modifier in key_sequence.".to_string(),
-                ));
-            }
-            if final_key.chars().count() == 1
-                && !final_key.chars().next().is_some_and(|character| {
-                    character.is_ascii_alphanumeric() || r#"-=,./;'[\]`"#.contains(character)
-                })
-            {
-                return Err(CoreError::InvalidInput(
-                    "Unsupported single-character shortcut key.".to_string(),
-                ));
-            }
-        }
+        },
         ControlAction::FocusWindow => {}
     }
 
+    if let Some(modifiers) = args.modifiers.as_deref() {
+        if action != ControlAction::Click
+            || !(1..=3).contains(&modifiers.len())
+            || modifiers
+                .iter()
+                .enumerate()
+                .any(|(index, key)| modifiers[..index].contains(key))
+        {
+            return Err(CoreError::InvalidInput(
+                "modifiers requires a click and one to three distinct shift, ctrl or alt keys."
+                    .into(),
+            ));
+        }
+    }
     let has_mouse_options = args.button.is_some() || args.click_count.is_some();
     let has_scroll_options = args.scroll_x.is_some() || args.scroll_y.is_some();
     let has_text = args.text.is_some();
-    let has_key = args.key_sequence.is_some();
+    let has_key = args.key_sequence.is_some() || args.key_steps.is_some();
     match action {
         ControlAction::FocusWindow => {
             if args.element_id.is_some()
