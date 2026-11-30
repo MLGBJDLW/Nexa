@@ -586,6 +586,20 @@ pub fn receive_file(root: &std::path::Path, name: &str, bytes: &[u8]) -> Result<
     publish_original(root, name, bytes, bytes.len() as u64, blake3::hash(bytes))
 }
 
+/// Import a complete file from the native picker's private staging directory.
+pub fn receive_local_document(
+    root: &std::path::Path,
+    name: &str,
+    mut file: std::fs::File,
+) -> Result<String, CoreError> {
+    use std::io::Seek;
+    file.rewind()?;
+    let mut hasher = blake3::Hasher::new();
+    let size = std::io::copy(&mut file, &mut hasher)?;
+    file.rewind()?;
+    publish_original(root, name, file, size, hasher.finalize())
+}
+
 pub const FILE_PART_BYTES: usize = 512 * 1024;
 pub fn file_part(mut file: std::fs::File, offset: u64) -> Result<Value, CoreError> {
     use base64::{engine::general_purpose::STANDARD, Engine};
@@ -709,7 +723,33 @@ fn publish_original(
         std::io::copy(&mut data, &mut file)?;
         file.sync_all()?;
         drop(file);
-        match fs::hard_link(&parent, pending, &inbox, target) {
+        #[cfg(not(target_os = "android"))]
+        let published = fs::hard_link(&parent, pending, &inbox, target);
+        #[cfg(target_os = "android")]
+        let published = {
+            use std::{ffi::CString, os::fd::AsRawFd};
+            let from = CString::new(pending_name.as_str())?;
+            let to = CString::new(output.as_str())?;
+            // Android's app sandbox forbids hard links. Both names are single
+            // components relative to pinned directories, and the kernel atomically
+            // rejects any existing destination. The C strings live across the call.
+            let rc = unsafe {
+                libc::syscall(
+                    libc::SYS_renameat2,
+                    parent.as_raw_fd(),
+                    from.as_ptr(),
+                    inbox.as_raw_fd(),
+                    to.as_ptr(),
+                    libc::RENAME_NOREPLACE,
+                )
+            };
+            if rc < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        };
+        match published {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 let file = fs::open(
                     &inbox,
@@ -739,7 +779,10 @@ fn publish_original(
     })();
     let cleanup = fs::remove_file(&parent, pending);
     publish?;
-    cleanup?;
+    match cleanup {
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        result => result?,
+    }
     Ok(format!("Inbox/{output}"))
 }
 
@@ -1268,6 +1311,15 @@ mod tests {
             .publish(&root, "report.txt", &blake3::hash(&bytes).to_hex())
             .is_err());
         assert!(!root.join("Inbox").exists());
+        let staged = directory.path().join("picker-stream");
+        std::fs::write(&staged, &bytes).unwrap();
+        let import =
+            || receive_local_document(&root, "report.txt", std::fs::File::open(&staged).unwrap());
+        let path = import().unwrap();
+        assert_eq!(import().unwrap(), path);
+        std::fs::write(root.join(&path), b"local edits").unwrap();
+        assert!(import().is_err());
+        assert_eq!(std::fs::read(root.join(path)).unwrap(), b"local edits");
         let db = Database::open_memory().unwrap();
         let store =
             crate::managed_assets::ManagedLocalAssetStore::new(directory.path(), directory.path());
