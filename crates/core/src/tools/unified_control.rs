@@ -333,10 +333,7 @@ fn route_call_impl(
             let (backend, action) = match action.as_str() {
                 "observe" if prepare_observation && !body.contains_key("observation_id") => {
                     if !body.contains_key("window_id") { return Err("Window observation requires target.window_id. Discover the intended app with action=list_windows first.".into()); }
-                    // Inventory is read-only metadata. It supplies the exact scoped
-                    // token needed for normal screenshot consent on the next call.
-                    body.remove("approval_scope");
-                    ("computer_observe", "list_windows")
+                    ("computer_observe", "capture_window")
                 }
                 "observe" => ("computer_observe", "capture_window"),
                 "list_windows" | "wait_for_window" | "wait_for_change" | "cursor_position" => ("computer_observe", action.as_str()),
@@ -509,6 +506,48 @@ fn merge_property(properties: &mut Map<String, Value>, name: String, schema: Val
     }
 }
 
+// Shared fields otherwise inherit several long, backend-specific descriptions.
+// Keep their units and evidence requirements in one place. The registered
+// adapters retain their full validation rules and detailed tool-help text.
+fn public_parameter_help(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "observation_id" => "Latest token for this exact target.",
+        "window_id" => "Exact window ID for observe/input; optional inventory filter.",
+        "session_id" => "Observed browser session; required to close it.",
+        "tab_id" => "Observed browser tab; required to close it.",
+        "device_id" => "Exact list_devices ID; local denotes this phone.",
+        "element_id" => "Observed UIA control; prefer it to pixels, including for menu items.",
+        "to_element_id" => "Observed destination UIA element for drag.",
+        "coordinate_space" => "Window point units; default is pixels in the first screenshot.",
+        "point" => "Pointer position. Browser uses viewport CSS pixels; window uses coordinate_space. Choose a point or a ref.",
+        "x" => "Horizontal position; supply x/y together.",
+        "y" => "Vertical position; supply x/y together.",
+        "to_x" => "Drag endpoint; pair with to_y or use a destination ref.",
+        "to_y" => "Drag endpoint; pair with to_x.",
+        "scroll_x" => "Rightward CSS pixels (browser) or wheel steps (window).",
+        "scroll_y" => "Downward CSS pixels (browser) or wheel steps (window).",
+        "query" => "Browser control name, role or tag; phone app search.",
+        "offset" => "Inventory or observation nextOffset; retain filters when paging.",
+        "url" => "Address for create_session, open_tab or navigate.",
+        "after_diagnostic_cursor" => "Return newer console/network diagnostics.",
+        "click_count" => "Click count, default 1.",
+        "button" => "Mouse button, default left.",
+        "include_elements" => "Include controls with the capture.",
+        "max_elements" => "Maximum observed controls to return.",
+        "expected_window_title" => "Expected exact parent window title after click.",
+        "drag_duration_ms" => "Duration to hold during drag.",
+        "process_id" => "Exact launched PID for list_windows or wait_for_window.",
+        "app_name" => "Exact case-insensitive inventory app name; combined with PID if supplied.",
+        "text_context" => "Focused editor or document ranges with include_elements. Empty means an empty read; omitted means unavailable.",
+        "include_visual_text" => "Also return local OCR text and boxes from the window capture.",
+        "detail_region" => "Additional native-pixel window crop. Use the overview or observed IDs for input.",
+        "key_sequence" => "One window chord, e.g. ctrl+s. Use key_steps for ordered chords; use type for printable text.",
+        "key_steps" => "Window chords pressed and released in order, e.g. [\"alt\",\"h\",\"b\"].",
+        "approval_scope" => "action requests one-time approval. Window grants cover the verified window and its same-process modal dialogs for this task.",
+        _ => return None,
+    })
+}
+
 /// Build from registered, already-scoped backend definitions. Disabled adapters
 /// contribute neither actions nor parameter shapes to the public interface.
 pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> {
@@ -559,6 +598,14 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
             .map(|action| public_action(&backend.name, action))
             .collect::<Vec<_>>();
         if backend_actions.is_empty() {
+            if backend.name == "computer_observe" && kinds.contains("desktop") {
+                properties
+                    .entry("approval_scope")
+                    .or_insert(json!({"type":"string","enum":["action"]}));
+                properties
+                    .entry("wait_for_previous")
+                    .or_insert(json!({"type":"boolean"}));
+            }
             continue;
         }
         kinds.insert(kind);
@@ -580,12 +627,23 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
                 continue;
             }
             let public = snake_name(name);
-            let property = public_property_schema(property);
+            let mut property = public_property_schema(property);
+            if let Some(help) = public_parameter_help(&public) {
+                if let Some(object) = property.as_object_mut() {
+                    object.insert("description".into(), json!(help));
+                }
+            }
             if matches!(
                 public.as_str(),
                 "session_id" | "tab_id" | "window_id" | "device_id" | "package_name"
             ) {
-                target_properties.insert(public.clone(), property.clone());
+                // Only the root needs the description. The condition still
+                // enforces this adapter's exact type, bounds and allowed keys.
+                let mut condition = property.clone();
+                if let Some(object) = condition.as_object_mut() {
+                    object.remove("description");
+                }
+                target_properties.insert(public.clone(), condition);
                 merge_property(&mut targets, public.clone(), property);
                 if backend_required
                     .iter()
@@ -616,7 +674,7 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
         description.push_str("Browser pages use target.kind=browser with session_id/tab_id and fresh DOM target_ref evidence. When point is available, use point={x,y} in observed viewport CSS pixels for pointer input and end_point={x,y} for a drag destination. Recover tabs with list_sessions/list_tabs. ");
     }
     if kinds.contains("desktop") {
-        description.push_str("On Windows, target.kind=desktop with action=observe requests one read-only screenshot across all active monitors. Select and observe an individual window before input. ");
+        description.push_str("Use target.kind=desktop with action=observe for one read-only screenshot of the display area described in the approval prompt. ");
     }
     if kinds.contains("phone") {
         description.push_str("For Android, list_devices with target.kind=phone. Select a connected, control-enabled paired device or local on the phone itself. Use its exact target.device_id and check status. Observe nodes or request a screenshot for pixel taps. Targeted input requires target.package_name and the latest observation_id. Use node_id for click or set_text. A focused editor advertising nativeTextInput accepts set_text without node_id. ");
@@ -624,15 +682,10 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
     if kinds.contains("window") {
         description.push_str("Native windows use target.kind=window with window_id and fresh UIA element_id or captured-image coordinates. ");
         if actions.contains("list_windows") {
-            description.push_str("Discover windows with list_windows, then observe using that inventory's observation_id. Window observe without a token returns only the exact window's inventory and a token, with observationPending=true; repeat observe with that token for screenshot consent and pixels. ");
+            description.push_str("Use list_windows for discovery. Observe an exact window_id with capture approval; an inventory observation_id binds its identity. ");
         }
     }
-    let shared = ["observe", "click", "type", "scroll", "press", "move"]
-        .into_iter()
-        .filter(|action| actions.contains(*action))
-        .collect::<Vec<_>>()
-        .join(", ");
-    description.push_str(&format!("Available shared actions: {shared}. Keep observation_id from the same target's latest observation. Input delivery or visible change alone does not prove the user goal. Never switch target kind or replay uncertain input automatically. The schema lists actions from the registered adapters. Discover current targets and access before use."));
+    description.push_str("Use the latest observation of the same target. Verify the requested effect. After uncertain input, observe before acting again.");
     targets.insert("kind".into(), json!({"type":"string","enum":kinds}));
     properties.insert("action".into(), json!({"type":"string","enum":actions,
         "description":"Choose one operation for the explicit target kind. Browser scrolling uses CSS pixels; window scrolling uses wheel steps. Browser refs and window UIA element IDs belong only to their own fresh observation."}));
@@ -661,7 +714,7 @@ mod tests {
     #[test]
     fn desktop_observation_routes_only_explicit_full_screen_reads() {
         let request = json!({"action":"observe", "target":{"kind":"desktop"}});
-        if cfg!(all(windows, feature = "desktop-control")) {
+        if super::super::computer_use_tool::check_desktop_observation_available().is_ok() {
             let routed = route_call(TOOL_NAME, &request).unwrap().unwrap();
             assert_eq!(routed.tool_name, "computer_observe");
             assert_eq!(routed.arguments, json!({"action":"capture_desktop"}));
@@ -675,7 +728,7 @@ mod tests {
                 .confirmation_message_in_context(&routed.arguments, None)
                 .unwrap()
                 .unwrap();
-            assert!(prompt.contains("every active monitor"));
+            assert!(prompt.contains("configured model provider"));
             assert!(super::super::computer_use_tool::ComputerObserveTool
                 .confirmation_message_in_context(
                     &json!({"action":"capture_desktop", "approval_scope":"window_session"}),
@@ -683,9 +736,7 @@ mod tests {
                 )
                 .is_err());
         } else {
-            assert!(route_call(TOOL_NAME, &request)
-                .unwrap_err()
-                .contains("Windows"));
+            assert!(route_call(TOOL_NAME, &request).is_err());
         }
         for invalid in [
             json!({"action":"click", "target":{"kind":"desktop"}}),
@@ -699,13 +750,13 @@ mod tests {
     }
 
     #[test]
-    fn window_observe_without_a_token_prepares_only_the_exact_inventory() {
+    fn first_window_observe_preserves_capture_permissions_and_receipt_identity() {
         let call = json!({"action":"observe", "target":{"kind":"window","window_id":42}, "approval_scope":"window_session"});
         let prepared = route_call(TOOL_NAME, &call).unwrap().unwrap();
         assert_eq!(prepared.tool_name, "computer_observe");
-        assert_eq!(prepared.arguments["action"], "list_windows");
+        assert_eq!(prepared.arguments["action"], "capture_window");
         assert_eq!(prepared.arguments["window_id"], 42);
-        assert!(prepared.arguments.get("approval_scope").is_none());
+        assert_eq!(prepared.arguments["approval_scope"], "window_session");
         let with_token = json!({"action":"observe", "target":{"kind":"window","window_id":42}, "observation_id":"fresh-inventory"});
         assert_eq!(
             route_call(TOOL_NAME, &with_token)

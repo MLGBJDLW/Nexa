@@ -1,6 +1,93 @@
 use super::*;
 
 #[test]
+fn title_inventory_is_a_filtered_screen_disclosure() {
+    let input =
+        serde_json::json!({"action":"list_windows","app_name":"Example","include_titles":true});
+    let args = parse_observe_args(input.clone()).unwrap();
+    assert!(computer_observe_approval_message(&args, Some("scope"))
+        .unwrap()
+        .unwrap()
+        .contains("Example"));
+    assert!(
+        computer_observe_persistent_approval_message(&args, Some("scope"))
+            .unwrap()
+            .unwrap()
+            .contains("window titles")
+    );
+    let registry = crate::tools::default_tool_registry();
+    let invocation = registry.build_invocation("test", "computer_observe", input);
+    assert!(invocation.access_profile.needs_approval);
+    assert_eq!(
+        crate::approval::ToolPermissionKey::from_invocation(&invocation).target_kind,
+        "screen_disclosure"
+    );
+    for denied in [
+        serde_json::json!({"action":"list_windows","include_titles":true}),
+        serde_json::json!({"action":"list_windows","include_titles":true,"app_name":"Example","approval_scope":"window_session"}),
+        serde_json::json!({"action":"cursor_position","include_titles":true,"window_id":42}),
+    ] {
+        assert!(parse_observe_args(denied).is_err());
+    }
+}
+
+#[tokio::test]
+async fn first_window_read_freezes_identity_and_never_grants_input_or_title_access() {
+    let scope = uuid::Uuid::new_v4().to_string();
+    let capture = wait_capture_fixture(0);
+    let window = capture.snapshot.clone();
+    let id = window.id;
+    let denied =
+        prepare_window_capture_with(&scope, id, false, || panic!("must not enumerate")).await;
+    assert!(denied.is_err());
+    let current = window.clone();
+    let token = prepare_window_capture_with(&scope, id, true, move || Ok(vec![current]))
+        .await
+        .unwrap();
+    let observed = observed_window(Some(&scope), &token, id).unwrap();
+    assert_eq!(observed.snapshot, window);
+    assert!(observed.screenshot_signature.is_none());
+    assert!(captured_inventory_titles(Some(&scope), std::slice::from_ref(&window)).is_empty());
+    assert!(observed_window(Some("another"), &token, id).is_err());
+    let mut recycled = window.clone();
+    recycled.process_started_at_100ns += 1;
+    assert!(
+        prepare_window_capture_with(&scope, id, true, move || Ok(vec![recycled]))
+            .await
+            .is_err()
+    );
+    let current = window.clone();
+    assert!(
+        prepare_window_capture_with(&scope, id, false, move || Ok(vec![current]))
+            .await
+            .is_ok()
+    );
+    remember_capture(Some(&scope), &capture).unwrap();
+    assert_eq!(
+        captured_inventory_titles(Some(&scope), std::slice::from_ref(&window)),
+        [id]
+    );
+    let mut renamed = window.clone();
+    renamed.title.push('!');
+    assert!(captured_inventory_titles(Some(&scope), &[renamed]).is_empty());
+    assert!(captured_inventory_titles(Some("another"), &[window]).is_empty());
+}
+
+#[test]
+fn busy_window_inventory_retains_another_windows_latest_frame() {
+    let scope = uuid::Uuid::new_v4().to_string();
+    let capture = wait_capture_fixture(0);
+    let token = remember_capture(Some(&scope), &capture).unwrap();
+    let mut other = wait_observed_fixture();
+    other.snapshot.id += 1;
+    for _ in 0..MAX_OBSERVATIONS_PER_CONVERSATION * 2 {
+        remember_observation(Some(&scope), vec![other.clone()]).unwrap();
+    }
+    assert!(observed_window(Some(&scope), &token, capture.snapshot.id).is_ok());
+    assert!(observed_window(Some("another"), &token, capture.snapshot.id).is_err());
+}
+
+#[test]
 fn failed_observation_reports_target_recovery_without_claiming_an_effect() {
     for (error, code, retryable) in [
         (
@@ -148,6 +235,7 @@ fn wait_capture_fixture(level: u8) -> CapturedWindow {
     let mut png = std::io::Cursor::new(Vec::new());
     image.write_to(&mut png, image::ImageFormat::Png).unwrap();
     CapturedWindow {
+        detail: None,
         menu_images: vec![],
         started_at: Instant::now(),
         snapshot: serde_json::from_value(serde_json::json!({
@@ -157,6 +245,8 @@ fn wait_capture_fixture(level: u8) -> CapturedWindow {
         }))
         .unwrap(),
         png: png.into_inner(),
+        signature: frame_signature(&image),
+        guard: frame_guard(&image),
         capture_backend: "fixture",
         image_width: 32,
         image_height: 32,
@@ -169,6 +259,38 @@ fn wait_capture_fixture(level: u8) -> CapturedWindow {
         annotated_png: None,
         observation_captured_at_ms: 0,
     }
+}
+
+#[cfg(feature = "ocr")]
+#[test]
+#[ignore = "requires installed local OCR models and a PNG containing NEXA_OCR_EXPECTED_TEXT"]
+fn local_screen_ocr_reads_fixture_labels_and_boxes() {
+    let png = std::fs::read(std::env::var("NEXA_OCR_FIXTURE").expect("PNG path")).unwrap();
+    let image = image::load_from_memory(&png).unwrap();
+    let mut capture = wait_capture_fixture(0);
+    capture.png = png;
+    capture.native_image_width = image.width();
+    capture.image_width = image.width();
+    capture.native_image_height = image.height();
+    capture.image_height = image.height();
+    let config = crate::ocr::OcrConfig {
+        model_path: std::env::var("NEXA_OCR_MODELS").unwrap_or_default(),
+        ..Default::default()
+    };
+    let hints = visual_text::recognize(&capture, Ok(config), 50);
+    let expected = std::env::var("NEXA_OCR_EXPECTED_TEXT")
+        .expect("visible label")
+        .to_lowercase();
+    assert_eq!(hints["status"], "ready", "{hints}");
+    assert!(
+        hints["regions"].as_array().unwrap().iter().any(|row| {
+            row["text"]
+                .as_str()
+                .is_some_and(|label| label.to_lowercase().contains(&expected))
+                && row["bounds"]["width"].as_u64().is_some_and(|w| w > 0)
+        }),
+        "{hints}"
+    );
 }
 
 fn wait_observed_fixture() -> ObservedWindow {
@@ -325,6 +447,7 @@ async fn computer_wait_change_is_proved_by_the_returned_frame() {
     let mut probes = 0;
     let mut finals = 0;
     let options = CaptureOptions {
+        detail_region: None,
         text_context: None,
         include_elements: true,
         max_elements: 20,
@@ -335,7 +458,7 @@ async fn computer_wait_change_is_proved_by_the_returned_frame() {
         Duration::ZERO,
         Duration::from_millis(10),
         options,
-        |snapshot, options| {
+        |snapshot, options, _baseline| {
             assert_eq!(snapshot.id, 42);
             let level = if options.include_elements {
                 finals += 1;
@@ -344,7 +467,7 @@ async fn computer_wait_change_is_proved_by_the_returned_frame() {
                 probes += 1;
                 255
             };
-            async move { Ok(wait_capture_fixture(level)) }
+            async move { Ok(Some(wait_capture_fixture(level))) }
         },
     )
     .await
@@ -370,10 +493,11 @@ async fn computer_wait_continues_after_a_transient_until_the_returned_frame_chan
             include_elements: true,
             ..CaptureOptions::pixels_only()
         },
-        |_, options| {
+        |_, options, baseline| {
             let (enriched, level) = frames.next().expect("unexpected extra capture");
             assert_eq!(options.include_elements, enriched);
-            async move { Ok(wait_capture_fixture(level)) }
+            assert_eq!(baseline.is_none(), enriched);
+            async move { Ok(Some(wait_capture_fixture(level))) }
         },
     )
     .await
@@ -393,9 +517,9 @@ async fn pixel_only_wait_returns_the_observed_change_without_another_capture() {
         Duration::from_secs(1),
         Duration::from_millis(10),
         CaptureOptions::pixels_only(),
-        |_, _| {
+        |_, _, _baseline| {
             captures += 1;
-            async { Ok(wait_capture_fixture(255)) }
+            async { Ok(Some(wait_capture_fixture(255))) }
         },
     )
     .await
@@ -412,6 +536,7 @@ async fn computer_wait_cancellation_stops_new_probes_and_final_capture() {
     let finals = AtomicUsize::new(0);
     let observed = wait_observed_fixture();
     let options = CaptureOptions {
+        detail_region: None,
         text_context: None,
         include_elements: true,
         max_elements: 20,
@@ -422,7 +547,7 @@ async fn computer_wait_cancellation_stops_new_probes_and_final_capture() {
         Duration::from_secs(10),
         Duration::from_millis(100),
         options,
-        |_, options| {
+        |_, options, baseline| {
             let probes = &probes;
             let finals = &finals;
             async move {
@@ -431,7 +556,11 @@ async fn computer_wait_cancellation_stops_new_probes_and_final_capture() {
                 } else {
                     probes.fetch_add(1, AtomicOrdering::SeqCst);
                 }
-                Ok(wait_capture_fixture(0))
+                let frame = wait_capture_fixture(0);
+                if baseline.is_some_and(|baseline| baseline.can_discard(&frame.signature)) {
+                    return Ok(None);
+                }
+                Ok(Some(frame))
             }
         },
     );
@@ -1233,10 +1362,12 @@ fn control_validation_accepts_normalized_targets_and_rejects_missing_semantic_id
         to_y: None,
         button: None,
         click_count: Some(1),
+        modifiers: None,
         scroll_x: None,
         scroll_y: None,
         text: None,
         key_sequence: None,
+        key_steps: None,
         reason: None,
         include_elements: None,
         max_elements: None,
@@ -1283,6 +1414,49 @@ fn semantic_click_requires_explicit_background_delivery() {
         let args: ControlArgs = serde_json::from_value(args).unwrap();
         validate_control_args(&args, ControlAction::Click).unwrap();
         assert_eq!(permits_semantic_click(&args), semantic);
+    }
+}
+
+#[test]
+fn ordered_shortcuts_validate_every_step_and_clicks_keep_modifiers_foreground() {
+    let validate = |action: &str, patch: serde_json::Value| {
+        let mut args = serde_json::json!({"action":action,"window_id":1,"observation_id":"00000000-0000-4000-8000-000000000001"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        serde_json::from_value::<ControlArgs>(args).is_ok_and(|args| {
+            validate_control_args(&args, ControlAction::parse(action).unwrap()).is_ok()
+        })
+    };
+    assert!(validate(
+        "key",
+        serde_json::json!({"key_steps":["alt","h","b"]})
+    ));
+    assert!(validate(
+        "key",
+        serde_json::json!({"key_steps":["ctrl+k","ctrl+s"]})
+    ));
+    for patch in [
+        serde_json::json!({"key_steps":["alt"]}),
+        serde_json::json!({"key_steps":["a","b"]}),
+        serde_json::json!({"key_steps":["alt","escape","b"]}),
+        serde_json::json!({"key_steps":["alt","ctrl+alt+delete"]}),
+        serde_json::json!({"key_steps":["alt","win+l"]}),
+        serde_json::json!({"key_steps":["alt","h"],"key_sequence":"f1"}),
+        serde_json::json!({"key_steps":["alt","a","a","a","a","a","a","a","a"]}),
+    ] {
+        assert!(!validate("key", patch));
+    }
+    assert!(validate(
+        "click",
+        serde_json::json!({"element_id":"e1","modifiers":["shift","ctrl","alt"]})
+    ));
+    for options in [
+        serde_json::json!({"element_id":"e1","modifiers":["ctrl","ctrl"]}),
+        serde_json::json!({"element_id":"e1","modifiers":["meta"]}),
+        serde_json::json!({"element_id":"e1","modifiers":["shift"],"delivery":"background"}),
+    ] {
+        assert!(!validate("click", options));
     }
 }
 
@@ -1410,18 +1584,61 @@ fn reusable_grants_bind_verified_process_window_and_task_not_observation_tokens(
 #[test]
 #[ignore = "requires an interactive Windows desktop; operates a disposable tree and popup menu"]
 fn windows_tree_and_popup_menu_verify_requested_results() {
-    verify_tree_and_menu(false);
+    verify_native_fixture(NativeFixture::Win32Menu);
 }
 
 #[cfg(all(windows, feature = "desktop-control"))]
 #[test]
 #[ignore = "requires an interactive Windows desktop; operates a WPF context menu"]
 fn windows_wpf_popup_verifies_parent_result() {
-    verify_tree_and_menu(true);
+    verify_native_fixture(NativeFixture::WpfMenu);
 }
 
 #[cfg(all(windows, feature = "desktop-control"))]
-fn verify_tree_and_menu(wpf: bool) {
+#[test]
+#[ignore = "requires an interactive Windows desktop; selects an item from a native ComboLBox"]
+fn windows_combobox_popup_verifies_parent_selection() {
+    verify_native_fixture(NativeFixture::Combo);
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+#[test]
+#[ignore = "requires an interactive Windows desktop; selects a date from a native calendar popup"]
+fn windows_date_picker_popup_verifies_parent_date() {
+    verify_native_fixture(NativeFixture::Date);
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+#[test]
+#[ignore = "requires an interactive Windows desktop; delivers shortcuts and modified clicks"]
+fn windows_win32_ordered_input_reaches_requested_control() {
+    verify_native_fixture(NativeFixture::Win32Input);
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+#[test]
+#[ignore = "requires an interactive Windows desktop; delivers shortcuts and modified clicks"]
+fn windows_wpf_ordered_input_reaches_requested_control() {
+    verify_native_fixture(NativeFixture::WpfInput);
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+enum NativeFixture {
+    Win32Menu,
+    WpfMenu,
+    Combo,
+    Date,
+    Win32Input,
+    WpfInput,
+}
+
+#[cfg(all(windows, feature = "desktop-control"))]
+fn verify_native_fixture(case: NativeFixture) {
+    let wpf = matches!(case, NativeFixture::WpfMenu | NativeFixture::WpfInput);
+    let combo = matches!(case, NativeFixture::Combo);
+    let date = matches!(case, NativeFixture::Date);
+    let popup_case = combo || date;
+    let input = matches!(case, NativeFixture::Win32Input | NativeFixture::WpfInput);
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
     struct Fixture(Child);
@@ -1436,11 +1653,17 @@ fn verify_tree_and_menu(wpf: bool) {
             .args([
                 "-NoProfile",
                 "-STA",
-                "-Command",
-                include_str!("windows/menu_fixture.ps1"),
+                "-File",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/src/tools/computer_use_tool/windows/menu_fixture.ps1"
+                ),
             ])
             .creation_flags(0x08000000)
             .env("NEXA_FIXTURE_WPF_MENU", if wpf { "1" } else { "0" })
+            .env("NEXA_FIXTURE_INPUT", if input { "1" } else { "0" })
+            .env("NEXA_FIXTURE_DATE", if date { "1" } else { "0" })
+            .env("NEXA_FIXTURE_COMBO", if combo { "1" } else { "0" })
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .spawn()
@@ -1448,6 +1671,7 @@ fn verify_tree_and_menu(wpf: bool) {
     );
     let deadline = Instant::now() + Duration::from_secs(16);
     let options = CaptureOptions {
+        detail_region: None,
         include_elements: true,
         max_elements: 80,
         mode: CaptureMode::Raw,
@@ -1464,11 +1688,22 @@ fn verify_tree_and_menu(wpf: bool) {
             find("Nexa owned menu fixture"),
             find("Nexa unrelated menu fixture"),
         ) {
+            if (popup_case || input) && !parent.focused {
+                assert!(
+                    Instant::now() < deadline,
+                    "Fixture could not activate its own window"
+                );
+                std::thread::sleep(Duration::from_millis(80));
+                continue;
+            }
             if let Ok(first) = platform::capture_window(parent, options) {
-                if first.elements.iter().any(|e| {
-                    e.state.expand_collapse_state == Some("collapsed")
-                        && e.actions.iter().any(|a| a == "expand")
-                }) {
+                if (popup_case && !first.menu_images.is_empty())
+                    || (!popup_case
+                        && first.elements.iter().any(|e| {
+                            e.state.expand_collapse_state == Some("collapsed")
+                                && e.actions.iter().any(|a| a == "expand")
+                        }))
+                {
                     break (parent.clone(), other.clone(), first);
                 }
                 assert!(
@@ -1486,24 +1721,8 @@ fn verify_tree_and_menu(wpf: bool) {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let first_id = remember_capture(None, &first).unwrap();
     let mut view = capture_data(&first_id, &first);
-    let run = |view: &serde_json::Value, action: &str, name: &str, expected: Option<&str>| {
-        let item = view["elements"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|e| name == "Folder" || e.get("menuImage").is_some() || name == "Open commands")
-            .find(|e| {
-                if name == "Folder" {
-                    e["actions"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|v| v == "expand"))
-                        && e["role"] != "menu_item"
-                } else {
-                    e["name"] == name
-                }
-            })
-            .expect(name);
-        let args = serde_json::json!({"action":action, "window_id":parent.id, "observation_id":view["observationId"], "element_id":item["id"], "expected_window_title":expected}).to_string();
+    let execute = |args: serde_json::Value| {
+        let args = args.to_string();
         let call = uuid::Uuid::new_v4().to_string();
         let result = runtime
             .block_on(
@@ -1515,12 +1734,108 @@ fn verify_tree_and_menu(wpf: bool) {
             .unwrap();
         assert!(
             !result.is_error,
-            "{action} on {name}: {} {:?}",
+            "{args}: {} {:?}",
             result.content, result.artifacts
         );
         let output = result.output_channels();
         (output.data.unwrap(), output.attachments.len())
     };
+    let run = |view: &serde_json::Value, action: &str, name: &str, expected: Option<&str>| {
+        let item = view["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| {
+                if name == "Folder" {
+                    e["actions"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|v| v == "expand"))
+                        && e["role"] != "menu_item"
+                        && e["role"] != "combobox"
+                } else {
+                    e["name"] == name && (name == "Open commands" || e.get("menuImage").is_some())
+                }
+            })
+            .expect(name);
+        let args = serde_json::json!({"action":action, "window_id":parent.id, "observation_id":view["observationId"], "element_id":item["id"], "expected_window_title":expected});
+        execute(args)
+    };
+    if input {
+        let args = serde_json::json!({"action":"key","window_id":parent.id,
+            "observation_id":view["observationId"],"key_steps":["alt","h","b"]});
+        let (result, _) = execute(args);
+        view = result["observation"].clone();
+        assert_eq!(view["window"]["title"], "Nexa KeyTips completed");
+        for (keys, expected) in [
+            (vec!["shift"], "Nexa click 4"),
+            (vec!["ctrl", "alt"], "Nexa click 3"),
+        ] {
+            let button = view["elements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["name"] == "Open commands")
+                .expect("fixture input button");
+            let (result, _) = execute(serde_json::json!({"action":"click","window_id":parent.id,
+                "observation_id":view["observationId"],"element_id":button["id"],"modifiers":keys,"expected_window_title":expected}));
+            assert_eq!(result["interaction"]["condition"], "matched");
+            view = result["observation"].clone();
+            assert_eq!(view["window"]["title"], expected);
+        }
+        return;
+    }
+    if popup_case {
+        assert_eq!(first.menu_images.len(), 1, "owned native popup");
+        if date {
+            let next = view["elements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["role"] == "button" && e.get("menuImage").is_some())
+                .max_by_key(|e| e["bounds"]["x"].as_i64())
+                .expect("next month button in the LTR calendar");
+            let (changed, images) = run(&view, "click", next["name"].as_str().unwrap(), None);
+            assert_eq!(images, 2, "calendar remains open after navigating");
+            view = changed["observation"].clone();
+        }
+        let popup = &view;
+        let entry = popup["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| {
+                if date {
+                    e["role"] == "data_item"
+                        && e["name"]
+                            .as_str()
+                            .is_some_and(|name| name.trim_matches(['\u{200e}', '\u{200f}']) == "16")
+                } else {
+                    e["name"] == "Wide layout" && e["role"] == "list_item"
+                }
+            })
+            .expect("observed item in the native popup");
+        let expected = if date {
+            "Nexa selected 2026-12-16"
+        } else {
+            "Nexa selected Wide layout"
+        };
+        assert_eq!(entry["menuImage"], popup["menuImages"][0]["image"]);
+        assert!(platform::capture_window(&other, options)
+            .unwrap()
+            .menu_images
+            .is_empty());
+        let (selected, images) = run(
+            popup,
+            "click",
+            entry["name"].as_str().unwrap(),
+            Some(expected),
+        );
+        assert_eq!(selected["route"], "menu_item_click");
+        assert_eq!(selected["interaction"]["condition"], "matched");
+        assert_eq!(selected["observation"]["window"]["title"], expected);
+        assert_eq!(images, 1);
+        return;
+    }
     for (action, state, delivered) in [
         ("expand", "expanded", true),
         ("expand", "expanded", false),
@@ -1645,7 +1960,8 @@ fn target_patch_guard_detects_local_changes_without_rejecting_distant_changes() 
         &expected,
         &target_changed,
         0.5,
-        0.5
+        0.5,
+        true,
     ));
 
     let mut distant_change = expected.clone();
@@ -1654,7 +1970,25 @@ fn target_patch_guard_detects_local_changes_without_rejecting_distant_changes() 
         &expected,
         &distant_change,
         0.5,
-        0.5
+        0.5,
+        false,
+    ));
+
+    let mut textured = expected.clone();
+    for row in (0..32).step_by(2) {
+        textured.rgb[row * 96..(row + 1) * 96].fill(180);
+    }
+    let mut tinted = textured.clone();
+    tinted.rgb.iter_mut().for_each(|value| *value += 18);
+    assert!(screenshot_guard_patch_matches(
+        &textured, &tinted, 0.5, 0.5, true
+    ));
+    assert!(!screenshot_guard_patch_matches(
+        &textured, &tinted, 0.5, 0.5, false
+    ));
+    tinted.rgb[(16 * 32 + 16) * 3] = 0;
+    assert!(!screenshot_guard_patch_matches(
+        &textured, &tinted, 0.5, 0.5, true
     ));
 }
 
@@ -1747,6 +2081,26 @@ fn windows_computer_control_helper_window() {
                 SetTimer(Some(window), 909, 10, None);
             }
             return LRESULT(0);
+        }
+        if message == WM_APP + 97 {
+            // Simulate a distant repaint without taking focus from the checkbox.
+            let panel = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    windows::core::w!("STATIC"),
+                    windows::core::w!(""),
+                    WS_CHILD | WS_VISIBLE | WINDOW_STYLE(4 /* SS_BLACKRECT */),
+                    30,
+                    75,
+                    530,
+                    90,
+                    Some(window),
+                    None,
+                    None,
+                    None,
+                )
+            };
+            return LRESULT(panel.is_ok() as isize);
         }
         if message == WM_TIMER && wparam.0 == 909 {
             let mut cursor = windows::Win32::Foundation::POINT::default();
@@ -2110,6 +2464,7 @@ fn owned_modal_handoff_smoke(confirm_exit: bool) {
             std::thread::sleep(Duration::from_millis(50));
         };
         let options = CaptureOptions {
+            detail_region: None,
             text_context: None,
             include_elements: true,
             max_elements: 120,
@@ -2503,6 +2858,7 @@ fn windows_control_smoke(
         let mut capture = platform::capture_window(
             &target,
             CaptureOptions {
+                detail_region: None,
                 text_context: None,
                 include_elements: true,
                 max_elements: 120,
@@ -2687,10 +3043,12 @@ fn windows_control_smoke(
             to_y: None,
             button: None,
             click_count: None,
+            modifiers: None,
             scroll_x: None,
             scroll_y: None,
             text: Some(" - Nexa 中文🙂\r\n第二行".to_string()),
             key_sequence: None,
+            key_steps: None,
             reason: Some("interactive smoke test".to_string()),
             include_elements: Some(true),
             max_elements: Some(120),
@@ -2982,6 +3340,25 @@ fn windows_control_smoke(
                 };
             }
             let click_tracker = ControlCommitTracker::default();
+            if !verify_hover_change {
+                let painted = unsafe {
+                    SendMessageW(
+                        hwnd,
+                        windows::Win32::UI::WindowsAndMessaging::WM_APP + 97,
+                        None,
+                        None,
+                    )
+                };
+                if painted.0 == 0 {
+                    return Err("could not repaint the distant fixture panel".into());
+                }
+                let changed =
+                    platform::capture_window(&fresh.snapshot, CaptureOptions::pixels_only())
+                        .map_err(|error| error.to_string())?;
+                if screenshot_signatures_match(&fresh.signature, &changed.signature) {
+                    return Err("fixture repaint must materially change the whole window".into());
+                }
+            }
             let clicked = platform::control_window(
                 ControlAction::Click,
                 &click,
@@ -3112,6 +3489,7 @@ fn windows_window_capture_smoke_test() {
     let capture = platform::capture_window(
         &target,
         CaptureOptions {
+            detail_region: None,
             text_context: None,
             include_elements: true,
             max_elements: 120,
@@ -3170,6 +3548,7 @@ fn windows_host_window_observation_smoke_test() {
         let capture = platform::capture_window(
             &target,
             CaptureOptions {
+                detail_region: None,
                 text_context: None,
                 include_elements: true,
                 max_elements: 120,

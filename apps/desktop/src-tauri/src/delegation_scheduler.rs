@@ -90,10 +90,9 @@ impl DelegationLimitsV2 {
                         .is_some_and(|tokens| tokens >= 65_536)
             });
         let long_prefill_profile = capability_needs_long_prefill
-            || matches!(
-                config.provider_type,
-                Some(nexa_core::llm::ProviderType::Ollama | nexa_core::llm::ProviderType::LmStudio)
-            );
+            || config
+                .provider_type
+                .is_some_and(|provider| provider.is_local_runtime());
         let default_connect_deadline_ms = if long_prefill_profile {
             LONG_REASONER_CONNECT_DEADLINE_MS
         } else {

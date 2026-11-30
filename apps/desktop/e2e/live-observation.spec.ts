@@ -26,8 +26,9 @@ test.beforeEach(async ({ page, context }) => {
         case 'plugin:event|unlisten':listeners.delete(Number(args.eventId));return null;
         case 'remote_screen_status_cmd': { screen.reads++; const snapshot=structuredClone(screen.shares); if(screen.hold)await new Promise<void>(resolve=>screen.releases.push(resolve)); return snapshot; }
         case 'remote_screen_share_cmd': screen.stops++;screen.shares=screen.shares.filter(share=>share.deviceId!==args.deviceId);screenChanged();return {active:false};
-        case 'live_connections_cmd':return [{id:'qwen',name:'Qwen',model:'qwen-vl',isDefault:true,nativeProtocols:['qwenRealtime'],vision:'supported'},{id:'summary',name:'Summary',model:'deepseek',isDefault:false,nativeProtocols:[],vision:'unsupported'}];
-        case 'start_live_cmd':state.starts++;if(delayed)await new Promise<void>(resolve=>{release=resolve;});return structuredClone(state.snapshot);
+        case 'live_connections_cmd':return [{id:'qwen',name:'Qwen',model:'qwen-vl',isDefault:true,nativeProtocols:['qwenRealtime'],vision:'supported'},{id:'openai',name:'OpenAI',model:'chat',isDefault:false,nativeProtocols:['openAiRealtime'],voiceConversation:true,vision:'supported'},{id:'summary',name:'Summary',model:'deepseek',isDefault:false,nativeProtocols:[],vision:'unsupported'}];
+        case 'start_live_cmd':Object.assign(window, { __liveRequest: args.request });state.starts++;if(delayed)await new Promise<void>(resolve=>{release=resolve;});return structuredClone(state.snapshot);
+        case 'truncate_live_playback_cmd':Object.assign(window, { __truncatedPlayback: args });return null;
         case 'live_snapshot_cmd':state.snapshots++;if(!holdReady)state.snapshot.phase='listening';return structuredClone(state.snapshot);
         case 'live_audio_cmd':state.audio++;if(state.snapshot.phase==='connecting')state.earlyAudio++;return null;
         case 'live_frame_cmd':state.frames++;state.snapshot.metrics.framesSubmitted=state.frames;state.snapshot.metrics.lastResponseMs=85;state.snapshot.entries=[{id:'observation',role:'assistant',text:'A diagram is visible. The speaker proposes a Friday deadline.',atMs:1400,complete:false}];emit({type:'entry',entry:state.snapshot.entries[0]});emit({type:'metrics',metrics:state.snapshot.metrics});return null;
@@ -41,6 +42,7 @@ test.beforeEach(async ({ page, context }) => {
     };
     Object.assign(window,{__live:state,__delayLive:()=>{delayed=true;},__releaseLive:()=>release?.(),__disconnectLive:()=>emit({type:'state',phase:'error',error:'Fixture provider disconnected'})});
     Object.assign(window,{
+      __emitLive:emit,
       __screenStatus:screen,
       __setScreenShare:(active:boolean)=>{screen.shares=active?[{deviceId:'phone-1',active:true,control:true,source:'chosen-window'}]:[];screenChanged();},
       __releaseScreenStatus:()=>{screen.hold=false;screen.releases.splice(0).forEach(resolve=>resolve());},
@@ -60,6 +62,46 @@ async function chooseQwen(page: import('@playwright/test').Page) {
   await page.getByLabel('Observation interval (seconds)',{exact:true}).fill('1');
 }
 const state = (page:import('@playwright/test').Page)=>page.evaluate(()=>{const s=(window as unknown as {__live:{audio:number;frames:number;stopped:number;starts:number;snapshots:number;earlyAudio:number;tracks:MediaStreamTrack[]}}).__live;return {...s,tracks:s.tracks.map(track=>track.readyState)};});
+
+test('desktop voice conversation plays PCM and truncates only the heard part on interruption', async ({page}) => {
+  await page.goto('/live');
+  await expect(page.getByRole('checkbox', {name:/Voice conversation/})).toHaveCount(0);
+  await selectControl(page.getByLabel('Observation connection'), 'openai');
+  await selectControl(page.getByLabel('Analysis mode'), 'openAiRealtime');
+  await page.getByRole('checkbox', {name:/Voice conversation/}).check();
+  await page.getByRole('button', {name:'Start Live', exact:true}).click();
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(1);
+  expect(await page.evaluate(() => (window as any).__liveRequest.voiceConversation)).toBe(true);
+  const emitOutput = () => page.evaluate(() => (window as any).__emitLive({
+    type:'outputAudio', itemId:'answer', contentIndex:1, data:btoa('\0'.repeat(96_000)),
+  }));
+  await emitOutput();
+  await expect(page.getByText('Speaking', {exact:true})).toBeVisible();
+  await page.evaluate(() => (window as any).__emitLive({type:'playbackInterrupted'}));
+  await expect(page.getByText('Speaking', {exact:true})).toHaveCount(0);
+  const position = await page.evaluate(() => (window as any).__truncatedPlayback);
+  expect(position).toMatchObject({sessionId:'live-1', itemId:'answer', contentIndex:1});
+  expect(position.audioEndMs).toBeGreaterThanOrEqual(0);
+  expect(position.audioEndMs).toBeLessThan(2000);
+  await emitOutput();
+  await expect(page.getByText('Speaking', {exact:true})).toHaveCount(0);
+  // A fast model can generate more than the device can play. Keep the microphone
+  // and session, report the heard position once, and allow the next item to speak.
+  const audioBefore = (await state(page)).audio;
+  await page.evaluate(() => {
+    const emit = (window as any).__emitLive;
+    const data = btoa('\0'.repeat(96_000));
+    for (let i = 0; i < 25; i++) emit({type:'outputAudio', itemId:'long-answer', contentIndex:0, data});
+  });
+  await expect(page.getByRole('status').filter({hasText:'Playback stopped partway'})).toBeVisible();
+  await expect(page.getByText('Speaking', {exact:true})).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__truncatedPlayback)).toMatchObject({sessionId:'live-1', itemId:'long-answer', contentIndex:0, playbackOverrun:true});
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(audioBefore);
+  expect((await state(page)).stopped).toBe(0);
+  await page.evaluate(() => (window as any).__emitLive({type:'outputAudio', itemId:'next-answer', contentIndex:0, data:btoa('\0'.repeat(96_000))}));
+  await expect(page.getByText('Speaking', {exact:true})).toBeVisible();
+  await page.getByRole('button', {name:'Stop capture'}).click();
+});
 
 test('can restart after a terminal event during the initial ready wait',async({page})=>{
   await chooseQwen(page);

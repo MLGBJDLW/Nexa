@@ -1767,6 +1767,9 @@ fn parse_responses_output(
             normalized
         });
         let item = normalized_reasoning.as_ref().unwrap_or(item);
+        if native_openai {
+            check_openai_client_computer_call(item["type"].as_str())?;
+        }
         let item_completed = if native_openai {
             ResponsesReplayPayload::completed_openai_item(item)
         } else if deepseek {
@@ -2237,6 +2240,18 @@ fn responses_provider_id(dialect: super::native_search::NativeSearchDialect) -> 
         super::native_search::NativeSearchDialect::AnthropicServerTool => "anthropic",
         super::native_search::NativeSearchDialect::GeminiGoogleSearch => "google",
     }
+}
+
+// OpenAI's built-in computer tool emits actions for the client to execute.
+// The request builder currently declares only our scoped computer function.
+// A completed native item cannot attest host input or be replayed as a receipt.
+fn check_openai_client_computer_call(item_type: Option<&str>) -> Result<(), CoreError> {
+    if matches!(item_type, Some("computer_call" | "computer_use_call")) {
+        return Err(CoreError::Llm(
+            "OpenAI returned an undeclared client computer action. Use the registered computer_use function.".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn provider_hosted_tool_identity(
@@ -2804,6 +2819,16 @@ fn project_responses_stream_event(
         .get("type")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
+    if !projection.copilot && dialect == super::native_search::NativeSearchDialect::OpenAiResponses
+    {
+        let item_type = value["item"]["type"].as_str().or_else(|| {
+            event_type
+                .strip_prefix("response.")?
+                .split_once('.')
+                .map(|(item, _)| item)
+        });
+        check_openai_client_computer_call(item_type)?;
+    }
     if let Some(events) = project_responses_client_tool_event(&value, projection)? {
         return Ok(events);
     }
@@ -3042,12 +3067,21 @@ impl OpenAiProvider {
         &self,
         builder: reqwest::RequestBuilder,
         request: Option<&CompletionRequest>,
-    ) -> reqwest::RequestBuilder {
-        if self.copilot_model.is_some() {
+    ) -> Result<reqwest::RequestBuilder, CoreError> {
+        let builder = match self.config.api_key.as_deref() {
+            key if self.config.provider_type == ProviderType::Strata
+                && key.is_none_or(|key| key.trim().is_empty()) =>
+            {
+                builder
+            }
+            Some(key) => builder.bearer_auth(key),
+            None => return Err(CoreError::Llm("API key not configured".to_string())),
+        };
+        Ok(if self.copilot_model.is_some() {
             super::copilot::headers(builder, request)
         } else {
             apply_openrouter_headers(builder, &self.config)
-        }
+        })
     }
 
     fn wire_body<T: Serialize>(
@@ -3067,13 +3101,7 @@ impl OpenAiProvider {
             .base_url
             .as_deref()
             .unwrap_or_else(|| super::transport::default_endpoint(self.config.provider_type))
-    }
-
-    fn api_key(&self) -> Result<&str, CoreError> {
-        self.config
-            .api_key
-            .as_deref()
-            .ok_or_else(|| CoreError::Llm("API key not configured".to_string()))
+            .trim_end_matches('/')
     }
 
     /// Check HTTP status and convert error responses into `CoreError`.
@@ -3213,7 +3241,6 @@ impl OpenAiProvider {
             .unwrap_or_else(|| generic_responses_capability(dialect));
         let body = self.responses_body(request, dialect, hosted_search)?;
         let body_bytes = self.wire_body(&body, request)?;
-        let api_key = self.api_key()?;
         info!(
             "Responses request to {url}, model={}, dialect={dialect:?}",
             request.model
@@ -3223,11 +3250,10 @@ impl OpenAiProvider {
                 transport
                     .client()
                     .post(&url)
-                    .header("Authorization", format!("Bearer {api_key}"))
                     .header("Content-Type", "application/json")
                     .body(body_bytes),
                 Some(request),
-            ),
+            )?,
             super::request_timeout::for_model(&self.config, &request.model, DEFAULT_TIMEOUT_SECS),
         )
         .send()
@@ -3305,7 +3331,6 @@ impl OpenAiProvider {
         let mut body = self.responses_body(request, dialect, hosted_search)?;
         body["stream"] = serde_json::json!(true);
         let body_bytes = self.wire_body(&body, request)?;
-        let api_key = self.api_key()?;
         info!(
             "Responses streaming request to {url}, model={}, dialect={dialect:?}",
             request.model
@@ -3315,11 +3340,10 @@ impl OpenAiProvider {
                 transport
                     .client()
                     .post(&url)
-                    .header("Authorization", format!("Bearer {api_key}"))
                     .header("Content-Type", "application/json")
                     .body(body_bytes),
                 Some(request),
-            ),
+            )?,
             super::request_timeout::for_model(&self.config, &request.model, DEFAULT_TIMEOUT_SECS),
             "Responses streaming request",
         )
@@ -3395,7 +3419,11 @@ impl LlmProvider for OpenAiProvider {
     }
 
     fn name(&self) -> &str {
-        "openai"
+        if self.config.provider_type == ProviderType::Strata {
+            "strata"
+        } else {
+            "openai"
+        }
     }
 
     fn stream_max_retries(&self) -> Option<u32> {
@@ -3514,6 +3542,16 @@ impl LlmProvider for OpenAiProvider {
         &self,
         verified_model: Option<&str>,
     ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
+        if self.config.provider_type == ProviderType::Strata {
+            // A local server can switch its loaded model, vision reader or context in place.
+            let models = self.discover_model_entries().await.ok();
+            return Ok(Some(model_discovery::snapshot_from_models(
+                self,
+                models.as_deref(),
+                None,
+                verified_model,
+            )));
+        }
         if self.uses_native_openai_catalog() || self.uses_live_capability_catalog() {
             return Ok(Some(self.cached_catalog_snapshot(verified_model).await));
         }
@@ -3620,7 +3658,6 @@ impl LlmProvider for OpenAiProvider {
             request
         };
         let url = format!("{}/chat/completions", self.base_url());
-        let api_key = self.api_key()?;
         let body = build_request_body_with_config(request, false, Some(&self.config));
         let body_bytes = self.wire_body(&body, request)?;
 
@@ -3629,11 +3666,10 @@ impl LlmProvider for OpenAiProvider {
                 transport
                     .client()
                     .post(&url)
-                    .header("Authorization", format!("Bearer {api_key}"))
                     .header("Content-Type", "application/json")
                     .body(body_bytes),
                 Some(request),
-            ),
+            )?,
             super::request_timeout::for_model(&self.config, &request.model, DEFAULT_TIMEOUT_SECS),
         )
         .send()
@@ -3912,7 +3948,6 @@ impl LlmProvider for OpenAiProvider {
         }
 
         let url = format!("{}/chat/completions", self.base_url());
-        let api_key = self.api_key()?;
         let body = build_request_body_with_config(request, true, Some(&self.config));
         let body_bytes = self.wire_body(&body, request)?;
 
@@ -3924,11 +3959,10 @@ impl LlmProvider for OpenAiProvider {
                 transport
                     .client()
                     .post(&url)
-                    .header("Authorization", format!("Bearer {api_key}"))
                     .header("Content-Type", "application/json")
                     .body(body_bytes),
                 Some(request),
-            ),
+            )?,
             super::request_timeout::for_model(&self.config, &request.model, DEFAULT_TIMEOUT_SECS),
             "OpenAI stream request",
         )
@@ -6033,6 +6067,43 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    #[ignore = "requires a running Strata server at NEXA_STRATA_BASE_URL"]
+    async fn strata_live_server_discovers_and_chats_in_both_modes() {
+        let endpoint = std::env::var("NEXA_STRATA_BASE_URL").unwrap();
+        let mut config = endpoint_config(ProviderType::Strata, &endpoint);
+        config.api_key = std::env::var("NEXA_STRATA_API_KEY").ok();
+        let provider = crate::llm::create_provider(config).unwrap();
+        let snapshot = provider
+            .discover_picker_catalog(None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(snapshot.live_discovery_succeeded);
+        let model = snapshot
+            .descriptors
+            .first()
+            .expect("Strata must serve a chat model");
+        assert!(model.limits.context_tokens.is_some_and(|n| n > 0));
+        let request = endpoint_reasoning_request(&model.id);
+        let response = provider.complete(&request).await.unwrap();
+        assert!(!response.content.is_empty());
+        let mut stream = provider.stream_events(&request).await.unwrap();
+        let mut text = String::new();
+        let mut finished = false;
+        while let Some(event) = stream.next().await {
+            match event {
+                ProviderStreamEvent::Chunk { chunk } => {
+                    text.push_str(&chunk.delta);
+                    finished |= chunk.finish_reason.is_some();
+                }
+                ProviderStreamEvent::ReplayState { .. } => {}
+                event => panic!("unexpected event: {event:?}"),
+            }
+        }
+        assert!(finished && !text.is_empty());
+    }
+
     fn cacheable_message(
         role: Role,
         content: impl Into<String>,
@@ -7544,6 +7615,39 @@ data: [DONE]
                 .await;
             assert!(matches!(result, Err(CoreError::Cancelled(_))));
             server.await.unwrap();
+        }
+    }
+
+    #[test]
+    fn openai_client_computer_action_never_becomes_hosted_execution_or_replay() {
+        let dialect = super::super::native_search::NativeSearchDialect::OpenAiResponses;
+        let capability = generic_responses_capability(dialect);
+        let item = serde_json::json!({
+            "type":"computer_call", "id":"item", "call_id":"call",
+            "status":"completed","actions":[{"type":"click","x":100,"y":200,"button":"left"}]
+        });
+        let response = serde_json::json!({"status":"completed", "output":[item]});
+        let unsupported = |error: CoreError| {
+            assert!(
+                matches!(error, CoreError::Llm(message) if message.contains("undeclared client computer action"))
+            );
+        };
+        unsupported(parse_responses_completion(response.clone(), dialect, capability).unwrap_err());
+        for event in [
+            serde_json::json!({"type":"response.output_item.added","item":item}),
+            serde_json::json!({"type":"response.output_item.done","item":item}),
+            serde_json::json!({"type":"response.computer_call.completed","item_id":"item"}),
+            serde_json::json!({"type":"response.completed","response":response}),
+        ] {
+            unsupported(
+                project_responses_stream_event(
+                    event,
+                    &mut ResponsesAssembler::default(),
+                    dialect,
+                    capability,
+                )
+                .unwrap_err(),
+            );
         }
     }
 

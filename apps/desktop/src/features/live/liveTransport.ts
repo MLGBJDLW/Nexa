@@ -4,19 +4,23 @@ export type LivePhase = 'connecting' | 'listening' | 'analyzing' | 'stopping' | 
 export interface LiveEntry { id: string; role: string; text: string; atMs: number; complete: boolean }
 export interface LiveMetrics { framesReceived: number; framesSubmitted: number; framesReplaced: number; audioMs: number; lastResponseMs: number | null; omittedEntries: number }
 export interface LiveSnapshot {
+  voiceConversation?: boolean;
   id: string; mode: LiveProtocol | 'incremental'; model: string; phase: LivePhase;
   sampleRate: number; startedAt: string; sequence: number; entries: LiveEntry[];
   metrics: LiveMetrics; error: string | null;
 }
 export interface LiveRecord { snapshot: LiveSnapshot; summary: string | null }
-export interface LiveConnection { id: string; name: string; model: string; isDefault: boolean; nativeProtocols: LiveProtocol[]; vision: 'supported' | 'unsupported' | 'unknown' }
+export interface LiveConnection { id: string; name: string; model: string; isDefault: boolean; nativeProtocols: LiveProtocol[]; voiceConversation?: boolean; vision: 'supported' | 'unsupported' | 'unknown' }
 export interface StartLiveRequest {
+  voiceConversation?: boolean;
   modelSelection?: TurnModelSelection | null;
   connectionId: string; protocol: LiveProtocol | null; nativeModel: string | null; nativeEndpoint: string | null;
   microphone: boolean; images: boolean; purpose: string; intervalSeconds: number;
 }
 export interface LiveRecordRef { id: string; startedAt: string; model: string }
 export type LiveEvent = { sessionId: string; sequence: number } & (
+  { type: 'outputAudio'; itemId: string; contentIndex: number; data: string } |
+  { type: 'playbackInterrupted' } |
   { type: 'state'; phase: LivePhase; error: string | null } |
   { type: 'entry'; entry: LiveEntry } | { type: 'metrics'; metrics: LiveMetrics }
 );
@@ -34,12 +38,14 @@ export interface LiveTransport {
   snapshot(sessionId: string): Promise<LiveSnapshot>;
   frame(sessionId: string, mimeType: string, data: string): Promise<void>;
   audio(sessionId: string, data: Uint8Array): Promise<void>;
+  truncatePlayback?(sessionId: string, position: PlaybackPosition): Promise<void>;
   stop(sessionId: string): Promise<LiveSnapshot>;
   summarize(sessionId: string, connectionId: string, modelSelection?: TurnModelSelection | null): Promise<LiveRecord>;
   list(): Promise<LiveRecordRef[]>;
   load(sessionId: string): Promise<LiveRecord>;
   subscribe(listener: (event: LiveEvent) => void): Promise<() => void>;
 }
+export interface PlaybackPosition { itemId: string; contentIndex: number; audioEndMs: number; playbackOverrun?: boolean }
 export const liveEnded = (phase: LivePhase) => phase === 'stopped' || phase === 'error';
 export function encodeLiveAudio(data: Uint8Array): string {
   let binary = '';
@@ -51,6 +57,7 @@ export function applyLiveEvent(snapshot: LiveSnapshot, event: LiveEvent): LiveSn
   const next = { ...snapshot, sequence: event.sequence };
   if (event.type === 'state') return { ...next, phase: event.phase, error: event.error };
   if (event.type === 'metrics') return { ...next, metrics: event.metrics };
+  if (event.type !== 'entry') return next;
   const entries = [...snapshot.entries];
   const index = entries.findIndex(entry => entry.id === event.entry.id);
   if (index < 0) entries.push(event.entry); else entries[index] = event.entry;

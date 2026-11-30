@@ -1,4 +1,9 @@
 {
+  "playbackOverrun": "O áudio chegou mais rápido do que pôde ser reproduzido e uma resposta foi ouvida apenas em parte. Você pode continuar falando. A transcrição pode incluir palavras que você não ouviu.",
+  "replies": "Respostas",
+  "voiceConversation": "Conversa por voz",
+  "voiceConversationHint": "Fale com o modelo e ouça a resposta. Volte a falar para interromper.",
+  "speaking": "Falando",
   "title": "Observação em direto",
   "subtitle": "Ouça, observe e registe os acontecimentos à medida que ocorrem.",
   "setup": "Captura e modelos",

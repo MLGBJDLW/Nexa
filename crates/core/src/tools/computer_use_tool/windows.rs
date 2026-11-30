@@ -1,14 +1,13 @@
 use super::{permits_semantic_click, ControlDelivery};
 use crate::browser_runtime::absolute_pointer_input;
 use std::ffi::c_void;
-use std::io::Cursor;
 #[cfg(test)]
 use std::sync::mpsc;
 use std::sync::OnceLock;
 use std::thread;
 use std::time::Instant;
 
-use image::{imageops::FilterType, DynamicImage, ImageFormat, RgbaImage};
+use image::{imageops::FilterType, DynamicImage, RgbaImage};
 use windows::core::{Interface, BSTR, PWSTR};
 use windows::Win32::{
     Foundation::{CloseHandle, FILETIME, HWND, RECT},
@@ -48,14 +47,14 @@ use windows::Win32::{
             UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
         },
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, IsWindowEnabled, SendInput, VkKeyScanW, INPUT, INPUT_0,
-            INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-            KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-            MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
-            MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
-            VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_LBUTTON,
-            VK_LEFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_NEXT, VK_PRIOR, VK_RBUTTON, VK_RETURN,
-            VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+            GetAsyncKeyState, GetKeyboardLayout, IsWindowEnabled, SendInput, VkKeyScanExW, HKL,
+            INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+            KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+            MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+            MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+            MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
+            VK_ESCAPE, VK_F1, VK_HOME, VK_LBUTTON, VK_LEFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_NEXT,
+            VK_PRIOR, VK_RBUTTON, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
         },
         WindowsAndMessaging::{
             GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow,
@@ -69,17 +68,25 @@ use windows_capture::window::Window;
 
 #[path = "windows/capture.rs"]
 mod capture;
+#[path = "windows/frame.rs"]
+mod frame;
+use frame::{
+    annotate_elements, annotate_pixels, capture_model_pixels, encode_png, model_pixels,
+    resized_png, WindowPixels,
+};
 #[path = "windows/menus.rs"]
 mod menus;
+#[cfg(test)]
+use super::{screenshot_guard, screenshot_signature};
 use capture::capture_rgba;
 
 use super::{
-    before_control_commit, before_control_commit_as, screenshot_difference, screenshot_guard,
-    screenshot_guard_patch_matches, screenshot_signature, screenshot_signatures_match, CaptureMode,
-    CaptureOptions, CapturedWindow, ControlAction, ControlArgs, ControlCommitTracker,
-    ControlFailure, ControlOutcome, CoordinateSpace, CoreError, ElementBounds, ModalHandoff,
-    ObservedWindow, PreCommitFailureKind, TextRangeEvidence, TextRangeKind, UiElementSnapshot,
-    UiElementState, UiElementValue, VisualVerification, WindowSnapshot,
+    before_control_commit, before_control_commit_as, screenshot_difference,
+    screenshot_guard_patch_matches, screenshot_signatures_match, CaptureMode, CaptureOptions,
+    CapturedWindow, ControlAction, ControlArgs, ControlCommitTracker, ControlFailure,
+    ControlOutcome, CoordinateSpace, CoreError, ElementBounds, ModalHandoff, ObservedWindow,
+    PreCommitFailureKind, TextRangeEvidence, TextRangeKind, UiElementSnapshot, UiElementState,
+    UiElementValue, VisualVerification, WindowSnapshot,
 };
 
 // Coordinate-bearing screenshots must already fit the same pixel envelope
@@ -644,37 +651,6 @@ pub(super) fn capture_user_share_window(source_id: &str) -> Result<String, CoreE
         )
         .map_err(|error| platform_error("encode shared window frame", error))?;
     Ok(base64::engine::general_purpose::STANDARD.encode(encoded))
-}
-
-fn resized_png(image: RgbaImage) -> Result<(Vec<u8>, u32, u32, u32, u32), CoreError> {
-    let native_width = image.width();
-    let native_height = image.height();
-    let longest = native_width.max(native_height);
-    let (image_width, image_height, image) = if longest > MAX_CAPTURE_EDGE {
-        let scale = MAX_CAPTURE_EDGE as f64 / longest as f64;
-        let width = ((native_width as f64 * scale).round() as u32).max(1);
-        let height = ((native_height as f64 * scale).round() as u32).max(1);
-        (
-            width,
-            height,
-            image::imageops::resize(&image, width, height, FilterType::Triangle),
-        )
-    } else {
-        (native_width, native_height, image)
-    };
-    let mut png = Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(image)
-        .write_to(&mut png, ImageFormat::Png)
-        .map_err(|error| platform_error("encode window screenshot", error))?;
-    let png = png.into_inner();
-    if png.len() > MAX_SCREENSHOT_PNG_BYTES {
-        return Err(invalid(format!(
-            "Encoded screenshot is {} bytes, exceeding the {} byte limit.",
-            png.len(),
-            MAX_SCREENSHOT_PNG_BYTES
-        )));
-    }
-    Ok((png, image_width, image_height, native_width, native_height))
 }
 
 fn same_capture_surface(left: &WindowSnapshot, right: &WindowSnapshot) -> bool {
@@ -1261,124 +1237,37 @@ fn collect_elements(
     ))
 }
 
-fn glyph_rows(character: char) -> Option<[u8; 7]> {
-    match character {
-        'E' => Some([
-            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
-        ]),
-        'e' => Some([
-            0b00000, 0b00000, 0b01110, 0b10001, 0b11111, 0b10000, 0b01111,
-        ]),
-        '0' => Some([
-            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
-        ]),
-        '1' => Some([
-            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
-        ]),
-        '2' => Some([
-            0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
-        ]),
-        '3' => Some([
-            0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
-        ]),
-        '4' => Some([
-            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
-        ]),
-        '5' => Some([
-            0b11111, 0b10000, 0b10000, 0b11110, 0b00001, 0b00001, 0b11110,
-        ]),
-        '6' => Some([
-            0b01110, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
-        ]),
-        '7' => Some([
-            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
-        ]),
-        '8' => Some([
-            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
-        ]),
-        '9' => Some([
-            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110,
-        ]),
-        _ => None,
-    }
-}
-
-fn annotate_elements(png: &[u8], elements: &[UiElementSnapshot]) -> Result<Vec<u8>, CoreError> {
-    let mut image = image::load_from_memory(png)
-        .map_err(|error| platform_error("decode screenshot for set-of-marks", error))?
-        .to_rgba8();
-    let width = image.width();
-    let height = image.height();
-    let outline = image::Rgba([0, 235, 150, 255]);
-    let label_background = image::Rgba([12, 20, 28, 235]);
-    let label_foreground = image::Rgba([255, 255, 255, 255]);
-    for element in elements.iter().filter(|element| element.interactive) {
-        let left = element.bounds.x.max(0) as u32;
-        let top = element.bounds.y.max(0) as u32;
-        let right = left
-            .saturating_add(element.bounds.width.saturating_sub(1))
-            .min(width.saturating_sub(1));
-        let bottom = top
-            .saturating_add(element.bounds.height.saturating_sub(1))
-            .min(height.saturating_sub(1));
-        for thickness in 0..2_u32 {
-            let x0 = left.saturating_add(thickness).min(right);
-            let y0 = top.saturating_add(thickness).min(bottom);
-            let x1 = right.saturating_sub(thickness).max(x0);
-            let y1 = bottom.saturating_sub(thickness).max(y0);
-            for x in x0..=x1 {
-                image.put_pixel(x, y0, outline);
-                image.put_pixel(x, y1, outline);
-            }
-            for y in y0..=y1 {
-                image.put_pixel(x0, y, outline);
-                image.put_pixel(x1, y, outline);
-            }
-        }
-        let label = element.id.clone();
-        let label_width = (label.chars().count() as u32 * 12 + 4).min(width);
-        let label_height = 18_u32.min(height);
-        let label_left = left.min(width.saturating_sub(label_width));
-        let label_top = top.saturating_sub(label_height);
-        for y in label_top..label_top.saturating_add(label_height).min(height) {
-            for x in label_left..label_left.saturating_add(label_width).min(width) {
-                image.put_pixel(x, y, label_background);
-            }
-        }
-        for (character_index, character) in label.chars().enumerate() {
-            let Some(rows) = glyph_rows(character) else {
-                continue;
-            };
-            for (row_index, row) in rows.iter().enumerate() {
-                for column in 0..5_u32 {
-                    if row & (1 << (4 - column)) == 0 {
-                        continue;
-                    }
-                    for dy in 0..2_u32 {
-                        for dx in 0..2_u32 {
-                            let x = label_left + 2 + character_index as u32 * 12 + column * 2 + dx;
-                            let y = label_top + 2 + row_index as u32 * 2 + dy;
-                            if x < width && y < height {
-                                image.put_pixel(x, y, label_foreground);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let mut annotated = Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(image)
-        .write_to(&mut annotated, ImageFormat::Png)
-        .map_err(|error| platform_error("encode set-of-marks screenshot", error))?;
-    Ok(annotated.into_inner())
-}
-
 pub(super) fn capture_window(
     expected: &WindowSnapshot,
     options: CaptureOptions,
 ) -> Result<CapturedWindow, CoreError> {
-    let mut capture = capture_window_with_elements(expected, options, collect_elements)?;
+    let _capture_scope = options
+        .include_elements
+        .then(|| capture::ActionScope::enter(expected));
+    observe_window_pixels(
+        capture_model_pixels(expected, options.detail_region)?,
+        options,
+    )
+}
+
+pub(super) fn capture_for_wait(
+    expected: &WindowSnapshot,
+    options: CaptureOptions,
+    baseline: Option<super::WaitBaseline>,
+) -> Result<Option<CapturedWindow>, CoreError> {
+    let pixels = capture_model_pixels(expected, options.detail_region)?;
+    if baseline.is_some_and(|baseline| baseline.can_discard(&super::frame_signature(&pixels.image)))
+    {
+        return Ok(None);
+    }
+    observe_window_pixels(pixels, options).map(Some)
+}
+
+fn observe_window_pixels(
+    pixels: WindowPixels,
+    options: CaptureOptions,
+) -> Result<CapturedWindow, CoreError> {
+    let mut capture = capture_elements_for_pixels(pixels, options, collect_elements)?;
     if options.include_elements {
         menus::observe(&mut capture, options)?;
         if capture.snapshot.modal_owner.is_some() {
@@ -1398,31 +1287,37 @@ fn capture_window_with_elements(
         CaptureOptions,
     ) -> Result<(Vec<UiElementSnapshot>, bool), CoreError>,
 ) -> Result<CapturedWindow, CoreError> {
+    capture_elements_for_pixels(
+        capture_model_pixels(expected, options.detail_region)?,
+        options,
+        collect,
+    )
+}
+
+fn capture_elements_for_pixels(
+    pixels: WindowPixels,
+    options: CaptureOptions,
+    collect: impl FnOnce(
+        &WindowSnapshot,
+        u32,
+        u32,
+        CaptureOptions,
+    ) -> Result<(Vec<UiElementSnapshot>, bool), CoreError>,
+) -> Result<CapturedWindow, CoreError> {
     let _physical_pixels = PhysicalPixels::enter()?;
-    // Stamp the beginning, not completion: an older in-flight capture must
-    // not become fresh evidence merely because its provider returned late.
-    let started_at = Instant::now();
-    let observation_captured_at_ms = observation_time_ms();
-    let (window, current) = current_window_for_access(expected, true)?;
-    let modal_owner = observed_modal_owner(&current);
-    if current.minimized {
-        return Err(invalid(format!(
-            "Window {} is minimized. Focus or restore it before capture.",
-            current.id
-        )));
-    }
-    let frame = capture_rgba(window, &current)?;
-    let capture_backend = frame.backend;
-    let image = frame.image;
-    let post_capture = current_window_for_access(&current, true)?.1;
-    capture::ensure_visible(&post_capture)?;
-    if !same_capture_surface(&current, &post_capture) {
-        return Err(invalid(
-            "Target identity, title, or geometry changed during screenshot capture. Capture again.",
-        ));
-    }
-    let (png, image_width, image_height, native_image_width, native_image_height) =
-        resized_png(image)?;
+    let WindowPixels {
+        started_at,
+        captured_at_ms: observation_captured_at_ms,
+        detail,
+        snapshot: post_capture,
+        image,
+        native_dimensions: (native_image_width, native_image_height),
+        backend: capture_backend,
+    } = pixels;
+    let modal_owner = post_capture.modal_owner.clone();
+    let (image_width, image_height) = image.dimensions();
+    let signature = super::frame_signature(&image);
+    let guard = super::frame_guard(&image);
     let (mut elements, truncated, mut semantic_error) = if options.include_elements {
         match collect(&post_capture, image_width, image_height, options) {
             Ok((elements, truncated)) => (elements, truncated, None),
@@ -1447,26 +1342,12 @@ fn capture_window_with_elements(
             ));
         }
         let verification_image = capture_rgba(verification_window, &verification_snapshot)?.image;
-        let (verification_png, verification_width, verification_height, _, _) =
-            resized_png(verification_image)?;
-        let consistent = verification_width == image_width
-            && verification_height == image_height
-            && screenshot_signature(&png)
-                .zip(screenshot_signature(&verification_png))
-                .is_some_and(|(before, after)| screenshot_signatures_match(&before, &after));
+        let verification = model_pixels(verification_image);
+        let consistent = verification.dimensions() == image.dimensions()
+            && screenshot_signatures_match(&signature, &super::frame_signature(&verification));
         if !consistent {
-            if !final_snapshot.observation_only {
-                return Err(invalid(
-                    "Window pixels changed while collecting UI semantics. Capture again to avoid a mixed observation.",
-                ));
-            }
-            // The host may stream its own tool progress during observation.
-            // Its pixels remain useful evidence, but mismatched element IDs
-            // must not describe that frame. Host input is always prohibited.
             elements.clear();
-            semantic_error = Some(
-                "Window pixels changed while collecting UI semantics. Returned the read-only host screenshot without element mappings.".into(),
-            );
+            semantic_error = Some("Window pixels changed while collecting UI semantics. Element mappings were withheld; observe again for current controls.".into());
         }
     }
     if !modal_owner_matches(
@@ -1477,22 +1358,26 @@ fn capture_window_with_elements(
             "The modal owner relationship changed during capture. Observe again.",
         ));
     }
-    if current.input_epoch != super::super::computer_input::window_epoch(current.id) {
+    if post_capture.input_epoch != super::super::computer_input::window_epoch(post_capture.id) {
         elements.clear();
         semantic_error = Some("The target changed during capture. Pixels remain read-only evidence; capture again before input. Element mappings were withheld.".into());
     }
-    final_snapshot.input_epoch = current.input_epoch;
+    final_snapshot.input_epoch = post_capture.input_epoch;
     final_snapshot.modal_owner = modal_owner;
     let annotated_png = if options.mode == CaptureMode::SetOfMarks {
-        Some(annotate_elements(&png, &elements)?)
+        Some(annotate_pixels(image.clone(), &elements)?)
     } else {
         None
     };
+    let png = encode_png(&image)?;
     Ok(CapturedWindow {
+        detail,
         menu_images: Vec::new(),
         started_at,
         snapshot: final_snapshot,
         png,
+        signature,
+        guard,
         capture_backend,
         image_width,
         image_height,
@@ -2033,7 +1918,7 @@ fn native_checkbox_toggle(
     Ok(())
 }
 
-fn ensure_focused_target_is_not_password(window: &WindowSnapshot) -> Result<(), CoreError> {
+fn ensure_safe_keyboard_focus(window: &WindowSnapshot, key_tip: bool) -> Result<(), CoreError> {
     let _apartment = ComApartment::initialize().map_err(|error| {
         invalid(format!(
             "Cannot verify the focused element's password state: {error}"
@@ -2067,6 +1952,13 @@ fn ensure_focused_target_is_not_password(window: &WindowSnapshot) -> Result<(), 
             )
         })?;
     }
+    if key_tip {
+        let role = unsafe { focused.CurrentControlType() }
+            .map_err(|e| platform_error("verify shortcut focus", e))?;
+        if role == UIA_EditControlTypeId || role == UIA_DocumentControlTypeId {
+            return Err(invalid("KeyTip input stopped because keyboard focus is in an editable document or field. Observe again."));
+        }
+    }
     let password = unsafe { focused.CurrentIsPassword() }.map_err(|error| {
         invalid(format!(
             "Cannot verify the focused element's password state: {error}"
@@ -2087,18 +1979,31 @@ fn hwnd(window_id: u64) -> HWND {
 fn focus_window(
     window: &WindowSnapshot,
     commit_tracker: &ControlCommitTracker,
+    requested_focus: bool,
 ) -> Result<(), CoreError> {
+    let before_focus = || {
+        if requested_focus {
+            commit_tracker.mark()
+        } else {
+            commit_tracker.check_input_target()
+        }
+    };
+    let confirm_focus = || {
+        if requested_focus {
+            commit_tracker.interaction.confirm_input_sent();
+        }
+    };
     let handle = hwnd(window.id);
     unsafe {
         if !IsWindow(Some(handle)).as_bool() {
             return Err(invalid(format!("Window {} is no longer valid.", window.id)));
         }
         if IsIconic(handle).as_bool() {
-            commit_tracker.mark()?;
+            before_focus()?;
             let _ = ShowWindow(handle, SW_RESTORE);
             thread::sleep(INPUT_SETTLE);
             if !IsIconic(handle).as_bool() {
-                commit_tracker.interaction.confirm_input_sent();
+                confirm_focus();
             } else {
                 return Err(invalid(
                     "Window restoration was not confirmed; observe before retrying.",
@@ -2106,17 +2011,17 @@ fn focus_window(
             }
         }
         if GetForegroundWindow() != handle {
-            commit_tracker.mark()?;
+            before_focus()?;
             if !SetForegroundWindow(handle).as_bool() {
                 return Err(invalid(format!(
                     "Windows refused to focus window {}. Bring it to the foreground and retry.",
                     window.id
                 )));
             }
-            commit_tracker.interaction.confirm_input_sent();
+            confirm_focus();
+            thread::sleep(INPUT_SETTLE);
         }
     }
-    thread::sleep(INPUT_SETTLE);
     if unsafe { GetForegroundWindow() } != handle {
         return Err(invalid(format!(
             "Window {} did not become foreground; no input was sent.",
@@ -2142,27 +2047,56 @@ fn ensure_target_foreground(window: &WindowSnapshot) -> Result<(), CoreError> {
     Ok(())
 }
 
+fn observed_keyboard_focus(observed: &ObservedWindow) -> Option<&UiElementSnapshot> {
+    let mut focused = observed.elements.iter().filter(|element| {
+        element.focused
+            && element.enabled
+            && !element.password
+            && element.menu_image.is_none()
+            && element.role != "window"
+            && element.role != "pane"
+    });
+    let target = focused.next()?;
+    focused.next().is_none().then_some(target)
+}
+
 fn ensure_observation_fresh_after_focus(
     observed: &ObservedWindow,
     window: &WindowSnapshot,
 ) -> Result<(), CoreError> {
+    if let Some(expected) = observed_keyboard_focus(observed) {
+        let (_, current) = current_window(window)?;
+        if !same_capture_surface(&current, &observed.snapshot) {
+            return Err(invalid(
+                "The approved keyboard window moved or changed identity.",
+            ));
+        }
+        let live = resolve_live_element(&current, observed, expected)?;
+        let focused = unsafe { live.automation.GetFocusedElement() }
+            .map_err(|e| platform_error("read keyboard focus", e))?;
+        if !unsafe { live.automation.CompareElements(&focused, &live.element) }
+            .map_err(|e| platform_error("compare keyboard target", e))?
+            .as_bool()
+        {
+            return Err(invalid(
+                "Keyboard focus moved away from the observed control. Observe the window again.",
+            ));
+        }
+        return ensure_target_foreground(&current);
+    }
     let expected_signature = observed
         .screenshot_signature
         .as_deref()
         .ok_or_else(|| invalid("Foreground input requires a captured-window observation."))?;
-    let capture = capture_window(window, CaptureOptions::pixels_only())?;
-    if capture.snapshot.title != observed.snapshot.title
-        || capture.snapshot.x != observed.snapshot.x
-        || capture.snapshot.y != observed.snapshot.y
-        || capture.snapshot.width != observed.snapshot.width
-        || capture.snapshot.height != observed.snapshot.height
-    {
+    let WindowPixels {
+        snapshot, image, ..
+    } = capture_model_pixels(window, None)?;
+    if !same_capture_surface(&snapshot, &observed.snapshot) {
         return Err(invalid(
             "Target geometry or title changed while acquiring focus. Re-observe before input.",
         ));
     }
-    let current_signature = screenshot_signature(&capture.png)
-        .ok_or_else(|| invalid("Could not verify the focused window screenshot."))?;
+    let current_signature = super::frame_signature(&image);
     if !screenshot_signatures_match(expected_signature, &current_signature) {
         return Err(invalid(
             "Target content changed while acquiring focus. No input was sent; re-observe the window.",
@@ -2179,9 +2113,13 @@ fn ensure_target_patch_fresh(
     let expected = observed.screenshot_guard.as_ref().ok_or_else(|| {
         invalid("Target-local freshness data is unavailable. Capture the window again.")
     })?;
-    let capture = capture_window(window, CaptureOptions::pixels_only())?;
-    let current = screenshot_guard(&capture.png)
-        .ok_or_else(|| invalid("Could not build target-local freshness evidence."))?;
+    let pixels = capture_model_pixels(window, None)?;
+    if !same_capture_surface(&pixels.snapshot, &observed.snapshot) {
+        return Err(invalid(
+            "The approved target window moved or changed identity. Observe it again.",
+        ));
+    }
+    let current = super::frame_guard(&pixels.image);
     let normalized_x = if window.width <= 1 {
         0.0
     } else {
@@ -2192,7 +2130,13 @@ fn ensure_target_patch_fresh(
     } else {
         (point.1 - window.y) as f64 / window.height.saturating_sub(1) as f64
     };
-    if !screenshot_guard_patch_matches(expected, &current, normalized_x, normalized_y) {
+    if !screenshot_guard_patch_matches(
+        expected,
+        &current,
+        normalized_x,
+        normalized_y,
+        !observed.snapshot.focused && pixels.snapshot.focused,
+    ) {
         return Err(invalid(
             "The approved target region changed since observation. Capture the window again before further input.",
         ));
@@ -2212,6 +2156,38 @@ fn record_input_dispatch(tracker: &ControlCommitTracker, dispatch: impl FnOnce()
 mod dispatch_tests {
     use super::*;
     use crate::observed_interaction::{InputDelivery, ObservedEvidence};
+
+    #[test]
+    fn partial_input_batches_release_only_nexas_accepted_presses() {
+        let pairs = [VK_CONTROL, VK_SHIFT, VK_MENU]
+            .map(|key| (virtual_key_input(key, false), virtual_key_input(key, true)));
+        for (accepted, expected) in [
+            (0, vec![]),
+            (1, vec![]),
+            (2, vec![VK_CONTROL]),
+            (3, vec![VK_SHIFT, VK_CONTROL]),
+            (4, vec![VK_MENU, VK_SHIFT, VK_CONTROL]),
+            (5, vec![VK_SHIFT, VK_CONTROL]),
+            (6, vec![VK_CONTROL]),
+        ] {
+            let mut first = true;
+            let mut released = Vec::new();
+            let result = dispatch_balanced_inputs(Some(INPUT::default()), &pairs, |batch| {
+                if first {
+                    first = false;
+                    return accepted;
+                }
+                for input in batch {
+                    let key = unsafe { input.Anonymous.ki };
+                    assert!(key.dwFlags.contains(KEYEVENTF_KEYUP));
+                    released.push(key.wVk);
+                }
+                batch.len()
+            });
+            assert!(result.is_err());
+            assert_eq!(released, expected);
+        }
+    }
 
     #[test]
     fn computer_partial_dispatch_survives_later_failure_and_zero_acceptance() {
@@ -2523,30 +2499,92 @@ fn ensure_mouse_button_not_physically_pressed(button: MouseButton) -> Result<(),
     Ok(())
 }
 
+// Press every input in order and release in reverse within one Windows batch.
+// SendInput reports the length of the accepted prefix. Recover only presses
+// Nexa actually delivered and did not already release.
+fn send_balanced_inputs(
+    prefix: Option<INPUT>,
+    pairs: &[(INPUT, INPUT)],
+    tracker: &ControlCommitTracker,
+) -> Result<(), CoreError> {
+    tracker.mark()?;
+    dispatch_balanced_inputs(prefix, pairs, |batch| {
+        send_input_tracked(batch, tracker) as usize
+    })
+}
+
+fn dispatch_balanced_inputs(
+    prefix: Option<INPUT>,
+    pairs: &[(INPUT, INPUT)],
+    mut dispatch: impl FnMut(&[INPUT]) -> usize,
+) -> Result<(), CoreError> {
+    let prefix_count = usize::from(prefix.is_some());
+    let inputs: Vec<_> = prefix
+        .into_iter()
+        .chain(pairs.iter().map(|(down, _)| *down))
+        .chain(pairs.iter().rev().map(|(_, up)| *up))
+        .collect();
+    let sent = dispatch(&inputs);
+    if sent == inputs.len() {
+        return Ok(());
+    }
+    let accepted = sent.saturating_sub(prefix_count);
+    let held = accepted
+        .min(pairs.len())
+        .saturating_sub(accepted.saturating_sub(pairs.len()));
+    let releases: Vec<_> = pairs[..held].iter().rev().map(|(_, up)| *up).collect();
+    let mut released = 0;
+    for _ in 0..2 {
+        if released == releases.len() {
+            break;
+        }
+        released += dispatch(&releases[released..]);
+    }
+    Err(invalid(format!("Windows accepted {sent} of {} input events. Released {released} of {held} remaining Nexa presses. Observe before retrying.", inputs.len())))
+}
+
+fn check_shortcut_conflicts(keys: &[VIRTUAL_KEY]) -> Result<(), CoreError> {
+    if [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+        .iter()
+        .chain(keys)
+        .any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0)
+    {
+        return Err(invalid(
+            "A shortcut key or modifier is physically held. Release it and observe again.",
+        ));
+    }
+    Ok(())
+}
+
 fn send_mouse_click(
     button: MouseButton,
     point: Option<(i32, i32)>,
+    modifiers: &[super::ClickModifier],
     tracker: &ControlCommitTracker,
 ) -> Result<(), CoreError> {
+    let keys: Vec<_> = modifiers
+        .iter()
+        .map(|key| match key {
+            super::ClickModifier::Shift => VK_SHIFT,
+            super::ClickModifier::Ctrl => VK_CONTROL,
+            super::ClickModifier::Alt => VK_MENU,
+        })
+        .collect();
+    let mut pairs: Vec<_> = keys
+        .iter()
+        .map(|key| {
+            (
+                virtual_key_input(*key, false),
+                virtual_key_input(*key, true),
+            )
+        })
+        .collect();
     let (down, up) = mouse_button_flags(button);
-    // Coordinates have no semantic identity to re-resolve after hovering. Keep
-    // pointer placement and the click in one ordered Windows input batch so
-    // our own hover styling cannot invalidate the observation between them.
-    let mut inputs = Vec::with_capacity(3);
-    if let Some(point) = point {
-        inputs.push(absolute_pointer_input(point)?);
-    }
-    inputs.extend([mouse_input(down, 0), mouse_input(up, 0)]);
-    let sent = send_input_tracked(&inputs, tracker) as usize;
-    if sent != inputs.len() {
-        let emergency = [mouse_input(up, 0)];
-        let released = send_input_tracked(&emergency, tracker);
-        return Err(CoreError::Internal(format!(
-            "Windows accepted {sent} of {} mouse-click events; emergency release accepted {released}. Mouse effect is uncertain.",
-            inputs.len()
-        )));
-    }
-    Ok(())
+    pairs.push((mouse_input(down, 0), mouse_input(up, 0)));
+    let motion = point.map(absolute_pointer_input).transpose()?;
+    check_shortcut_conflicts(&keys)?;
+    ensure_mouse_button_not_physically_pressed(button)?;
+    send_balanced_inputs(motion, &pairs, tracker)
 }
 
 fn send_mouse_button(
@@ -2593,7 +2631,11 @@ fn send_scroll_steps(
     Ok(())
 }
 
-fn named_key(value: &str) -> Result<VIRTUAL_KEY, CoreError> {
+fn named_key(
+    value: &str,
+    layout: HKL,
+    modifiers: &[VIRTUAL_KEY],
+) -> Result<VIRTUAL_KEY, CoreError> {
     let normalized = value.trim().to_ascii_lowercase();
     let key = match normalized.as_str() {
         "ctrl" | "control" => VK_CONTROL,
@@ -2621,25 +2663,31 @@ fn named_key(value: &str) -> Result<VIRTUAL_KEY, CoreError> {
             }
             VIRTUAL_KEY(VK_F1.0 + number - 1)
         }
-        "plus" => {
-            let mapped = unsafe { VkKeyScanW('+' as u16) };
-            if mapped == -1 {
-                return Err(invalid("Current keyboard layout cannot represent plus."));
-            }
-            VIRTUAL_KEY(mapped as u16 & 0x00ff)
+        value if value.len() == 1 && value.as_bytes()[0].is_ascii_alphanumeric() => {
+            VIRTUAL_KEY(value.as_bytes()[0].to_ascii_uppercase() as u16)
         }
         _ => {
-            let mut chars = value.chars();
+            let mut chars = if normalized == "plus" { "+" } else { value }.chars();
             let Some(character) = chars.next() else {
                 return Err(invalid("Key sequence contains an empty key."));
             };
             if chars.next().is_some() {
                 return Err(invalid(format!("Unsupported key name '{value}'.")));
             }
-            let mapped = unsafe { VkKeyScanW(character as u16) };
+            let mapped = unsafe { VkKeyScanExW(character as u16, layout) };
             if mapped == -1 {
                 return Err(invalid(format!(
-                    "Current keyboard layout cannot represent key '{value}'."
+                    "The target window's keyboard layout cannot represent key '{value}'."
+                )));
+            }
+            let required = (mapped as u16) >> 8;
+            if required & !7 != 0
+                || [(1, VK_SHIFT), (2, VK_CONTROL), (4, VK_MENU)]
+                    .iter()
+                    .any(|(flag, key)| required & flag != 0 && !modifiers.contains(key))
+            {
+                return Err(invalid(format!(
+                    "The target window's keyboard layout requires additional explicit modifiers for '{value}'."
                 )));
             }
             VIRTUAL_KEY(mapped as u16 & 0x00ff)
@@ -2683,49 +2731,74 @@ fn virtual_key_input(key: VIRTUAL_KEY, key_up: bool) -> INPUT {
     }
 }
 
-fn send_key_sequence(sequence: &str, tracker: &ControlCommitTracker) -> Result<(), CoreError> {
-    let parts: Vec<&str> = sequence
-        .split('+')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .collect();
-    if parts.is_empty() || parts.len() > 8 {
+fn shortcut_keys(sequence: &str, layout: HKL) -> Result<Vec<VIRTUAL_KEY>, CoreError> {
+    let mut keys = Vec::new();
+    for part in sequence.split('+') {
+        let key = named_key(part, layout, &keys)?;
+        if keys.contains(&key) {
+            return Err(invalid("A shortcut chord cannot press the same key twice."));
+        }
+        keys.push(key);
+    }
+    Ok(keys)
+}
+
+fn send_key_steps(
+    window: &WindowSnapshot,
+    args: &ControlArgs,
+    tracker: &ControlCommitTracker,
+) -> Result<(), CoreError> {
+    let thread_id = unsafe { GetWindowThreadProcessId(hwnd(window.id), None) };
+    if thread_id == 0 {
         return Err(invalid(
-            "key_sequence must contain between one and eight '+'-separated keys.",
+            "The target window disappeared before shortcut input.",
         ));
     }
-    let keys: Vec<VIRTUAL_KEY> = parts
+    let layout = unsafe { GetKeyboardLayout(thread_id) };
+    let steps: Vec<_> = args
+        .key_sequence
         .iter()
-        .map(|part| named_key(part))
-        .collect::<Result<_, _>>()?;
-    if keys
-        .iter()
-        .any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0)
-    {
-        return Err(invalid(
-            "A requested shortcut key is already physically pressed, indicating user takeover; no key input was sent.",
-        ));
-    }
-    let mut inputs = Vec::with_capacity(keys.len().saturating_mul(2));
-    for key in &keys {
-        inputs.push(virtual_key_input(*key, false));
-    }
-    for key in keys.iter().rev() {
-        inputs.push(virtual_key_input(*key, true));
-    }
-    let sent = send_input_tracked(&inputs, tracker) as usize;
-    if sent != inputs.len() {
-        let emergency_releases = keys
-            .iter()
-            .rev()
-            .map(|key| virtual_key_input(*key, true))
-            .collect::<Vec<_>>();
-        let released = send_input_tracked(&emergency_releases, tracker) as usize;
-        return Err(CoreError::Internal(format!(
-            "Windows accepted {sent} of {} shortcut events; emergency release accepted {released} of {}. Action effect is uncertain.",
-            inputs.len(),
-            emergency_releases.len()
-        )));
+        .chain(args.key_steps.iter().flatten())
+        .map(|step| {
+            Ok((
+                shortcut_keys(step, layout)?,
+                super::is_key_tip(step)
+                    .then(|| u16::from(step.trim().as_bytes()[0].to_ascii_uppercase())),
+            ))
+        })
+        .collect::<Result<_, CoreError>>()?;
+    for (index, (keys, key_tip)) in steps.iter().enumerate() {
+        if index > 0 {
+            thread::sleep(INPUT_SETTLE);
+        }
+        tracker.ensure_running()?;
+        ensure_target_foreground(window)?;
+        ensure_safe_keyboard_focus(window, key_tip.is_some())?;
+        if unsafe { GetKeyboardLayout(thread_id) } != layout {
+            return Err(invalid(
+                "The target keyboard layout changed between shortcut steps.",
+            ));
+        }
+        check_shortcut_conflicts(keys)?;
+        ensure_target_foreground(window)?;
+        // KeyTips are access characters. A composing IME can consume an
+        // ordinary virtual H/B before a WPF Ribbon receives its text event.
+        let pairs = if let Some(unit) = key_tip {
+            vec![(
+                unicode_key_input(*unit, false),
+                unicode_key_input(*unit, true),
+            )]
+        } else {
+            keys.iter()
+                .map(|key| {
+                    (
+                        virtual_key_input(*key, false),
+                        virtual_key_input(*key, true),
+                    )
+                })
+                .collect()
+        };
+        send_balanced_inputs(None, &pairs, tracker)?;
     }
     Ok(())
 }
@@ -2770,33 +2843,31 @@ fn text_input_operations(text: &str) -> Vec<TextInputOperation> {
     operations
 }
 
+fn unicode_key_input(unit: u16, key_up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: unit,
+                dwFlags: if key_up {
+                    KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                } else {
+                    KEYEVENTF_UNICODE
+                },
+                time: 0,
+                dwExtraInfo: 0x4E58_4132,
+            },
+        },
+    }
+}
+
 fn append_unicode_text_inputs(text: &str, inputs: &mut Vec<INPUT>) {
-    const NEXA_INPUT_MARKER: usize = 0x4E58_4132;
     for unit in text.encode_utf16() {
-        inputs.push(INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(0),
-                    wScan: unit,
-                    dwFlags: KEYEVENTF_UNICODE,
-                    time: 0,
-                    dwExtraInfo: NEXA_INPUT_MARKER,
-                },
-            },
-        });
-        inputs.push(INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(0),
-                    wScan: unit,
-                    dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                    time: 0,
-                    dwExtraInfo: NEXA_INPUT_MARKER,
-                },
-            },
-        });
+        inputs.extend([
+            unicode_key_input(unit, false),
+            unicode_key_input(unit, true),
+        ]);
     }
 }
 
@@ -2832,7 +2903,7 @@ fn type_text_checked(
             return Err(invalid("The semantic text target became a password field."));
         }
     } else {
-        ensure_focused_target_is_not_password(window)?;
+        ensure_safe_keyboard_focus(window, false)?;
     }
 
     let mut inputs = Vec::with_capacity(text.encode_utf16().count().saturating_mul(2));
@@ -2987,6 +3058,7 @@ pub(super) fn control_window(
     final_capture_options: CaptureOptions,
     commit_tracker: &ControlCommitTracker,
 ) -> Result<ControlOutcome, ControlFailure> {
+    let _capture_scope = capture::ActionScope::enter(&observed.snapshot);
     let window_epoch = super::super::computer_input::window_epoch(observed.snapshot.id);
     if window_epoch != observed.snapshot.input_epoch {
         return Err(ControlFailure::pre_commit_as(
@@ -3058,9 +3130,12 @@ pub(super) fn control_window(
         observed.screenshot_signature.as_ref(),
         pre_action_capture.as_ref(),
     ) {
-        let screenshot_changed = screenshot_signature(&capture.png)
-            .is_none_or(|signature| !screenshot_signatures_match(expected, &signature));
-        if screenshot_changed {
+        let screenshot_changed = !screenshot_signatures_match(expected, &capture.signature);
+        if screenshot_changed
+            && observed_keyboard_focus(observed).is_none()
+            && (action == ControlAction::Key
+                || (action == ControlAction::TypeText && args.element_id.is_none()))
+        {
             return Err(ControlFailure::pre_commit_as(
                 PreCommitFailureKind::ObservationStale,
                 invalid(
@@ -3076,7 +3151,7 @@ pub(super) fn control_window(
         .unwrap_or_else(|| "unavailable_before_restore".to_string());
     let pre_action_signature = pre_action_capture
         .as_ref()
-        .and_then(|capture| screenshot_signature(&capture.png));
+        .map(|capture| capture.signature.clone());
     let coordinate_space =
         before_control_commit(CoordinateSpace::parse(args.coordinate_space.as_deref()))?;
     let mut route = "global_input";
@@ -3144,7 +3219,7 @@ pub(super) fn control_window(
             route = "window_focus";
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
-                focus_window(&current, commit_tracker),
+                focus_window(&current, commit_tracker, true),
             )?;
             current = commit_tracker.result(current_window(&current))?.1;
             format!("Focused and restored window {}.", current.id)
@@ -3260,11 +3335,7 @@ pub(super) fn control_window(
         ControlAction::MoveMouse => {
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
-                focus_window(&current, commit_tracker),
-            )?;
-            commit_tracker.result_as(
-                PreCommitFailureKind::ObservationStale,
-                ensure_observation_fresh_after_focus(observed, &current),
+                focus_window(&current, commit_tracker, false),
             )?;
             let target = commit_tracker.result_as(
                 PreCommitFailureKind::CoordinateTransform,
@@ -3309,7 +3380,12 @@ pub(super) fn control_window(
         }
         ControlAction::Click if menu_item.is_some() => {
             let item = menu_item.expect("observed menu item");
-            menus::click(&current, item, commit_tracker)?;
+            menus::click(
+                &current,
+                item,
+                args.modifiers.as_deref().unwrap_or_default(),
+                commit_tracker,
+            )?;
             route = "menu_item_click";
             format!(
                 "Clicked menu item {} belonging to window {}.",
@@ -3319,11 +3395,7 @@ pub(super) fn control_window(
         ControlAction::Click => {
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
-                focus_window(&current, commit_tracker),
-            )?;
-            commit_tracker.result_as(
-                PreCommitFailureKind::ObservationStale,
-                ensure_observation_fresh_after_focus(observed, &current),
+                focus_window(&current, commit_tracker, false),
             )?;
             let target = commit_tracker.result_as(
                 PreCommitFailureKind::CoordinateTransform,
@@ -3413,10 +3485,10 @@ pub(super) fn control_window(
                     }
                     return Err(ControlFailure::effect_may_have_occurred(error));
                 }
-                commit_tracker.result(commit_tracker.mark())?;
                 commit_tracker.result(send_mouse_click(
                     button,
                     Some(target.point),
+                    args.modifiers.as_deref().unwrap_or_default(),
                     commit_tracker,
                 ))?;
                 if index + 1 < count {
@@ -3438,11 +3510,7 @@ pub(super) fn control_window(
         ControlAction::Drag => {
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
-                focus_window(&current, commit_tracker),
-            )?;
-            commit_tracker.result_as(
-                PreCommitFailureKind::ObservationStale,
-                ensure_observation_fresh_after_focus(observed, &current),
+                focus_window(&current, commit_tracker, false),
             )?;
             let from = commit_tracker.result_as(
                 PreCommitFailureKind::CoordinateTransform,
@@ -3511,11 +3579,7 @@ pub(super) fn control_window(
         ControlAction::Scroll => {
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
-                focus_window(&current, commit_tracker),
-            )?;
-            commit_tracker.result_as(
-                PreCommitFailureKind::ObservationStale,
-                ensure_observation_fresh_after_focus(observed, &current),
+                focus_window(&current, commit_tracker, false),
             )?;
             let target = commit_tracker.result_as(
                 PreCommitFailureKind::CoordinateTransform,
@@ -3609,12 +3673,19 @@ pub(super) fn control_window(
         ControlAction::TypeText => {
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
-                focus_window(&current, commit_tracker),
+                focus_window(&current, commit_tracker, false),
             )?;
-            commit_tracker.result_as(
-                PreCommitFailureKind::ObservationStale,
-                ensure_observation_fresh_after_focus(observed, &current),
-            )?;
+            if args.element_id.is_none() {
+                commit_tracker.result_as(
+                    PreCommitFailureKind::ObservationStale,
+                    ensure_observation_fresh_after_focus(observed, &current),
+                )?;
+            } else {
+                let (_, focused) = commit_tracker.result(current_window(&current))?;
+                if !same_capture_surface(&observed.snapshot, &focused) {
+                    return Err(commit_tracker.failure_as(PreCommitFailureKind::ObservationStale, invalid("The approved text target window moved or changed identity after focusing.")));
+                }
+            }
             commit_tracker.result_as(
                 PreCommitFailureKind::UserTakeover,
                 ensure_target_foreground(&current),
@@ -3649,7 +3720,7 @@ pub(super) fn control_window(
             };
             commit_tracker.result_as(
                 PreCommitFailureKind::Refused,
-                ensure_focused_target_is_not_password(&current),
+                ensure_safe_keyboard_focus(&current, false),
             )?;
             let text = args.text.as_deref().expect("validated text");
             commit_tracker.result(commit_tracker.mark())?;
@@ -3669,7 +3740,7 @@ pub(super) fn control_window(
         ControlAction::Key => {
             commit_tracker.result_as(
                 PreCommitFailureKind::FocusUnavailable,
-                focus_window(&current, commit_tracker),
+                focus_window(&current, commit_tracker, false),
             )?;
             commit_tracker.result_as(
                 PreCommitFailureKind::ObservationStale,
@@ -3679,16 +3750,7 @@ pub(super) fn control_window(
                 PreCommitFailureKind::UserTakeover,
                 ensure_target_foreground(&current),
             )?;
-            commit_tracker.result_as(
-                PreCommitFailureKind::Refused,
-                ensure_focused_target_is_not_password(&current),
-            )?;
-            let sequence = args
-                .key_sequence
-                .as_deref()
-                .expect("validated key_sequence");
-            commit_tracker.result(commit_tracker.mark())?;
-            commit_tracker.result(send_key_sequence(sequence, commit_tracker))?;
+            commit_tracker.result(send_key_steps(&current, args, commit_tracker))?;
             format!("Sent an approved key sequence to window {}.", current.id)
         }
     };
@@ -3703,7 +3765,7 @@ pub(super) fn control_window(
     let deadline = settle_started + POST_ACTION_STATE_BUDGET;
     let mut last_snapshot = current.clone();
     let mut latest_signature: Option<Vec<u8>> = None;
-    let mut previous_signature: Option<Vec<u8>> = None;
+    let mut settled_pixels = None;
     let mut stable_samples = 0_u8;
     let mut sampled_frames = 0_u16;
     let owner_became_disabled =
@@ -3719,21 +3781,19 @@ pub(super) fn control_window(
             thread::sleep(POST_ACTION_SAMPLE_INTERVAL);
             continue;
         }
-        if let Ok(capture) = capture_window(&last_snapshot, CaptureOptions::pixels_only()) {
+        if let Ok(pixels) = capture_model_pixels(&last_snapshot, None) {
             sampled_frames = sampled_frames.saturating_add(1);
-            last_snapshot = capture.snapshot;
-            if let Some(signature) = screenshot_signature(&capture.png) {
-                if previous_signature
-                    .as_deref()
-                    .is_some_and(|previous| screenshot_signatures_match(previous, &signature))
-                {
-                    stable_samples = stable_samples.saturating_add(1);
-                } else {
-                    stable_samples = 0;
-                }
-                previous_signature = Some(signature.clone());
-                latest_signature = Some(signature);
+            last_snapshot = pixels.snapshot.clone();
+            let signature = super::frame_signature(&pixels.image);
+            if latest_signature
+                .as_deref()
+                .is_some_and(|previous| screenshot_signatures_match(previous, &signature))
+            {
+                stable_samples = stable_samples.saturating_add(1);
+            } else {
+                stable_samples = 0;
             }
+            latest_signature = Some(signature);
             let materially_changed = pre_action_signature
                 .as_deref()
                 .zip(latest_signature.as_deref())
@@ -3741,6 +3801,7 @@ pub(super) fn control_window(
             if stable_samples >= 2
                 && (materially_changed || settle_started.elapsed() >= Duration::from_millis(200))
             {
+                settled_pixels = Some(pixels);
                 break;
             }
         }
@@ -3749,6 +3810,10 @@ pub(super) fn control_window(
 
     let final_capture = if owner_became_disabled() {
         None
+    } else if let Some(pixels) =
+        settled_pixels.filter(|_| final_capture_options.detail_region.is_none())
+    {
+        Some(observe_window_pixels(pixels, final_capture_options))
     } else {
         Some(capture_window(&last_snapshot, final_capture_options))
     };
@@ -3791,7 +3856,7 @@ pub(super) fn control_window(
     };
     let after_signature = capture
         .as_ref()
-        .and_then(|capture| screenshot_signature(&capture.png))
+        .map(|capture| capture.signature.clone())
         .or(latest_signature);
     let difference = pre_action_signature
         .as_deref()
@@ -3954,7 +4019,7 @@ $form.Controls.Add($button)
             thread::sleep(Duration::from_millis(50));
         };
         let setup = ControlCommitTracker::default();
-        focus_window(&target, &setup).unwrap();
+        focus_window(&target, &setup, true).unwrap();
         let (_, target) = current_window(&target).unwrap();
         let _pixels = PhysicalPixels::enter().unwrap();
         let mut point = windows::Win32::Foundation::POINT { x: 160, y: 90 };
@@ -4252,6 +4317,7 @@ $window.ShowDialog() | Out-Null
         );
         let deadline = Instant::now() + Duration::from_secs(12);
         let options = CaptureOptions {
+            detail_region: None,
             text_context: Some(TextRangeKind::Selection),
             include_elements: true,
             max_elements: 20,
@@ -4335,12 +4401,21 @@ $window.ShowDialog() | Out-Null
         assert_eq!(target.pid, std::process::id());
         assert!(target.observation_only);
         let options = CaptureOptions {
+            detail_region: Some(super::super::DetailRegion {
+                x: 5,
+                y: 5,
+                width: 55,
+                height: 35,
+            }),
             text_context: None,
             include_elements: true,
             max_elements: 120,
             mode: CaptureMode::SetOfMarks,
         };
         let stable = capture_window(&target, options).expect("same-process UIA capture");
+        let (_, detail) = stable.detail.as_ref().expect("native detail requested");
+        let detail = image::load_from_memory(detail).unwrap();
+        assert_eq!((detail.width(), detail.height()), (55, 35));
         assert!(
             stable.semantic_error.is_none(),
             "{:?}",
@@ -4391,12 +4466,12 @@ $window.ShowDialog() | Out-Null
                 Duration::from_secs(10),
                 Duration::from_millis(50),
                 options,
-                |window, options| {
+                |window, options, baseline| {
                     unsafe {
                         let _ = ShowWindow(patch, visibility.next().expect("unexpected capture"));
                         DwmFlush().unwrap();
                     }
-                    std::future::ready(capture_window(&window, options))
+                    std::future::ready(capture_for_wait(&window, options, baseline))
                 },
             ))
             .unwrap();

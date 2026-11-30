@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Nexa shares the screen content you select or approve with your configured model.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Nexa uses your microphone when you record a voice message or start a voice conversation.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Nexa uses your camera when you take a photo or share video in a live conversation.</string>
+</dict>
+</plist>

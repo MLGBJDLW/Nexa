@@ -5,6 +5,21 @@ const read = name => JSON.parse(readFileSync(new URL(`../../../shared/${name}.js
 const providers = read('provider-presets');
 const model = (provider, id) => providers.find(item => item.id === provider).models.find(item => item.id === id || item.aliases?.includes(id));
 
+test('Kimi Pro rolling routing and retirement notices stay scoped to their published endpoints', () => {
+  const kimi = model('openrouter', '~moonshotai/kimi-pro-latest');
+  assert.equal(kimi.recommended, false);
+  assert.deepEqual(kimi.inputModalities, ['text', 'image', 'video']);
+  assert.deepEqual(kimi.capabilities.reasoning.effortLevels, ['none', 'low', 'high', 'max']);
+  assert.equal(kimi.maxOutputTokens, 943718);
+  assert(kimi.supportedParameters.includes('parallel_tool_calls'));
+  assert(!model('openrouter', '~moonshotai/kimi-latest').supportedParameters.includes('parallel_tool_calls'));
+  assert.equal(model('moonshot', '~moonshotai/kimi-pro-latest'), undefined);
+  assert.equal(model('mistral', 'glm-5-2').status, 'removed');
+  assert.equal(model('siliconflow', 'tencent/Hy4-preview').deprecationDate, '2026-12-07');
+  assert.equal(model('google', 'gemini-3.1-flash-lite').replacementModelId, 'gemini-3.5-flash-lite');
+  assert.equal(model('openrouter', 'anthropic/claude-sonnet-4.5').status, 'deprecated');
+});
+
 test('November 6 routes retain endpoint capabilities and remove unavailable MiniMax choices', () => {
   const tiny = model('openrouter', 'inclusionai/ling-3.0-tiny');
   assert.equal(tiny.contextTokens, 262144);
@@ -296,7 +311,11 @@ test('routed aliases retain compatibility and new embedding routes use supported
     assert.equal(model('google', id).replacementModelId, replacement);
   }
   assert.equal(model('openrouter', 'unbiased/pareto').replacementModelId, undefined);
-  assert.equal(model('openrouter', '~unbiased/pareto-latest').deprecationDate, '2026-11-25');
+  const pareto = model('openrouter', '~unbiased/pareto-latest');
+  assert.equal(pareto.deprecationDate, undefined);
+  assert.equal(pareto.status, 'deprecated');
+  assert.equal(pareto.contextTokens, 262144);
+  assert.equal(pareto.supportsTools, false);
   const embeddings = read('embedding-provider-presets').find(row => row.id === 'openrouter').models;
   for (const [id, dimensions, context] of [
     ['liquid/lfm-2.5-embedding-350m:free', 1024, 512],

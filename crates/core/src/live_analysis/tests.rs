@@ -33,11 +33,11 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
         base_url: None,
     };
     assert_eq!(
-        openai.setup("Observe")["session"]["audio"]["input"]["format"]["rate"],
+        openai.setup("Observe", false)["session"]["audio"]["input"]["format"]["rate"],
         24000
     );
     assert!(!openai
-        .setup("Observe")
+        .setup("Observe", false)
         .to_string()
         .contains("private-test-key"));
     assert!(openai
@@ -57,14 +57,14 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
         base_url: None,
     };
     assert_eq!(google.protocol.default_model(), "gemini-3.8-live");
-    assert!(google.setup("Observe")["setup"]["generationConfig"]
+    assert!(google.setup("Observe", false)["setup"]["generationConfig"]
         .get("thinkingConfig")
         .is_none());
     assert_eq!(
-        google.setup("Observe")["setup"]["generationConfig"]["responseModalities"],
+        google.setup("Observe", false)["setup"]["generationConfig"]["responseModalities"],
         json!(["AUDIO"])
     );
-    assert!(google.setup("Observe")["setup"]
+    assert!(google.setup("Observe", false)["setup"]
         .get("outputAudioTranscription")
         .is_some());
     assert_eq!(
@@ -80,7 +80,7 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
         base_url: Some("wss://workspace.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime".into()),
     };
     assert_eq!(
-        qwen.setup("Observe")["session"]["modalities"],
+        qwen.setup("Observe", false)["session"]["modalities"],
         json!(["text"])
     );
     assert!(qwen
@@ -88,6 +88,10 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
         .unwrap()
         .headers()
         .contains_key("Authorization"));
+    let voice = qwen.setup("Converse", true);
+    assert_eq!(voice["session"]["modalities"], json!(["text", "audio"]));
+    assert_eq!(voice["session"]["turn_detection"]["type"], "server_vad");
+    assert_eq!(voice["session"]["output_audio_format"], "pcm16");
     let workspace = "https://workspace.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1";
     let socket = "wss://workspace.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime";
     assert_eq!(
@@ -134,11 +138,320 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
     );
 }
 
+#[test]
+fn duplex_decoders_preserve_qwen_hypotheses_and_gemini_turn_boundaries() {
+    use protocol::NativeEvent;
+    let mut decoder = protocol::Decoder::new(true);
+    let qwen = decoder.parse(NativeLiveProtocol::QwenRealtime, &json!({
+        "type":"conversation.item.input_audio_transcription.delta","item_id":"u","text":"turn ","stash":"left"
+    }));
+    assert!(
+        matches!(&qwen[..], [NativeEvent::Entry { text, append:false, .. }] if text == "turn left")
+    );
+    let gemini = NativeLiveProtocol::GeminiLive;
+    let output = decoder.parse(gemini, &json!({"serverContent":{
+        "outputTranscription":{"text":"hello"},
+        "modelTurn":{"parts":[{"thought":true,"text":"hidden"},{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAA="}}]}
+    }}));
+    assert!(output.iter().any(|e| matches!(e, NativeEvent::OutputAudio {item_id,data,..} if item_id == "assistant:0" && data == "AAA=")));
+    assert!(output
+        .iter()
+        .any(|e| matches!(e, NativeEvent::Entry {text,..} if text == "hello")));
+    let interrupted = decoder.parse(gemini, &json!({"serverContent":{"interrupted":true}}));
+    assert!(matches!(&interrupted[..], [NativeEvent::Interrupted]));
+    let end = decoder.parse(gemini, &json!({"serverContent":{"turnComplete":true}}));
+    assert!(end
+        .iter()
+        .any(|e| matches!(e, NativeEvent::Entry {id, complete:false,..} if id == "assistant:0")));
+    let next = decoder.parse(
+        gemini,
+        &json!({"serverContent":{"outputTranscription":{"text":"next"}}}),
+    );
+    assert!(next
+        .iter()
+        .any(|e| matches!(e, NativeEvent::Entry {id,..} if id == "assistant:1")));
+}
+
+#[tokio::test]
+async fn openai_voice_turns_use_vad_and_report_played_audio_without_saving_pcm() {
+    use tokio_tungstenite::tungstenite::Message;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let setup: Value =
+            serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(setup["session"]["output_modalities"], json!(["audio"]));
+        assert_eq!(
+            setup["session"]["audio"]["input"]["turn_detection"]["interrupt_response"],
+            true
+        );
+        socket
+            .send(Message::Text(
+                json!({"type":"session.updated"}).to_string().into(),
+            ))
+            .await
+            .unwrap();
+        let audio: Value =
+            serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(audio["type"], "input_audio_buffer.append");
+        for event in [
+            json!({"type":"input_audio_buffer.committed","item_id":"u"}),
+            json!({"type":"response.created","response":{"id":"r"}}),
+            json!({"type":"response.output_audio.delta","item_id":"a","content_index":0,"delta":"AQACAA=="}),
+            json!({"type":"input_audio_buffer.speech_started","item_id":"u2"}),
+            json!({"type":"response.output_audio.delta","item_id":"a","content_index":0,"delta":"AgADAA=="}),
+            json!({"type":"response.done","response":{"id":"r","status":"cancelled"}}),
+        ] {
+            socket
+                .send(Message::Text(event.to_string().into()))
+                .await
+                .unwrap();
+        }
+        let control: Value =
+            serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(
+            control,
+            json!({"type":"conversation.item.truncate","item_id":"a","content_index":0,"audio_end_ms":0})
+        );
+        for event in [
+            json!({"type":"response.created","response":{"id":"r2"}}),
+            json!({"type":"response.output_audio.delta","item_id":"long","content_index":1,"delta":"AwAEAA=="}),
+        ] {
+            socket
+                .send(Message::Text(event.to_string().into()))
+                .await
+                .unwrap();
+        }
+        let cancel: Value =
+            serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(cancel["type"], "response.cancel");
+        assert_eq!(cancel["response_id"], "r2");
+        let cutoff: Value =
+            serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(cutoff["type"], "conversation.item.truncate");
+        assert_eq!(cutoff["item_id"], "long");
+        assert_eq!(cutoff["content_index"], 1);
+        assert_eq!(cutoff["audio_end_ms"], 17);
+        for event in [
+            json!({"type":"response.output_audio.delta","item_id":"long","content_index":1,"delta":"BAAFAA=="}),
+            json!({"type":"response.done","response":{"id":"r2","status":"cancelled"}}),
+            json!({"type":"response.created","response":{"id":"r3"}}),
+            json!({"type":"response.output_audio.delta","item_id":"next","content_index":0,"delta":"BQAGAA=="}),
+            json!({"type":"response.done","response":{"id":"r3","status":"completed"}}),
+        ] {
+            socket
+                .send(Message::Text(event.to_string().into()))
+                .await
+                .unwrap();
+        }
+    });
+    let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+        .await
+        .unwrap();
+    let manager = LiveSessionManager::default();
+    let opened = manager
+        .start(
+            "phone",
+            LiveRoute::NativeSocket {
+                config: NativeLiveConfig {
+                    protocol: NativeLiveProtocol::OpenAiRealtime,
+                    model: "fixture".into(),
+                    api_key: "fixture".into(),
+                    base_url: None,
+                },
+                socket: Box::new(socket),
+            },
+            LiveOptions {
+                voice_conversation: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut events = manager.subscribe("phone", &opened.id).unwrap();
+    until(|| manager.input_state("phone", &opened.id).unwrap().1 == LivePhase::Listening).await;
+    manager.audio("phone", &opened.id, vec![0; 4800]).unwrap();
+    let mut chunks = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match events.recv().await.unwrap().kind {
+                LiveEventKind::OutputAudio { item_id, data, .. } => {
+                    chunks.push(data);
+                    if item_id == "long" {
+                        assert!(manager
+                            .playback_cutoff("other", &opened.id, item_id.clone(), 1, 17, true)
+                            .is_err());
+                        manager
+                            .playback_cutoff("phone", &opened.id, item_id, 1, 17, true)
+                            .unwrap();
+                    }
+                }
+                LiveEventKind::PlaybackInterrupted => {
+                    assert!(manager
+                        .truncate_playback("other", &opened.id, "a".into(), 0, 0)
+                        .is_err());
+                    manager
+                        .truncate_playback("phone", &opened.id, "a".into(), 0, 0)
+                        .unwrap();
+                }
+                LiveEventKind::State {
+                    phase: LivePhase::Listening,
+                    ..
+                } if chunks.len() == 3 => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(chunks, ["AQACAA==", "AwAEAA==", "BQAGAA=="]);
+    assert!(manager
+        .snapshot("phone", &opened.id)
+        .unwrap()
+        .entries
+        .iter()
+        .any(|entry| entry.id == "playback-overrun:long" && entry.role == "notice"));
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !serde_json::to_string(&manager.snapshot("phone", &opened.id).unwrap())
+            .unwrap()
+            .contains("AQACAA==")
+    );
+}
+
+#[tokio::test]
+async fn qwen_and_gemini_keep_listening_after_playback_falls_behind() {
+    use tokio_tungstenite::tungstenite::Message;
+    for protocol in [
+        NativeLiveProtocol::QwenRealtime,
+        NativeLiveProtocol::GeminiLive,
+    ] {
+        let gemini = protocol == NativeLiveProtocol::GeminiLive;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (socket, server) = tokio::join!(
+            tokio_tungstenite::connect_async(format!("ws://{address}")),
+            async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await }
+        );
+        let (mut send, mut receive) = server.unwrap().split();
+        let peer = tokio::spawn(async move {
+            let _setup = receive.next().await.unwrap().unwrap();
+            let ready = if gemini {
+                json!({"setupComplete":{}})
+            } else {
+                json!({"type":"session.updated"})
+            };
+            send.send(Message::Text(ready.to_string().into()))
+                .await
+                .unwrap();
+            let _mic = receive.next().await.unwrap().unwrap();
+            let audio = |item, pcm| {
+                if gemini {
+                    json!({"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":pcm}}]}}})
+                } else {
+                    json!({"type":"response.audio.delta","item_id":item,"delta":pcm})
+                }
+            };
+            let started = json!({"type":"response.created"});
+            if !gemini {
+                send.send(Message::Text(started.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            send.send(Message::Text(audio("long", "AQACAA==").to_string().into()))
+                .await
+                .unwrap();
+            if !gemini {
+                let cancel: Value =
+                    serde_json::from_str(receive.next().await.unwrap().unwrap().to_text().unwrap())
+                        .unwrap();
+                assert_eq!(cancel["type"], "response.cancel");
+            }
+            // Gemini automatic VAD remains open. Neither protocol accepts an OpenAI audio cutoff.
+            let mic: Value =
+                serde_json::from_str(receive.next().await.unwrap().unwrap().to_text().unwrap())
+                    .unwrap();
+            if gemini {
+                assert!(mic.pointer("/realtimeInput/audio/data").is_some());
+            } else {
+                assert_eq!(mic["type"], "input_audio_buffer.append");
+            }
+            let done = if gemini {
+                json!({"serverContent":{"turnComplete":true}})
+            } else {
+                json!({"type":"response.done"})
+            };
+            let mut events = vec![audio("long", "AgADAA=="), done];
+            if !gemini {
+                events.push(started);
+            }
+            events.push(audio("next", "AwAEAA=="));
+            for event in events {
+                send.send(Message::Text(event.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        });
+        let manager = LiveSessionManager::default();
+        let opened = manager
+            .start(
+                "phone",
+                LiveRoute::NativeSocket {
+                    config: NativeLiveConfig {
+                        protocol,
+                        model: "fixture".into(),
+                        api_key: "fixture".into(),
+                        base_url: None,
+                    },
+                    socket: Box::new(socket.unwrap().0),
+                },
+                LiveOptions {
+                    voice_conversation: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut events = manager.subscribe("phone", &opened.id).unwrap();
+        until(|| manager.input_state("phone", &opened.id).unwrap().1 == LivePhase::Listening).await;
+        manager.audio("phone", &opened.id, vec![0; 3200]).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let LiveEventKind::OutputAudio { item_id, data, .. } =
+                    events.recv().await.unwrap().kind
+                {
+                    if data == "AwAEAA==" {
+                        break;
+                    }
+                    assert_eq!(data, "AQACAA==");
+                    manager
+                        .playback_cutoff("phone", &opened.id, item_id, 0, 0, true)
+                        .unwrap();
+                    manager.audio("phone", &opened.id, vec![0; 3200]).unwrap();
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(manager
+            .snapshot("phone", &opened.id)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| entry.role == "notice" && entry.id.starts_with("playback-overrun:")));
+        peer.await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn live_records_preserve_summary_and_enforce_device_ownership() {
     let db = crate::db::Database::open_memory().unwrap();
     let record = LiveRecord {
         snapshot: LiveSnapshot {
+            voice_conversation: false,
             id: "record".into(),
             mode: LiveMode::Incremental,
             model: "qwen".into(),
@@ -391,6 +704,16 @@ async fn qwen_native_live_submits_audio_before_images_and_commits_each_observati
             let event: Value = serde_json::from_str(&message).unwrap();
             let kind = event["type"].as_str().unwrap_or_default();
             server_seen.lock().unwrap().push(kind.into());
+            if kind == "input_audio_buffer.commit" {
+                socket
+                    .send(Message::Text(
+                        json!({"type":"input_audio_buffer.committed","item_id":"q1"})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+            }
             if kind == "response.create" {
                 for event in [
                     json!({"type":"response.text.delta","response_id":"q1","delta":"发现会议结论"}),

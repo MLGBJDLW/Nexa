@@ -122,23 +122,36 @@ impl NativeLiveConfig {
         Ok(request)
     }
 
-    pub(super) fn setup(&self, instructions: &str) -> Value {
+    pub(super) fn setup(&self, instructions: &str, voice: bool) -> Value {
         match self.protocol {
-            NativeLiveProtocol::QwenRealtime => json!({"type":"session.update", "session":{
-                "modalities":["text"], "instructions":instructions, "turn_detection":null,
-                "input_audio_format":"pcm16", "input_audio_transcription":{"model":"gummy-realtime-v1"}
-            }}),
-            NativeLiveProtocol::OpenAiRealtime => json!({
-                "type":"session.update", "session": {
-                    "type":"realtime", "model":self.model, "output_modalities":["text"],
+            NativeLiveProtocol::QwenRealtime => {
+                let mut session = json!({
+                    "modalities":["text"], "instructions":instructions, "turn_detection":null,
+                    "input_audio_format":"pcm16", "input_audio_transcription":{"model":"gummy-realtime-v1"}
+                });
+                if voice {
+                    session["modalities"] = json!(["text", "audio"]);
+                    session["turn_detection"] = json!({"type":"server_vad"});
+                    session["output_audio_format"] = json!("pcm16");
+                }
+                json!({"type":"session.update","session":session})
+            }
+            NativeLiveProtocol::OpenAiRealtime => {
+                let mut session = json!({
+                    "type":"realtime", "model":self.model, "output_modalities":[if voice { "audio" } else { "text" }],
                     "instructions":instructions, "tools":[],
                     "audio":{"input":{
                         "format":{"type":"audio/pcm","rate":24000},
                         "transcription":{"model":"gpt-4o-mini-transcribe"},
-                        "turn_detection":{"type":"server_vad","create_response":false,"interrupt_response":false}
+                        "turn_detection":{"type":"server_vad","create_response":voice,"interrupt_response":voice}
                     }}
+                });
+                if voice {
+                    session["audio"]["output"] =
+                        json!({"format":{"type":"audio/pcm","rate":24000}});
                 }
-            }),
+                json!({"type":"session.update","session":session})
+            }
             NativeLiveProtocol::GeminiLive => json!({"setup":{
                 "model":format!("models/{}", self.model.trim_start_matches("models/")),
                 "generationConfig":{"responseModalities":["AUDIO"]},
@@ -255,7 +268,7 @@ pub(super) fn text(protocol: NativeLiveProtocol, text: &str) -> Value {
 pub(super) fn respond(protocol: NativeLiveProtocol) -> Value {
     match protocol {
         NativeLiveProtocol::QwenRealtime => {
-            json!({"type":"response.create","response":{"modalities":["text"]}})
+            json!({"type":"response.create"})
         }
         NativeLiveProtocol::OpenAiRealtime => {
             json!({"type":"response.create","response":{"output_modalities":["text"]}})
@@ -269,6 +282,13 @@ pub(super) fn respond(protocol: NativeLiveProtocol) -> Value {
 pub(super) enum NativeEvent {
     Ready,
     Started,
+    OutputAudio {
+        item_id: String,
+        content_index: u32,
+        data: String,
+    },
+    Interrupted,
+    Notice(&'static str),
     Entry {
         id: String,
         role: &'static str,
@@ -283,10 +303,19 @@ pub(super) enum NativeEvent {
 
 #[derive(Default)]
 pub(super) struct Decoder {
+    receive_audio: bool,
     turn: u64,
     generating: bool,
+    interrupted: bool,
 }
 impl Decoder {
+    pub(super) fn new(receive_audio: bool) -> Self {
+        Self {
+            receive_audio,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn parse(
         &mut self,
         protocol: NativeLiveProtocol,
@@ -298,7 +327,31 @@ impl Decoder {
             NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenRealtime => {
                 match field("type") {
                     "session.updated" => events.push(NativeEvent::Ready),
-                    "response.created" => events.push(NativeEvent::Started),
+                    "response.created" => {
+                        self.interrupted = false;
+                        events.push(NativeEvent::Started);
+                    }
+                    "input_audio_buffer.speech_started" => {
+                        self.interrupted = true;
+                        events.push(NativeEvent::Interrupted);
+                    }
+                    "response.audio.delta" | "response.output_audio.delta"
+                        if self.receive_audio && !self.interrupted =>
+                    {
+                        let item_id = field("item_id");
+                        let data = field("delta");
+                        if !item_id.is_empty() && !data.is_empty() {
+                            events.push(NativeEvent::OutputAudio {
+                                item_id: item_id.into(),
+                                content_index: value
+                                    .get("content_index")
+                                    .and_then(Value::as_u64)
+                                    .and_then(|n| u32::try_from(n).ok())
+                                    .unwrap_or(0),
+                                data: data.into(),
+                            });
+                        }
+                    }
                     "response.text.delta"
                     | "response.audio_transcript.delta"
                     | "response.output_text.delta"
@@ -325,11 +378,16 @@ impl Decoder {
                         complete: true,
                     }),
                     "conversation.item.input_audio_transcription.delta" => {
+                        let qwen = protocol == NativeLiveProtocol::QwenRealtime;
                         events.push(NativeEvent::Entry {
                             id: format!("input:{}", field("item_id")),
                             role: "user",
-                            text: field("delta").into(),
-                            append: true,
+                            text: if qwen {
+                                format!("{}{}", field("text"), field("stash"))
+                            } else {
+                                field("delta").into()
+                            },
+                            append: !qwen,
                             complete: false,
                         })
                     }
@@ -342,12 +400,23 @@ impl Decoder {
                             complete: true,
                         })
                     }
-                    "input_audio_buffer.committed"
-                        if protocol == NativeLiveProtocol::OpenAiRealtime =>
-                    {
-                        events.push(NativeEvent::AudioCommitted)
-                    }
+                    "input_audio_buffer.committed" => events.push(NativeEvent::AudioCommitted),
                     "response.done" => {
+                        if matches!(
+                            value.pointer("/response/status").and_then(Value::as_str),
+                            Some("cancelled" | "incomplete")
+                        ) {
+                            if let Some(id) = value.pointer("/response/id").and_then(Value::as_str)
+                            {
+                                events.push(NativeEvent::Entry {
+                                    id: format!("output:{id}"),
+                                    role: "assistant",
+                                    text: String::new(),
+                                    append: true,
+                                    complete: false,
+                                });
+                            }
+                        }
                         if value.pointer("/response/status").and_then(Value::as_str)
                             == Some("failed")
                         {
@@ -373,8 +442,8 @@ impl Decoder {
                     events.push(NativeEvent::Ready);
                 }
                 if value.get("goAway").is_some() {
-                    events.push(NativeEvent::Error(
-                        "The live provider requested reconnection; restart Live to continue".into(),
+                    events.push(NativeEvent::Notice(
+                        "The provider will close this Live connection soon. Finish this turn or start another session.",
                     ));
                 }
                 if let Some(error) = value.get("error") {
@@ -387,6 +456,10 @@ impl Decoder {
                     ));
                 }
                 if let Some(content) = value.get("serverContent") {
+                    if content.get("interrupted").and_then(Value::as_bool) == Some(true) {
+                        self.interrupted = true;
+                        events.push(NativeEvent::Interrupted);
+                    }
                     if !self.generating
                         && (content.get("modelTurn").is_some()
                             || content.get("outputTranscription").is_some())
@@ -412,7 +485,7 @@ impl Decoder {
                             });
                         }
                     }
-                    if content.get("outputTranscription").is_none() {
+                    if !self.interrupted {
                         if let Some(parts) = content
                             .pointer("/modelTurn/parts")
                             .and_then(Value::as_array)
@@ -421,7 +494,29 @@ impl Decoder {
                                 if part.get("thought").and_then(Value::as_bool) == Some(true) {
                                     continue;
                                 }
-                                if let Some(text) = part.get("text").and_then(Value::as_str) {
+                                if let Some(audio) =
+                                    part.get("inlineData").filter(|_| self.receive_audio)
+                                {
+                                    if matches!(
+                                        audio.get("mimeType").and_then(Value::as_str),
+                                        Some("audio/pcm;rate=24000" | "audio/pcm")
+                                    ) {
+                                        if let Some(data) =
+                                            audio.get("data").and_then(Value::as_str)
+                                        {
+                                            events.push(NativeEvent::OutputAudio {
+                                                item_id: format!("assistant:{}", self.turn),
+                                                content_index: 0,
+                                                data: data.into(),
+                                            });
+                                        }
+                                    }
+                                }
+                                if let Some(text) = part
+                                    .get("text")
+                                    .and_then(Value::as_str)
+                                    .filter(|_| content.get("outputTranscription").is_none())
+                                {
                                     events.push(NativeEvent::Entry {
                                         id: format!("assistant:{}", self.turn),
                                         role: "assistant",
@@ -433,21 +528,24 @@ impl Decoder {
                             }
                         }
                     }
-                    if content.get("turnComplete").and_then(Value::as_bool) == Some(true)
-                        || content.get("interrupted").and_then(Value::as_bool) == Some(true)
-                    {
+                    if content.get("turnComplete").and_then(Value::as_bool) == Some(true) {
                         for role in ["user", "assistant"] {
                             events.push(NativeEvent::Entry {
                                 id: format!("{role}:{}", self.turn),
                                 role,
                                 text: String::new(),
                                 append: true,
-                                complete: true,
+                                complete: role == "user" || !self.interrupted,
                             });
                         }
                         self.turn += 1;
                         self.generating = false;
-                        events.push(NativeEvent::TurnComplete);
+                        self.interrupted = false;
+                        if content.get("interactionStatus").and_then(Value::as_str)
+                            != Some("IN_PROGRESS")
+                        {
+                            events.push(NativeEvent::TurnComplete);
+                        }
                     }
                 }
             }

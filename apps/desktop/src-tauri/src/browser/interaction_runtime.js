@@ -5,19 +5,19 @@
   // their documents. Keep native drag targets visible without changing any
   // page-owned overflow rules (including modal and nested-scroll locks).
   const scrollbarCss = `
-    :root, :root * { scrollbar-width: auto !important; scrollbar-color: auto !important; }
-    :root::-webkit-scrollbar, :root *::-webkit-scrollbar {
+    :root, body { scrollbar-width: auto !important; scrollbar-color: auto !important; }
+    :root::-webkit-scrollbar, body::-webkit-scrollbar {
       display: block !important; width: 12px !important; height: 12px !important;
     }
-    :root::-webkit-scrollbar-track, :root *::-webkit-scrollbar-track {
+    :root::-webkit-scrollbar-track, body::-webkit-scrollbar-track {
       background: rgba(128, 128, 128, .12) !important;
     }
-    :root::-webkit-scrollbar-thumb, :root *::-webkit-scrollbar-thumb {
+    :root::-webkit-scrollbar-thumb, body::-webkit-scrollbar-thumb {
       background: rgba(128, 128, 128, .65) !important;
       background-clip: padding-box !important; border: 2px solid transparent !important;
       border-radius: 6px !important; min-width: 24px !important; min-height: 24px !important;
     }
-    :root::-webkit-scrollbar-thumb:hover, :root *::-webkit-scrollbar-thumb:hover {
+    :root::-webkit-scrollbar-thumb:hover, body::-webkit-scrollbar-thumb:hover {
       background-color: rgba(128, 128, 128, .9) !important;
     }
   `;
@@ -63,6 +63,7 @@
     watchedDocuments.add(ownerDocument);
     const invalidate = () => {
       navigationGeneration++;
+      coordinateGrid = null;
       runtime.refs.clear();
       runtime.refIds = new WeakMap();
       if (presentation) cancelPresentation(presentation.id);
@@ -101,7 +102,7 @@
     return null;
   };
   const roleOf = (el) => el.getAttribute?.('role') || (el.tagName === 'INPUT' && ({ checkbox: 'checkbox', radio: 'radio', range: 'slider', button: 'button', submit: 'button', reset: 'button' }[el.type])) || ({
-    A: 'link', BUTTON: 'button', INPUT: 'textbox', TEXTAREA: 'textbox', SELECT: 'combobox'
+    A: 'link', BUTTON: 'button', INPUT: 'textbox', TEXTAREA: 'textbox', SELECT: 'combobox', SUMMARY: 'button'
   }[el.tagName] || '');
   const composedParent = (element) => element.assignedSlot || element.parentElement || element.getRootNode?.().host;
   const deepElementFromPoint = (root, x, y) => {
@@ -178,11 +179,12 @@
     }
     return parts.join(' > ');
   };
-  const roots = () => {
+  const roots = (visitElement) => {
     const result = [document];
     const visit = (root) => {
       if (root.nodeType === Node.DOCUMENT_NODE) watchNavigation(root);
       for (const element of root.querySelectorAll?.('*') || []) {
+        visitElement?.(element);
         if (element.shadowRoot) { result.push(element.shadowRoot); visit(element.shadowRoot); }
         if (element.tagName === 'IFRAME') {
           try { if (element.contentDocument) { result.push(element.contentDocument); visit(element.contentDocument); } } catch (_) {}
@@ -198,12 +200,12 @@
     const style = getComputedStyle(element);
     return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
   };
+  const interactiveSelector = __NEXA_INTERACTIVE_SELECTOR__;
   const interactiveElements = (rootList = roots()) => {
-    const selector = 'a[href],button,input:not([type="hidden" i]),textarea,select,[contenteditable="true"],[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="switch"],[role="combobox"],[tabindex]';
     const seen = new Set();
     const elements = [];
     for (const root of rootList) {
-      for (const element of root.querySelectorAll?.(selector) || []) {
+      for (const element of root.querySelectorAll?.(interactiveSelector) || []) {
         if (!seen.has(element) && (isObservable(element) || (element.tagName === 'INPUT' && element.type === 'file'))) { seen.add(element); elements.push(element); }
       }
     }
@@ -361,7 +363,7 @@
     }
     return (hash >>> 0).toString(16).padStart(8, '0');
   };
-  const contextControlSelector = 'a[href],button,input,textarea,select,[contenteditable="true"],[role="button"],[role="link"],[role="textbox"],[role="combobox"],[role="checkbox"],[role="switch"]';
+  const contextControlSelector = interactiveSelector;
   const contextDiscoveryControls = 'button,input,textarea,select,[contenteditable="true"],[role="button"],[role="textbox"],[role="combobox"],[role="checkbox"],[role="switch"]';
   const contextText = (container, cache) => {
     if (cache.has(container)) return cache.get(container);
@@ -428,8 +430,7 @@
     }
     return hashText(parts.join('\u001f'));
   };
-  const interactionFingerprintOf = (elements = observableElements()) => {
-    const contextCache = new Map();
+  const interactionFingerprintOf = (elements = observableElements(), contextCache = new Map()) => {
     const interactiveState = elements.map((element) => {
       const rect = viewportBoundsOf(element);
       const style = getComputedStyle(element);
@@ -504,28 +505,97 @@
     domFingerprint: domFingerprintOf(),
     observationOptions: { ...runtime.observationOptions },
   });
-  const coordinateFingerprintOf = (rootList = roots()) => {
-    const state = [JSON.stringify(viewportGeometry())];
-    for (const root of rootList) for (const element of root.querySelectorAll('*')) {
-      let feedback = false;
-      for (let ancestor = element; ancestor; ancestor = composedParent(ancestor)) {
-        if (feedbackNodes.has(ancestor)) { feedback = true; break; }
-      }
-      if (feedback) continue;
-      const rect = viewportBoundsOf(element);
-      if (!rect.width || !rect.height || rect.x >= innerWidth || rect.y >= innerHeight
-        || rect.x + rect.width <= 0 || rect.y + rect.height <= 0) continue;
-      const style = getComputedStyle(element);
-      if (style.visibility === 'hidden' || style.display === 'none' || style.pointerEvents === 'none') continue;
-      let id = runtime.geometryIds.get(element);
-      if (!id) { id = ++runtime.nextGeometryId; runtime.geometryIds.set(element, id); }
-      state.push([id, rect.x, rect.y, rect.width, rect.height, style.display, style.visibility,
-        style.pointerEvents, style.position, style.zIndex, style.transform, style.clipPath,
-        style.borderRadius, style.overflowX, style.overflowY, element.scrollLeft, element.scrollTop].join('|'));
-    }
-    return hashText(state.join('\n'));
+  // The host intersects cell hashes from before and after screen capture.
+  // Retain only the latest index. Older receipts can use unchanged cells.
+  let coordinateGrid = null;
+  const coordinateHeader = () => hashText(JSON.stringify([
+    performance.timeOrigin, navigationGeneration, location.href, scrollX, scrollY, viewportGeometry(),
+  ]));
+  const newCoordinateGrid = () => {
+    const size = Math.max(96, Math.ceil(Math.max(innerWidth, innerHeight) / 32));
+    const columns = Math.max(1, Math.ceil(innerWidth / size));
+    const rows = Math.max(1, Math.ceil(innerHeight / size));
+    const cells = Array.from({ length: columns * rows }, () => ({ hash: 2166136261, members: [] }));
+    return { header: coordinateHeader(), size, columns, rows, cells, wide: [] };
   };
-  runtime.observe = (options = {}) => {
+  const geometryId = (element) => {
+    if (!element) return 0;
+    if (!runtime.geometryIds.has(element)) runtime.geometryIds.set(element, ++runtime.nextGeometryId);
+    return runtime.geometryIds.get(element);
+  };
+  const coordinateStamp = (element, rect, cache) => {
+    if (cache.stamps.has(element)) return cache.stamps.get(element);
+    const style = getComputedStyle(element);
+    if (style.display === 'none') return null;
+    let previous = element.previousElementSibling;
+    while (previous && feedbackNodes.has(previous)) previous = previous.previousElementSibling;
+    const contextual = element.matches(interactiveSelector) || element.matches('tr,[role="row"],li,[role="listitem"],article,fieldset,[data-row-id],[data-item-id]');
+    const parent = composedParent(element);
+    // Overflow can place a hit outside its parent's box. Carry its composed
+    // ancestry so reparenting, clipping and stacking still invalidate the hit.
+    const ancestor = parent && (cache.stamps.get(parent) ?? coordinateStamp(parent, parent.getBoundingClientRect(), cache));
+    const stamp = hashText([geometryId(element), ancestor, geometryId(previous),
+      rect.x, rect.y, rect.width, rect.height, style.display, style.visibility, style.pointerEvents,
+      style.position, style.zIndex, style.order, style.opacity, style.transform, style.translate,
+      style.rotate, style.scale, style.isolation, style.filter, style.perspective, style.contain,
+      style.overlay, style.mixBlendMode, style.clipPath, style.borderRadius, style.overflowX,
+      style.overflowY, element.scrollLeft, element.scrollTop,
+      element.getAttribute('data-row-id'), element.getAttribute('data-item-id'),
+      element.getAttribute('data-key'), element.getAttribute('aria-label'),
+      contextual ? targetContextFingerprint(element, cache.context) : '', contextual ? enabledOf(element) : '',
+      contextual ? checkedOf(element) : '', contextual ? hashText(valueOf(element) || '') : ''].join('|'));
+    cache.stamps.set(element, stamp);
+    return stamp;
+  };
+  const indexCoordinateElement = (grid, element, contextCache) => {
+    // Frame contents require element references. Index the outer frame so an
+    // iframe which moves over a top-level target still invalidates that point.
+    if (element.ownerDocument !== document) return;
+    if (feedbackNodes.size) {
+      for (let node = element; node; node = composedParent(node)) if (feedbackNodes.has(node)) return;
+    }
+    const rect = element.getBoundingClientRect();
+    if (!rect.width || !rect.height || rect.left >= innerWidth || rect.top >= innerHeight || rect.right <= 0 || rect.bottom <= 0) return;
+    const stamp = coordinateStamp(element, rect, contextCache);
+    if (stamp === null) return;
+    const numericStamp = parseInt(stamp, 16);
+    const left = Math.max(0, Math.floor(rect.left / grid.size));
+    const top = Math.max(0, Math.floor(rect.top / grid.size));
+    const right = Math.min(grid.columns, Math.ceil(rect.right / grid.size));
+    const bottom = Math.min(grid.rows, Math.ceil(rect.bottom / grid.size));
+    const record = { element, stamp, left, top, right, bottom };
+    const wide = (right - left) * (bottom - top) > 9;
+    // Store a large canvas or page shell once even when it spans every cell.
+    if (wide) grid.wide.push(record);
+    for (let y = top; y < bottom; y++) {
+      for (let x = left; x < right; x++) {
+        const cell = grid.cells[y * grid.columns + x];
+        cell.hash = Math.imul(cell.hash ^ numericStamp, 16777619) >>> 0;
+        if (!wide) cell.members.push(record);
+      }
+    }
+  };
+  const confirmCoordinate = (receipt, point, target) => {
+    const grid = coordinateGrid;
+    const [header, cells] = String(receipt || '').split(':');
+    if (!grid) throw new Error('stale observation: screenshot coordinate evidence expired');
+    const x = Math.floor(point.x / grid.size), y = Math.floor(point.y / grid.size);
+    const index = y * grid.columns + x;
+    const cell = grid?.cells[index];
+    if (!cell || header !== grid.header || header !== coordinateHeader()
+        || cells?.split(',')[index] !== cell.hash.toString(16)) {
+      throw new Error('stale observation: screenshot coordinate target changed');
+    }
+    const members = cell.members.concat(grid.wide.filter(item => item.left <= x && x < item.right && item.top <= y && y < item.bottom));
+    if (!members.some(record => record.element === target)) throw new Error('stale observation: new element covers screenshot point');
+    const contextCache = { stamps: new Map(), context: new Map() };
+    for (const { element, stamp } of members) {
+      if (!element.isConnected || coordinateStamp(element, element.getBoundingClientRect(), contextCache) !== stamp) {
+        throw new Error('stale observation: screenshot coordinate geometry changed');
+      }
+    }
+  };
+  runtime.observe = (options = {}, captureCoordinates = true) => {
     const query = typeof options.query === 'string' ? options.query.trim() : '';
     const offset = options.offset ?? 0;
     const textQuery = typeof options.textQuery === 'string' && options.textQuery.length ? options.textQuery : null;
@@ -533,8 +603,11 @@
     runtime.observationOptions = { query, offset, textQuery };
     runtime.refs = new Map();
     let optionBudget = 400;
-    const rootList = roots();
-    const coordinateFingerprint = coordinateFingerprintOf(rootList);
+    const grid = captureCoordinates ? newCoordinateGrid() : null;
+    const contextCache = { stamps: new Map(), context: new Map() };
+    const rootList = roots(grid ? element => indexCoordinateElement(grid, element, contextCache) : undefined);
+    if (grid) coordinateGrid = grid;
+    const coordinateFingerprint = grid ? grid.header + ':' + grid.cells.map(cell => cell.hash.toString(16)).join(',') : '';
     const matches = matchingElements(rootList);
     const selected = matches.slice(offset, offset + 300);
     const elements = selected.map((el) => {
@@ -552,12 +625,12 @@
     });
     // This synchronous capture has one selection and one interaction digest.
     // Native screenshot confirmation still performs a separate fresh capture.
-    const interactionFingerprint = interactionFingerprintOf(selected);
+    const interactionFingerprint = interactionFingerprintOf(selected, contextCache.context);
     const text = observedTextOf(rootList);
     const frameLimitations = frameLimitationsOf(rootList);
     // DOM cannot distinguish a light-DOM-only custom element from one with a
     // closed shadow root. Do not use that uncertainty as proof of absence.
-    const opaqueCustomElement = rootList.some(root => Array.from(root.querySelectorAll('*'))
+    const opaqueCustomElement = textQuery !== null && rootList.some(root => Array.from(root.querySelectorAll('*'))
       .some(element => element.localName.includes('-') && !element.shadowRoot));
     const incompleteReason = frameLimitations.unavailableCount > 0 ? 'inaccessible_frame'
       : opaqueCustomElement ? 'custom_element_shadow_root_unavailable' : null;
@@ -583,7 +656,14 @@
     if (input.userEpoch !== runtime.userEpoch) throw new Error('stale observation: user interacted with the page');
     // Passive clocks and FPS counters do not revoke unchanged targets.
     // Actionable state, exact element identity and user takeover still do.
-    if (input.interactionFingerprint !== interactionFingerprintOf()) throw new Error('stale observation: interactive page state changed');
+    if (input.coordinateOnly) {
+      if (coordinateTarget(input, input.point) !== runtime.refs.get(input.targetRef)
+        || (input.endPoint && coordinateTarget(input, input.endPoint) !== runtime.refs.get(input.endRef))) {
+        throw new Error('stale observation: screenshot coordinate target changed');
+      }
+    } else if (input.interactionFingerprint !== interactionFingerprintOf()) {
+      throw new Error('stale observation: interactive page state changed');
+    }
     const el = input.targetRef ? runtime.refs.get(input.targetRef) : null;
     const end = input.endRef ? runtime.refs.get(input.endRef) : null;
     if (input.targetRef && (!el || !el.isConnected)) throw new Error('stale observation: target disappeared');
@@ -776,6 +856,7 @@
     pulseAt(destination, to);
   };
   runtime.invalidateForUserTakeover = () => {
+    coordinateGrid = null;
     if (presentation) cancelPresentation(presentation.id);
     lastCursorPoint = null;
     runtime.userEpoch += 1;
@@ -837,14 +918,12 @@
     }
     return { x: point.x, y: point.y };
   };
-  runtime.resolvePointerTarget = (input, coordinates) => {
-    validateAction(input);
-    if (input.coordinateFingerprint !== coordinateFingerprintOf()) {
-      throw new Error('stale observation: screenshot coordinate geometry changed');
-    }
+  const coordinateTarget = (input, coordinates) => {
+    if (input.userEpoch !== runtime.userEpoch) throw new Error('stale observation: user interacted with the page');
     const point = viewportPoint(coordinates);
     let target = deepElementFromPoint(document, point.x, point.y);
     if (!target || target.tagName === 'IFRAME') throw new Error('Observe and use an element ref for a frame target');
+    confirmCoordinate(input.coordinateFingerprint, point, target);
     // A screenshot may point at text inside a link or button. Bind the action
     // to that control so native navigation authorization sees its href/form.
     for (let ancestor = target; ancestor; ancestor = composedParent(ancestor)) {
@@ -854,6 +933,10 @@
       }
     }
     if (!enabledOf(target)) throw new Error('Browser target is disabled');
+    return target;
+  };
+  runtime.resolvePointerTarget = (input, coordinates) => {
+    const target = coordinateTarget(input, coordinates);
     let ref = runtime.refIds.get(target);
     if (!ref) { ref = `e_${++runtime.nextRefId}`; runtime.refIds.set(target, ref); }
     runtime.refs.set(ref, target);
@@ -907,6 +990,7 @@
       if (input.userEpoch !== runtime.userEpoch) throw new Error('stale observation: user interacted with the page');
       el = runtime.refs.get(input.targetRef);
       if (!el?.isConnected || prepared.targetRef !== input.targetRef
+        || (input.coordinateOnly && coordinateTarget(input, input.point) !== el)
         || !enabledOf(el) || targetContextFingerprint(el) !== prepared.targetContext) {
         throw new Error('stale observation: prepared pointer target changed');
       }
@@ -978,6 +1062,119 @@
     const { el } = validateAction(input);
     return { targetRef: input.targetRef, targetContext: targetContextFingerprint(el), verificationBaseline: actionVerificationBaseline() };
   };
+  const scrollSurface = (target, dx, dy) => {
+    const doc = target?.ownerDocument || document;
+    const view = doc.defaultView;
+    for (let node = target; node && node !== doc.scrollingElement; node = composedParent(node)) {
+      const style = view.getComputedStyle(node);
+      if ((dy && /^(auto|scroll|overlay)$/.test(style.overflowY) && node.scrollHeight > node.clientHeight)
+          || (dx && /^(auto|scroll|overlay)$/.test(style.overflowX) && node.scrollWidth > node.clientWidth)) {
+        node.scrollBy(dx, dy);
+        return;
+      }
+    }
+    view.scrollBy(dx, dy);
+  };
+  const pressPortableKey = (target, input) => {
+    const doc = target.ownerDocument;
+    const realm = doc.defaultView;
+    const shiftKey = input.modifiers?.includes('Shift') || false;
+    const requested = ({ Esc: 'Escape', Space: ' ', Spacebar: ' ' })[input.key] || input.key;
+    const key = shiftKey && /^[a-z]$/.test(requested) ? requested.toUpperCase() : requested;
+    if (!['Enter', 'Tab', 'Escape', ' ', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+      'Home', 'End', 'PageUp', 'PageDown', 'Backspace', 'Delete'].includes(key) && !/^[a-z0-9]$/i.test(key)) {
+      throw new Error(`Unsupported browser key: ${key}`);
+    }
+    const altKey = input.modifiers?.includes('Alt') || false;
+    const ctrlKey = input.modifiers?.includes('Control') || false;
+    const metaKey = input.modifiers?.includes('Meta') || false;
+    const command = ctrlKey || metaKey || altKey;
+    const code = key === ' ' ? 'Space' : /^[a-z]$/i.test(key) ? 'Key' + key.toUpperCase() : /^[0-9]$/.test(key) ? 'Digit' + key : key;
+    const send = (node, type) => node.dispatchEvent(new realm.KeyboardEvent(type,
+      {key, code, altKey, ctrlKey, metaKey, shiftKey, bubbles:true, cancelable:true, composed:true}));
+    const textControl = target instanceof realm.HTMLTextAreaElement || (target instanceof realm.HTMLInputElement
+      && ['text', 'search', 'email', 'url', 'tel', 'password', 'number'].includes(target.type));
+    const editable = (textControl && !target.readOnly) || target.isContentEditable;
+    target.focus({preventScroll:true});
+    if (!target.isConnected) throw new Error('Browser key target disappeared on focus');
+    const focused = () => target === deepActiveElement(doc);
+    const selection = realm.getSelection();
+    let release = target;
+    try {
+      if (!send(target, 'keydown') || !target.isConnected || !focused()) return;
+      const edit = (inputType, operation, data = null, extendWord = false) => {
+        if (!target.dispatchEvent(new realm.InputEvent('beforeinput', {bubbles:true, composed:true, cancelable:true, inputType, data}))) return;
+        if (!focused() || (target.isContentEditable && (!target.contains(selection.anchorNode) || !target.contains(selection.focusNode)))) return;
+        if (extendWord && selection.isCollapsed) selection.modify('extend', key === 'Backspace' ? 'backward' : 'forward', 'word');
+        doc.execCommand(operation, false, data);
+      };
+      if (key === 'Tab' && !command) {
+        const focusable = interactiveElements().filter(node => node.tabIndex >= 0 && enabledOf(node) && isObservable(node));
+        const index = focusable.indexOf(target);
+        const next = index < 0 ? (shiftKey ? focusable.length - 1 : 0) : (index + (shiftKey ? -1 : 1) + focusable.length) % focusable.length;
+        focusable[next]?.focus();
+        release = deepActiveElement(doc) || target;
+      } else if (key.toLowerCase() === 'a' && !altKey && !shiftKey && ctrlKey !== metaKey && (textControl || target.isContentEditable)) {
+        if (textControl) target.select();
+        else selection.selectAllChildren(target);
+      } else if ((textControl || target.isContentEditable) && /^(Arrow(Left|Right|Up|Down)|Home|End)$/.test(key)) {
+        if (!selection?.modify) throw new Error('Caret navigation is unavailable in this browser');
+        const mac = /Mac|iPhone|iPad/.test(realm.navigator.platform);
+        const horizontal = key === 'ArrowLeft' || key === 'ArrowRight';
+        let direction = ['ArrowLeft', 'ArrowUp', 'Home'].includes(key) ? 'backward' : 'forward';
+        let unit;
+        if (horizontal) {
+          direction = key === 'ArrowLeft' ? 'left' : 'right';
+          if (!command) unit = 'character';
+          else if (mac && metaKey && !altKey && !ctrlKey) unit = 'lineboundary';
+          else if (mac ? altKey && !ctrlKey && !metaKey : ctrlKey && !altKey && !metaKey) unit = 'word';
+        } else if (key === 'Home' || key === 'End') {
+          if (!command) unit = 'lineboundary';
+          else if (ctrlKey && !metaKey && !altKey) unit = 'documentboundary';
+        } else if (!command) unit = 'line';
+        if (!unit) throw new Error('Unsupported caret navigation shortcut');
+        selection.modify(shiftKey ? 'extend' : 'move', direction, unit);
+      } else if ((key === 'Backspace' || key === 'Delete') && editable) {
+        const mac = /Mac|iPhone|iPad/.test(realm.navigator.platform);
+        const word = !metaKey && !shiftKey && (mac ? altKey && !ctrlKey : ctrlKey && !altKey);
+        if (command && (!word || !selection?.modify)) return;
+        const backward = key === 'Backspace';
+        edit('delete' + (word ? 'Word' : 'Content') + (backward ? 'Backward' : 'Forward'), backward ? 'delete' : 'forwardDelete', null, word);
+      } else if (command) {
+        // Page shortcut handlers received the full chord. Native application and
+        // browser shortcuts cannot be reproduced by an untrusted DOM event.
+        return;
+      } else if (key === 'Enter') {
+        if (editable && (target.isContentEditable || target instanceof realm.HTMLTextAreaElement)) {
+          const paragraph = target.isContentEditable && !shiftKey;
+          edit(paragraph ? 'insertParagraph' : 'insertLineBreak', paragraph ? 'insertParagraph' : 'insertLineBreak');
+        } else if (shiftKey) {
+          return;
+        } else if (target instanceof realm.HTMLAnchorElement || target instanceof realm.HTMLButtonElement
+          || ['submit', 'image', 'button', 'reset'].includes(target.type)) target.click();
+        else if (textControl && target.form) target.form.requestSubmit();
+      } else if (key.length === 1 && editable) {
+        edit('insertText', 'insertText', key);
+      } else if (key === ' ' && (target instanceof realm.HTMLButtonElement || ['checkbox', 'radio', 'button', 'submit', 'reset'].includes(target.type))) {
+        target.click();
+      } else if (key === 'Escape') {
+        target.blur();
+      } else if ((key === 'ArrowDown' || key === 'ArrowUp') && target instanceof realm.HTMLSelectElement) {
+        const current = target.selectedIndex;
+        target.selectedIndex = Math.max(0, Math.min(target.options.length - 1, current + (key === 'ArrowDown' ? 1 : -1)));
+        if (target.selectedIndex !== current) {
+          target.dispatchEvent(new realm.Event('input', {bubbles:true}));
+          target.dispatchEvent(new realm.Event('change', {bubbles:true}));
+        }
+      } else if (['Home', 'End', 'PageUp', 'PageDown', ' '].includes(key) && !textControl && !target.isContentEditable) {
+        const amount = key === 'Home' ? -doc.documentElement.scrollHeight : key === 'End' ? doc.documentElement.scrollHeight
+          : key === 'PageUp' || (key === ' ' && shiftKey) ? -realm.innerHeight : realm.innerHeight;
+        scrollSurface(target, 0, amount);
+      }
+    } finally {
+      if (release.isConnected) send(release, 'keyup');
+    }
+  };
   runtime.act = (input) => {
     const { el, end } = validateAction(input);
     let inputSent = true;
@@ -998,14 +1195,28 @@
         el.focus();
         const realm = el.ownerDocument?.defaultView || window;
         if (el.isContentEditable) {
-          el.textContent = input.text || '';
+          const text = input.text || '';
+          const doc = el.ownerDocument;
+          const selection = realm.getSelection();
+          const range = doc.createRange();
+          range.selectNodeContents(el);
+          selection.removeAllRanges();
+          selection.addRange(range);
+          const inputType = text ? 'insertText' : 'deleteContentBackward';
+          const event = new realm.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType, data: text || null });
+          if (el.dispatchEvent(event) && (text || !selection.isCollapsed)) {
+            if (el !== deepActiveElement(doc) || !el.contains(selection.anchorNode) || !el.contains(selection.focusNode)) {
+              throw new Error('Editable target changed before text input');
+            }
+            if (!doc.execCommand(text ? 'insertText' : 'delete', false, text)) throw new Error('Browser editor declined text input');
+          }
         } else {
           const prototype = el instanceof realm.HTMLTextAreaElement ? realm.HTMLTextAreaElement.prototype : realm.HTMLInputElement.prototype;
           const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
           if (setter) setter.call(el, input.text || ''); else el.value = input.text || '';
+          el.dispatchEvent(new realm.InputEvent('input', { bubbles: true, inputType: 'insertText', data: input.text || '' }));
+          el.dispatchEvent(new realm.Event('change', { bubbles: true }));
         }
-        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: input.text || '' }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
       } else if (input.action === 'select') {
         const desired = new Set(requestedSelectOptions(el, input));
         const options = Array.from(el.options);
@@ -1016,43 +1227,9 @@
           el.dispatchEvent(new realm.Event('change', { bubbles: true }));
         } else inputSent = false;
       } else if (input.action === 'press') {
-        const target = el || deepActiveElement(document) || document.body;
-        const realm = target.ownerDocument?.defaultView || window;
-        const key = String(input.key || '');
-        if (key === 'Enter') {
-          if (target instanceof realm.HTMLAnchorElement || target instanceof realm.HTMLButtonElement || ['submit', 'image'].includes(String(target.type || '').toLowerCase())) {
-            target.click();
-          } else if (target instanceof realm.HTMLInputElement && target.form) {
-            target.form.requestSubmit();
-          } else {
-            throw new Error('Unsupported browser key for this element: Enter');
-          }
-        } else if (key === 'Tab') {
-          const focusable = interactiveElements();
-          const index = Math.max(-1, focusable.indexOf(target));
-          focusable[(index + 1) % focusable.length]?.focus();
-        } else if (key === ' ' || key === 'Space' || key === 'Spacebar') {
-          const tag = String(target.tagName || '').toUpperCase();
-          const type = String(target.type || '').toLowerCase();
-          if (['A', 'BUTTON'].includes(tag) || ['checkbox', 'radio'].includes(type)) target.click();
-          else throw new Error('Unsupported browser key for this element: Space');
-        } else if (key === 'Escape' || key === 'Esc') {
-          target.blur?.();
-        } else if ((key === 'ArrowDown' || key === 'ArrowUp') && target instanceof realm.HTMLSelectElement) {
-          const delta = key === 'ArrowDown' ? 1 : -1;
-          target.selectedIndex = Math.max(0, Math.min(target.options.length - 1, target.selectedIndex + delta));
-          target.dispatchEvent(new Event('input', { bubbles: true }));
-          target.dispatchEvent(new Event('change', { bubbles: true }));
-        } else if (['Home', 'End', 'PageUp', 'PageDown'].includes(key)) {
-          const amount = key === 'Home' ? -document.documentElement.scrollHeight
-            : key === 'End' ? document.documentElement.scrollHeight
-            : key === 'PageUp' ? -innerHeight : innerHeight;
-          window.scrollBy(0, amount);
-        } else {
-          throw new Error(`Unsupported browser key: ${key}`);
-        }
+        pressPortableKey(el || deepActiveElement(document) || document.body, input);
       } else if (input.action === 'scroll') {
-        window.scrollBy(Number(input.scrollX || 0), Number(input.scrollY || 0));
+        scrollSurface(el || (input.point && deepElementFromPoint(document, input.point.x, input.point.y)), Number(input.scrollX || 0), Number(input.scrollY || 0));
       }
     } finally { runtime.synthetic = false; }
     return { inputSent };
@@ -1219,7 +1396,7 @@
   }, true);
   const bridge = Object.freeze({
     viewportGeometry,
-    observe: (options) => runtime.observe(options),
+    observe: (options, captureCoordinates) => runtime.observe(options, captureCoordinates),
     targetContextFingerprint: (element) => targetContextFingerprint(element),
     frameCoordinateTransform: (frame) => frameCoordinateTransform(frame),
     resolveTargetRef: (ref) => runtime.refs.get(ref) || null,

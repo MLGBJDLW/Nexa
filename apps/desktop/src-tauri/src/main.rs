@@ -1321,6 +1321,7 @@ fn main() {
             commands::live_snapshot_cmd,
             commands::live_frame_cmd,
             commands::live_audio_cmd,
+            commands::truncate_live_playback_cmd,
             commands::stop_live_cmd,
             commands::summarize_live_cmd,
             commands::list_live_records_cmd,

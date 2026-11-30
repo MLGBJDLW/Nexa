@@ -20,6 +20,12 @@ class MainActivity : TauriActivity() {
     notificationWebView?.evaluateJavascript("window.dispatchEvent(new Event('nexa:notificationOpen'))", null)
   }
 
+  override fun onStop() {
+    // A permission dialog may pause a still-visible activity. Stop capture when it leaves the screen.
+    notificationWebView?.evaluateJavascript("window.dispatchEvent(new Event('nexa:activityStopped'))", null)
+    super.onStop()
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)

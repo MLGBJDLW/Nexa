@@ -393,6 +393,10 @@ pub fn browser_init_script(pick_token: &str) -> String {
     let encoded_token =
         serde_json::to_string(pick_token).expect("browser picker token must be JSON serializable");
     BROWSER_INIT_SCRIPT
+        .replace(
+            "__NEXA_INTERACTIVE_SELECTOR__",
+            &serde_json::json!(nexa_core::browser_runtime::INTERACTIVE_SELECTOR).to_string(),
+        )
         .replace("__NEXA_PICK_TOKEN__", &encoded_token)
         .replace(
             "__NEXA_POINTER_APPEARANCE__",

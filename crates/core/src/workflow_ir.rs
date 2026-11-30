@@ -1100,7 +1100,12 @@ impl WorkflowIr {
         }
         let preview_target = (tool_name == "open_in_nexa"
             && self.verification_gates.iter().any(|gate| {
-                gate.required && gate.kind == VerificationGateKind::BrowserSessionObservation
+                gate.required
+                    && matches!(
+                        gate.kind,
+                        VerificationGateKind::BrowserSessionObservation
+                            | VerificationGateKind::BrowserVisualObservation
+                    )
             }))
         .then(|| artifacts.and_then(presented_preview_target))
         .flatten();
@@ -4375,6 +4380,40 @@ mod tests {
             !workflow.completion_allowed(),
             "a later mutation must invalidate the older visual observation"
         );
+    }
+
+    #[test]
+    fn opening_html_preview_rebinds_a_visual_only_workflow_to_the_presented_tab() {
+        let plan = interaction_plan("创建一个可用的 Web 页面并实际检查界面");
+        let mut workflow = compile_workflow_ir(&plan, &balanced_profile(), false).unwrap();
+        workflow
+            .verification_gates
+            .retain(|g| g.kind != VerificationGateKind::BrowserSessionObservation);
+        ensure_required_gate(
+            &mut workflow.verification_gates,
+            "browser-visual-observation",
+            VerificationGateKind::BrowserVisualObservation,
+            "Check the rendered page.",
+        );
+        workflow.record_gate(
+            "browser-visual-observation",
+            true,
+            "Observed the former page.",
+        );
+        workflow.observe_tool_result("open", "open_in_nexa", false, Some(&serde_json::json!({
+            "kind":"nexaPreview","receipt":{"browser":{"readiness":"presented","sessionId":"desktop","tabId":"new-document"}}
+        })), "Opened the new HTML preview.");
+        assert!(!workflow.completion_allowed());
+        let target = workflow
+            .checkpoint
+            .browser_observation_targets
+            .last()
+            .unwrap();
+        assert_eq!(
+            (&*target.session_id, &*target.tab_id),
+            ("desktop", "new-document")
+        );
+        assert!(workflow.browser_evidence_pending());
     }
 
     #[test]

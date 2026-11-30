@@ -49,6 +49,29 @@ test('Browser pages retain draggable vertical and horizontal scrollbars', async 
   await expect.poll(gutters).toEqual({ vertical: 0, horizontal: 0 });
 });
 
+test('Portable input exposes custom options, respects editor cancellation and scrolls the target pane', async ({ page }) => {
+  await page.setContent(`<div style="height:80px;overflow:auto" id="pane">
+    <div role="option">Choice</div><div style="height:400px"></div></div>
+    <div contenteditable aria-label="Editor"><b>original</b></div>`);
+  await page.addScriptTag({ content: runtimeSource });
+  const evidence = await page.evaluate(() => {
+    const bridge = (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__;
+    const act = (role: string, action: string, fields: Record<string, unknown>) => {
+      const observation = bridge.observe();
+      const expected = observation.elements.find(el => el.role === role || el.name === role)!;
+      bridge.act({ ...observation, expected, targetRef: expected.ref, action, button: 'left', modifiers: [], ...fields });
+    };
+    act('option', 'scroll', { scrollY: 60 });
+    const editor = document.querySelector<HTMLElement>('[contenteditable]')!;
+    editor.addEventListener('beforeinput', event => event.preventDefault(), { once: true });
+    act('Editor', 'type', { text: 'blocked' });
+    const afterCancel = editor.innerHTML;
+    act('Editor', 'type', { text: 'replacement' });
+    return { afterCancel, text: editor.innerText, pane: document.getElementById('pane')!.scrollTop, page: scrollY };
+  });
+  expect(evidence).toEqual({ afterCancel: '<b>original</b>', text: 'replacement', pane: 60, page: 0 });
+});
+
 test('Capture without feedback does not depend on animation frames', async ({ page }) => {
   await page.setContent('<button>Target</button>');
   await page.addScriptTag({ content: runtimeSource });
@@ -59,6 +82,82 @@ test('Capture without feedback does not depend on animation frames', async ({ pa
     return bridge.captureStatus('no-feedback').status;
   });
   expect(status).toBe('ready');
+});
+
+test('Portable press delivers SPA shortcuts, respects cancelled edits and deletes at the caret', async ({page}) => {
+  await page.setContent('<input aria-label="Search"><textarea aria-label="Message"></textarea><form><input aria-label="Form field"><button>Submit</button></form><div contenteditable aria-label="Draft">draft</div>');
+  await page.addScriptTag({content:runtimeSource});
+  const result = await page.evaluate(() => {
+    const bridge = (window as unknown as {__NEXA_BROWSER_RUNTIME__:BrowserBridge}).__NEXA_BROWSER_RUNTIME__;
+    const press = (name:string, key:string, modifiers:string[] = []) => {
+      const observation = bridge.observe();
+      const target = observation.elements.find(item => item.name === name)!;
+      bridge.act({...observation, targetRef:target.ref, expected:target, action:'press', key, modifiers, button:'left'});
+    };
+    const field = document.querySelector('input')!;
+    const area = document.querySelector('textarea')!;
+    const form = document.querySelector('form')!;
+    const keys:string[] = [], inputTypes:string[] = [];
+    let submissions = 0;
+    field.addEventListener('keydown', event => keys.push([event.key, event.code, event.ctrlKey, event.shiftKey].join('/')));
+    field.addEventListener('keyup', event => keys.push('up/' + event.key));
+    field.addEventListener('beforeinput', event => inputTypes.push(event.inputType));
+    form.addEventListener('submit', event => { event.preventDefault(); submissions++; });
+    press('Search', 'Enter');
+    press('Search', 'k', ['Control', 'Shift']);
+    press('Form field', 'Enter', ['Control']);
+    const modifiedSubmits = submissions;
+    press('Form field', 'Enter');
+    field.focus();
+    field.value = 'A😀BC';
+    field.setSelectionRange(3, 3);
+    press('Search', 'Backspace');
+    const afterEmoji = field.value;
+    field.addEventListener('keydown', event => event.preventDefault(), {once:true});
+    press('Search', 'Delete');
+    field.addEventListener('beforeinput', event => event.preventDefault(), {once:true});
+    press('Search', 'Delete');
+    const afterCancelled = field.value;
+    press('Search', 'Delete');
+    const afterDelete = field.value;
+    field.value = 'A😀BC';
+    field.setSelectionRange(3, 3);
+    press('Search', 'ArrowLeft');
+    const afterLeft = field.selectionStart;
+    press('Search', 'ArrowRight', ['Shift']);
+    const extended = field.value.slice(field.selectionStart!, field.selectionEnd!);
+    press('Search', 'Home');
+    const home = field.selectionStart;
+    press('Search', 'End');
+    const end = field.selectionStart;
+    field.value = 'first second';
+    field.setSelectionRange(field.value.length, field.value.length);
+    press('Search', 'Backspace', [navigator.platform.includes('Mac') ? 'Alt' : 'Control']);
+    const afterWord = field.value;
+    press('Search', 'a', ['Control']);
+    press('Search', 'Delete');
+    area.focus();
+    area.value = 'one\nsecond\nthree';
+    area.setSelectionRange(7, 7);
+    press('Message', 'Home');
+    press('Message', 'End', ['Shift']);
+    const selectedLine = area.value.slice(area.selectionStart, area.selectionEnd);
+    area.value = 'ab';
+    area.setSelectionRange(1, 1);
+    press('Message', 'Enter');
+    press('Message', 'Tab', ['Shift']);
+    const afterTab = document.activeElement === field;
+    const draft = document.querySelector<HTMLElement>('[contenteditable]')!;
+    draft.focus();
+    getSelection()!.selectAllChildren(draft);
+    press('Draft', 'Backspace');
+    return {keys, inputTypes, modifiedSubmits, submissions, afterEmoji, afterCancelled, afterDelete, afterWord, afterLeft, extended, home, end, selectedLine,
+      cleared:field.value, newline:area.value, afterTab, draft:draft.textContent};
+  });
+  expect(result.keys.slice(0,4)).toEqual(['Enter/Enter/false/false', 'up/Enter', 'K/KeyK/true/true', 'up/K']);
+  expect(result.inputTypes).toContain('deleteWordBackward');
+  expect(result).toMatchObject({modifiedSubmits:0, submissions:1, afterEmoji:'ABC', afterCancelled:'ABC',
+    afterDelete:'AC', afterWord:'first ', afterLeft:1, extended:'😀', home:0, end:5, selectedLine:'second', cleared:'', newline:'a\nb', afterTab:true, draft:''});
 });
 
 test('Already satisfied form actions report no input and dispatch no events', async ({ page }) => {
@@ -1161,6 +1260,71 @@ for (const coverDestination of [false, true]) test(`Native drag ${coverDestinati
   expect(await page.evaluate(() => (window as unknown as { __NEXA_TRUSTED_INPUT_GUARD__: TrustedInputGuard }).__NEXA_TRUSTED_INPUT_GUARD__.disarm('playwright-takeover-token', 'html-drag'))).toBe(!coverDestination);
 });
 
+test('Screenshot input and DOM-only probes avoid reading styles from unrelated animated regions', async ({page}) => {
+  await page.setContent('<style>body{margin:0}button{position:absolute;top:16px;width:88px;height:40px}#target{left:8px}#distant{left:600px}.decoration{position:absolute;left:520px;top:250px;width:24px;height:16px}</style>'
+    + '<button id="target" onclick="this.dataset.clicked=\'yes\'">Choose</button><button id="distant">Busy</button>'
+    + '<section>' + '<div class="decoration"></div>'.repeat(300) + '</section>');
+  await page.addScriptTag({content:runtimeSource});
+  const result = await page.evaluate(() => {
+    const bridge = (window as unknown as {__NEXA_BROWSER_RUNTIME__:BrowserBridge}).__NEXA_BROWSER_RUNTIME__;
+    const before = bridge.observe();
+    const distant = document.querySelector<HTMLElement>('#distant')!;
+    distant.style.transform = 'translateX(25px)';
+    const after = bridge.observe();
+    const originalStyle = window.getComputedStyle.bind(window);
+    const originalBounds = Element.prototype.getBoundingClientRect;
+    let unrelatedStyles = 0, unrelatedBounds = 0;
+    window.getComputedStyle = (element, pseudo) => {
+      if (element.classList.contains('decoration')) unrelatedStyles++;
+      return originalStyle(element, pseudo);
+    };
+    Element.prototype.getBoundingClientRect = function() {
+      if (this.classList.contains('decoration')) unrelatedBounds++;
+      return originalBounds.call(this);
+    };
+    try {
+      const probe = bridge.observe({}, false);
+      const point = {x:40, y:32};
+      const input = {...before, action:'click', targetRef:'', button:'left', modifiers:[], coordinateOnly:true, point};
+      const expected = bridge.resolvePointerTarget(input, point);
+      const resolved = {...input, expected, targetRef:expected.ref};
+      bridge.previewAction(resolved);
+      const prepared = bridge.prepareNativePointer(resolved);
+      return {point:prepared.bounds, name:expected.name, changed:before.interactionFingerprint !== after.interactionFingerprint,
+        probeEvidence:probe.coordinateFingerprint, unrelatedStyles, unrelatedBounds};
+    } finally {
+      window.getComputedStyle = originalStyle;
+      Element.prototype.getBoundingClientRect = originalBounds;
+    }
+  });
+  expect(result).toMatchObject({name:'Choose', changed:true, probeEvidence:'', unrelatedStyles:0, unrelatedBounds:0});
+  await page.mouse.click(result.point.x, result.point.y);
+  await expect(page.locator('#target')).toHaveAttribute('data-clicked', 'yes');
+});
+
+for (const change of ['stacking', 'overlay', 'iframe', 'recycled row'] as const) {
+  test(`Screenshot point rejects a local ${change} change`, async ({page}) => {
+    await page.setContent('<style>.layer {position:absolute;top:10px;left:10px;width:120px;height:80px}</style>'
+      + '<article data-row-id="original"><canvas class="layer" id="back" style="z-index:1"></canvas><canvas class="layer" id="front" style="z-index:2"></canvas></article>');
+    await page.addScriptTag({content:runtimeSource});
+    const rejected = await page.evaluate(change => {
+      const bridge = (window as unknown as {__NEXA_BROWSER_RUNTIME__:BrowserBridge}).__NEXA_BROWSER_RUNTIME__;
+      const before = bridge.observe();
+      const point = {x:40,y:32};
+      const input = {...before, action:'click', targetRef:'', button:'left', modifiers:[], point};
+      bridge.resolvePointerTarget(input, point);
+      if (change === 'stacking') document.getElementById('back')!.style.zIndex = '3';
+      if (change === 'recycled row') document.querySelector('article')!.dataset.rowId = 'replacement';
+      if (change === 'overlay' || change === 'iframe') {
+        const cover = document.createElement(change === 'iframe' ? 'iframe' : 'div');
+        cover.className = 'layer'; cover.style.zIndex = '4'; document.body.append(cover);
+      }
+      try { bridge.resolvePointerTarget(input, point); return false; } catch { return true; }
+    }, change);
+    expect(rejected).toBe(true);
+  });
+}
+
 test('Screenshot coordinates reject an existing canvas moved under the old point', async ({ page }) => {
   await page.setContent('<canvas id=first style="position:absolute;left:0;top:0;width:100px;height:100px"></canvas><canvas id=second style="position:absolute;left:200px;top:0;width:100px;height:100px"></canvas>');
   await page.addScriptTag({ content: runtimeSource });
@@ -1318,7 +1482,7 @@ interface BrowserBridge {
   prepareTrustedUpload(input: BrowserActionInput): { targetRef: string; targetContext: string; verificationBaseline: BrowserVerificationBaseline };
   targetContextFingerprint(element: Element): string;
   resolveTargetRef(ref: string): Element | null;
-  observe(): BrowserObservation;
+  observe(options?: Record<string, unknown>, captureCoordinates?: boolean): BrowserObservation;
   previewAction(input: BrowserActionInput): { durationMs: number; presentationId: string };
   presentationStatus(id: string): { id: string; status: string };
   cancelPresentation(id: string): boolean;

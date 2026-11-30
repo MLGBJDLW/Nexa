@@ -233,12 +233,54 @@ pub struct SuiteReport {
     pub cases: Vec<TaskReport>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUseCategory {
+    ComputerUse,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ComputerUseTask {
+    pub category: ComputerUseCategory,
+    pub id: String,
+    pub prompt: String,
+    pub button: String,
+    pub event: String,
+    pub expected_text: String,
+    pub check_consumed_observation: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CorpusEntry {
+    Repository(Box<Task>),
+    ComputerUse(ComputerUseTask),
+}
+
+const CORPUS: &[u8] = include_bytes!("../../../eval/tasks.json");
+
 pub fn builtin_tasks() -> EvalResult<(Vec<Task>, String)> {
-    let bytes = include_bytes!("../../../eval/tasks.json");
-    Ok((
-        serde_json::from_slice(bytes)?,
-        blake3::hash(bytes).to_hex().to_string(),
-    ))
+    let entries: Vec<CorpusEntry> = serde_json::from_slice(CORPUS)?;
+    let tasks = entries
+        .into_iter()
+        .filter_map(|entry| match entry {
+            CorpusEntry::Repository(task) => Some(*task),
+            _ => None,
+        })
+        .collect();
+    Ok((tasks, blake3::hash(CORPUS).to_hex().to_string()))
+}
+
+pub fn builtin_computer_use_tasks() -> EvalResult<Vec<ComputerUseTask>> {
+    let entries: Vec<CorpusEntry> = serde_json::from_slice(CORPUS)?;
+    Ok(entries
+        .into_iter()
+        .filter_map(|entry| match entry {
+            CorpusEntry::ComputerUse(task) => Some(task),
+            _ => None,
+        })
+        .collect())
 }
 
 fn safe_relative(root: &Path, relative: &str) -> EvalResult<PathBuf> {

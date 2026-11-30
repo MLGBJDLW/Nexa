@@ -72,15 +72,11 @@ impl CaptureCleanupPool {
         let (sender, receiver) = mpsc::sync_channel(1);
         self.sender
             .try_send(Box::new(move || {
+                // Native jobs join their capture thread during unwind as well as
+                // ordinary shutdown. Release only after the entire job has exited.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation))
                     .unwrap_or_else(|_| Err("Native capture cleanup panicked".into()));
-                if result.is_err() {
-                    // Failed teardown may have detached a still-running driver
-                    // worker. Quarantine this slot instead of admitting more.
-                    permit.forget();
-                } else {
-                    drop(permit);
-                }
+                drop(permit);
                 let _ = sender.send(result);
             }))
             .map_err(|_| "Native capture cleanup queue is unavailable".to_string())?;
@@ -91,6 +87,22 @@ impl CaptureCleanupPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panicking_capture_jobs_do_not_permanently_consume_admission() {
+        let pool = CaptureCleanupPool::new(2).unwrap();
+        for _ in 0..4 {
+            let result = pool.finish(
+                pool.acquire().expect("previous capture returned its slot"),
+                || panic!("simulated native capture failure"),
+                Duration::from_secs(1),
+            );
+            assert_eq!(result.unwrap_err(), "Native capture cleanup panicked");
+        }
+        assert!(pool
+            .finish(pool.acquire().unwrap(), || Ok(()), Duration::from_secs(1))
+            .is_ok());
+    }
 
     #[test]
     fn startup_timeout_retains_the_same_admission_until_the_worker_exits() {
@@ -158,8 +170,6 @@ mod tests {
                 Duration::from_secs(1)
             )
             .is_err());
-        let remaining = pool.acquire().unwrap();
-        assert!(pool.acquire().is_err());
-        drop(remaining);
+        assert_eq!(pool.slots.available_permits(), 2);
     }
 }

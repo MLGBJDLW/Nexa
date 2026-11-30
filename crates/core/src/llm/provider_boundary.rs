@@ -22,6 +22,7 @@ fn provider_metadata(provider: ProviderType) -> ProviderMetadata {
         ProviderType::DeepSeek => ("deepseek", "https://api.deepseek.com"),
         ProviderType::Ollama => ("ollama", ""),
         ProviderType::LmStudio => ("lmStudio", ""),
+        ProviderType::Strata => ("strata", ""),
         ProviderType::AzureOpenAi => ("azureOpenAi", ""),
         ProviderType::Zhipu => ("zhipu", ""),
         ProviderType::Moonshot => ("moonshot", "https://api.moonshot.ai/v1"),

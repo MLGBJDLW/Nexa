@@ -668,7 +668,7 @@ pub fn infer_tool_access_profile(
                     action.eq_ignore_ascii_case("capture_desktop")
                         || action.eq_ignore_ascii_case("capture_window")
                         || action.eq_ignore_ascii_case("wait_for_change")
-                });
+                }) || super::computer_use_tool::requests_window_titles(args);
             (
                 "automation",
                 true,

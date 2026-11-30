@@ -42,6 +42,13 @@ In **Computer chat**, open **Device screen** to view a display or application
 window shared from the paired desktop. Windows users can share the primary
 display in one click or select another monitor. Display sharing is view-only.
 
+In **Computer chat**, open the conversation menu and select **Live observation**.
+Choose a native analysis mode and enable **Voice conversation** if your paired
+computer offers it. Allow microphone access when Android prompts. You can
+speak while a reply plays. Leaving the app or switching paired computers
+stops microphone capture and playback on the phone. Start Live again when you
+return. Older desktop hosts continue to offer their existing Live modes.
+
 ```sh
 npm ci --prefix apps/desktop
 npm ci --prefix apps/mobile

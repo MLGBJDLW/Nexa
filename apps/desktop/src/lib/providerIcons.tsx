@@ -106,6 +106,11 @@ const PROVIDER_ICON_META: Record<string, ProviderIconMeta> = {
     label: 'Ollama',
     tone: 'bg-lime-500/12 text-lime-400',
   },
+  strata: {
+    fallback: 'ST',
+    label: 'Strata',
+    tone: 'bg-emerald-500/12 text-emerald-400',
+  },
   lmstudio: {
     asset: '/provider-icons/lmstudio.svg',
     fallback: 'LM',
@@ -220,6 +225,7 @@ const PROVIDER_TYPE_TO_ICON: Record<string, string> = {
   yi: 'yi',
   baichuan: 'baichuan',
   ollama: 'ollama',
+  strata: 'strata',
   lm_studio: 'lmstudio',
   azure_open_ai: 'azureai',
   minimax: 'minimax',
@@ -251,6 +257,7 @@ const PRESET_ID_TO_ICON: Record<string, string> = {
   'sherpa-onnx': 'sherpa',
   jina: 'jina',
   ollama: 'ollama',
+  strata: 'strata',
   lmstudio: 'lmstudio',
   zhipu: 'zhipu',
   moonshot: 'moonshot',

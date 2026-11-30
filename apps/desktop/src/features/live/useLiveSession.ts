@@ -2,8 +2,9 @@ import { captureVideoFrame } from './captureVideoFrame';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useVoiceRecorder } from '../voice/useVoiceRecorder';
 import { LiveAudioQueue } from './liveAudioQueue';
+import { LivePlayback } from './livePlayback';
 import { openScreenCapture, type ScreenCapture } from '../../lib/screenCapture';
-import { applyLiveEvent, liveEnded, type LiveSnapshot, type LiveTransport, type StartLiveRequest } from './liveTransport';
+import { applyLiveEvent, liveEnded, type LiveSnapshot, type LiveTransport, type PlaybackPosition, type StartLiveRequest } from './liveTransport';
 
 export type LiveVideoSource = 'none' | 'camera' | 'screen' | `monitor:${string}` | `window:${string}`;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -25,6 +26,12 @@ export function useLiveSession(transport: LiveTransport) {
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<MediaStream | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [playbackOverrun, setPlaybackOverrun] = useState(false);
+  const playback = useRef<LivePlayback | null>(null);
+  const playbackProtocol = useRef<StartLiveRequest['protocol']>(null);
+  const deferredTruncations = useRef<PlaybackPosition[]>([]);
+  const eventSequence = useRef(0);
   const connected = useRef(true);
   const captureTransition = useRef<Promise<void>>(Promise.resolve());
   const reconnectDeadline = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -41,6 +48,8 @@ export function useLiveSession(transport: LiveTransport) {
   const mounted = useRef(true);
   const refreshing = useRef(false);
   const clearCapture = useCallback(() => {
+    playback.current?.close(); playback.current = null;
+    deferredTruncations.current = [];
     if (reconnectDeadline.current) clearTimeout(reconnectDeadline.current); reconnectDeadline.current = null;
     voiceRef.current.cancelRecording(); audioQueue.current?.close(); audioQueue.current = null;
     if (timer.current) clearInterval(timer.current); timer.current = null;
@@ -65,6 +74,17 @@ export function useLiveSession(transport: LiveTransport) {
     }
   }, [transport, clearCapture]);
   const fail = useCallback((err: unknown) => { if (mounted.current) setError(message(err)); void stop(); }, [stop]);
+  const interruptPlayback = useCallback((id: string) => {
+    const positions = playback.current?.interrupt() ?? [];
+    if (playbackProtocol.current !== 'openAiRealtime') return;
+    deferredTruncations.current.push(...positions);
+    if (!connected.current) return;
+    for (const position of deferredTruncations.current.splice(0)) {
+      void transport.truncatePlayback?.(id, position).catch(err => {
+        if (active.current === id) fail(err);
+      });
+    }
+  }, [transport, fail]);
   const refresh = useCallback(async (id: string) => {
     if (refreshing.current) return;
     refreshing.current = true;
@@ -80,19 +100,40 @@ export function useLiveSession(transport: LiveTransport) {
     connected.current = state === 'connected'; setReconnecting(state === 'reconnecting');
     if (state === 'closed') { fail(new Error('The remote device was disconnected. Pair again to start a new Live session.')); return; }
     if (!active.current) return;
+    if (!connected.current || deferredTruncations.current.length) interruptPlayback(active.current);
     for (const track of media.current?.getTracks() ?? []) track.enabled = connected.current;
     if (reconnectDeadline.current) clearTimeout(reconnectDeadline.current); reconnectDeadline.current = null;
     if (connected.current) { audioQueue.current?.resume(); void refresh(active.current); }
     else { audioQueue.current?.pause(); reconnectDeadline.current = setTimeout(() => { if (!connected.current && active.current) fail(new Error('Live reconnection expired. Reconnect and start capture again.')); }, 30_000); }
     captureTransition.current = captureTransition.current.then(async () => { if (!active.current) return; if (connected.current) await voiceRef.current.resumeRecording(); else await voiceRef.current.pauseRecording(); }).catch(fail);
-  }), [transport, refresh, fail]);
+  }), [transport, refresh, fail, interruptPlayback]);
   useEffect(() => {
     mounted.current = true; let disposed = false; let unlisten: (() => void) | undefined;
     void transport.subscribe(event => {
-      if (active.current !== event.sessionId) return;
+      if (active.current !== event.sessionId || event.sequence <= eventSequence.current) return;
+      if (event.sequence > eventSequence.current + 1) {
+        interruptPlayback(event.sessionId);
+        void refresh(event.sessionId);
+      }
+      eventSequence.current = event.sequence;
+      if (event.type === 'outputAudio' && connected.current) {
+        try {
+          const cutoffs = playback.current?.play(event.itemId, event.contentIndex, event.data);
+          if (cutoffs) {
+            setPlaybackOverrun(true);
+            for (const position of cutoffs) {
+              void transport.truncatePlayback?.(event.sessionId, { ...position, playbackOverrun: true }).catch(err => {
+                if (active.current === event.sessionId) setError(message(err));
+              });
+            }
+          }
+        }
+        catch (err) { fail(err); }
+      }
+      if (event.type === 'playbackInterrupted') interruptPlayback(event.sessionId);
+      if (event.type === 'outputAudio' || event.type === 'playbackInterrupted') return;
       setSnapshot(current => {
         if (!current) return current;
-        if (event.sequence > current.sequence + 1) void refresh(event.sessionId);
         return applyLiveEvent(current, event);
       });
       if (event.type === 'state' && liveEnded(event.phase)) { active.current = null; starting.current = false; generation.current++; clearCapture(); setBusy(false); if (event.error) setError(event.error); }
@@ -101,16 +142,26 @@ export function useLiveSession(transport: LiveTransport) {
     const leave = () => { void stop(); };
     window.addEventListener('pagehide', leave);
     return () => { mounted.current = false; disposed = true; unlisten?.(); clearInterval(heartbeat); window.removeEventListener('pagehide', leave); void stop(); };
-  }, [transport, refresh, clearCapture, stop]);
+  }, [transport, refresh, clearCapture, stop, fail, interruptPlayback]);
   const start = useCallback(async (request: StartLiveRequest, source: LiveVideoSource) => {
     if (active.current || starting.current) return;
     starting.current = true;
     const mine = ++generation.current;
-    setBusy(true); setError(''); setSnapshot(null);
+    setBusy(true); setError(''); setSnapshot(null); setPlaybackOverrun(false);
     let pendingMedia: MediaStream | null = null;
     let pendingScreen: ScreenCapture | null = null;
     try {
       if (!window.isSecureContext || !navigator.mediaDevices) throw new Error('Microphone and camera require a trusted HTTPS connection or localhost. Open the HTTPS pairing address to use Live.');
+      // Unlock output in the Start gesture, before the provider handshake or device prompt.
+      let outputReady: Promise<void> | undefined;
+      if (request.voiceConversation) {
+        const context = new AudioContext();
+        playback.current = new LivePlayback(context, active => { if (mounted.current) setSpeaking(active); });
+        playbackProtocol.current = request.protocol;
+        outputReady = context.resume();
+        // Surface a rejection below even if it arrives while the source picker is open.
+        void outputReady.catch(() => {});
+      }
       // Display capture must be requested within the original click's activation.
       if (source === 'screen' || source.startsWith('monitor:') || source.startsWith('window:')) {
         pendingScreen = await openScreenCapture(source.startsWith('monitor:') ? source.slice(8) : undefined, source.startsWith('window:') ? source.slice(7) : undefined);
@@ -118,12 +169,13 @@ export function useLiveSession(transport: LiveTransport) {
       } else if (source === 'camera') {
         pendingMedia = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 960 }, facingMode: { ideal: 'environment' } }, audio: false });
       }
+      await outputReady;
       if (generation.current !== mine) { pendingScreen?.stop(); pendingMedia?.getTracks().forEach(track => track.stop()); return; }
       screenCapture.current = pendingScreen;
       media.current = pendingMedia; setPreview(pendingMedia);
       const opened = await transport.start(request);
       if (generation.current !== mine) { await transport.stop(opened.id); return; }
-      active.current = opened.id; setSnapshot(opened);
+      active.current = opened.id; eventSequence.current = opened.sequence; setSnapshot(opened);
       let ready = opened;
       const deadline = Date.now() + 25_000;
       while (ready.phase === 'connecting') {
@@ -134,16 +186,22 @@ export function useLiveSession(transport: LiveTransport) {
       }
       if (generation.current !== mine) return;
       if (liveEnded(ready.phase)) throw new Error(ready.error || 'Live session ended before capture started');
-      setSnapshot(ready);
+      setSnapshot(current => current?.id === ready.id && current.sequence > ready.sequence ? current : ready);
       if (request.microphone) {
         const queue = new LiveAudioQueue(Math.round(ready.sampleRate / 10) * 2, bytes => transport.audio(opened.id, bytes), fail, transport.audioWindow, transport.recoverAudio);
         audioQueue.current = queue;
-        await voiceRef.current.startRecording({ targetSampleRate: ready.sampleRate, onPcmChunk: chunk => queue.append(chunk), onCaptureIssue: () => fail(new Error('Microphone disconnected. Reconnect Live to continue.')) });
+        await voiceRef.current.startRecording({
+          targetSampleRate: ready.sampleRate,
+          echoCancellation: request.voiceConversation,
+          onPcmChunk: chunk => queue.append(chunk),
+          onCaptureIssue: () => fail(new Error('Microphone disconnected. Reconnect Live to continue.')),
+        });
       }
-      if (generation.current !== mine) { clearCapture(); return; }
+      if (generation.current !== mine) return;
       if (pendingMedia) {
         const element = document.createElement('video'); element.muted = true; element.playsInline = true; element.srcObject = pendingMedia;
         video.current = element; await element.play();
+        if (generation.current !== mine) return;
         for (const track of pendingMedia.getTracks()) track.onended = () => { void stop(); };
         let sending = false;
         timer.current = setInterval(() => {
@@ -154,10 +212,10 @@ export function useLiveSession(transport: LiveTransport) {
           }).catch(err => { if (generation.current === mine) fail(err); }).finally(() => { sending = false; });
         }, Math.max(1, request.intervalSeconds) * 1000);
       }
-      if (generation.current !== mine) { clearCapture(); return; }
+      if (generation.current !== mine) return;
       starting.current = false;
       if (mounted.current) setBusy(false);
-    } catch (err) { pendingScreen?.stop(); if (generation.current === mine) fail(err); else pendingMedia?.getTracks().forEach(track => track.stop()); }
-  }, [transport, clearCapture, fail, stop]);
-  return { snapshot, setSnapshot, busy, error, setError, preview, start, stop, reconnecting, active: busy || Boolean(snapshot && !liveEnded(snapshot.phase)) };
+    } catch (err) { pendingScreen?.stop(); pendingMedia?.getTracks().forEach(track => track.stop()); if (generation.current === mine) fail(err); }
+  }, [transport, fail, stop]);
+  return { snapshot, setSnapshot, busy, error, setError, preview, start, stop, reconnecting, speaking, playbackOverrun, active: busy || Boolean(snapshot && !liveEnded(snapshot.phase)) };
 }

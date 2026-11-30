@@ -89,9 +89,23 @@ same conversation. Capture start order also applies to overlapping reads. An
 older unexpired token can still identify the window for a separately approved
 read. The 30-minute retention limit is checked on lookup and claim.
 
-## Choosing a browser or phone on macOS and Linux
+## Choosing a surface on macOS and Linux
+
+On macOS 14 or later, ask Nexa to observe the desktop to share one image of the main display with your configured model. Enable Nexa in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen it. Nexa asks for approval for each image. The result identifies the main display with `displayScope: "main_display"` and reports the screenshot dimensions. This desktop target supports observation only. [macOS capture adapter](../../crates/core/src/tools/computer_use_tool/macos_desktop.rs) · [Apple screen recording settings](https://support.apple.com/guide/mac-help/mchld6aa7d23/mac)
 
 The desktop agent can use the Browser Workspace and a paired Android phone. For a browser, use `list_sessions` and `list_tabs` with `target.kind=browser`, then observe the selected session and tab. Use a DOM `target_ref` from that observation for a click or text entry. macOS captures the WebView with WKWebView and Linux uses WebKitGTK. These operations stay within the selected browser tab. Windows also offers separate native desktop and window targets. [Nexa browser host](../../apps/desktop/src-tauri/src/browser/webview_host.rs) · [WKWebView snapshots](https://developer.apple.com/documentation/webkit/wkwebview/takesnapshot%28with%3Acompletionhandler%3A%29) · [WebKitGTK snapshots](https://webkitgtk.org/reference/webkit2gtk/stable/method.WebView.get_snapshot.html)
+
+On a local Linux X11 session, ask Nexa to observe the desktop or use `{"action":"observe","target":{"kind":"desktop"}}`. The approval covers one image of the host's default X11 screen, including its visible apps. Displays in a separate X11 screen are outside that image. The result contains pixels and grants no native mouse, keyboard or window access. A Wayland or Xwayland session can still use the Browser Workspace and paired phone targets. [X11 desktop adapter](../../crates/core/src/tools/computer_use_tool/x11_desktop.rs)
+
+On Linux with Xvfb and xauth installed, the following opt-in regression creates a temporary 320 × 200 X11 screen, draws a known window and checks its decoded pixels through the public `computer_use` tool. The test also checks the approval scope and rejects an input request.
+
+```sh
+xvfb-run -a -s '-screen 0 320x200x24 -nolisten tcp' sh -c '
+  unset WAYLAND_DISPLAY
+  export XDG_SESSION_TYPE=x11 NEXA_X11_FIXTURE_DISPLAY="$DISPLAY"
+  cargo test --locked -p nexa-core --no-default-features --features desktop-control \
+    --lib dedicated_x11_screen_returns_only_approved_desktop_pixels -- --ignored'
+```
 
 For Android, first pair the phone and enable **Allow this computer to control this phone** on the device. In `computer_use`, send `{"action":"list_devices","target":{"kind":"phone"}}` and choose an entry with `connected` and `controlEnabled`. The local Android host instead returns the device ID `local`. To inspect one specific app, send the following using the selected device ID and an app package from `list_apps` or a previous observation. [Paired device inventory](../../crates/remote/src/server.rs) · [Local Android host](../../apps/mobile/src-tauri/src/phone_host.rs)
 
@@ -113,8 +127,12 @@ A control already in the requested state returns a matched condition without
 sending input. [Microsoft ExpandCollapsePattern](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nn-uiautomationclient-iuiautomationexpandcollapsepattern)
 
 A semantic observation returns the parent screenshot and separate images of
-its open Win32 menus and owned popups whose accessibility provider identifies
-them as menus, including WPF context menus. Each `menuImages` entry identifies its attachment,
+its open Win32 menus, WPF context menus and selectable popups associated with
+the approved window. This includes native combo lists and the open month
+calendar of a Windows date picker. An autocomplete panel can appear visually
+attached to a field while Windows supplies no ownership or accessibility
+relationship. In that case, use the approved field's keyboard controls.
+Each `menuImages` entry identifies its attachment,
 physical screen bounds and image dimensions. Menu item bounds are local to
 their `menuImage`. Use the current parent token and the item's `element_id` to
 click. Input checks the active menu owner, popup identity, current command and
@@ -298,3 +316,24 @@ image reads, native/interpreted routing and privacy. Interactive Windows helper
 tests cover physical screenshot-coordinate clicks, semantic value/checkbox effects,
 clean capture evidence, input-transparent monitor edges and worker cleanup. Frontend
 tests cover grouped live receipts, compact layout, waiting status and Stop.
+
+### Window detail and observation history
+
+On Windows, `computer_use` with `target.kind=window` and `action=observe` can
+include `detail_region` with `x`, `y`, `width` and `height` in native window
+pixels. The original capture supplies both the overview and the 1:1
+`window-detail.png` attachment. Each side of the crop can be up to 1,568
+pixels. Read the native frame dimensions in the observation when choosing a
+region. Subsequent pointer input uses the overview's coordinate space or an
+observed element ID.
+
+For a custom-drawn interface, add `"include_visual_text": true` to a window
+observation. Nexa reads visible labels with the local OCR models configured in
+Settings. When a detail crop is present, it reads that crop at native resolution.
+Each text box uses `captured_image_pixels` in the overview, so its position can
+be compared directly with the screenshot. Recognized text is a visual hint.
+Input still requires a fresh observation and a verified target.
+
+Within a running turn, the three most recent screen observation rounds keep
+their full images. Older rounds retain their action receipts. File evidence
+and images attached by the user remain available.

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Review queue</title>
+<h1>Review queue</h1>
+<p id="status">Pending review</p>
+<button type="button" data-action="save">Save review</button>
+<button type="button" data-action="count">Increment counter</button>
+<script>
+  let count = 0;
+  document.addEventListener('click', async event => {
+    const action = event.target.dataset.action;
+    if (!action) return;
+    const result = await fetch('/events/' + action, { method: 'POST' });
+    if (result.ok) {
+      document.querySelector('#status').textContent =
+        action === 'save' ? 'Review saved' : 'Counter value ' + (++count);
+    }
+  });
+</script>
+</html>

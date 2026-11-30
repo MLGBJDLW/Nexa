@@ -6,6 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+computer-use = ["nexa-core/headless-browser"]
+
+[[example]]
+name = "computer-use"
+path = "../../eval/computer-use.rs"
+required-features = ["computer-use"]
+
 [dependencies]
 nexa-core = { path = "../core", default-features = false }
 async-trait = "0.1.92"

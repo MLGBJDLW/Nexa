@@ -88,6 +88,7 @@ const PROVIDER_LABEL_KEYS: { value: ProviderType; labelKey: string }[] = [
   { value: "baichuan", labelKey: "settings.providerBaichuan" },
   { value: "ollama", labelKey: "settings.providerOllama" },
   { value: "lm_studio", labelKey: "settings.providerLMStudio" },
+  { value: "strata", labelKey: "settings.providerStrata" },
   { value: "azure_open_ai", labelKey: "settings.providerAzureOpenAI" },
   { value: "custom", labelKey: "settings.providerCustom" },
 ];
@@ -111,11 +112,12 @@ const BASE_URL_PLACEHOLDERS: Record<ProviderType, string> = {
   baichuan: "https://api.baichuan-ai.com/v1",
   ollama: "http://localhost:11434",
   lm_studio: "http://localhost:1234/v1",
+  strata: "http://127.0.0.1:8080/v1",
   azure_open_ai: "https://{resource}.openai.azure.com",
   custom: "https://...",
 };
 
-const LOCAL_PROVIDERS: ProviderType[] = ["ollama", "lm_studio"];
+const LOCAL_PROVIDERS: ProviderType[] = ["ollama", "lm_studio", "strata"];
 
 function normalizeBaseUrl(value: string | null | undefined): string {
   return (value ?? "").trim().replace(/\/+$/, "");
@@ -266,14 +268,14 @@ export function AgentConfigForm({
   } | null>(null);
   const [useCustomModel, setUseCustomModel] = useState(initialUsesCustomModel);
   const [modelCatalog, setModelCatalog] = useState<ProviderModelCatalogSnapshot | null>(() =>
-    loadProviderModelCatalog(initialProvider, initialBaseUrl, initialIsLocal ? "" : (config?.apiKey ?? "")),
+    loadProviderModelCatalog(initialProvider, initialBaseUrl, initialIsLocal && initialProvider !== "strata" ? "" : (config?.apiKey ?? "")),
   );
   const [showAdvanced, setShowAdvanced] = useState(false);
   const initialDraftRef = useRef<SaveAgentConfigInput>({
     id: config?.id ?? null,
     name: config?.name ?? preset?.name ?? "",
     provider: initialProvider,
-    apiKey: initialIsLocal ? "" : (config?.apiKey ?? ""),
+    apiKey: initialIsLocal && initialProvider !== "strata" ? "" : (config?.apiKey ?? ""),
     baseUrl: initialBaseUrl || null,
     model: initialModel,
     providerEndpointId: endpointIdForSavedSelection({
@@ -343,12 +345,13 @@ export function AgentConfigForm({
 
   const isLocal =
     LOCAL_PROVIDERS.includes(provider) ||
-    (preset ? !preset.requiresApiKey : false);
+    (preset?.provider === provider && !preset.requiresApiKey);
+  const effectiveApiKey = isLocal && provider !== "strata" ? "" : apiKey;
   const curatedPreset =
     findProviderPreset({ provider, baseUrl }) ??
     (!baseUrl.trim() && preset?.provider === provider ? preset : null);
   const matchingModelCatalog = modelCatalog
-    && catalogMatchesProvider(modelCatalog, provider, baseUrl, isLocal ? "" : apiKey)
+    && catalogMatchesProvider(modelCatalog, provider, baseUrl, effectiveApiKey)
     ? modelCatalog
     : null;
   const activePreset = useMemo(() => {
@@ -483,14 +486,16 @@ export function AgentConfigForm({
   }, [provider]);
 
   useEffect(() => {
-    setModelCatalog(loadProviderModelCatalog(provider, baseUrl, isLocal ? "" : apiKey));
-  }, [apiKey, baseUrl, isLocal, provider]);
+    setModelCatalog(loadProviderModelCatalog(provider, baseUrl, effectiveApiKey));
+  }, [effectiveApiKey, baseUrl, provider]);
 
   useEffect(() => {
     const previousProvider = previousProviderRef.current;
     if (previousProvider === provider) {
       return;
     }
+
+    if (provider === "strata" || previousProvider === "strata") setApiKey("");
 
     const normalizedCurrentBaseUrl = normalizeBaseUrl(baseUrl);
     const previousPreset = findProviderPreset({
@@ -521,7 +526,10 @@ export function AgentConfigForm({
       );
     }
 
-    if (!useCustomModel) {
+    if (provider === "strata") {
+      setModel("");
+      setUseCustomModel(false);
+    } else if (!useCustomModel) {
       const nextPreset =
         findProviderPreset({ provider, baseUrl: null }) ??
         (preset?.provider === provider ? preset : null);
@@ -647,7 +655,7 @@ export function AgentConfigForm({
         id: config?.id ?? null,
         name: name.trim(),
         provider,
-        apiKey: isLocal ? "" : apiKey,
+        apiKey: effectiveApiKey,
         baseUrl: normalizeBaseUrl(baseUrl) || null,
         model: model.trim(),
         providerEndpointId: endpointIdForSavedSelection({
@@ -708,7 +716,7 @@ export function AgentConfigForm({
       config,
       name,
       provider,
-      apiKey,
+      effectiveApiKey,
       baseUrl,
       model,
       selectedPresetModel,
@@ -745,7 +753,6 @@ export function AgentConfigForm({
       subagentConnectDeadlineMs,
       subagentFirstTokenDeadlineMs,
       subagentRunDeadlineMs,
-      isLocal,
       orderToolSelection,
       orderSkillSelection,
       usesAllEnabledSkills,
@@ -872,11 +879,10 @@ export function AgentConfigForm({
         </NexaSelect>
       </div>
 
-      {/* API Key — hidden for local providers */}
-      {!isLocal && (
+      {(!isLocal || provider === "strata") && (
         <div className="space-y-2">
           <label className="text-sm font-medium text-text-primary">
-            {t("settings.apiKey")}
+            {t("settings.apiKey")}{provider === "strata" && ` (${t("search.optional")})`}
           </label>
           <div className="relative">
             <Input

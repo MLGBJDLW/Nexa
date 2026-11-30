@@ -42,6 +42,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const [protocol, setProtocol] = useState<LiveProtocol | ''>(saved.protocol || '');
   const [model, setModel] = useState(saved.model || '');
   const [microphone, setMicrophone] = useState(saved.microphone ?? true);
+  const [voiceConversation, setVoiceConversation] = useState(false);
   const [source, setSource] = useState<LiveVideoSource>('none');
   const [purpose, setPurpose] = useState(saved.purpose || '');
   const [interval, setInterval] = useState(saved.interval || 2);
@@ -53,6 +54,9 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const preview = useRef<HTMLVideoElement>(null);
   const mounted = useRef(true);
   const selected = connections.find(item => item.id === connectionId);
+  const canConverse = Boolean(protocol && selected?.voiceConversation && selected.nativeProtocols.includes(protocol));
+  const conversation = canConverse && microphone && voiceConversation;
+  const showVoiceHeading = live.active ? (live.snapshot?.voiceConversation ?? conversation) : conversation;
   useEffect(() => {
     if (!transport.preferenceKey) return;
     const timer = window.setTimeout(() => {
@@ -87,36 +91,44 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     catch (error) { if (mounted.current) live.setError(String(error)); }
     finally { if (mounted.current) setSummarizing(false); }
   }
-  const status = live.reconnecting && live.active ? 'connecting' : live.snapshot?.phase ?? 'stopped';
+  const status = live.reconnecting && live.active ? 'connecting' : live.speaking ? 'speaking' : live.snapshot?.phase ?? 'stopped';
   const evidence = summary || live.snapshot?.entries.map(entry => `[${Math.floor(entry.atMs / 1000)}s · ${entry.role}${entry.complete ? '' : ' · partial'}] ${entry.text}`).join('\n') || '';
   if (background) return live.active ? <div role="status" className="fixed bottom-5 left-1/2 z-50 flex max-w-[calc(100vw-6rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-xl border border-accent/30 bg-surface-1 p-3 text-xs shadow-xl"><Radio size={16} className="text-accent motion-safe:animate-pulse"/><span>{t('remote.liveBackground')}</span><button className={button} onClick={onReturn}>{t('remote.liveReturn')}</button><button className={button} onClick={() => void stop()}>{t('live.stop')}</button></div> : null;
-  return <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-6 p-4 text-text-primary sm:p-7" data-testid="live-workspace">
+  return <div className="mx-auto flex min-w-0 w-full max-w-[1440px] flex-col gap-6 p-4 text-text-primary sm:p-7" data-testid="live-workspace">
     <header className="flex flex-wrap items-start justify-between gap-4">
-      <div><div className="mb-2 flex items-center gap-2 text-xs font-semibold tracking-[0.14em] text-accent"><Radio size={15} /> NEXA LIVE</div><h1 className="text-2xl font-semibold">{t('live.title')}</h1><p className="mt-2 max-w-2xl text-sm leading-relaxed text-text-secondary">{t('live.subtitle')}</p></div>
+      <div>
+        <h1 className="text-2xl font-semibold">{t(showVoiceHeading ? 'live.voiceConversation' : 'live.title')}</h1>
+        {(!showVoiceHeading || live.active) && <p className="mt-2 max-w-2xl text-sm leading-relaxed text-text-secondary">{t(showVoiceHeading ? 'live.voiceConversationHint' : 'live.subtitle')}</p>}
+      </div>
       <span role="status" className="flex items-center gap-2 rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm"><span className={`h-2 w-2 rounded-full ${live.active ? 'bg-success motion-safe:animate-pulse' : 'bg-text-tertiary'}`} />{t(`live.${status}` as TranslationKey)}</span>
     </header>
+    {live.active && live.playbackOverrun && <p role="status" className="rounded-lg border border-border bg-surface-1 p-3 text-sm text-text-secondary">{t('live.playbackOverrun')}</p>}
     {live.error && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/30 bg-danger/5 p-3 text-sm text-danger"><span>{live.error}</span>{!live.active && <button className={button} onClick={() => { live.setError(''); setLoadRevision(value => value + 1); }}>{t('common.retry')}</button>}</div>}
     {!loading && !connections.length && <p role="status" className="rounded-xl border border-border bg-surface-1 p-4 text-sm text-text-secondary">{t('live.noConnections')}</p>}
     <div className="grid items-start gap-6 xl:grid-cols-[320px_minmax(0,1fr)]">
       <section className="space-y-4 rounded-xl border border-border bg-surface-1/70 p-5" aria-label={t('live.setup')}>
         <h2 className="flex items-center gap-2 font-medium"><Activity size={17} className="text-accent" />{t('live.setup')}</h2>
         <details open={!live.active} className="space-y-4">
-          <summary className="cursor-pointer text-sm text-text-secondary">{protocol ? protocolNames[protocol] : t('live.incremental')} · {live.snapshot?.model || selected?.model || '…'}</summary>
+          <summary className="cursor-pointer text-sm text-text-secondary">{protocol ? protocolNames[protocol] : t('live.incremental')} · {(live.active && live.snapshot?.model) || (protocol ? model || models[protocol] : observerModel?.model || selected?.model) || '…'}</summary>
         <fieldset disabled={live.active || loading} className="space-y-4">
           <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.observer')}</span><NexaSelect className={field} value={connectionId} onChange={event => { setConnectionId(event.target.value); setObserverModel(null); setProtocol(''); }}><option value="" disabled>{loading ? t('live.connecting') : t('live.selectConnection')}</option>{connections.map(item => <option key={item.id} value={item.id}>{item.name} · {item.model}</option>)}</NexaSelect></label>
           {!protocol && transport.models && <ConnectionModelPicker connectionId={connectionId} defaultModel={selected?.model || ''} value={observerModel} onChange={setObserverModel} load={transport.models} label={t('live.observationModel')} disabled={live.active || loading} />}
           <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.mode')}</span><NexaSelect className={field} value={protocol} onChange={event => { const value = event.target.value as LiveProtocol | ''; setProtocol(value); setModel(value ? models[value] : ''); }}><option value="">{t('live.incremental')}</option>{selected?.nativeProtocols.map(value => <option key={value} value={value}>{protocolNames[value]}</option>)}</NexaSelect></label>
-          <p className="text-xs leading-relaxed text-text-tertiary">{protocol ? t('live.nativeHint') : t('live.incrementalHint')}</p>
-          {protocol && (transport.models ? <ConnectionModelPicker connectionId={connectionId} defaultModel={models[protocol]} value={{ model, reasoningEnabled:null, reasoningEffort:null, thinkingBudget:null }} onChange={selection => setModel(selection?.model || models[protocol])} load={transport.models} label={t('live.model')} disabled={live.active || loading} /> : <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.model')}</span><input className={field} value={model} maxLength={160} onChange={event => setModel(event.target.value)} /></label>)}
+          {!conversation && <p className="text-xs leading-relaxed text-text-tertiary">{protocol ? t('live.nativeHint') : t('live.incrementalHint')}</p>}
+          {protocol && <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.model')}</span><input className={field} value={model} placeholder={models[protocol]} maxLength={160} onChange={event => setModel(event.target.value)} /></label>}
+          {canConverse && <label className="flex min-h-12 cursor-pointer items-start gap-3 rounded-lg border border-border p-3">
+            <input type="checkbox" className="mt-1 shrink-0 accent-accent" checked={conversation} onChange={event => { setVoiceConversation(event.target.checked); if (event.target.checked) setMicrophone(true); }} />
+            <span className="min-w-0"><span className="block text-sm font-medium">{t('live.voiceConversation')}</span><span className="mt-1 block text-xs leading-relaxed text-text-secondary">{t('live.voiceConversationHint')}</span></span>
+          </label>}
           <div className="grid grid-cols-2 gap-3">
-            <label className="flex items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm"><input type="checkbox" checked={microphone} onChange={event => setMicrophone(event.target.checked)} /><Mic size={15} />{t('live.microphone')}</label>
+            <label className="flex items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm"><input type="checkbox" checked={microphone} onChange={event => { setMicrophone(event.target.checked); if (!event.target.checked) setVoiceConversation(false); }} /><Mic size={15} />{t('live.microphone')}</label>
             <label className="block text-xs text-text-secondary"><span className="sr-only">{t('live.visualInput')}</span><NexaSelect aria-label={t('live.visualInput')} className={field} value={source} onChange={event => setSource(event.target.value as LiveVideoSource)}><option value="none">{t('live.none')}</option><option value="camera">{t('live.camera')}</option>{monitors.map((monitor, index) => <option key={monitor.id} value={`monitor:${monitor.id}`}>{t('live.screen')} {index + 1} · {monitor.width} × {monitor.height}</option>)}{desktopWindows.windows.map(window => <option key={window.id} value={`window:${window.id}`}>{window.title} · {window.appName}</option>)}{(!transport.nativeScreenCapture || desktopWindows.supported === false) && typeof navigator.mediaDevices?.getDisplayMedia === 'function' && <option value="screen">{t('chat.shareWindow')}</option>}</NexaSelect></label>
           </div>
           <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.purpose')}</span><textarea className={`${field} resize-y`} rows={3} maxLength={4000} value={purpose} placeholder={t('live.purposeHint')} onChange={event => setPurpose(event.target.value)} /></label>
-          <label className="flex items-center justify-between gap-3 text-xs font-medium text-text-secondary"><span>{t('live.interval')}</span><input aria-label={t('live.interval')} className={`${field} !w-20`} type="number" min={1} max={30} value={interval} onChange={event => setInterval(Math.min(30, Math.max(1, Number(event.target.value) || 1)))} /></label>
+          {(!conversation || source !== 'none') && <label className="flex items-center justify-between gap-3 text-xs font-medium text-text-secondary"><span>{t('live.interval')}</span><input aria-label={t('live.interval')} className={`${field} !w-20`} type="number" min={1} max={30} value={interval} onChange={event => setInterval(Math.min(30, Math.max(1, Number(event.target.value) || 1)))} /></label>}
         </fieldset>
         </details>
-        {live.active ? <button className={`${button} w-full border-danger/40 text-danger`} onClick={() => void stop()}><CircleStop size={17} />{t('live.stop')}</button> : <button className={`${button} w-full !border-accent !bg-accent text-white`} disabled={summarizing || !connectionId || loading || (!microphone && source === 'none') || (protocol === 'qwenRealtime' && !microphone)} onClick={() => { setSummary(''); void live.start({ connectionId, modelSelection: observerModel, protocol: protocol || null, nativeModel: model || null, nativeEndpoint: null, microphone, images: source !== 'none', purpose, intervalSeconds: interval }, source); }}><Radio size={17} />{t('live.start')}</button>}
+        {live.active ? <button className={`${button} w-full border-danger/40 text-danger`} onClick={() => void stop()}><CircleStop size={17} />{t('live.stop')}</button> : <button className={`${button} w-full !border-accent !bg-accent text-white`} disabled={summarizing || !connectionId || loading || (!microphone && source === 'none') || (protocol === 'qwenRealtime' && !microphone)} onClick={() => { setSummary(''); void live.start({ ...(conversation ? { voiceConversation: true } : {}), connectionId, modelSelection: protocol ? null : observerModel, protocol: protocol || null, nativeModel: model || null, nativeEndpoint: null, microphone, images: source !== 'none', purpose, intervalSeconds: interval }, source); }}><Radio size={17} />{t('live.start')}</button>}
         <p className="text-xs leading-relaxed text-text-tertiary">{t('live.privacy')}</p>
       </section>
       <div className="min-w-0 space-y-5">

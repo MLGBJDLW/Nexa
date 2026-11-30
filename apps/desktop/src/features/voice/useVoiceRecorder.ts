@@ -18,6 +18,8 @@ export type VoiceCaptureState =
   | 'disconnected';
 
 export interface VoiceRecordingOptions {
+  /** Request acoustic echo cancellation when the microphone and speaker run together. */
+  echoCancellation?: boolean;
   /** PCM sample rate supplied to onPcmChunk. */
   targetSampleRate: number;
   /** Receives ordered, mono, little-endian PCM16 chunks while recording. */
@@ -219,20 +221,21 @@ export function useVoiceRecorder(deviceId?: string | null): UseVoiceRecorderRetu
 
     try {
       let stream: MediaStream;
+      const audio = options.echoCancellation ? { echoCancellation: { ideal: true } } : undefined;
       if (deviceId) {
         try {
           stream = await navigator.mediaDevices.getUserMedia({
-            audio: { deviceId: { exact: deviceId } },
+            audio: { ...audio, deviceId: { exact: deviceId } },
           });
         } catch {
           if (!captureStartIsCurrent(captureGeneration)) {
             throw new Error(CAPTURE_START_CANCELLED_MESSAGE);
           }
           console.warn(`[useVoiceRecorder] deviceId ${deviceId} unavailable, falling back to default`);
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          stream = await navigator.mediaDevices.getUserMedia({ audio: audio ?? true });
         }
       } else {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream = await navigator.mediaDevices.getUserMedia({ audio: audio ?? true });
       }
       pendingStream = stream;
       if (!captureStartIsCurrent(captureGeneration)) {

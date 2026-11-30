@@ -23,7 +23,9 @@ use crate::activity::{
     ActivityEventKind, ActivityRecord, ActivityRuntime, ActivitySpec, ActivityState,
     ActivitySurface,
 };
-use crate::browser_runtime::{BrowserObservationCoverage, BrowserObservationOptions};
+use crate::browser_runtime::{
+    BrowserObservationCoverage, BrowserObservationOptions, INTERACTIVE_SELECTOR,
+};
 use crate::error::CoreError;
 
 use super::fetch_url_tool::{
@@ -34,13 +36,11 @@ use super::{
     Tool, ToolCategory, ToolExecutionContext, ToolOutput, ToolOutputAttachment, ToolResult,
 };
 
-const INTERACTIVE_SELECTOR: &str =
-    "a[href],button,input:not([type=hidden i]),textarea,select,[contenteditable=true],[role=button],[role=link],[role=textbox],[role=checkbox],[role=radio],[role=switch],[role=combobox],[tabindex]";
 const INTERACTIVE_ELEMENTS_SCRIPT: &str = r#"
 (selector) => Array.from(document.querySelectorAll(selector)).map((el,index) => {
   const r = el.getBoundingClientRect();
   const labelledBy = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => document.getElementById(id)?.textContent || '').join(' ').replace(/\s+/g, ' ').trim();
-  const role = el.getAttribute('role') || (el.tagName === 'INPUT' && ({checkbox:'checkbox',radio:'radio',range:'slider',button:'button',submit:'button',reset:'button'}[el.type])) || ({A:'link',BUTTON:'button',INPUT:'textbox',TEXTAREA:'textbox',SELECT:'combobox'}[el.tagName] || '');
+  const role = el.getAttribute('role') || (el.tagName === 'INPUT' && ({checkbox:'checkbox',radio:'radio',range:'slider',button:'button',submit:'button',reset:'button'}[el.type])) || ({A:'link',BUTTON:'button',INPUT:'textbox',TEXTAREA:'textbox',SELECT:'combobox',SUMMARY:'button'}[el.tagName] || '');
   const name = labelledBy || el.getAttribute('aria-label') || Array.from(el.labels || []).map(label => label.innerText).join(' ') || el.innerText || el.getAttribute('alt') || (['button','submit','reset'].includes(el.type) ? el.value : '') || el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || '';
   const privateValue = (el.tagName === 'INPUT' && ['password','hidden','file','checkbox','radio','button','submit','reset','image'].includes(el.type)) || ['current-password','new-password'].includes(el.autocomplete);
   const value = privateValue ? null : ['INPUT','TEXTAREA'].includes(el.tagName) ? String(el.value) : el.isContentEditable ? el.innerText || '' : null;

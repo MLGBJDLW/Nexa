@@ -191,6 +191,9 @@ async function probeEndpoint(endpoint) {
   if ((google && !googleCatalogMethod(endpoint)) || !supportsCatalogOperation(endpoint, operationSpecific)) {
     return { endpointId: endpoint.endpointId, status: 'skipped', reason: 'operation_catalog_not_supported' };
   }
+  if (endpoint.provider === 'strata') {
+    return { endpointId: endpoint.endpointId, status: 'skipped', reason: 'local_runtime_required' };
+  }
   if (!endpoint.baseUrl || endpoint.baseUrl.includes('example.com')
     || (!operationSpecific && !google && !anthropic && (!String(endpoint.apiStyle).startsWith('openai')
       || ['vertex', 'bedrock', 'github_copilot_api', 'ollama', 'lm_studio'].includes(endpoint.provider)))) {

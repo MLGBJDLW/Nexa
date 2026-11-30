@@ -151,7 +151,7 @@ enum AnthropicContentBlock {
     },
     ToolResult {
         tool_use_id: String,
-        content: String,
+        content: AnthropicContent,
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_control: Option<CacheControl>,
     },
@@ -429,6 +429,74 @@ fn replayable_anthropic_native_blocks(message: &Message) -> Option<Vec<serde_jso
     envelope.replay_payload.is_present().then(|| blocks.clone())
 }
 
+fn evidence_block(part: &ContentPart) -> Option<AnthropicContentBlock> {
+    match part {
+        ContentPart::Text { text } if !text.trim().is_empty() => {
+            Some(AnthropicContentBlock::Text {
+                text: text.clone(),
+                cache_control: None,
+            })
+        }
+        ContentPart::Image { media_type, data } => Some(AnthropicContentBlock::Image {
+            source: AnthropicImageSource {
+                r#type: "base64".into(),
+                media_type: media_type.clone(),
+                data: data.clone(),
+            },
+        }),
+        ContentPart::Document { document } => Some(AnthropicContentBlock::Document {
+            title: document.name.clone(),
+            source: AnthropicImageSource {
+                r#type: "base64".into(),
+                media_type: document.media_type.clone(),
+                data: document.data().into(),
+            },
+        }),
+        _ => None,
+    }
+}
+
+// The host may group screenshots from parallel calls with other evidence in
+// one synthetic message. Only attach a range when its exact tool_result exists.
+fn attach_screen_results(messages: &mut [AnthropicMessage], evidence: &Message) -> Vec<bool> {
+    let mut attached = vec![false; evidence.parts.len()];
+    let Some(AnthropicMessage {
+        content: AnthropicContent::Blocks(results),
+        ..
+    }) = messages.last_mut()
+    else {
+        return attached;
+    };
+    for (range, call_id) in evidence.screen_tool_parts() {
+        let Some(parts) = evidence.parts.get(range.clone()) else {
+            continue;
+        };
+        if !parts
+            .iter()
+            .any(|part| matches!(part, ContentPart::Image { .. }))
+        {
+            continue;
+        }
+        let Some(AnthropicContentBlock::ToolResult { content, .. }) = results.iter_mut().find(|block| {
+            matches!(block, AnthropicContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == call_id)
+        }) else { continue; };
+        let AnthropicContent::Text(text) = content else {
+            continue;
+        };
+        let mut blocks = Vec::new();
+        if !text.is_empty() {
+            blocks.push(AnthropicContentBlock::Text {
+                text: std::mem::take(text),
+                cache_control: None,
+            });
+        }
+        blocks.extend(parts.iter().filter_map(evidence_block));
+        *content = AnthropicContent::Blocks(blocks);
+        attached[range.clone()].fill(true);
+    }
+    attached
+}
+
 /// Convert our unified messages to Anthropic format.
 ///
 /// - System messages are extracted and returned separately (Anthropic puts them top-level).
@@ -474,38 +542,29 @@ fn convert_messages(
             }
             Role::User => {
                 if msg.has_images() || msg.has_documents() {
-                    let blocks: Vec<AnthropicContentBlock> = msg
+                    let attached = attach_screen_results(&mut out, msg);
+                    let blocks: Vec<_> = msg
                         .parts
                         .iter()
-                        .filter_map(|p| match p {
-                            ContentPart::Text { text } if !text.trim().is_empty() => {
-                                Some(AnthropicContentBlock::Text {
-                                    text: text.clone(),
-                                    cache_control: None,
-                                })
-                            }
-                            ContentPart::Image { media_type, data } => {
-                                Some(AnthropicContentBlock::Image {
-                                    source: AnthropicImageSource {
-                                        r#type: "base64".to_string(),
-                                        media_type: media_type.clone(),
-                                        data: data.clone(),
-                                    },
-                                })
-                            }
-                            ContentPart::Document { document } => {
-                                Some(AnthropicContentBlock::Document {
-                                    title: document.name.clone(),
-                                    source: AnthropicImageSource {
-                                        r#type: "base64".into(),
-                                        media_type: document.media_type.clone(),
-                                        data: document.data().into(),
-                                    },
-                                })
-                            }
-                            ContentPart::Text { .. } | ContentPart::ProviderTurn { .. } => None,
-                        })
+                        .zip(attached)
+                        .filter_map(
+                            |(part, sent)| {
+                                if sent {
+                                    None
+                                } else {
+                                    evidence_block(part)
+                                }
+                            },
+                        )
                         .collect();
+                    if blocks.is_empty() {
+                        if cache_boundary {
+                            if let Some(previous) = out.last_mut() {
+                                add_cache_control_to_message_content(previous);
+                            }
+                        }
+                        continue;
+                    }
                     let mut message = AnthropicMessage {
                         role: "user".to_string(),
                         content: AnthropicContent::Blocks(blocks),
@@ -591,7 +650,7 @@ fn convert_messages(
                         if let AnthropicContent::Blocks(ref mut blocks) = last.content {
                             blocks.push(AnthropicContentBlock::ToolResult {
                                 tool_use_id: msg.name.clone().unwrap_or_default(),
-                                content: msg.text_content(),
+                                content: AnthropicContent::Text(msg.text_content()),
                                 cache_control: None,
                             });
                             true
@@ -612,7 +671,7 @@ fn convert_messages(
                         content: AnthropicContent::Blocks(vec![
                             AnthropicContentBlock::ToolResult {
                                 tool_use_id: msg.name.clone().unwrap_or_default(),
-                                content: msg.text_content(),
+                                content: AnthropicContent::Text(msg.text_content()),
                                 cache_control: None,
                             },
                         ]),
@@ -1726,6 +1785,60 @@ impl AnthropicProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_screen_results_return_images_under_the_matching_tool_use_ids() {
+        let mut assistant = Message::text(Role::Assistant, "");
+        assistant.tool_calls = Some(
+            ["call-a", "call-b"]
+                .iter()
+                .map(|id| ToolCallRequest {
+                    id: (*id).into(),
+                    name: "computer_use".into(),
+                    arguments: r#"{"action":"observe","target":{"kind":"window"}}"#.into(),
+                    thought_signature: None,
+                })
+                .collect(),
+        );
+        let mut history = vec![
+            Message::text(Role::User, "Inspect both captures"),
+            assistant,
+            Message::text_with_name(Role::Tool, "first window", "call-a"),
+            Message::text_with_name(Role::Tool, "second tab", "call-b"),
+        ];
+        let mut evidence = Message::text(Role::User, "independent evidence");
+        for data in ["pixels-b", "pixels-a", "user-image"] {
+            evidence.parts.push(ContentPart::Image {
+                media_type: "image/png".into(),
+                data: data.into(),
+            });
+        }
+        history.push(
+            evidence.with_screen_tool_parts(vec![(1..2, "call-b".into()), (2..3, "call-a".into())]),
+        );
+        let (_, messages) = convert_messages(&history);
+        let wire = serde_json::to_value(messages).unwrap();
+        assert_eq!(wire[2]["content"][0]["tool_use_id"], "call-a");
+        assert_eq!(wire[2]["content"][0]["content"][0]["text"], "first window");
+        assert_eq!(
+            wire[2]["content"][0]["content"][1]["source"]["data"],
+            "pixels-a"
+        );
+        assert_eq!(
+            wire[2]["content"][1]["content"][1]["source"]["data"],
+            "pixels-b"
+        );
+        assert_eq!(wire[3]["content"][0]["text"], "independent evidence");
+        assert_eq!(wire[3]["content"][1]["source"]["data"], "user-image");
+        assert_eq!(wire.to_string().matches("pixels-a").count(), 1);
+        // Stored or user-supplied messages cannot claim a tool-result binding.
+        let restored: Vec<Message> =
+            serde_json::from_value(serde_json::to_value(history).unwrap()).unwrap();
+        let (_, messages) = convert_messages(&restored);
+        let wire = serde_json::to_value(messages).unwrap();
+        assert_eq!(wire[2]["content"][0]["content"], "first window");
+        assert_eq!(wire[3]["content"].as_array().unwrap().len(), 4);
+    }
 
     #[test]
     fn attachment_only_user_turn_omits_empty_text_blocks() {

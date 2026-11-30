@@ -4,11 +4,12 @@ use super::*;
 use crate::tools::computer_use_tool::{MenuImage, MenuTarget, NativeMenuItem};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{LPARAM, POINT};
+use windows::Win32::UI::Controls::{GetComboBoxInfo, COMBOBOXINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GetGUIThreadInfo, GetMenuBarInfo, GetMenuItemCount, GetMenuItemInfoW,
-    GetMenuItemRect, GetWindowLongPtrW, MenuItemFromPoint, GUITHREADINFO, GWL_STYLE, HMENU,
-    MENUBARINFO, MENUITEMINFOW, MFS_DISABLED, MFT_SEPARATOR, MIIM_FTYPE, MIIM_ID, MIIM_STATE,
-    MIIM_STRING, MIIM_SUBMENU, OBJID_CLIENT, WS_POPUP,
+    EnumChildWindows, EnumThreadWindows, GetGUIThreadInfo, GetMenuBarInfo, GetMenuItemCount,
+    GetMenuItemInfoW, GetMenuItemRect, GetWindowLongPtrW, MenuItemFromPoint, RealGetWindowClassW,
+    GUITHREADINFO, GWL_STYLE, HMENU, MENUBARINFO, MENUITEMINFOW, MFS_DISABLED, MFT_SEPARATOR,
+    MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, OBJID_CLIENT, WS_POPUP,
 };
 
 fn menu_thread(parent: &WindowSnapshot) -> Option<u32> {
@@ -34,9 +35,141 @@ fn menu_handle(window: HWND) -> Option<HMENU> {
     (!info.hMenu.0.is_null()).then_some(info.hMenu)
 }
 
+// A dropped Win32 combo list can have no GW_OWNER. Ask each native combo below
+// this exact window for its list instead of associating popups by thread or PID.
+fn owns_combo_list(parent: HWND, parent_pid: u32, list: HWND) -> bool {
+    struct ComboScan {
+        list: HWND,
+        pid: u32,
+        found: bool,
+    }
+    unsafe extern "system" fn match_combo(child: HWND, data: LPARAM) -> BOOL {
+        let scan = unsafe { &mut *(data.0 as *mut ComboScan) };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(child, Some(&mut pid)) };
+        let mut name = [0u16; 32];
+        let length = unsafe { RealGetWindowClassW(child, &mut name) } as usize;
+        if pid == scan.pid
+            && String::from_utf16_lossy(&name[..length]).eq_ignore_ascii_case("ComboBox")
+        {
+            let mut info = COMBOBOXINFO {
+                cbSize: size_of::<COMBOBOXINFO>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetComboBoxInfo(child, &mut info) }.is_ok()
+                && info.hwndCombo == child
+                && info.hwndList == scan.list
+            {
+                scan.found = true;
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+    let mut scan = ComboScan {
+        list,
+        pid: parent_pid,
+        found: false,
+    };
+    let _ = unsafe {
+        EnumChildWindows(
+            Some(parent),
+            Some(match_combo),
+            LPARAM(std::ptr::addr_of_mut!(scan) as isize),
+        )
+    };
+    scan.found
+}
+
+// A date picker returns the exact native month calendar. Newer common controls
+// put it inside a separate DropDown HWND whose UIA root is only a pane.
+fn month_calendar(parent: HWND, surface: HWND) -> Option<HWND> {
+    use windows::Win32::Foundation::WPARAM;
+    use windows::Win32::UI::Controls::DTM_GETMONTHCAL;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT,
+    };
+    let class = window_class(surface).ok()?;
+    if !matches!(class.as_str(), "DropDown" | "SysMonthCal32") {
+        return None;
+    }
+    struct DateScan {
+        surface: HWND,
+        pid: u32,
+        until: Instant,
+        calendar: Option<HWND>,
+    }
+    unsafe extern "system" fn match_picker(child: HWND, data: LPARAM) -> BOOL {
+        let scan = unsafe { &mut *(data.0 as *mut DateScan) };
+        if Instant::now() >= scan.until {
+            return BOOL(0);
+        }
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(child, Some(&mut pid)) };
+        let mut class = [0u16; 256];
+        let length = unsafe { RealGetWindowClassW(child, &mut class) } as usize;
+        let name = String::from_utf16_lossy(&class[..length]);
+        if pid == scan.pid
+            && (name.eq_ignore_ascii_case("SysDateTimePick32")
+                || name.starts_with("WindowsForms10.SysDateTimePick32.app."))
+        {
+            let mut result = 0;
+            let sent = unsafe {
+                SendMessageTimeoutW(
+                    child,
+                    DTM_GETMONTHCAL,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                    40,
+                    Some(&mut result),
+                )
+            };
+            let calendar = HWND(result as *mut _);
+            if sent.0 != 0
+                && result != 0
+                && unsafe { GetAncestor(calendar, GA_ROOT) } == scan.surface
+                && window_class(calendar).is_ok_and(|name| name == "SysMonthCal32")
+            {
+                unsafe { GetWindowThreadProcessId(calendar, Some(&mut pid)) };
+                if pid == scan.pid {
+                    scan.calendar = Some(calendar);
+                    return BOOL(0);
+                }
+            }
+        }
+        BOOL(1)
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(parent, Some(&mut pid)) };
+    if pid == 0 {
+        return None;
+    }
+    let mut scan = DateScan {
+        surface,
+        pid,
+        until: Instant::now() + Duration::from_millis(150),
+        calendar: None,
+    };
+    let _ = unsafe {
+        EnumChildWindows(
+            Some(parent),
+            Some(match_picker),
+            LPARAM(std::ptr::addr_of_mut!(scan) as isize),
+        )
+    };
+    scan.calendar
+}
+
 fn owned_popup(window: HWND, parent: HWND) -> bool {
     let mut parent_pid = 0;
     unsafe { GetWindowThreadProcessId(parent, Some(&mut parent_pid)) };
+    if window_class(window).is_ok_and(|class| class.eq_ignore_ascii_case("ComboLBox")) {
+        return owns_combo_list(parent, parent_pid, window);
+    }
+    if window_class(window).is_ok_and(|class| class == "SysMonthCal32") {
+        return month_calendar(parent, window).is_some();
+    }
     let mut current = window;
     for _ in 0..16 {
         let mut current_pid = 0;
@@ -47,7 +180,7 @@ fn owned_popup(window: HWND, parent: HWND) -> bool {
         let Ok(owner) = (unsafe { GetWindow(current, GW_OWNER) }) else {
             return false;
         };
-        if owner == parent {
+        if owner == parent || unsafe { GetAncestor(owner, GA_ROOT) } == parent {
             return true;
         }
         if owner == current || owner.0.is_null() {
@@ -67,10 +200,14 @@ fn surfaces(parent: &WindowSnapshot) -> Vec<HWND> {
     unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
         let scan = unsafe { &mut *(data.0 as *mut Scan) };
         if window != scan.parent && unsafe { IsWindowVisible(window) }.as_bool() {
-            let native = window_class(window).is_ok_and(|class| class == "#32768");
+            let class = window_class(window).unwrap_or_default();
+            let native = class == "#32768";
+            // Win32 gives its desktop-level combo list WS_CHILD even when open.
+            let popup_style =
+                unsafe { GetWindowLongPtrW(window, GWL_STYLE) } & WS_POPUP.0 as isize != 0;
             if (native && scan.active_menu)
                 || (!native
-                    && unsafe { GetWindowLongPtrW(window, GWL_STYLE) } & WS_POPUP.0 as isize != 0
+                    && (popup_style || class.eq_ignore_ascii_case("ComboLBox"))
                     && owned_popup(window, scan.parent))
             {
                 scan.windows.push(window);
@@ -98,14 +235,31 @@ fn surfaces(parent: &WindowSnapshot) -> Vec<HWND> {
 }
 
 // A window can own dialogs, tooltips and unrelated tool palettes. Only collect
-// pixels for an owned custom popup when its UIA root or direct child is a menu.
-fn is_menu_provider(handle: HWND) -> Result<bool, CoreError> {
-    use windows::Win32::UI::Accessibility::UIA_MenuControlTypeId;
+// pixels for an owned popup whose UIA root or content child is a menu, list or tree.
+fn is_selectable_popup(handle: HWND, parent: HWND) -> Result<bool, CoreError> {
+    if month_calendar(parent, handle).is_some() {
+        return Ok(true);
+    }
+    use windows::Win32::UI::Accessibility::{
+        UIA_ListControlTypeId, UIA_MenuControlTypeId, UIA_TreeControlTypeId,
+    };
+    let selectable = |element: &IUIAutomationElement| {
+        unsafe { element.CurrentControlType() }
+            .ok()
+            .is_some_and(|id| {
+                [
+                    UIA_MenuControlTypeId,
+                    UIA_ListControlTypeId,
+                    UIA_TreeControlTypeId,
+                ]
+                .contains(&id)
+            })
+    };
     let _apartment = ComApartment::initialize()?;
     let automation = create_automation()?;
     let root = unsafe { automation.ElementFromHandle(handle) }
         .map_err(|e| platform_error("identify popup root", e))?;
-    if unsafe { root.CurrentControlType() }.ok() == Some(UIA_MenuControlTypeId) {
+    if selectable(&root) {
         return Ok(true);
     }
     let walker = unsafe { automation.ControlViewWalker() }
@@ -113,7 +267,7 @@ fn is_menu_provider(handle: HWND) -> Result<bool, CoreError> {
     // Only the first content child of a popup wrapper may establish menu scope;
     // a menu bar somewhere in an owned application window is insufficient.
     if let Ok(child) = unsafe { walker.GetFirstChildElement(&root) } {
-        return Ok(unsafe { child.CurrentControlType() }.ok() == Some(UIA_MenuControlTypeId));
+        return Ok(selectable(&child));
     }
     Ok(false)
 }
@@ -137,7 +291,9 @@ fn verify_surface(
                 && menu_thread(parent) == Some(thread)
                 && menu_handle(window) == Some(menu)
         }
-        None => owned_popup(window, hwnd(parent.id)) && is_menu_provider(window)?,
+        None => {
+            owned_popup(window, hwnd(parent.id)) && is_selectable_popup(window, hwnd(parent.id))?
+        }
     };
     if !linked {
         return Err(invalid(
@@ -239,7 +395,7 @@ pub(super) fn observe(
         let menu = if native {
             Some(menu_handle(handle).ok_or_else(|| invalid("Menu closed before capture."))?)
         } else if owned_popup(handle, hwnd(parent.snapshot.id))
-            && is_menu_provider(handle).unwrap_or(false)
+            && is_selectable_popup(handle, hwnd(parent.snapshot.id)).unwrap_or(false)
         {
             None
         } else {
@@ -270,6 +426,7 @@ pub(super) fn observe(
             let frame = capture_window_with_elements(
                 &surface,
                 CaptureOptions {
+                    detail_region: None,
                     mode: CaptureMode::Raw,
                     text_context: None,
                     ..options
@@ -277,10 +434,21 @@ pub(super) fn observe(
                 collect_elements,
             )?;
             truncated |= frame.semantic_truncated || frame.semantic_error.is_some();
+            let calendar = month_calendar(hwnd(parent.snapshot.id), handle);
             let mut items: Vec<_> = frame
                 .elements
                 .into_iter()
-                .filter(|e| e.role == "menu_item")
+                .filter(|e| {
+                    let admitted = if let Some(calendar) = calendar {
+                        let b = e.screen_bounds;
+                        matches!(e.role.as_str(), "button" | "data_item")
+                            && window_at((b.x + (b.width / 2) as i32, b.y + (b.height / 2) as i32))
+                                == calendar
+                    } else {
+                        matches!(e.role.as_str(), "menu_item" | "list_item" | "tree_item")
+                    };
+                    admitted && e.actions.iter().any(|action| action == "click")
+                })
                 .collect();
             truncated |= items.len() > remaining;
             items.truncate(remaining);
@@ -332,15 +500,14 @@ pub(super) fn observe(
     // Some UIA providers also project a popup's items into the owner's tree.
     // Keep the projection bound to the actual menu image and its own hit test.
     parent.elements.retain(|e| {
-        e.role != "menu_item"
-            || !menu_items.iter().any(|item| {
-                e.name == item.name && {
-                    let x = e.screen_bounds.x + (e.screen_bounds.width / 2) as i32;
-                    let y = e.screen_bounds.y + (e.screen_bounds.height / 2) as i32;
-                    let b = item.screen_bounds;
-                    x >= b.x && x.abs_diff(b.x) < b.width && y >= b.y && y.abs_diff(b.y) < b.height
-                }
-            })
+        !menu_items.iter().any(|item| {
+            e.role == item.role && e.name == item.name && {
+                let x = e.screen_bounds.x + (e.screen_bounds.width / 2) as i32;
+                let y = e.screen_bounds.y + (e.screen_bounds.height / 2) as i32;
+                let b = item.screen_bounds;
+                x >= b.x && x.abs_diff(b.x) < b.width && y >= b.y && y.abs_diff(b.y) < b.height
+            }
+        })
     });
     let remaining = options.max_elements - menu_items.len();
     parent.semantic_truncated |= truncated || parent.elements.len() > remaining;
@@ -356,6 +523,7 @@ pub(super) fn observe(
 pub(super) fn click(
     parent: &WindowSnapshot,
     expected: &UiElementSnapshot,
+    modifiers: &[super::super::ClickModifier],
     tracker: &ControlCommitTracker,
 ) -> Result<(), ControlFailure> {
     let target = expected.menu_target.as_ref().expect("observed menu");
@@ -420,6 +588,14 @@ pub(super) fn click(
             live_element_point(&live, surface),
         )?
     };
+    if matches!(expected.role.as_str(), "data_item" | "button")
+        && month_calendar(hwnd(parent.id), hwnd(surface.id)) != Some(window_at(point))
+    {
+        return Err(tracker.failure_as(
+            PreCommitFailureKind::ObservationStale,
+            invalid("The approved date picker no longer owns the calendar at the selected date."),
+        ));
+    }
     tracker.result_as(
         PreCommitFailureKind::TargetOccluded,
         ensure_point_targets_window(point, surface),
@@ -431,6 +607,10 @@ pub(super) fn click(
     tracker.result(ensure_mouse_button_not_physically_pressed(
         MouseButton::Left,
     ))?;
-    tracker.result(tracker.mark())?;
-    tracker.result(send_mouse_click(MouseButton::Left, Some(point), tracker))
+    tracker.result(send_mouse_click(
+        MouseButton::Left,
+        Some(point),
+        modifiers,
+        tracker,
+    ))
 }

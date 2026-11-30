@@ -365,6 +365,13 @@ impl ToolPermissionKey {
         }
 
         if invocation.tool_name == "computer_observe" {
+            if crate::tools::computer_use_tool::requests_window_titles(args) {
+                return Self::new(
+                    &invocation.tool_name,
+                    "screen_disclosure",
+                    "filtered_window_titles",
+                );
+            }
             let action = args
                 .get("action")
                 .and_then(serde_json::Value::as_str)

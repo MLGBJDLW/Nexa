@@ -6,8 +6,9 @@ import { observeScrollFollow } from '../../lib/scrollFollow';
 import type { LiveEntry, LiveSnapshot } from './liveTransport';
 import { CopyTextButton } from '../../components/ui/CopyTextButton';
 
-function EntryPanel({ entries, speech }: { entries: LiveEntry[]; speech: boolean }) {
+function EntryPanel({ entries, speech, conversation = false }: { entries: LiveEntry[]; speech: boolean; conversation?: boolean }) {
   const { t } = useTranslation();
+  const title = t(speech ? 'live.transcriptTitle' : conversation ? 'live.replies' : 'live.observation');
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -18,9 +19,9 @@ function EntryPanel({ entries, speech }: { entries: LiveEntry[]; speech: boolean
   return <section className="min-w-0 overflow-hidden rounded-xl border border-border bg-surface-1/60" data-testid={speech ? 'live-speech-panel' : 'live-observation-panel'}>
     <header className="flex items-center gap-2 border-b border-border px-4 py-3 text-sm font-medium">
       {speech ? <Mic size={15} className="text-accent" /> : <Activity size={15} className="text-accent" />}
-      <h2>{t(speech ? 'live.transcriptTitle' : 'live.observation')}</h2>
+      <h2>{title}</h2>
       <span className="ml-auto text-xs tabular-nums text-text-tertiary">{entries.length}</span>
-      <CopyTextButton text={entries.map(entry => `[${Math.floor(entry.atMs / 60000)}:${String(Math.floor(entry.atMs / 1000) % 60).padStart(2, '0')}${entry.complete ? '' : ` · ${t('live.partial')}`}] ${entry.text}`).join('\n\n')} label={`${t('citation.copy')} · ${t(speech ? 'live.transcriptTitle' : 'live.observation')}`} />
+      <CopyTextButton text={entries.map(entry => `[${Math.floor(entry.atMs / 60000)}:${String(Math.floor(entry.atMs / 1000) % 60).padStart(2, '0')}${entry.complete ? '' : ` · ${t('live.partial')}`}] ${entry.text}`).join('\n\n')} label={`${t('citation.copy')} · ${title}`} />
     </header>
     {speech && <p className="px-4 pt-3 text-xs text-text-tertiary">{t('live.speakerUnavailable')}</p>}
     <div ref={scroller} className="max-h-80 min-h-28 overflow-y-auto p-4 [overflow-anchor:none] [scrollbar-width:thin]" aria-live="polite" aria-relevant="additions text">
@@ -52,7 +53,7 @@ export function LiveRecordPanels({ snapshot, summary, controls, summarizing }: {
   return <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(280px,0.9fr)]" data-testid="live-record-panels">
     <div className="min-w-0 space-y-4">
       <EntryPanel key={`${snapshot?.id}:speech`} entries={entries.filter(entry => entry.role === 'user')} speech />
-      <EntryPanel key={`${snapshot?.id}:observations`} entries={entries.filter(entry => entry.role !== 'user' && entry.role !== 'notice')} speech={false} />
+      <EntryPanel key={`${snapshot?.id}:observations`} entries={entries.filter(entry => entry.role !== 'user' && entry.role !== 'notice')} speech={false} conversation={snapshot?.voiceConversation} />
       {notices.length > 0 && <details className="rounded-xl border border-border px-4 py-3 text-xs text-text-tertiary"><summary className="cursor-pointer">{t('live.captureStatus')} · {notices.length}</summary><div className="mt-3 space-y-2">{notices.map(entry => <p key={entry.id}>{entry.text}</p>)}</div></details>}
       {Boolean(snapshot?.metrics.omittedEntries) && <p className="text-xs text-text-tertiary">{t('live.omitted')}: {snapshot?.metrics.omittedEntries}</p>}
     </div>

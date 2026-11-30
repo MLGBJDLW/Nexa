@@ -80,6 +80,12 @@ const PROVIDER_REGISTRY: &[ProviderRegistryEntry] = &[
         adapter: ProviderAdapterKind::Ollama,
     },
     ProviderRegistryEntry {
+        provider_type: ProviderType::Strata,
+        canonical_key: "strata",
+        aliases: &[],
+        adapter: ProviderAdapterKind::OpenAiCompatible,
+    },
+    ProviderRegistryEntry {
         provider_type: ProviderType::LmStudio,
         canonical_key: "lm_studio",
         aliases: &["lmstudio", "lm_studio"],
@@ -174,7 +180,7 @@ pub fn provider_type_from_key(key: &str) -> Option<ProviderType> {
         .map(|entry| entry.provider_type)
 }
 
-pub fn provider_type_for_parts(provider: &str, base_url: Option<&str>) -> ProviderType {
+pub fn provider_type_for_parts(provider_key: &str, base_url: Option<&str>) -> ProviderType {
     let normalized_base_url = crate::model_catalog::normalize_endpoint_url(base_url);
     if !normalized_base_url.is_empty() {
         // The preset reader owns exact documented URL aliases as well as
@@ -183,6 +189,11 @@ pub fn provider_type_for_parts(provider: &str, base_url: Option<&str>) -> Provid
         if let Some(provider) = crate::provider_catalog::provider_for_preset_endpoint(base_url)
             .and_then(provider_type_from_key)
         {
+            // Port 8080 also serves llama.cpp and other local runtimes. A Strata
+            // preset cannot identify which program owns an existing connection.
+            if provider == ProviderType::Strata {
+                return provider_type_from_key(provider_key).unwrap_or(ProviderType::Custom);
+            }
             return provider;
         }
         if let Ok(catalog) = crate::model_catalog::builtin_catalog() {
@@ -208,7 +219,7 @@ pub fn provider_type_for_parts(provider: &str, base_url: Option<&str>) -> Provid
             }
         }
     }
-    provider_type_from_key(provider).unwrap_or(ProviderType::Custom)
+    provider_type_from_key(provider_key).unwrap_or(ProviderType::Custom)
 }
 
 pub fn provider_adapter_for_type(provider_type: ProviderType) -> ProviderAdapterKind {

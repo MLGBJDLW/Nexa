@@ -80,6 +80,8 @@ pub struct LiveMetrics {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSnapshot {
+    #[serde(default)]
+    pub voice_conversation: bool,
     pub id: String,
     pub mode: LiveMode,
     pub model: String,
@@ -104,6 +106,13 @@ pub struct LiveEvent {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum LiveEventKind {
+    #[serde(rename_all = "camelCase")]
+    OutputAudio {
+        item_id: String,
+        content_index: u32,
+        data: String,
+    },
+    PlaybackInterrupted,
     State {
         phase: LivePhase,
         error: Option<String>,
@@ -134,6 +143,7 @@ pub enum LiveRoute {
 }
 
 pub struct LiveOptions {
+    pub voice_conversation: bool,
     pub purpose: String,
     pub interval: Duration,
     pub transcription_sample_rate: u32,
@@ -141,6 +151,7 @@ pub struct LiveOptions {
 impl Default for LiveOptions {
     fn default() -> Self {
         Self {
+            voice_conversation: false,
             purpose: String::new(),
             interval: Duration::from_secs(2),
             transcription_sample_rate: 24_000,
@@ -156,6 +167,12 @@ struct Frame {
 }
 enum Input {
     Audio(Vec<u8>),
+    Truncate {
+        item_id: String,
+        content_index: u32,
+        audio_end_ms: u32,
+        playback_overrun: bool,
+    },
     Text {
         id: String,
         text: String,
@@ -295,6 +312,9 @@ impl LiveSessionManager {
         if owner.is_empty() || options.purpose.chars().count() > 4_000 {
             return Err("Invalid live session owner or purpose".into());
         }
+        if options.voice_conversation && matches!(&route, LiveRoute::Incremental { .. }) {
+            return Err("Voice conversation requires a native Live protocol".into());
+        }
         if !matches!(options.transcription_sample_rate, 16_000 | 24_000) {
             return Err("Unsupported Live transcription sample rate".into());
         }
@@ -342,6 +362,7 @@ impl LiveSessionManager {
         let (frames, frame_rx) = watch::channel(None);
         let (events, _) = broadcast::channel(64);
         let snapshot = LiveSnapshot {
+            voice_conversation: options.voice_conversation,
             id: uuid::Uuid::new_v4().to_string(),
             mode,
             model,
@@ -509,6 +530,54 @@ impl LiveSessionManager {
         snapshot.metrics.audio_ms += length as u64 * 1000 / (u64::from(snapshot.sample_rate) * 2);
         session.touch();
         Ok(())
+    }
+    pub fn truncate_playback(
+        &self,
+        owner: &str,
+        id: &str,
+        item_id: String,
+        content_index: u32,
+        audio_end_ms: u32,
+    ) -> Result<(), String> {
+        self.playback_cutoff(owner, id, item_id, content_index, audio_end_ms, false)
+    }
+    pub fn playback_cutoff(
+        &self,
+        owner: &str,
+        id: &str,
+        item_id: String,
+        content_index: u32,
+        audio_end_ms: u32,
+        playback_overrun: bool,
+    ) -> Result<(), String> {
+        let session = self.session(owner, id)?;
+        let (mode, phase) = self.input_state(owner, id)?;
+        let voice = session
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .voice_conversation;
+        if !voice
+            || (!playback_overrun && mode != LiveMode::OpenAiRealtime)
+            || phase.is_terminal()
+            || item_id.is_empty()
+            || item_id.len() > 160
+        {
+            return Err("No active voice item for this playback control".into());
+        }
+        if playback_overrun {
+            // The device already stopped output, even if a provider control races disconnect.
+            session.entry(&format!("playback-overrun:{item_id}"), "notice", "Playback stopped partway through this reply because audio arrived faster than it could play. The transcript may include words that were not heard.", false, true);
+        }
+        session
+            .input
+            .try_send(Input::Truncate {
+                item_id,
+                content_index,
+                audio_end_ms,
+                playback_overrun,
+            })
+            .map_err(|_| "Live playback control is backpressured or closed".into())
     }
     pub fn transcript(
         &self,
