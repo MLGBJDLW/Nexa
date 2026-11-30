@@ -63,3 +63,15 @@ test('verified OpenRouter reasoning does not invent effort levels or change neig
   assert(ernie?.supportedParameters.includes('reasoning_effort'));
   assert.equal(find('inclusionai/ling-3.2-flash:free')?.lastVerifiedAt, '2026-11-14');
 });
+
+test('the paid Nemotron Safety retirement preserves the saved route without substituting its free sibling', () => {
+  const paid = chat.models.find(row => row.id === 'nvidia/nemotron-3.5-content-safety');
+  const free = chat.models.find(row => row.id === 'nvidia/nemotron-3.5-content-safety:free');
+  assert.equal(paid?.status, 'removed');
+  assert.equal(paid?.deprecationDate, '2026-11-30');
+  assert.equal(paid?.recommended, false);
+  assert.equal(paid?.replacementModelId, undefined);
+  assert.equal(free?.status, 'removed');
+  assert.equal(free?.deprecationDate, undefined);
+  assert.equal(free?.lastVerifiedAt, '2026-11-06');
+});

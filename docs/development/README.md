@@ -8,6 +8,7 @@
 | [Internationalization](I18N_GUIDELINES.md) | Namespace JSON, generated files, and locale review |
 | [Agent task evaluation](AGENT_TASK_EVALUATION.md) | Contract, replay, scripted and opt-in live task evidence |
 | [Model catalog audit](MODEL_CATALOG_AUDIT.md) | Provider coverage, verified model metadata and discovery limits |
+| [Model catalog evidence, November 30](MODEL_CATALOG_EVIDENCE_2026_11_30.md) | Paid OpenRouter withdrawal, retained Claude lifecycle notice, and public discovery coverage |
 | [Model catalog evidence, November 29](MODEL_CATALOG_EVIDENCE_2026_11_29.md) | Exact OpenRouter reasoning controls, route discrepancies, and public discovery coverage |
 | [Model catalog evidence, November 28](MODEL_CATALOG_EVIDENCE_2026_11_28.md) | Confirmed OpenRouter image removals, preserved selections, and public route checks |
 | [Model catalog evidence, November 27](MODEL_CATALOG_EVIDENCE_2026_11_27.md) | Exact OpenRouter changes, Google alias contracts, public speech inventory, and coverage |

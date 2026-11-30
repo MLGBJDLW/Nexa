@@ -22409,7 +22409,7 @@
       {
         "id": "nvidia/nemotron-3.5-content-safety",
         "name": "NVIDIA: Nemotron 3.5 Content Safety",
-        "status": "deprecated",
+        "status": "removed",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
@@ -22439,7 +22439,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-24",
+        "lastVerifiedAt": "2026-11-30",
         "documentationRef": "https://openrouter.ai/nvidia/nemotron-3.5-content-safety",
         "maxOutputTokens": 117964,
         "capabilities": {
