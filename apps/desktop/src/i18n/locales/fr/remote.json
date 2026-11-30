@@ -1,4 +1,22 @@
 {
+  "workingSets": "Dossiers de travail",
+  "workspaceGrant": "Partager les projets, les sources et les fichiers choisis de l’ordinateur avec ce téléphone",
+  "importDocument": "Importer des fichiers",
+  "shareDocument": "Partager le fichier",
+  "offlineEvidence": "Éléments hors ligne",
+  "downloadPack": "Enregistrer la collection hors ligne",
+  "handoff": "Transférer une conversation",
+  "toPhone": "Copier sur le téléphone",
+  "toComputer": "Copier sur l’ordinateur",
+  "personalAssets": "Ressources personnelles",
+  "receivedAssets": "Ressources reçues",
+  "workspaceSaved": "Enregistré",
+  "readOnlyProjects": "Gérez les projets de bureau sur l’ordinateur.",
+  "collections": "Collections",
+  "scopeDefault": "Utiliser la portée du projet",
+  "workspaceOfflineHint": "Rechercher les documents enregistrés sur ce téléphone.",
+  "workspaceRePair": "Associez à nouveau et activez le partage des dossiers de travail.",
+  "workspaceInbox": "Envoyer le fichier dans la boîte du projet",
   "chatProjects": "Projets",
   "ungroupedChats": "Discussions sans projet",
   "mobileAllowComputerControl": "Autoriser le contrôle du téléphone",
@@ -262,5 +280,7 @@
   "improvePrompt": "Améliorer la consigne",
   "usePrompt": "Utiliser cette consigne",
   "meetingNotes": "Notes de réunion",
-  "meetingInstructions": "Résume les décisions, actions, responsables et échéances mentionnés."
+  "meetingInstructions": "Résume les décisions, actions, responsables et échéances mentionnés.",
+  "importDocuments": "Importer des documents",
+  "addTimestamp": "Horodatage"
 }

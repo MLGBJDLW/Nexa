@@ -1,4 +1,22 @@
 {
+  "workingSets": "Conjuntos de trabajo",
+  "workspaceGrant": "Compartir proyectos, fuentes y archivos seleccionados del equipo con este teléfono",
+  "importDocument": "Importar archivos",
+  "shareDocument": "Compartir archivo",
+  "offlineEvidence": "Evidencias sin conexión",
+  "downloadPack": "Guardar colección sin conexión",
+  "handoff": "Transferir conversación",
+  "toPhone": "Copiar al teléfono",
+  "toComputer": "Copiar al equipo",
+  "personalAssets": "Recursos personales",
+  "receivedAssets": "Recursos personales recibidos",
+  "workspaceSaved": "Guardado",
+  "readOnlyProjects": "Gestiona los proyectos de escritorio desde el equipo.",
+  "collections": "Colecciones",
+  "scopeDefault": "Usar el valor del proyecto",
+  "workspaceOfflineHint": "Buscar documentos guardados en este teléfono.",
+  "workspaceRePair": "Vuelve a vincular y activa el uso compartido de conjuntos.",
+  "workspaceInbox": "Enviar archivo a la bandeja del proyecto",
   "chatProjects": "Proyectos",
   "ungroupedChats": "Chats sin agrupar",
   "mobileAllowComputerControl": "Permitir el control del teléfono",
@@ -262,5 +280,7 @@
   "improvePrompt": "Mejorar instrucción",
   "usePrompt": "Usar esta instrucción",
   "meetingNotes": "Notas de reunión",
-  "meetingInstructions": "Resume las decisiones y tareas, con responsables y fechas cuando se indiquen."
+  "meetingInstructions": "Resume las decisiones y tareas, con responsables y fechas cuando se indiquen.",
+  "importDocuments": "Importar documentos",
+  "addTimestamp": "Marca de tiempo"
 }

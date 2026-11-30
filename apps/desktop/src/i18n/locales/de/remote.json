@@ -1,4 +1,22 @@
 {
+  "workingSets": "Arbeitsmappen",
+  "workspaceGrant": "Desktopprojekte, Quellen und ausgewählte Dateien für dieses Handy freigeben",
+  "importDocument": "Dateien importieren",
+  "shareDocument": "Datei teilen",
+  "offlineEvidence": "Offline-Belege",
+  "downloadPack": "Sammlung offline speichern",
+  "handoff": "Unterhaltung übertragen",
+  "toPhone": "Auf Handy kopieren",
+  "toComputer": "Auf Computer kopieren",
+  "personalAssets": "Persönliche Ressourcen",
+  "receivedAssets": "Eingehende Ressourcen",
+  "workspaceSaved": "Gespeichert",
+  "readOnlyProjects": "Desktopprojekte am Computer verwalten.",
+  "collections": "Sammlungen",
+  "scopeDefault": "Projektstandard verwenden",
+  "workspaceOfflineHint": "Auf diesem Handy gespeicherte Dokumente suchen.",
+  "workspaceRePair": "Erneut koppeln und die Freigabe der Arbeitsmappen aktivieren.",
+  "workspaceInbox": "Datei an den Projekteingang senden",
   "chatProjects": "Projekte",
   "ungroupedChats": "Nicht zugeordnete Chats",
   "mobileAllowComputerControl": "Telefonsteuerung durch Computer erlauben",
@@ -262,5 +280,7 @@
   "improvePrompt": "Prompt verbessern",
   "usePrompt": "Prompt übernehmen",
   "meetingNotes": "Besprechungsnotizen",
-  "meetingInstructions": "Fasse Entscheidungen, Aufgaben sowie genannte Zuständigkeiten und Fristen zusammen."
+  "meetingInstructions": "Fasse Entscheidungen, Aufgaben sowie genannte Zuständigkeiten und Fristen zusammen.",
+  "importDocuments": "Dokumente importieren",
+  "addTimestamp": "Zeitmarke"
 }

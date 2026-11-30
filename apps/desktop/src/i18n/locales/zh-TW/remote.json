@@ -1,4 +1,22 @@
 {
+  "workingSets": "工作集",
+  "workspaceGrant": "允許此手機存取電腦專案、來源和選取的檔案",
+  "importDocument": "匯入檔案",
+  "shareDocument": "分享檔案",
+  "offlineEvidence": "離線證據",
+  "downloadPack": "離線儲存集合",
+  "handoff": "移交對話",
+  "toPhone": "複製到手機",
+  "toComputer": "複製到電腦",
+  "personalAssets": "個人資產",
+  "receivedAssets": "收到的個人資產",
+  "workspaceSaved": "已儲存",
+  "readOnlyProjects": "請在電腦上管理桌面專案。",
+  "collections": "集合",
+  "scopeDefault": "使用專案預設範圍",
+  "workspaceOfflineHint": "搜尋已儲存到此手機的文件。",
+  "workspaceRePair": "重新配對並啟用工作集共享以使用電腦工作集。",
+  "workspaceInbox": "將檔案傳送到專案收件匣",
   "chatProjects": "專案",
   "ungroupedChats": "未分組對話",
   "mobileAllowComputerControl": "允許電腦操作此手機",
@@ -262,5 +280,7 @@
   "improvePrompt": "優化提示詞",
   "usePrompt": "使用此提示詞",
   "meetingNotes": "聆聽與會議紀要",
-  "meetingInstructions": "請整理會議決策、待辦事項，以及原文明確提到的負責人和期限。"
+  "meetingInstructions": "請整理會議決策、待辦事項，以及原文明確提到的負責人和期限。",
+  "importDocuments": "匯入文件",
+  "addTimestamp": "時間標記"
 }

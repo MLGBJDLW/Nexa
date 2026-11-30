@@ -20,6 +20,7 @@ import {
 import { useTranslation } from '../../i18n';
 import { remoteButton, remoteField } from './remoteUi';
 import { refreshRemoteStatus, useRemoteDesktopStatus } from './remoteDesktopStatus';
+import { DesktopWorkspace } from './DesktopWorkspace';
 import { DesktopDeviceScreen } from './DesktopDeviceScreen';
 
 interface Pairing {
@@ -55,6 +56,7 @@ export function RemoteAccessPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [shareWorkspace,setShareWorkspace] = useState(false);
   const [pairingEndpoint, setPairingEndpoint] = useState('auto');
   const [now, setNow] = useState(Date.now());
   const cancelled = useRef(false);
@@ -77,8 +79,8 @@ export function RemoteAccessPage() {
     ? Math.max(0, Math.ceil((Date.parse(pairing.pairing.expiresAt) - now) / 1000))
     : 0;
   const connectedView = pairingComplete || (!pairing && Boolean(status?.devices.length));
-  async function newCode(endpoint = pairingEndpoint) {
-    const next = await invoke<Pairing>('remote_pairing_cmd', { endpointUrl:endpoint === 'auto' ? null : endpoint });
+  async function newCode(endpoint = pairingEndpoint, workspace = shareWorkspace) {
+    const next = await invoke<Pairing>('remote_pairing_cmd', { endpointUrl:endpoint === 'auto' ? null : endpoint, shareWorkspace: workspace });
     cachedPairing = next;
     await refreshRemoteStatus();
     if (mounted.current) setPairing(next);
@@ -379,6 +381,7 @@ export function RemoteAccessPage() {
             {connectedView ? t('remote.connectionComplete') : t('remote.scan')}
           </div>
           <div className="space-y-4 p-5">
+            {enabled && <label className="flex items-center gap-2 text-left text-sm"><input type="checkbox" checked={shareWorkspace} disabled={busy} onChange={e=>{const enabled=e.target.checked;setShareWorkspace(enabled);void act(()=>newCode(pairingEndpoint,enabled));}}/>{t('remote.workspaceGrant')}</label>}
             {enabled && !connectedView && <label className="block space-y-2 text-left text-xs text-text-secondary">
               <span>{t('remote.pairingRoute')}</span>
               <select className={remoteField} value={pairingEndpoint} disabled={busy} onChange={event => {
@@ -464,6 +467,7 @@ export function RemoteAccessPage() {
           </div>
         </section>
       </div>
+      <DesktopWorkspace devices={status?.devices || []}/>
       {Boolean(status?.devices.length) && (
         <section className="space-y-4 border-t border-border pt-6">
           <h2 className="flex items-center gap-2 text-sm font-medium">

@@ -1,3 +1,5 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { ConversationHistorySearch, type HistoryHit, type HistoryPage } from './ConversationHistorySearch';
 import type { WorkflowAutomation } from "../../types/workflows";
 import { ConversationScheduleBadge } from "./ConversationSchedules";
@@ -84,10 +86,6 @@ function getPinnedIds(): Set<string> {
     if (raw) return new Set(JSON.parse(raw) as string[]);
   } catch { /* ignore */ }
   return new Set();
-}
-
-function savePinnedIds(ids: Set<string>) {
-  localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify([...ids]));
 }
 
 function getTimeGroup(iso: string): TimeGroup {
@@ -579,19 +577,31 @@ function ChatSidebarComponent({
     );
   }, [conversations]);
 
-  // Persist pinned state
   useEffect(() => {
-    savePinnedIds(pinnedIds);
-  }, [pinnedIds]);
-
-  const togglePin = useCallback((id: string) => {
-    setPinnedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    let active = true;
+    let generation = 0;
+    const refresh = async () => {
+      const mine = ++generation;
+      try {
+        const ids = await invoke<string[]>('workspace_pins', { legacy: [...getPinnedIds()] });
+        if (active && mine === generation && Array.isArray(ids)) {
+          setPinnedIds(new Set(ids));
+          localStorage.removeItem(PINNED_STORAGE_KEY);
+        }
+      } catch { /* Keep the previous projection until the next refresh. */ }
+    };
+    void refresh();
+    const off = listen('workspace:pins', refresh).catch(() => () => {});
+    window.addEventListener('focus', refresh);
+    return () => { active = false; void off.then(stop => stop()); window.removeEventListener('focus', refresh); };
   }, []);
+
+  const togglePin = useCallback(async (id: string) => {
+    try {
+      const ids = await invoke<string[]>('workspace_pins', { id, pinned: !pinnedIds.has(id) });
+      setPinnedIds(new Set(ids));
+    } catch (cause) { toast.error(String(cause)); }
+  }, [pinnedIds]);
 
   const groups = useMemo(() => groupConversations(projectFiltered, pinnedIds), [projectFiltered, pinnedIds]);
   const findHistory = useCallback((query: string, before: HistoryPage['next']) =>

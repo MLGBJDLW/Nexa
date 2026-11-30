@@ -11,11 +11,12 @@ import { MobileDialog } from './MobileChatShell';
 import { MobileConversationRow } from './MobileConversationRow';
 
 interface Project { id: string; name: string; icon?: string | null }
-interface Chat { id: string; title: string; model: string }
+interface Chat { id: string; title: string; model: string; pinned?: boolean }
 const dropButtonAt = (x: number, y: number) =>
   document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-project-drop]');
 
 export interface MobileProjectView {
+  foldersReadOnly?: boolean;
   projects: Project[];
   memberships: Readonly<Record<string, string>>;
   selectedId: string | null;
@@ -108,7 +109,7 @@ export function MobileProjectHistory({ projects, conversations, activeId, archiv
     if (row.top < bounds.top) list.scrollTop += row.top - bounds.top;
     else if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom;
   }, [selectedId, projects?.projects]);
-  const chats = conversations.filter(chat => (projects?.memberships[chat.id] ?? null) === selectedId);
+  const chats = conversations.filter(chat => (projects?.memberships[chat.id] ?? null) === selectedId).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned));
   const editable = !!projects && (!projects.loading || projects.projects.length > 0) && !busy;
 
   const show = (next: Editor) => {
@@ -147,8 +148,8 @@ export function MobileProjectHistory({ projects, conversations, activeId, archiv
       {projects && <section className="mobile-projects" aria-label={t('remote.chatProjects')}>
         <div className="mobile-projects-heading">
           <h3>{t('remote.chatProjects')}</h3>
-          <button className="mobile-icon-button" aria-label={t('project.createNew')} title={t('project.createNew')}
-            disabled={!editable} onClick={() => show({ kind:'create' })}><Plus size={18}/></button>
+          {!projects.foldersReadOnly && <button className="mobile-icon-button" aria-label={t('project.createNew')} title={t('project.createNew')}
+            disabled={!editable} onClick={() => show({ kind:'create' })}><Plus size={18}/></button>}
         </div>
         <div className="mobile-project-list" ref={projectList}>
           {projects.projects.map(project => <div className="mobile-project-entry" key={project.id}>
@@ -158,7 +159,7 @@ export function MobileProjectHistory({ projects, conversations, activeId, archiv
             </button>}
             <ProjectDestination separateIcon={!!projects.setIcon} id={project.id} name={project.name} selected={selectedId === project.id} disabled={busy}
               onSelect={() => projects.select(project.id)}/>
-            {selectedId === project.id && <button className="mobile-icon-button" disabled={!editable}
+            {!projects.foldersReadOnly && selectedId === project.id && <button className="mobile-icon-button" disabled={!editable}
               aria-label={t('common.moreOptions')} onClick={() => show({ kind:'menu', project })}><MoreHorizontal size={17}/></button>}
           </div>)}
         </div>
@@ -173,7 +174,7 @@ export function MobileProjectHistory({ projects, conversations, activeId, archiv
           return <MobileConversationRow key={chat.id} id={chat.id} title={title} preview={archiveId === chat.id}
             onArchive={onArchive && (() => { setLastMove(null); onArchive(chat); })}
             onMove={editable && projects.projects.length ? () => show({ kind:'move', chat }) : undefined}>
-            <button className={chat.id === activeId ? 'selected' : ''} onClick={() => onOpen(chat)}>{title}</button>
+            <button className={chat.id === activeId ? 'selected' : ''} onClick={() => onOpen(chat)}>{chat.pinned && <span aria-label={t('chat.pinned')}>★ </span>}{title}</button>
           </MobileConversationRow>;
         })}</AnimatePresence>
       </nav>

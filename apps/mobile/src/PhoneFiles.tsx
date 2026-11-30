@@ -1,31 +1,43 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowRight, File, Trash2 } from 'lucide-react';
+import { File, Share2, Trash2, Upload } from 'lucide-react';
 import { useTranslation } from '../../desktop/src/i18n';
 import { MobileDialog } from '../../desktop/src/features/remote/MobileChatShell';
 
+import { LocalClient } from './localClient';
+import { RemotePreviewProvider } from '../../desktop/src/features/remote/RemotePreviewProvider';
+import { useFilePreview } from '../../desktop/src/features/preview/filePreviewContext';
+interface Entry { path: string; size: number; modifiedMs: number | null }
+
 export function PhoneFiles() {
+  const client = useMemo(() => new LocalClient(), []);
+  return <RemotePreviewProvider client={client}><FileList/></RemotePreviewProvider>;
+}
+
+function FileList() {
+  const {openFilePreview} = useFilePreview();
   const { t } = useTranslation();
-  const [files, setFiles] = useState<string[] | null>(null);
+  const [files, setFiles] = useState<Entry[] | null>(null);
   const [target, setTarget] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     let active = true;
-    void invoke<string[]>('mobile_files', { action: 'list' }).then(paths => {
+    void invoke<Entry[]>('mobile_files', { action: 'entries' }).then(paths => {
       if (active) setFiles(paths);
     }).catch(cause => { if (active) setError(String(cause)); });
     return () => { active = false; };
   }, []);
 
-  const run = async (action: 'share' | 'delete', path: string) => {
+  const run = async (action: 'share' | 'delete' | 'import', path?: string) => {
     setBusy(true);
     setError('');
     try {
       await invoke('mobile_files', { action, relativePath: path });
+      if (action === 'import') setFiles(await invoke<Entry[]>('mobile_files', {action:'entries'}));
       if (action === 'delete') {
-        setFiles(current => current?.filter(file => file !== path) ?? null);
+        setFiles(current => current?.filter(file => file.path !== path) ?? null);
         setTarget(null);
       }
     } catch (cause) {
@@ -40,15 +52,16 @@ export function PhoneFiles() {
   };
 
   return <>
-    <p className="mobile-section-hint">{t('remote.mobileFilesHint')}</p>
+    <button type="button" className="mobile-drawer-new" disabled={busy} onClick={() => void run('import')}><Upload size={17}/>{t('remote.importDocument')}</button>
     {!target && error && <p className="mobile-error" role="alert">{error}</p>}
     {!error && !files && <p role="status">{t('common.loading')}</p>}
     {files?.length === 0 && <p role="status">{t('sources.emptyFolder')}</p>}
-    <div className="mobile-file-list">{files?.map(path =>
+    <div className="mobile-file-list">{files?.map(({path,size,modifiedMs}) =>
       <div className="mobile-file-row" key={path}>
-        <button disabled={busy} onClick={() => void run('share', path)}>
-          <File size={18}/><span>{path}</span><ArrowRight size={16}/>
+        <button disabled={busy} onClick={() => openFilePreview(path)}>
+          <File size={18}/><span>{path}<small className="block">{size.toLocaleString()} B{modifiedMs != null && ' · '+new Date(modifiedMs).toLocaleString()}</small></span>
         </button>
+        <button className="mobile-icon-button" disabled={busy} aria-label={t('remote.shareDocument')+' '+path} onClick={() => void run('share',path)}><Share2 size={17}/></button>
         <button className="mobile-file-delete" disabled={busy} aria-label={`${t('common.delete')}: ${path}`}
           onClick={() => { setError(''); setTarget(path); }}><Trash2 size={18}/></button>
       </div>

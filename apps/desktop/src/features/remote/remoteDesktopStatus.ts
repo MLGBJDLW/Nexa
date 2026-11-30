@@ -10,7 +10,7 @@ export interface RemoteDesktopStatus {
   phoneControlEnabledIds?: string[];
   pairingDeviceId: string | null;
   manifest: RemoteManifest | null;
-  devices: { id: string; name: string; createdAt: string }[];
+  devices: { id: string; name: string; createdAt: string; capabilities?: string[] }[];
   warning: string | null;
   certificatePath: string | null;
   tunnelRunning: boolean;

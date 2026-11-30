@@ -1,4 +1,22 @@
 {
+  "workingSets": "Working sets",
+  "workspaceGrant": "Share desktop projects, sources, and selected files with this phone",
+  "importDocument": "Import files",
+  "shareDocument": "Share file",
+  "offlineEvidence": "Offline evidence",
+  "downloadPack": "Save collection offline",
+  "handoff": "Transfer a conversation",
+  "toPhone": "Copy to phone",
+  "toComputer": "Copy to computer",
+  "personalAssets": "Personal assets",
+  "receivedAssets": "Incoming personal assets",
+  "workspaceSaved": "Saved",
+  "readOnlyProjects": "Manage desktop projects on the computer.",
+  "collections": "Collections",
+  "scopeDefault": "Use project default",
+  "workspaceOfflineHint": "Search documents saved on this phone.",
+  "workspaceRePair": "Pair again and enable workspace sharing to use desktop working sets.",
+  "workspaceInbox": "Send file to project inbox",
   "chatProjects": "Projects",
   "ungroupedChats": "Ungrouped chats",
   "mobileAllowComputerControl": "Allow computer to control this phone",
@@ -262,5 +280,7 @@
   "improvePrompt": "Improve prompt",
   "usePrompt": "Use this prompt",
   "meetingNotes": "Meeting notes",
-  "meetingInstructions": "Create meeting minutes with decisions, action items, owners and due dates when stated."
+  "meetingInstructions": "Create meeting minutes with decisions, action items, owners and due dates when stated.",
+  "importDocuments": "Import documents",
+  "addTimestamp": "Timestamp"
 }

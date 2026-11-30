@@ -1,3 +1,4 @@
+import { SendPack } from '../../features/remote/DesktopWorkspace';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CalendarDays, Check, FolderKanban, FolderOpen, Pencil, ListChecks, Network, Plus, RefreshCw, Save } from 'lucide-react';
 import { toast } from 'sonner';
@@ -163,6 +164,7 @@ export function ProjectWorkspacePanel({ projectId, open, onClose, onManageFolder
       }
     >
       <div className="space-y-4">
+        {projectId && <SendPack kind="project" id={projectId}/>}
         <div className="grid grid-cols-4 gap-1 rounded-lg bg-surface-1 p-1" role="tablist">
           {tabs.map(({ id, label, icon: Icon }) => (
             <button
