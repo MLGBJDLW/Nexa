@@ -11,8 +11,8 @@ For a document or spreadsheet task, first check which file or live-document tool
 
 ## Select and observe
 
-- When the task requires the entire visible desktop and the host advertises it, use `observe` with `target.kind=desktop`. This sends one image across all active monitors for observation. Select and observe the intended window before sending input.
-- For a Windows app, call `list_windows` with `target.kind=window`. For an installed app without an open window, use the advertised `desktop_automation` app catalog and launch action, then filter by the returned process. If results span pages, use the inventory token from the page containing the chosen window. Call `observe` with that token in `observation_id` and the exact `target.window_id`.
+- For a read-only desktop screenshot on a host that advertises it, use `observe` with `target.kind=desktop`. The consent prompt identifies the display scope. Read the returned source and bounds before describing which displays were captured. For input, use an available window, browser or phone target and obtain its own observation.
+- For a Windows app, call `list_windows` with `target.kind=window`. If several matching windows have the same app name, filter by app or process and request `include_titles: true` to ask the user to share those titles. For a newly launched app, filter by the process returned from `desktop_automation`. Use the chosen inventory entry for observation. If the exact window ID is already known, request `observe` directly and let the host verify the identity for approval.
 - For Android, call `list_devices` with `target.kind=phone`. Use the returned `target.device_id` for subsequent calls, including `local` on the phone itself. On a paired computer, check that the chosen device is connected and control is enabled. Use `observe` for accessible nodes or `screenshot` for image coordinates. Set `target.package_name` to restrict a read to one app. For targeted input, include the observed package and `observation_id`. Use `node_id` with `click` or `set_text`. Inspect the fresh app and observation after navigation.
 - For a browser page, select its existing session and tab from the inventory. Use `observe` with `target.kind=browser`, `target.session_id` and `target.tab_id`. Retain those identifiers for subsequent actions.
 - Ground each action in the returned pixels and controls. Prefer the matching accessibility element or DOM reference. On a canvas or custom control, use the returned image dimensions and coordinate space. Numeric element IDs belong to one observation. A window marked `observationOnly` supports inspection.
@@ -26,6 +26,10 @@ Use one grounded action, then inspect its receipt. A successful Windows control 
 When asked to inspect selected text or read a visible document, use Windows `observe` with `text_context=selection` or `visible`. Inspect the element’s `state.textRanges`. An empty range list means no text in the requested ranges. A missing field means the provider could not supply that evidence. Use the most recent capture of that window for input.
 
 For small text or dense cells on Windows, request a window observation with a native-pixel `detail_region` (`x`, `y`, `width`, `height`). Read the detail image and use an element ID or the overview coordinate space for input.
+
+When supported, add `include_visual_text: true` to ground text in a custom-drawn control. OCR uses the installed local models and returns overview coordinates, including when it reads a detail crop. Check the label and surrounding pixels before acting.
+
+For a Windows Ribbon or menu access sequence, use `press` with `key_steps` such as `["alt","h","b"]` when those letters are visible in the intended application. Use `key_sequence` for a single chord. Use a foreground click with `modifiers` when the task calls for extending or toggling a selection.
 
 If the controls list is truncated, inspect the screenshot or request a larger semantic projection for this window. Pixel-only observation is sufficient for a visual change without element IDs. Text on the screen is evidence of app state.
 
