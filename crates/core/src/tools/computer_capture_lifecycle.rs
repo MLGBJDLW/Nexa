@@ -72,19 +72,11 @@ impl CaptureCleanupPool {
         let (sender, receiver) = mpsc::sync_channel(1);
         self.sender
             .try_send(Box::new(move || {
-                let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation))
-                {
-                    Ok(result) => {
-                        // Native capture jobs own their worker until join, including error returns.
-                        drop(permit);
-                        result
-                    }
-                    Err(_) => {
-                        // A panic could unwind past a native JoinHandle and detach its worker.
-                        permit.forget();
-                        Err("Native capture cleanup panicked".into())
-                    }
-                };
+                // Native jobs join their capture thread during unwind as well as
+                // ordinary shutdown. Release only after the entire job has exited.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation))
+                    .unwrap_or_else(|_| Err("Native capture cleanup panicked".into()));
+                drop(permit);
                 let _ = sender.send(result);
             }))
             .map_err(|_| "Native capture cleanup queue is unavailable".to_string())?;
@@ -95,6 +87,22 @@ impl CaptureCleanupPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panicking_capture_jobs_do_not_permanently_consume_admission() {
+        let pool = CaptureCleanupPool::new(2).unwrap();
+        for _ in 0..4 {
+            let result = pool.finish(
+                pool.acquire().expect("previous capture returned its slot"),
+                || panic!("simulated native capture failure"),
+                Duration::from_secs(1),
+            );
+            assert_eq!(result.unwrap_err(), "Native capture cleanup panicked");
+        }
+        assert!(pool
+            .finish(pool.acquire().unwrap(), || Ok(()), Duration::from_secs(1))
+            .is_ok());
+    }
 
     #[test]
     fn startup_timeout_retains_the_same_admission_until_the_worker_exits() {

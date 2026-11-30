@@ -11,7 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowDisplayAffinity, GetWindowRect, PW_RENDERFULLCONTENT,
 };
 use windows_capture::{
-    capture::{CaptureControl, Context, GraphicsCaptureApiHandler},
+    capture::{Context, GraphicsCaptureApiError, GraphicsCaptureApiHandler},
     frame::Frame,
     graphics_capture_api::InternalCaptureControl,
     settings::{
@@ -145,10 +145,7 @@ impl GraphicsCaptureApiHandler for WindowFrames {
     }
 }
 
-fn start_wgc(
-    window: Window,
-    requests: FrameRequests,
-) -> Result<CaptureControl<WindowFrames, String>, String> {
+fn start_wgc(window: Window, requests: FrameRequests) -> Result<JoiningCapture, String> {
     let diagnostic = Arc::new(Mutex::new(None));
     let settings = Settings::new(
         DiagnosticItem {
@@ -163,7 +160,7 @@ fn start_wgc(
         ColorFormat::Rgba8,
         requests,
     );
-    WindowFrames::start_free_threaded(settings).map_err(|error| {
+    let control = WindowFrames::start_free_threaded(settings).map_err(|error| {
         let detail = diagnostic.lock().ok().and_then(|detail| detail.clone());
         format!(
             "Windows Graphics Capture startup: {error}{}",
@@ -171,6 +168,10 @@ fn start_wgc(
                 .map(|detail| format!(": {detail}"))
                 .unwrap_or_default()
         )
+    })?;
+    Ok(JoiningCapture {
+        halt: control.halt_handle(),
+        worker: Some(control.into_thread_handle()),
     })
 }
 
@@ -188,38 +189,55 @@ fn wgc(window: Window, output: FrameSender) -> Result<(), String> {
         Ok(frame) => {
             let _ = output.try_send(frame);
             // wait() consumes and joins the worker even when the callback returned an error.
-            if let Err(error) = control.wait() {
-                tracing::debug!(%error, "Capture worker exited with an error");
-            }
+            control.wait();
             Ok(())
         }
         Err(error) => {
             let _ = output.try_send(Err(format!("Windows Graphics Capture frame: {error}")));
-            stop_and_join(control);
+            drop(control);
             Ok(())
         }
     }
 }
 
-fn stop_and_join(control: CaptureControl<WindowFrames, String>) {
-    // stop() can discard its JoinHandle if posting WM_QUIT fails. Keep
-    // ownership until the OS thread exits, including a window-close race.
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
-    use windows::Win32::System::Threading::GetThreadId;
-    use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
-    control
-        .halt_handle()
-        .store(true, std::sync::atomic::Ordering::Release);
-    let worker = control.into_thread_handle();
-    let thread_id = unsafe { GetThreadId(HANDLE(worker.as_raw_handle())) };
-    while !worker.is_finished() {
-        if unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok() {
-            break;
+/// Own the upstream thread immediately after its startup handshake. The pool
+/// cannot return its admission slot until the OS thread has actually exited.
+struct JoiningCapture {
+    halt: Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<Result<(), GraphicsCaptureApiError<String>>>>,
+}
+
+impl JoiningCapture {
+    fn wait(mut self) {
+        if let Some(worker) = self.worker.take() {
+            match worker.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::debug!(%error, "Capture worker exited with an error"),
+                Err(_) => tracing::debug!("Capture worker panicked"),
+            }
         }
-        std::thread::sleep(Duration::from_millis(20));
     }
-    let _ = worker.join();
+}
+
+impl Drop for JoiningCapture {
+    fn drop(&mut self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
+        use windows::Win32::System::Threading::GetThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        self.halt.store(true, std::sync::atomic::Ordering::Release);
+        let thread_id = unsafe { GetThreadId(HANDLE(worker.as_raw_handle())) };
+        while !worker.is_finished() {
+            if unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = worker.join();
+    }
 }
 
 /// A synchronous native action owns one capture session for exactly its window.
@@ -239,7 +257,7 @@ impl ActionSession {
         pool.dispatch(permit, move || {
             let control = start_wgc(window, FrameRequests::DuringAction(incoming))?;
             let _ = ended.recv();
-            stop_and_join(control);
+            drop(control);
             Ok(())
         })?;
         Ok(Self {
@@ -448,6 +466,48 @@ impl Drop for GdiFrame {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unwinding_wgc_owner_retains_admission_until_native_thread_exits() {
+        use crate::tools::computer_capture_lifecycle::CaptureCleanupPool;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let pool = CaptureCleanupPool::new(1).unwrap();
+        let (stopped, stopping) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let completion = pool
+            .dispatch(pool.acquire().unwrap(), move || {
+                let halt = Arc::new(AtomicBool::new(false));
+                let native_halt = halt.clone();
+                let worker = std::thread::spawn(move || {
+                    while !native_halt.load(Ordering::Acquire) {
+                        std::thread::yield_now();
+                    }
+                    stopped.send(()).unwrap();
+                    released.recv().unwrap();
+                    Ok(())
+                });
+                let _owner = JoiningCapture {
+                    halt,
+                    worker: Some(worker),
+                };
+                panic!("capture owner unwound after startup");
+            })
+            .unwrap();
+        stopping.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(
+            pool.acquire().is_err(),
+            "a still-live native thread owns its slot"
+        );
+        release.send(()).unwrap();
+        assert_eq!(
+            completion
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap_err(),
+            "Native capture cleanup panicked"
+        );
+        assert!(pool.acquire().is_ok());
+    }
+
     use super::*;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
