@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.1](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.0...nexa-mobile-v0.6.1) (2026-11-30)
+
+
+### Features
+
+* **runtime:** support duplex voice, local Strata and richer computer interaction ([d2eff53](https://github.com/MLGBJDLW/Nexa/commit/d2eff53639578e6173300c2239c1400bfbc64507))
+
+
+### Bug Fixes
+
+* **mobile:** release paired Live audio when leaving the Android activity ([fd11675](https://github.com/MLGBJDLW/Nexa/commit/fd116756fd6d8b94ec90a7bfb92f1958e4f3a0f5))
+
 ## [0.6.0](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.5.2...nexa-mobile-v0.6.0) (2026-11-30)
 
 ### Improvements
