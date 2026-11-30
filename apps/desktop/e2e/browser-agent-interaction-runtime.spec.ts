@@ -84,6 +84,67 @@ test('Capture without feedback does not depend on animation frames', async ({ pa
   expect(status).toBe('ready');
 });
 
+test('Portable press delivers SPA shortcuts, respects cancelled edits and deletes at the caret', async ({page}) => {
+  await page.setContent('<input aria-label="Search"><textarea aria-label="Message"></textarea><form><input aria-label="Form field"><button>Submit</button></form><div contenteditable aria-label="Draft">draft</div>');
+  await page.addScriptTag({content:runtimeSource});
+  const result = await page.evaluate(() => {
+    const bridge = (window as unknown as {__NEXA_BROWSER_RUNTIME__:BrowserBridge}).__NEXA_BROWSER_RUNTIME__;
+    const press = (name:string, key:string, modifiers:string[] = []) => {
+      const observation = bridge.observe();
+      const target = observation.elements.find(item => item.name === name)!;
+      bridge.act({...observation, targetRef:target.ref, expected:target, action:'press', key, modifiers, button:'left'});
+    };
+    const field = document.querySelector('input')!;
+    const area = document.querySelector('textarea')!;
+    const form = document.querySelector('form')!;
+    const keys:string[] = [], inputTypes:string[] = [];
+    let submissions = 0;
+    field.addEventListener('keydown', event => keys.push([event.key, event.code, event.ctrlKey, event.shiftKey].join('/')));
+    field.addEventListener('keyup', event => keys.push('up/' + event.key));
+    field.addEventListener('beforeinput', event => inputTypes.push(event.inputType));
+    form.addEventListener('submit', event => { event.preventDefault(); submissions++; });
+    press('Search', 'Enter');
+    press('Search', 'k', ['Control', 'Shift']);
+    press('Form field', 'Enter', ['Control']);
+    const modifiedSubmits = submissions;
+    press('Form field', 'Enter');
+    field.focus();
+    field.value = 'A😀BC';
+    field.setSelectionRange(3, 3);
+    press('Search', 'Backspace');
+    const afterEmoji = field.value;
+    field.addEventListener('keydown', event => event.preventDefault(), {once:true});
+    press('Search', 'Delete');
+    field.addEventListener('beforeinput', event => event.preventDefault(), {once:true});
+    press('Search', 'Delete');
+    const afterCancelled = field.value;
+    press('Search', 'Delete');
+    const afterDelete = field.value;
+    field.value = 'first second';
+    field.setSelectionRange(field.value.length, field.value.length);
+    press('Search', 'Backspace', [navigator.platform.includes('Mac') ? 'Alt' : 'Control']);
+    const afterWord = field.value;
+    press('Search', 'a', ['Control']);
+    press('Search', 'Delete');
+    area.focus();
+    area.value = 'ab';
+    area.setSelectionRange(1, 1);
+    press('Message', 'Enter');
+    press('Message', 'Tab', ['Shift']);
+    const afterTab = document.activeElement === field;
+    const draft = document.querySelector<HTMLElement>('[contenteditable]')!;
+    draft.focus();
+    getSelection()!.selectAllChildren(draft);
+    press('Draft', 'Backspace');
+    return {keys, inputTypes, modifiedSubmits, submissions, afterEmoji, afterCancelled, afterDelete, afterWord,
+      cleared:field.value, newline:area.value, afterTab, draft:draft.textContent};
+  });
+  expect(result.keys.slice(0,4)).toEqual(['Enter/Enter/false/false', 'up/Enter', 'K/KeyK/true/true', 'up/K']);
+  expect(result.inputTypes).toContain('deleteWordBackward');
+  expect(result).toMatchObject({modifiedSubmits:0, submissions:1, afterEmoji:'ABC', afterCancelled:'ABC',
+    afterDelete:'AC', afterWord:'first ', cleared:'', newline:'a\nb', afterTab:true, draft:''});
+});
+
 test('Already satisfied form actions report no input and dispatch no events', async ({ page }) => {
   await page.setContent('<input type="checkbox" checked aria-label="Ready"><select aria-label="Choice"><option selected value="a">A</option><option value="b">B</option></select>');
   await page.addScriptTag({ content: runtimeSource });

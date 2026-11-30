@@ -1075,6 +1075,89 @@
     }
     view.scrollBy(dx, dy);
   };
+  const pressPortableKey = (target, input) => {
+    const doc = target.ownerDocument;
+    const realm = doc.defaultView;
+    const shiftKey = input.modifiers?.includes('Shift') || false;
+    const requested = ({ Esc: 'Escape', Space: ' ', Spacebar: ' ' })[input.key] || input.key;
+    const key = shiftKey && /^[a-z]$/.test(requested) ? requested.toUpperCase() : requested;
+    if (!['Enter', 'Tab', 'Escape', ' ', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+      'Home', 'End', 'PageUp', 'PageDown', 'Backspace', 'Delete'].includes(key) && !/^[a-z0-9]$/i.test(key)) {
+      throw new Error(`Unsupported browser key: ${key}`);
+    }
+    const altKey = input.modifiers?.includes('Alt') || false;
+    const ctrlKey = input.modifiers?.includes('Control') || false;
+    const metaKey = input.modifiers?.includes('Meta') || false;
+    const command = ctrlKey || metaKey || altKey;
+    const code = key === ' ' ? 'Space' : /^[a-z]$/i.test(key) ? 'Key' + key.toUpperCase() : /^[0-9]$/.test(key) ? 'Digit' + key : key;
+    const send = (node, type) => node.dispatchEvent(new realm.KeyboardEvent(type,
+      {key, code, altKey, ctrlKey, metaKey, shiftKey, bubbles:true, cancelable:true, composed:true}));
+    const textControl = target instanceof realm.HTMLTextAreaElement || (target instanceof realm.HTMLInputElement
+      && ['text', 'search', 'email', 'url', 'tel', 'password', 'number'].includes(target.type));
+    const editable = (textControl && !target.readOnly) || target.isContentEditable;
+    target.focus({preventScroll:true});
+    if (!target.isConnected) throw new Error('Browser key target disappeared on focus');
+    const focused = () => target === deepActiveElement(doc);
+    const selection = realm.getSelection();
+    let release = target;
+    try {
+      if (!send(target, 'keydown') || !target.isConnected || !focused()) return;
+      const edit = (inputType, operation, data = null, extendWord = false) => {
+        if (!target.dispatchEvent(new realm.InputEvent('beforeinput', {bubbles:true, composed:true, cancelable:true, inputType, data}))) return;
+        if (!focused() || (target.isContentEditable && (!target.contains(selection.anchorNode) || !target.contains(selection.focusNode)))) return;
+        if (extendWord && selection.isCollapsed) selection.modify('extend', key === 'Backspace' ? 'backward' : 'forward', 'word');
+        doc.execCommand(operation, false, data);
+      };
+      if (key === 'Tab' && !command) {
+        const focusable = interactiveElements().filter(node => node.tabIndex >= 0 && enabledOf(node) && isObservable(node));
+        const index = focusable.indexOf(target);
+        const next = index < 0 ? (shiftKey ? focusable.length - 1 : 0) : (index + (shiftKey ? -1 : 1) + focusable.length) % focusable.length;
+        focusable[next]?.focus();
+        release = deepActiveElement(doc) || target;
+      } else if (key.toLowerCase() === 'a' && !altKey && !shiftKey && ctrlKey !== metaKey && (textControl || target.isContentEditable)) {
+        if (textControl) target.select();
+        else selection.selectAllChildren(target);
+      } else if ((key === 'Backspace' || key === 'Delete') && editable) {
+        const mac = /Mac|iPhone|iPad/.test(realm.navigator.platform);
+        const word = !metaKey && !shiftKey && (mac ? altKey && !ctrlKey : ctrlKey && !altKey);
+        if (command && (!word || !selection?.modify)) return;
+        const backward = key === 'Backspace';
+        edit('delete' + (word ? 'Word' : 'Content') + (backward ? 'Backward' : 'Forward'), backward ? 'delete' : 'forwardDelete', null, word);
+      } else if (command) {
+        // Page shortcut handlers received the full chord. Native application and
+        // browser shortcuts cannot be reproduced by an untrusted DOM event.
+        return;
+      } else if (key === 'Enter') {
+        if (editable && (target.isContentEditable || target instanceof realm.HTMLTextAreaElement)) {
+          const paragraph = target.isContentEditable && !shiftKey;
+          edit(paragraph ? 'insertParagraph' : 'insertLineBreak', paragraph ? 'insertParagraph' : 'insertLineBreak');
+        } else if (shiftKey) {
+          return;
+        } else if (target instanceof realm.HTMLAnchorElement || target instanceof realm.HTMLButtonElement
+          || ['submit', 'image', 'button', 'reset'].includes(target.type)) target.click();
+        else if (textControl && target.form) target.form.requestSubmit();
+      } else if (key.length === 1 && editable) {
+        edit('insertText', 'insertText', key);
+      } else if (key === ' ' && (target instanceof realm.HTMLButtonElement || ['checkbox', 'radio', 'button', 'submit', 'reset'].includes(target.type))) {
+        target.click();
+      } else if (key === 'Escape') {
+        target.blur();
+      } else if ((key === 'ArrowDown' || key === 'ArrowUp') && target instanceof realm.HTMLSelectElement) {
+        const current = target.selectedIndex;
+        target.selectedIndex = Math.max(0, Math.min(target.options.length - 1, current + (key === 'ArrowDown' ? 1 : -1)));
+        if (target.selectedIndex !== current) {
+          target.dispatchEvent(new realm.Event('input', {bubbles:true}));
+          target.dispatchEvent(new realm.Event('change', {bubbles:true}));
+        }
+      } else if (['Home', 'End', 'PageUp', 'PageDown', ' '].includes(key) && !textControl && !target.isContentEditable) {
+        const amount = key === 'Home' ? -doc.documentElement.scrollHeight : key === 'End' ? doc.documentElement.scrollHeight
+          : key === 'PageUp' || (key === ' ' && shiftKey) ? -realm.innerHeight : realm.innerHeight;
+        scrollSurface(target, 0, amount);
+      }
+    } finally {
+      if (release.isConnected) send(release, 'keyup');
+    }
+  };
   runtime.act = (input) => {
     const { el, end } = validateAction(input);
     let inputSent = true;
@@ -1127,41 +1210,7 @@
           el.dispatchEvent(new realm.Event('change', { bubbles: true }));
         } else inputSent = false;
       } else if (input.action === 'press') {
-        const target = el || deepActiveElement(document) || document.body;
-        const realm = target.ownerDocument?.defaultView || window;
-        const key = String(input.key || '');
-        if (key === 'Enter') {
-          if (target instanceof realm.HTMLAnchorElement || target instanceof realm.HTMLButtonElement || ['submit', 'image'].includes(String(target.type || '').toLowerCase())) {
-            target.click();
-          } else if (target instanceof realm.HTMLInputElement && target.form) {
-            target.form.requestSubmit();
-          } else {
-            throw new Error('Unsupported browser key for this element: Enter');
-          }
-        } else if (key === 'Tab') {
-          const focusable = interactiveElements();
-          const index = Math.max(-1, focusable.indexOf(target));
-          focusable[(index + 1) % focusable.length]?.focus();
-        } else if (key === ' ' || key === 'Space' || key === 'Spacebar') {
-          const tag = String(target.tagName || '').toUpperCase();
-          const type = String(target.type || '').toLowerCase();
-          if (['A', 'BUTTON'].includes(tag) || ['checkbox', 'radio'].includes(type)) target.click();
-          else throw new Error('Unsupported browser key for this element: Space');
-        } else if (key === 'Escape' || key === 'Esc') {
-          target.blur?.();
-        } else if ((key === 'ArrowDown' || key === 'ArrowUp') && target instanceof realm.HTMLSelectElement) {
-          const delta = key === 'ArrowDown' ? 1 : -1;
-          target.selectedIndex = Math.max(0, Math.min(target.options.length - 1, target.selectedIndex + delta));
-          target.dispatchEvent(new Event('input', { bubbles: true }));
-          target.dispatchEvent(new Event('change', { bubbles: true }));
-        } else if (['Home', 'End', 'PageUp', 'PageDown'].includes(key)) {
-          const amount = key === 'Home' ? -document.documentElement.scrollHeight
-            : key === 'End' ? document.documentElement.scrollHeight
-            : key === 'PageUp' ? -innerHeight : innerHeight;
-          window.scrollBy(0, amount);
-        } else {
-          throw new Error(`Unsupported browser key: ${key}`);
-        }
+        pressPortableKey(el || deepActiveElement(document) || document.body, input);
       } else if (input.action === 'scroll') {
         scrollSurface(el || (input.point && deepElementFromPoint(document, input.point.x, input.point.y)), Number(input.scrollX || 0), Number(input.scrollY || 0));
       }
