@@ -478,6 +478,8 @@ export interface TerminalEvent {
   sessionId: string;
   kind: 'data' | 'exit' | 'error';
   data?: string | null;
+  outputStart?: number | null;
+  outputEnd?: number | null;
   exitCode?: number | null;
   signal?: string | null;
 }

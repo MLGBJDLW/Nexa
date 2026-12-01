@@ -90,7 +90,26 @@ function readTerminalFont() {
 
 function clampOutputBuffer(value: string): string {
   if (value.length <= MAX_BUFFER_CHARS) return value;
-  return value.slice(value.length - MAX_BUFFER_CHARS);
+  let start = value.length - MAX_BUFFER_CHARS;
+  const first = value.charCodeAt(start);
+  if (first >= 0xdc00 && first <= 0xdfff) start++;
+  return value.slice(start);
+}
+
+function unseenTerminalData(data: string, start?: number | null, end?: number | null, seen?: number | null): string {
+  if (seen == null || end == null || (start != null && start >= seen)) return data;
+  if (end <= seen) return '';
+  // Native cursors count decoded UTF-8 bytes. Only an overlapping snapshot
+  // and event need slicing; ordinary live batches pass through unchanged.
+  const bytes = new TextEncoder().encode(data);
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(Math.max(0, bytes.length - (end - seen))));
+}
+
+interface PendingTerminalSnapshot {
+  sessionId: string;
+  output: string;
+  end?: number;
+  terminal?: TerminalEvent;
 }
 
 async function writeClipboardText(value: string): Promise<void> {
@@ -190,6 +209,9 @@ export function TerminalDock({
   const sessionIdRef = useRef<string | null>(null);
   const statusRef = useRef<TerminalStatus>('idle');
   const outputBufferRef = useRef('');
+  const outputEndRef = useRef<number | undefined>(undefined);
+  const pendingSnapshotRef = useRef<PendingTerminalSnapshot | null>(null);
+  const listenerReadyRef = useRef<Promise<void> | null>(null);
   const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const startingRef = useRef<(() => boolean) | null>(null);
   const closedStartsRef = useRef(new Set<() => boolean>());
@@ -204,12 +226,14 @@ export function TerminalDock({
       // Invalidate native replies on unmount without disposing user PTYs.
       requestRef.current = { ...requestRef.current };
       sessionIdRef.current = null;
+      pendingSnapshotRef.current = null;
     };
   }, [conversationId]);
   const beginSessionRequest = useCallback(() => {
     if (requestRef.current.conversationId !== conversationId) return null;
     const request = { conversationId };
     requestRef.current = request;
+    pendingSnapshotRef.current = null;
     return () => requestRef.current === request;
   }, [conversationId]);
   const toggleTerminalPanel = useCallback(() => {
@@ -229,23 +253,55 @@ export function TerminalDock({
     appendTerminalData(`\r\n\x1b[2m${message}\x1b[0m\r\n`);
   }, [appendTerminalData]);
 
+  const finishSession = useCallback((event: TerminalEvent) => {
+    sessionIdRef.current = null;
+    setSelection('');
+    if (event.kind === 'exit') {
+      appendSystemLine(event.signal ? `process exited by ${event.signal}` : `process exited with code ${event.exitCode ?? 'unknown'}`);
+      setSession(null);
+      setAvailableSessions(sessions => sessions.filter(item => item.id !== event.sessionId));
+      setStatus('exited');
+    } else {
+      const message = event.data || 'terminal session failed';
+      appendSystemLine(message);
+      setError(message);
+      setStatus('error');
+    }
+  }, [appendSystemLine]);
+
   const attachSession = useCallback(async (
     info: TerminalSessionInfo,
     isCurrent: () => boolean,
+    showHeader = false,
   ) => {
-    const snapshot = await api.snapshotTerminalSession(info.id, MAX_BUFFER_CHARS);
-    if (!isCurrent()) return;
-    sessionIdRef.current = info.id;
-    outputBufferRef.current = clampOutputBuffer(snapshot.output);
-    setSession(snapshot.session);
-    setSelection('');
-    setError(null);
-    setStatus('running');
-    xtermRef.current?.reset();
-    if (outputBufferRef.current) {
-      xtermRef.current?.write(outputBufferRef.current);
+    const pending: PendingTerminalSnapshot = { sessionId: info.id, output: '' };
+    pendingSnapshotRef.current = pending;
+    try {
+      await listenerReadyRef.current;
+      if (!isCurrent()) return;
+      const snapshot = await api.snapshotTerminalSession(info.id, MAX_BUFFER_CHARS).catch(error => {
+        // A short-lived session may exit and leave the native registry while the snapshot is in flight.
+        if (pending.terminal) return null;
+        throw error;
+      });
+      if (!isCurrent()) return;
+      sessionIdRef.current = info.id;
+      const header = showHeader ? `\r\n\x1b[2m${info.shell} · ${info.cwd}\x1b[0m\r\n` : '';
+      outputBufferRef.current = clampOutputBuffer(header + (snapshot?.output ?? '')
+        + unseenTerminalData(pending.output, undefined, pending.end, snapshot?.outputEnd));
+      outputEndRef.current = pending.end == null ? snapshot?.outputEnd : Math.max(snapshot?.outputEnd ?? 0, pending.end);
+      setSession(snapshot?.session ?? info);
+      setSelection('');
+      setError(null);
+      setStatus('running');
+      // xterm.reset() leaves already queued writes and parser state intact.
+      // Cancel a partial escape sequence, then reset in order before replay.
+      xtermRef.current?.write('\x18\x1bc' + outputBufferRef.current);
+      if (pending.terminal) finishSession(pending.terminal);
+    } finally {
+      if (pendingSnapshotRef.current === pending) pendingSnapshotRef.current = null;
     }
-  }, []);
+  }, [finishSession]);
 
   const resizeActiveTerminal = useCallback(() => {
     const term = xtermRef.current;
@@ -322,34 +378,26 @@ export function TerminalDock({
     outputBufferRef.current = '';
     xtermRef.current?.reset();
 
+    let started: TerminalSessionInfo | undefined;
     try {
       const term = xtermRef.current;
-      const started = await api.startTerminalSession({
+      started = await api.startTerminalSession({
         shell,
         rows: term?.rows ?? 24,
         cols: term?.cols ?? 80,
         conversationId: conversationId ?? null,
       });
-      if (!isCurrent()) {
-        if (closedStartsRef.current.has(isCurrent)) await api.closeTerminalSession(started.id);
-        return;
-      }
+      if (!isCurrent()) return;
       const info = conversationId
         ? await api.bindTerminalSession(started.id, conversationId)
         : started;
-      if (!isCurrent()) {
-        if (closedStartsRef.current.has(isCurrent)) await api.closeTerminalSession(started.id);
-        return;
-      }
-      sessionIdRef.current = info.id;
-      setSession(info);
+      if (!isCurrent()) return;
       setAvailableSessions((sessions) => [
         ...sessions.filter((item) => item.id !== info.id),
         info,
       ]);
-      setStatus('running');
-      appendSystemLine(`${info.shell} · ${info.cwd}`);
-      resizeActiveTerminal();
+      await attachSession(info, isCurrent, true);
+      if (isCurrent()) resizeActiveTerminal();
     } catch (err) {
       if (!isCurrent()) return;
       const message = err instanceof Error ? err.message : String(err);
@@ -358,40 +406,37 @@ export function TerminalDock({
       appendSystemLine(message);
     } finally {
       if (startingRef.current === isCurrent) startingRef.current = null;
-      closedStartsRef.current.delete(isCurrent);
+      if (closedStartsRef.current.delete(isCurrent) && started) {
+        await api.closeTerminalSession(started.id).catch(closeError => {
+          console.warn('[TerminalDock] closing a cancelled start failed:', closeError);
+        });
+      }
     }
-  }, [appendSystemLine, beginSessionRequest, conversationId, resizeActiveTerminal, selectedShell]);
+  }, [appendSystemLine, attachSession, beginSessionRequest, conversationId, resizeActiveTerminal, selectedShell]);
 
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | null = null;
 
-    listen<TerminalEvent>(TERMINAL_EVENT, (event) => {
+    listenerReadyRef.current = listen<TerminalEvent>(TERMINAL_EVENT, (event) => {
       if (cancelled) return;
       const payload = event.payload;
-      if (!payload || payload.sessionId !== sessionIdRef.current) return;
+      if (!payload) return;
+      const pending = pendingSnapshotRef.current;
+      if (pending && payload.sessionId === pending.sessionId) {
+        if (payload.kind === 'data') {
+          pending.output = clampOutputBuffer(pending.output
+            + unseenTerminalData(payload.data ?? '', payload.outputStart, payload.outputEnd, pending.end));
+          if (payload.outputEnd != null) pending.end = Math.max(payload.outputEnd, pending.end ?? 0);
+        } else pending.terminal = payload;
+        return;
+      }
+      if (payload.sessionId !== sessionIdRef.current) return;
       if (payload.kind === 'data') {
-        appendTerminalData(payload.data ?? '');
-        return;
-      }
-      if (payload.kind === 'exit') {
-        const exitText = payload.signal
-          ? `process exited by ${payload.signal}`
-          : `process exited with code ${payload.exitCode ?? 'unknown'}`;
-        appendSystemLine(exitText);
-        sessionIdRef.current = null;
-        setSession(null);
-        setAvailableSessions((sessions) => sessions.filter((item) => item.id !== payload.sessionId));
-        setSelection('');
-        setStatus('exited');
-        return;
-      }
-      const message = payload.data || 'terminal session failed';
-      appendSystemLine(message);
-      sessionIdRef.current = null;
-      setError(message);
-      setSelection('');
-      setStatus('error');
+        const data = unseenTerminalData(payload.data ?? '', payload.outputStart, payload.outputEnd, outputEndRef.current);
+        if (data) appendTerminalData(data);
+        if (payload.outputEnd != null) outputEndRef.current = Math.max(payload.outputEnd, outputEndRef.current ?? 0);
+      } else finishSession(payload);
     }).then((dispose) => {
       if (cancelled) {
         dispose();
@@ -404,7 +449,7 @@ export function TerminalDock({
       cancelled = true;
       unlisten?.();
     };
-  }, [appendSystemLine, appendTerminalData]);
+  }, [appendTerminalData, finishSession]);
 
   useEffect(() => {
     if (!isOpen || emulator) return;
