@@ -61,17 +61,30 @@ impl AuthStore {
         std::fs::create_dir_all(directory)
             .map_err(|_| "Unable to create remote settings directory")?;
         let path = directory.join("devices.json");
-        let stored = match std::fs::read(&path) {
+        let (stored, needs_persist) = match std::fs::read_to_string(&path) {
             Ok(data) => {
                 if data.len() > 128 * 1024 {
                     return Err("Remote device registry is too large".into());
                 }
-                serde_json::from_slice(&data).map_err(|_| "Remote device registry is invalid")?
+                #[cfg(windows)]
+                let (data, migrate) = match data.strip_prefix("dpapi:v1:") {
+                    Some(encoded) => (crate::windows_secret::decode(encoded)?, false),
+                    None => (data, true),
+                };
+                #[cfg(not(windows))]
+                let migrate = false;
+                (
+                    serde_json::from_str(&data).map_err(|_| "Remote device registry is invalid")?,
+                    migrate,
+                )
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => StoredAuth {
-                server_id: uuid::Uuid::new_v4().to_string(),
-                devices: vec![],
-            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (
+                StoredAuth {
+                    server_id: uuid::Uuid::new_v4().to_string(),
+                    devices: vec![],
+                },
+                true,
+            ),
             Err(_) => return Err("Unable to read remote device registry".into()),
         };
         let store = Self {
@@ -79,7 +92,9 @@ impl AuthStore {
             stored,
             challenge: None,
         };
-        store.persist()?;
+        if needs_persist {
+            store.persist()?;
+        }
         Ok(store)
     }
     pub fn server_id(&self) -> &str {
@@ -99,26 +114,21 @@ impl AuthStore {
             .map(|(_, paired)| paired.device.id.clone())
     }
     fn persist(&self) -> Result<(), String> {
-        let bytes = serde_json::to_vec(&self.stored)
+        let data = serde_json::to_string(&self.stored)
             .map_err(|_| "Unable to encode remote device registry")?;
-        let temp = self.path.with_extension("tmp");
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+        #[cfg(windows)]
+        let data = crate::windows_secret::encode(&data)?;
+        let temp = self
+            .path
+            .with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let result = crate::tls::write_private(&temp, data.as_bytes()).and_then(|()| {
+            std::fs::rename(&temp, &self.path)
+                .map_err(|_| "Unable to replace remote device registry".into())
+        });
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
         }
-        let mut file = options
-            .open(&temp)
-            .map_err(|_| "Unable to write remote device registry")?;
-        use std::io::Write;
-        file.write_all(&bytes)
-            .and_then(|_| file.sync_all())
-            .map_err(|_| "Unable to save remote device registry")?;
-        drop(file);
-        std::fs::rename(temp, &self.path)
-            .map_err(|_| "Unable to replace remote device registry".to_string())
+        result
     }
     pub fn rotate_pairing(&mut self) -> PairingCode {
         self.rotate_pairing_with_workspace(false)

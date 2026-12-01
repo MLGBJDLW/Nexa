@@ -35,7 +35,7 @@ pub struct RemoteServer {
     auth: Mutex<AuthStore>,
     endpoints: RwLock<Vec<Endpoint>>,
     host: Arc<dyn RemoteHost>,
-    events: broadcast::Sender<RemoteEvent>,
+    events: broadcast::Sender<Arc<SocketEvent>>,
     pub shutdown: CancellationToken,
     devices_changed: tokio::sync::Notify,
     connections: Mutex<HashMap<String, (usize, u64)>>,
@@ -47,6 +47,10 @@ pub struct RemoteServer {
     uploads: Arc<Semaphore>,
     previews: Mutex<crate::html_preview::HtmlPreviewStore>,
     device_control: Arc<crate::device_control::DeviceControl>,
+}
+struct SocketEvent {
+    owner: Option<String>,
+    text: axum::extract::ws::Utf8Bytes,
 }
 pub struct RunningListener {
     pub address: SocketAddr,
@@ -223,11 +227,20 @@ impl RemoteServer {
         if self.shutdown.is_cancelled() {
             return;
         }
-        let _ = self.events.send(RemoteEvent {
+        if !self.has_subscribers() {
+            return;
+        }
+        let event = RemoteEvent {
             event: event.into(),
             payload,
             owner: owner.map(str::to_owned),
-        });
+        };
+        if let Ok(text) = serde_json::to_string(&event) {
+            let _ = self.events.send(Arc::new(SocketEvent {
+                owner: event.owner,
+                text: text.into(),
+            }));
+        }
     }
     pub fn has_subscribers(&self) -> bool {
         self.events.receiver_count() > 0
@@ -534,7 +547,11 @@ async fn admitted_request(server: &Arc<RemoteServer>, request: Request, next: Ne
     if authenticated_rpc && server.authenticate(request.headers()).is_none() {
         return unauthorized();
     }
-    let lane = if request.method() == Method::POST && !authenticated_rpc { &server.public_posts } else { &server.requests };
+    let lane = if request.method() == Method::POST && !authenticated_rpc {
+        &server.public_posts
+    } else {
+        &server.requests
+    };
     let Ok(_permit) = lane.clone().try_acquire_owned() else {
         return failure(
             StatusCode::TOO_MANY_REQUESTS,
@@ -915,50 +932,72 @@ async fn socket_session(
     let control_session = uuid::Uuid::new_v4().to_string();
     let mut control_messages = server.device_control.attach(&device.id, &control_session);
     if sink.send(Message::Text(json!({"event":"connection:ready","payload":{"device":device,"manifest":server.manifest(),"controlSessionId":control_session}}).to_string().into())).await.is_ok() {
-        let work=async {
-            let mut heartbeat=tokio::time::interval(Duration::from_secs(5));
-            loop {
-                let outbound:Option<Value>=tokio::select! {
-                    message=source.next()=>match message {
-                        Some(Ok(Message::Text(text)))=>{
-                            if !server.auth.lock().unwrap_or_else(|e|e.into_inner()).has_device(&device.id){break;}
-                            if text=="ping" {Some(json!({"event":"connection:pong","payload":{}}))}
-                            else if let Ok(hello) = serde_json::from_str::<PhoneControlHello>(&text) {
-                                if hello.r#type == "phoneControl" && hello.version == 1 {
-                                    if server.device_control.enable(&device.id,&control_session,hello.enabled) {
-                                        server.host.phone_control_changed(&device.id,hello.enabled);
-                                    }
-                                    Some(json!({"event":"connection:control","payload":{"enabled":server.device_control.enabled(&device.id)}}))
-                                } else {None}
+        let (replies, mut responses) = tokio::sync::mpsc::channel::<Message>(8);
+        let read = async {
+            while let Some(Ok(message)) = source.next().await {
+                let response = match message {
+                    Message::Text(text) => {
+                        if !server.auth.lock().unwrap_or_else(|e| e.into_inner()).has_device(&device.id) { break; }
+                        let value = if text == "ping" {
+                            json!({"event":"connection:pong","payload":{}})
+                        } else if let Ok(hello) = serde_json::from_str::<PhoneControlHello>(&text) {
+                            if hello.r#type != "phoneControl" || hello.version != 1 { continue; }
+                            if server.device_control.enable(&device.id, &control_session, hello.enabled) {
+                                server.host.phone_control_changed(&device.id, hello.enabled);
                             }
-                            else {
-                                match serde_json::from_str::<RpcRequest>(&text) {
-                                    Ok(input) if input.command.is_audio()=>{
-                                        let result=match input.command.validate(){Ok(())=>server.host.execute(&device.id,input.command).await,Err(error)=>Err(error)};
-                                        Some(match result {Err(error)=>json!({"event":"connection:input-error","payload":{"id":input.id,"message":error}}),Ok(_)=>json!({"event":"connection:ack","payload":{"id":input.id}})})
+                            json!({"event":"connection:control","payload":{"enabled":server.device_control.enabled(&device.id)}})
+                        } else {
+                            match serde_json::from_str::<RpcRequest>(&text) {
+                                Ok(input) if input.command.is_audio() => {
+                                    let result = match input.command.validate() {
+                                        Ok(()) => server.host.execute(&device.id, input.command).await,
+                                        Err(error) => Err(error),
+                                    };
+                                    match result {
+                                        Ok(_) => json!({"event":"connection:ack","payload":{"id":input.id}}),
+                                        Err(error) => json!({"event":"connection:input-error","payload":{"id":input.id,"message":error}}),
                                     }
-                                    _=>Some(json!({"event":"connection:input-error","payload":{"message":"Only bounded Live audio is accepted on the event channel"}})),
                                 }
+                                _ => json!({"event":"connection:input-error","payload":{"message":"Only bounded Live audio is accepted on the event channel"}}),
                             }
-                        }
-                        Some(Ok(Message::Ping(bytes)))=>{if sink.send(Message::Pong(bytes)).await.is_err(){break;}None},
-                        Some(Ok(Message::Pong(_)))=>None,
-                        _=>break,
-                    },
-                    event=events.recv()=>match event {
-                        Ok(event) if event.owner.as_deref().is_none_or(|owner|owner==device.id)=>Some(serde_json::to_value(event).unwrap_or(Value::Null)),
-                        Ok(_)=>None,
-                        Err(broadcast::error::RecvError::Lagged(_))=>Some(json!({"event":"connection:resync","payload":{}})),
-                        Err(_)=>break,
-                    },
-                    control=control_messages.recv()=>match control { Some(message)=>Some(message),None=>break },
-                    _=server.devices_changed.notified()=>{if !server.auth.lock().unwrap_or_else(|e|e.into_inner()).has_device(&device.id){break;}None},
-                    _=heartbeat.tick()=>{if !server.auth.lock().unwrap_or_else(|e|e.into_inner()).has_device(&device.id){break;}Some(json!({"event":"connection:heartbeat","payload":{}}))},
+                        };
+                        Message::Text(value.to_string().into())
+                    }
+                    Message::Ping(bytes) => Message::Pong(bytes),
+                    Message::Pong(_) => continue,
+                    _ => break,
                 };
-                if let Some(value)=outbound {if !matches!(tokio::time::timeout(Duration::from_secs(5),sink.send(Message::Text(value.to_string().into()))).await,Ok(Ok(()))){break;}}
+                if replies.send(response).await.is_err() { break; }
             }
         };
-        tokio::select!{biased;_=server.shutdown.cancelled()=>{},_=server.revoked(&device.id)=>{},_=work=>{}}
+        let write = async {
+            let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                let next = tokio::select! {
+                    response = responses.recv() => match response { Some(message) => message, None => break },
+                    event = events.recv() => match event {
+                        Ok(event) if event.owner.as_deref().is_none_or(|owner| owner == device.id) => Message::Text(event.text.clone()),
+                        Ok(_) => continue,
+                        Err(broadcast::error::RecvError::Lagged(_)) => Message::Text(r#"{"event":"connection:resync","payload":{}}"#.into()),
+                        Err(_) => break,
+                    },
+                    control = control_messages.recv() => match control {
+                        Some(message) => Message::Text(message.to_string().into()), None => break,
+                    },
+                    _ = heartbeat.tick() => Message::Text(r#"{"event":"connection:heartbeat","payload":{}}"#.into()),
+                };
+                if !matches!(tokio::time::timeout(Duration::from_secs(5), sink.send(next)).await, Ok(Ok(()))) { break; }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = server.shutdown.cancelled() => {},
+            _ = server.revoked(&device.id) => {},
+            _ = read => {},
+            _ = write => {},
+        }
+
     }
     server.device_control.detach(&device.id, &control_session);
     if !server

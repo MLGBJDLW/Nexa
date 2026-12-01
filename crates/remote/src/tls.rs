@@ -55,7 +55,7 @@ fn prepare(directory: &Path, addresses: &[IpAddr]) -> Result<(String, String, Pa
         let stored = {
             let mut stored = stored;
             if let Some(encoded) = stored.key_pem.strip_prefix("dpapi:v1:") {
-                stored.key_pem = windows_private_key::decode(encoded)?;
+                stored.key_pem = crate::windows_secret::decode(encoded)?;
             } else {
                 persist = true;
             }
@@ -113,7 +113,7 @@ fn prepare(directory: &Path, addresses: &[IpAddr]) -> Result<(String, String, Pa
     if persist {
         let key_pem = key.serialize_pem();
         #[cfg(windows)]
-        let key_pem = windows_private_key::encode(&key_pem)?;
+        let key_pem = crate::windows_secret::encode(&key_pem)?;
         let encoded = serde_json::to_vec(&StoredAuthority {
             certificate_pem: ca_pem.clone(),
             key_pem,
@@ -156,81 +156,6 @@ fn prepare(directory: &Path, addresses: &[IpAddr]) -> Result<(String, String, Pa
     ))
 }
 
-#[cfg(windows)]
-mod windows_private_key {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::{
-        Foundation::LocalFree,
-        Security::Cryptography::{
-            CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
-        },
-    };
-
-    pub(super) fn encode(pem: &str) -> Result<String, String> {
-        transform(pem.as_bytes(), true).map(|bytes| format!("dpapi:v1:{}", STANDARD.encode(bytes)))
-    }
-
-    pub(super) fn decode(encoded: &str) -> Result<String, String> {
-        let encrypted = STANDARD
-            .decode(encoded)
-            .map_err(|_| "Invalid protected LAN identity")?;
-        String::from_utf8(transform(&encrypted, false)?)
-            .map_err(|_| "Invalid LAN identity data".into())
-    }
-
-    fn transform(bytes: &[u8], protect: bool) -> Result<Vec<u8>, String> {
-        let input = CRYPT_INTEGER_BLOB {
-            cbData: bytes
-                .len()
-                .try_into()
-                .map_err(|_| "LAN identity too large")?,
-            pbData: bytes.as_ptr().cast_mut(),
-        };
-        let mut output = CRYPT_INTEGER_BLOB::default();
-        // DPAPI reads the input for this call and allocates the result with LocalAlloc.
-        let success = unsafe {
-            if protect {
-                CryptProtectData(
-                    &input,
-                    null(),
-                    null(),
-                    null(),
-                    null(),
-                    CRYPTPROTECT_UI_FORBIDDEN,
-                    &mut output,
-                )
-            } else {
-                CryptUnprotectData(
-                    &input,
-                    null_mut(),
-                    null(),
-                    null(),
-                    null(),
-                    CRYPTPROTECT_UI_FORBIDDEN,
-                    &mut output,
-                )
-            }
-        };
-        if success == 0 {
-            return Err(format!(
-                "Windows could not access the LAN identity: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        // The successful DPAPI call owns a nonempty buffer until LocalFree.
-        let result = unsafe {
-            let data = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
-            let bytes = data.to_vec();
-            if !protect {
-                data.fill(0);
-            }
-            LocalFree(output.pbData.cast());
-            bytes
-        };
-        Ok(result)
-    }
-}
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
@@ -258,13 +183,25 @@ mod tests {
         let certificate = params.self_signed(&key).unwrap().pem();
         let identity = dir.path().join("lan-ca-identity.json");
         let plaintext = key.serialize_pem();
-        std::fs::write(&identity, serde_json::to_vec(&StoredAuthority { certificate_pem: certificate.clone(), key_pem: plaintext.clone() }).unwrap()).unwrap();
+        std::fs::write(
+            &identity,
+            serde_json::to_vec(&StoredAuthority {
+                certificate_pem: certificate.clone(),
+                key_pem: plaintext.clone(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
         std::fs::write(dir.path().join("lan-ca-key.pem"), &plaintext).unwrap();
         for _ in 0..2 {
             prepare(dir.path(), &["127.0.0.1".parse().unwrap()]).unwrap();
-            let stored: StoredAuthority = serde_json::from_slice(&std::fs::read(&identity).unwrap()).unwrap();
+            let stored: StoredAuthority =
+                serde_json::from_slice(&std::fs::read(&identity).unwrap()).unwrap();
             assert!(stored.key_pem.starts_with("dpapi:v1:"));
-            assert_eq!(std::fs::read_to_string(dir.path().join("Nexa-LAN-CA.crt")).unwrap(), certificate);
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("Nexa-LAN-CA.crt")).unwrap(),
+                certificate
+            );
             assert!(!dir.path().join("lan-ca-key.pem").exists());
         }
     }
