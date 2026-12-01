@@ -311,7 +311,7 @@ impl AgentSession for ExecutorAgentSession {
                 if !collected.terminal_submitted {
                     let cancelled = matches!(err, CoreError::Cancelled(_));
                     outbox
-                        .submit(AgentRunEvent::terminal_error(
+                        .submit_wait(AgentRunEvent::terminal_error(
                             &run_id,
                             Some(&turn_id),
                             0,
@@ -326,6 +326,7 @@ impl AgentSession for ExecutorAgentSession {
                             if cancelled { "cancelled" } else { "failed" },
                             Some(&serde_json::json!({ "error": err.to_string() })),
                         ))
+                        .await
                         .map_err(|error| {
                             CoreError::Agent(format!(
                                 "Could not submit the terminal Run Event: {error}"
@@ -339,7 +340,7 @@ impl AgentSession for ExecutorAgentSession {
         let missing_terminal = !collected.terminal_submitted && final_message.is_some();
         if missing_terminal {
             outbox
-                .submit(AgentRunEvent::terminal_error(
+                .submit_wait(AgentRunEvent::terminal_error(
                     &run_id,
                     Some(&turn_id),
                     0,
@@ -347,6 +348,7 @@ impl AgentSession for ExecutorAgentSession {
                     "failed",
                     Some(&serde_json::json!({ "reason": "missing_terminal_event" })),
                 ))
+                .await
                 .map_err(|error| {
                     CoreError::Agent(format!(
                         "Could not fail the incomplete turn closed: {error}"
@@ -451,12 +453,13 @@ async fn collect_run_events(
     let mut seen_thinking = false;
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(50));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let flush = |projector: &mut crate::stream_projection::StreamBlockProjector,
-                 pending: &mut Option<(crate::agent::StreamBlockChannel, String)>|
-     -> Result<(), CoreError> {
+    let flush = async |projector: &mut crate::stream_projection::StreamBlockProjector,
+                       pending: &mut Option<(crate::agent::StreamBlockChannel, String)>|
+           -> Result<(), CoreError> {
         if let Some((channel, text)) = pending.take() {
             projector
                 .submit(&outbox, &run_id, Some(&turn_id), channel, &text)
+                .await
                 .map_err(|e| CoreError::Agent(format!("Could not submit output: {e}")))?;
         }
         Ok(())
@@ -464,7 +467,7 @@ async fn collect_run_events(
     loop {
         let event = tokio::select! {
             event = rx.recv() => event,
-            _ = tick.tick() => { flush(&mut projector, &mut pending)?; continue; }
+            _ = tick.tick() => { flush(&mut projector, &mut pending).await?; continue; }
         };
         let Some(event) = event else {
             break;
@@ -487,19 +490,19 @@ async fn collect_run_events(
                 continue;
             }
             if pending.as_ref().is_some_and(|(c, _)| *c != channel) {
-                flush(&mut projector, &mut pending)?;
+                flush(&mut projector, &mut pending).await?;
             }
             pending
                 .get_or_insert_with(|| (channel, String::new()))
                 .1
                 .push_str(text);
             if !*seen || pending.as_ref().is_some_and(|(_, text)| text.len() >= 8192) {
-                flush(&mut projector, &mut pending)?;
+                flush(&mut projector, &mut pending).await?;
             }
             *seen = true;
             continue;
         }
-        flush(&mut projector, &mut pending)?;
+        flush(&mut projector, &mut pending).await?;
         // A provider emits its legacy display error before returning the typed
         // outcome. Let that outcome distinguish cancellation from failure;
         // publishing a failed terminal here would close the durable run early.
@@ -516,12 +519,12 @@ async fn collect_run_events(
             None,
         );
         let terminal = run_event.closes_run();
-        outbox.submit(run_event).map_err(|error| {
+        outbox.submit_wait(run_event).await.map_err(|error| {
             CoreError::Agent(format!("Could not submit an ordered Run Event: {error}"))
         })?;
         collected.terminal_submitted |= terminal;
     }
-    flush(&mut projector, &mut pending)?;
+    flush(&mut projector, &mut pending).await?;
     Ok(collected)
 }
 

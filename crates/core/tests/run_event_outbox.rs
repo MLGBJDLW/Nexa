@@ -13,8 +13,7 @@ use nexa_core::interaction::{
 };
 use nexa_core::llm::Role;
 use nexa_core::run_event_outbox::{
-    AgentRunEventDelivery, AgentRunEventOutboxFailure, AgentRunEventOutboxes,
-    AgentRunEventSubmitError,
+    AgentRunEventDelivery, AgentRunEventOutboxes, AgentRunEventSubmitError,
 };
 
 struct CaptureDelivery {
@@ -680,8 +679,8 @@ async fn producers_cannot_encode_resumable_states_as_terminal_events() {
     assert!(!outbox.is_closed_for_submission());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn queue_saturation_fails_closed_after_preserving_the_accepted_prefix() {
+#[tokio::test]
+async fn slow_writer_backpressures_durable_producers_and_preserves_the_whole_run() {
     let database = Database::open_memory().expect("in-memory database");
     let (conversation_id, turn_id, run_id) = create_started_run(&database);
     let executor = DatabaseExecutor::new(database.clone(), 8).expect("database executor");
@@ -693,25 +692,19 @@ async fn queue_saturation_fails_closed_after_preserving_the_accepted_prefix() {
         .expect("run outbox");
     let cancellation = outbox.turn_cancellation_token();
 
-    let (writer_started_tx, writer_started_rx) = std::sync::mpsc::channel();
-    let release_writer = Arc::new(std::sync::Barrier::new(2));
-    let blocked_writer = {
-        let executor = executor.clone();
-        let release_writer = Arc::clone(&release_writer);
-        tokio::spawn(async move {
-            executor
-                .write(move |_database| {
-                    writer_started_tx.send(()).expect("writer started signal");
-                    release_writer.wait();
-                    Ok(())
-                })
-                .await
-                .expect("blocked writer")
-        })
-    };
-    writer_started_rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("writer lane is blocked");
+    let (writer_started_tx, writer_started_rx) = tokio::sync::oneshot::channel();
+    let (release_writer, resume_write) = std::sync::mpsc::channel();
+    let blocked_writer = tokio::spawn(async move {
+        executor
+            .write_control(move |_| {
+                writer_started_tx.send(()).unwrap();
+                resume_write.recv().expect("writer release");
+                Ok(())
+            })
+            .await
+            .expect("blocked writer");
+    });
+    writer_started_rx.await.expect("writer lane is blocked");
 
     let mut accepted = 0usize;
     let saturation = loop {
@@ -731,23 +724,64 @@ async fn queue_saturation_fails_closed_after_preserving_the_accepted_prefix() {
         assert!(accepted < 2_000, "bounded queue must eventually saturate");
     };
     assert_eq!(saturation, AgentRunEventSubmitError::QueueFull);
-    release_writer.wait();
-    blocked_writer.await.expect("blocked writer task");
-
-    let settlement =
-        tokio::time::timeout(Duration::from_secs(5), outbox.wait_for_terminal_commit())
+    assert!(!cancellation.is_cancelled());
+    let producer_outbox = Arc::clone(&outbox);
+    let producer_run = run_id.clone();
+    let producer_turn = turn_id.clone();
+    let producer = tokio::spawn(async move {
+        for offset in accepted..2_000 {
+            producer_outbox
+                .submit_wait(AgentRunEvent::output_delta(
+                    &producer_run,
+                    Some(&producer_turn),
+                    0,
+                    "answer-1",
+                    StreamBlockChannel::Answer,
+                    offset,
+                    "x",
+                ))
+                .await
+                .expect("healthy consumer eventually accepts every delta");
+        }
+        producer_outbox
+            .submit_wait(AgentRunEvent::terminal_status(
+                &producer_run,
+                Some(&producer_turn),
+                0,
+                "Completed",
+                "completed",
+                None,
+            ))
             .await
-            .expect("queue failure settles the outbox");
-    assert_eq!(settlement, Err(AgentRunEventOutboxFailure::QueueFull));
-    assert!(cancellation.is_cancelled());
+            .expect("authoritative terminal");
+    });
+    // The sole async worker can run timers while the producer waits for SQLite.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(!producer.is_finished());
+    assert!(!outbox.is_closed_for_submission());
+    assert!(tokio::time::timeout(
+        Duration::from_millis(10),
+        outbox.pause_with_checkpoint(&turn_id, "user_pause")
+    )
+    .await
+    .is_err());
+    release_writer.send(()).expect("release the writer");
+    blocked_writer.await.expect("writer task");
+    producer.await.expect("producer task");
+    let completion =
+        tokio::time::timeout(Duration::from_secs(10), outbox.wait_for_terminal_commit())
+            .await
+            .expect("outbox drained")
+            .expect("durable terminal");
+    assert_eq!(completion.event_seq, 2_001);
+    assert!(!cancellation.is_cancelled());
 
     let durable = database
         .list_agent_run_events(&run_id)
-        .expect("accepted durable prefix");
-    // Durable batches may coalesce adjacent deltas. Reconstruct the accepted
-    // prefix and verify its cursor instead of requiring one row per fragment.
+        .expect("durable run");
+    // Replay the entire stream across the compacted SQLite rows.
     let mut replayed = String::new();
-    for event in &durable {
+    for event in &durable[..durable.len() - 1] {
         assert_eq!(
             event.kind,
             nexa_core::agent_run::AgentRunEventKind::OutputDelta
@@ -759,32 +793,18 @@ async fn queue_saturation_fails_closed_after_preserving_the_accepted_prefix() {
         replayed.push_str(event.payload["delta"].as_str().expect("durable delta"));
         assert_eq!(event.event_seq, replayed.len() as u64);
     }
-    assert_eq!(replayed, "x".repeat(accepted));
-    assert_eq!(
-        durable.last().expect("durable prefix").event_seq,
-        accepted as u64
-    );
-    let delivered = delivery.events.lock().expect("capture lock").clone();
-    assert_eq!(
-        delivered
-            .iter()
-            .map(|event| event.event_seq)
-            .collect::<Vec<_>>(),
-        (1..=accepted as u64 + 1).collect::<Vec<_>>()
-    );
-    assert_eq!(delivered.len(), accepted + 1);
-    for (offset, event) in delivered[..accepted].iter().enumerate() {
+    assert_eq!(replayed, "x".repeat(2_000));
+    let terminal = durable.last().expect("durable terminal");
+    assert!(terminal.closes_run() && terminal.is_durable());
+    assert_eq!(terminal.event_seq, 2_001);
+    let delivered = delivery.events.lock().expect("capture lock");
+    assert_eq!(delivered.len(), 2_001);
+    for (offset, event) in delivered[..2_000].iter().enumerate() {
+        assert_eq!(event.event_seq, offset as u64 + 1);
         assert_eq!(event.payload["offset"].as_u64(), Some(offset as u64));
         assert_eq!(event.payload["delta"], "x");
     }
-    assert_eq!(
-        delivered.last().expect("failure terminal").event_seq,
-        accepted as u64 + 1
-    );
-    assert_eq!(
-        delivered.last().expect("failure terminal").persistence,
-        nexa_core::agent_run::AgentRunEventPersistence::Ephemeral
-    );
+    assert_eq!(delivered.last().unwrap().event_seq, terminal.event_seq);
 }
 
 #[tokio::test(start_paused = true)]

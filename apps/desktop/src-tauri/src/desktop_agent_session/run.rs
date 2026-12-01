@@ -140,14 +140,17 @@ pub async fn run_desktop_agent_turn(request: DesktopAgentTurnRequest) -> Desktop
         };
 
         if timed_out {
-            let _ = stream.event_seq.submit(AgentRunEvent::terminal_error(
-                &stream.task_run_id,
-                Some(&turn_id),
-                0,
-                "Agent execution timed out.",
-                "timed_out",
-                Some(&serde_json::json!({ "reason": "agent_timeout" })),
-            ));
+            let _ = stream
+                .event_seq
+                .submit_wait(AgentRunEvent::terminal_error(
+                    &stream.task_run_id,
+                    Some(&turn_id),
+                    0,
+                    "Agent execution timed out.",
+                    "timed_out",
+                    Some(&serde_json::json!({ "reason": "agent_timeout" })),
+                ))
+                .await;
             cancel_token.cancel();
             // Drive cooperative cancellation to its tool/model boundary before
             // dropping the executor. Browser receipt guards then persist an

@@ -69,7 +69,7 @@ pub async fn finalize_desktop_agent_turn(finalization: DesktopAgentTurnFinalizat
                 Some(&serde_json::json!({ "reason": "timeout" })),
             ),
         };
-        match event_seq.submit(terminal_candidate) {
+        match event_seq.submit_wait(terminal_candidate).await {
             Ok(()) | Err(AgentRunEventSubmitError::AlreadyClosed) => {}
             Err(
                 error @ (AgentRunEventSubmitError::QueueFull
@@ -278,7 +278,7 @@ pub async fn finalize_desktop_agent_stop(finalization: DesktopAgentStopFinalizat
         "cancelled",
         Some(&artifacts),
     );
-    match event_seq.submit(run_event) {
+    match event_seq.submit_wait(run_event).await {
         Ok(()) | Err(AgentRunEventSubmitError::AlreadyClosed) => {}
         Err(error) => {
             warn!("Failed to submit terminal stop RunEvent for {conversation_id}: {error}");

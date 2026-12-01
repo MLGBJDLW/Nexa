@@ -219,7 +219,7 @@ struct TerminalAgentError<'a> {
     payload: Option<&'a serde_json::Value>,
 }
 
-fn submit_terminal_agent_error(
+async fn submit_terminal_agent_error(
     stream_event_seq: &AgentRunEventOutbox,
     error: TerminalAgentError<'_>,
 ) {
@@ -231,7 +231,7 @@ fn submit_terminal_agent_error(
         error.status,
         error.payload,
     );
-    if let Err(submit_error) = stream_event_seq.submit(run_event) {
+    if let Err(submit_error) = stream_event_seq.submit_wait(run_event).await {
         warn!(
             "Failed to submit terminal RunEvent for {}: {submit_error}",
             error.conversation_id

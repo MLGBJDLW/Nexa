@@ -733,14 +733,16 @@ impl LocalRuntime {
                     .open(&conversation.id, &launch.run_id)
                     .await
                 {
-                    let _ = outbox.submit(AgentRunEvent::terminal_error(
-                        &launch.run_id,
-                        Some(&launch.turn_id),
-                        0,
-                        "Phone task failed",
-                        "failed",
-                        Some(&json!({"error":error.to_string()})),
-                    ));
+                    let _ = outbox
+                        .submit_wait(AgentRunEvent::terminal_error(
+                            &launch.run_id,
+                            Some(&launch.turn_id),
+                            0,
+                            "Phone task failed",
+                            "failed",
+                            Some(&json!({"error":error.to_string()})),
+                        ))
+                        .await;
                     let _ = outbox.wait_for_terminal_commit().await;
                 }
             }

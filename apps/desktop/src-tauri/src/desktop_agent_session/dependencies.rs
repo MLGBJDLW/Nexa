@@ -193,7 +193,8 @@ pub async fn build_desktop_agent_session_dependencies(
         AgentRunEventVisibility::Internal,
         AgentRunDisplayKind::Status,
         AgentRunEventImportance::Low,
-    );
+    )
+    .await;
     let enabled_servers = db.get_enabled_mcp_servers().map_err(|error| {
         warn!("Failed to load enabled MCP servers: {error}");
         error
@@ -341,7 +342,7 @@ pub async fn build_desktop_agent_session_dependencies(
                     content: format!("These tools are unavailable because their capability declarations are missing: {unavailable}. Other authorized tools remain available."),
                     tone: Some("warning".to_string()),
                 },
-            );
+            ).await;
         }
     }
     let package_snapshot_cache =
@@ -402,7 +403,7 @@ pub async fn build_desktop_agent_session_dependencies(
                     .to_string(),
                 tone: Some("info".to_string()),
             },
-        );
+        ).await;
     }
 
     if let Some(root_allowed_tools) = root_allowed_tools.as_deref() {
