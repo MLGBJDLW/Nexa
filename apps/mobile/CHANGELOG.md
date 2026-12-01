@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.6.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.1...nexa-mobile-v0.6.2) (2026-12-01)
+
+
+### Features
+
+* **runtime:** improve agent performance, duplex voice setup, and backend reliability ([a132a19](https://github.com/MLGBJDLW/Nexa/commit/a132a19d4957168c9c2c833c29c57215d2f3349b))
+* **runtime:** improve agent performance, duplex voice setup, and backend reliability ([#624](https://github.com/MLGBJDLW/Nexa/issues/624)) ([a132a19](https://github.com/MLGBJDLW/Nexa/commit/a132a19d4957168c9c2c833c29c57215d2f3349b))
+
+
+### Bug Fixes
+
+* **preview:** release native HTML previews when their window is destroyed ([57fd14a](https://github.com/MLGBJDLW/Nexa/commit/57fd14a58b8575cc4ad0b326d0c4f200cff6a603))
+* **remote:** protect pairing keys and enforce scoped admission through delivery ([15aed70](https://github.com/MLGBJDLW/Nexa/commit/15aed703b5dabae764c4a7a0ea94c42918f71e12))
+* **runtime:** backpressure durable event producers when storage is busy ([019ff5b](https://github.com/MLGBJDLW/Nexa/commit/019ff5bf643ad67d41c11d49af53b477d2304ef8))
+
+
+### Performance Improvements
+
+* **editor:** defer CodeMirror until a draft is mounted ([5fa680c](https://github.com/MLGBJDLW/Nexa/commit/5fa680cd457fe9ef0f35ed3c02179829cea4e604))
+
 ## [0.6.1](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.0...nexa-mobile-v0.6.1) (2026-11-30)
 
 ### Improvements
