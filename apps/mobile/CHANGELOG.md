@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.3](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.2...nexa-mobile-v0.6.3) (2026-12-01)
+
+- Start **Voice conversation** in the **Computer chat** composer when paired with a desktop that supports duplex chat. Replies play automatically, and you can interrupt by speaking.
+- Ask the paired computer to use tools and run background tasks. Approvals, transcripts and task results stay in the same chat. You can give a follow-up instruction by voice while work is underway.
+
 ## [0.6.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.1...nexa-mobile-v0.6.2) (2026-12-01)
 
 ### Improvements
