@@ -1364,12 +1364,12 @@ fn capture_elements_for_pixels(
     }
     final_snapshot.input_epoch = post_capture.input_epoch;
     final_snapshot.modal_owner = modal_owner;
+    let png = encode_png(&image)?;
     let annotated_png = if options.mode == CaptureMode::SetOfMarks {
-        Some(annotate_pixels(image.clone(), &elements)?)
+        Some(annotate_pixels(image, &elements)?)
     } else {
         None
     };
-    let png = encode_png(&image)?;
     Ok(CapturedWindow {
         detail,
         menu_images: Vec::new(),
@@ -3991,6 +3991,7 @@ $button.Location = [System.Drawing.Point]::new(275,150)
 $button.Size = [System.Drawing.Size]::new(125,55)
 $button.Add_Click({ $form.Text = 'Nexa element fixture CLICKED' })
 $form.Controls.Add($button)
+$form.Add_Shown({ $form.TopMost = $true; $form.Activate(); $form.TopMost = $false })
 [System.Windows.Forms.Application]::Run($form)
 "#;
         let fixture = Fixture(

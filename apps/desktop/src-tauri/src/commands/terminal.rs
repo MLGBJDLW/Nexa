@@ -740,9 +740,13 @@ fn normalize_conversation_id(value: Option<String>) -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
+const TERMINAL_COMPACTION_SLACK: usize = 32 * 1024;
+
 fn append_terminal_output(output: &mut TerminalOutputBuffer, data: &str) {
     output.text.push_str(data);
-    if output.text.len() <= MAX_TERMINAL_OUTPUT_CHARS {
+    // Snapshots always expose at most the configured tail. Amortize the
+    // backing string compaction across several PTY reads.
+    if output.text.len() <= MAX_TERMINAL_OUTPUT_CHARS + TERMINAL_COMPACTION_SLACK {
         return;
     }
     let start = terminal_output_tail_start(&output.text, MAX_TERMINAL_OUTPUT_CHARS);
@@ -976,14 +980,15 @@ mod tests {
     #[test]
     fn terminal_output_cursor_advances_when_the_ring_buffer_trims() {
         let mut output = TerminalOutputBuffer::default();
-        append_terminal_output(&mut output, &"a".repeat(MAX_TERMINAL_OUTPUT_CHARS));
+        let initial_bytes = MAX_TERMINAL_OUTPUT_CHARS + TERMINAL_COMPACTION_SLACK;
+        append_terminal_output(&mut output, &"a".repeat(initial_bytes));
         append_terminal_output(&mut output, "终端");
 
         assert!(output.start_cursor > 0);
         assert!(output.text.is_char_boundary(0));
         assert_eq!(
             output.start_cursor + output.text.len() as u64,
-            (MAX_TERMINAL_OUTPUT_CHARS + "终端".len()) as u64
+            (initial_bytes + "终端".len()) as u64
         );
     }
 
