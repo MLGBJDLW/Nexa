@@ -1,4 +1,5 @@
 import type { EvidenceCard, EvidenceRef } from '../../types/evidence';
+import { conflictingClause, knownCurrency, quoteBasis, quoteCurrency, type CurrencyDeclaration } from './quoteConditions.ts';
 
 export type FieldKind = 'amount' | 'date' | 'boolean';
 export interface Example {
@@ -87,21 +88,38 @@ export const signature = (field: Field) =>
   ]);
 export const planKey = (state: BatchState) =>
   JSON.stringify([state.documents, state.fields.map(signature)]);
-const documentLines = new WeakMap<InputDocument, Array<{ line: string; reference: EvidenceRef }>>();
-export function relevantLines(doc: InputDocument) {
-  const cached = documentLines.get(doc);
-  if (cached) return cached;
-  const lines = doc.cards.flatMap((card) =>
-    card.evidenceRef
-      ? card.content
-          .split(/\r?\n/)
-          .filter((line) => split(line))
-          .map((line) => ({ line: line.trim(), reference: card.evidenceRef! }))
-      : [],
-  );
-  documentLines.set(doc, lines);
-  return lines;
+interface Passage {
+  line: string;
+  reference: EvidenceRef;
 }
+interface QuoteText {
+  lines: Array<Passage & { neighbors: string[] }>;
+  currencies: Array<Passage & CurrencyDeclaration>;
+  multipleCurrencies: boolean;
+}
+const documentText = new WeakMap<InputDocument, QuoteText>();
+function quoteText(doc: InputDocument): QuoteText {
+  const cached = documentText.get(doc);
+  if (cached) return cached;
+  const result: QuoteText = { lines: [], currencies: [], multipleCurrencies: false };
+  for (const card of doc.cards) {
+    const reference = card.evidenceRef;
+    if (!reference) continue;
+    const lines = card.content.split(/\r?\n/).map((line) => line.trim());
+    lines.forEach((line, i) => {
+      const declaration = quoteCurrency(line);
+      if (declaration) result.currencies.push({ line, reference, ...declaration });
+      if (split(line)) {
+        const neighbors = [lines[i - 1], lines[i + 1]].filter(Boolean);
+        result.lines.push({ line, reference, neighbors });
+      }
+    });
+  }
+  result.multipleCurrencies = new Set(result.currencies.map((item) => item.unit)).size > 1;
+  documentText.set(doc, result);
+  return result;
+}
+export const relevantLines = (doc: InputDocument) => quoteText(doc).lines;
 const currencies: Record<string, string> = {
   $: 'USD',
   '¥': 'CNY',
@@ -145,7 +163,7 @@ export function normalizeValue(
   const marks = [match[1].trim(), match[3].trim()]
     .filter(Boolean)
     .map((x) => currencies[x] ?? x.toUpperCase());
-  const expected = currencies[field.unit.trim()] ?? field.unit.trim().toUpperCase();
+  const expected = unitCode(field.unit);
   if (marks.length) {
     if (marks.length !== 1 || marks[0] !== expected) return null;
   } else if (expected && origin === 'source') {
@@ -155,6 +173,7 @@ export function normalizeValue(
   const value = match[2].replace(/,/g, '');
   return Number.isFinite(Number(value)) && value.replace(/[^0-9]/g, '').length <= 15 ? value : null;
 }
+const unitCode = (unit: string) => currencies[unit.trim()] ?? unit.trim().toUpperCase();
 
 // A document object represents a single immutable index revision. Keep one result
 // per field so correcting one exception does not re-extract its siblings.
@@ -181,8 +200,18 @@ function readCell(doc: InputDocument, field: Field, decision?: Decision): Cell {
     [field.label, ...field.examples.filter((e) => e.positive).map((e) => anchor(e.line))].map(norm),
   );
   const negatives = field.examples.filter((e) => !e.positive);
+  const text = quoteText(doc);
+  const taughtBases = new Set([...positives].map((name) => quoteBasis(field.kind, name)).filter((b) => b !== null));
+  const labelBasis = quoteBasis(field.kind, field.label) ??
+    (taughtBases.size === 1 ? [...taughtBases][0] : null);
+  const expectedUnit = unitCode(field.unit);
   const candidates: Candidate[] = [];
-  for (const { line, reference } of relevantLines(doc)) {
+  const conditions = new Map<string, Candidate>();
+  function flag(passage: Passage) {
+    const key = JSON.stringify([passage.reference.blockId, passage.line]);
+    conditions.set(key, { raw: passage.line, reference: passage.reference, value: null });
+  }
+  for (const { line, reference, neighbors } of text.lines) {
     const match = split(line)!;
     const key = norm(match[1]);
     if (
@@ -195,8 +224,25 @@ function readCell(doc: InputDocument, field: Field, decision?: Decision): Cell {
       )
     )
       continue;
-    candidates.push({ raw: line, value: normalizeValue(match[2], field), reference });
+    const value = normalizeValue(match[2], field);
+    candidates.push({ raw: line, value, reference });
+    if (value === null) continue;
+    const basis = labelBasis ?? quoteBasis(field.kind, key);
+    if (basis) {
+      for (const neighbor of neighbors) {
+        if (conflictingClause(basis, value, neighbor)) flag({ line: neighbor, reference });
+      }
+    }
+    if (field.kind === 'amount' && knownCurrency(expectedUnit)) {
+      const local = text.currencies.filter((item) => item.reference.blockId === reference.blockId && neighbors.includes(item.line));
+      const unscopedSymbol = /[$¥￥]/u.test(match[2]) && !local.length;
+      for (const declaration of text.currencies) {
+        const applies = declaration.global || !text.multipleCurrencies || local.includes(declaration) || unscopedSymbol;
+        if (applies && declaration.unit !== expectedUnit) flag(declaration);
+      }
+    }
   }
+  candidates.push(...conditions.values());
   let state: CellStatus = doc.incomplete
     ? 'incomplete'
     : !candidates.length

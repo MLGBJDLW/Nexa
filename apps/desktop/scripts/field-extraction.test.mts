@@ -84,6 +84,57 @@ test('reviewed amounts use the field unit while extracted amounts require their 
   assert.equal(extractCell(doc(['Gross total: 101']), field).state, 'invalid');
 });
 
+test('neighboring pricing terms hold the qualified cell and retain both quoted lines', () => {
+  const cases = [
+    ['amount', '含税总额', 'Total', 'USD 810', 'Tax: Excluded; sales tax is added on invoicing.'],
+    ['amount', 'Gross total', '总价', 'USD 200', '税费：另行收取增值税'],
+    ['amount', 'Net price', 'Price', 'USD 215', 'VAT: Included'],
+    ['boolean', '无条件免费退订', 'Free cancellation', 'Yes', 'Cancellation terms: Free only up to 30 days before the event.'],
+    ['boolean', 'Free cancellation', '取消', '是', '退订条款：必须提前30天取消，逾期收取全款。'],
+    ['boolean', '设备费全免', 'Equipment included', 'Yes', 'Equipment terms: Projector included; a mandatory separate audio rental is payable.'],
+    ['boolean', 'Equipment included', '设备已含', '是', '设备条款：投影已含，但音响须另外收费。'],
+  ] as const;
+  for (const [kind, label, alias, raw, condition] of cases) {
+    const taught = { ...field, kind, label, examples: [{ document: 'teach', line: alias + ': ' + raw, positive: true, revision: '1' }] };
+    const line = alias + ': ' + raw;
+    const item = extractCell(doc([line + '\n' + condition]), taught);
+    assert.equal(item.state, 'ambiguous', condition);
+    assert.equal(item.value, '');
+    assert.deepEqual(item.candidates.map((c) => [c.raw, c.reference.blockId]), [[line, 'b0'], [condition, 'b0']]);
+  }
+});
+
+test('quote currency detects foreign, unknown and mixed declarations with separate page evidence', () => {
+  for (const declaration of ['Currency: CAD; all prices in Canadian dollars.', '结算币种：加元', 'All prices are in MXN.', 'Currency: CAD/USD', 'Currency: USD / unidentified', '报价币种：见未附的价格表']) {
+    const item = extractCell(doc(['Gross total: $2,310', declaration]), field);
+    assert.equal(item.state, 'ambiguous', declaration);
+    assert.deepEqual(item.candidates.map((c) => [c.raw, c.reference.locator]), [
+      ['Gross total: $2,310', { kind: 'pdf', page: 1 }], [declaration, { kind: 'pdf', page: 2 }],
+    ]);
+  }
+  assert.equal(extractCell(doc(['Gross total: $400', 'Pricing currency: USD']), field).value, '400');
+  assert.equal(extractCell(doc(['Gross total: USD 22\nCurrency: USD', 'Equipment rental: CAD 30\nCurrency: CAD']), field).value, '22');
+  assert.equal(extractCell(doc(['Gross total: $22\nCurrency: USD', 'Equipment rental: CAD 30\nCurrency: CAD']), field).value, '22');
+  assert.equal(extractCell(doc(['Gross total: $22', 'Currency: USD', 'Currency: CAD']), field).state, 'ambiguous');
+});
+
+test('ordinary prices and unrelated clauses remain eligible; only positive examples convey basis', () => {
+  const gross = { ...field, label: '含税总额' };
+  assert.equal(extractCell(doc(['含税总额：USD 100\n未税小计：USD 90']), gross).value, '100');
+  assert.equal(extractCell(doc(['含税总额：USD 100\nTax: Included']), gross).value, '100');
+  assert.equal(extractCell(doc(['含税总额：USD 100', 'Tax: Excluded']), gross).value, '100');
+  assert.equal(extractCell(doc(['含税总额：USD 100\n另一个供应商\nTax: Excluded']), gross).value, '100');
+  const equipment = { ...field, kind: 'boolean' as const, label: '设备费全免' };
+  assert.equal(extractCell(doc(['设备费全免：是\n设备条款：无需另付音响费。']), equipment).value, 'true');
+  assert.equal(extractCell(doc(['设备费全免：是\nCancellation terms: Only if cancelled in advance']), equipment).value, 'true');
+  const cancellation = { ...equipment, label: 'Free cancellation' };
+  assert.equal(extractCell(doc(['Free cancellation: Yes\nCancellation terms: Available at any time.']), cancellation).value, 'true');
+  const generic = { ...field, label: 'Total', examples: [{ document: 't', revision: '1', line: '含税总额: USD 10', positive: false }] };
+  assert.equal(extractCell(doc(['Total: USD 300\nTax: Excluded']), generic).value, '300');
+  generic.examples[0].positive = true;
+  assert.equal(extractCell(doc(['Total: USD 300\nTax: Excluded']), generic).state, 'ambiguous');
+});
+
 test('a taught alias extracts a typed value at its page; an excluded label, mixed units, incomplete reads or conflicting pages require attention', () => {
   assert.deepEqual(heldOut(batch.state), ['new']);
   const good = extractCell(doc(['Price: $15', 'Gross total: $1,234.50']), field);
