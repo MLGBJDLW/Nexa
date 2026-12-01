@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.4](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.3...nexa-mobile-v0.6.4) (2026-12-01)
+
+
+### Features
+
+* **workspace:** add evidence review, field collection and agent practice workflows ([#629](https://github.com/MLGBJDLW/Nexa/issues/629)) ([5b1df63](https://github.com/MLGBJDLW/Nexa/commit/5b1df635b9d59a185d317c9fea252d24671c84ad))
+
 ## [0.6.3](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.2...nexa-mobile-v0.6.3) (2026-12-01)
 
 - Start **Voice conversation** in the **Computer chat** composer when paired with a desktop that supports duplex chat. Replies play automatically, and you can interrupt by speaking.
