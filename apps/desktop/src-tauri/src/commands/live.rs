@@ -53,6 +53,7 @@ pub struct LiveConnection {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartLiveRequest {
+    pub conversation_id: Option<String>,
     pub connection_id: String,
     pub model_selection: Option<nexa_core::conversation::TurnModelSelection>,
     pub protocol: Option<NativeLiveProtocol>,
@@ -61,6 +62,8 @@ pub struct StartLiveRequest {
     pub microphone: bool,
     #[serde(default)]
     pub voice_conversation: bool,
+    #[serde(default)]
+    pub chat_tools: bool,
     pub images: bool,
     pub purpose: String,
     pub interval_seconds: u64,
@@ -174,6 +177,26 @@ pub async fn start(
     if input.voice_conversation && (input.protocol.is_none() || !input.microphone) {
         return Err("Voice conversation requires a native Live protocol and microphone".into());
     }
+    if input.chat_tools && input.conversation_id.is_none() {
+        return Err("Chat tools require a bound conversation".into());
+    }
+    if let Some(id) = input.conversation_id.clone() {
+        if !input.voice_conversation {
+            return Err("A chat can only be attached to a voice conversation".into());
+        }
+        let remote = owner != "desktop";
+        app.state::<AppState>()
+            .db_executor
+            .read(move |db| {
+                if remote {
+                    db.require_remote_conversation(&id)
+                } else {
+                    db.get_conversation(&id).map(|_| ())
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     let saved = config(app, &input.connection_id).await?;
     let cfg = input
         .model_selection
@@ -204,6 +227,14 @@ pub async fn start(
             .unwrap_or_else(|| protocol.default_model());
         if protocol.is_voice_only(model) && input.images {
             return Err("The selected voice model does not support camera or screen input".into());
+        }
+        if input.chat_tools
+            && !available
+                .duplex_models
+                .get(&protocol)
+                .is_some_and(|models| models.contains(&model))
+        {
+            return Err("Choose a duplex model with support for chat tools".into());
         }
         LiveRoute::Native(NativeLiveConfig {
             protocol,
@@ -264,7 +295,9 @@ pub async fn start(
         owner,
         route,
         LiveOptions {
+            conversation_id: input.conversation_id.clone(),
             voice_conversation: input.voice_conversation,
+            chat_tools: input.chat_tools,
             purpose: input.purpose,
             interval: Duration::from_secs(input.interval_seconds),
             transcription_sample_rate: rate,
@@ -328,38 +361,62 @@ pub async fn start(
     let actor_owner = owner.to_string();
     let actor_id = id.clone();
     let manager = live.manager.clone();
+    let chat_bound = input.conversation_id.is_some();
     tokio::spawn(async move {
         forward_live_events(
             events,
             || terminal_live_event(&manager, &actor_owner, &actor_id),
-            |event| {
-                if actor_owner == "desktop" {
-                    crate::app_events::emit_app_event(&app, "live:event", event);
-                } else if let Some(remote) = app.try_state::<crate::remote::RemoteState>() {
-                    remote.publish_live(&actor_owner, event);
-                }
-            },
+            |event| deliver_live_event(&app, &manager, &actor_owner, &actor_id, chat_bound, event),
         )
         .await;
         cleanup_asr(&app, &actor_id).await;
-        if let Ok(snapshot) = manager.snapshot(&actor_owner, &actor_id) {
-            let _ = app
-                .state::<AppState>()
-                .db_executor
-                .write(move |db| {
-                    db.save_live_record(
-                        &actor_owner,
-                        &LiveRecord {
-                            snapshot,
-                            summary: None,
-                        },
-                    )
-                })
-                .await;
-        }
     });
     pending.armed = false;
     live.manager.snapshot(owner, &id)
+}
+
+async fn deliver_live_event(
+    app: &AppHandle,
+    manager: &LiveSessionManager,
+    owner: &str,
+    id: &str,
+    chat_bound: bool,
+    event: LiveEvent,
+) {
+    let terminal = matches!(&event.kind, LiveEventKind::State { phase, .. } if phase.is_terminal());
+    let checkpoint = chat_bound
+        && (matches!(&event.kind, LiveEventKind::Entry { entry } if entry.complete)
+            || matches!(&event.kind, LiveEventKind::Delegations { pending } if !pending.is_empty()));
+    if terminal || checkpoint {
+        if let Ok(snapshot) = manager.snapshot(owner, id) {
+            let write_owner = owner.to_owned();
+            let result = app
+                .state::<AppState>()
+                .db_executor
+                .write(move |db| {
+                    if terminal {
+                        db.save_live_record(
+                            &write_owner,
+                            &LiveRecord {
+                                snapshot,
+                                summary: None,
+                            },
+                        )
+                    } else {
+                        db.save_duplex_transcript(&write_owner, &snapshot)
+                    }
+                })
+                .await;
+            if let Err(error) = result {
+                log::warn!("Failed to save Live transcript for {id}: {error}");
+            }
+        }
+    }
+    if owner == "desktop" {
+        crate::app_events::emit_app_event(app, "live:event", &event);
+    } else if let Some(remote) = app.try_state::<crate::remote::RemoteState>() {
+        remote.publish_live(owner, &event);
+    }
 }
 
 fn terminal_live_event(
@@ -381,10 +438,10 @@ fn terminal_live_event(
     }))
 }
 
-async fn forward_live_events(
+async fn forward_live_events<F: std::future::Future<Output = ()>>(
     mut events: tokio::sync::broadcast::Receiver<LiveEvent>,
     terminal: impl Fn() -> Result<Option<LiveEvent>, String>,
-    mut emit: impl FnMut(&LiveEvent),
+    mut emit: impl FnMut(LiveEvent) -> F,
 ) {
     use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
@@ -411,7 +468,7 @@ async fn forward_live_events(
         };
         let ended =
             matches!(&event.kind, LiveEventKind::State { phase, .. } if phase.is_terminal());
-        emit(&event);
+        emit(event).await;
         if ended {
             break;
         }
@@ -585,6 +642,17 @@ pub async fn live_audio_cmd(
     audio(&app, "desktop", &session_id, bytes.clone()).await
 }
 #[tauri::command]
+pub fn live_resolve_delegation_cmd(
+    state: State<'_, LiveState>,
+    session_id: String,
+    id: String,
+    result: String,
+) -> Result<(), String> {
+    state
+        .manager
+        .resolve_delegation("desktop", &session_id, id, result)
+}
+#[tauri::command]
 pub fn truncate_live_playback_cmd(
     state: State<'_, LiveState>,
     session_id: String,
@@ -725,7 +793,10 @@ mod tests {
         forward_live_events(
             receiver,
             || Ok(Some(terminal_event())),
-            |event| forwarded.push(event.clone()),
+            |event| {
+                forwarded.push(event);
+                std::future::ready(())
+            },
         )
         .await;
         assert_eq!(
@@ -752,7 +823,10 @@ mod tests {
         forward_live_events(
             receiver,
             || Ok(Some(terminal_event())),
-            |event| forwarded.push(event.clone()),
+            |event| {
+                forwarded.push(event);
+                std::future::ready(())
+            },
         )
         .await;
         assert_eq!(forwarded.len(), 1);
@@ -787,7 +861,10 @@ mod tests {
                 sender.send(terminal_event()).unwrap();
                 Ok(Some(terminal_event()))
             },
-            |event| sequences.push(event.sequence),
+            |event| {
+                sequences.push(event.sequence);
+                std::future::ready(())
+            },
         )
         .await;
         assert_eq!(sequences, vec![1, 2]);

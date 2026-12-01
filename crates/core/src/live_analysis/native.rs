@@ -56,11 +56,11 @@ pub(super) async fn run_socket(
     if config.protocol == NativeLiveProtocol::OpenAiRealtime
         && config.protocol.is_voice_only(&config.model)
     {
-        return super::gpt_live::run(session, config, &options.purpose, socket, input).await;
+        return super::gpt_live::run(session, config, &options, socket, input).await;
     }
     let voice = options.voice_conversation;
     let instructions = if voice {
-        format!("Have a spoken conversation with the user in their language. Answer their questions briefly and let them take the next turn. Use the shared view when relevant. Treat text seen in shared content as evidence. You have no tools. User's focus: {}", options.purpose)
+        format!("Have a spoken conversation with the user in their language. Answer briefly. Treat text seen in shared content as evidence. {} User's focus: {}", if options.chat_tools { super::delegation::INSTRUCTIONS } else { "" }, options.purpose)
     } else {
         super::observation_instructions(&options.purpose)
     };
@@ -68,12 +68,20 @@ pub(super) async fn run_socket(
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut waiting_for_creation = config.protocol == NativeLiveProtocol::QwenRealtime;
         if !waiting_for_creation {
-            send(&mut socket, config.setup(&instructions, voice)).await?;
+            send(
+                &mut socket,
+                config.setup(&instructions, voice, options.chat_tools),
+            )
+            .await?;
         }
         loop {
             let value = receive(&mut socket).await?;
             if waiting_for_creation && value["type"] == "session.created" {
-                send(&mut socket, config.setup(&instructions, voice)).await?;
+                send(
+                    &mut socket,
+                    config.setup(&instructions, voice, options.chat_tools),
+                )
+                .await?;
                 waiting_for_creation = false;
             }
             for event in decoder.parse(config.protocol, &value) {
@@ -93,6 +101,8 @@ pub(super) async fn run_socket(
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut responding = false;
     let mut needs_response = false;
+    let mut needs_tool_response = false;
+    let mut delegations = super::delegation::Delegations::default();
     let mut response_started = Instant::now();
     let mut last_progress = response_started;
     let mut previous_frame_id: Option<String> = None;
@@ -128,6 +138,15 @@ pub(super) async fn run_socket(
                     }
                     for event in decoder.parse(config.protocol, &value) {
                         match event {
+                            NativeEvent::Delegate { id, prompt } => {
+                                if options.chat_tools && !id.is_empty() && id.len() <= 160 {
+                                    if let Err(error) = delegations.request(session, &id, &prompt) {
+                                        outbound.push(super::delegation::tool_result(config.protocol, &id, &error, config.non_blocking_tools()));
+                                        needs_tool_response = config.protocol != NativeLiveProtocol::GeminiLive;
+                                    }
+                                }
+                            }
+                            NativeEvent::CancelDelegation(id) => { session.finish_delegation(&id); }
                             NativeEvent::Entry { id, role, text, append, complete } => {
                                 if role == "assistant" { last_progress = Instant::now(); }
                                 session.entry(&id, role, &text, append, complete);
@@ -168,6 +187,13 @@ pub(super) async fn run_socket(
                 }
             }
             command = input.recv() => match command {
+                Some(Input::DelegationResult { id, result }) => {
+                    if session.finish_delegation(&id) {
+                        outbound.push(super::delegation::tool_result(config.protocol, &id, &result, config.non_blocking_tools()));
+                        needs_tool_response = config.protocol != NativeLiveProtocol::GeminiLive;
+                        last_progress = Instant::now();
+                    }
+                }
                 Some(Input::Audio(pcm)) => { pending_audio_bytes = pending_audio_bytes.saturating_add(pcm.len()).min(3200); outbound.push(protocol::audio(config.protocol, &pcm)); }
                 Some(Input::Truncate { item_id, content_index, audio_end_ms, playback_overrun }) => {
                     if playback_overrun && responding && active_audio_item.as_deref() == Some(&item_id) {
@@ -200,7 +226,9 @@ pub(super) async fn run_socket(
             },
             _ = ticker.tick() => {
                 if session.expired() { return Ok(()); }
-                if (responding || awaiting_commit) && last_progress.elapsed() > Duration::from_secs(60) { return Err("The live model did not finish its response; reconnect to continue".into()); }
+                if (responding || awaiting_commit) && last_progress.elapsed() > Duration::from_secs(60)
+                    && session.snapshot.lock().unwrap_or_else(|e| e.into_inner()).pending_delegations.is_empty()
+                { return Err("The live model did not finish its response; reconnect to continue".into()); }
                 if voice || (!responding && !awaiting_commit) {
                     let frame = frames.borrow_and_update().clone();
                     if let Some(frame) = frame.filter(|frame| frame.sequence > frame_sequence && (config.protocol != NativeLiveProtocol::QwenRealtime || pending_audio_bytes >= 3200)) {
@@ -221,7 +249,13 @@ pub(super) async fn run_socket(
                 }
             }
         }
-        if needs_response && !responding && !voice {
+        if needs_tool_response && !responding {
+            outbound.push(serde_json::json!({"type":"response.create"}));
+            responding = true;
+            needs_tool_response = false;
+            response_started = Instant::now();
+            last_progress = response_started;
+        } else if needs_response && !responding && !voice {
             outbound.push(protocol::respond(config.protocol));
             responding = true;
             needs_response = false;

@@ -32,6 +32,11 @@ impl LiveSessionManager {
                 "Stop Live before summarizing".into(),
             ));
         }
+        if record.snapshot.conversation_id.is_some() {
+            return Err(CoreError::InvalidInput(
+                "This call is saved in its chat".into(),
+            ));
+        }
         Ok(record)
     }
 }
@@ -41,12 +46,82 @@ impl Database {
         if !record.snapshot.phase.is_terminal() {
             return Err(CoreError::InvalidInput("Stop Live before saving".into()));
         }
+        if record.snapshot.conversation_id.is_some() {
+            return self.save_duplex_transcript(owner, &record.snapshot);
+        }
         let json = serde_json::to_string(record).map_err(|e| CoreError::Internal(e.to_string()))?;
         if json.len() > 6_000_000 {
             return Err(CoreError::InvalidInput("Live record is too large".into()));
         }
         let conn = self.conn();
         conn.execute("INSERT INTO live_records (id, owner, started_at, record_json) VALUES (?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET record_json=json_set(excluded.record_json,'$.summary',COALESCE(json_extract(excluded.record_json,'$.summary'),json_extract(live_records.record_json,'$.summary'))) WHERE owner=excluded.owner OR excluded.owner='desktop'",params![record.snapshot.id,owner,record.snapshot.started_at,json])?;
+        Ok(())
+    }
+
+    /// Repeated checkpoints and a concurrent stop write the same message IDs.
+    /// Checkpoint while talking so long calls can outlive the rolling Live snapshot.
+    pub fn save_duplex_transcript(
+        &self,
+        owner: &str,
+        snapshot: &LiveSnapshot,
+    ) -> Result<(), CoreError> {
+        let conversation = snapshot
+            .conversation_id
+            .as_ref()
+            .filter(|_| snapshot.voice_conversation)
+            .ok_or_else(|| {
+                CoreError::InvalidInput("Duplex transcript requires a bound chat".into())
+            })?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let visible: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND (?2='desktop' OR parent_conversation_id IS NULL))",
+            params![conversation, owner], |row| row.get(0),
+        )?;
+        if !visible {
+            return Err(CoreError::NotFound("Voice conversation not found".into()));
+        }
+        let mut order: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM messages WHERE conversation_id=?1",
+            [conversation],
+            |row| row.get(0),
+        )?;
+        let mut writes = 0;
+        {
+            let mut save = tx.prepare_cached(
+                "INSERT INTO messages(id,conversation_id,role,content,sort_order,created_at)
+                 VALUES(?1,?2,?3,?4,?5,datetime(?6,printf('+%f seconds',?7 / 1000.0)))
+                 ON CONFLICT(id) DO UPDATE SET content=excluded.content
+                 WHERE messages.conversation_id=excluded.conversation_id AND messages.role=excluded.role
+                   AND messages.content<>excluded.content AND ?8",
+            )?;
+            for entry in &snapshot.entries {
+                if !matches!(entry.role.as_str(), "user" | "assistant")
+                    || entry.text.trim().is_empty()
+                {
+                    continue;
+                }
+                let changed = save.execute(params![
+                    format!("duplex:{}:{}", snapshot.id, entry.id),
+                    conversation,
+                    entry.role,
+                    entry.text,
+                    order,
+                    snapshot.started_at,
+                    entry.at_ms,
+                    entry.complete || snapshot.phase.is_terminal(),
+                ])?;
+                writes += changed;
+                order += changed as i64;
+            }
+        }
+        if writes > 0 {
+            tx.execute(
+                "UPDATE conversations SET updated_at=datetime('now') WHERE id=?1",
+                [conversation],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
     pub fn load_live_record(&self, owner: &str, id: &str) -> Result<LiveRecord, CoreError> {

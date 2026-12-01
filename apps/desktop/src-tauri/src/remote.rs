@@ -594,6 +594,7 @@ impl RemoteHost for DesktopHost {
             "chat-archive-search-v1".into(),
             "chat-delete-archived-v1".into(),
             "chat-steering-v1".into(),
+            "chat-duplex-v1".into(),
         ]
     }
     async fn execute(&self, owner: &str, command: RemoteCommand) -> Result<Value, String> {
@@ -856,6 +857,7 @@ impl RemoteHost for DesktopHost {
                 Ok(Value::Null)
             }
             LiveStop { session_id } => value(live::stop(app, owner, &session_id).await?),
+            LiveResolveDelegation { session_id, id, result } => value(app.state::<LiveState>().manager.resolve_delegation(owner, &session_id, id, result)?),
             LiveTruncatePlayback { session_id, item_id, content_index, audio_end_ms, playback_overrun } => {
                 app.state::<LiveState>().manager.playback_cutoff(owner, &session_id, item_id, content_index, audio_end_ms, playback_overrun)?;
                 Ok(Value::Null)

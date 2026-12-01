@@ -63,7 +63,6 @@ impl NativeLiveProtocol {
                             "qwen3.5-omni-plus-realtime",
                             "qwen3.5-omni-plus-realtime-2026-03-15",
                             "qwen3.5-omni-flash-realtime-2026-03-15",
-                            "qwen3-omni-flash-realtime-2025-09-15",
                         ];
                         models.extend_from_slice(QWEN_AUDIO_MODELS);
                         if base_url
@@ -196,8 +195,8 @@ impl NativeLiveConfig {
         Ok(request)
     }
 
-    pub(super) fn setup(&self, instructions: &str, voice: bool) -> Value {
-        match self.protocol {
+    pub(super) fn setup(&self, instructions: &str, voice: bool, chat_tools: bool) -> Value {
+        let mut setup = match self.protocol {
             NativeLiveProtocol::QwenRealtime => {
                 let mut session = json!({
                     "modalities":["text"], "instructions":instructions, "turn_detection":null
@@ -245,7 +244,24 @@ impl NativeLiveConfig {
                 "systemInstruction":{"parts":[{"text":instructions}]},
                 "inputAudioTranscription":{}, "outputAudioTranscription":{}
             }}),
+        };
+        if chat_tools {
+            let key = if self.protocol == NativeLiveProtocol::GeminiLive {
+                "setup"
+            } else {
+                "session"
+            };
+            setup[key]["tools"] =
+                super::delegation::tool_declaration(self.protocol, self.non_blocking_tools());
         }
+        setup
+    }
+    pub(super) fn non_blocking_tools(&self) -> bool {
+        self.protocol == NativeLiveProtocol::GeminiLive
+            && self
+                .model
+                .trim_start_matches("models/")
+                .starts_with("gemini-3.8-live")
     }
     pub(super) fn safe_error(&self, message: &str) -> String {
         message
@@ -367,6 +383,11 @@ pub(super) fn respond(protocol: NativeLiveProtocol) -> Value {
 }
 
 pub(super) enum NativeEvent {
+    Delegate {
+        id: String,
+        prompt: String,
+    },
+    CancelDelegation(String),
     Ready,
     Started,
     OutputAudio {
@@ -413,6 +434,16 @@ impl Decoder {
         match protocol {
             NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenRealtime => {
                 match field("type") {
+                    "response.function_call_arguments.done"
+                        if field("name") == super::delegation::TOOL =>
+                    {
+                        let args =
+                            serde_json::from_str::<Value>(field("arguments")).unwrap_or_default();
+                        events.push(NativeEvent::Delegate {
+                            id: field("call_id").into(),
+                            prompt: args["prompt"].as_str().unwrap_or_default().into(),
+                        });
+                    }
                     "session.updated" => events.push(NativeEvent::Ready),
                     "response.created" => {
                         self.interrupted = false;
@@ -525,6 +556,30 @@ impl Decoder {
                 }
             }
             NativeLiveProtocol::GeminiLive => {
+                if let Some(calls) = value
+                    .pointer("/toolCall/functionCalls")
+                    .and_then(Value::as_array)
+                {
+                    for call in calls
+                        .iter()
+                        .filter(|c| c["name"] == super::delegation::TOOL)
+                    {
+                        events.push(NativeEvent::Delegate {
+                            id: call["id"].as_str().unwrap_or_default().into(),
+                            prompt: call["args"]["prompt"].as_str().unwrap_or_default().into(),
+                        });
+                    }
+                }
+                if let Some(ids) = value
+                    .pointer("/toolCallCancellation/ids")
+                    .and_then(Value::as_array)
+                {
+                    events.extend(
+                        ids.iter()
+                            .filter_map(Value::as_str)
+                            .map(|id| NativeEvent::CancelDelegation(id.into())),
+                    );
+                }
                 if value.get("setupComplete").is_some() {
                     events.push(NativeEvent::Ready);
                 }

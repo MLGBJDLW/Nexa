@@ -213,6 +213,12 @@ pub enum RemoteCommand {
         #[serde(default)]
         playback_overrun: bool,
     },
+    #[serde(rename = "live.resolveDelegation")]
+    LiveResolveDelegation {
+        session_id: String,
+        id: String,
+        result: String,
+    },
     #[serde(rename = "live.stop")]
     LiveStop { session_id: String },
     #[serde(rename = "live.summarize")]
