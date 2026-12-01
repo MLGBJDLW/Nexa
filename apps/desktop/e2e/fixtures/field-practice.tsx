@@ -15,6 +15,10 @@ const packet = {
 const summary = { ...packet, count: 1 };
 mockIPC(
   (cmd, args: any) => {
+    if (cmd === 'save_handoff_lesson_cmd') {
+      localStorage.setItem('fixture.training-export', args.content);
+      return null;
+    }
     if (cmd === 'remote_status_cmd')
       return {
         devices: [
@@ -79,7 +83,7 @@ createRoot(document.getElementById('root')!).render(
             operationId: 'op',
             callId: 'call',
             sequence: 1,
-            controlLabel: 'Archive record',
+            controlLabel: 'Archive record · secret-for-training-test',
           },
         ]}
         labels={{ click: 'browser.actionClick' }}

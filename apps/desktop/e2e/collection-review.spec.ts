@@ -1,5 +1,13 @@
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
+import { sharedIdentifiers } from '../src/features/knowledge/collectionReview';
+
+test('source leads preserve the full report number including year and revision',()=>{
+  const source='Report ID: AB-123/2025.v2';
+  expect(sharedIdentifiers(source,['Report ID: AB-123/2026.v2'])).toEqual([]);
+  expect(sharedIdentifiers(source,['Report ID: AB-123/2025.v1'])).toEqual([]);
+  expect(sharedIdentifiers(source,['报告编号：AB-123/2025.v2。'])).toEqual(['AB-123/2025.V2']);
+});
 
 test('Collections records a quoted origin and exports a real bookmarked Word report', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('nexa-locale', 'en'));

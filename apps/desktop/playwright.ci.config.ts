@@ -37,6 +37,7 @@ export default defineConfig({
       grep: new RegExp([
         "field order is durable offline",
         "author from a host receipt",
+        "rehearsal continuation starts",
         "web search settings keep",
         "sidebar and capsule share scheduled task",
         "settings persists the selected context",

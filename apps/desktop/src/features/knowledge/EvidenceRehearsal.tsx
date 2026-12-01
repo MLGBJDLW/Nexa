@@ -44,7 +44,9 @@ function RehearsalRound({ reference, onClose }: Props) {
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+    };
   }, []);
   const [route, setRoute] = useState('');
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -60,18 +62,30 @@ function RehearsalRound({ reference, onClose }: Props) {
     try {
       const fresh = await loadEvidenceContext(reference);
       if (!mounted.current) return;
-      const card = fresh.cards.find(item => item.chunkId === reference.blockId);
-      if (!card || fresh.reference.status === 'missing' || fresh.reference.documentHash !== reference.documentHash ||
-          fresh.reference.contentHash !== reference.contentHash || fresh.reference.extractionMethod === 'model_summary') {
+      const card = fresh.cards.find((item) => item.chunkId === reference.blockId);
+      if (
+        !card ||
+        fresh.reference.status === 'missing' ||
+        fresh.reference.documentHash !== reference.documentHash ||
+        fresh.reference.contentHash !== reference.contentHash ||
+        fresh.reference.extractionMethod === 'model_summary'
+      ) {
         throw new Error(t('citation.loadError'));
       }
       onClose();
-      navigate('/chat', {state: {
-        initialMessage: t('practice.voicePrompt', {question: JSON.stringify(current.question)}),
-        rehearsalConnectionId: route, sourceIds: [card.sourceId], evidenceContext: card,
-      }});
-    } catch (e) { if (mounted.current) setError(String(e)); }
-    finally { if (mounted.current) setBusy(false); }
+      navigate('/chat', {
+        state: {
+          initialMessage: t('practice.voicePrompt', { question: JSON.stringify(current.question) }),
+          rehearsalConnectionId: route,
+          sourceIds: [card.sourceId],
+          evidenceContext: card,
+        },
+      });
+    } catch (e) {
+      if (mounted.current) setError(String(e));
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
   }
   async function generate() {
     setBusy(true);
@@ -167,12 +181,7 @@ function RehearsalRound({ reference, onClose }: Props) {
           </Button>
         )}
         {current && (
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            onClick={() => void continueInChat()}
-          >
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void continueInChat()}>
             {t('practice.continueChat')}
           </Button>
         )}

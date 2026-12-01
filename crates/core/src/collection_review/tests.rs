@@ -147,6 +147,33 @@ fn actual_report_reopens_after_reindex_word_edits_and_withdrawal() {
 }
 
 #[test]
+fn revised_period_on_another_line_requires_review_even_if_percentage_is_identical() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = Database::open_memory().unwrap();
+    let source = register_source(&db, folder.path());
+    let file = folder.path().join("returns.txt");
+    let c = db.create_evidence_collection("Returns").unwrap().id;
+    fs::write(&file, "Period: 2025\nReturn rate: 23%").unwrap();
+    crate::ingest::ingest_single_file(&db, &source, &file).unwrap();
+    let passage = collect(&db, &c, &file, "23%");
+    db.add_collection_claim(
+        &c,
+        ClaimInput {
+            sentence: "Returns were 23% in 2025.".into(),
+            passages: vec![passage],
+        },
+    )
+    .unwrap();
+    fs::write(&file, "Period: 2026\nReturn rate: 23%").unwrap();
+    crate::ingest::ingest_single_file(&db, &source, &file).unwrap();
+    let change = db
+        .review_passage_change(&db.collection_review(&c).unwrap().claims[0].passages[0])
+        .unwrap();
+    assert_eq!(change.status, "context");
+    assert!(change.candidate_text.unwrap().contains("2026"));
+}
+
+#[test]
 fn confirmed_origins_require_source_words_and_independent_root() {
     let folder = tempfile::tempdir().unwrap();
     let db = Database::open_memory().unwrap();

@@ -92,8 +92,10 @@ pub fn inspect_report<R: Read + Seek>(input: R) -> Result<Anchors, CoreError> {
                         if duplicate {
                             active.retain(|_, v| v.0 != name);
                             out.insert(name, None);
-                        } else if !active.contains_key(&id) {
-                            active.insert(id, (name, para, String::new()));
+                        } else {
+                            active
+                                .entry(id)
+                                .or_insert_with(|| (name, para, String::new()));
                         }
                     }
                 }
@@ -297,7 +299,10 @@ impl Database {
         })
     }
 
-    fn review_passage_change(&self, p: &ClaimPassage) -> Result<SourceChange, CoreError> {
+    pub(super) fn review_passage_change(
+        &self,
+        p: &ClaimPassage,
+    ) -> Result<SourceChange, CoreError> {
         let mut out = SourceChange {
             old: p.reference.clone(),
             old_quote: p.quote.clone(),
@@ -353,16 +358,16 @@ impl Database {
             out.status = "ambiguous".into();
             return Ok(out);
         }
-        let status = if status == "unchanged"
-            && p.reference.content_hash
-                != card
-                    .evidence_ref
-                    .as_ref()
-                    .map(|r| r.content_hash.as_str())
-                    .unwrap_or("")
-        {
-            let old = crate::search::resolve_evidence_ref(self, &p.reference)?;
-            if context_line(&old.content, &p.quote) != context_line(&card.content, &p.quote) {
+        let mut current_context = None;
+        let status = if let Some(current) = card.evidence_ref.as_ref().filter(|r| {
+            status == "unchanged"
+                && (r.document_hash != p.reference.document_hash
+                    || r.content_hash != p.reference.content_hash)
+        }) {
+            let old = quotation_context(self, &p.reference, &p.quote)?;
+            let new = quotation_context(self, current, &p.quote)?;
+            if old.is_none() || new.is_none() || old != new {
+                current_context = new;
                 "context"
             } else {
                 status
@@ -374,22 +379,98 @@ impl Database {
         out.candidate_text = Some(if status == "unchanged" {
             p.quote.clone()
         } else {
-            card.content
+            current_context.unwrap_or(card.content)
         });
         out.status = status.into();
         Ok(out)
     }
 }
 
-fn context_line(text: &str, quote: &str) -> Option<String> {
+fn quotation_context(
+    db: &Database,
+    reference: &EvidenceRef,
+    quote: &str,
+) -> Result<Option<String>, CoreError> {
+    let evidence = crate::evidence::context(db, reference, 1)?;
+    let Some(index) = evidence
+        .cards
+        .iter()
+        .position(|card| card.chunk_id == reference.block_id)
+    else {
+        return Ok(None);
+    };
+    let cards = &evidence.cards;
+    let Some(mut lines) = context_lines(&cards[index].content, quote) else {
+        return Ok(None);
+    };
+    // In native spreadsheets/PDFs a scope label can occupy the preceding
+    // indexed block. Only pull context-looking labels across block boundaries.
+    if let Some(prev) = index
+        .checked_sub(1)
+        .and_then(|i| cards.get(i))
+        .and_then(|c| c.content.lines().rfind(|l| qualifier(l)))
+    {
+        lines.insert(0, prev.trim().into());
+    }
+    if let Some(next) = cards
+        .get(index + 1)
+        .and_then(|c| c.content.lines().find(|l| qualifier(l)))
+    {
+        lines.push(next.trim().into());
+    }
+    Ok(Some(lines.join("\n")))
+}
+
+fn qualifier(line: &str) -> bool {
+    let s = line.trim();
+    useful_neighbor(s)
+        && s.chars().count() <= 160
+        && (s.contains([':', '：']) || s.starts_with('#'))
+}
+
+fn useful_neighbor(line: &str) -> bool {
+    let s = line.trim().to_lowercase();
+    let page_label = s
+        .strip_prefix("page ")
+        .is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_ascii_digit()));
+    !(s.is_empty()
+        || page_label
+        || (s.starts_with('第') && (s.ends_with('页') || s.ends_with('頁'))))
+}
+
+fn context_lines(text: &str, quote: &str) -> Option<Vec<String>> {
     let pos = text.find(quote)?;
     let start = text[..pos].rfind('\n').map_or(0, |i| i + 1);
     let end = pos + quote.len();
     let stop = text[end..].find('\n').map_or(text.len(), |i| end + i);
+    let prev = text[..start].lines().rfind(|s| useful_neighbor(s));
+    let next = text[stop..].lines().find(|s| useful_neighbor(s));
     Some(
-        text[start..stop]
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" "),
+        prev.into_iter()
+            .chain([&text[start..stop]])
+            .chain(next)
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect(),
     )
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+    #[test]
+    fn qualifiers_on_neighboring_lines_are_checked_but_pagination_is_ignored() {
+        let sig = |s| context_lines(s, "23%").unwrap();
+        assert_ne!(
+            sig("Period: 2025\nReturn rate: 23%"),
+            sig("Period: 2026\nReturn rate: 23%")
+        );
+        assert_ne!(
+            sig("退货率：23%\n口径：全部订单"),
+            sig("退货率：23%\n口径：已支付订单")
+        );
+        assert_eq!(
+            sig("Page 1\nReturn rate: 23%"),
+            sig("Page 2\n\nReturn rate: 23%")
+        );
+    }
 }

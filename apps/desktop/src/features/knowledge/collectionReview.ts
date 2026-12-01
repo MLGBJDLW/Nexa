@@ -46,10 +46,10 @@ export function sharedIdentifiers(quote: string, others: string[]): string[] {
     const published = s.match(/\b(?:10\.\d{4,9}\/[A-Z0-9./:()_-]+|NCT\d{8}|ISRCTN\d{8})\b/gi) ?? [];
     const reports = Array.from(
       s.matchAll(
-        /(?:\breport\s+(?:no\.?|id)|报告编号|報告編號)\s*[:：#]?\s*([A-Z][A-Z0-9]{1,10}-[A-Z0-9-]*\d[A-Z0-9-]*)/gi,
+        /(?:\breport\s+(?:no\.?|id)|报告编号|報告編號)\s*[:：#]?\s*([A-Z][A-Z0-9]*(?:[-/._:][A-Z0-9]+)+)(?![A-Z0-9]|[-/._:#@][A-Z0-9])/gi,
       ),
       (m) => m[1],
-    );
+    ).filter(id=>/\d/.test(id));
     return new Set([...published, ...reports].map((x) => x.toUpperCase()));
   };
   const related = new Set(others.flatMap((s) => [...ids(s)]));

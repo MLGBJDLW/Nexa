@@ -251,6 +251,11 @@ test.beforeEach(async ({ page }) => {
           const model = String(args.model ?? '');
           return model === 'large-context' ? 1000000 : 16384;
         }
+        case 'create_conversation_cmd': {
+          const created = { ...conversations['conv-model-switch'], id: 'conv-practice', provider: String(args.provider), model: String(args.model) };
+          conversations[created.id] = created;
+          return clone(created);
+        }
         case 'list_conversations_cmd':
           if (localStorage.getItem('e2e-model-peer-chat')) {
             conversations.peer ??= { ...conversations['conv-model-switch'], id: 'peer', title: 'Other model chat', model: 'tiny-context' };
@@ -324,6 +329,20 @@ test.beforeEach(async ({ page }) => {
       },
     };
   });
+});
+
+test('rehearsal continuation starts on the chosen connection and carries the cited passage', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (location.pathname !== '/chat') return;
+    history.replaceState({idx:0, key:'practice', usr:{
+      initialMessage:'Ask the practice question.', rehearsalConnectionId:'cfg-large', sourceIds:['source'],
+      evidenceContext:{chunkId:'block',sourceId:'source',content:'From the original passage',evidenceRef:{blockId:'block',revision:'edition'}},
+    }}, '');
+  });
+  await page.goto('/chat');
+  await expect.poll(() => page.evaluate(() => (window as any).__lastAgentChatArgs?.agentConfigId)).toBe('cfg-large');
+  const args = await page.evaluate(() => (window as any).__lastAgentChatArgs);
+  expect(args.userArtifacts.llmContextContent).toContain('From the original passage');
 });
 
 test('missing saved connection keeps an explicit replacement picker without switching silently', async ({ page }) => {

@@ -299,7 +299,7 @@ test('a material batch saves its period, required files and source, and shows mi
   await page.getByRole('textbox', {name:'Material name'}).fill('Sales');
   await page.getByRole('textbox', {name:'Expected filename'}).fill('{store}-{period}-sales.xlsx');
   await page.getByRole('textbox', {name:'Required text in the document (optional)'}).fill('{period}');
-  await page.getByLabel('Source scope').click();
+  await page.getByRole('button', {name:'Source scope', exact:true}).click();
   await page.getByRole('menuitemcheckbox').first().click();
   await page.keyboard.press('Escape');
   await page.getByRole('button', {name:'Save automation',exact:true}).click();
