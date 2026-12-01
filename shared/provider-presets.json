@@ -2902,10 +2902,11 @@
         "id": "upstage/solar-mini4",
         "name": "Upstage: Solar Mini 4",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-01",
+        "deprecationDate": "2026-12-03",
         "documentationRef": "https://openrouter.ai/upstage/solar-mini4",
         "contextTokens": 524288,
         "maxOutputTokens": 131072,
@@ -13687,12 +13688,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-30",
+        "lastVerifiedAt": "2026-12-01",
         "documentationRef": "https://openrouter.ai/anthropic/claude-sonnet-4.5",
         "maxOutputTokens": 64000,
         "status": "deprecated",
-        "recommended": false,
-        "deprecationDate": "2026-11-30"
+        "recommended": false
       },
       {
         "id": "deepseek/deepseek-v3.2-exp",
@@ -18806,7 +18806,10 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "status": "deprecated",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-01",
+        "deprecationDate": "2026-12-01",
         "documentationRef": "https://openrouter.ai/sao10k/l3.1-euryale-70b",
         "maxOutputTokens": 16384
       },
@@ -18929,7 +18932,10 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "status": "deprecated",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-01",
+        "deprecationDate": "2026-12-01",
         "documentationRef": "https://openrouter.ai/sao10k/l3-lunaris-8b",
         "maxOutputTokens": 7372
       },
@@ -22672,6 +22678,47 @@
         ]
       },
       {
+        "id": "stepfun/step-5",
+        "name": "StepFun: Step 5",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "recommended": false,
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-01",
+        "documentationRef": "https://openrouter.ai/api/v1/models/stepfun/step-5/endpoints",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 64000,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tools",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true
+        }
+      },
+      {
         "id": "stepfun/step-5-preview",
         "name": "StepFun: Step 5 Preview",
         "source": "official",
@@ -24537,6 +24584,47 @@
         }
       },
       {
+        "id": "inclusionai/ling-3.2-air",
+        "name": "inclusionAI: Ling 3.2 Air",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "recommended": false,
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-01",
+        "documentationRef": "https://openrouter.ai/api/v1/models/inclusionai/ling-3.2-air/endpoints",
+        "contextTokens": 262144,
+        "maxOutputTokens": 32768,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": false,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "max_tokens",
+          "min_p",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "seed",
+          "stop",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true
+        }
+      },
+      {
         "id": "inclusionai/ling-3.2-flash",
         "name": "inclusionAI: Ling 3.2 Flash",
         "source": "official",
@@ -25310,8 +25398,10 @@
             }
           }
         },
-        "status": "deprecated",
-        "lastVerifiedAt": "2026-11-03",
+        "status": "removed",
+        "recommended": false,
+        "source": "official",
+        "lastVerifiedAt": "2026-12-01",
         "documentationRef": "https://platform.claude.com/docs/en/about-claude/model-deprecations",
         "replacementModelId": "claude-sonnet-5-5",
         "deprecationDate": "2026-11-30"
