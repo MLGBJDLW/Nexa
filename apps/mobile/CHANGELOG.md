@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.6.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.1...nexa-mobile-v0.6.2) (2026-12-01)
+
+### Improvements
+
+- Open Live in a paired computer chat to choose an OpenAI, Gemini or Qwen duplex voice model and reuse its saved API key. Press **Start Live** when you are ready to use the microphone.
+- Start typing while the rich text editor loads. When you switch chats, unsent images can move to encrypted temporary storage to free up memory.
+- Scroll through long conversations with fewer messages mounted on screen. Older messages stay available as you scroll back.
+
+### Fixes
+
+- Reconnect to a paired computer after its public address changes. Nexa verifies the computer’s identity before using the new address and drops retired routes.
+- Keep local runs active and preserve their final status when a slow save temporarily fills the event queue.
+
 ## [0.6.1](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.0...nexa-mobile-v0.6.1) (2026-11-30)
 
 ### Improvements
