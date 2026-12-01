@@ -73,36 +73,75 @@ impl DesiredConnector {
 
 // Stdio routes interleaved replies by ID. The HTTP transports retain their
 // session owner while negotiating or consuming server-initiated requests.
-enum AdmittedToolCall<'a> {
+enum AdmittedToolCall {
     Stdio(super::client::StdioToolCall),
-    Serial {
-        client: tokio::sync::MutexGuard<'a, McpClient>,
-        id: i64,
-    },
+    Serial(SerialToolCall),
 }
 
-impl<'a> AdmittedToolCall<'a> {
-    fn new(client: tokio::sync::MutexGuard<'a, McpClient>) -> Self {
+struct SerialToolCall {
+    client: Option<tokio::sync::OwnedMutexGuard<McpClient>>,
+    id: i64,
+    completed: bool,
+}
+
+impl Drop for SerialToolCall {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        if let (Some(mut client), Ok(runtime)) =
+            (self.client.take(), tokio::runtime::Handle::try_current())
+        {
+            let id = self.id;
+            if client.next_request_id() != id {
+                // Retain the session through its bounded cancellation POST even
+                // when an outer tool deadline drops the entire manager future.
+                runtime.spawn(async move {
+                    client.cancel_started_request(id).await;
+                });
+            }
+        }
+    }
+}
+
+impl AdmittedToolCall {
+    fn new(client: tokio::sync::OwnedMutexGuard<McpClient>) -> Self {
         match client.concurrent_stdio_call() {
             Some(call) => Self::Stdio(call),
-            None => Self::Serial {
+            None => Self::Serial(SerialToolCall {
                 id: client.next_request_id(),
-                client,
-            },
+                client: Some(client),
+                completed: false,
+            }),
         }
     }
 
     async fn execute(&mut self, name: &str, arguments: Value) -> Result<McpCallOutcome, CoreError> {
         match self {
             Self::Stdio(call) => call.call(name, arguments).await,
-            Self::Serial { client, .. } => client.call_tool(name, arguments).await,
+            Self::Serial(call) => {
+                let result = call
+                    .client
+                    .as_mut()
+                    .expect("admitted MCP session")
+                    .call_tool(name, arguments)
+                    .await;
+                call.completed = true;
+                result
+            }
         }
     }
 
     async fn cancel(&mut self) {
-        match self {
-            Self::Stdio(call) => call.cancel().await,
-            Self::Serial { client, id } => client.cancel_started_request(*id).await,
+        if let Self::Serial(call) = self {
+            if !call.completed {
+                call.completed = true;
+                call.client
+                    .as_mut()
+                    .expect("admitted MCP session")
+                    .cancel_started_request(call.id)
+                    .await;
+            }
         }
     }
 }
@@ -723,7 +762,7 @@ impl McpConnectorSlot {
             biased;
             _ = desired.cancelled.cancelled() => return Err(CoreError::Mcp("MCP connector was disabled before execution".into())),
             _ = caller_cancelled.cancelled() => return Err(CoreError::Mcp("MCP tool cancelled before execution".into())),
-            guard = connection.client.lock() => guard,
+            guard = connection.client.clone().lock_owned() => guard,
         };
         let (current, current_desired) =
             self.call_connection(identity, authority_epoch, expected)?;

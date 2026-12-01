@@ -1234,7 +1234,12 @@ impl McpClient {
                                 if is_server_request(&value) {
                                     let response = serde_json::json!({"jsonrpc":JSONRPC_VERSION,"id":value["id"],
                                         "error":{"code":METHOD_NOT_FOUND_CODE,"message":"Method not found"}});
-                                    if reader_rpc.write(&response, DEFAULT_TIMEOUT).await.is_err() {
+                                    if !reader_rpc.queue_control_reply(&response) {
+                                        append_diagnostics(
+                                            &stdout_diagnostics,
+                                            "MCP control reply queue unavailable",
+                                        )
+                                        .await;
                                         break;
                                     }
                                 } else {
@@ -2249,15 +2254,6 @@ impl StdioToolCall {
         let reply = self.rpc.request(self.id, request, self.timeout).await?;
         super::result::McpCallOutcome::from_response(rpc_result(reply, &self.server, "tools/call")?)
     }
-
-    pub(super) async fn cancel(&self) {
-        let notification = serde_json::json!({"jsonrpc":JSONRPC_VERSION,"method":"notifications/cancelled",
-            "params":{"requestId":self.id,"reason":"Request cancelled"}});
-        let _ = self
-            .rpc
-            .write(&notification, Duration::from_millis(250))
-            .await;
-    }
 }
 
 fn rpc_result(mut message: Value, server_name: &str, context: &str) -> Result<Value, CoreError> {
@@ -2868,11 +2864,72 @@ mod tests {
         );
     }
 
+    async fn interleaved_transport(
+        environment: Option<&HashMap<String, String>>,
+    ) -> StdioTransport {
+        McpClient::build_stdio_transport(
+            std::env::current_exe().unwrap().to_str().unwrap(),
+            &[
+                "--exact".into(),
+                "mcp::client::tests::stdio_reverse_reply_fixture".into(),
+                "--ignored".into(),
+                "--nocapture".into(),
+            ],
+            environment,
+        )
+        .await
+        .unwrap()
+    }
+
     #[test]
     #[ignore = "subprocess fixture for interleaved stdio calls"]
     fn stdio_reverse_reply_fixture() {
         use std::io::{BufRead, Write};
-        let mut lines = std::io::stdin().lock().lines();
+        let mut input = std::io::stdin().lock();
+        if std::env::var_os("NEXA_MCP_DUPLEX_PIPES").is_some() {
+            let mut line = String::new();
+            input.read_line(&mut line).unwrap();
+            let first: Value = serde_json::from_str(&line).unwrap();
+            assert!(!input.fill_buf().unwrap().is_empty()); // second large upload has started
+            println!(
+                "{}",
+                json!({"jsonrpc":"2.0","id":"control","method":"test/unsupported"})
+            );
+            println!(
+                "{}",
+                json!({"jsonrpc":"2.0","id":first["id"],"result":"r".repeat(512*1024)})
+            );
+            std::io::stdout().flush().unwrap();
+            let mut lines = input.lines();
+            let second: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+            let control: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+            assert_eq!(control["id"], "control");
+            assert_eq!(control["error"]["code"], METHOD_NOT_FOUND_CODE);
+            println!(
+                "{}",
+                json!({"jsonrpc":"2.0","id":second["id"],"result":"done"})
+            );
+            std::io::stdout().flush().unwrap();
+            return;
+        }
+        let mut lines = input.lines();
+        if let Some(path) = std::env::var_os("NEXA_MCP_CANCEL_READY") {
+            let mut next =
+                || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+            let first = next();
+            std::fs::write(path, b"started").unwrap();
+            let cancel = next();
+            assert_eq!(cancel["method"], "notifications/cancelled");
+            assert_eq!(cancel["params"]["requestId"], first["id"]);
+            let second = next();
+            assert_eq!(second["method"], "tools/call");
+            println!(
+                "{}",
+                json!({"jsonrpc":"2.0","id":second["id"],"result":"still connected"})
+            );
+            std::io::stdout().flush().unwrap();
+            return;
+        }
         let calls: Vec<Value> = (0..2)
             .map(|_| serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap())
             .collect();
@@ -2887,19 +2944,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_stdio_tools_receive_their_own_out_of_order_reply() {
-        let transport = McpClient::build_stdio_transport(
-            std::env::current_exe().unwrap().to_str().unwrap(),
-            &[
-                "--exact".into(),
-                "mcp::client::tests::stdio_reverse_reply_fixture".into(),
-                "--ignored".into(),
-                "--nocapture".into(),
-            ],
-            None,
-        )
+    async fn incoming_control_does_not_stall_simultaneous_large_pipe_transfers() {
+        let environment = HashMap::from([("NEXA_MCP_DUPLEX_PIPES".into(), "1".into())]);
+        let transport = interleaved_transport(Some(&environment)).await;
+        let first = json!({"id":1,"method":"tools/call"});
+        let second = json!({"id":2,"method":"tools/call","params":{"data":"q".repeat(1024*1024)}});
+        let (first,second) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(biased; transport.rpc.request(1,first,DEFAULT_TIMEOUT),transport.rpc.request(2,second,DEFAULT_TIMEOUT))
+        }).await.expect("MCP stdin and stdout blocked each other");
+        assert_eq!(first.unwrap()["result"].as_str().unwrap().len(), 512 * 1024);
+        assert_eq!(second.unwrap()["result"], "done");
+    }
+
+    #[tokio::test]
+    async fn dropped_tool_future_cancels_sent_stdio_request_without_disconnecting() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let environment = HashMap::from([(
+            "NEXA_MCP_CANCEL_READY".to_string(),
+            ready.to_string_lossy().into_owned(),
+        )]);
+        let transport = interleaved_transport(Some(&environment)).await;
+        let rpc = transport.rpc.clone();
+        let request =
+            |id| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"sample"}});
+        let task = tokio::spawn(async move { rpc.request(1, request(1), DEFAULT_TIMEOUT).await });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
         .await
         .unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        let reply = tokio::time::timeout(
+            Duration::from_secs(5),
+            transport.rpc.request(2, request(2), DEFAULT_TIMEOUT),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reply["result"], "still connected");
+    }
+
+    #[tokio::test]
+    async fn concurrent_stdio_tools_receive_their_own_out_of_order_reply() {
+        let transport = interleaved_transport(None).await;
         let mut client = McpClient {
             transport: Transport::Stdio(transport),
             request_id: AtomicI64::new(1),

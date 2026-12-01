@@ -161,6 +161,11 @@ pub(super) async fn peer(id: &str, name: &str, tool_names: &[&str]) -> TestPeer 
                     reply(&mut stream, "204 No Content", None).await;
                     return;
                 }
+                if request["method"] == "notifications/cancelled" {
+                    recorded_content.lock().unwrap().push(request);
+                    reply(&mut stream, "202 Accepted", None).await;
+                    return;
+                }
                 if request["method"] == "notifications/initialized" {
                     reply(&mut stream, "202 Accepted", None).await;
                     return;
@@ -271,7 +276,7 @@ pub(super) async fn peer(id: &str, name: &str, tool_names: &[&str]) -> TestPeer 
 
 #[tokio::test]
 async fn quiet_tool_cancels_on_user_stop_or_connector_revocation_without_replay() {
-    for revoke in [false, true] {
+    for stop in ["user", "revoke", "drop"] {
         let remote = peer("quiet", "Quiet tool", &["long_task"]).await;
         *remote.call_gate.write().unwrap() = Some(Arc::new(tokio::sync::Semaphore::new(0)));
         let manager = McpManager::new();
@@ -289,10 +294,23 @@ async fn quiet_tool_cancels_on_user_stop_or_connector_revocation_without_replay(
         let cancelled = tokio_util::sync::CancellationToken::new();
         let mut context = ToolExecutionContext::new("quiet-call", "{}", &db, &[]);
         context.cancel_token = Some(&cancelled);
+        if stop == "drop" {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::select! {
+                    result = tool.execute(context) => panic!("tool returned before its caller dropped it: {result:?}"),
+                    started = remote.call_started.acquire() => started.unwrap().forget(),
+                }
+                while !remote.content_calls.lock().unwrap().iter().any(|request|
+                    request["method"] == "notifications/cancelled" && request["params"]["requestId"].is_number()
+                ) { tokio::time::sleep(Duration::from_millis(10)).await; }
+            }).await.expect("dropped HTTP tool did not cancel its server request");
+            assert_eq!(*remote.calls.lock().unwrap(), ["long_task"]);
+            continue;
+        }
         let result = tokio::time::timeout(Duration::from_secs(3), async {
             let stopping = async {
                 remote.call_started.acquire().await.unwrap().forget();
-                if revoke {
+                if stop == "revoke" {
                     manager.disconnect_server(&remote.server.id).await.unwrap();
                 } else {
                     cancelled.cancel();
