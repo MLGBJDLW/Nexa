@@ -299,6 +299,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
           interactionItems = [];
           break;
         case "chat.stop":
+        case "chat.steer":
           actions.push({ method, params });
           break;
         case "live.connections":
@@ -432,7 +433,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       );
   };
   return {
-    enableDuplex: () => { manifest.capabilities.push('chat-duplex-v1'); },
+    enableDuplex: () => { manifest.capabilities.push('chat-duplex-v1', 'chat-steering-v1'); },
     enableScreen: () => { manifest.capabilities.push('screen-view-v2'); },
     liveEvent: (event: Record<string, unknown>) => {
       socket?.send(JSON.stringify({event:'live:event',payload:{...event,sessionId:live.id,sequence:++live.sequence}}));
@@ -1071,8 +1072,13 @@ test("paired chat plays native voice, delegates work and interrupts without endi
   expect(app.counts().actions.find(action => action.method === 'chat.start').params).toMatchObject({
     conversationId: 'chat-1', message: 'Prepare the report', attachments: [],
   });
+  app.liveEvent({type: 'delegations', pending: [...pending, {id: 'tool-2', prompt: 'Use the June figures'}]});
+  await expect.poll(() => app.counts().actions.find(action => action.method === 'chat.steer')?.params).toMatchObject({
+    conversationId: 'chat-1', runId: 'run-1', message: 'Use the June figures',
+  });
+  await expect.poll(() => app.counts().actions.find(action => action.method === 'live.resolveDelegation' && action.params.id === 'tool-2')?.params.result).toBe('Instruction queued');
   app.finishRun('The report is ready.', true);
-  await expect.poll(() => app.counts().actions.filter(action => action.method === 'live.resolveDelegation').map(action => action.params)).toEqual([
+  await expect.poll(() => app.counts().actions.filter(action => action.method === 'live.resolveDelegation' && action.params.id === 'tool-1').map(action => action.params)).toEqual([
     {sessionId: 'live-1', id: 'tool-1', result: 'The report is ready.'},
   ]);
   await expectDraft(draft, 'Unsent notes');

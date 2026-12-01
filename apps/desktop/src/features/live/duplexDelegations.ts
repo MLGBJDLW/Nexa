@@ -3,9 +3,9 @@ import type { DuplexDelegate, LiveDelegation } from './liveTransport';
 /** Keep chat execution separate from acknowledgement. A reconnect can retry the
  * result without launching the user's task a second time. */
 export class DuplexDelegations {
-  private work: {
-    id: string; controller: AbortController; busy: boolean; delivered: boolean; result?: string;
-  } | null = null;
+  private work = new Map<string, {
+    controller: AbortController; busy: boolean; delivered: boolean; result?: string;
+  }>();
   private closed = false;
 
   constructor(
@@ -17,13 +17,22 @@ export class DuplexDelegations {
 
   reconcile(pending: LiveDelegation[], connected: boolean) {
     if (this.closed) return;
-    if (this.work && !pending.some(call => call.id === this.work!.id)) {
-      this.work.controller.abort();
-      this.work = null;
+    const pendingIds = new Set(pending.map(call => call.id));
+    for (const [id, work] of this.work) {
+      if (!pendingIds.has(id)) {
+        work.controller.abort();
+        this.work.delete(id);
+      }
     }
-    const next = pending[0];
-    if (!next || !connected) return;
-    const work = this.work ??= { id: next.id, controller: new AbortController(), busy: false, delivered: false };
+    if (connected) for (const next of pending) this.dispatch(next);
+  }
+
+  private dispatch(next: LiveDelegation) {
+    let work = this.work.get(next.id);
+    if (!work) {
+      work = { controller: new AbortController(), busy: false, delivered: false };
+      this.work.set(next.id, work);
+    }
     if (work.busy || work.delivered) return;
     work.busy = true;
     void (async () => {
@@ -39,7 +48,7 @@ export class DuplexDelegations {
       }
       if (work.controller.signal.aborted) return;
       try {
-        await this.deliver(work.id, work.result);
+        await this.deliver(next.id, work.result);
         work.delivered = true;
       } catch (error) {
         if (!work.controller.signal.aborted && !this.transient(error)) this.onError(error);
@@ -51,6 +60,7 @@ export class DuplexDelegations {
 
   close() {
     this.closed = true;
-    this.work?.controller.abort();
+    for (const work of this.work.values()) work.controller.abort();
+    this.work.clear();
   }
 }

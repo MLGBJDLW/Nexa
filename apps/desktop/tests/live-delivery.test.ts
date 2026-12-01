@@ -25,15 +25,20 @@ async function run() {
   check(calls.length === 1 && results.length === 2 && results[0] === results[1], 'lost acknowledgement retries the same result without rerunning chat tools');
   let finish!: (reply: string) => void;
   let aborted = false;
-  const cancelled = new DuplexDelegations((_prompt, signal) => new Promise(resolve => {
+  const followups: string[] = [];
+  const cancelled = new DuplexDelegations((prompt, signal) => new Promise(resolve => {
+    if (prompt === 'Change the job') { resolve('Changed'); return; }
     finish = resolve;
     signal.addEventListener('abort', () => { aborted = true; });
-  }), async () => { throw new Error('cancelled call sent a result'); }, () => false, error => { throw error; });
+  }), async (id, result) => { followups.push(id + ' ' + result); }, () => false, error => { throw error; });
   cancelled.reconcile(pending, true);
+  cancelled.reconcile([...pending, { id: 'call2', prompt: 'Change the job' }], true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  check(followups.join() === 'call2 Changed', 'a second voice request can steer work in progress');
   cancelled.reconcile([], true);
   finish('old reply');
   await new Promise(resolve => setTimeout(resolve, 0));
-  check(aborted, 'Gemini cancellation drops the outstanding voice response');
+  check(aborted && followups.length === 1, 'Gemini cancellation drops the outstanding voice response');
   const sent: Uint8Array[] = []; let unblock!: () => void; let failures = 0;
   const gate = new Promise<void>(resolve => { unblock = resolve; });
   const queue = new LiveAudioQueue(4, async chunk => { sent.push(chunk); await gate; }, () => { failures++; });

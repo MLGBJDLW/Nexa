@@ -1,6 +1,7 @@
 import { ChatDuplexControl, type ChatVoiceDelegate } from '../features/live/ChatDuplexControl';
 import { desktopLiveTransport } from '../features/live/desktopLiveTransport';
 import { chatVoiceResult } from '../features/live/chatVoiceResult';
+import { promoteVoiceChatDraft } from '../components/chat/ChatInput';
 import type { DuplexSelection } from '../features/live/DuplexModelSetup';
 import { ImageEditProvider } from '../components/chat/ImageEditContext';
 import { useConversationSchedules } from "../lib/useConversationSchedules";
@@ -761,9 +762,11 @@ export function ChatPage() {
     () => readGraphAgentContext(),
   );
   const [planModeEnabled, setPlanModeEnabled] = useState(false);
+  const promotedVoiceDraft = useRef<string | null>(null);
 
   useEffect(() => {
-    setPlanModeEnabled(false);
+    if (!chat.activeId || promotedVoiceDraft.current !== chat.activeId) setPlanModeEnabled(false);
+    promotedVoiceDraft.current = null;
   }, [chat.activeId]);
 
   useEffect(() => {
@@ -905,18 +908,31 @@ export function ChatPage() {
     return true;
   }, [activeInteraction, chat.reloadMessages, handleChatSend, t]);
 
+  const voiceSendRef = useRef<((prompt: string) => Promise<boolean>) | null>(null);
+  const voiceLaunchQueue = useRef<Promise<void>>(Promise.resolve());
   const delegateVoiceTask = useCallback<ChatVoiceDelegate>(async (prompt, signal) => {
-    signal.throwIfAborted();
     const id = chat.activeId;
     if (!id || chat.activeConversation?.archivedAt) throw new Error(t('common.retry'));
-    const accepted = await handleComposerSend(prompt);
-    if (!accepted) throw new Error(t('common.retry'));
-    if (activeInteraction) return 'The message was added to the pending interaction in this chat.';
-    const state = streamStore.getStream(id);
-    const runId = state?.turnHandle?.runId ?? state?.taskRun?.id;
-    if (!runId) throw new Error('Chat task could not be identified');
-    return chatVoiceResult(id, runId, signal);
-  }, [chat.activeId, chat.activeConversation?.archivedAt, activeInteraction, handleComposerSend, t]);
+    // Serialize only the launch handshake. Later requests can steer a working
+    // agent as soon as its run ID is known, even while the first result is pending.
+    const launch = voiceLaunchQueue.current.then(async () => {
+      signal.throwIfAborted();
+      const before = streamStore.getStream(id);
+      const beforeRunId = before?.isStreaming ? before.turnHandle?.runId ?? before.taskRun?.id : null;
+      const accepted = await voiceSendRef.current?.(prompt);
+      if (!accepted) throw new Error(t('common.retry'));
+      if (activeInteraction) return { acknowledgement: 'The message was added to the pending interaction in this chat.' };
+      const state = streamStore.getStream(id);
+      const runId = state?.turnHandle?.runId ?? state?.taskRun?.id;
+      if (!runId) throw new Error('Chat task could not be identified');
+      if (runId === beforeRunId) return { acknowledgement: 'The running chat task received this update.' };
+      return { runId };
+    });
+    voiceLaunchQueue.current = launch.then(() => {}, () => {});
+    const result = await launch;
+    signal.throwIfAborted();
+    return result.acknowledgement ?? chatVoiceResult(id, result.runId!, signal);
+  }, [chat.activeId, chat.activeConversation?.archivedAt, activeInteraction, t]);
 
   const handleApprovePlan = useCallback(
     (planMarkdown: string, sourceMessageId: string) => {
@@ -2163,11 +2179,16 @@ export function ChatPage() {
               {!chat.activeId && initialProjectId && !routeState?.startConversation && <ProjectConversationStart projectId={initialProjectId} />}
               <LiveExternalAgentProgress livePreviewId={chat.livePreviewId} active={chat.isStreaming} />
               <ChatDuplexControl transport={desktopLiveTransport} conversationId={chat.activeId} requestedDuplex={routeState?.duplex}
-                onConfigure={protocol => navigate(`/settings?tab=providers&duplex=${protocol}`)}
-                onDelegate={delegateVoiceTask} ensureConversation={chat.ensureVoiceConversation}
+                onConfigure={protocol => navigate(`/settings?tab=providers&duplex=${protocol}`, { state: { duplexChatId: chat.activeId } })}
+                onDelegate={delegateVoiceTask} ensureConversation={(signal, bind) => chat.ensureVoiceConversation(signal, id => {
+                  promoteVoiceChatDraft(initialProjectId, id);
+                  promotedVoiceDraft.current = id;
+                  bind(id);
+                })}
                 onFinish={conversationId => { void chat.reloadMessages({ conversationId }); }}
                 disabled={chat.loadingConfig || chat.loadingMsgs || !chat.agentConfig} onActiveChange={setDuplexActive}/>
               <ChatInput
+              voiceSendRef={voiceSendRef}
               agentRuntime={selectedAgentConfig && findProviderPreset(selectedAgentConfig)?.runtime === 'acp' ? 'acp' : manualCompactionAvailable ? 'api' : 'subscription'}
               onSend={handleComposerSend}
               onStop={chat.stop}

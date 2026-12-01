@@ -52,7 +52,12 @@ test.beforeEach(async ({ page, context }) => {
         case 'list_conversations_cmd':return created ? [chat] : [];
         case 'create_conversation_cmd':created=true;return chat;
         case 'update_conversation_model_cmd':return chat;
-        case 'agent_chat_cmd':Object.assign(window,{__voiceAgentRequest:args.request});return {sessionId:chat.id,turnId:'turn1',runId:'run1',state:{terminal:'completed'}};
+        case 'agent_chat_cmd':{
+          Object.assign(window,{__voiceAgentRequest:args.request});
+          if ((window as any).__holdAgent) await new Promise<void>(resolve => Object.assign(window,{__releaseAgent:resolve}));
+          return {sessionId:chat.id,turnId:'turn1',runId:'run1',state:(window as any).__holdAgent ? 'running' : {terminal:'completed'}};
+        }
+        case 'agent_steer_cmd':Object.assign(window,{__voiceSteer:args});return null;
         case 'get_agent_task_runs_cmd':return [{id:'run1',turnId:'turn1',status:'completed',userMessageId:'prompt1'}];
         case 'get_conversation_timeline_details_cmd':return {turns:[{id:'turn1',assistantMessageId:'result1'}],messages:[{id:'result1',content:'The background check found two records.'}]};
         case 'live_resolve_delegation_cmd':Object.assign(window,{__voiceToolResult:args});return null;
@@ -94,7 +99,7 @@ test('opens a saved duplex connection from provider settings without starting ca
 });
 
 test('opens the matching provider key form when a duplex connection is missing', async ({page}) => {
-  await page.goto('/chat');
+  await page.goto('/chat/voice-chat');
   await page.getByRole('button', {name:'Voice conversation',exact:true}).click();
   const setup = page.getByTestId('duplex-model-setup');
   await selectControl(setup.getByLabel('Voice provider'), 'geminiLive');
@@ -102,6 +107,11 @@ test('opens the matching provider key form when a duplex connection is missing',
   await expect(page).toHaveURL(/duplex=geminiLive/);
   await expect(page.getByLabel('API Key', {exact:true})).toBeVisible();
   await expect(page.locator('input[value*="generativelanguage.googleapis.com"]').first()).toHaveCount(1);
+  await page.getByRole('button', {name:'Cancel',exact:true}).last().click();
+  await page.getByTestId('duplex-settings-panel').getByRole('button', {name:/Duplex voice models/}).click();
+  await page.getByTestId('duplex-model-setup').getByRole('button', {name:'Use saved API key'}).click();
+  await expect(page).toHaveURL(/\/chat\/voice-chat$/);
+  expect((await state(page)).starts).toBe(0);
 });
 
 test('desktop voice conversation plays PCM and truncates only the heard part on interruption', async ({page}) => {
@@ -157,6 +167,34 @@ test('desktop voice conversation plays PCM and truncates only the heard part on 
   await expect(page.getByText('Speaking', {exact:true})).toBeVisible();
   await page.getByRole('button', {name:'End voice chat'}).click();
   await expect(page.getByTestId('chat-auto-tts-toggle')).toHaveAttribute('aria-pressed','false');
+});
+
+test('voice corrections steer the running task after launch and keep the unsent draft', async ({ page }) => {
+  await page.goto('/chat');
+  const editor = page.getByRole('textbox', {name:'Type a message...',exact:true});
+  await editor.fill('Keep this unsent draft.');
+  await page.getByTestId('chat-plan-mode').click();
+  await page.getByRole('button', {name:'Voice conversation',exact:true}).click();
+  await selectControl(page.getByLabel('Visual input'), 'camera');
+  await page.getByRole('button', {name:'Start voice chat',exact:true}).click();
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
+  await expect(page.getByLabel('Capture preview')).toBeVisible();
+  await page.evaluate(() => {
+    (window as any).__holdAgent = true;
+    (window as any).__emitLive({type:'delegations',pending:[{id:'first',prompt:'Check the records.'},{id:'second',prompt:'Only check this month.'}]});
+  });
+  await expect.poll(() => page.evaluate(() => !!(window as any).__releaseAgent)).toBe(true);
+  expect(await page.evaluate(() => (window as any).__voiceAgentRequest.executionMode)).toBe('plan');
+  expect(await page.evaluate(() => (window as any).__voiceSteer)).toBeUndefined();
+  await page.evaluate(() => (window as any).__releaseAgent());
+  await expect.poll(() => page.evaluate(() => (window as any).__voiceSteer)).toMatchObject({conversationId:'voice-chat',message:'Only check this month.'});
+  await expect.poll(() => page.evaluate(() => (window as any).__voiceToolResult)).toMatchObject({id:'second',result:'The running chat task received this update.'});
+  await expect.poll(() => editor.evaluate(el => el instanceof HTMLTextAreaElement ? el.value : el.textContent)).toBe('Keep this unsent draft.');
+  await page.evaluate(() => window.dispatchEvent(new Event('nexa:activityStopped')));
+  await expect(page.getByRole('button',{name:'Voice conversation',exact:true})).toHaveAttribute('aria-expanded','false');
+  await expect.poll(async () => (await state(page)).tracks.every(track=>track==='ended')).toBe(true);
+  await page.getByRole('button',{name:'Voice conversation',exact:true}).click();
+  await expect(page.getByLabel('Visual input')).toContainText('No video');
 });
 
 test('can restart after a terminal event during the initial ready wait',async({page})=>{

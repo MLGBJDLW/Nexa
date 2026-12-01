@@ -266,6 +266,7 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
   }
   const [sending, setSending] = useState(false);
   const sendLock = useRef(false);
+  const voiceLaunch = useRef<{ conversationId: string; handle: Promise<{runId: string; conversationId: string} | undefined> } | null>(null);
   const [archived, setArchived] = useState<Conversation[]>([]);
   const [archivedCursor, setArchivedCursor] = useState<string | null>(null);
   const [tasksOpen, setTasksOpen] = useState(false);
@@ -853,17 +854,36 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
     if (conversationId) return conversationId;
     if (sendLock.current) throw new Error(t('remote.runRunning'));
     sendLock.current = true;
+    let allocated: Conversation | undefined;
     try {
-      const conversation = await client.rpc<Conversation>('chat.create', {connectionId, modelSelection});
+      allocated = await client.rpc<Conversation>('chat.create', {connectionId, modelSelection, forDuplex: true});
+      signal.throwIfAborted();
+      if (projectView?.selectedId) await projectView.move(allocated.id, projectView.selectedId);
       signal.throwIfAborted();
       if (selectedConversation.current !== conversationId) throw new Error(t('remote.runCancelled'));
-      bind(conversation.id);
-      rememberCreated(conversation);
-      selectConversation(conversation.id, undefined, true);
-      if (projectView?.selectedId) await projectView.move(conversation.id, projectView.selectedId);
-      return conversation.id;
+      bind(allocated.id);
+      rememberCreated(allocated);
+      selectConversation(allocated.id, undefined, true);
+      return allocated.id;
+    } catch (error) {
+      if (allocated) await client.rpc('chat.discardEmpty', {conversationId: allocated.id}).catch(() => {});
+      throw error;
     } finally {
       sendLock.current = false;
+    }
+  }
+  async function steer(message: string, runId: string, fromDraft: boolean) {
+    const item = { id: crypto.randomUUID(), runId, message: message.trim() };
+    setPendingSteers(current => [...current, item]);
+    try {
+      await client.rpc('chat.steer', { conversationId, runId, message: item.message });
+      if (selectedConversation.current === conversationId) {
+        if (fromDraft) setDraft(current => current === message ? '' : current);
+        refreshRef.current();
+      }
+    } catch (error) {
+      setPendingSteers(current => current.filter(entry => entry.id !== item.id));
+      throw error;
     }
   }
   async function send(message = draft, duplex?: AbortSignal) {
@@ -887,18 +907,7 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
     setError("");
     try {
       if (running && timelineRunId) {
-        const item = { id: crypto.randomUUID(), runId: timelineRunId, message: message.trim() };
-        setPendingSteers(current => [...current, item]);
-        try {
-          await client.rpc('chat.steer', { conversationId, runId: item.runId, message: item.message });
-          if (selectedConversation.current === conversationId) {
-            setDraft(current => current === message ? '' : current);
-            refreshRef.current();
-          }
-        } catch (error) {
-          setPendingSteers(current => current.filter(entry => entry.id !== item.id));
-          throw error;
-        }
+        await steer(message, timelineRunId, true);
         return;
       }
       let id = conversationId;
@@ -1011,9 +1020,28 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
     }
   }, [conversationId, timelineRunId, runStatus, finalMessageId, messages, voiceTurn, readWhole, t]);
   async function delegateVoice(prompt: string, signal: AbortSignal) {
-    const launch = await send(prompt, signal);
     signal.throwIfAborted();
-    if (!launch?.runId || selectedConversation.current !== launch.conversationId) throw new Error(t('remote.runFailed'));
+    const pending = voiceLaunch.current;
+    if (running || pending?.conversationId === conversationId) {
+      const runId = pending?.conversationId === conversationId ? (await pending.handle)?.runId : timelineRunId;
+      signal.throwIfAborted();
+      if (selectedConversation.current !== conversationId || !runId || runStatus === 'cancelling' ||
+          !client.paired.manifest.capabilities?.includes('chat-steering-v1')) throw new Error(t('remote.runRunning'));
+      await steer(prompt, runId, false);
+      return t('chat.subagentInputQueued');
+    }
+    const current = {conversationId, handle: send(prompt, signal)};
+    voiceLaunch.current = current;
+    try {
+      const launch = await current.handle;
+      signal.throwIfAborted();
+      if (!launch?.runId || selectedConversation.current !== launch.conversationId) throw new Error(t('remote.runFailed'));
+      return await waitForVoiceTurn(launch, signal);
+    } finally {
+      if (voiceLaunch.current === current) voiceLaunch.current = null;
+    }
+  }
+  function waitForVoiceTurn(launch: {runId: string; conversationId: string}, signal: AbortSignal) {
     return new Promise<string>((resolve, reject) => {
       const finish = () => {
         signal.removeEventListener('abort', abort);

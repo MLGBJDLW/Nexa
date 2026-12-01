@@ -111,7 +111,7 @@ function ChatDuplexSession({ transport, onDelegate, conversationId, requestedDup
     {live.previewImage && <img src={live.previewImage} alt={t('live.preview')} className="max-h-28 rounded object-contain"/>}
     {live.preview && <video ref={preview} muted autoPlay playsInline aria-label={t('live.preview')} className="max-h-28 rounded object-contain"/>}
     {live.active && live.playbackOverrun && <p role="status" className="text-xs text-text-secondary">{t('live.playbackOverrun')}</p>}
-    {!!live.snapshot?.entries.length && <VoiceTranscript snapshot={live.snapshot}/>}
+    {(live.active || !!live.error) && !!live.snapshot?.entries.length && <VoiceTranscript snapshot={live.snapshot}/>}
   </div>;
 }
 

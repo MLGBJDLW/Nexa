@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { SettingsSurfaceContext } from '../../features/settings/packageSettingsSurfaces';
-import { useNavigate, useSearchParams } from 'react-router';
+import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { DuplexModelSetup, duplexProviders } from '../../features/live/DuplexModelSetup';
 import { desktopLiveTransport } from '../../features/live/desktopLiveTransport';
 import type { LiveConnection, LiveProtocol } from '../../features/live/liveTransport';
@@ -112,6 +112,7 @@ export function ProvidersSettingsTab({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [params] = useSearchParams();
+  const sourceChatId = useLocation().state?.duplexChatId;
   const requestedDuplex = params.get('duplex');
   const openedPreset = useRef<string | null>(null);
   const [liveConnections, setLiveConnections] = useState<LiveConnection[]>([]);
@@ -535,7 +536,7 @@ export function ProvidersSettingsTab({
               </>}
               <DuplexModelSetup collapsible connections={liveConnections} disabled={liveLookup.loading}
                 error={liveLookup.error} onConfigure={configureDuplex}
-                onUse={duplex => navigate('/chat', { state: { duplex } })} />
+                onUse={duplex => navigate(typeof sourceChatId === 'string' && sourceChatId ? `/chat/${encodeURIComponent(sourceChatId)}` : '/chat', { state: { duplex } })} />
             </div>
           )}
 
