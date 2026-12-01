@@ -49,6 +49,7 @@ pub mod embed;
 pub mod embedding_job;
 pub mod embedding_provider_catalog;
 pub mod error;
+#[cfg(any(feature = "developer-eval", test))]
 pub mod eval_harness;
 pub mod event_claim_graph;
 pub mod evidence;
@@ -120,6 +121,7 @@ pub mod protocol_exports;
 pub mod provider_catalog;
 pub mod provider_credentials;
 pub mod provider_registry;
+#[cfg(any(feature = "developer-eval", test))]
 pub mod quality_eval;
 pub mod quality_profile;
 pub mod rag;

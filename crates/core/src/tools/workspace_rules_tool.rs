@@ -64,7 +64,7 @@ impl Tool for WorkspaceRulesTool {
             .chain(args.paths.unwrap_or_default())
             .map(PathBuf::from)
             .collect::<Vec<_>>();
-        let rules = workspace_rules::load(workspace, &targets);
+        let rules = workspace_rules::load_async(workspace, targets).await?;
         if matches!(args.action, Action::Acknowledge) {
             let registry = context.tool_registry.ok_or_else(|| {
                 CoreError::InvalidInput(

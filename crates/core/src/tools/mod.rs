@@ -1400,19 +1400,19 @@ impl ToolRegistry {
         let call_id = ctx.call_id;
         let workspace = ctx.workspace.or(self.workspace.as_ref());
         let rule_targets = crate::workspace_rules::invocation_targets(&parsed_arguments);
-        let rules = workspace
-            .filter(|_| {
-                name != "workspace_rules"
-                    && tool.categories().iter().any(|category| {
-                        matches!(
-                            category,
-                            ToolCategory::FileSystem
-                                | ToolCategory::Process
-                                | ToolCategory::Terminal
-                        )
-                    })
-            })
-            .map(|workspace| crate::workspace_rules::load(workspace, &rule_targets));
+        let rules = if let Some(workspace) = workspace.filter(|_| {
+            name != "workspace_rules"
+                && tool.categories().iter().any(|category| {
+                    matches!(
+                        category,
+                        ToolCategory::FileSystem | ToolCategory::Process | ToolCategory::Terminal
+                    )
+                })
+        }) {
+            Some(crate::workspace_rules::load_async(workspace, rule_targets.clone()).await?)
+        } else {
+            None
+        };
         let rules_pending = rules.as_ref().is_some_and(|rules| {
             self.workspace_rules.needs_acknowledgement(
                 ctx.conversation_id.unwrap_or_default(),

@@ -100,7 +100,8 @@ x11rb = { version = "0.13.2", features = ["image"], optional = true }
 zbus-secret-service-keyring-store = { version = "=1.0.1", default-features = false, features = ["crypto-rust"] }
 
 [features]
-default = ["host-tools", "ocr", "local-embeddings"]
+default = ["host-tools", "ocr", "local-embeddings", "developer-eval"]
+developer-eval = []
 host-tools = ["headless-browser", "desktop-control", "document-processing"]
 headless-browser = ["dep:headless_chrome"]
 desktop-control = [
