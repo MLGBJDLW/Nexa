@@ -1,21 +1,19 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Validation;
 
 const string EngineVersion = "3.5.1";
 
-static object ErrorRecord(ValidationErrorInfo error) => new
-{
-    id = error.Id,
-    errorType = error.ErrorType.ToString(),
-    description = error.Description,
-    part = error.Part?.Uri.ToString(),
-    path = error.Path?.XPath,
-    node = error.Node?.LocalName,
-};
+const string Engine = "DocumentFormat.OpenXml.OpenXmlValidator";
 
-static List<object> Validate(string path)
+static SchemaError ErrorRecord(ValidationErrorInfo error) => new(
+    error.Id, error.ErrorType.ToString(), error.Description,
+    error.Part?.Uri.ToString(), error.Path?.XPath, error.Node?.LocalName
+);
+
+static List<SchemaError> Validate(string path)
 {
     var validator = new OpenXmlValidator(FileFormatVersions.Microsoft365);
     var extension = Path.GetExtension(path).ToLowerInvariant();
@@ -37,13 +35,8 @@ static List<object> Validate(string path)
 
 if (args.Length == 1 && args[0] == "--version")
 {
-    Console.WriteLine(JsonSerializer.Serialize(new
-    {
-        kind = "openXmlSdkValidatorStatus",
-        engine = "DocumentFormat.OpenXml.OpenXmlValidator",
-        engineVersion = EngineVersion,
-        status = "ready",
-    }));
+    var status = new ValidatorStatus("openXmlSdkValidatorStatus", Engine, EngineVersion, "ready");
+    Console.WriteLine(JsonSerializer.Serialize(status, ValidatorJson.Default.ValidatorStatus));
     return 0;
 }
 
@@ -66,28 +59,32 @@ try
     {
         errors.RemoveAt(errors.Count - 1);
     }
-    Console.WriteLine(JsonSerializer.Serialize(new
-    {
-        kind = "openXmlSdkValidation",
-        engine = "DocumentFormat.OpenXml.OpenXmlValidator",
-        engineVersion = EngineVersion,
-        fileFormatVersion = "Microsoft365",
-        status = errors.Count == 0 ? "pass" : "fail",
-        errorCount = errors.Count,
-        truncated,
-        errors,
-    }));
+    var result = new ValidationResult(
+        "openXmlSdkValidation", Engine, EngineVersion, "Microsoft365",
+        errors.Count == 0 ? "pass" : "fail", errors.Count, truncated, errors);
+    Console.WriteLine(JsonSerializer.Serialize(result, ValidatorJson.Default.ValidationResult));
     return errors.Count == 0 ? 0 : 1;
 }
 catch (Exception error)
 {
-    Console.WriteLine(JsonSerializer.Serialize(new
-    {
-        kind = "openXmlSdkValidation",
-        engine = "DocumentFormat.OpenXml.OpenXmlValidator",
-        engineVersion = EngineVersion,
-        status = "error",
-        error = $"{error.GetType().Name}: {error.Message}",
-    }));
+    var failure = new ValidationFailure(
+        "openXmlSdkValidation", Engine, EngineVersion, "error", $"{error.GetType().Name}: {error.Message}");
+    Console.WriteLine(JsonSerializer.Serialize(failure, ValidatorJson.Default.ValidationFailure));
     return 2;
+}
+
+internal sealed record SchemaError(
+    string? Id, string ErrorType, string? Description, string? Part, string? Path, string? Node);
+internal sealed record ValidatorStatus(string Kind, string Engine, string EngineVersion, string Status);
+internal sealed record ValidationFailure(string Kind, string Engine, string EngineVersion, string Status, string Error);
+internal sealed record ValidationResult(
+    string Kind, string Engine, string EngineVersion, string FileFormatVersion,
+    string Status, int ErrorCount, bool Truncated, List<SchemaError> Errors);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(ValidatorStatus))]
+[JsonSerializable(typeof(ValidationFailure))]
+[JsonSerializable(typeof(ValidationResult))]
+internal partial class ValidatorJson : JsonSerializerContext
+{
 }
