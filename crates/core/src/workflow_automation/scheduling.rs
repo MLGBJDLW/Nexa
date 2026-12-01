@@ -1112,7 +1112,7 @@ impl Database {
                 });
             }
         }
-        let prepared =
+        let mut prepared =
             prepare_workflow_occurrence_claim(&tx, due_run, cached_scheduled_for, now, options)?;
         match decide_workflow_occurrence_claim(&tx, &prepared, now)? {
             WorkflowOccurrenceClaimDecision::Skip(reason) => {
@@ -1124,6 +1124,7 @@ impl Database {
                     &prepared.due_run.automation,
                     &prepared.occurrence_id,
                     now,
+                    &mut prepared.due_run.prompt,
                 )?;
                 let (run, occurrence) = queue_workflow_occurrence_claim(
                     &tx,

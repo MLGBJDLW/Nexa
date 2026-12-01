@@ -56,10 +56,17 @@ mockIPC(
       }
       if (r.action === 'review')
         return {
+          workbookHash:
+            localStorage.getItem('fixture.workbookHash') ?? 'a'.repeat(64),
           answers: [JSON.parse(localStorage.getItem('fixture.received')!)],
           rows: [{ key: 'A', current: '', status: 'ready' }],
         };
       if (r.action === 'export') {
+        const currentHash =
+          localStorage.getItem('fixture.workbookHash') ?? 'a'.repeat(64);
+        if (r.workbookHash !== currentHash) {
+          throw new Error('FIELD_WORKBOOK_CHANGED');
+        }
         localStorage.setItem('fixture.approved', JSON.stringify(r.keys));
         return 'draft.xlsx';
       }

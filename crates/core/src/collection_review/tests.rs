@@ -144,6 +144,12 @@ fn actual_report_reopens_after_reindex_word_edits_and_withdrawal() {
     let checked = db.check_collection_report(&c, &report).unwrap();
     assert!(checked.claims.is_empty());
     assert_eq!(checked.unavailable, 1);
+    let stale_export = folder.path().join("revoked.docx");
+    let denied = db.register_collection_report(&c, &report, &stale_export, &anchors, || {
+        Ok(fs::write(&stale_export, b"private")?)
+    });
+    assert!(denied.is_err());
+    assert!(!stale_export.exists());
 }
 
 #[test]

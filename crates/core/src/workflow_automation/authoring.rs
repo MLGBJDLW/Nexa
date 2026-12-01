@@ -138,7 +138,7 @@ impl Database {
     ) -> Result<WorkflowAutomationDueRun, CoreError> {
         let conn = self.conn();
         let run = fetch_workflow_run(&conn, run_id)?;
-        let (automation, prompt, origin) =
+        let (automation, mut prompt, origin) =
             if let Some(snapshot) = fetch_run_snapshot(&conn, run_id)? {
                 (
                     snapshot.automation,
@@ -163,17 +163,12 @@ impl Database {
                     WorkflowAutomationOccurrenceOrigin::parse(&raw)?,
                 )
             };
-        if matches!(
-            automation.trigger,
-            WorkflowAutomationTrigger::MaterialBatch { .. }
-        ) {
-            let state = material_batch::inspect(&conn, &automation, chrono::Utc::now(), true)?;
-            if !state.ready || state.changed {
-                return Err(CoreError::Conflict(
-                    "Review changed or missing materials before continuing".into(),
-                ));
-            }
-        }
+        material_batch::append_verified_receipt(
+            &conn,
+            &automation,
+            chrono::Utc::now(),
+            &mut prompt,
+        )?;
         Ok(WorkflowAutomationDueRun {
             automation,
             prompt,

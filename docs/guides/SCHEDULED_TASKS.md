@@ -95,7 +95,9 @@ copy, a recently modified file, an incomplete index or a missing required text
 keeps the batch waiting. The checklist supports 1–12 roles, up to 12 matching
 files per role, 64 MiB per file and 128 MiB across matching files. New inputs
 are inspected without making a model call. At claim time, bytes are verified
-against the index. The workflow uses its existing tool and approval policies.
+against the index. The workflow receives one verified Source-relative path and
+content hash for each role, including matches in subfolders or numbered copies.
+Approval checks the current files again before dispatch.
 
 Each store/period owns one occurrence across retries and restarts. A later
 correction appears as changed material; a second copy of the report does not

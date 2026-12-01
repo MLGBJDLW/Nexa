@@ -111,7 +111,6 @@ pub async fn save_evidence_report(
     state: tauri::State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
-    use std::io::Write;
     use tauri_plugin_dialog::DialogExt;
     let format = match request
         .headers()
@@ -177,10 +176,6 @@ pub async fn save_evidence_report(
         {
             return Err(format!("Choose a .{format} filename."));
         }
-        let mut tmp =
-            tempfile::NamedTempFile::new_in(path.parent().ok_or("Invalid output directory.")?)
-                .map_err(|e| e.to_string())?;
-        tmp.write_all(&bytes).map_err(|e| e.to_string())?;
         let anchors = if tracking.is_some() {
             Some(
                 nexa_core::collection_review::inspect_report(std::io::Cursor::new(&bytes))
@@ -189,19 +184,17 @@ pub async fn save_evidence_report(
         } else {
             None
         };
-        Ok(Some((tmp, path, tracking.zip(anchors))))
+        Ok(Some((bytes, path, tracking.zip(anchors))))
     })
     .await
     .map_err(|e| e.to_string())??;
-    if let Some((tmp, path, tracking)) = saved {
+    if let Some((bytes, path, tracking)) = saved {
         if let Some(((collection, id), anchors)) = tracking {
             state
                 .db_executor
                 .write(move |db| {
                     db.register_collection_report(&collection, &id, &path, &anchors, || {
-                        tmp.persist(&path)
-                            .map_err(|e| nexa_core::error::CoreError::Io(e.error))?;
-                        Ok(())
+                        persist_report_bytes(&path, &bytes)
                     })
                 })
                 .await
@@ -211,17 +204,35 @@ pub async fn save_evidence_report(
                 .db_executor
                 .write(move |db| {
                     nexa_core::extraction_batches::publish_if_current(db, &extraction, || {
-                        tmp.persist(&path)
-                            .map_err(|e| nexa_core::error::CoreError::Io(e.error))?;
-                        Ok(())
+                        persist_report_bytes(&path, &bytes)
                     })
                 })
                 .await
                 .map_err(|e| e.to_string())?;
         } else {
-            tmp.persist(path).map_err(|e| e.to_string())?;
+            tokio::task::spawn_blocking(move || persist_report_bytes(&path, &bytes))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
         }
     }
+    Ok(())
+}
+
+// For tracked exports this runs inside the owner's final revision check.
+// A stale renderer cannot leave private bytes in a destination-side temp file.
+fn persist_report_bytes(
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> Result<(), nexa_core::error::CoreError> {
+    use std::io::Write;
+    let parent = path.parent().ok_or_else(|| {
+        nexa_core::error::CoreError::InvalidInput("Invalid output directory.".into())
+    })?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(bytes)?;
+    tmp.persist(path)
+        .map_err(|e| nexa_core::error::CoreError::Io(e.error))?;
     Ok(())
 }
 

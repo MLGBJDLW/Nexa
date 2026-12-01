@@ -25,6 +25,7 @@ export type FieldAnswer = {
   unresolved?: boolean;
 };
 type Review = {
+  workbookHash: string;
   answers: {
     key: string;
     value: string;
@@ -111,7 +112,13 @@ function FieldWorkbookDialog({
     try {
       await f();
     } catch (e) {
-      setError(String(e));
+      if (String(e).includes('FIELD_WORKBOOK_CHANGED')) {
+        setReview(undefined);
+        setApproved([]);
+        setError(t('fieldDesk.reviewChangedWorkbook'));
+      } else {
+        setError(String(e));
+      }
     } finally {
       lock.current = false;
       setBusy(false);
@@ -383,6 +390,7 @@ function FieldWorkbookDialog({
                           action: 'export',
                           id: order,
                           keys: approved,
+                          workbookHash: review.workbookHash,
                         });
                         if (draft) setMessage(draft);
                       })

@@ -1,6 +1,7 @@
 """Inspect or fill blank cells in an XLSX by a unique business key."""
+import hashlib
+import io
 import json
-import os
 import posixpath
 import sys
 import zipfile
@@ -112,9 +113,15 @@ def request_calculation(workbook):
 
 
 def process(source, request, output=None):
-    if os.path.getsize(source) > 32 * 1024 * 1024:
+    limit = 32 * 1024 * 1024
+    with open(source, "rb") as stream:
+        snapshot = stream.read(limit + 1)
+    if len(snapshot) > limit:
         raise ValueError("Workbook exceeds 32 MiB")
-    with zipfile.ZipFile(source) as book:
+    workbook_hash = hashlib.sha256(snapshot).hexdigest()
+    if output and request.get("workbookHash") != workbook_hash:
+        raise ValueError("FIELD_WORKBOOK_CHANGED: Review the changed workbook before exporting.")
+    with zipfile.ZipFile(io.BytesIO(snapshot)) as book:
         entries = book.infolist()
         if len(entries) > 8192 or sum(part.file_size for part in entries) > 96 * 1024 * 1024:
             raise ValueError("Workbook is too large to inspect")
@@ -232,7 +239,7 @@ def process(source, request, output=None):
                     else:
                         data = book.read(entry)
                     result.writestr(entry, data)
-        return {"review": review, "changed": changes}
+        return {"review": review, "changed": changes, "workbookHash": workbook_hash}
 
 
 if __name__ == "__main__":

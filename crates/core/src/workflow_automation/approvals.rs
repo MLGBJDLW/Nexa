@@ -303,9 +303,17 @@ impl Database {
         let occurrence = matches!(decision, WorkflowApprovalDecision::Approve)
             .then(|| fetch_workflow_occurrence(&tx, &pending.occurrence_id))
             .transpose()?;
-        let compiled_prompt = fetch_run_snapshot(&tx, run_id)?
+        let mut compiled_prompt = fetch_run_snapshot(&tx, run_id)?
             .map(|snapshot| snapshot.compiled_prompt)
             .unwrap_or_else(|| automation_prompt(&pending.automation));
+        if matches!(decision, WorkflowApprovalDecision::Approve) {
+            material_batch::append_verified_receipt(
+                &tx,
+                &pending.automation,
+                now,
+                &mut compiled_prompt,
+            )?;
+        }
         tx.commit()?;
         drop(conn);
         match decision {

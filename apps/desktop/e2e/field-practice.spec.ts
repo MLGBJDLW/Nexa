@@ -48,6 +48,17 @@ test('field order is durable offline, then requires explicit review before expor
   });
   await expect(exportButton).toBeDisabled();
   await page.getByRole('checkbox', { name: /SX-212/ }).check();
+  await page.evaluate(() =>
+    localStorage.setItem('fixture.workbookHash', 'b'.repeat(64)),
+  );
+  await exportButton.click();
+  await expect(page.getByRole('alert')).toHaveText(
+    'The workbook changed. Review it again before exporting.',
+  );
+  await expect(exportButton).toHaveCount(0);
+  await page.getByRole('button', { name: 'Review returned answers' }).click();
+  await expect(exportButton).toBeDisabled();
+  await page.getByRole('checkbox', { name: /SX-212/ }).check();
   await exportButton.click();
   await expect(page.getByRole('status')).toHaveText('draft.xlsx');
   expect(

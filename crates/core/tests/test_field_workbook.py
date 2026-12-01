@@ -1,7 +1,10 @@
 """The independent reader verifies the exported file as a real Excel workbook."""
+import hashlib
+import io
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 from xml.etree import ElementTree
 from pathlib import Path
@@ -34,12 +37,54 @@ class FieldWorkbookTest(unittest.TestCase):
     def run_action(self, action, **args):
         return process(self.source, dict(self.args, action=action, **args))
 
+    def export_answers(self, answers, workbook_hash=None):
+        if workbook_hash is None:
+            workbook_hash = self.run_action("review", answers=answers)["workbookHash"]
+        return process(self.source, dict(self.args, action="export", answers=answers,
+                                        workbookHash=workbook_hash), self.draft)
+
+    def test_replacement_with_identical_key_and_blank_target_requires_new_review(self):
+        answers = [{"key": "A", "value": "SX-212"}]
+        reviewed = self.run_action("review", answers=answers)
+        workbook = load_workbook(self.source)
+        workbook["台账"]["C2"] = "Replacement"
+        workbook.save(self.source)
+        replaced = self.source.read_bytes()
+        with self.assertRaisesRegex(ValueError, "FIELD_WORKBOOK_CHANGED"):
+            self.export_answers(answers, reviewed["workbookHash"])
+        self.assertFalse(self.draft.exists())
+        self.assertEqual(self.source.read_bytes(), replaced)
+        self.export_answers(answers)
+        result = load_workbook(self.draft)["台账"]
+        self.assertEqual((result["B2"].value, result["C2"].value), ("SX-212", "Replacement"))
+
+    def test_replacement_after_hashing_uses_the_reviewed_bytes_for_output(self):
+        answers = [{"key": "A", "value": "SX-212"}]
+        reviewed = self.run_action("review", answers=answers)
+        replacement = load_workbook(self.source)
+        replacement["台账"]["C2"] = "Replaced after digest"
+        replacement_bytes = io.BytesIO()
+        replacement.save(replacement_bytes)
+        sha256 = hashlib.sha256
+
+        def replace_after_hashing(snapshot):
+            result = sha256(snapshot)
+            self.source.write_bytes(replacement_bytes.getvalue())
+            return result
+
+        with patch("field_workbook.hashlib.sha256", side_effect=replace_after_hashing):
+            self.export_answers(answers, reviewed["workbookHash"])
+        source = load_workbook(self.source)["台账"]
+        draft = load_workbook(self.draft)["台账"]
+        self.assertEqual((source["B2"].value, source["C2"].value), (None, "Replaced after digest"))
+        self.assertEqual((draft["B2"].value, draft["C2"].value), ("SX-212", "Original"))
+
     def test_reordered_workbook_preserved_and_input_is_literal(self):
         self.assertEqual(self.run_action("gaps")["keys"], ["A", "B"])
         self.create([("C","=42"),("B",None),("A",None)])
         before = self.source.read_bytes()
         answer = [{"key":"A","value":"=not-a-formula"}]
-        result = process(self.source, dict(self.args, action="export", answers=answer), self.draft)
+        result = self.export_answers(answer)
         self.assertEqual(result["changed"], 1)
         wb = load_workbook(self.draft)
         self.assertEqual(wb["台账"]["B4"].value, "=not-a-formula")
@@ -58,7 +103,7 @@ class FieldWorkbookTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_action("gaps")
         with self.assertRaises(ValueError):
-            process(self.source, dict(self.args, action="export", answers=[answers[0]]), self.draft)
+            self.export_answers([answers[0]])
         self.assertFalse(self.draft.exists())
 
     def test_manual_calculation_and_actual_cross_sheet_cached_values(self):
@@ -83,7 +128,7 @@ class FieldWorkbookTest(unittest.TestCase):
                     data = ElementTree.tostring(root, encoding="utf-8")
                 archive.writestr(item,data)
         self.assertEqual(load_workbook(self.source,data_only=True)["他表"]["A1"].value,1)
-        process(self.source,dict(self.args,action="export",answers=[{"key":"B","value":"ABC"}]),self.draft)
+        self.export_answers([{"key": "B", "value": "ABC"}])
         draft=load_workbook(self.draft)
         self.assertEqual(draft.calculation.calcMode,"auto")
         self.assertTrue(draft.calculation.forceFullCalc and draft.calculation.fullCalcOnLoad)
@@ -108,5 +153,5 @@ class FieldWorkbookTest(unittest.TestCase):
         self.assertEqual(self.run_action("gaps")["keys"], ["A", "B"])
         self.assertEqual(load_workbook(self.source, data_only=True)["台账"]["B5"].value, 10)
         answer = [{"key": "A", "value": "read"}]
-        process(self.source, dict(self.args, action="export", answers=answer), self.draft)
+        self.export_answers(answer)
         self.assertIsNone(load_workbook(self.draft, data_only=True)["台账"]["B5"].value)

@@ -83,6 +83,7 @@ pub enum FieldRequest {
     Export {
         id: Uuid,
         keys: Vec<String>,
+        workbook_hash: String,
     },
 }
 
@@ -189,9 +190,18 @@ pub async fn field_workbook_cmd(
             let request = json!({"action":"review","sheet":packet.sheet,
                 "keyColumn":packet.key_column,"fieldColumn":packet.field_column,"answers":cells});
             let checked = run(request).await.map_err(|e| e.to_string())?;
-            Ok(json!({"answers":answers,"rows":checked["review"]}))
+            Ok(
+                json!({"answers":answers,"rows":checked["review"],"workbookHash":checked["workbookHash"]}),
+            )
         }
-        FieldRequest::Export { id, keys } => {
+        FieldRequest::Export {
+            id,
+            keys,
+            workbook_hash,
+        } => {
+            if workbook_hash.len() != 64 || !workbook_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("FIELD_WORKBOOK_CHANGED".into());
+            }
             let (packet, answers) =
                 orders::answers(&state.db, &source, id).map_err(|e| e.to_string())?;
             let selected: Vec<_> = answers
@@ -228,7 +238,7 @@ pub async fn field_workbook_cmd(
                 .into_temp_path();
             let request = json!({"action":"export","sheet":packet.sheet,
                 "keyColumn":packet.key_column,"fieldColumn":packet.field_column,
-                "answers":selected,"output":temp.to_path_buf()});
+                "answers":selected,"workbookHash":workbook_hash,"output":temp.to_path_buf()});
             run(request).await.map_err(|e| e.to_string())?;
             temp.persist_noclobber(&path).map_err(|e| e.to_string())?;
             Ok(json!(path))
