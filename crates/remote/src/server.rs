@@ -544,10 +544,12 @@ async fn boundary(
 
 async fn admitted_request(server: &Arc<RemoteServer>, request: Request, next: Next) -> Response {
     let authenticated_rpc = request.method() == Method::POST && request.uri().path() == "/api/rpc";
-    if authenticated_rpc && server.authenticate(request.headers()).is_none() {
+    let authenticated_post = authenticated_rpc
+        || request.method() == Method::POST && request.uri().path() == "/api/socket-ticket";
+    if authenticated_post && server.authenticate(request.headers()).is_none() {
         return unauthorized();
     }
-    let lane = if request.method() == Method::POST && !authenticated_rpc {
+    let lane = if request.method() == Method::POST && !authenticated_post {
         &server.public_posts
     } else {
         &server.requests
@@ -812,7 +814,13 @@ async fn socket_ticket(State(server): State<Arc<RemoteServer>>, headers: HeaderM
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     tickets.retain(|_, (_, issued)| now.duration_since(*issued) < Duration::from_secs(15));
-    tickets.insert(device.id, (key.clone(), now));
+    if tickets.values().filter(|(id, _)| id == &device.id).count() >= 24 {
+        return failure(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many pending socket tickets",
+        );
+    }
+    tickets.insert(key.clone(), (device.id, now));
     Json(json!({"ticket": key})).into_response()
 }
 
@@ -840,15 +848,11 @@ async fn events(
             .socket_tickets
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let id = tickets
-            .iter()
-            .find(|(_, (saved, issued))| saved == key && issued.elapsed() < Duration::from_secs(15))
-            .map(|(id, _)| id.clone())?;
-        tickets.remove(&id);
-        Some(id)
+        let (id, issued) = tickets.remove(key)?;
+        (issued.elapsed() < Duration::from_secs(15)).then_some(id)
     });
-    let preauthenticated = ticket_device.is_some() || server.authenticate(&headers).is_some();
-    let lane = if preauthenticated {
+    let admitted_device = ticket_device.or_else(|| server.authenticate(&headers).map(|d| d.id));
+    let lane = if admitted_device.is_some() {
         &server.sockets
     } else {
         &server.handshakes
@@ -863,7 +867,7 @@ async fn events(
         .write_buffer_size(0)
         .max_write_buffer_size(2 * 768 * 1024)
         .on_upgrade(move |socket| async move {
-            socket_session(server, socket, permit, preauthenticated).await
+            socket_session(server, socket, permit, admitted_device).await
         })
         .into_response()
 }
@@ -883,7 +887,7 @@ async fn socket_session(
     server: Arc<RemoteServer>,
     mut socket: WebSocket,
     admission: tokio::sync::OwnedSemaphorePermit,
-    preauthenticated: bool,
+    admitted_device: Option<String>,
 ) {
     let first = tokio::time::timeout(Duration::from_secs(5), socket.recv()).await;
     let device = match first {
@@ -898,7 +902,8 @@ async fn socket_session(
             }),
         _ => None,
     };
-    let Some(device) = device else {
+    let Some(device) = device.filter(|d| admitted_device.as_ref().is_none_or(|id| id == &d.id))
+    else {
         let _ = socket
             .send(Message::Close(Some(CloseFrame {
                 code: close_code::POLICY,
@@ -907,7 +912,7 @@ async fn socket_session(
             .await;
         return;
     };
-    let _socket = if preauthenticated {
+    let _socket = if admitted_device.is_some() {
         admission
     } else {
         drop(admission);

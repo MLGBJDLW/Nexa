@@ -317,7 +317,9 @@ pub async fn start(
                                     .collect::<Vec<_>>(),
                             );
                             if !reachable.is_empty() && serving.is_none() {
-                                let Ok(lease) = active_route.try_acquire() else { break };
+                                let Ok(lease) = active_route.try_acquire() else {
+                                    break;
+                                };
                                 serving = Some(lease);
                             }
                             if reachable.is_empty() {
