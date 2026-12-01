@@ -18,11 +18,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
+type ScreenPoint = (i32, i32);
+
 struct StatusAction {
     scale: f64,
     ended: AtomicBool,
     owner: OnceLock<Arc<StatusOwner>>,
-    moved: Mutex<Option<((i32, i32), (i32, i32))>>,
+    moved: Mutex<Option<(ScreenPoint, ScreenPoint)>>,
 }
 
 type UiTask = Box<dyn FnOnce() + Send>;

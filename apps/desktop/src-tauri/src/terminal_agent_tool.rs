@@ -80,8 +80,8 @@ fn clear_terminal_activity(
 impl TerminalAgentTool {
     pub fn new(state: TerminalState) -> Self {
         Self {
+            active_activities: Arc::clone(&state.active_activities),
             state,
-            active_activities: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -470,7 +470,7 @@ enum ShellMarker {
 fn terminal_command_payload(shell_kind: &str, command_id: &str, command: &str) -> Option<String> {
     if matches!(shell_kind, "powershell" | "pwsh") {
         return Some(format!(
-            "[Console]::Write(\"`e]633;B;{command_id}`a\");\r\n& {{\r\n{command}\r\n}}\r\n$nexaSucceeded=$?; $nexaExit=if ($nexaSucceeded) {{ 0 }} elseif ($null -ne $global:LASTEXITCODE -and $global:LASTEXITCODE -ne 0) {{ $global:LASTEXITCODE }} else {{ 1 }}; [Console]::Write(\"`e]633;D;$nexaExit`a\")\r"
+            "$nexaExit=130; try {{ [Console]::Write(\"$([char]27)]633;B;{command_id}`a\");\r\n& {{\r\n{command}\r\n}}\r\n$nexaSucceeded=$?; $nexaExit=if ($nexaSucceeded) {{ 0 }} elseif ($null -ne $global:LASTEXITCODE -and $global:LASTEXITCODE -ne 0) {{ $global:LASTEXITCODE }} else {{ 1 }} }} finally {{ [Console]::Write(\"$([char]27)]633;D;$nexaExit`a\") }}\r"
         ));
     }
     if matches!(shell_kind, "bash" | "wsl" | "zsh" | "sh" | "dash") {
@@ -582,6 +582,7 @@ fn spawn_terminal_activity_watcher(
     tokio::spawn(async move {
         let mut command_started = false;
         let mut marker_buffer = String::new();
+        let mut cancelled_at = None;
         loop {
             tokio::time::sleep(POLL_INTERVAL).await;
             match runtime.get(&activity_id) {
@@ -589,26 +590,35 @@ fn spawn_terminal_activity_watcher(
                     clear_terminal_activity(&active_activities, &session_id, &activity_id);
                     return;
                 }
-                Some(record)
-                    if record.state.is_terminal() && record.state != ActivityState::Cancelled =>
-                {
+                Some(record) if record.state == ActivityState::Cancelled => {
+                    let since = cancelled_at.get_or_insert_with(tokio::time::Instant::now);
+                    if since.elapsed() >= Duration::from_secs(3) {
+                        // A program can ignore Ctrl+C. Leave its PTY open for the user,
+                        // but do not route a new agent command into an unconfirmed shell.
+                        let _ = state.bind_session(&session_id, None);
+                        clear_terminal_activity(&active_activities, &session_id, &activity_id);
+                        return;
+                    }
+                }
+                Some(record) if record.state.is_terminal() => {
                     clear_terminal_activity(&active_activities, &session_id, &activity_id);
                     return;
                 }
                 Some(_) => {}
             }
-            let snapshot = match state.snapshot_session(&session_id, MAX_OUTPUT_CHARS) {
-                Ok(snapshot) => snapshot,
-                Err(error) => {
-                    let _ = runtime.transition(
-                        &activity_id,
-                        ActivityState::Orphaned,
-                        serde_json::json!({ "reason": error }),
-                    );
-                    clear_terminal_activity(&active_activities, &session_id, &activity_id);
-                    return;
-                }
-            };
+            let snapshot =
+                match state.snapshot_session_since(&session_id, MAX_OUTPUT_CHARS, output_cursor) {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        let _ = runtime.transition(
+                            &activity_id,
+                            ActivityState::Orphaned,
+                            serde_json::json!({ "reason": error }),
+                        );
+                        clear_terminal_activity(&active_activities, &session_id, &activity_id);
+                        return;
+                    }
+                };
             if snapshot.output_end <= output_cursor {
                 continue;
             }
@@ -669,6 +679,10 @@ fn spawn_terminal_activity_watcher(
                         );
                     }
                     ShellMarker::PromptReady => {
+                        if cancelled_at.is_some() {
+                            clear_terminal_activity(&active_activities, &session_id, &activity_id);
+                            return;
+                        }
                         let _ = runtime.append(
                             &activity_id,
                             ActivityEventKind::PromptDetected,

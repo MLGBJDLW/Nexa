@@ -31,6 +31,7 @@ mod native_smoke;
 pub struct TerminalState {
     sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
     active_by_conversation: Arc<Mutex<HashMap<String, String>>>,
+    pub(crate) active_activities: Arc<Mutex<HashMap<String, String>>>,
 }
 
 struct TerminalSession {
@@ -51,6 +52,7 @@ struct TerminalSession {
 #[derive(Default)]
 struct TerminalOutputBuffer {
     text: String,
+    chars: usize,
     start_cursor: u64,
 }
 
@@ -661,6 +663,15 @@ impl TerminalState {
         session_id: &str,
         max_chars: usize,
     ) -> Result<TerminalSessionSnapshot, String> {
+        self.snapshot_session_since(session_id, max_chars, 0)
+    }
+
+    pub(crate) fn snapshot_session_since(
+        &self,
+        session_id: &str,
+        max_chars: usize,
+        cursor: u64,
+    ) -> Result<TerminalSessionSnapshot, String> {
         let (info, output) = {
             let sessions = self
                 .sessions
@@ -675,7 +686,11 @@ impl TerminalState {
             .lock()
             .map_err(|_| "terminal output buffer is unavailable".to_string())?;
         let max_chars = max_chars.clamp(1, MAX_TERMINAL_OUTPUT_CHARS);
-        let tail_start = terminal_output_tail_start(&output.text, max_chars);
+        let after = usize::try_from(cursor.saturating_sub(output.start_cursor))
+            .unwrap_or(usize::MAX)
+            .min(output.text.len());
+        let after = output.text.ceil_char_boundary(after);
+        let tail_start = after + terminal_output_tail_start(&output.text[after..], max_chars);
         Ok(TerminalSessionSnapshot {
             session: info,
             output: output.text[tail_start..].to_string(),
@@ -744,13 +759,15 @@ const TERMINAL_COMPACTION_SLACK: usize = 32 * 1024;
 
 fn append_terminal_output(output: &mut TerminalOutputBuffer, data: &str) {
     output.text.push_str(data);
+    output.chars += data.chars().count();
     // Snapshots always expose at most the configured tail. Amortize the
     // backing string compaction across several PTY reads.
-    if output.text.len() <= MAX_TERMINAL_OUTPUT_CHARS + TERMINAL_COMPACTION_SLACK {
+    if output.chars <= MAX_TERMINAL_OUTPUT_CHARS + TERMINAL_COMPACTION_SLACK {
         return;
     }
     let start = terminal_output_tail_start(&output.text, MAX_TERMINAL_OUTPUT_CHARS);
     output.text.drain(..start);
+    output.chars = MAX_TERMINAL_OUTPUT_CHARS;
     output.start_cursor = output.start_cursor.saturating_add(start as u64);
 }
 
@@ -760,11 +777,17 @@ fn terminal_output_tail(output: &str, max_chars: usize) -> String {
 }
 
 fn terminal_output_tail_start(output: &str, max_chars: usize) -> usize {
-    let mut start = output.len().saturating_sub(max_chars);
-    while start < output.len() && !output.is_char_boundary(start) {
-        start += 1;
+    if output.len() <= max_chars {
+        return 0;
     }
-    start
+    if max_chars == 0 {
+        return output.len();
+    }
+    output
+        .char_indices()
+        .rev()
+        .nth(max_chars - 1)
+        .map_or(0, |(index, _)| index)
 }
 
 fn terminal_stop_succeeded(error: &std::io::Error) -> bool {
@@ -973,7 +996,7 @@ mod tests {
 
     #[test]
     fn terminal_output_tail_preserves_utf8_boundaries() {
-        assert_eq!(terminal_output_tail("abc终端", 4), "端");
+        assert_eq!(terminal_output_tail("abc终端", 4), "bc终端");
         assert_eq!(terminal_output_tail("abc", 20), "abc");
     }
 
