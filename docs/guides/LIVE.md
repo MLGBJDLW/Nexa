@@ -49,19 +49,27 @@ existing segmented-file path; their final-only delivery is shown in Settings.
 
 ## Voice conversation in Chat
 
-Open **Voice conversation** in the chat composer on desktop or a paired phone.
-Choose a saved voice connection and model, then start the call. Replies play
-automatically. Speak during playback to interrupt. The current chat handles
-tool requests and background work using its selected agent, workspace and
-approval settings. You can review approvals and follow the work in the chat
-while the microphone stays open. With a vision-capable voice model, you can
-also select a camera or screen for the call. Ending the call stops capture and
-playback. The transcript stays in the chat.
+On the desktop, go to **Settings → Providers → Duplex voice models**. Choose a
+voice connection and model, then save them as your default. Add a provider API
+key here if needed. A paired phone uses the desktop's default.
 
-On desktop, **Settings → Providers** groups **Duplex voice models** below
-**Text to Speech** and **Speech to Text**. Expand the section to choose a saved
-connection or add a provider key. **Use saved API key** opens Chat with the
-chosen model. The microphone turns on when you start the call.
+In Chat, select **Start voice chat** once to call with the saved settings. If
+your device asks for microphone access, allow it and wait for the call to
+connect. For a model that supports visual input, you can optionally select a
+camera or screen before starting each call.
+
+Replies play automatically. Speak during a reply to interrupt. **Mute
+microphone** pauses your microphone input while the call stays connected and
+replies can still play. Select **Unmute microphone** to speak again. You can
+review tool approvals and follow background work in the same chat, using its
+selected agent and workspace.
+
+Select **End voice chat** to hang up. Nexa stops the microphone, playback, and
+any visual sharing. The chat shows **Voice chat ended** and keeps the transcript
+from the last call. Select **Start voice chat again** to call with the same
+settings. If the phone loses its connection to the desktop, reconnect it before
+calling again. If the saved provider connection or model is unavailable, choose
+an available connection and model in desktop Settings and save the new default.
 
 ## Start a Live session
 

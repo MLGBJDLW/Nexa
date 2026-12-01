@@ -1,8 +1,15 @@
 import { encodeLiveAudio, type LiveEvent, type LiveTransport } from '../live/liveTransport';
+import type { DuplexSelection } from '../live/duplexPreference';
 import { RemoteClient, RemoteNetworkError } from './remoteClient';
 export function remoteLiveTransport(client: Pick<RemoteClient, 'models' | 'paired' | 'state' | 'rpc' | 'audio' | 'recoverAudio' | 'subscribe' | 'subscribeConnection'>): LiveTransport {
+  const readDuplexPreference = () => client.rpc<DuplexSelection | null>('live.duplexPreference');
   return {
     preferenceKey: `remote:${client.paired.manifest.serverId}`,
+    get duplexPreference() {
+      return client.paired.manifest.capabilities?.includes('chat-duplex-default-v1')
+        ? readDuplexPreference
+        : undefined;
+    },
     audioWindow: 16,
     recoverAudio: () => client.recoverAudio(),
     connections: () => client.rpc('live.connections'),

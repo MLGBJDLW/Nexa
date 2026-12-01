@@ -443,7 +443,7 @@ export class RemoteClient {
   }
   async rpc<T>(method: string, params?: unknown): Promise<T> {
     const retryable =
-      /^(connections\.list|models\.list|chat\.(list|read|message|attachment|resume|start|stop)|live\.(connections|snapshot|list|load|stop)|voice\.snapshot|interactions\.list|approvals\.list|connection\.certificate)$/.test(
+      /^(connections\.list|models\.list|chat\.(list|read|message|attachment|resume|start|stop)|live\.(connections|duplexPreference|snapshot|list|load|stop)|voice\.snapshot|interactions\.list|approvals\.list|connection\.certificate)$/.test(
         method,
       );
     for (let attempt = 0; attempt < (retryable ? 2 : 1); attempt++) {

@@ -474,6 +474,13 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
       });
     void refresh();
     const unsubscribe = client.subscribe(event => {
+      if (
+        (event.event === 'live:duplex-preference-changed' || event.event === 'connections:changed' ||
+          event.event === 'connection:resync') &&
+        client.paired.manifest.capabilities?.includes('chat-duplex-v1')
+      ) {
+        window.dispatchEvent(new Event('nexa:duplex-preference-changed'));
+      }
       if (event.event === 'connections:changed') { setCatalogRevision(value=>value+1); void refresh(); }
       if (event.event === 'conversations:changed') {
         listGeneration.current++; archiveGeneration.current++; setArchived([]); setArchivedCursor(null);
@@ -1548,6 +1555,11 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
         {followups && <div className="remote-followups" data-testid="followup-suggestions" aria-label={t('chat.followupSuggestions')}>{followups.items.map(item => <button key={item.prompt} type="button" title={item.prompt} onClick={() => { setDraft(item.prompt); draftRef.current = item.prompt; followOutput.current = true; void send(item.prompt); }}>{item.label}<ArrowUp size={13}/></button>)}</div>}
         {liveTransport && !archivePreview && client.paired.manifest.capabilities?.includes('chat-duplex-v1') &&
           <ChatDuplexControl transport={liveTransport} conversationId={conversationId || null}
+            setupHint={client.paired.manifest.capabilities?.includes('chat-duplex-default-v1')
+              ? t('remote.duplexSetupOnComputer', {
+                  settingsPath: [t('settings.title'), t('settings.aiProviders'), t('live.duplexModels')].join(' → '),
+                })
+              : t('remote.duplexUpdateComputer')}
             ensureConversation={ensureDuplexConversation} onDelegate={delegateVoice} disabled={dictating || sending}
             onActiveChange={setDuplexActive} onFinish={id => { if (id === selectedConversation.current) refreshRef.current(); }}/>}
         <div className="flex min-w-0 items-start">

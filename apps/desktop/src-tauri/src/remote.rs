@@ -65,6 +65,11 @@ pub struct RemoteStatus {
 }
 
 impl RemoteState {
+    pub fn publish_duplex_preference_changed(&self) {
+        if let Ok(server) = self.server() {
+            server.publish(None, "live:duplex-preference-changed", json!({}));
+        }
+    }
     pub fn publish_voice(&self, owner: &str, event: &Value) {
         if let Ok(server) = self.server() {
             server.publish(Some(owner), "voice:event", event.clone());
@@ -595,6 +600,7 @@ impl RemoteHost for DesktopHost {
             "chat-delete-archived-v1".into(),
             "chat-steering-v1".into(),
             "chat-duplex-v1".into(),
+            "chat-duplex-default-v1".into(),
         ]
     }
     async fn execute(&self, owner: &str, command: RemoteCommand) -> Result<Value, String> {
@@ -850,6 +856,7 @@ impl RemoteHost for DesktopHost {
                 Ok(Value::Null)
             }
             LiveConnections => value(live::connections(app).await?),
+            LiveDuplexPreference => value(live::duplex_preference(app).await?),
             LiveStart { request } => {
                 let request = serde_json::from_value(request).map_err(|e| e.to_string())?;
                 value(live::start(app, owner, request).await?)

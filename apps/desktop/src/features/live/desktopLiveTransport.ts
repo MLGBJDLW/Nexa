@@ -1,12 +1,22 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { LiveEvent, LiveTransport } from './liveTransport';
+import { legacyDuplexPreference, type DuplexSelection } from './duplexPreference';
 import { cachedModelChoices } from '../models/modelChoices';
+
+let checkedLegacyPreference = false;
+export async function readDesktopDuplexPreference(): Promise<DuplexSelection | null> {
+  const legacy = checkedLegacyPreference ? null : legacyDuplexPreference('desktop');
+  const selection = await invoke<DuplexSelection | null>('live_duplex_preference_cmd', { legacy });
+  checkedLegacyPreference = true;
+  return selection;
+}
 
 export const desktopLiveTransport: LiveTransport = {
   preferenceKey: 'desktop',
   nativeScreenCapture: true,
   connections: () => invoke('live_connections_cmd'),
+  duplexPreference: readDesktopDuplexPreference,
   models: cachedModelChoices(connectionId => invoke('model_choices_cmd', { connectionId })),
   start: request => invoke('start_live_cmd', { request }),
   snapshot: sessionId => invoke('live_snapshot_cmd', { sessionId }),
@@ -20,3 +30,8 @@ export const desktopLiveTransport: LiveTransport = {
   load: sessionId => invoke('load_live_record_cmd', { sessionId }),
   subscribe: listener => listen<LiveEvent>('live:event', event => listener(event.payload)),
 };
+
+export async function saveDuplexPreference(selection: DuplexSelection) {
+  await invoke('save_live_duplex_preference_cmd', { selection });
+  window.dispatchEvent(new Event('nexa:duplex-preference-changed'));
+}

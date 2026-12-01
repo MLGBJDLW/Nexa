@@ -2,7 +2,8 @@ import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { SettingsSurfaceContext } from '../../features/settings/packageSettingsSurfaces';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { DuplexModelSetup, duplexProviders } from '../../features/live/DuplexModelSetup';
-import { desktopLiveTransport } from '../../features/live/desktopLiveTransport';
+import { desktopLiveTransport, saveDuplexPreference } from '../../features/live/desktopLiveTransport';
+import { acceptsDuplexSelection, defaultDuplexSelection, readDuplexPreference, type DuplexSelection } from '../../features/live/duplexPreference';
 import type { LiveConnection, LiveProtocol } from '../../features/live/liveTransport';
 import {
   AudioLines,
@@ -112,10 +113,16 @@ export function ProvidersSettingsTab({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const sourceChatId = useLocation().state?.duplexChatId;
+  const routeState = useLocation().state;
   const requestedDuplex = params.get('duplex');
   const openedPreset = useRef<string | null>(null);
   const [liveConnections, setLiveConnections] = useState<LiveConnection[]>([]);
+  const [voicePreference, setVoicePreference] = useState<DuplexSelection | null>(null);
+  const [voiceProviderInSetup, setVoiceProviderInSetup] = useState<LiveProtocol>();
+  const [voiceSaving, setVoiceSaving] = useState(false);
+  const [voiceSaved, setVoiceSaved] = useState(false);
+  const [voiceSaveError, setVoiceSaveError] = useState('');
+  const [lookupRevision, setLookupRevision] = useState(0);
   const [liveLookup, setLiveLookup] = useState({ loading: true, error: '' });
   const agentRegistry = useExternalAgentRegistry();
   const [providerQuery, setProviderQuery] = useState('');
@@ -168,6 +175,8 @@ export function ProvidersSettingsTab({
   function configureDuplex(protocol: LiveProtocol) {
     const preset = PROVIDER_PRESETS.find(item => item.id === duplexProviders[protocol].preset);
     if (!preset) return;
+    setVoiceProviderInSetup(protocol);
+    setVoiceSaved(false);
     onEditingConfigChange(undefined);
     onSelectedPresetChange(preset);
     onProviderViewChange('form');
@@ -182,11 +191,35 @@ export function ProvidersSettingsTab({
     if (providerView !== 'list' || connectionKind !== 'api') return;
     let active = true;
     setLiveLookup({ loading: true, error: '' });
-    void desktopLiveTransport.connections().then(items => {
-      if (active) { setLiveConnections(items ?? []); setLiveLookup({ loading: false, error: '' }); }
+    void Promise.all([desktopLiveTransport.connections(), readDuplexPreference(desktopLiveTransport)]).then(([items, saved]) => {
+      if (active) {
+        setLiveConnections(items ?? []);
+        setVoicePreference(saved);
+        setLiveLookup({ loading: false, error: '' });
+      }
     }).catch(error => { if (active) setLiveLookup({ loading: false, error: String(error) }); });
     return () => { active = false; };
-  }, [providerView, connectionKind, registryRefreshToken]);
+  }, [providerView, connectionKind, registryRefreshToken, lookupRevision]);
+  async function saveVoice(selection: DuplexSelection) {
+    setVoiceSaving(true);
+    setVoiceSaved(false);
+    setVoiceSaveError('');
+    try {
+      await saveDuplexPreference(selection);
+      setVoicePreference(selection);
+      setVoiceProviderInSetup(undefined);
+      setVoiceSaved(true);
+      if (routeState && Object.prototype.hasOwnProperty.call(routeState, 'duplexChatId')) {
+        const id = routeState.duplexChatId;
+        navigate(typeof id === 'string' && id ? `/chat/${encodeURIComponent(id)}` : '/chat');
+      }
+    } catch (error) {
+      setVoiceSaveError(String(error));
+    } finally {
+      setVoiceSaving(false);
+    }
+  }
+  const unavailablePreference = voicePreference && !acceptsDuplexSelection(liveConnections, voicePreference);
   const configuredPresetIds = useMemo(() => new Set(
     agentConfigs
       .map((config) => findProviderPreset({
@@ -534,9 +567,14 @@ export function ProvidersSettingsTab({
                   localRuntimeReady={localSpeechRuntimeReady}
                 />
               </>}
-              <DuplexModelSetup collapsible connections={liveConnections} disabled={liveLookup.loading}
-                error={liveLookup.error} onConfigure={configureDuplex}
-                onUse={duplex => navigate(typeof sourceChatId === 'string' && sourceChatId ? `/chat/${encodeURIComponent(sourceChatId)}` : '/chat', { state: { duplex } })} />
+              <DuplexModelSetup initiallyExpanded={requestedDuplex === 'setup' || Boolean(voiceProviderInSetup)} initialProtocol={voiceProviderInSetup} connections={liveConnections}
+                disabled={liveLookup.loading || Boolean(liveLookup.error) || voiceSaving}
+                selection={voicePreference ?? defaultDuplexSelection(liveConnections) ?? undefined}
+                error={voiceSaveError || liveLookup.error || (!liveLookup.loading && unavailablePreference ? t('live.duplexUnavailable') : '')}
+                savedNotice={voiceSaved ? t('live.duplexSaved') : undefined}
+                onUse={saveVoice} onConfigure={configureDuplex}
+                onEdit={() => { setVoiceSaved(false); setVoiceSaveError(''); }} />
+              {liveLookup.error && <Button variant="secondary" onClick={() => setLookupRevision(value => value + 1)}>{t('common.retry')}</Button>}
             </div>
           )}
 

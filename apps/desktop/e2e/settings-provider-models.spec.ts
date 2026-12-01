@@ -784,6 +784,16 @@ test.beforeEach(async ({ page }) => {
           };
           return clone(appearanceRegistry);
         }
+        case "live_connections_cmd":
+          return JSON.parse(sessionStorage.getItem("nexa-e2e-voice-connections") ?? "[]");
+        case "live_duplex_preference_cmd":
+          if (_args.legacy && !sessionStorage.getItem("nexa-e2e-voice-preference")) {
+            sessionStorage.setItem("nexa-e2e-voice-preference", JSON.stringify(_args.legacy));
+          }
+          return JSON.parse(sessionStorage.getItem("nexa-e2e-voice-preference") ?? "null");
+        case "save_live_duplex_preference_cmd":
+          sessionStorage.setItem("nexa-e2e-voice-preference", JSON.stringify(_args.selection));
+          return null;
         case "list_agent_configs_cmd":
           if (localStorage.getItem('nexa-e2e-decision-connection')) return [{
             ...clone(anthropicConfig), provider: 'openrouter', name: 'My router', apiKey: 'router-chat-fixture', baseUrl: 'https://openrouter.ai/api/v1',
@@ -2560,8 +2570,11 @@ test("settings keeps local and cloud speech engines in one provider category", a
   await selectControl(duplex.getByLabel("Voice provider"), "geminiLive");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect(toggle).toContainText("Gemini Live");
+  await expect(toggle).toContainText("Choose an available voice connection and model in Settings.");
   await toggle.press("Enter");
+  await expect(duplex.getByLabel("Voice provider")).toHaveAttribute("data-value", "geminiLive");
+  await duplex.getByRole("button", { name: "Add an API key" }).click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(duplex.getByLabel("Voice provider")).toHaveAttribute("data-value", "geminiLive");
   const localTts = speechCategory.getByTestId("text-to-speech-settings-panel");
   await localTts.locator("button").first().click();
@@ -2572,6 +2585,55 @@ test("settings keeps local and cloud speech engines in one provider category", a
   await localStt.locator("button").first().click();
   await selectControl(localStt.getByTestId("stt-provider-select"), "sherpa-zipformer");
   await expect(localStt.getByTestId("stt-sherpa-executable")).toHaveValue("sherpa-onnx");
+});
+
+test("desktop startup imports an existing native voice model before the user opens chat or voice settings", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { isTauri: true });
+    localStorage.setItem("nexa.live.setup:desktop", JSON.stringify({
+      connectionId: "saved-voice", protocol: "openAiRealtime", nativeModel: "gpt-realtime-2.1", voiceConversation: true,
+    }));
+  });
+  await page.goto("/settings?tab=appearance", { waitUntil: "domcontentloaded" });
+  await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem("nexa-e2e-voice-preference") ?? "null"))).toEqual({
+    connectionId: "saved-voice", protocol: "openAiRealtime", model: "gpt-realtime-2.1",
+  });
+});
+
+test("duplex settings save the selected connection and model across reloads and flag a removed connection", async ({ page }) => {
+  const openai = {
+    id: "openai", name: "Primary OpenAI", model: "chat", isDefault: true, voiceConversation: true,
+    nativeProtocols: ["openAiRealtime"], duplexModels: { openAiRealtime: ["gpt-realtime-2.1"] },
+  };
+  const qwen = {
+    id: "qwen", name: "My Qwen", model: "text", isDefault: false, voiceConversation: true,
+    nativeProtocols: ["qwenRealtime"], duplexModels: { qwenRealtime: ["qwen3.5-omni-flash-realtime", "qwen3.5-omni-plus-realtime"] },
+  };
+  await page.goto("/settings");
+  await page.evaluate(items => sessionStorage.setItem("nexa-e2e-voice-connections", JSON.stringify(items)), [openai, qwen]);
+  await page.goto("/settings?tab=providers&duplex=setup");
+  const panel = page.getByTestId("duplex-settings-panel");
+  const summary = panel.getByRole("button", { name: /Duplex voice models/ });
+  const provider = panel.getByLabel("Voice provider");
+  await expect(provider).toHaveAttribute("data-value", "openAiRealtime");
+  await selectControl(provider, "qwenRealtime");
+  await selectControl(panel.getByLabel("Live model"), "qwen3.5-omni-plus-realtime");
+  await expect(summary).toContainText("OpenAI Realtime");
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(panel.getByRole("status")).toHaveText("Voice settings saved");
+  await expect(summary).toContainText("Qwen Omni Realtime · qwen3.5-omni-plus-realtime");
+  await expect(page).toHaveURL(/\/settings\?/);
+  await page.reload();
+  await expect(provider).toHaveAttribute("data-value", "qwenRealtime");
+  await expect(panel.getByLabel("Saved API connection")).toHaveAttribute("data-value", "qwen");
+  await expect(panel.getByLabel("Live model")).toHaveAttribute("data-value", "qwen3.5-omni-plus-realtime");
+  await page.evaluate(item => sessionStorage.setItem("nexa-e2e-voice-connections", JSON.stringify([item])), openai);
+  await page.reload();
+  await expect(panel.getByRole("alert")).toHaveText("Choose an available voice connection and model in Settings.");
+  await expect(summary).toContainText("Choose an available voice connection and model in Settings.");
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("nexa-e2e-voice-preference") ?? "null"))).toEqual({
+    connectionId: "qwen", protocol: "qwenRealtime", model: "qwen3.5-omni-plus-realtime",
+  });
 });
 
 test("media settings expose truthful policies and keep microphone controls with voice input", async ({ page }) => {

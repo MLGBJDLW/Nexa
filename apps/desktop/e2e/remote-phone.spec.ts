@@ -24,6 +24,8 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
   let audio = 0;
   let frames = 0;
   let starts = 0;
+  const desktopVoice = { connectionId: 'voice-openai', protocol: 'openAiRealtime', model: 'gpt-realtime-2.1' };
+  let duplexPreference: typeof desktopVoice | null = desktopVoice;
   let stopped = 0;
   let sockets = 0;
   let uncertainStart = false;
@@ -309,6 +311,10 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
         case "chat.steer":
           actions.push({ method, params });
           break;
+        case "live.duplexPreference":
+          actions.push({ method, params });
+          value = duplexPreference;
+          break;
         case "live.connections":
           value = [
             {
@@ -320,6 +326,16 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
               voiceConversation: true,
               vision: "supported",
             },
+            ...(manifest.capabilities.includes('chat-duplex-default-v1') ? [{
+              id: desktopVoice.connectionId,
+              name: 'Computer voice account',
+              model: 'text-model',
+              isDefault: false,
+              nativeProtocols: [desktopVoice.protocol],
+              duplexModels: { [desktopVoice.protocol]: [desktopVoice.model] },
+              voiceConversation: true,
+              vision: 'supported',
+            }] : []),
           ];
           break;
         case "live.list":
@@ -330,6 +346,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
         case "live.start":
           actions.push({ method, params });
           starts++;
+          live.phase = 'listening';
           value = live;
           break;
         case "live.snapshot":
@@ -440,7 +457,16 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       );
   };
   return {
-    enableDuplex: () => { manifest.capabilities.push('chat-duplex-v1', 'chat-steering-v1'); },
+    enableDuplex: (defaults: 'saved' | 'removed' | 'unset' | 'legacy' = 'saved') => {
+      manifest.capabilities.push('chat-duplex-v1', 'chat-steering-v1');
+      if (defaults !== 'legacy') manifest.capabilities.push('chat-duplex-default-v1');
+      if (defaults === 'unset') duplexPreference = null;
+      else duplexPreference = defaults === 'removed' ? { ...desktopVoice, connectionId: 'removed-connection' } : desktopVoice;
+    },
+    restoreDuplexDefault: (notify = false) => {
+      duplexPreference = desktopVoice;
+      if (notify) socket?.send(JSON.stringify({ event: 'live:duplex-preference-changed', payload: {} }));
+    },
     enableScreen: () => { manifest.capabilities.push('screen-view-v2'); },
     liveEvent: (event: Record<string, unknown>) => {
       socket?.send(JSON.stringify({event:'live:event',payload:{...event,sessionId:live.id,sequence:++live.sequence}}));
@@ -1062,14 +1088,19 @@ test("paired chat plays native voice, delegates work and interrupts without endi
   await context.grantPermissions(['microphone']);
   const app = await fixture(page);
   app.enableDuplex();
+  await page.addInitScript(() => {
+    localStorage.setItem('nexa.chat.duplex:remote:desktop-1', JSON.stringify({
+      connectionId: 'qwen', protocol: 'qwenRealtime', model: 'qwen3.5-omni-flash-realtime',
+    }));
+  });
   await page.goto('/phone.html#pair=123456&server=desktop-1');
   const draft = page.getByLabel('Message', { exact: true });
   await draft.fill('Unsent notes');
   const control = page.getByTestId('chat-duplex-control');
-  await control.getByRole('button', {name:'Voice conversation',exact:true}).click();
   await control.getByRole('button', {name: 'Start voice chat', exact: true}).click();
   await expect.poll(() => app.counts().audio).toBeGreaterThan(1);
   expect(app.counts().actions.find(item => item.method === 'live.start').params.request).toMatchObject({
+    connectionId: 'voice-openai', protocol: 'openAiRealtime', nativeModel: 'gpt-realtime-2.1',
     voiceConversation: true, chatTools: true, conversationId: 'chat-1', images: false, microphone: true,
   });
   const pending = [{id: 'tool-1', prompt: 'Prepare the report'}];
@@ -1093,28 +1124,143 @@ test("paired chat plays native voice, delegates work and interrupts without endi
   await expect(page.getByText('Speaking', {exact:true})).toBeVisible();
   app.liveEvent({type:'playbackInterrupted'});
   await expect(page.getByText('Speaking', {exact:true})).toHaveCount(0);
+  await expect.poll(() => app.counts().actions.filter(action =>
+    action.method === 'live.truncatePlayback' && action.params.itemId === 'reply-1',
+  )).toHaveLength(1);
   const data = Buffer.alloc(96_000).toString('base64');
   for (let i = 0; i < 25; i++) app.liveEvent({type:'outputAudio',itemId:'long-reply',contentIndex:0,data});
   await expect(page.getByRole('status').filter({hasText:'Playback stopped partway'})).toBeVisible();
-  await expect.poll(() => app.counts().actions.filter(action => action.method === 'live.truncatePlayback')).toHaveLength(1);
-  expect(app.counts().actions.find(action => action.method === 'live.truncatePlayback').params).toMatchObject({itemId:'long-reply',contentIndex:0,playbackOverrun:true});
+  const overruns = () => app.counts().actions.filter(action =>
+    action.method === 'live.truncatePlayback' && action.params.playbackOverrun,
+  );
+  await expect.poll(overruns).toHaveLength(1);
+  expect(overruns()[0].params).toMatchObject({ itemId: 'long-reply', contentIndex: 0 });
   app.liveEvent({type:'outputAudio',itemId:'next-reply',contentIndex:0,data});
   await expect(page.getByText('Speaking', {exact:true})).toBeVisible();
   const sent = app.counts().audio;
   await expect.poll(() => app.counts().audio).toBeGreaterThan(sent + 1);
   await control.getByRole('button', {name: 'End voice chat', exact: true}).click();
+  await expect(control.getByText('Voice chat ended', {exact: true})).toBeVisible();
+  await expectDraft(draft, 'Unsent notes');
+  await control.getByRole('button', {name: 'Start voice chat again', exact: true}).click();
+  await expect.poll(() => app.counts().starts).toBe(2);
+  await control.getByRole('button', {name: 'End voice chat', exact: true}).click();
 });
+
+test('paired duplex tells the phone to update an older computer when its cached selection is unavailable', async ({ page }) => {
+  const app = await fixture(page);
+  app.enableDuplex('legacy');
+  await page.addInitScript(() => {
+    localStorage.setItem('nexa.chat.duplex:remote:desktop-1', JSON.stringify({
+      connectionId: 'removed', protocol: 'openAiRealtime', model: 'gpt-realtime-2.1',
+    }));
+  });
+  await page.goto('/phone.html#pair=123456&server=desktop-1');
+  const control = page.getByTestId('chat-duplex-control');
+  await control.getByRole('button', { name: 'Start voice chat', exact: true }).click();
+  await expect(control.getByText(/Update Nexa on the paired computer/)).toBeVisible();
+  expect(app.counts().starts).toBe(0);
+  expect(app.counts().actions.filter(action => action.method === 'live.duplexPreference')).toHaveLength(0);
+});
+
+test('paired duplex explains a removed computer default and retries after Settings is repaired', async ({ page, context }) => {
+  await context.grantPermissions(['microphone']);
+  const app = await fixture(page);
+  app.enableDuplex('removed');
+  await page.goto('/phone.html#pair=123456&server=desktop-1');
+
+  const control = page.getByTestId('chat-duplex-control');
+  const start = control.getByRole('button', { name: 'Start voice chat', exact: true });
+  await start.click();
+  await expect(control.getByText(/On the paired computer, open Settings → AI Providers → /)).toBeVisible();
+  expect(app.counts().starts).toBe(0);
+  expect(app.counts().audio).toBe(0);
+  expect(await page.evaluate(() => (window as any).__remoteTracks.length)).toBe(0);
+
+  app.restoreDuplexDefault();
+  await control.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(control.getByText(/On the paired computer/)).toHaveCount(0);
+  await start.click();
+  await expect.poll(() => app.counts().audio).toBeGreaterThan(0);
+  expect(app.counts().actions.find(action => action.method === 'live.start')?.params.request).toMatchObject({
+    connectionId: 'voice-openai', protocol: 'openAiRealtime', nativeModel: 'gpt-realtime-2.1',
+  });
+  await control.getByRole('button', { name: 'End voice chat', exact: true }).click();
+});
+
+test('paired duplex ignores obsolete phone defaults and updates the next call when the computer saves a voice model', async ({ page, context }) => {
+  await context.grantPermissions(['microphone']);
+  const app = await fixture(page);
+  app.enableDuplex('unset');
+  await page.addInitScript(() => {
+    localStorage.setItem('nexa.chat.duplex:remote:desktop-1', JSON.stringify({
+      connectionId: 'voice-openai', protocol: 'openAiRealtime', model: 'gpt-realtime-2.1',
+    }));
+  });
+  await page.goto('/phone.html#pair=123456&server=desktop-1');
+  const control = page.getByTestId('chat-duplex-control');
+  await control.getByRole('button', { name: 'Start voice chat', exact: true }).click();
+  await expect.poll(() => app.counts().audio).toBeGreaterThan(0);
+  const started = () => app.counts().actions.filter(action => action.method === 'live.start')
+    .map(action => action.params.request.connectionId);
+  const reads = () => app.counts().actions.filter(action => action.method === 'live.duplexPreference').length;
+  expect(started()).toEqual(['qwen']);
+  const previousReads = reads();
+  app.restoreDuplexDefault(true);
+  await expect.poll(reads).toBeGreaterThan(previousReads);
+  expect(app.counts().stopped).toBe(0);
+  await control.getByRole('button', { name: 'End voice chat', exact: true }).click();
+  await control.getByRole('button', { name: 'Start voice chat again', exact: true }).click();
+  await expect.poll(started).toEqual(['qwen', 'voice-openai']);
+  await control.getByRole('button', { name: 'End voice chat', exact: true }).click();
+});
+
+for (const source of ['camera', 'screen'] as const) {
+  test(`paired duplex sends optional ${source} frames from the phone and releases capture on hangup`, async ({ page, context }) => {
+    await context.grantPermissions(['microphone', 'camera']);
+    const app = await fixture(page);
+    app.enableDuplex();
+    if (source === 'screen') {
+      await page.addInitScript(() => {
+        // The system surface picker is outside the headless browser. Keep the browser video stream real.
+        navigator.mediaDevices.getDisplayMedia = async () => {
+          if (!navigator.userActivation.isActive) throw new Error('Screen capture requires a user gesture');
+          document.documentElement.dataset.displayRequested = 'yes';
+          return navigator.mediaDevices.getUserMedia({ video: true });
+        };
+      });
+    }
+    await page.goto('/phone.html#pair=123456&server=desktop-1');
+    const control = page.getByTestId('chat-duplex-control');
+    await control.getByRole('button', { name: 'Visual input', exact: true }).click();
+    await selectControl(control.getByRole('combobox', { name: 'Visual input', exact: true }), source);
+    expect(await page.evaluate(() => (window as any).__remoteTracks.length)).toBe(0);
+    await control.getByRole('button', { name: 'Start voice chat', exact: true }).click();
+    await expect.poll(() => app.counts().frames).toBeGreaterThan(0);
+    await expect.poll(() => app.counts().audio).toBeGreaterThan(0);
+    if (source === 'screen') await expect(page.locator('html')).toHaveAttribute('data-display-requested', 'yes');
+    expect(app.counts().actions.find(action => action.method === 'live.start')?.params.request).toMatchObject({
+      images: true, microphone: true, voiceConversation: true,
+    });
+    await control.getByRole('button', { name: 'End voice chat', exact: true }).click();
+    await expect(control.getByText('Voice chat ended', { exact: true })).toBeVisible();
+    await expect.poll(() => page.evaluate(() =>
+      (window as any).__remoteTracks.every((track: MediaStreamTrack) => track.readyState === 'ended'),
+    )).toBe(true);
+  });
+}
 
 test('paired duplex reads the delegated answer while viewing an older search hit in the same chat', async ({ page, context }) => {
   await context.grantPermissions(['microphone']);
   const app = await fixture(page);
-  app.enableDuplex();
+  app.enableDuplex('legacy');
   app.enableSearch({ id: 'chat-1', title: 'Product review' });
   await page.goto('/phone.html#pair=123456&server=desktop-1');
   const control = page.getByTestId('chat-duplex-control');
-  await control.getByRole('button', { name: 'Voice conversation', exact: true }).click();
   await control.getByRole('button', { name: 'Start voice chat', exact: true }).click();
   await expect.poll(() => app.counts().audio).toBeGreaterThan(0);
+  expect(app.counts().actions.filter(action => action.method === 'live.duplexPreference')).toHaveLength(0);
+  expect(app.counts().actions.find(action => action.method === 'live.start')?.params.request.connectionId).toBe('qwen');
   app.liveEvent({ type: 'delegations', pending: [{ id: 'report', prompt: 'Prepare the report' }] });
   await expect.poll(() => app.counts().launches).toHaveLength(1);
   app.emit('outputDelta', { blockId: 'progress', channel: 'answer', offset: 0, delta: 'Preparing the report' });

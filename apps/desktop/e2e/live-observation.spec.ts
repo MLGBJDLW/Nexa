@@ -38,7 +38,9 @@ test.beforeEach(async ({ page, context }) => {
           Object.assign(window,{__capturedMonitor:jpeg});return jpeg;
         }
         case 'live_connections_cmd':return [{id:'qwen',name:'Qwen',model:'qwen-vl',isDefault:true,nativeProtocols:['qwenRealtime'],vision:'supported'},{id:'openai',name:'OpenAI',model:'chat',isDefault:false,nativeProtocols:['openAiRealtime'],voiceConversation:true,vision:'supported'},{id:'summary',name:'Summary',model:'deepseek',isDefault:false,nativeProtocols:[],vision:'unsupported'}];
-        case 'start_live_cmd':Object.assign(window, { __liveRequest: args.request });state.starts++;if(delayed)await new Promise<void>(resolve=>{release=resolve;});return structuredClone(state.snapshot);
+        case 'live_duplex_preference_cmd':return JSON.parse(localStorage.getItem('test.hostVoiceRoute') ?? 'null');
+        case 'save_live_duplex_preference_cmd':localStorage.setItem('test.hostVoiceRoute', JSON.stringify(args.selection));return null;
+        case 'start_live_cmd':Object.assign(window, { __liveRequest: args.request });state.starts++;if(state.snapshot.phase==='stopped'){state.snapshot.phase='connecting';state.snapshot.id='live-'+state.starts;}if(delayed)await new Promise<void>(resolve=>{release=resolve;});return structuredClone(state.snapshot);
         case 'truncate_live_playback_cmd':Object.assign(window, { __truncatedPlayback: args });return null;
         case 'live_snapshot_cmd':state.snapshots++;if(!holdReady)state.snapshot.phase='listening';return structuredClone(state.snapshot);
         case 'live_audio_cmd':if (!(args instanceof Uint8Array) || !args.byteLength || args.byteLength % 2 || new Headers(options?.headers).get('x-nexa-live-session') !== state.snapshot.id) throw new Error('Expected session-scoped raw PCM16 bytes');state.audio++;if(state.snapshot.phase==='connecting')state.earlyAudio++;return null;
@@ -97,27 +99,31 @@ async function chooseQwen(page: import('@playwright/test').Page) {
 }
 const state = (page:import('@playwright/test').Page)=>page.evaluate(()=>{const s=(window as unknown as {__live:{audio:number;frames:number;stopped:number;starts:number;snapshots:number;earlyAudio:number;tracks:MediaStreamTrack[]}}).__live;return {...s,tracks:s.tracks.map(track=>track.readyState)};});
 
-test('opens a saved duplex connection from provider settings without starting capture', async ({page}) => {
+test('saves a voice default in Settings without starting capture; one click starts after reload', async ({page}) => {
   await page.goto('/settings?tab=providers');
   await page.getByTestId('duplex-settings-panel').getByRole('button', {name:/Duplex voice models/}).click();
-  await page.getByTestId('duplex-model-setup').getByRole('button', {name:'Use saved API key'}).click();
-  await expect(page).toHaveURL(/\/chat$/);
-  await expect(page.getByRole('button', {name:'Start voice chat', exact:true})).toBeVisible();
+  await page.getByTestId('duplex-model-setup').getByRole('button', {name:'Save',exact:true}).click();
+  await expect(page.getByText('Voice settings saved')).toBeVisible();
+  await expect(page).toHaveURL(/\/settings/);
   expect((await state(page)).starts).toBe(0);
+  await page.goto('/chat');
+  await page.reload();
+  await expect(page.getByTestId('duplex-model-setup')).toHaveCount(0);
+  await page.getByRole('button', {name:'Start voice chat', exact:true}).click();
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
+  expect((await state(page)).starts).toBe(1);
 });
 
-test('opens the matching provider key form when a duplex connection is missing', async ({page}) => {
+test('a removed saved connection leads back to voice settings and the same chat after saving', async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem('test.hostVoiceRoute', JSON.stringify({connectionId:'removed',protocol:'geminiLive',model:'old'})));
   await page.goto('/chat/voice-chat');
-  await page.getByRole('button', {name:'Voice conversation',exact:true}).click();
+  await page.getByRole('button', {name:'Start voice chat',exact:true}).click();
+  await expect(page.getByTestId('duplex-model-setup')).toHaveCount(0);
+  await page.getByRole('button', {name:'Voice settings',exact:true}).click();
+  await expect(page).toHaveURL(/duplex=setup/);
   const setup = page.getByTestId('duplex-model-setup');
-  await selectControl(setup.getByLabel('Voice provider'), 'geminiLive');
-  await setup.getByRole('button', {name:'Add an API key'}).click();
-  await expect(page).toHaveURL(/duplex=geminiLive/);
-  await expect(page.getByLabel('API Key', {exact:true})).toBeVisible();
-  await expect(page.locator('input[value*="generativelanguage.googleapis.com"]').first()).toHaveCount(1);
-  await page.getByRole('button', {name:'Cancel',exact:true}).last().click();
-  await page.getByTestId('duplex-settings-panel').getByRole('button', {name:/Duplex voice models/}).click();
-  await page.getByTestId('duplex-model-setup').getByRole('button', {name:'Use saved API key'}).click();
+  await selectControl(setup.getByLabel('Voice provider'), 'openAiRealtime');
+  await setup.getByRole('button', {name:'Save',exact:true}).click();
   await expect(page).toHaveURL(/\/chat\/voice-chat$/);
   expect((await state(page)).starts).toBe(0);
 });
@@ -128,7 +134,6 @@ test('desktop voice conversation plays PCM and truncates only the heard part on 
   await expect(page.getByTestId('duplex-model-setup')).toHaveCount(0);
   await expect(page.getByRole('checkbox', {name:/Voice conversation/})).toHaveCount(0);
   await page.goto('/chat');
-  await page.getByRole('button', {name:'Voice conversation',exact:true}).click();
   await page.getByRole('button', {name:'Start voice chat',exact:true}).click();
   await expect(page).toHaveURL(/\/chat\/voice-chat$/);
   await expect(page.getByTestId('chat-auto-tts-toggle')).toHaveAttribute('aria-pressed','true');
@@ -177,13 +182,88 @@ test('desktop voice conversation plays PCM and truncates only the heard part on 
   await expect(page.getByTestId('chat-auto-tts-toggle')).toHaveAttribute('aria-pressed','false');
 });
 
+test('mute keeps the call open, hang up closes the mic, and restart needs one click', async ({ page }) => {
+  await page.goto('/chat');
+  const voice = page.getByTestId('chat-duplex-control');
+  await voice.getByRole('button', { name: 'Start voice chat', exact: true }).click();
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
+  await voice.getByRole('button', { name: 'Mute microphone', exact: true }).click();
+  await expect(voice.getByText('Microphone muted', { exact: true })).toBeVisible();
+  const micEnabled = () => page.evaluate(() => (window as any).__live.tracks.find((track: MediaStreamTrack) => track.kind === 'audio')?.enabled);
+  await expect.poll(micEnabled).toBe(false);
+  expect((await state(page)).stopped).toBe(0);
+  await page.evaluate(() => (window as any).__emitLive({type:'outputAudio', itemId:'muted-answer', contentIndex:0, data:btoa('\0'.repeat(96000))}));
+  await expect(voice.getByText('Speaking', { exact: true })).toBeVisible();
+  await expect(voice.getByRole('button', { name: 'Unmute microphone' })).toHaveAttribute('aria-pressed', 'true');
+  await voice.getByRole('button', { name: 'Unmute microphone' }).click();
+  await expect.poll(micEnabled).toBe(true);
+  const prior = (await state(page)).audio;
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(prior);
+  await voice.getByRole('button', { name: 'End voice chat', exact: true }).click();
+  await expect(voice.getByText('Voice chat ended', { exact: true })).toBeVisible();
+  expect((await state(page)).tracks.every(track => track === 'ended')).toBe(true);
+  await voice.getByRole('button', { name: 'Start voice chat again', exact: true }).click();
+  await expect(voice.getByText('Listening', { exact: true })).toBeVisible();
+  expect((await state(page)).starts).toBe(2);
+  await expect(voice.getByTestId('duplex-model-setup')).toHaveCount(0);
+});
+
+test('hanging up during connection closes the late session without opening the microphone', async ({ page }) => {
+  await page.goto('/chat');
+  await page.evaluate(() => (window as any).__delayLive());
+  const voice = page.getByTestId('chat-duplex-control');
+  await voice.getByRole('button', { name: 'Start voice chat', exact: true }).click();
+  await expect.poll(async () => (await state(page)).starts).toBe(1);
+  await voice.getByRole('button', { name: 'End voice chat' }).click();
+  await page.evaluate(() => (window as any).__releaseLive());
+  await expect(voice.getByText('Voice chat ended', { exact: true })).toBeVisible();
+  expect((await state(page)).stopped).toBe(1);
+  expect((await state(page)).tracks).toHaveLength(0);
+});
+
+test('denied microphone permission can be retried with the same voice settings', async ({ page }) => {
+  await page.goto('/chat');
+  await page.evaluate(() => {
+    const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async constraints => {
+      navigator.mediaDevices.getUserMedia = capture;
+      throw new DOMException(String(constraints?.audio), 'NotAllowedError');
+    };
+  });
+  const voice = page.getByTestId('chat-duplex-control');
+  await voice.getByRole('button', { name: 'Start voice chat', exact: true }).click();
+  await expect(voice.getByRole('alert')).toContainText('Allow Nexa to use the microphone');
+  await expect(voice.getByText('Microphone off', { exact: true })).toBeVisible();
+  expect((await state(page)).tracks).toHaveLength(0);
+  await voice.getByRole('button', { name: 'Start voice chat again', exact: true }).click();
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
+  expect((await state(page)).starts).toBe(2);
+});
+
+test('a lost hang-up response during connection keeps the session available to close again', async ({ page }) => {
+  await page.goto('/chat');
+  await page.evaluate(() => { (window as any).__delayLive(); (window as any).__failNextStop(); });
+  const voice = page.getByTestId('chat-duplex-control');
+  await voice.getByRole('button', { name: 'Start voice chat', exact: true }).click();
+  await expect.poll(async () => (await state(page)).starts).toBe(1);
+  const hangUp = voice.getByRole('button', { name: 'End voice chat' });
+  await hangUp.click();
+  await page.evaluate(() => (window as any).__releaseLive());
+  await expect(voice.getByRole('alert')).toContainText('Stop response lost');
+  await expect(voice.getByText('Voice chat ended', { exact: true })).toHaveCount(0);
+  await hangUp.click();
+  await expect(voice.getByText('Voice chat ended', { exact: true })).toBeVisible();
+  expect((await state(page)).tracks).toHaveLength(0);
+  expect((await state(page)).stopped).toBe(2);
+});
+
 test('voice corrections steer the running task after launch and keep the unsent draft', async ({ page }) => {
   await page.goto('/chat');
   const editor = page.getByRole('textbox', {name:'Type a message...',exact:true});
   await editor.fill('Keep this unsent draft.');
   await page.getByTestId('chat-plan-mode').click();
-  await page.getByRole('button', {name:'Voice conversation',exact:true}).click();
-  await selectControl(page.getByLabel('Visual input'), 'camera');
+  await page.getByRole('button', {name:'Visual input',exact:true}).click();
+  await selectControl(page.getByRole('combobox', {name:'Visual input'}), 'camera');
   await page.getByRole('button', {name:'Start voice chat',exact:true}).click();
   await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
   await expect(page.getByLabel('Capture preview')).toBeVisible();
@@ -206,10 +286,11 @@ test('voice corrections steer the running task after launch and keep the unsent 
   await expect.poll(() => page.evaluate(() => (window as any).__voiceToolResult)).toMatchObject({id:'first',result:'The task is paused. Resume it in this chat.'});
   await expect.poll(() => editor.evaluate(el => el instanceof HTMLTextAreaElement ? el.value : el.textContent)).toBe('Keep this unsent draft.');
   await page.evaluate(() => window.dispatchEvent(new Event('nexa:activityStopped')));
-  await expect(page.getByRole('button',{name:'Voice conversation',exact:true})).toHaveAttribute('aria-expanded','false');
+  await expect(page.getByRole('status').filter({hasText:'Voice chat ended'})).toBeVisible();
   await expect.poll(async () => (await state(page)).tracks.every(track=>track==='ended')).toBe(true);
-  await page.getByRole('button',{name:'Voice conversation',exact:true}).click();
-  await expect(page.getByLabel('Visual input')).toContainText('No video');
+  await expect(page.getByRole('button',{name:'Start voice chat again'})).toBeEnabled();
+  await page.getByRole('button',{name:'Visual input',exact:true}).click();
+  await expect(page.getByRole('combobox',{name:'Visual input'})).toContainText('No video');
 });
 
 test('can restart after a terminal event during the initial ready wait',async({page})=>{
