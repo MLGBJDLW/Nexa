@@ -47,8 +47,12 @@ impl Database {
             "SELECT m.id, c.title, m.content FROM messages m
              JOIN conversations c ON c.id=m.conversation_id JOIN projects p ON p.id=c.project_id
              WHERE p.id=?1 AND p.archived=0 AND c.archived_at IS NULL AND c.parent_conversation_id IS NULL
+             AND COALESCE(trim(c.collection_context_json),'') IN ('','null')
              AND m.role='user' AND length(m.content) BETWEEN 1 AND 12000
              AND trim(m.content, ' ' || char(9) || char(10) || char(13))!=''
+             AND CASE WHEN COALESCE(trim(m.artifacts_json),'')='' THEN 1
+                      WHEN json_valid(m.artifacts_json) THEN json(m.artifacts_json) IN ('null','{}','[]')
+                      ELSE 0 END
              AND COALESCE(m.image_attachments_json,'[]') IN ('[]','null','')
              AND NOT EXISTS(SELECT 1 FROM chat_image_owners i WHERE i.message_id=m.id)
              AND (?2 IS NULL OR m.id=?2) ORDER BY m.created_at DESC,m.id LIMIT 40")?;
@@ -390,6 +394,37 @@ mod tests {
             )
             .unwrap();
         assert!(db.practice_samples("p", Some("u")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rule_samples_revalidate_message_artifacts_and_conversation_sources() {
+        let db = Database::open_memory().unwrap();
+        db.conn().execute_batch("INSERT INTO projects(id,name) VALUES('p','Project');
+            INSERT INTO conversations(id,project_id,provider,model) VALUES('c','p','mock','demo');
+            INSERT INTO messages(id,conversation_id,role,content) VALUES('u','c','user','Summarize the terms.');").unwrap();
+        for (artifact, eligible) in [
+            ("null", true),
+            ("{ }", true),
+            ("[]", true),
+            (r#"{"llmContextContent":"private source passage"}"#, false),
+            (r#"[{"kind":"questionResponse"}]"#, false),
+            ("unreadable legacy context", false),
+        ] {
+            db.conn()
+                .execute(
+                    "UPDATE messages SET artifacts_json=?1 WHERE id='u'",
+                    [artifact],
+                )
+                .unwrap();
+            for id in [None, Some("u")] {
+                assert_eq!(!db.practice_samples("p", id).unwrap().is_empty(), eligible);
+            }
+        }
+        db.conn().execute_batch("UPDATE messages SET artifacts_json=NULL;
+            UPDATE conversations SET collection_context_json='{\"title\":\"Costs\",\"sourceIds\":[\"source\"]}' WHERE id='c';").unwrap();
+        for id in [None, Some("u")] {
+            assert!(db.practice_samples("p", id).unwrap().is_empty());
+        }
     }
 
     #[tokio::test]

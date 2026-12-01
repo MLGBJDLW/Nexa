@@ -377,7 +377,7 @@ In Search, open **Compare two pricing plans**. Enter fixed charges, rates and a 
 
 In the desktop evidence reader, open **Rehearse this passage** on an original or archived excerpt. To check a slide against a paper's sample or denominator, choose **Compare with another passage** and select the paper excerpt from a Collection. Choose a local model or API connection and generate three questions. A comparison round includes a question grounded in quotes from both excerpts. Submit an answer for feedback on evidence, scope and uncertainty. Edit it to try again, advance to the next question, or continue in chat with the citations and the existing voice controls. The selected connection receives the excerpts and the answers you submit.
 
-When drafting a project memory, open **Test this rule on previous tasks**. Choose up to three previous text requests from the project and include a case where the rule should have an exception. Each case uses two read-only calls to the same model. Vote for A, B or no preference to reveal which answer used the rule. Edit the proposal and rerun the comparison before saving it through the project memory form.
+When drafting a project memory, open **Test this rule on previous tasks**. Choose up to three previous text requests that make sense on their own and include a case where the rule should have an exception. Requests with attachments, saved contextual artifacts or a linked Collection are excluded because the trial uses only the original request text. Each case uses two read-only calls to the same model. Vote for A, B or no preference to reveal which answer used the rule. Edit the proposal and rerun the comparison before saving it through the project memory form.
 
 ## Implementation and checks
 
