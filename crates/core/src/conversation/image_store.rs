@@ -178,5 +178,51 @@ mod tests {
                 .base64_data,
             encoded
         );
+        let messages = db.get_messages("a").unwrap();
+        let checkpoint = db
+            .create_checkpoint_with_messages("a", "snapshot", 1, &messages)
+            .unwrap();
+        let second = db.create_checkpoint("a", "manual", 1, 1).unwrap();
+        assert!(db.archive_messages(&second, "b", &messages).is_err());
+        db.archive_messages(&second, "a", &messages).unwrap();
+        let digest_count = || {
+            db.conn()
+                .query_row("SELECT COUNT(*) FROM chat_image_blobs", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        db.conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_checkpoint_restore BEFORE INSERT ON messages
+             BEGIN SELECT RAISE(ABORT,'simulated restore failure'); END;",
+            )
+            .unwrap();
+        assert!(db.restore_checkpoint_into_conversation(&second).is_err());
+        assert_eq!(db.get_messages("a").unwrap()[0].id, "one");
+        db.conn()
+            .execute_batch("DROP TRIGGER fail_checkpoint_restore")
+            .unwrap();
+        db.delete_messages("a").unwrap();
+        db.delete_checkpoint(&checkpoint).unwrap();
+        assert_eq!(digest_count(), 1);
+        let branch = db.branch_checkpoint(&second).unwrap().conversation;
+        let restored = db.restore_checkpoint_into_conversation(&second).unwrap();
+        assert_eq!(
+            restored[0].image_attachments.as_ref().unwrap()[0].base64_data,
+            encoded
+        );
+        db.delete_checkpoint(&second).unwrap();
+        db.delete_messages("a").unwrap();
+        assert_eq!(
+            db.get_messages(&branch.id).unwrap()[0]
+                .image_attachments
+                .as_ref()
+                .unwrap()[0]
+                .base64_data,
+            encoded
+        );
+        db.delete_messages(&branch.id).unwrap();
+        assert_eq!(digest_count(), 0);
     }
 }

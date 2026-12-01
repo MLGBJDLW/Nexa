@@ -4526,7 +4526,13 @@ impl Database {
         &self,
         conversation_id: &str,
     ) -> Result<Vec<ConversationMessage>, CoreError> {
-        let conn = self.conn();
+        Self::read_messages(&self.conn(), conversation_id)
+    }
+
+    fn read_messages(
+        conn: &rusqlite::Connection,
+        conversation_id: &str,
+    ) -> Result<Vec<ConversationMessage>, CoreError> {
         let mut stmt = conn.prepare(
             "SELECT id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, created_at, sort_order, thinking, (SELECT payload FROM chat_message_images WHERE message_id=messages.id)
              FROM messages WHERE conversation_id = ?1 ORDER BY sort_order ASC",
@@ -4666,6 +4672,49 @@ pub(crate) fn invalidate_context_projection(
 // Checkpoint CRUD
 // ---------------------------------------------------------------------------
 
+fn insert_archived_messages(
+    tx: &rusqlite::Transaction<'_>,
+    checkpoint_id: &str,
+    conversation_id: &str,
+    messages: &[ConversationMessage],
+) -> Result<(), CoreError> {
+    let mut stmt = tx.prepare(
+        "INSERT INTO archived_messages (id,checkpoint_id,conversation_id,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,original_sort_order,image_attachments_json)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"
+    )?;
+    for msg in messages {
+        if msg.conversation_id != conversation_id {
+            return Err(CoreError::InvalidInput(
+                "Archived messages must belong to the target conversation".into(),
+            ));
+        }
+        let tools = (!msg.tool_calls.is_empty())
+            .then(|| serde_json::to_string(&msg.tool_calls))
+            .transpose()?;
+        let artifacts = msg
+            .artifacts
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let images =
+            image_store::PreparedImages::from_attachments(msg.image_attachments.as_deref())?;
+        stmt.execute(rusqlite::params![
+            new_id(),
+            checkpoint_id,
+            conversation_id,
+            role_to_str(&msg.role),
+            msg.content,
+            msg.tool_call_id,
+            tools,
+            artifacts,
+            msg.token_count,
+            msg.sort_order,
+            images.store(tx)?
+        ])?;
+    }
+    Ok(())
+}
+
 impl Database {
     /// Create a checkpoint and archive its evicted messages in one transaction.
     /// If any archived row fails, the checkpoint is rolled back as well.
@@ -4676,15 +4725,6 @@ impl Database {
         estimated_tokens: u32,
         messages: &[ConversationMessage],
     ) -> Result<String, CoreError> {
-        if messages
-            .iter()
-            .any(|message| message.conversation_id != conversation_id)
-        {
-            return Err(CoreError::InvalidInput(
-                "Archived messages must belong to the target conversation".to_string(),
-            ));
-        }
-
         let id = new_id();
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -4699,34 +4739,7 @@ impl Database {
                 estimated_tokens
             ],
         )?;
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO archived_messages (id, checkpoint_id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, original_sort_order)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            )?;
-            for msg in messages {
-                let tool_calls = (!msg.tool_calls.is_empty())
-                    .then(|| serde_json::to_string(&msg.tool_calls))
-                    .transpose()?;
-                let artifacts = msg
-                    .artifacts
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()?;
-                stmt.execute(rusqlite::params![
-                    &new_id(),
-                    &id,
-                    conversation_id,
-                    role_to_str(&msg.role),
-                    &msg.content,
-                    &msg.tool_call_id,
-                    &tool_calls,
-                    &artifacts,
-                    msg.token_count,
-                    msg.sort_order,
-                ])?;
-            }
-        }
+        insert_archived_messages(&tx, &id, conversation_id, messages)?;
         tx.commit()?;
         Ok(id)
     }
@@ -4759,36 +4772,17 @@ impl Database {
     ) -> Result<(), CoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO archived_messages (id, checkpoint_id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, original_sort_order)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            )?;
-            for msg in messages {
-                let role_str = role_to_str(&msg.role);
-                let tc_json = if msg.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(serde_json::to_string(&msg.tool_calls)?)
-                };
-                let artifacts_json = match &msg.artifacts {
-                    Some(value) => Some(serde_json::to_string(value)?),
-                    None => None,
-                };
-                stmt.execute(rusqlite::params![
-                    &Uuid::new_v4().to_string(),
-                    checkpoint_id,
-                    conversation_id,
-                    role_str,
-                    &msg.content,
-                    &msg.tool_call_id,
-                    &tc_json,
-                    &artifacts_json,
-                    msg.token_count,
-                    msg.sort_order,
-                ])?;
-            }
+        let owner: String = tx.query_row(
+            "SELECT conversation_id FROM conversation_checkpoints WHERE id=?1",
+            [checkpoint_id],
+            |row| row.get(0),
+        )?;
+        if owner != conversation_id {
+            return Err(CoreError::InvalidInput(
+                "Checkpoint belongs to a different conversation".into(),
+            ));
         }
+        insert_archived_messages(&tx, checkpoint_id, conversation_id, messages)?;
         tx.commit()?;
         Ok(())
     }
@@ -4850,8 +4844,13 @@ impl Database {
         &self,
         checkpoint_id: &str,
     ) -> Result<Vec<ConversationMessage>, CoreError> {
-        let conn = self.conn();
+        Self::read_checkpoint_messages(&self.conn(), checkpoint_id)
+    }
 
+    fn read_checkpoint_messages(
+        conn: &rusqlite::Connection,
+        checkpoint_id: &str,
+    ) -> Result<Vec<ConversationMessage>, CoreError> {
         // First get the conversation_id for this checkpoint.
         let conversation_id: String = conn.query_row(
             "SELECT conversation_id FROM conversation_checkpoints WHERE id = ?1",
@@ -4860,12 +4859,13 @@ impl Database {
         )?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, created_at, original_sort_order
+            "SELECT id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, created_at, original_sort_order,
+                    (SELECT payload FROM archived_message_images WHERE message_id=archived_messages.id)
              FROM archived_messages
-             WHERE checkpoint_id = ?1
+             WHERE checkpoint_id = ?1 AND conversation_id = ?2
              ORDER BY original_sort_order ASC",
         )?;
-        let rows = stmt.query_map(rusqlite::params![checkpoint_id], |row| {
+        let rows = stmt.query_map(rusqlite::params![checkpoint_id, conversation_id], |row| {
             let role_str: String = row.get(2)?;
             let tc_json: Option<String> = row.get(5)?;
             let artifacts_json: Option<String> = row.get(6)?;
@@ -4880,6 +4880,7 @@ impl Database {
                 row.get::<_, u32>(7)?,
                 row.get::<_, String>(8)?,
                 row.get::<_, i64>(9)?,
+                row.get::<_, Option<String>>(10)?,
             ))
         })?;
 
@@ -4896,6 +4897,7 @@ impl Database {
                 token_count,
                 created_at,
                 sort_order,
+                images,
             ) = row?;
             let tool_calls: Vec<ToolCallRequest> = match tc_json {
                 Some(json) => serde_json::from_str(&json)?,
@@ -4916,21 +4918,20 @@ impl Database {
                 token_count,
                 created_at,
                 sort_order,
-                thinking: None,          // Archived messages don't preserve thinking
-                image_attachments: None, // Archived messages don't preserve attachments
+                thinking: None,
+                image_attachments: images.as_deref().map(serde_json::from_str).transpose()?,
             });
         }
 
-        let _ = conversation_id; // used for query validation
         Ok(results)
     }
 
     fn recover_checkpoint_messages(
-        &self,
+        conn: &rusqlite::Connection,
         checkpoint: &Checkpoint,
     ) -> Result<Vec<ConversationMessage>, CoreError> {
-        let archived_messages = self.restore_checkpoint(&checkpoint.id)?;
-        let current_messages = self.get_messages(&checkpoint.conversation_id)?;
+        let archived_messages = Self::read_checkpoint_messages(conn, &checkpoint.id)?;
+        let current_messages = Self::read_messages(conn, &checkpoint.conversation_id)?;
 
         let mut recovered = Vec::new();
         recovered.extend(archived_messages);
@@ -4954,24 +4955,42 @@ impl Database {
         checkpoint_id: &str,
     ) -> Result<Vec<ConversationMessage>, CoreError> {
         let checkpoint = self.get_checkpoint(checkpoint_id)?;
-        let recovered = self.recover_checkpoint_messages(&checkpoint)?;
-
-        self.delete_messages(&checkpoint.conversation_id)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let recovered = Self::recover_checkpoint_messages(&tx, &checkpoint)?;
+        tx.execute(
+            "DELETE FROM messages WHERE conversation_id=?1",
+            [&checkpoint.conversation_id],
+        )?;
+        invalidate_context_projection(&tx, &checkpoint.conversation_id)?;
         for (index, mut message) in recovered.into_iter().enumerate() {
             message.id = new_id();
             message.conversation_id = checkpoint.conversation_id.clone();
             message.sort_order = index as i64;
             message.created_at = String::new();
-            self.add_message(&message)?;
+            let images = image_store::PreparedImages::from_attachments(
+                message.image_attachments.as_deref(),
+            )?;
+            insert_message(&tx, &message, &images)?;
         }
-
-        self.get_messages(&checkpoint.conversation_id)
+        tx.execute(
+            "UPDATE conversations SET updated_at=datetime('now') WHERE id=?1",
+            [&checkpoint.conversation_id],
+        )?;
+        tx.commit()?;
+        Self::read_messages(&conn, &checkpoint.conversation_id)
     }
 
     pub fn branch_checkpoint(&self, checkpoint_id: &str) -> Result<CheckpointBranch, CoreError> {
         let checkpoint = self.get_checkpoint(checkpoint_id)?;
         let source = self.get_conversation(&checkpoint.conversation_id)?;
-        let branch_messages = self.recover_checkpoint_messages(&checkpoint)?;
+        let branch_messages = {
+            let conn = self.conn();
+            let tx = conn.unchecked_transaction()?;
+            let messages = Self::recover_checkpoint_messages(&tx, &checkpoint)?;
+            tx.commit()?;
+            messages
+        };
 
         let conversation = self.create_conversation_with_selection(
             &CreateConversationInput {

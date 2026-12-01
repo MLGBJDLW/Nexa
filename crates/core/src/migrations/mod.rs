@@ -2932,6 +2932,7 @@ Every answer that uses knowledge base search results.
          END;"),
     ("v171_embedding_search_codes", include_str!("v171_embedding_search_codes.sql")),
     ("v172_chat_image_blobs", include_str!("v172_chat_image_blobs.sql")),
+    ("v173_checkpoint_images", include_str!("v173_checkpoint_images.sql")),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.

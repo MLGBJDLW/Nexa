@@ -212,12 +212,26 @@ fn clear_persisted_observation_references(
     conn: &rusqlite::Connection,
     matches: impl Fn(&ImageAttachment) -> bool,
 ) -> Result<(), CoreError> {
-    // Scan stable rowids in the caller's transaction. At most one message's
-    // inline images are live while its derived observations are scrubbed.
-    let mut statement = conn.prepare_cached(
-        "SELECT rowid,id,conversation_id,content,artifacts_json,(SELECT payload FROM chat_message_images WHERE message_id=messages.id)
-         FROM messages WHERE rowid >= ?1 AND image_attachments_json IS NOT NULL ORDER BY rowid LIMIT 1",
-    )?;
+    for table in ["messages", "archived_messages"] {
+        scrub_observations_in_table(conn, table, &matches)?;
+    }
+    Ok(())
+}
+
+fn scrub_observations_in_table(
+    conn: &rusqlite::Connection,
+    table: &str,
+    matches: &impl Fn(&ImageAttachment) -> bool,
+) -> Result<(), CoreError> {
+    // Only attachment metadata changes. Keep any external image digest in its
+    // original manifest, without expanding or re-hashing the shared BLOB.
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT rowid,id,conversation_id,content,artifacts_json,image_attachments_json
+         FROM {table} WHERE rowid >= ?1 AND image_attachments_json IS NOT NULL ORDER BY rowid LIMIT 1",
+    ))?;
+    let mut update = conn.prepare_cached(&format!(
+        "UPDATE {table} SET artifacts_json=?2,image_attachments_json=?3 WHERE id=?1"
+    ))?;
     let mut cursor = Some(i64::MIN);
     while let Some(start) = cursor {
         let record = statement
@@ -238,15 +252,18 @@ fn clear_persisted_observation_references(
             break;
         };
         cursor = rowid.checked_add(1);
-        let mut attachments = match serde_json::from_str::<Vec<ImageAttachment>>(&attachments_json)
-        {
-            Ok(attachments) => attachments,
-            Err(_) => continue,
-        };
+        let mut attachments =
+            match serde_json::from_str::<Vec<serde_json::Value>>(&attachments_json) {
+                Ok(attachments) => attachments,
+                Err(_) => continue,
+            };
         let mut removed_prompts = Vec::new();
         let mut changed = false;
-        for attachment in &mut attachments {
-            if !matches(attachment) {
+        for entry in &mut attachments {
+            let Ok(attachment) = ImageAttachment::deserialize(&*entry) else {
+                continue;
+            };
+            if !matches(&attachment) {
                 continue;
             }
             if let Some(observation) = attachment
@@ -259,7 +276,11 @@ fn clear_persisted_observation_references(
                     removed_prompts.push(prompt);
                 }
             }
-            if attachment.vision_analysis.take().is_some() {
+            if entry
+                .as_object_mut()
+                .and_then(|object| object.remove("visionAnalysis"))
+                .is_some()
+            {
                 changed = true;
             }
         }
@@ -300,22 +321,16 @@ fn clear_persisted_observation_references(
                 }),
             );
         }
-        conn.execute(
-            "UPDATE messages SET artifacts_json = ?2, image_attachments_json = ?3 WHERE id = ?1",
-            params![
-                message_id,
-                serde_json::to_string(&artifacts)?,
-                crate::conversation::image_store::PreparedImages::from_attachments(Some(
-                    &attachments
-                ))?
-                .store(conn)?,
-            ],
-        )?;
+        update.execute(params![
+            message_id,
+            serde_json::to_string(&artifacts)?,
+            serde_json::to_string(&attachments)?,
+        ])?;
         let replay = artifacts
             .get(LLM_CONTEXT_CONTENT_ARTIFACT_KEY)
             .and_then(serde_json::Value::as_str)
             .unwrap_or(&content);
-        if replay != previous_replay {
+        if table == "messages" && replay != previous_replay {
             invalidate_context_projection_for_message(conn, &conversation_id, &message_id)?;
         }
     }
@@ -430,7 +445,7 @@ mod tests {
             sort_order: 0,
             thinking: None,
             image_attachments: Some(vec![ImageAttachment {
-                base64_data: "image".to_string(),
+                base64_data: "YWJj".repeat(8192),
                 media_type: "image/png".to_string(),
                 original_name: "scan.png".to_string(),
                 attachment_id: Some(observation.attachment_id.clone()),
@@ -444,6 +459,14 @@ mod tests {
             }]),
         })
         .unwrap();
+        let checkpoint = db
+            .create_checkpoint_with_messages(
+                &conversation.id,
+                "vision",
+                0,
+                &db.get_messages(&conversation.id).unwrap(),
+            )
+            .unwrap();
         db.save_vision_observation_cache(&observation, 10, 20)
             .unwrap();
 
@@ -455,15 +478,22 @@ mod tests {
             )
             .unwrap()
             .is_none());
-        let message = db.get_messages(&conversation.id).unwrap().remove(0);
-        let attachment = &message.image_attachments.unwrap()[0];
-        assert!(attachment.vision_analysis.is_none());
-        let llm_context = message
-            .artifacts
-            .as_ref()
-            .and_then(|value| value.get(LLM_CONTEXT_CONTENT_ARTIFACT_KEY))
-            .and_then(serde_json::Value::as_str)
-            .unwrap();
-        assert_eq!(llm_context, "read this");
+        for message in db
+            .get_messages(&conversation.id)
+            .unwrap()
+            .into_iter()
+            .chain(db.restore_checkpoint(&checkpoint).unwrap())
+        {
+            let attachment = &message.image_attachments.unwrap()[0];
+            assert!(attachment.vision_analysis.is_none());
+            assert_eq!(attachment.base64_data, "YWJj".repeat(8192));
+            let llm_context = message
+                .artifacts
+                .as_ref()
+                .and_then(|value| value.get(LLM_CONTEXT_CONTENT_ARTIFACT_KEY))
+                .and_then(serde_json::Value::as_str)
+                .unwrap();
+            assert_eq!(llm_context, "read this");
+        }
     }
 }
