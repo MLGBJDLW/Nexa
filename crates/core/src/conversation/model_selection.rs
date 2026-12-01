@@ -95,6 +95,16 @@ impl crate::db::Database {
         connection_id: &str,
         selection: &TurnModelSelection,
     ) -> Result<super::Conversation, CoreError> {
+        self.create_remote_routed_conversation(provider, connection_id, selection, None)
+    }
+
+    pub fn create_remote_routed_conversation(
+        &self,
+        provider: &str,
+        connection_id: &str,
+        selection: &TurnModelSelection,
+        pending_duplex_owner: Option<&str>,
+    ) -> Result<super::Conversation, CoreError> {
         self.create_conversation_with_selection(
             &super::CreateConversationInput {
                 provider: provider.into(),
@@ -106,6 +116,7 @@ impl crate::db::Database {
             },
             Some(connection_id),
             Some(selection),
+            pending_duplex_owner,
         )
     }
 

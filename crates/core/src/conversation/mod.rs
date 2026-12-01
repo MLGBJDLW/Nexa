@@ -1629,7 +1629,7 @@ impl Database {
         &self,
         input: &CreateConversationInput,
     ) -> Result<Conversation, CoreError> {
-        self.create_conversation_with_selection(input, None, None)
+        self.create_conversation_with_selection(input, None, None, None)
     }
 
     fn create_conversation_with_selection(
@@ -1637,6 +1637,7 @@ impl Database {
         input: &CreateConversationInput,
         agent_config_id: Option<&str>,
         model_selection: Option<&TurnModelSelection>,
+        pending_duplex_owner: Option<&str>,
     ) -> Result<Conversation, CoreError> {
         let id = new_id();
         let model_selection_json = model_selection.map(serde_json::to_string).transpose()?;
@@ -1654,8 +1655,9 @@ impl Database {
             .map(str::trim)
             .filter(|value| !value.is_empty() && *value != "default")
             .map(str::to_string);
-        let conn = self.conn();
-        conn.execute(
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO conversations (id, provider, model, system_prompt, system_prompt_origin, collection_context_json, project_id, persona_id, agent_config_id, model_selection_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             rusqlite::params![
@@ -1671,6 +1673,10 @@ impl Database {
                 model_selection_json
             ],
         )?;
+        if let Some(owner) = pending_duplex_owner {
+            remote_views::register_duplex_allocation(&tx, owner, &id)?;
+        }
+        tx.commit()?;
         drop(conn);
         self.get_conversation(&id)
     }

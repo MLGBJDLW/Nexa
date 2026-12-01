@@ -3,6 +3,50 @@ use crate::{db::Database, error::CoreError};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 
+fn has_duplex_allocations(conn: &rusqlite::Connection) -> Result<bool, CoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='pending_duplex_chats')",
+        [], |row| row.get(0),
+    )?)
+}
+
+fn require_conversation_scope(
+    conn: &rusqlite::Connection,
+    id: &str,
+    remote: bool,
+) -> Result<(), CoreError> {
+    let visible: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND (NOT ?2 OR parent_conversation_id IS NULL))",
+        params![id, remote], |row| row.get(0),
+    )?;
+    if !visible {
+        return Err(CoreError::NotFound("Conversation not found".into()));
+    }
+    Ok(())
+}
+
+/// The writer keeps the original route briefly so a paired client can roll
+/// back just the chat it allocated. No ordinary chat writes touch receipts.
+pub(super) fn register_duplex_allocation(
+    tx: &rusqlite::Transaction<'_>,
+    owner: &str,
+    id: &str,
+) -> Result<(), CoreError> {
+    tx.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS pending_duplex_chats(
+             id TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL, updated_at TEXT NOT NULL,
+             provider TEXT NOT NULL, model TEXT NOT NULL, connection_id TEXT, selection TEXT);
+         DELETE FROM pending_duplex_chats WHERE expires < unixepoch();",
+    )?;
+    tx.execute(
+        "INSERT INTO pending_duplex_chats
+         SELECT id,?2,unixepoch()+120,updated_at,provider,model,agent_config_id,model_selection_json
+         FROM conversations WHERE id=?1",
+        params![id, owner],
+    )?;
+    Ok(())
+}
+
 impl crate::db_executor::DatabaseExecutor {
     pub async fn remote_pending_interactions(
         &self,
@@ -16,17 +60,62 @@ impl crate::db_executor::DatabaseExecutor {
     }
 }
 impl Database {
+    /// Once capture begins, even a silent call owns its chat. Serialize that
+    /// binding against a delayed cancellation from a paired client.
+    pub fn bind_duplex_chat(&self, id: &str, remote: bool) -> Result<(), CoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        require_conversation_scope(&tx, id, remote)?;
+        if has_duplex_allocations(&tx)? {
+            tx.execute("DELETE FROM pending_duplex_chats WHERE id=?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn discard_empty_duplex_conversation(
+        &self,
+        owner: &str,
+        id: &str,
+    ) -> Result<bool, CoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !has_duplex_allocations(&tx)? {
+            return Ok(false);
+        }
+        let before = tx.total_changes();
+        let removed = tx.execute(
+            "DELETE FROM conversations WHERE id=?1 AND parent_conversation_id IS NULL
+             AND title='' AND title_is_auto=1 AND archived_at IS NULL AND project_id IS NULL
+             AND system_prompt='' AND system_prompt_origin='none' AND collection_context_json IS NULL
+             AND persona_id IS NULL AND active_context_compaction_id IS NULL
+             AND EXISTS(SELECT 1 FROM pending_duplex_chats p WHERE p.id=?1 AND p.owner=?2 AND p.expires>=unixepoch()
+                        AND (p.updated_at,p.provider,p.model,p.connection_id,p.selection)
+                         IS (conversations.updated_at,conversations.provider,conversations.model,
+                             conversations.agent_config_id,conversations.model_selection_json))
+             AND NOT EXISTS(SELECT 1 FROM messages WHERE conversation_id=?1)
+             AND NOT EXISTS(SELECT 1 FROM agent_task_runs WHERE conversation_id=?1)
+             AND NOT EXISTS(SELECT 1 FROM conversations WHERE parent_conversation_id=?1)
+             AND NOT EXISTS(SELECT 1 FROM chat_worktrees WHERE conversation_id=?1)
+             AND NOT EXISTS(SELECT 1 FROM workflow_automation_delivery_targets WHERE conversation_id=?1)
+             AND NOT EXISTS(SELECT 1 FROM workflow_automation_schedule_configs
+                            WHERE json_extract(config_json,'$.executionPolicy.conversationId')=?1)",
+            params![id, owner],
+        )?;
+        // Any cascade, including SET NULL on a surviving record, means another
+        // feature has claimed the chat. Dropping the transaction restores it all.
+        if removed != 1 || tx.total_changes() != before + 1 {
+            return Ok(false);
+        }
+        tx.execute("DELETE FROM pending_duplex_chats WHERE id=?1", [id])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Internal delegated transcripts have their own desktop workspace and are
     /// never independent phone chats, including direct-ID reads and controls.
     pub fn require_remote_conversation(&self, conversation_id: &str) -> Result<(), CoreError> {
-        let visible = self.conn().query_row(
-            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND parent_conversation_id IS NULL)",
-            [conversation_id], |row| row.get::<_, bool>(0),
-        )?;
-        if !visible {
-            return Err(CoreError::NotFound("Remote conversation not found".into()));
-        }
-        Ok(())
+        require_conversation_scope(&self.conn(), conversation_id, true)
     }
 
     pub fn remote_conversations(&self, before: Option<&str>) -> Result<Value, CoreError> {
@@ -327,6 +416,68 @@ mod tests {
         conversation::{ConversationMessage, CreateConversationInput},
         llm::Role,
     };
+    #[test]
+    fn discard_empty_duplex_chat_requires_an_unused_allocation_from_the_same_phone() {
+        let db = Database::open_memory().unwrap();
+        let selection = serde_json::from_value(json!({"model":"test"})).unwrap();
+        let create = || {
+            db.create_remote_routed_conversation("custom", "account", &selection, Some("phone-a"))
+                .unwrap()
+                .id
+        };
+        let normal = db
+            .create_routed_conversation("custom", "account", &selection)
+            .unwrap();
+        assert!(!db
+            .discard_empty_duplex_conversation("phone-a", &normal.id)
+            .unwrap());
+        let unused = create();
+        assert!(!db
+            .discard_empty_duplex_conversation("phone-b", &unused)
+            .unwrap());
+        assert!(db
+            .discard_empty_duplex_conversation("phone-a", &unused)
+            .unwrap());
+        assert!(!db
+            .discard_empty_duplex_conversation("phone-a", &unused)
+            .unwrap());
+        let bound = create();
+        db.bind_duplex_chat(&bound, true).unwrap();
+        assert!(!db
+            .discard_empty_duplex_conversation("phone-a", &bound)
+            .unwrap());
+        let renamed = create();
+        db.rename_conversation_by_user(&renamed, "Keep").unwrap();
+        assert!(!db
+            .discard_empty_duplex_conversation("phone-a", &renamed)
+            .unwrap());
+        let had_message = create();
+        db.conn().execute("INSERT INTO messages(id,conversation_id,role,content,sort_order) VALUES('m',?1,'user','Keep',0)", [&had_message]).unwrap();
+        assert!(!db
+            .discard_empty_duplex_conversation("phone-a", &had_message)
+            .unwrap());
+        let pinned = create();
+        db.conn()
+            .execute(
+                "INSERT INTO conversation_pins(conversation_id) VALUES(?1)",
+                [&pinned],
+            )
+            .unwrap();
+        assert!(!db
+            .discard_empty_duplex_conversation("phone-a", &pinned)
+            .unwrap());
+        assert!(db.get_conversation(&pinned).is_ok());
+        assert_eq!(
+            db.conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM conversation_pins WHERE conversation_id=?1",
+                    [&pinned],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+    }
     #[tokio::test]
     async fn remote_interactions_work_with_a_file_backed_database() {
         let directory = tempfile::tempdir().unwrap();

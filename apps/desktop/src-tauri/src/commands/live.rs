@@ -187,13 +187,7 @@ pub async fn start(
         let remote = owner != "desktop";
         app.state::<AppState>()
             .db_executor
-            .read(move |db| {
-                if remote {
-                    db.require_remote_conversation(&id)
-                } else {
-                    db.get_conversation(&id).map(|_| ())
-                }
-            })
+            .write(move |db| db.bind_duplex_chat(&id, remote))
             .await
             .map_err(|e| e.to_string())?;
     }

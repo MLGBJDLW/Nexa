@@ -143,12 +143,16 @@ pub enum RemoteCommand {
     RestoreConversation { conversation_id: String },
     #[serde(rename = "chat.delete")]
     DeleteConversation { conversation_id: String },
+    #[serde(rename = "chat.discardEmpty")]
+    DiscardEmptyConversation { conversation_id: String },
     #[serde(rename = "chat.deleteArchived")]
     DeleteArchivedConversation { conversation_id: String },
     #[serde(rename = "chat.create")]
     CreateConversation {
         connection_id: String,
         model_selection: Option<Value>,
+        #[serde(default)]
+        for_duplex: bool,
     },
     #[serde(rename = "chat.start")]
     StartTurn {
