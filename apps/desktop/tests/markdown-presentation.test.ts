@@ -45,4 +45,17 @@ fresh.update(paragraph.slice(0, -1));
 if (fresh.update(paragraph + 'tail')[0] !== paragraph) throw new Error('missed a delimiter split over two deltas');
 if (fresh.update('replacement')[0] !== 'replacement') throw new Error('a replacement retained stale blocks');
 
+for (const prefix of ['Total: $12.50', '$20 per month', 'See [the guide](https://example.org/docs).', '\n\n\n']) {
+  const stream = new StreamingMarkdownChunks();
+  const text = prefix + '\n\n' + paragraph.repeat(28);
+  let chunks: string[] = [];
+  for (let end = 64; end < text.length; end += 64) stream.update(text.slice(0, end));
+  chunks = stream.update(text + 'tail');
+  if (chunks.length < 25 || chunks[chunks.length - 1] !== 'tail' || chunks.join('') !== text + 'tail') {
+    throw new Error(`ordinary prose retained a completed prefix for ${prefix}`);
+  }
+}
+const crossBlock = 'See [the guide][doc].\n\n' + paragraph.repeat(3) + '[doc]: https://example.org';
+if (new StreamingMarkdownChunks().update(crossBlock)[0] !== crossBlock) throw new Error('reference links lost scope');
+
 console.log('markdown presentation contracts passed');

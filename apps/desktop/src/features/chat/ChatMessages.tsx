@@ -1,3 +1,4 @@
+import { WindowedRows } from '../../components/WindowedRows';
 import { FlipStatusText } from '../../components/ui/FlipNumber';
 import { WorkspaceErrorRecovery } from '../../components/chat/WorkspaceErrorRecovery';
 import {
@@ -2529,7 +2530,7 @@ export function ChatMessages(props: ChatMessagesProps) {
 
       {shouldRenderLiveTraceTimeline &&
         !collapsedLiveTrace &&
-        liveTraceTimeline.map((item) => (
+        <WindowedRows rows={liveTraceTimeline} estimate={120} rowKey={item => item.id}>{item => (
           <motion.div
             key={item.id}
             initial={shouldReduceMotion || isStreaming ? false : { opacity: 0 }}
@@ -2553,11 +2554,11 @@ export function ChatMessages(props: ChatMessagesProps) {
                   streamingCitationLookup,
                 )}
           </motion.div>
-        ))}
+        )}</WindowedRows>}
 
       {!shouldRenderLiveTraceTimeline &&
         shouldRenderStreamRounds &&
-        streamRounds.map((round) => {
+        <WindowedRows rows={streamRounds} estimate={180} rowKey={round => round.id}>{round => {
           const roundSections = buildRoundTimelineSections(round);
           const hasThinking = roundSections.length > 0;
           const hasReply = round.reply.trim().length > 0;
@@ -2582,7 +2583,7 @@ export function ChatMessages(props: ChatMessagesProps) {
                 )}
             </Fragment>
           );
-        })}
+        }}</WindowedRows>}
 
       {/* ── Current in-progress thinking (not yet in a round) ──────── */}
       {!shouldRenderLiveTraceTimeline && currentTimelineSections.length > 0 && (

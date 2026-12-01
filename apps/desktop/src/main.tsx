@@ -1,6 +1,5 @@
 import { runLocalStorageMigrations } from "./lib/localStorageMigrations";
 import "@fontsource-variable/inter";
-import "katex/dist/katex.min.css";
 import "./index.css";
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { relaunch } from '@tauri-apps/plugin-process';

@@ -119,7 +119,7 @@ interface ChatInputProps {
 
 interface ChatDraftState {
   value: string;
-  attachments: ImageAttachment[];
+  attachments: DraftAttachment[];
   activeSlashCommandId: string | null;
 }
 
@@ -141,7 +141,32 @@ const CHAT_NEXUS_ACKNOWLEDGED_STORAGE_KEY = "chat-nexus-mode-acknowledged-v1";
 const CHAT_ORCHESTRATION_STORAGE_PREFIX = "chat-orchestration-policy-v1";
 const MAX_STORED_CHAT_INPUT_DRAFTS = 100;
 const MAX_INPUT_HISTORY_ITEMS = 100;
-const chatInputDrafts: Record<string, ChatDraftState> = {};
+interface DraftAttachment { blob: Blob; mediaType: string; originalName: string }
+
+// Browser-managed File/Blob storage stays outside the JS heap. Keep uploads in
+// their original binary form until a send is accepted for processing.
+const attachmentsByDraft = new Map<string, DraftAttachment[]>();
+let storedText: Record<string, StoredChatDraftState> | undefined;
+let pendingDraftFlush: ReturnType<typeof setTimeout> | undefined;
+
+function attachmentDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+function DraftImage({ blob, ...props }: React.ImgHTMLAttributes<HTMLImageElement> & { blob: Blob }) {
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    const src = URL.createObjectURL(blob);
+    setUrl(src);
+    return () => URL.revokeObjectURL(src);
+  }, [blob]);
+  return <img {...props} src={url} />;
+}
 
 function readStoredPowerMode(key: string): AgentPowerMode | null {
   try {
@@ -264,14 +289,6 @@ function commonSlashCommandKey(name: string, field: "title" | "description"): Tr
     : null;
 }
 
-function cloneDraftState(draft: ChatDraftState): ChatDraftState {
-  return {
-    value: draft.value,
-    attachments: draft.attachments.slice(),
-    activeSlashCommandId: draft.activeSlashCommandId,
-  };
-}
-
 function readStoredChatInputDrafts(): Record<string, StoredChatDraftState> {
   try {
     const raw = sessionStorage.getItem(CHAT_INPUT_DRAFT_STORAGE_KEY);
@@ -314,43 +331,48 @@ function writeStoredChatInputDrafts(drafts: Record<string, StoredChatDraftState>
   }
 }
 
-function readChatInputDraft(draftKey: string): ChatDraftState {
-  const cached = chatInputDrafts[draftKey];
-  if (cached) return cloneDraftState(cached);
+function textDrafts() {
+  return storedText ??= readStoredChatInputDrafts();
+}
 
-  const stored = readStoredChatInputDrafts()[draftKey];
-  const draft = {
-    value: stored?.value ?? "",
-    attachments: [],
-    activeSlashCommandId: stored?.activeSlashCommandId ?? null,
-  };
-  chatInputDrafts[draftKey] = cloneDraftState(draft);
-  return draft;
+function flushDrafts() {
+  if (pendingDraftFlush === undefined) return;
+  clearTimeout(pendingDraftFlush);
+  pendingDraftFlush = undefined;
+  writeStoredChatInputDrafts(textDrafts());
+}
+
+function scheduleDraftFlush() {
+  pendingDraftFlush ??= setTimeout(flushDrafts, 300);
+}
+
+function readChatInputDraft(draftKey: string): ChatDraftState {
+  const stored = textDrafts()[draftKey];
+  return { value: stored?.value ?? "", activeSlashCommandId: stored?.activeSlashCommandId ?? null,
+    attachments: attachmentsByDraft.get(draftKey) ?? [] };
 }
 
 function persistChatInputDraft(draftKey: string, draft: ChatDraftState) {
-  chatInputDrafts[draftKey] = cloneDraftState(draft);
-
-  const storedDrafts = readStoredChatInputDrafts();
-  if (draft.value.length > 0 || draft.activeSlashCommandId) {
-    storedDrafts[draftKey] = {
-      value: draft.value,
-      activeSlashCommandId: draft.activeSlashCommandId,
-      updatedAt: Date.now(),
-    };
+  if (draft.attachments.length) attachmentsByDraft.set(draftKey, draft.attachments);
+  else attachmentsByDraft.delete(draftKey);
+  const drafts = textDrafts();
+  const previous = drafts[draftKey];
+  if (draft.value || draft.activeSlashCommandId) {
+    if (previous?.value === draft.value && previous.activeSlashCommandId === draft.activeSlashCommandId) return;
+    drafts[draftKey] = { value: draft.value, activeSlashCommandId: draft.activeSlashCommandId, updatedAt: Date.now() };
   } else {
-    delete storedDrafts[draftKey];
+    if (!previous) return;
+    delete drafts[draftKey];
   }
-  writeStoredChatInputDrafts(storedDrafts);
+  scheduleDraftFlush();
 }
 
 function clearChatInputDraft(draftKey: string) {
-  delete chatInputDrafts[draftKey];
-
-  const storedDrafts = readStoredChatInputDrafts();
-  if (!(draftKey in storedDrafts)) return;
-  delete storedDrafts[draftKey];
-  writeStoredChatInputDrafts(storedDrafts);
+  attachmentsByDraft.delete(draftKey);
+  if (textDrafts()[draftKey]) {
+    delete textDrafts()[draftKey];
+    scheduleDraftFlush();
+  }
 }
 
 function normalizeInputHistory(inputHistory: readonly string[]): string[] {
@@ -413,20 +435,17 @@ export function ChatInput({
   const draftKey = conversationId ?? (projectId
     ? `${NEW_CONVERSATION_DRAFT_KEY}:${projectId}`
     : NEW_CONVERSATION_DRAFT_KEY);
-  const initialDraftRef = useRef<ChatDraftState | null>(null);
-  if (initialDraftRef.current === null) {
-    initialDraftRef.current = readChatInputDraft(draftKey);
-  }
-  const [value, setValue] = useState(() => initialDraftRef.current?.value ?? "");
+
+  const [value, setValue] = useState(() => readChatInputDraft(draftKey).value);
   const [dismissedFollowupKey, setDismissedFollowupKey] = useState<string | null>(null);
-  const [attachments, setAttachments] = useState<ImageAttachment[]>(() => (
-    initialDraftRef.current?.attachments ?? []
+  const [attachments, setAttachments] = useState<DraftAttachment[]>(() => (
+    readChatInputDraft(draftKey).attachments
   ));
   const [activeSlashCommandId, setActiveSlashCommandId] = useState<string | null>(
-    () => initialDraftRef.current?.activeSlashCommandId ?? null,
+    () => readChatInputDraft(draftKey).activeSlashCommandId,
   );
   const editImage = useImageEditor();
-  const [previewAttachment, setPreviewAttachment] = useState<ImageAttachment | null>(null);
+  const [previewAttachment, setPreviewAttachment] = useState<DraftAttachment | null>(null);
   const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
   const [mcpContentOpen, setMcpContentOpen] = useState(false);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
@@ -476,9 +495,16 @@ export function ChatInput({
   const slashOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const slashListRef = useRef<HTMLDivElement>(null);
   const dragCounterRef = useRef(0);
-  const draftsRef = useRef<Record<string, ChatDraftState>>(
-    initialDraftRef.current ? { [draftKey]: cloneDraftState(initialDraftRef.current) } : {},
-  );
+  useEffect(() => {
+    const onHidden = () => { if (document.hidden) flushDrafts(); };
+    window.addEventListener('pagehide', flushDrafts);
+    document.addEventListener('visibilitychange', onHidden);
+    return () => {
+      window.removeEventListener('pagehide', flushDrafts);
+      document.removeEventListener('visibilitychange', onHidden);
+      flushDrafts();
+    };
+  }, []);
   const historyDraftRef = useRef<{ value: string; cursor: number } | null>(null);
   const previousPowerModeKeyRef = useRef(draftKey);
   const previousDraftKeyRef = useRef(draftKey);
@@ -627,7 +653,7 @@ export function ChatInput({
 
   const persistDraft = useCallback((
     nextValue: string,
-    nextAttachments: ImageAttachment[] = attachments,
+    nextAttachments: DraftAttachment[] = attachments,
     nextSlashCommandId: string | null = activeSlashCommandId,
   ) => {
     const draft = {
@@ -635,14 +661,13 @@ export function ChatInput({
       attachments: nextAttachments,
       activeSlashCommandId: nextSlashCommandId,
     };
-    draftsRef.current[draftKey] = cloneDraftState(draft);
     persistChatInputDraft(draftKey, draft);
   }, [activeSlashCommandId, attachments, draftKey]);
 
   const handleVoiceDictationEvent = useCallback((event: Parameters<typeof applyVoiceDictationEvent>[2]) => {
     if (event.kind === 'start') voiceDraftOwnerKeyRef.current = draftKey;
     const ownerKey = voiceDraftOwnerKeyRef.current ?? draftKey;
-    const ownerDraft = draftsRef.current[ownerKey] ?? readChatInputDraft(ownerKey);
+    const ownerDraft = readChatInputDraft(ownerKey);
     const projected = applyVoiceDictationEvent(
       ownerDraft.value,
       voiceDraftSessionRef.current,
@@ -656,7 +681,6 @@ export function ChatInput({
     // Strict Mode may invoke an updater twice; mutating the session ref there
     // can incorrectly transfer ownership after an empty replacement snapshot.
     const nextOwnerDraft = { ...ownerDraft, value: projected.draft };
-    draftsRef.current[ownerKey] = cloneDraftState(nextOwnerDraft);
     persistChatInputDraft(ownerKey, nextOwnerDraft);
     // A final transcript can outlive the render that started the recording.
     if (ownerKey === currentDraftKeyRef.current) setValue(projected.draft);
@@ -672,8 +696,7 @@ export function ChatInput({
       // First-send persistence changes the route before the async launch has
       // settled. Carry the draft to the durable conversation key so a later
       // launch failure can restore it instead of loading an empty draft.
-      const draft = draftsRef.current[previousKey] ?? readChatInputDraft(previousKey);
-      draftsRef.current[draftKey] = cloneDraftState(draft);
+      const draft = readChatInputDraft(previousKey);
       persistChatInputDraft(draftKey, draft);
       if (voiceDraftOwnerKeyRef.current === previousKey) {
         voiceDraftOwnerKeyRef.current = draftKey;
@@ -683,8 +706,7 @@ export function ChatInput({
       previousDraftKeyRef.current = draftKey;
       return;
     }
-    const draft = draftsRef.current[draftKey] ?? readChatInputDraft(draftKey);
-    draftsRef.current[draftKey] = cloneDraftState(draft);
+    const draft = readChatInputDraft(draftKey);
     resetInputHistoryNavigation();
     setLoadedDraftKey(draftKey);
     setValue(draft.value);
@@ -696,12 +718,12 @@ export function ChatInput({
 
   useEffect(() => {
     if (loadedDraftKey !== draftKey) return;
-    // Text edits and voice projection synchronously update draftsRef. A child
+    // Text edits and voice projection synchronously update the draft. A child
     // dictation effect can publish a newer snapshot before this parent effect
     // runs with the previous render's value. Never roll that authoritative text
     // back: the next snapshot would mistake the rollback for a manual edit.
-    const currentDraft = draftsRef.current[draftKey];
-    persistDraft(currentDraft?.value ?? value, attachments, activeSlashCommandId);
+    const currentDraft = readChatInputDraft(draftKey);
+    persistDraft(currentDraft.value, attachments, activeSlashCommandId);
   }, [activeSlashCommandId, attachments, draftKey, loadedDraftKey, persistDraft, value]);
 
   // Accept prefilled text from outside (e.g. suggestion cards)
@@ -1052,7 +1074,6 @@ export function ChatInput({
     voiceDraftSessionRef.current = null;
     voiceDraftOwnerKeyRef.current = null;
     clearChatInputDraft(draftKey);
-    draftsRef.current[draftKey] = { value: "", attachments: [], activeSlashCommandId: null };
     resetInputHistoryNavigation();
     setValue("");
     setAttachments([]);
@@ -1187,9 +1208,15 @@ export function ChatInput({
     sendInFlightRef.current = true;
     setSendPending(true);
     try {
+      const uploads = attachments.length ? await Promise.all(attachments.map(async attachment => {
+        const dataUrl = await attachmentDataUrl(attachment.blob);
+        return { originalName: attachment.originalName, mediaType: attachment.mediaType,
+          base64Data: dataUrl.slice(dataUrl.indexOf(',') + 1) };
+      })) : undefined;
+      if (currentDraftKeyRef.current !== draftKey) return;
       const accepted = await onSend(
         outgoingMessage,
-        attachments.length > 0 ? attachments : undefined,
+        uploads,
         sendOptions,
       );
       if (accepted) {
@@ -1203,7 +1230,7 @@ export function ChatInput({
       sendInFlightRef.current = false;
       setSendPending(false);
     }
-  }, [activeGoalContext, activeSlashCommand, agentRuntime, allSlashOptions, attachments, clearDraft, reviewDisclosure, collaborationMode, customOrchestration, effectivePlanModeEnabled, followupSuggestions, historyFork, inputLocked, isStreaming, moaPreset, nativeAgent, onCompact, onResume, onSend, orchestrationProfile, persistDraft, powerMode, resumeTask, runComposerAction, sendLocked, setPlanMode, slashOptions, t, value, visionTurnOverride]);
+  }, [draftKey, activeGoalContext, activeSlashCommand, agentRuntime, allSlashOptions, attachments, clearDraft, reviewDisclosure, collaborationMode, customOrchestration, effectivePlanModeEnabled, followupSuggestions, historyFork, inputLocked, isStreaming, moaPreset, nativeAgent, onCompact, onResume, onSend, orchestrationProfile, persistDraft, powerMode, resumeTask, runComposerAction, sendLocked, setPlanMode, slashOptions, t, value, visionTurnOverride]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -1290,40 +1317,28 @@ export function ChatInput({
     ],
   );
 
-  const addAttachmentFromDataUrl = useCallback(
-    (dataUrl: string, name: string): boolean => {
-      const match = dataUrl.match(/^data:([^;]+);base64,(.*)$/);
-      if (!match) return false;
-      const [, mediaType, base64Data] = match;
-      const allowedMediaType = getAllowedAttachmentMediaType(mediaType, name);
-      if (!allowedMediaType) return false;
-      // FileReader can finish after a draft switch or a text edit. Append to
-      // its original draft's latest snapshot, never to a stale render's text.
-      const ownerDraft = draftsRef.current[draftKey] ?? readChatInputDraft(draftKey);
-      const next = {
-        ...ownerDraft,
-        attachments: [...ownerDraft.attachments, { base64Data, mediaType: allowedMediaType, originalName: name }],
-      };
-      draftsRef.current[draftKey] = cloneDraftState(next);
-      persistChatInputDraft(draftKey, next);
-      if (currentDraftKeyRef.current === draftKey) setAttachments(next.attachments);
-      return true;
-    },
-    [draftKey],
-  );
+  const addAttachment = useCallback((blob: Blob, name: string): boolean => {
+    const mediaType = getAllowedAttachmentMediaType(blob.type, name);
+    if (!mediaType) return false;
+    const ownerDraft = readChatInputDraft(draftKey);
+    const next = { ...ownerDraft, attachments: [...ownerDraft.attachments, { blob, originalName: name, mediaType }] };
+    persistChatInputDraft(draftKey, next);
+    if (currentDraftKeyRef.current === draftKey) setAttachments(next.attachments);
+    return true;
+  }, [draftKey]);
 
-  const addAttachment = useCallback(
-    async (blob: Blob, name: string): Promise<boolean> => {
-      const reader = new FileReader();
-      const result = await new Promise<string>((resolve, reject) => {
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-      });
-      return addAttachmentFromDataUrl(result, name);
-    },
-    [addAttachmentFromDataUrl],
-  );
+  const addAttachmentFromDataUrl = useCallback((url: string, name: string): boolean => {
+    const header = /^data:([^;]+);base64,/.exec(url);
+    if (!header || !getAllowedAttachmentMediaType(header[1], name)) return false;
+    try {
+      const parts: Uint8Array<ArrayBuffer>[] = [];
+      for (let offset = header[0].length; offset < url.length; offset += 32768) {
+        const binary = atob(url.slice(offset, offset + 32768));
+        parts.push(Uint8Array.from(binary, char => char.charCodeAt(0)));
+      }
+      return addAttachment(new Blob(parts, { type: header[1] }), name);
+    } catch { return false; }
+  }, [addAttachment]);
 
   const handleFileSelect = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1807,7 +1822,7 @@ export function ChatInput({
       onDragOver={handleDragOver}
       onDragEnter={handleDragEnter}
       onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
+      onDropCapture={handleDrop}
     >
       {isDragging && (
         <div className="absolute inset-0 z-10 flex items-center justify-center rounded-lg border-2 border-dashed border-accent bg-accent-subtle/50 pointer-events-none">
@@ -1990,7 +2005,7 @@ export function ChatInput({
           data-testid="chat-composer-surface"
           data-theme-surface="panel"
           data-theme-readable="true"
-          style={{ boxShadow: 'none', outline: 'none', backgroundImage: 'none' }}
+          style={{ boxShadow: 'none', outline: 'none' }}
           className={`chat-composer-surface overflow-visible rounded-xl border bg-surface-0 transition-colors duration-fast ${
             effectivePlanModeEnabled ? "border-accent/35" : "border-border/80"
           }`}
@@ -2056,8 +2071,8 @@ export function ChatInput({
                     aria-label={att.originalName}
                     title={att.originalName}
                   >
-                    <img
-                      src={`data:${att.mediaType};base64,${att.base64Data}`}
+                    <DraftImage
+                      blob={att.blob}
                       alt=""
                       className="h-full w-full object-cover"
                     />
@@ -2378,12 +2393,12 @@ export function ChatInput({
         {previewAttachment && editImage && <button type="button" className="mb-3 rounded-lg bg-accent/10 px-3 py-2 text-sm text-accent" onClick={() => {
           const selected = previewAttachment;
           setPreviewAttachment(null);
-          editImage({ src: `data:${selected.mediaType};base64,${selected.base64Data}`, name: selected.originalName });
+          void attachmentDataUrl(selected.blob).then(src => editImage({ src, name: selected.originalName })).catch(error => toast.error(String(error)));
         }}>{t('chat.imageEditTitle')}</button>}
         {previewAttachment && (
-          <img
+          <DraftImage
             data-testid="chat-attachment-preview"
-            src={`data:${previewAttachment.mediaType};base64,${previewAttachment.base64Data}`}
+            blob={previewAttachment.blob}
             alt={previewAttachment.originalName}
             className="mx-auto max-h-[68vh] max-w-full rounded-lg object-contain"
           />
@@ -2455,7 +2470,7 @@ export function ChatInput({
       </Modal>
       <Modal open={mcpContentOpen} onClose={() => setMcpContentOpen(false)} title={t('chat.mcpContentTitle')}>
         {mcpContentOpen && <McpContentPanel onInsert={text => {
-          const current = draftsRef.current[draftKey]?.value ?? value;
+          const current = readChatInputDraft(draftKey).value;
           const next = current ? `${current}\n\n${text}` : text;
           resetInputHistoryNavigation(); setValue(next); persistDraft(next); setMcpContentOpen(false);
           requestAnimationFrame(() => editorRef.current?.focus());
@@ -2466,7 +2481,7 @@ export function ChatInput({
       </Modal>
       <Modal open={reviewOpen} onClose={() => setReviewOpen(false)} title={t('chat.reviewTitle')} surfaceClassName="bg-surface-2 !w-[min(94vw,64rem)]">
         {reviewOpen && conversationId && <CodeReviewPanel key={conversationId} conversationId={conversationId} onInsert={packet => {
-          const current = draftsRef.current[draftKey]?.value ?? value;
+          const current = readChatInputDraft(draftKey).value;
           const next = current.includes(packet.marker) ? current : current ? `${current}\n\n${packet.text}` : packet.text;
           resetInputHistoryNavigation(); setValue(next); persistDraft(next); setReviewOpen(false);
           requestAnimationFrame(() => editorRef.current?.focus());

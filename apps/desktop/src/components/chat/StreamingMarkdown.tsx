@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef } from 'react';
 import type { Element, Root, RootContent } from 'hast';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown from './MathMarkdown';
 import { useStreamingPresentation } from '../../lib/useStreamingPresentation';
 import { markdownProse } from '../../lib/markdownCodeProtection';
 import { useFilePreview } from '../../features/preview/filePreviewContext';

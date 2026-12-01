@@ -331,7 +331,7 @@ test('drops multiple files into the textarea and keeps attachments in their conv
   await transfer.dispose();
 });
 
-test('file drops outside the composer cannot navigate and text drags keep native behavior', async ({ page }) => {
+test('file drops outside the composer cannot navigate and a text drop inserts editable text', async ({ page }) => {
   await page.goto('/chat/conv-draft-a');
   await expect(page.getByTestId('chat-input-textarea')).toBeVisible();
   const result = await page.evaluate(() => {
@@ -343,19 +343,22 @@ test('file drops outside the composer cannot navigate and text drags keep native
     text.setData('text/plain', 'dragged text');
     const textDrop = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: text });
     document.querySelector('[data-testid="chat-input-textarea"]')!.dispatchEvent(textDrop);
-    return { filePrevented: fileDrop.defaultPrevented, textPrevented: textDrop.defaultPrevented };
+    return fileDrop.defaultPrevented;
   });
-  expect(result).toEqual({ filePrevented: true, textPrevented: false });
+  expect(result).toBe(true);
+  await expectDraft(page.getByTestId('chat-input-textarea'), 'dragged text');
 });
 
-test('a slow dropped file stays with its original draft when switching conversations', async ({ page }) => {
+test('a dropped file stays binary and belongs to its original draft across switches', async ({ page }) => {
   await page.goto('/chat/conv-draft-a');
   const input = page.getByTestId('chat-input-textarea');
   await input.fill('A before the read');
   await page.evaluate(() => {
+    Object.assign(window, { draftReads: 0 });
     const read = FileReader.prototype.readAsDataURL;
     FileReader.prototype.readAsDataURL = function (blob) {
-      Object.assign(window, { finishAttachmentRead: () => read.call(this, blob) });
+      (window as typeof window & { draftReads: number }).draftReads++;
+      return read.call(this, blob);
     };
     const data = new DataTransfer();
     data.items.add(new File(['notes'], 'slow-report.txt', { type: 'text/plain' }));
@@ -368,7 +371,7 @@ test('a slow dropped file stays with its original draft when switching conversat
   await expectDraft(input, '');
   await expect(input).toBeEnabled();
   await input.fill('B must stay separate');
-  await page.evaluate(() => (window as unknown as { finishAttachmentRead: () => void }).finishAttachmentRead());
+  expect(await page.evaluate(() => (window as typeof window & { draftReads: number }).draftReads)).toBe(0);
   await page.getByRole('button', { name: /Draft A/ }).click();
   await expectDraft(input, 'A edited during the read');
   await expect(page.getByTestId('chat-input').getByText('slow-report.txt', { exact: true })).toBeVisible();
@@ -549,6 +552,7 @@ test('moves the empty-chat composer without travel animation when reduced motion
   const composer = page.getByTestId('chat-input');
   const textarea = page.getByTestId('chat-input-textarea');
   await expect(composer).toHaveAttribute('data-placement', 'center');
+  await textarea.fill('Move without animation.');
   await page.waitForTimeout(100);
   await composer.evaluate((element) => {
     const targetWindow = window as typeof window & { __reducedComposerMotionSamples?: number[] };
@@ -561,7 +565,6 @@ test('moves the empty-chat composer without travel animation when reduced motion
     requestAnimationFrame(sample);
   });
 
-  await textarea.fill('Move without animation.');
   await textarea.press('Enter');
   await expect(composer).toHaveAttribute('data-placement', 'bottom');
   await page.waitForTimeout(300);

@@ -90,6 +90,7 @@ class StreamStoreImpl {
   private _streams: Record<string, InternalStreamState> = {};
   private _recency = new Map<string, number>();
   private _recencyTick = 0;
+  private readonly _openViews = new Map<string, number>();
   private _listeners = new Set<StoreListener>();
   private _attentionProjections = new Map<string, { runId: string | null; requests: StreamState['pendingApprovals'] }>();
   private _gapRecoveries = new Map<string, string>();
@@ -132,10 +133,27 @@ class StreamStoreImpl {
     this._recency.set(conversationId, this._recencyTick);
   }
 
+  // A suspended run can be idle while its approval is visible. Retain it
+  // for the mounted view independently of token frequency and background runs.
+  retainView(conversationId: string): () => void {
+    this._openViews.set(conversationId, (this._openViews.get(conversationId) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const remaining = (this._openViews.get(conversationId) ?? 1) - 1;
+      if (remaining > 0) this._openViews.set(conversationId, remaining);
+      else {
+        this._openViews.delete(conversationId);
+        this.evictCompletedStreams();
+      }
+    };
+  }
+
   private evictCompletedStreams(protectedConversationId?: string): void {
     while (Object.keys(this._streams).length > MAX_RETAINED_STREAMS) {
       const candidate = Object.entries(this._streams)
-        .filter(([id, state]) => id !== protectedConversationId && !state.isStreaming)
+        .filter(([id, state]) => id !== protectedConversationId && !state.isStreaming && !this._openViews.has(id))
         .sort(
           ([left], [right]) => (this._recency.get(left) ?? 0) - (this._recency.get(right) ?? 0),
         )[0];

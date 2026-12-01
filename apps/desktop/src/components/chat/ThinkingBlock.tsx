@@ -1,3 +1,4 @@
+import { WindowedRows } from '../WindowedRows';
 import { useState, useRef, useEffect, type ComponentPropsWithoutRef } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { ChevronRight } from 'lucide-react';
@@ -5,7 +6,7 @@ import { ThinkingIcon } from './ThinkingIcon';
 import { useStreamingPresentation } from '../../lib/useStreamingPresentation';
 import { observeScrollFollow } from '../../lib/scrollFollow';
 import { compactActivityLabel, thinkingSummary } from '../../lib/thinkingSummary';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown from './MathMarkdown';
 import { useTranslation } from '../../i18n';
 import { getSoftCollapseMotion } from '../../lib/uiMotion';
 import { MermaidBlock, markdownRemarkPlugins, rehypePlugins } from './markdownComponents';
@@ -248,7 +249,7 @@ export function ThinkingBlock({
               >
                 <div ref={scrollContentRef} className="min-w-0 max-w-full space-y-1">
                   {effectiveSections ? (
-                    effectiveSections.map((sec, secIdx) => (
+                    <WindowedRows rows={effectiveSections} rowKey={(_, index) => index} estimate={80} gap={4}>{(sec, secIdx) => (
                       <div className="thinking-trace-section min-w-0 max-w-full" key={secIdx}>
                         {secIdx > 0 && <div className="my-1.5 border-t border-border/20" />}
                         {sec.text && isStreaming ? (
@@ -265,7 +266,7 @@ export function ThinkingBlock({
                         {sec.node}
                         {sec.toolCallCards}
                       </div>
-                    ))
+                    )}</WindowedRows>
                   ) : isStreaming ? (
                     <ThinkingText text={content} reduceMotion={!!shouldReduceMotion} />
                   ) : (

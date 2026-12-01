@@ -39,6 +39,7 @@ import {
 } from '../src/lib/useElapsedTime';
 import { armStreamWatchdog, clearStreamWatchdog } from '../src/lib/streaming/watchdog';
 import { streamStore } from '../src/lib/streamStore';
+import { attentionInbox } from '../src/lib/attentionInbox';
 import { durableRunReconciler } from '../src/lib/streaming/runReconciliationRuntime';
 import { ConversationFrameBatcher } from '../src/lib/streaming/frameBatcher';
 import { parseAgentFrontendEvent } from '../src/lib/streaming/runEventWire';
@@ -3779,6 +3780,14 @@ test('large hydration yields to input and retains a bounded trace', async () => 
 });
 
 test('completed stream state is bounded and recoverable from durable events', async () => {
+  const openId = 'open-suspended-run';
+  const release = streamStore.retainView(openId);
+  const releaseSecond = streamStore.retainView(openId);
+  streamStore.startStream(openId);
+  const request = approvalRequest();
+  streamStore.dispatch(openId, frontendEvent(runEvent({ eventSeq: 1, kind: 'approvalRequested', payload: { request } })));
+  streamStore.markResumableSuspension(openId);
+  releaseSecond();
   const ids = Array.from({ length: 40 }, (_, index) => `bounded-stream-${index}`);
   for (const id of ids) await streamStore.restoreFromRunEvents(id, taskRun('completed'), []);
 
@@ -3791,6 +3800,13 @@ test('completed stream state is bounded and recoverable from durable events', as
     streamStore.getStream(ids[ids.length - 1]),
     'the newest completed stream remains available',
   );
+
+  assert(streamStore.selectStream(openId, state => !!state), 'an open suspended run survives unrelated terminal activity');
+  assert(attentionInbox.getApprovals(openId).some(item => item.id === request.id), 'the open approval remains actionable');
+  release();
+  await streamStore.restoreFromRunEvents('after-close', taskRun('completed'), []);
+  assertEqual(streamStore.getStream(openId), undefined, 'closing the last view restores ordinary eviction');
+  streamStore.clearStream('after-close');
 
   const restoredId = ids[0];
   await streamStore.restoreFromRunEvents(restoredId, taskRun('completed'), []);

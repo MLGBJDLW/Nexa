@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
+import { useState, useCallback, useMemo, useRef, useEffect, useLayoutEffect } from 'react';
 import * as api from './api';
 import { streamStore } from './streamStore';
 import { useStreamSelector } from './useStreamSelector';
@@ -73,6 +73,7 @@ export function useStreamTranscript(conversationId?: string | null) {
 export function useSessionAgentStream(watchConversationId?: string | null) {
   const [sentId, setSentId] = useState<string | null>(null);
   const activeConversation = watchConversationId === undefined ? sentId : watchConversationId;
+  useLayoutEffect(() => activeConversation ? streamStore.retainView(activeConversation) : undefined, [activeConversation]);
   const state = useProjection(activeConversation, session);
   const activeConversationRef = useRef(activeConversation);
   activeConversationRef.current = activeConversation;

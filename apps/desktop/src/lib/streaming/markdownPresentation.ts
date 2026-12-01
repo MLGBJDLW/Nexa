@@ -21,8 +21,19 @@ export const MAX_HIGHLIGHT_CODE_CHARS = 8 * 1024;
 // resolved by later definitions, and a blank line can occur inside fenced
 // code, HTML, lists, quotes or display math. Keep such tails in one document.
 const MIN_PROSE_CHUNK_CHARS = 2048;
-const independentProse = (block: string) => !/[<\[\\`~$\r]/.test(block) && block.split('\n').every(line =>
-  /^(?:[\p{L}\p{N}]|#{1,6} |[*_]{1,2}\p{L})/u.test(line) && !/^\d{1,9}[.)](?:[ \t]|$)/.test(line));
+function independentProse(block: string): boolean {
+  // A direct web link with a simple label cannot be retargeted by a later
+  // reference definition. Leave nested labels, escapes and custom citations
+  // intact for the document parser. Single currency markers are inline text.
+  const prose = block
+    .replace(/\[(?!\^|(?:cite|doc|file|url|source):)[^\[\]\\`\r\n]*\]\(https?:\/\/[^\s()\[\]<>\\]+\)/gi, 'link')
+    .replace(/\$(?=[0-9])/g, 'USD');
+  if (/[<\[\\`~$\r]/.test(prose)) return false;
+  return prose.split('\n').every(line => /^[ \t]*$/.test(line) || (
+    /^(?:[\p{L}\p{N}]|#{1,6} |[*_]{1,2}\p{L})/u.test(line)
+    && !/^\d{1,9}[.)](?:[ \t]|$)/.test(line)
+  ));
+}
 
 export class StreamingMarkdownChunks {
   private content = '';

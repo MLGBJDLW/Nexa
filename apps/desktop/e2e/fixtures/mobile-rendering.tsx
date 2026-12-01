@@ -22,7 +22,10 @@ const source = [
 export function renderMobileRendering() {
   document.documentElement.dataset.remote = 'true'; localStorage.setItem('nexa-locale','zh-CN');
   const host=document.createElement('div');host.className='mobile-app';document.body.appendChild(host);
-  const messages = [
+  const history = new URLSearchParams(location.search).has('long') ? Array.from({ length: 300 }, (_, i) => ({
+    id: 'history-' + i, role: 'user', content: 'History row ' + i, totalChars: ('History row ' + i).length, sortOrder: i - 300,
+  })) : [];
+  const messages = [...history,
     {id:'prompt', role:'user', content:'显示报表', totalChars:4, sortOrder:1},
     {id:'chart', role:'assistant', intermediate:true, content:source, totalChars:[...source].length, sortOrder:2,
       thinking:'整理报表数据', toolCalls:[{id:'verify',name:'verify_chart'}]},

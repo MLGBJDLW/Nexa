@@ -354,3 +354,14 @@ test('field note keeps its source on read failure and discards a late photo afte
   expect(await page.evaluate(() => localStorage.getItem('nexa.meeting.'+JSON.stringify(['mobile-fixture',''])))).toBe(originalLink);
   expect(await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions.some((a:any) => a.method === 'chat.start' || a.method.startsWith('files.')))).toBe(false);
 });
+
+test('long phone history keeps offscreen turns out of the DOM and scrolls to the final answer', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.goto('/e2e/fixtures/mobile-rendering.html?long=1');
+  await expect(page.locator('[data-message-id="history-0"]')).toBeVisible();
+  expect(await page.locator('[data-message-id]').count()).toBeLessThan(32);
+  const scroll = page.locator('.native-chat-content');
+  await scroll.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await expect(page.locator('[data-message-id="final"]')).toBeVisible();
+  await expect(page.locator('[data-message-id="history-0"]')).toHaveCount(0);
+});

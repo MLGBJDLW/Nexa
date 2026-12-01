@@ -3,7 +3,7 @@ import { isFollowupFence, parseFollowupSuggestions } from '../../lib/followupSug
 import { fileLinkTarget } from '../../features/preview/localFileReference';
 import { MAX_HIGHLIGHT_CODE_CHARS } from '../../lib/streaming/markdownPresentation';
 import { memo, useMemo, createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from 'react';
-import { Highlight, themes } from 'prism-react-renderer';
+import { lazy, Suspense } from 'react';
 import { Copy, Check, FileText, Paperclip, Maximize2, Minimize2 } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-shell';
 import DOMPurify from 'dompurify';
@@ -11,7 +11,6 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { remarkLatex } from '../../lib/remarkLatex';
 import rehypeRaw from 'rehype-raw';
-import rehypeKatex from 'rehype-katex';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { useTranslation } from '../../i18n';
 import { openFileInDefaultApp } from '../../lib/api';
@@ -25,6 +24,8 @@ import { preprocessChunkCitations, preprocessInlineCitations } from '../../lib/c
 import { transformMarkdownProse } from '../../lib/markdownCodeProtection';
 import { GenerativeUi } from './GenerativeUi';
 import { HtmlPreviewFrame } from './HtmlPreviewFrame';
+
+const HighlightedCode = lazy(() => import('./HighlightedCode'));
 
 type MermaidModule = typeof import('mermaid');
 
@@ -365,21 +366,9 @@ const CodeBlock = memo(function CodeBlock({ code, language }: { code: string; la
         <pre className={`bg-surface-0 border border-border rounded-md px-3 py-2 text-xs overflow-auto ${large ? 'max-h-[32rem]' : ''}`} data-code-presentation="plain">
           <code>{code}</code>
         </pre>
-      ) : <Highlight theme={themes.oneDark} code={code} language={language}>
-        {({ tokens, getLineProps, getTokenProps }) => (
-          <pre className="bg-surface-0 border border-border rounded-md px-3 py-2 text-xs overflow-x-auto">
-            <code>
-              {tokens.map((line, i) => (
-                <div key={i} {...getLineProps({ line })}>
-                  {line.map((token, key) => (
-                    <span key={key} {...getTokenProps({ token })} />
-                  ))}
-                </div>
-              ))}
-            </code>
-          </pre>
-        )}
-      </Highlight>}
+      ) : <Suspense fallback={<pre className="bg-surface-0 border border-border rounded-md px-3 py-2 text-xs overflow-auto"><code>{code}</code></pre>}>
+        <HighlightedCode code={code} language={language} />
+      </Suspense>}
       {preview && <HtmlPreviewFrame source={code} streaming={isStreaming} showSource={false} />}
     </div>
   );
@@ -1140,7 +1129,6 @@ const buildRehypePlugins = (schema: typeof sanitizeSchema): any[] => [
   rehypeRaw,
   rehypeWindowsFileReferences,
   [rehypeSanitize, schema],
-  [rehypeKatex, { throwOnError: false, strict: 'ignore', trust: false, output: 'htmlAndMathml', maxExpand: 1000 }],
 ];
 export const rehypePlugins = buildRehypePlugins(sanitizeSchema);
 export const pocketRehypePlugins = buildRehypePlugins({

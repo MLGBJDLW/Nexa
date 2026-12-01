@@ -1,3 +1,4 @@
+import { WindowedRows } from '../../components/WindowedRows';
 import { UserMarkdown } from '../../components/chat/UserMessageText';
 import { memo, useMemo, useState } from 'react';
 import { ArrowDown, CornerDownRight, CircleStop, Volume2, Copy, Check, Pencil, RotateCcw } from 'lucide-react';
@@ -154,10 +155,12 @@ export const RemoteTranscript = memo(function RemoteTranscript({ readWhole, onRe
   if (!liveTurn && !runUserId && !lastTurn?.visible.some(message => message.role === 'assistant')) liveTurn = lastTurn;
   if (!liveTurn && timeline.length) liveTurn = LIVE_TURN;
   const displayedTurns = liveTurn === LIVE_TURN ? [...turns, LIVE_TURN] : turns;
-  return <>{displayedTurns.map(item => {
+  const anchorIndex = focusMessageId ? displayedTurns.findIndex(turn => turn.visible.some(message => message.id === focusMessageId))
+    : liveTurn ? displayedTurns.indexOf(liveTurn) : undefined;
+  return <WindowedRows rows={displayedTurns} rowKey={item => item.key} estimate={240} gap={16} pinnedIndex={anchorIndex}>{item => {
     const live = item === liveTurn;
     return <RemoteTranscriptTurn readWhole={readWhole} onRetry={item === lastTurn && !running ? onRetry : undefined} onReuse={onReuse} key={item.key} turn={item} timeline={live ? timeline : EMPTY_TIMELINE}
       runId={live ? runId : null} running={live && running} finalMessageId={finalMessageId}
       more={more} speak={speak} speakingId={speakingId} answerRef={answerRef} loadAttachment={loadAttachment}/>;
-  })}</>;
+  }}</WindowedRows>;
 });
