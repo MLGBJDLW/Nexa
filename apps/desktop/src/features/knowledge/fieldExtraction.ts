@@ -114,7 +114,11 @@ const currencies: Record<string, string> = {
   欧元: 'EUR',
   円: 'JPY',
 };
-export function normalizeValue(raw: string, field: Field): string | null {
+export function normalizeValue(
+  raw: string,
+  field: Field,
+  origin: 'source' | 'review' = 'source',
+): string | null {
   const text = norm(raw);
   if (field.kind === 'boolean') {
     if (/^(yes|true|included|是|含|包含|含设备|含設備|免费|免費|oui|ja|sí|sim|はい|예|да)$/u.test(text))
@@ -142,9 +146,12 @@ export function normalizeValue(raw: string, field: Field): string | null {
     .filter(Boolean)
     .map((x) => currencies[x] ?? x.toUpperCase());
   const expected = currencies[field.unit.trim()] ?? field.unit.trim().toUpperCase();
-  // A bare numeric column may only accept a bare number. Otherwise reducing
-  // "100 excluding tax" or "EUR 100" to 100 loses the measurement basis.
-  if (expected ? marks.length !== 1 || marks[0] !== expected : marks.length !== 0) return null;
+  if (marks.length) {
+    if (marks.length !== 1 || marks[0] !== expected) return null;
+  } else if (expected && origin === 'source') {
+    // Only a reviewer can supply a bare number in the field's displayed unit.
+    return null;
+  }
   const value = match[2].replace(/,/g, '');
   return Number.isFinite(Number(value)) && value.replace(/[^0-9]/g, '').length <= 15 ? value : null;
 }

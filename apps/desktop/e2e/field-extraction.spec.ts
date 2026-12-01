@@ -105,7 +105,27 @@ test('teach a field, preview unseen rows, review the exception and export the re
   const reopened = await open();
   await reopened.getByRole('checkbox', { name: 'Show exceptions only' }).uncheck();
   await expect(reopened.getByRole('button', { name: 'Reviewed', exact: true })).toBeVisible();
-  await reopened.getByRole('button', { name: 'Export XLSX with evidence' }).click();
+  const northCell = page.getByRole('cell', { name: 'north', exact: true });
+  const north = reopened.getByRole('row').filter({ has: northCell });
+  await north.getByRole('button', { name: 'Extracted' }).click();
+  const amount = reopened.getByRole('textbox', { name: 'Value (USD)' });
+  const saveAmount = amount.locator('../..').getByRole('button', { name: 'Save', exact: true });
+  await expect(amount).toHaveValue('20');
+  await saveAmount.click();
+  await north.getByRole('button', { name: 'Reviewed' }).click();
+  await expect(amount).toHaveValue('20');
+  await amount.fill('EUR 21');
+  await saveAmount.click();
+  await expect(reopened.getByRole('alert')).toBeVisible();
+  await amount.fill('21');
+  await saveAmount.click();
+  await expect(north.getByRole('cell', { name: /21/ })).toBeVisible();
+  const restored = await open();
+  await restored.getByRole('checkbox', { name: 'Show exceptions only' }).uncheck();
+  const restoredNorth = restored.getByRole('row').filter({ has: northCell });
+  await restoredNorth.getByRole('button', { name: 'Reviewed' }).click();
+  await expect(restored.getByRole('textbox', { name: 'Value (USD)' })).toHaveValue('21');
+  await restored.getByRole('button', { name: 'Export XLSX with evidence' }).click();
   await expect
     .poll(() => page.evaluate(() => (window as any).__exportBytes ?? 0), { timeout: 45000 })
     .toBeGreaterThan(500);

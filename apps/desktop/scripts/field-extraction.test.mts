@@ -72,6 +72,18 @@ test('unconfigured units never discard currency or pricing qualifiers', () => {
   assert.equal(normalizeValue('100 excluding tax', field), null);
 });
 
+test('reviewed amounts use the field unit while extracted amounts require their own currency', () => {
+  const matched = extractCell(doc(['Gross total: USD 100']), field);
+  assert.equal(normalizeValue(matched.value, field, 'review'), '100');
+  assert.equal(normalizeValue('1,001.75', field, 'review'), '1001.75');
+  assert.equal(normalizeValue('$101', field, 'review'), '101');
+  for (const text of ['EUR 101', 'USD 101 USD', '101 excluding tax']) {
+    assert.equal(normalizeValue(text, field, 'review'), null);
+  }
+  assert.equal(normalizeValue('USD 101', { ...field, unit: '' }, 'review'), null);
+  assert.equal(extractCell(doc(['Gross total: 101']), field).state, 'invalid');
+});
+
 test('a taught alias extracts a typed value at its page; an excluded label, mixed units, incomplete reads or conflicting pages require attention', () => {
   assert.deepEqual(heldOut(batch.state), ['new']);
   const good = extractCell(doc(['Price: $15', 'Gross total: $1,234.50']), field);

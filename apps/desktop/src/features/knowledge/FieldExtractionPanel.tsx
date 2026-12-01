@@ -314,7 +314,7 @@ function Editor({ source, cards }: { source: string; cards: EvidenceCard[] }) {
     }
     const card = latest.cards.find((c) => c.evidenceRef?.blockId === refId);
     const ref = card?.evidenceRef ?? null;
-    const normalized = blank ? '' : normalizeValue(value, f);
+    const normalized = blank ? '' : normalizeValue(value, f, 'review');
     if (!blank && (!ref || normalized === null)) throw new Error(tr('CheckValue'));
     const decision: Decision = {
       value: normalized ?? '',
@@ -657,6 +657,7 @@ function Editor({ source, cards }: { source: string; cards: EvidenceCard[] }) {
           </button>
           <label className="block">
             {tr('Value')}
+            {review.field.kind === 'amount' && review.field.unit.trim() && ` (${review.field.unit.trim()})`}
             <input
               className={input}
               maxLength={400}
