@@ -60,13 +60,24 @@ fn proxy_settings_fingerprint() -> u64 {
         "all_proxy",
         "NO_PROXY",
         "no_proxy",
-        "REQUEST_METHOD",
     ] {
         key.hash(&mut hash);
         std::env::var_os(key).hash(&mut hash);
     }
+    // hyper-util only checks whether CGI mode is active when selecting an HTTP proxy.
+    std::env::var_os("REQUEST_METHOD").is_some().hash(&mut hash);
     #[cfg(windows)]
     {
+        use std::time::Instant;
+        static REGISTRY: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
+        let mut cached = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some((when, fingerprint)) = *cached {
+            if when.elapsed() < Duration::from_secs(5) {
+                fingerprint.hash(&mut hash);
+                return hash.finish();
+            }
+        }
+        let mut registry = DefaultHasher::new();
         let settings = windows_registry::CURRENT_USER
             .open("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")
             .ok();
@@ -74,14 +85,17 @@ fn proxy_settings_fingerprint() -> u64 {
             settings
                 .as_ref()
                 .and_then(|settings| settings.get_u32(key).ok())
-                .hash(&mut hash);
+                .hash(&mut registry);
         }
         for key in ["ProxyServer", "ProxyOverride", "AutoConfigURL"] {
             settings
                 .as_ref()
                 .and_then(|settings| settings.get_string(key).ok())
-                .hash(&mut hash);
+                .hash(&mut registry);
         }
+        let fingerprint = registry.finish();
+        *cached = Some((Instant::now(), fingerprint));
+        fingerprint.hash(&mut hash);
     }
     hash.finish()
 }

@@ -696,12 +696,16 @@ impl McpConnectorSlot {
                 "MCP connector changed before execution; no call was sent".into(),
             ));
         }
+        let request_id = client.next_request_id();
         let mut result = tokio::select! {
             biased;
             _ = desired.cancelled.cancelled() => Err(CoreError::McpTransport("MCP connector disabled during execution; effects may have occurred and the call was not replayed".into())),
             _ = caller_cancelled.cancelled() => Err(CoreError::McpTransport("MCP call cancelled; effects may have occurred and the call was not replayed".into())),
             result = client.call_tool(&identity.id.tool_name, arguments) => result,
         };
+        if desired.cancelled.is_cancelled() || caller_cancelled.is_cancelled() {
+            client.cancel_started_request(request_id).await;
+        }
         drop(client);
         if matches!(result, Err(CoreError::McpTransport(_))) {
             let recover = {

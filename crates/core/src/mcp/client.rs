@@ -669,6 +669,25 @@ impl McpClient {
         }))
     }
 
+    pub(super) fn next_request_id(&self) -> i64 {
+        self.request_id.load(Ordering::SeqCst)
+    }
+
+    pub(super) async fn cancel_started_request(&mut self, id: i64) {
+        if self.next_request_id() == id {
+            return;
+        }
+        // Cancellation is best effort. A stalled peer must not delay Stop or reconnect.
+        let _ = tokio::time::timeout(
+            Duration::from_millis(250),
+            self.send_notification(
+                "notifications/cancelled",
+                Some(serde_json::json!({"requestId": id, "reason": "Request cancelled"})),
+            ),
+        )
+        .await;
+    }
+
     async fn send_request(
         &mut self,
         method: &str,
@@ -728,7 +747,12 @@ impl McpClient {
         };
         match result {
             Ok(result) => result,
-            Err(_) => Err(self.transport_timeout_error(method).await),
+            Err(_) => {
+                if method != "initialize" {
+                    self.cancel_started_request(id).await;
+                }
+                Err(self.transport_timeout_error(method).await)
+            }
         }
     }
 
@@ -1217,7 +1241,7 @@ impl McpClient {
 
                         match serde_json::from_str::<Value>(trimmed) {
                             Ok(value) => {
-                                if reader_events.observe(&value) {
+                                if reader_events.observe(&value) || value.get("id").is_none() {
                                     continue;
                                 }
                                 if stdout_tx.send(value).await.is_err() {
