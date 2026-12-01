@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { NexaSelect } from '../ui/overlay';
 import { listen } from '@tauri-apps/api/event';
-import { Terminal as XTerm, type FontWeight } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
-import { WebLinksAddon } from '@xterm/addon-web-links';
-import { Unicode11Addon } from '@xterm/addon-unicode11';
-import '@xterm/xterm/css/xterm.css';
+import type { Terminal as XTerm, FontWeight } from '@xterm/xterm';
+import type { FitAddon } from '@xterm/addon-fit';
 import {
   ChevronDown,
   Copy,
@@ -168,6 +165,7 @@ export function TerminalDock({
 }: TerminalDockProps) {
   const { theme } = useTheme();
   const { t } = useTranslation();
+  const [emulator, setEmulator] = useState<typeof import('./terminalEmulator')>();
   const [isOpen, setIsOpen] = useState(Boolean(attachedSession));
   const [isTall, setIsTall] = useState(false);
   const [selectedShell, setSelectedShell] = useState<TerminalShell>('default');
@@ -409,7 +407,19 @@ export function TerminalDock({
   }, [appendSystemLine, appendTerminalData]);
 
   useEffect(() => {
-    if (!isOpen || !hostRef.current || xtermRef.current) return;
+    if (!isOpen || emulator) return;
+    let cancelled = false;
+    void import('./terminalEmulator').then(module => {
+      if (!cancelled) setEmulator(module);
+    }).catch(error => {
+      if (!cancelled) toast.error(String(error));
+    });
+    return () => { cancelled = true; };
+  }, [isOpen, emulator]);
+
+  useEffect(() => {
+    if (!isOpen || !emulator || !hostRef.current || xtermRef.current) return;
+    const { Terminal: XTerm, FitAddon, WebLinksAddon, Unicode11Addon } = emulator;
 
     const term = new XTerm({
       allowProposedApi: true,
@@ -525,10 +535,10 @@ export function TerminalDock({
       xtermRef.current = null;
       term.dispose();
     };
-  }, [appendSystemLine, isOpen, resizeActiveTerminal, t]);
+  }, [appendSystemLine, emulator, isOpen, resizeActiveTerminal, t]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !emulator) return;
     let disposed = false;
     let revision = 0;
     const update = async () => {
@@ -559,7 +569,7 @@ export function TerminalDock({
     const observer = new MutationObserver(() => void update());
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class', 'data-theme-mode'] });
     return () => { disposed = true; observer.disconnect(); window.removeEventListener('focus', update); };
-  }, [isOpen, selectedShell, session?.shell, theme, resizeActiveTerminal]);
+  }, [emulator, isOpen, selectedShell, session?.shell, theme, resizeActiveTerminal]);
 
   useEffect(() => {
     let cancelled = false;

@@ -36,6 +36,7 @@ const AUTO_WALK_DURATION_MS = 4_000;
 const POSITION_WRITE_INTERVAL_MS = 34;
 const DRAG_DIRECTION_POLL_MS = 34;
 const LOOK_DIRECTION_POLL_MS = 100;
+const IDLE_LOOK_DIRECTION_POLL_MS = 500;
 const LOOK_DIRECTION_DEAD_ZONE_PX = 36;
 
 function afterNextPaint(): Promise<void> {
@@ -187,6 +188,7 @@ function Sprite({
 }
 
 export function CompanionWindowPage() {
+  const geometryRevision = useRef(0);
   const { t } = useTranslation();
   const [settings, setSettings] = useState<CompanionSettings>(DEFAULT_COMPANION_SETTINGS);
   const [runtime, setRuntime] = useState<DecodedCompanionRuntime | null>(null);
@@ -398,13 +400,17 @@ export function CompanionWindowPage() {
 
   useEffect(() => {
     let persistTimer: number | null = null;
-    const unlisten = getCurrentWindow().onMoved(() => {
+    const companionWindow = getCurrentWindow();
+    const moved = companionWindow.onMoved(() => {
+      geometryRevision.current++;
       if (persistTimer !== null) window.clearTimeout(persistTimer);
       persistTimer = window.setTimeout(() => { void api.persistCompanionPosition(); }, 250);
     });
+    const resized = companionWindow.onResized(() => { geometryRevision.current++; });
     return () => {
       if (persistTimer !== null) window.clearTimeout(persistTimer);
-      void unlisten.then(callback => callback());
+      void moved.then(unlisten => unlisten());
+      void resized.then(unlisten => unlisten());
     };
   }, []);
 
@@ -426,27 +432,31 @@ export function CompanionWindowPage() {
     let cancelled = false;
     let timer = 0;
     const companionWindow = getCurrentWindow();
+    let center: { x: number; y: number } | undefined;
+    let measuredRevision = -1;
+    let previousPointer: { x: number; y: number } | undefined;
     const sample = async () => {
+      let delay = IDLE_LOOK_DIRECTION_POLL_MS;
       try {
-        const [pointerPosition, windowPosition, windowSize] = await Promise.all([
-          cursorPosition(),
-          companionWindow.outerPosition(),
-          companionWindow.outerSize(),
-        ]);
+        const revision = geometryRevision.current;
+        if (!center || measuredRevision !== revision) {
+          const [position, size] = await Promise.all([companionWindow.outerPosition(), companionWindow.outerSize()]);
+          if (cancelled) return;
+          center = { x: position.x + size.width / 2, y: position.y + size.height / 2 };
+          measuredRevision = revision;
+        }
+        const pointer = await cursorPosition();
         if (cancelled) return;
-        setLookDirection(current => resolveLookDirection(
-          pointerPosition,
-          {
-            x: windowPosition.x + windowSize.width / 2,
-            y: windowPosition.y + windowSize.height / 2,
-          },
-          LOOK_DIRECTION_DEAD_ZONE_PX,
-          current,
-        ));
+        if (previousPointer && (pointer.x !== previousPointer.x || pointer.y !== previousPointer.y)) {
+          delay = LOOK_DIRECTION_POLL_MS;
+        }
+        previousPointer = pointer;
+        const windowCenter = center;
+        setLookDirection(current => resolveLookDirection(pointer, windowCenter, LOOK_DIRECTION_DEAD_ZONE_PX, current));
       } catch {
         if (!cancelled) setLookDirection(null);
       }
-      if (!cancelled) timer = window.setTimeout(() => { void sample(); }, LOOK_DIRECTION_POLL_MS);
+      if (!cancelled) timer = window.setTimeout(() => { void sample(); }, delay);
     };
     void sample();
     return () => {

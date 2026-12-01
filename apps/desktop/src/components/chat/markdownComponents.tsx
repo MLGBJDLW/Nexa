@@ -73,6 +73,8 @@ const FILE_EXT =
   'json|toml|yaml|yml|css|scss|sass|less|html|py|go|java|c|cpp|' +
   'h|hpp|sh|bat|sql|xml|csv';
 
+const FILE_EXTENSION_HINT = new RegExp(`\\.(?:${FILE_EXT})`, 'i');
+
 const FILE_PATH_REGEX = new RegExp(
   `^(?:[A-Za-z]:[\\\\/]|\\.{1,2}[\\\\/]|\\/|[\\w.-]+[\\\\/])?[\\w .,()\\\\/~\\-\\u4e00-\\u9fff]*\\.(?:${FILE_EXT})$`,
   'i',
@@ -83,6 +85,8 @@ const FILE_PATH_REGEX = new RegExp(
 /* ------------------------------------------------------------------ */
 
 export function preprocessChatContent(content: string): string {
+  // Every custom citation contains a bracket and every file badge an extension.
+  if (!content.includes('[') && !FILE_EXTENSION_HINT.test(content)) return content;
   return transformMarkdownProse(content, prose => preprocessFilePaths(
     preprocessCitations(preprocessInlineCitations(preprocessChunkCitations(prose))),
   ));

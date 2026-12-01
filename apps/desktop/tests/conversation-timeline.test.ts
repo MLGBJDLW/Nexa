@@ -229,6 +229,17 @@ async function main() {
   assert(!cancelled.get('chat').loadingOlder && cancelled.get('chat').entries.find(entry => entry.anchor.messageId === 'u9')?.detailsLoaded, 'new requests finish after the earlier generation was cancelled');
   await cancelled.openTail('chat');
   assert(!cancelled.get('chat').loadingOlder, 'reopening a tail must not inherit an abandoned older-page spinner');
+  const cache = new ConversationTimeline({
+    page: async () => page([1]), details: async () => details(1),
+    mergeLocalMessages: (_previous, next) => next, protectedIds: () => ['running'],
+  });
+  for (const id of ['running', 'oldest', 'a', 'b', 'c', 'd', 'e', 'f', 'g']) {
+    cache.mutate(id, { messages: [message(1)] });
+  }
+  assert(!cache.get('oldest').messages.length && cache.get('running').messages.length, 'count eviction protects the running conversation');
+  const large = { ...message(1), content: 'a'.repeat(49 * 1024 * 1024) };
+  cache.mutate('active', { messages: [large] });
+  assert(cache.get('active').messages[0] === large && !cache.get('g').messages.length, 'a large active timeline evicts older unprotected timelines');
   await pageDetailRaces();
   console.log('conversation timeline contracts passed');
 }

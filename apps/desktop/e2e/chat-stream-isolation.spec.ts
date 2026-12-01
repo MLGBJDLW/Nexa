@@ -398,6 +398,7 @@ test('saving privacy on the settings route clears a chat stream and ignores its 
   await page.goto('/chat/conv-stream-a');
   await page.getByTestId('chat-input-textarea').fill('Read the source, keeping my authored prompt.');
   await page.getByTestId('chat-send').click();
+  await page.getByTestId('thinking-trace-toggle').click();
   await expect(page.getByTestId('tool-call-card')).toBeVisible();
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await page.getByRole('tab', { name: 'Data & Privacy', exact: true }).click();
@@ -462,12 +463,12 @@ for (const failure of [
     const banner = page.getByTestId('provider-connection-status');
     await expect(banner.getByRole('status')).toBeVisible();
     await emit(failure.state);
-    const alert = banner.getByRole('alert');
-    await expect(alert).toBeVisible();
-    await expect(alert).toHaveAttribute('aria-atomic', 'true');
-    await expect(alert).toContainText(failure.turnPreserved ? 'Your current turn is preserved.' : 'This turn could not be preserved.');
-    await expect(alert).toContainText('Check provider settings, then resend when the connection is available.');
-    await expect(banner.getByRole('status')).toHaveCount(0);
+    const notice = banner.getByRole(failure.turnPreserved ? 'status' : 'alert');
+    await expect(notice).toBeVisible();
+    await expect(notice).toHaveAttribute('aria-atomic', 'true');
+    await expect(notice).toContainText(failure.turnPreserved ? 'Your current turn is preserved.' : 'This turn could not be preserved.');
+    await expect(notice).toContainText(failure.turnPreserved ? 'Resume task' : 'Check provider settings, then resend when the connection is available.');
+    await expect(banner.getByRole(failure.turnPreserved ? 'alert' : 'status')).toHaveCount(0);
     await expect(page.getByTestId('connection-retry-countdown')).toHaveCount(0);
   });
 }

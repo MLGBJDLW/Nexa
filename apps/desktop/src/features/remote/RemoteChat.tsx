@@ -39,7 +39,7 @@ import type { AgentRunEvent, ContextUsageBreakdown, ImageAttachment } from '../.
 import { enqueueStreamRunEvent, takeNextStreamRunEvent, takeAuthoritativeRunEventSuffix, type StreamEventOrderingState } from '../../lib/streaming/ordering';
 import type { RemoteTimelineItem } from './RemoteRunTimeline';
 import { RemoteTranscript, type ChatMessage } from './RemoteTranscript';
-import { completeReplayText, mergeRemoteHistory } from './remoteHistory';
+import { completeReplayText, mergeRemoteHistory, remoteCharacterCount } from './remoteHistory';
 import { useMobileChatProjects } from './useMobileChatProjects';
 import { recoveredDeltaSuffix, utf8ByteLength } from '../../lib/streaming/blockTrace';
 
@@ -392,11 +392,11 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
   } | null>(null);
   const readWhole = useCallback(async (message: ChatMessage, current: () => boolean = () => true) => {
     const parts = [message.content];
-    let offset = Array.from(message.content).length;
+    let offset = remoteCharacterCount(message.content);
     while (offset < message.totalChars) {
       if (!current() || selectedConversation.current !== conversationId) throw new Error('cancelled');
       const page = await client.rpc<{content: string}>('chat.message', {conversationId, messageId: message.id, offset});
-      const count = Array.from(page.content).length;
+      const count = remoteCharacterCount(page.content);
       if (!count) throw new Error('incomplete_message');
       parts.push(page.content);
       offset += count;
@@ -987,7 +987,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
         {
           conversationId,
           messageId: message.id,
-          offset: [...(message[channel] ?? '')].length,
+          offset: remoteCharacterCount(message[channel] ?? ''),
           ...(channel === 'thinking' ? { channel } : {}),
         },
       );
@@ -1010,7 +1010,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     const defaults = defaultFollowupSuggestions(t);
     // A page can end inside an example fence. Only its complete Markdown
     // document can authorize model-supplied options; offer local choices now.
-    if ([...lastMessage.content].length < lastMessage.totalChars) {
+    if (remoteCharacterCount(lastMessage.content) < lastMessage.totalChars) {
       // The first history page is bounded, but live/durable replay often
       // already owns the entire final block. Parse it only when both agree.
       const last = timeline[timeline.length - 1];

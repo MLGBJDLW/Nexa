@@ -1,6 +1,6 @@
 import { ProviderCapabilityPrompt } from '../../components/settings/ProviderCapabilityPrompt';
 import { useReducedMotionPreference as useReducedMotion } from '../../lib/uiMotion';
-import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
+import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import { motion } from 'framer-motion';
 import { INSTANT_TRANSITION, SOFT_FADE_TRANSITION } from '../../lib/uiMotion';
 import { useBlocker, useNavigate, useSearchParams } from 'react-router';
@@ -23,7 +23,6 @@ import { getModelStatus, invalidate as invalidateModelStatus } from '../../lib/m
 import type { IndexStats } from '../../types/index-stats';
 import type { PrivacyConfig, RedactRule } from '../../types/privacy';
 import type { EmbedderConfig } from '../../types/embedder';
-import { VectorStoreSection } from '../../components/settings/VectorStoreSection';
 import type { AgentConfig, AppConfig, SaveAgentConfigInput, UserMemory, AgentProceduralMemory } from '../../types/conversation';
 import type { OcrConfig } from '../../types/ocr';
 import type { VideoConfig, WhisperModel } from '../../types/video';
@@ -32,23 +31,27 @@ import type { QualityEvalReport } from '../../types/qualityEval';
 import { useTranslation, type Locale } from '../../i18n';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Button } from '../../components/ui/Button';
-import { AgentQualitySettingsTab } from '../../components/settings/AgentQualitySettingsTab';
 import { AppearanceSettingsTab } from '../../components/settings/AppearanceSettingsTab';
-import { ThemeSettingsTab } from '../../components/settings/ThemeSettingsTab';
-import { UsageAnalyticsSettingsTab } from '../../components/settings/UsageAnalyticsSettingsTab';
-import { DataPrivacySettingsTab } from '../../components/settings/DataPrivacySettingsTab';
-import { EmbeddingConfigSection } from '../../components/settings/EmbeddingConfigSection';
-import { KnowledgeServicesPanel } from '../../components/settings/KnowledgeServicesPanel';
-import { ExtensionsSettingsTab, type SkillFilter } from '../../components/settings/ExtensionsSettingsTab';
-import { LocalStorageSection } from '../../components/settings/LocalStorageSection';
-import { ModelDownloadsSection } from '../../components/settings/ModelDownloadsSection';
-import { OcrSettingsSection } from '../../components/settings/OcrSettingsSection';
-import { ProvidersSettingsTab, type ProviderView } from '../../components/settings/ProvidersSettingsTab';
-import { VideoSettingsSection } from '../../components/settings/VideoSettingsSection';
+import type { SkillFilter } from '../../components/settings/ExtensionsSettingsTab';
+import type { ProviderView } from '../../components/settings/ProvidersSettingsTab';
 import type { ProviderPreset } from '../../lib/providerPresets';
 import { saveExternalAgentProfile, type ExternalAgentLaunch } from '../../lib/externalAgents';
 import { useDeveloperMode } from '../../lib/developerMode';
 import { useVoiceInputRuntime, withWhisperModel } from '../voice';
+
+const VectorStoreSection = lazy(() => import('../../components/settings/VectorStoreSection').then(module => ({ default: module.VectorStoreSection })));
+const AgentQualitySettingsTab = lazy(() => import('../../components/settings/AgentQualitySettingsTab').then(module => ({ default: module.AgentQualitySettingsTab })));
+const ThemeSettingsTab = lazy(() => import('../../components/settings/ThemeSettingsTab').then(module => ({ default: module.ThemeSettingsTab })));
+const UsageAnalyticsSettingsTab = lazy(() => import('../../components/settings/UsageAnalyticsSettingsTab').then(module => ({ default: module.UsageAnalyticsSettingsTab })));
+const DataPrivacySettingsTab = lazy(() => import('../../components/settings/DataPrivacySettingsTab').then(module => ({ default: module.DataPrivacySettingsTab })));
+const EmbeddingConfigSection = lazy(() => import('../../components/settings/EmbeddingConfigSection').then(module => ({ default: module.EmbeddingConfigSection })));
+const KnowledgeServicesPanel = lazy(() => import('../../components/settings/KnowledgeServicesPanel').then(module => ({ default: module.KnowledgeServicesPanel })));
+const ExtensionsSettingsTab = lazy(() => import('../../components/settings/ExtensionsSettingsTab').then(module => ({ default: module.ExtensionsSettingsTab })));
+const LocalStorageSection = lazy(() => import('../../components/settings/LocalStorageSection').then(module => ({ default: module.LocalStorageSection })));
+const ModelDownloadsSection = lazy(() => import('../../components/settings/ModelDownloadsSection').then(module => ({ default: module.ModelDownloadsSection })));
+const OcrSettingsSection = lazy(() => import('../../components/settings/OcrSettingsSection').then(module => ({ default: module.OcrSettingsSection })));
+const ProvidersSettingsTab = lazy(() => import('../../components/settings/ProvidersSettingsTab').then(module => ({ default: module.ProvidersSettingsTab })));
+const VideoSettingsSection = lazy(() => import('../../components/settings/VideoSettingsSection').then(module => ({ default: module.VideoSettingsSection })));
 
 /* ── Settings page ────────────────────────────────────────────────── */
 type SettingsTab = 'appearance' | 'theme' | 'models_embedding' | 'providers' | 'usage' | 'agent_quality' | 'media' | 'data_privacy' | 'extensions';
@@ -89,7 +92,6 @@ export function SettingsPage() {
     if (tabId === 'media') return dirtyTabs.has('ocr') || dirtyTabs.has('video');
     return dirtyTabs.has(tabId);
   }, [dirtyTabs]);
-
 
   const markDirty = useCallback((tab: string) => {
     setDirtyTabs((prev) => {
@@ -878,7 +880,6 @@ export function SettingsPage() {
   }, [hasDirtyTabs]);
 
 
-
   useEffect(() => {
     if (providerFormDirty) {
       markDirty('providers');
@@ -1617,7 +1618,6 @@ export function SettingsPage() {
           ))}
         </div>
 
-
       </div>
 
       {/* ── Tab: Appearance ─────────────────────────────────────── */}
@@ -1625,6 +1625,7 @@ export function SettingsPage() {
         initial={reduceMotion ? false : { opacity: 0, y: 7 }} animate={{ opacity: 1, y: 0 }}
         transition={reduceMotion ? INSTANT_TRANSITION : SOFT_FADE_TRANSITION}
         className="min-w-0 space-y-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40" data-testid="settings-tab-panel" data-reduce-motion={reduceMotion ? 'true' : 'false'}>
+      <Suspense fallback={<div role="status" className="p-4 text-sm text-text-tertiary">{t('common.loading')}</div>}>
       {activeTab === 'appearance' && (
         <AppearanceSettingsTab
           locale={locale}
@@ -1950,6 +1951,7 @@ export function SettingsPage() {
         />
       )}
 
+      </Suspense>
       </motion.div>
 
       <ConfirmDialog
