@@ -2,10 +2,17 @@
 
 ## [0.22.5](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.4...nexa-monorepo-v0.22.5) (2026-12-01)
 
+### Improvements
 
-### Features
-
-* **workspace:** add evidence review, field collection and agent practice workflows ([#629](https://github.com/MLGBJDLW/Nexa/issues/629)) ([5b1df63](https://github.com/MLGBJDLW/Nexa/commit/5b1df635b9d59a185d317c9fea252d24671c84ad))
+- In Collections, attach exact source excerpts to a claim and export a Word report. Reopen the saved report to find the paragraph that needs review after a number, reporting period, or source changes. Open its current position in Word preview and review the old and new evidence side by side.
+- Review whether several documents describe the same observation. Inspect suggested report identifiers, record a quoted reason and distinguish original evidence, retellings and unknown origins for each claim.
+- From Search, teach amount, date and yes/no fields with positive and negative examples. Preview unseen documents, review conflicts such as a tax exclusion or a different quotation currency, and export values with their source references to Excel.
+- Send selected missing workbook fields to a paired phone, then review returns by stable business key. A separate Excel draft preserves the source workbook and asks Excel to recalculate formulas when you open the approved draft.
+- Compare two flat-rate offers in a common unit to find the exact break-even point. When the plausible usage range changes the cheaper choice, search current sources for the deciding quantity.
+- Rehearse a cited claim alone or against another excerpt in a Collection. Answer three questions, review source quotes, scope and uncertainty, then continue with the citations in chat or voice.
+- Try a proposed project memory on up to three stand-alone prior text requests. The same model answers each request with and without the rule. Vote before revealing which response used it, then edit or save the rule.
+- Set a read-only workflow to wait for the required files for one store and reporting period. Inspect missing, duplicate or changed inputs and run a complete batch once.
+- Build a shareable, local training exercise from completed browser steps. Author ordinary and exception paths, retry mistakes and compare the learner’s final business record with the intended result.
 
 <!-- nexa:merged-prs:start -->
 <!-- Release notes generated using configuration in .github/release.yml at 5b1df635b9d59a185d317c9fea252d24671c84ad -->
