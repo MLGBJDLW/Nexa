@@ -501,13 +501,19 @@ fn spawn_terminal_reader(
 }
 
 impl TerminalState {
-    pub async fn write_session_async(&self, session_id: &str, data: &str) -> Result<(), String> {
+    pub fn write_session_async(
+        &self,
+        session_id: &str,
+        data: &str,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
         let state = self.clone();
         let session_id = session_id.to_string();
         let data = data.to_string();
-        tauri::async_runtime::spawn_blocking(move || state.write_session(&session_id, &data))
-            .await
-            .map_err(|error| error.to_string())?
+        async move {
+            tauri::async_runtime::spawn_blocking(move || state.write_session(&session_id, &data))
+                .await
+                .map_err(|error| error.to_string())?
+        }
     }
 
     pub async fn close_session_async(&self, session_id: &str) -> Result<(), String> {

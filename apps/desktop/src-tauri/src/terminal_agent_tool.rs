@@ -362,30 +362,21 @@ impl TerminalAgentTool {
             return Err(error);
         }
 
-        let baseline_cursor = snapshot.output_end;
-        if let Err(error) = self
-            .state
-            .write_session_async(&snapshot.session.id, &payload)
-            .await
-        {
-            let _ = runtime.transition(
-                call_id,
-                ActivityState::Failed,
-                serde_json::json!({ "reason": "terminal_write_failed", "error": error }),
-            );
-            clear_terminal_activity(&self.active_activities, &snapshot.session.id, call_id);
-            return Err(CoreError::InvalidInput(error));
-        }
-
-        spawn_terminal_activity_watcher(
-            self.state.clone(),
+        // A blocking PTY write can outlive the observing tool future. Give
+        // the watcher ownership before awaiting its dispatch acknowledgement.
+        spawn_terminal_activity(
+            self.clone(),
             runtime.clone(),
-            Arc::clone(&self.active_activities),
             snapshot.session.id.clone(),
             call_id.to_string(),
             command_id.clone(),
-            baseline_cursor,
-        );
+            self.state
+                .write_session_async(&snapshot.session.id, &payload),
+            snapshot.output_end,
+        )
+        .await
+        .map_err(|_| CoreError::Internal("Terminal dispatcher stopped".into()))?
+        .map_err(CoreError::InvalidInput)?;
 
         let observation = runtime
             .observe(
@@ -570,16 +561,43 @@ fn terminal_output_delta(
     }
 }
 
-fn spawn_terminal_activity_watcher(
-    state: TerminalState,
+fn spawn_terminal_activity(
+    tool: TerminalAgentTool,
     runtime: ActivityRuntime,
-    active_activities: Arc<Mutex<HashMap<String, String>>>,
     session_id: String,
     activity_id: String,
     command_id: String,
+    write: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
     mut output_cursor: u64,
-) {
+) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+    let (dispatched, receipt) = tokio::sync::oneshot::channel();
+    let TerminalAgentTool {
+        state,
+        active_activities,
+    } = tool;
     tokio::spawn(async move {
+        if dispatched.is_closed() {
+            let _ = runtime.transition(
+                &activity_id,
+                ActivityState::Cancelled,
+                serde_json::json!({"reason":"cancelled_before_terminal_write"}),
+            );
+            clear_terminal_activity(&active_activities, &session_id, &activity_id);
+            return;
+        }
+        if let Err(error) = write.await {
+            // A failed flush can leave a partial command at the shell prompt.
+            let _ = state.bind_session(&session_id, None);
+            let _ = runtime.transition(
+                &activity_id,
+                ActivityState::Failed,
+                serde_json::json!({"reason":"terminal_write_failed","error":error}),
+            );
+            clear_terminal_activity(&active_activities, &session_id, &activity_id);
+            let _ = dispatched.send(Err(error));
+            return;
+        }
+        let _ = dispatched.send(Ok(()));
         let mut command_started = false;
         let mut marker_buffer = String::new();
         let mut cancelled_at = None;
@@ -694,6 +712,7 @@ fn spawn_terminal_activity_watcher(
             }
         }
     });
+    receipt
 }
 
 fn activity_observation_result(
@@ -907,6 +926,60 @@ fn strip_terminal_control_sequences(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn terminal_ownership_outlives_a_caller_dropped_during_the_pty_write() {
+        for write_result in [Ok(()), Err("fixture flush failure".to_string())] {
+            let tool = TerminalAgentTool::new(TerminalState::default());
+            let runtime = ActivityRuntime::new();
+            runtime
+                .start(
+                    ActivitySpec::new(ActivitySurface::Terminal, "terminal_session")
+                        .with_activity_id("first")
+                        .with_session_id("test-session"),
+                )
+                .unwrap();
+            reserve_terminal_activity(&tool.active_activities, "test-session", "first").unwrap();
+            let (started, waiting) = tokio::sync::oneshot::channel();
+            let (finish, release) = tokio::sync::oneshot::channel();
+            let receipt = spawn_terminal_activity(
+                tool.clone(),
+                runtime.clone(),
+                "test-session".into(),
+                "first".into(),
+                "command".into(),
+                async move {
+                    started.send(()).unwrap();
+                    release.await.unwrap();
+                    write_result
+                },
+                0,
+            );
+            waiting.await.unwrap();
+            drop(receipt);
+            assert!(
+                reserve_terminal_activity(&tool.active_activities, "test-session", "second")
+                    .is_err()
+            );
+            finish.send(()).unwrap();
+            // A successful write hands off to the watcher, which sees that the
+            // fixture's session has closed. A failed write releases directly.
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while tool
+                    .active_activities
+                    .lock()
+                    .unwrap()
+                    .contains_key("test-session")
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(runtime.get("first").unwrap().state.is_terminal());
+            reserve_terminal_activity(&tool.active_activities, "test-session", "second").unwrap();
+        }
+    }
 
     #[test]
     fn strips_ansi_and_carriage_returns_from_terminal_output() {
