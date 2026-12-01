@@ -9,7 +9,8 @@ class VoicePcmProcessor extends AudioWorkletProcessor {
     this.maxCredits = processorOptions.maxCredits ?? 4;
     this.batchAfterChunks = processorOptions.batchAfterChunks ?? 8;
     this.maxPendingBytes = processorOptions.maxPendingBytes ?? 32 * 1024 * 1024;
-    this.batchFrames = Math.min(128 * 1024, Math.max(this.chunkFrames, Math.round(this.targetSampleRate)));
+    this.batchFrames = Math.min(128 * 1024, Math.max(this.chunkFrames,
+      processorOptions.maxBatchFrames ?? Math.round(this.targetSampleRate)));
     if (!Number.isFinite(this.targetSampleRate) || this.targetSampleRate <= 0) {
       throw new Error('targetSampleRate must be positive');
     }

@@ -260,10 +260,12 @@ export function useLiveSession(
       if (liveEnded(ready.phase)) throw new Error(ready.error || 'Live session ended before capture started');
       setSnapshot(current => current?.id === ready.id && current.sequence > ready.sequence ? current : ready);
       if (request.microphone) {
-        const queue = new LiveAudioQueue(Math.round(ready.sampleRate / 10) * 2, bytes => transport.audio(opened.id, bytes), fail, transport.audioWindow, transport.recoverAudio);
+        const packetFrames = Math.round(ready.sampleRate / 10);
+        const queue = new LiveAudioQueue(packetFrames * 2, bytes => transport.audio(opened.id, bytes), fail, transport.audioWindow, transport.recoverAudio);
         audioQueue.current = queue;
         await voiceRef.current.startRecording({
           targetSampleRate: ready.sampleRate,
+          maxBatchFrames: packetFrames,
           echoCancellation: request.voiceConversation,
           onPcmChunk: chunk => queue.append(chunk),
           onCaptureIssue: () => fail(new Error('Microphone disconnected. Reconnect Live to continue.')),

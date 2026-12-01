@@ -22,6 +22,8 @@ export interface VoiceRecordingOptions {
   echoCancellation?: boolean;
   /** PCM sample rate supplied to onPcmChunk. */
   targetSampleRate: number;
+  /** Largest coalesced PCM batch a streaming sink accepts after a renderer stall. */
+  maxBatchFrames?: number;
   /** Receives ordered, mono, little-endian PCM16 chunks while recording. */
   onPcmChunk: (chunk: Uint8Array) => boolean | void;
   /** Receives bounded-capture failures that require a safe spool finalize. */
@@ -276,6 +278,7 @@ export function useVoiceRecorder(deviceId?: string | null): UseVoiceRecorderRetu
         processorOptions: {
           targetSampleRate: options.targetSampleRate,
           chunkFrames,
+          maxBatchFrames: options.maxBatchFrames,
           maxCredits: WORKLET_MAX_CREDITS,
           batchAfterChunks: WORKLET_BATCH_AFTER_CHUNKS,
         },
