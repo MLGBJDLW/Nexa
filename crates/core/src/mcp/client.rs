@@ -1,6 +1,9 @@
 //! MCP client for stdio, legacy SSE, and Streamable HTTP transports.
 
+mod remote;
 mod stdio;
+pub(super) use remote::NetworkToolCall;
+use remote::RemoteInbox;
 use stdio::StdioRpc;
 
 use std::collections::{HashMap, HashSet};
@@ -20,6 +23,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio_util::sync::CancellationToken;
 
 use super::events::McpClientEvents;
 use crate::error::CoreError;
@@ -84,15 +88,19 @@ struct LegacySseTransport {
     client: HttpClient,
     message_url: Url,
     custom_headers: HeaderMap,
-    events_rx: mpsc::Receiver<Value>,
+    events_rx: RemoteInbox,
     diagnostics: Arc<Mutex<String>>,
-    stream_handle: tokio::task::JoinHandle<()>,
+    stream_handle: Option<tokio::task::JoinHandle<()>>,
+    lifetime: CancellationToken,
     events: Arc<McpClientEvents>,
 }
 
 impl Drop for LegacySseTransport {
     fn drop(&mut self) {
-        self.stream_handle.abort();
+        if let Some(reader) = self.stream_handle.take() {
+            self.lifetime.cancel();
+            reader.abort();
+        }
     }
 }
 
@@ -103,12 +111,14 @@ struct StreamableHttpTransport {
     session_id: Option<String>,
     events: Arc<McpClientEvents>,
     notification_reader: Option<tokio::task::JoinHandle<()>>,
-    notification_rx: Option<mpsc::Receiver<Value>>,
+    notification_rx: Option<RemoteInbox>,
+    lifetime: CancellationToken,
 }
 
 impl Drop for StreamableHttpTransport {
     fn drop(&mut self) {
         if let Some(reader) = self.notification_reader.take() {
+            self.lifetime.cancel();
             reader.abort();
         }
     }
@@ -539,7 +549,7 @@ impl McpClient {
         let auth = self.auth.clone();
         let events = Arc::clone(&transport.events);
         let (sender, receiver) = mpsc::channel(64);
-        transport.notification_rx = Some(receiver);
+        transport.notification_rx = Some(RemoteInbox::new(receiver));
         transport.notification_reader = Some(tokio::spawn(async move {
             // GET is optional. A 405 or closed notification stream never causes
             // a tools/call retry or disables a server with working POST RPCs.
@@ -560,29 +570,7 @@ impl McpClient {
             {
                 return;
             }
-            let mut stream = response.bytes_stream();
-            let mut buffer = Vec::new();
-            while let Some(Ok(chunk)) = stream.next().await {
-                if buffer.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-                    return;
-                }
-                buffer.extend_from_slice(&chunk);
-                while let Some(raw) = drain_sse_event(&mut buffer) {
-                    let (event, data) = parse_sse_event(&raw);
-                    if data.trim().is_empty() || event.as_deref() == Some("ping") {
-                        continue;
-                    }
-                    let Ok(message) = serde_json::from_str::<Value>(data.trim()) else {
-                        continue;
-                    };
-                    if events.observe(&message) {
-                        continue;
-                    }
-                    if sender.send(message).await.is_err() {
-                        return;
-                    }
-                }
-            }
+            read_streamable_notifications(response, sender, events).await;
         }));
     }
 
@@ -618,7 +606,10 @@ impl McpClient {
         }
 
         if let Transport::LegacySse(transport) = &mut self.transport {
-            transport.stream_handle.abort();
+            transport.lifetime.cancel();
+            if let Some(reader) = transport.stream_handle.take() {
+                reader.abort();
+            }
             return Ok(());
         }
 
@@ -688,11 +679,58 @@ impl McpClient {
         })
     }
 
-    pub(super) fn next_request_id(&self) -> i64 {
+    fn next_request_id(&self) -> i64 {
         self.request_id.load(Ordering::SeqCst)
     }
 
-    pub(super) async fn cancel_started_request(&mut self, id: i64) {
+    /// A tool may use only the already-negotiated endpoint and session. Its
+    /// request owns no reader, cannot reinitialize, and never issues DELETE.
+    pub(super) fn network_tool_request(&self) -> NetworkToolCall {
+        let (transport, lifetime) = match &self.transport {
+            Transport::LegacySse(t) => (
+                Transport::LegacySse(LegacySseTransport {
+                    client: t.client.clone(),
+                    message_url: t.message_url.clone(),
+                    custom_headers: t.custom_headers.clone(),
+                    events_rx: t.events_rx.clone(),
+                    diagnostics: t.diagnostics.clone(),
+                    stream_handle: None,
+                    lifetime: t.lifetime.clone(),
+                    events: t.events.clone(),
+                }),
+                t.lifetime.clone(),
+            ),
+            Transport::StreamableHttp(t) => (
+                Transport::StreamableHttp(StreamableHttpTransport {
+                    client: t.client.clone(),
+                    endpoint_url: t.endpoint_url.clone(),
+                    custom_headers: t.custom_headers.clone(),
+                    session_id: t.session_id.clone(),
+                    events: t.events.clone(),
+                    notification_reader: None,
+                    notification_rx: t.notification_rx.clone(),
+                    lifetime: t.lifetime.clone(),
+                }),
+                t.lifetime.clone(),
+            ),
+            Transport::Stdio(_) => unreachable!("stdio has its own request handle"),
+        };
+        let id = self.request_id.fetch_add(1, Ordering::SeqCst);
+        NetworkToolCall::new(
+            Self {
+                transport,
+                request_id: AtomicI64::new(id),
+                server_name: self.server_name.clone(),
+                protocol_version: self.protocol_version.clone(),
+                server_capabilities: Value::Null,
+                call_timeout: self.call_timeout,
+                auth: self.auth.clone(),
+            },
+            lifetime,
+        )
+    }
+
+    async fn cancel_started_request(&mut self, id: i64) {
         if self.next_request_id() == id {
             return;
         }
@@ -755,9 +793,20 @@ impl McpClient {
                     self.send_streamable_http_request(request, id, method, allow_reinitialize)
                         .await
                 }
-                _ => {
+                Transport::LegacySse(transport) => {
+                    let mut reply = transport.events_rx.subscribe(id);
                     self.send_transport_message(&request).await?;
-                    self.wait_for_response(id, method).await
+                    loop {
+                        let Some(message) = reply.next().await else {
+                            return Err(self.transport_closed_error().await);
+                        };
+                        if let Some(result) = self
+                            .process_incoming_message(message, Some(id), method)
+                            .await?
+                        {
+                            break Ok(result);
+                        }
+                    }
                 }
             }
         };
@@ -832,32 +881,6 @@ impl McpClient {
         }
     }
 
-    async fn wait_for_response(&mut self, id: i64, method: &str) -> Result<Value, CoreError> {
-        // send_request_inner owns response deadlines. Tool execution waits for
-        // a result, transport failure, or cancellation by the owning caller.
-        loop {
-            let next = match &mut self.transport {
-                Transport::Stdio(_) => unreachable!("stdio dispatches replies by request ID"),
-                Transport::LegacySse(transport) => transport.events_rx.recv().await,
-                Transport::StreamableHttp(_) => {
-                    unreachable!("queue wait only used for stdio/SSE")
-                }
-            };
-
-            match next {
-                Some(message) => {
-                    if let Some(result) = self
-                        .process_incoming_message(message, Some(id), method)
-                        .await?
-                    {
-                        return Ok(result);
-                    }
-                }
-                None => return Err(self.transport_closed_error().await),
-            }
-        }
-    }
-
     async fn send_streamable_http_request(
         &mut self,
         request: Value,
@@ -868,34 +891,33 @@ impl McpClient {
         let mut can_reinitialize = allow_reinitialize;
 
         loop {
+            let mut reply = match &self.transport {
+                Transport::StreamableHttp(t) => t
+                    .notification_rx
+                    .as_ref()
+                    .map(|inbox| inbox.subscribe(request_id)),
+                _ => unreachable!(),
+            };
             match self.post_streamable_http(&request).await {
                 Ok(StreamablePostOutcome::Accepted) => {
-                    if matches!(&self.transport, Transport::StreamableHttp(transport) if transport.notification_rx.is_some())
-                    {
+                    if let Some(reply) = &mut reply {
+                        let mut reopened = false;
                         loop {
-                            let message = match &mut self.transport {
-                                Transport::StreamableHttp(transport) => {
-                                    transport
-                                        .notification_rx
-                                        .as_mut()
-                                        .expect("notification receiver exists")
-                                        .recv()
-                                        .await
+                            if let Some(message) = reply.next().await {
+                                if let Some(result) = self
+                                    .process_incoming_message(message, Some(request_id), method)
+                                    .await?
+                                {
+                                    return Ok(result);
                                 }
-                                _ => unreachable!(),
-                            };
-                            let Some(message) = message else {
-                                break;
-                            };
-                            if let Some(result) = self
-                                .process_incoming_message(message, Some(request_id), method)
-                                .await?
-                            {
-                                return Ok(result);
+                            } else if !reopened {
+                                reply.reopen_get(self, method).await?;
+                                reopened = true;
+                            } else {
+                                return Err(CoreError::McpTransport(format!(
+                                    "MCP server '{}' closed the GET stream before replying to {method}.", self.server_name
+                                )));
                             }
-                        }
-                        if let Transport::StreamableHttp(transport) = &mut self.transport {
-                            transport.notification_rx = None;
                         }
                     }
                     let response = self.open_streamable_http_get().await.map_err(|err| {
@@ -1388,9 +1410,10 @@ impl McpClient {
             client,
             message_url: pending_message_url,
             custom_headers,
-            events_rx,
+            events_rx: RemoteInbox::new(events_rx),
             diagnostics,
-            stream_handle,
+            stream_handle: Some(stream_handle),
+            lifetime: CancellationToken::new(),
             events,
         };
         transport.message_url = match tokio::time::timeout(SSE_CONNECT_TIMEOUT, endpoint_rx).await {
@@ -1422,6 +1445,7 @@ impl McpClient {
             events: Arc::new(McpClientEvents::default()),
             notification_reader: None,
             notification_rx: None,
+            lifetime: CancellationToken::new(),
         })
     }
 
@@ -1503,7 +1527,7 @@ impl McpClient {
             )));
         }
 
-        self.update_session_id(response.headers())?;
+        self.check_session_id(response.headers(), false)?;
         let content_type = response
             .headers()
             .get(CONTENT_TYPE)
@@ -1677,7 +1701,7 @@ impl McpClient {
             )));
         }
 
-        self.update_session_id(response.headers())?;
+        self.check_session_id(response.headers(), payload["method"] == "initialize")?;
         if status == StatusCode::ACCEPTED || status == StatusCode::NO_CONTENT {
             return Ok(StreamablePostOutcome::Accepted);
         }
@@ -1708,6 +1732,7 @@ impl McpClient {
 
     async fn reset_streamable_http_session(&mut self) -> Result<(), CoreError> {
         if let Transport::StreamableHttp(transport) = &mut self.transport {
+            std::mem::take(&mut transport.lifetime).cancel();
             if let Some(reader) = transport.notification_reader.take() {
                 reader.abort();
             }
@@ -1743,6 +1768,10 @@ impl McpClient {
             );
 
             let _ = tokio::time::timeout(self.call_timeout, async {
+                if let Some(auth) = &self.auth {
+                    auth.validate_target(&endpoint_url)?;
+                    auth.apply(&mut headers, false).await?;
+                }
                 let response = client
                     .delete(endpoint_url)
                     .headers(headers)
@@ -1760,7 +1789,11 @@ impl McpClient {
         Ok(())
     }
 
-    fn update_session_id(&mut self, headers: &HeaderMap) -> Result<(), CoreError> {
+    fn check_session_id(
+        &mut self,
+        headers: &HeaderMap,
+        initializing: bool,
+    ) -> Result<(), CoreError> {
         let Some(session_id) = headers.get(HEADER_MCP_SESSION_ID) else {
             return Ok(());
         };
@@ -1774,7 +1807,13 @@ impl McpClient {
         }
 
         if let Transport::StreamableHttp(transport) = &mut self.transport {
-            transport.session_id = Some(session_id.to_string());
+            if initializing {
+                transport.session_id = Some(session_id.to_string());
+            } else if transport.session_id.as_deref() != Some(session_id) {
+                return Err(CoreError::McpTransport(
+                    "MCP server changed the negotiated session ID outside initialization".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -2010,6 +2049,36 @@ fn resolve_sse_endpoint(base_url: &Url, endpoint: &str) -> Result<Url, CoreError
             ))
         })
     })
+}
+
+async fn read_streamable_notifications(
+    response: reqwest::Response,
+    sender: mpsc::Sender<Value>,
+    events: Arc<McpClientEvents>,
+) {
+    let mut stream = response.bytes_stream();
+    let mut buffer = Vec::new();
+    while let Some(Ok(chunk)) = stream.next().await {
+        if buffer.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            return;
+        }
+        buffer.extend_from_slice(&chunk);
+        while let Some(raw) = drain_sse_event(&mut buffer) {
+            let (event, data) = parse_sse_event(&raw);
+            if data.trim().is_empty() || event.as_deref() == Some("ping") {
+                continue;
+            }
+            let Ok(message) = serde_json::from_str::<Value>(data.trim()) else {
+                continue;
+            };
+            if events.observe(&message) {
+                continue;
+            }
+            if sender.send(message).await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 async fn read_legacy_sse_stream(
@@ -2439,6 +2508,7 @@ fn windows_pathexts() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    mod network;
     use super::*;
     use std::sync::Arc;
 
@@ -3141,9 +3211,10 @@ mod tests {
             client: build_http_client().unwrap(),
             message_url: Url::parse("http://127.0.0.1/mcp").unwrap(),
             custom_headers: HeaderMap::new(),
-            events_rx,
+            events_rx: RemoteInbox::new(events_rx),
             diagnostics: Arc::new(Mutex::new(String::new())),
-            stream_handle,
+            stream_handle: Some(stream_handle),
+            lifetime: CancellationToken::new(),
             events: Arc::new(McpClientEvents::default()),
         };
         drop(transport);

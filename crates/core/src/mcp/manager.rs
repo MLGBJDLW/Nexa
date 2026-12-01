@@ -71,77 +71,29 @@ impl DesiredConnector {
     }
 }
 
-// Stdio routes interleaved replies by ID. The HTTP transports retain their
-// session owner while negotiating or consuming server-initiated requests.
 enum AdmittedToolCall {
     Stdio(super::client::StdioToolCall),
-    Serial(SerialToolCall),
-}
-
-struct SerialToolCall {
-    client: Option<tokio::sync::OwnedMutexGuard<McpClient>>,
-    id: i64,
-    completed: bool,
-}
-
-impl Drop for SerialToolCall {
-    fn drop(&mut self) {
-        if self.completed {
-            return;
-        }
-        if let (Some(mut client), Ok(runtime)) =
-            (self.client.take(), tokio::runtime::Handle::try_current())
-        {
-            let id = self.id;
-            if client.next_request_id() != id {
-                // Retain the session through its bounded cancellation POST even
-                // when an outer tool deadline drops the entire manager future.
-                runtime.spawn(async move {
-                    client.cancel_started_request(id).await;
-                });
-            }
-        }
-    }
+    Network(super::client::NetworkToolCall),
 }
 
 impl AdmittedToolCall {
-    fn new(client: tokio::sync::OwnedMutexGuard<McpClient>) -> Self {
+    fn new(client: &McpClient) -> Self {
         match client.concurrent_stdio_call() {
             Some(call) => Self::Stdio(call),
-            None => Self::Serial(SerialToolCall {
-                id: client.next_request_id(),
-                client: Some(client),
-                completed: false,
-            }),
+            None => Self::Network(client.network_tool_request()),
         }
     }
 
     async fn execute(&mut self, name: &str, arguments: Value) -> Result<McpCallOutcome, CoreError> {
         match self {
             Self::Stdio(call) => call.call(name, arguments).await,
-            Self::Serial(call) => {
-                let result = call
-                    .client
-                    .as_mut()
-                    .expect("admitted MCP session")
-                    .call_tool(name, arguments)
-                    .await;
-                call.completed = true;
-                result
-            }
+            Self::Network(call) => call.execute(name, arguments).await,
         }
     }
 
     async fn cancel(&mut self) {
-        if let Self::Serial(call) = self {
-            if !call.completed {
-                call.completed = true;
-                call.client
-                    .as_mut()
-                    .expect("admitted MCP session")
-                    .cancel_started_request(call.id)
-                    .await;
-            }
+        if let Self::Network(call) = self {
+            call.cancel().await;
         }
     }
 }
@@ -762,7 +714,7 @@ impl McpConnectorSlot {
             biased;
             _ = desired.cancelled.cancelled() => return Err(CoreError::Mcp("MCP connector was disabled before execution".into())),
             _ = caller_cancelled.cancelled() => return Err(CoreError::Mcp("MCP tool cancelled before execution".into())),
-            guard = connection.client.clone().lock_owned() => guard,
+            guard = connection.client.lock() => guard,
         };
         let (current, current_desired) =
             self.call_connection(identity, authority_epoch, expected)?;
@@ -771,7 +723,8 @@ impl McpConnectorSlot {
                 "MCP connector changed before execution; no call was sent".into(),
             ));
         }
-        let mut call = AdmittedToolCall::new(client);
+        let mut call = AdmittedToolCall::new(&client);
+        drop(client);
         let mut result = tokio::select! {
             biased;
             _ = desired.cancelled.cancelled() => Err(CoreError::McpTransport("MCP connector disabled during execution; effects may have occurred and the call was not replayed".into())),
@@ -780,10 +733,15 @@ impl McpConnectorSlot {
         };
         if desired.cancelled.is_cancelled() || caller_cancelled.is_cancelled() {
             call.cancel().await;
-            if matches!(call, AdmittedToolCall::Stdio(_)) && !desired.cancelled.is_cancelled() {
-                // The reader discarded only this waiter. Other requests keep their session.
+            if !desired.cancelled.is_cancelled() {
+                // Each transport cancels just this ID. Siblings retain their session.
                 return result;
             }
+        }
+        if matches!(&call, AdmittedToolCall::Network(request) if request.session_ended()) {
+            // Discovery may already have replaced an expired session on this
+            // same connection. A late old call cannot invalidate its successor.
+            return result;
         }
         drop(call);
         if matches!(result, Err(CoreError::McpTransport(_))) {
