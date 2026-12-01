@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.3](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.2...nexa-mobile-v0.6.3) (2026-12-01)
+
+
+### Features
+
+* **chat:** bring duplex voice and agent work into desktop and paired conversations ([e5d13f0](https://github.com/MLGBJDLW/Nexa/commit/e5d13f0379df5bc0d5a646cb0206f9b61539b56b))
+* **chat:** bring duplex voice, tools, and background work into conversations ([eb99485](https://github.com/MLGBJDLW/Nexa/commit/eb994851bb33cbcd065d6cc01b22961ea8106a50))
+* **chat:** bring duplex voice, tools, and background work into conversations ([#626](https://github.com/MLGBJDLW/Nexa/issues/626)) ([eb99485](https://github.com/MLGBJDLW/Nexa/commit/eb994851bb33cbcd065d6cc01b22961ea8106a50))
+
 ## [0.6.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.1...nexa-mobile-v0.6.2) (2026-12-01)
 
 ### Improvements
