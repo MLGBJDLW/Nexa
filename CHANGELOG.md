@@ -21,6 +21,16 @@
 * **voice:** read the final response by its canonical turn identity ([17e89e8](https://github.com/MLGBJDLW/Nexa/commit/17e89e881c24a92a896f32da2fda9db85e6b4c7c))
 * **voice:** report paused chat work without reading partial answers ([6489cb8](https://github.com/MLGBJDLW/Nexa/commit/6489cb828bb99136ff5877d6bf81a65a6022d493))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at eb994851bb33cbcd065d6cc01b22961ea8106a50 -->
+
+### What's Changed
+* feat(chat): bring duplex voice, tools, and background work into conversations by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/626
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.3...nexa-monorepo-v0.22.4
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.3](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.2...nexa-monorepo-v0.22.3) (2026-12-01)
 
 ### Improvements
