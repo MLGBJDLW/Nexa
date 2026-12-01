@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.5](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.4...nexa-monorepo-v0.22.5) (2026-12-01)
+
+
+### Features
+
+* **workspace:** add evidence review, field collection and agent practice workflows ([#629](https://github.com/MLGBJDLW/Nexa/issues/629)) ([5b1df63](https://github.com/MLGBJDLW/Nexa/commit/5b1df635b9d59a185d317c9fea252d24671c84ad))
+
 ## [0.22.4](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.3...nexa-monorepo-v0.22.4) (2026-12-01)
 
 ### Improvements
