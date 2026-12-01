@@ -2,24 +2,12 @@
 
 ## [0.22.4](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.3...nexa-monorepo-v0.22.4) (2026-12-01)
 
+### Improvements
 
-### Features
-
-* **chat:** bring duplex voice and agent work into desktop and paired conversations ([e5d13f0](https://github.com/MLGBJDLW/Nexa/commit/e5d13f0379df5bc0d5a646cb0206f9b61539b56b))
-* **chat:** bring duplex voice, tools, and background work into conversations ([eb99485](https://github.com/MLGBJDLW/Nexa/commit/eb994851bb33cbcd065d6cc01b22961ea8106a50))
-* **chat:** bring duplex voice, tools, and background work into conversations ([#626](https://github.com/MLGBJDLW/Nexa/issues/626)) ([eb99485](https://github.com/MLGBJDLW/Nexa/commit/eb994851bb33cbcd065d6cc01b22961ea8106a50))
-* **settings:** group duplex models below the speech controls ([5be8b07](https://github.com/MLGBJDLW/Nexa/commit/5be8b072025bd7fd1407d0e37729a20fa58bf418))
-* **voice:** delegate native calls and save transcripts in the active chat ([7ac33ee](https://github.com/MLGBJDLW/Nexa/commit/7ac33ee05f38507dd8b80159dc0a2b21da5b2a2b))
-
-
-### Bug Fixes
-
-* **chat:** route spoken follow-ups to the running task and preserve drafts ([0b3e68e](https://github.com/MLGBJDLW/Nexa/commit/0b3e68e16dd9634914cb5aee1384543aa85f08ca))
-* **mobile:** discard unclaimed chats when duplex setup is cancelled ([15dcf4f](https://github.com/MLGBJDLW/Nexa/commit/15dcf4f9fe28f4d277a7113b8b9960a5c80e595f))
-* **mobile:** read delegated voice replies independently of chat history ([756d1fc](https://github.com/MLGBJDLW/Nexa/commit/756d1fc03cb9a0600cdd873e6d619d8779d12029))
-* **voice:** keep delayed microphone batches within transport limits ([1503a14](https://github.com/MLGBJDLW/Nexa/commit/1503a141e9fdebcbaa4554635baf694047556f3e))
-* **voice:** read the final response by its canonical turn identity ([17e89e8](https://github.com/MLGBJDLW/Nexa/commit/17e89e881c24a92a896f32da2fda9db85e6b4c7c))
-* **voice:** report paused chat work without reading partial answers ([6489cb8](https://github.com/MLGBJDLW/Nexa/commit/6489cb828bb99136ff5877d6bf81a65a6022d493))
+- Start **Voice conversation** from Chat. Replies play automatically, and you can speak over them or share a camera or screen with a compatible voice model.
+- Ask for tools and background work by voice. Nexa sends the request to the agent in the same chat, keeps its workspace and approval settings, and sends the result back to the voice model. The chat retains the voice transcript and task activity.
+- Open **Settings → Providers** to find **Duplex voice models** below **Text to Speech** and **Speech to Text**. Each section can be expanded independently.
+- Keep voice capture connected when a busy interface briefly delays microphone processing.
 
 <!-- nexa:merged-prs:start -->
 <!-- Release notes generated using configuration in .github/release.yml at eb994851bb33cbcd065d6cc01b22961ea8106a50 -->
