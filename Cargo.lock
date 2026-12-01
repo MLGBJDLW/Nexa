@@ -4456,6 +4456,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexa-agent-runtime"
+version = "0.1.0"
+dependencies = [
+ "nexa-core",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "nexa-core"
 version = "0.22.2"
 dependencies = [
@@ -4562,7 +4572,9 @@ dependencies = [
  "gtk",
  "json5",
  "log",
+ "nexa-agent-runtime",
  "nexa-core",
+ "nexa-desktop-command",
  "nexa-remote",
  "objc2",
  "objc2-app-kit",
@@ -4590,6 +4602,15 @@ dependencies = [
  "webview2-com",
  "windows 0.62.2",
  "windows-core 0.61.2",
+]
+
+[[package]]
+name = "nexa-desktop-command"
+version = "0.1.0"
+dependencies = [
+ "heck 0.5.0",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

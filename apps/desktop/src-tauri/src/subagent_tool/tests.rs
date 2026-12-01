@@ -9,7 +9,17 @@ struct TestWorkerAdmission {
     reservation: crate::delegation_scheduler::WorkerBudgetReservation,
 }
 
-impl SubagentBudgetController {
+trait TestWorkerBudget {
+    async fn begin_call(
+        &self,
+        label: &str,
+        tokens: u32,
+        verifier: bool,
+        cancel: &CancellationToken,
+    ) -> Result<TestWorkerAdmission, CoreError>;
+}
+
+impl TestWorkerBudget for SubagentBudgetController {
     // Tests exercise the same split admission and RAII owner as production;
     // this helper only connects those public seams for started-call fixtures.
     async fn begin_call(

@@ -526,16 +526,15 @@ fn process_source_change_job(app_handle: &tauri::AppHandle, permit: BackgroundWo
         None => return,
     };
     let job = permit.job().clone();
-    let _scan_guard = app_state
-        .scan_lock
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-
     for removed in &job.removed_paths {
         if let Err(error) = permit.wait_for_foreground() {
             warn!("Background source cleanup stopped: {error}");
             return;
         }
+        let _scan_guard = app_state
+            .scan_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let path_str = removed.to_string_lossy();
         match app_state
             .db
@@ -554,6 +553,10 @@ fn process_source_change_job(app_handle: &tauri::AppHandle, permit: BackgroundWo
             warn!("Background source ingestion stopped: {error}");
             return;
         }
+        let _scan_guard = app_state
+            .scan_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         match ingest::ingest_single_file(&app_state.db, &job.source_id, path) {
             Ok(ingest::IngestFileResult::Added) => files_added += 1,
             Ok(ingest::IngestFileResult::Updated) => files_updated += 1,
