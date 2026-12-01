@@ -247,10 +247,22 @@ export class RemoteClient {
     });
     return this.connecting;
   }
-  private openSocket(endpoint: RemoteEndpoint): Promise<void> {
+  private async openSocket(endpoint: RemoteEndpoint): Promise<void> {
+    let protocols: string[] | undefined;
+    if (this.paired.manifest.capabilities?.includes('socket-ticket-v1')) {
+      const response = await fetch(`${endpoint.url}/api/socket-ticket`, {
+        method: 'POST', signal: timeoutSignal(5_000),
+        headers: { ...remoteRouteHeaders(endpoint.url), Authorization: `Bearer ${this.paired.token}` },
+      });
+      if (!response.ok) throw new RemoteNetworkError('Unable to open the paired event channel.');
+      const { ticket } = await response.json();
+      if (typeof ticket !== 'string' || !/^[a-f0-9]{32}$/.test(ticket)) throw new RemoteNetworkError('Invalid socket ticket.');
+      protocols = ['nexa.remote.v1', `nexa-ticket.${ticket}`];
+    }
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(
         `${endpoint.url.replace(/^http/, "ws")}/api/events`,
+        protocols,
       );
       let accepted = false;
       let expired = false;

@@ -15,12 +15,12 @@ use tauri::AppHandle;
 use crate::app_events::emit_main_window_event;
 
 /// Envelope for agent stream events sent to frontend.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AgentFrontendEvent {
-    conversation_id: String,
+struct AgentFrontendEvent<'a> {
+    conversation_id: &'a str,
     #[serde(rename = "runEvent")]
-    run_event: AgentRunEvent,
+    run_event: &'a AgentRunEvent,
 }
 
 pub(crate) fn emit_agent_frontend_event(
@@ -60,8 +60,8 @@ pub(crate) fn emit_agent_run_frontend_event(
     run_event: &AgentRunEvent,
 ) {
     let payload = AgentFrontendEvent {
-        conversation_id: conversation_id.to_string(),
-        run_event: run_event.clone(),
+        conversation_id,
+        run_event,
     };
     emit_main_window_event(handle, "agent://run-event", &payload);
 }

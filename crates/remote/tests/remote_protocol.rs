@@ -698,13 +698,9 @@ async fn lan_tls_recovers_each_incomplete_certificate_pair() {
         let dir = tempfile::tempdir().unwrap();
         let addresses = vec!["127.0.0.1".parse().unwrap()];
         tls::identity(dir.path(), &addresses).await.unwrap();
-        let stored: Value = serde_json::from_slice(
-            &std::fs::read(dir.path().join("lan-ca-identity.json")).unwrap(),
-        )
-        .unwrap();
         std::fs::write(
             dir.path().join("lan-ca-key.pem"),
-            stored["key_pem"].as_str().unwrap(),
+            rcgen::KeyPair::generate().unwrap().serialize_pem(),
         )
         .unwrap();
         std::fs::remove_file(dir.path().join("lan-ca-identity.json")).unwrap();

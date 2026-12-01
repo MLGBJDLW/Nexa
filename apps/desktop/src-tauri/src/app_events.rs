@@ -10,7 +10,17 @@ pub(crate) fn emit_window_event<R: Runtime, T: Serialize + ?Sized>(
 ) {
     if window_label == "main" {
         if let Some(remote) = app_handle.try_state::<crate::remote::RemoteState>() {
-            remote.publish(event, payload);
+            remote.publish(event, payload, |conversation| {
+                app_handle
+                    .try_state::<crate::commands::AppState>()
+                    .is_some_and(|state| {
+                        state
+                            .db_executor
+                            .read_handle()
+                            .require_remote_conversation(conversation)
+                            .is_ok()
+                    })
+            });
         }
     }
     // Adding a browser child makes `get_webview_window("main")` return None.

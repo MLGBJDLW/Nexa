@@ -30,6 +30,7 @@ struct StoredAuth {
 }
 struct PairChallenge {
     workspace_allowed: bool,
+    link_hash: blake3::Hash,
     code_hash: blake3::Hash,
     expires: Instant,
     attempts: u8,
@@ -45,6 +46,8 @@ pub struct PairedDevice {
 #[serde(rename_all = "camelCase")]
 pub struct PairingCode {
     pub code: String,
+    #[serde(skip)]
+    pub link_key: String,
     pub expires_at: String,
 }
 
@@ -124,8 +127,10 @@ impl AuthStore {
         let random = uuid::Uuid::new_v4();
         let number = u32::from_le_bytes(random.as_bytes()[..4].try_into().unwrap()) % 1_000_000;
         let code = format!("{number:06}");
+        let link_key = uuid::Uuid::new_v4().simple().to_string();
         self.challenge = Some(PairChallenge {
             workspace_allowed,
+            link_hash: blake3::hash(link_key.as_bytes()),
             code_hash: blake3::hash(code.as_bytes()),
             expires: Instant::now() + PAIR_LIFETIME,
             attempts: 0,
@@ -133,6 +138,7 @@ impl AuthStore {
         });
         PairingCode {
             code,
+            link_key,
             expires_at: (chrono::Utc::now() + chrono::Duration::seconds(180)).to_rfc3339(),
         }
     }
@@ -145,6 +151,16 @@ impl AuthStore {
         name: &str,
         nonce: &str,
         capabilities: &[String],
+    ) -> Result<PairedDevice, String> {
+        self.pair_from_link(code, name, nonce, capabilities, None)
+    }
+    pub(crate) fn pair_from_link(
+        &mut self,
+        code: &str,
+        name: &str,
+        nonce: &str,
+        capabilities: &[String],
+        link_key: Option<&str>,
     ) -> Result<PairedDevice, String> {
         if capabilities.len() > 2
             || capabilities.iter().any(|capability| {
@@ -166,12 +182,28 @@ impl AuthStore {
             .challenge
             .as_mut()
             .ok_or("Generate a new pairing code on the desktop")?;
-        if Instant::now() > challenge.expires || challenge.attempts >= MAX_PAIR_ATTEMPTS {
+        let from_link = match link_key {
+            None => false,
+            Some(key)
+                if key.len() == 32
+                    && bool::from(
+                        challenge
+                            .link_hash
+                            .as_bytes()
+                            .ct_eq(blake3::hash(key.as_bytes()).as_bytes()),
+                    ) =>
+            {
+                true
+            }
+            Some(_) => return Err("Invalid pairing link".into()),
+        };
+        if Instant::now() > challenge.expires
+            || (!from_link && challenge.attempts >= MAX_PAIR_ATTEMPTS)
+        {
             return Err(
                 "Pairing code expired or locked; generate a new code on the desktop".into(),
             );
         }
-        challenge.attempts += 1;
         if code.len() != 6
             || !bool::from(
                 challenge
@@ -180,6 +212,9 @@ impl AuthStore {
                     .ct_eq(blake3::hash(code.as_bytes()).as_bytes()),
             )
         {
+            if !from_link {
+                challenge.attempts += 1;
+            }
             return Err("Incorrect pairing code".into());
         }
         if let Some((previous_nonce, paired)) = &challenge.issued {
@@ -346,13 +381,17 @@ mod tests {
     fn incorrect_codes_lock_and_expired_codes_cannot_pair() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = AuthStore::open(dir.path()).unwrap();
-        let code = store.rotate_pairing().code;
+        let link = store.rotate_pairing();
+        let code = link.code;
         let nonce = uuid::Uuid::new_v4().to_string();
         let incorrect = if code == "000000" { "000001" } else { "000000" };
         for _ in 0..5 {
             assert!(store.pair(incorrect, "Phone", &nonce).is_err());
         }
         assert!(store.pair(&code, "Phone", &nonce).is_err());
+        assert!(store
+            .pair_from_link(&code, "Phone", &nonce, &[], Some(&link.link_key))
+            .is_ok());
         let code = store.rotate_pairing().code;
         store.challenge.as_mut().unwrap().expires = Instant::now() - Duration::from_secs(1);
         assert!(store.pair(&code, "Phone", &nonce).is_err());

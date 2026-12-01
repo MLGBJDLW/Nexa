@@ -16,6 +16,7 @@ use tauri::{AppHandle, Manager, State};
 
 #[derive(Default)]
 pub struct RemoteState {
+    run_scopes: Mutex<std::collections::VecDeque<(String, String, bool)>>,
     credential_offers: Mutex<nexa_core::service_credentials::PendingOffers>,
     pub(crate) downloads:
         Arc<Mutex<std::collections::HashMap<String, crate::remote_workspace::Download>>>,
@@ -69,7 +70,12 @@ impl RemoteState {
             server.publish(Some(owner), "voice:event", event.clone());
         }
     }
-    pub fn publish<T: Serialize + ?Sized>(&self, event: &str, payload: &T) {
+    pub fn publish<T: Serialize + ?Sized>(
+        &self,
+        event: &str,
+        payload: &T,
+        visible: impl FnOnce(&str) -> bool,
+    ) {
         if event == "agent-configs-changed" {
             if let Ok(server) = self.server() {
                 server.publish(None, "connections:changed", json!({}));
@@ -89,6 +95,33 @@ impl RemoteState {
                 return;
             }
             if let Ok(mut value) = serde_json::to_value(payload) {
+                let (Some(conversation), Some(run)) = (
+                    value["conversationId"].as_str(),
+                    value["runEvent"]["runId"].as_str(),
+                ) else {
+                    return;
+                };
+                // Parentage is fixed at conversation creation. Look it up once per
+                // streaming run instead of issuing a SQLite query for each token.
+                let known = self
+                    .run_scopes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .find(|(c, r, _)| c == conversation && r == run)
+                    .map(|(_, _, allowed)| *allowed);
+                let allowed = known.unwrap_or_else(|| {
+                    let allowed = visible(conversation);
+                    let mut scopes = self.run_scopes.lock().unwrap_or_else(|e| e.into_inner());
+                    if scopes.len() >= 128 {
+                        scopes.pop_front();
+                    }
+                    scopes.push_back((conversation.into(), run.into(), allowed));
+                    allowed
+                });
+                if !allowed {
+                    return;
+                }
                 if let Some(run_event) = value.get_mut("runEvent") {
                     *run_event = project_run_event(run_event.take());
                 }
@@ -471,8 +504,8 @@ pub fn remote_pairing_cmd(
         .or_else(|| manifest.endpoints.first())
         .ok_or("No remote address is ready")?;
     let url = format!(
-        "{}/#pair={}&server={}",
-        endpoint.url, pairing.code, manifest.server_id
+        "{}/#pair={}&server={}&key={}",
+        endpoint.url, pairing.code, manifest.server_id, pairing.link_key
     );
     let svg = nexa_remote::pairing_qr(&url)?;
     crate::app_events::emit_main_window_event(&app, "remote:status-changed", &());
@@ -545,6 +578,7 @@ fn project_run_event(mut event: Value) -> Value {
 impl RemoteHost for DesktopHost {
     fn capabilities(&self) -> Vec<String> {
         vec![
+            "socket-ticket-v1".into(),
             MODEL_CONNECTION_SYNC_CAPABILITY.into(),
             "service-credential-offers-v1".into(),
             WORKSPACE_CAPABILITY.into(),
@@ -747,7 +781,7 @@ impl RemoteHost for DesktopHost {
             ArchivedConversations { before } => state.db_executor.read(move |db| db.remote_archived_conversations(before.as_deref())).await.map(|r| r.value).map_err(|e| e.to_string()),
             RestoreConversation { conversation_id } => state.db_executor.write(move |db| { db.require_remote_conversation(&conversation_id)?; db.unarchive_conversation(&conversation_id).map(|_| Value::Null) }).await.map(|r| r.value).map_err(|e| e.to_string()),
             ArchiveConversation { conversation_id } => state.db_executor.write(move |db| { db.require_remote_conversation(&conversation_id)?; db.archive_conversations_batch(&[conversation_id]).map(|count| json!(count)) }).await.map(|r| r.value).map_err(|e| e.to_string()),
-            DeleteArchivedConversation { conversation_id } => state.db_executor.write(move |db| db.delete_archived_conversations_batch(&[conversation_id]).map(|count| json!(count))).await.map(|r| r.value).map_err(|e| e.to_string()),
+            DeleteArchivedConversation { conversation_id } => state.db_executor.write(move |db| { db.require_remote_conversation(&conversation_id)?; db.delete_archived_conversations_batch(&[conversation_id]).map(|count| json!(count)) }).await.map(|r| r.value).map_err(|e| e.to_string()),
             DeleteConversation { conversation_id } => state.db_executor.write(move |db| { db.require_remote_conversation(&conversation_id)?; db.delete_conversations_batch(&[conversation_id]).map(|count| json!(count)) }).await.map(|r| r.value).map_err(|e| e.to_string()),
             CreateConversation { connection_id, model_selection } => state.db_executor.write(move |db| {
                 let saved = db.get_agent_config(&connection_id)?;

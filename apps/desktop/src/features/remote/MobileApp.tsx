@@ -66,7 +66,8 @@ export function MobileApp() {
         const response = await fetch('/api/pair', {
           method: 'POST',
           headers: { ...remoteRouteHeaders(location.origin), 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: pairCode, name: deviceName.trim() || 'Phone', clientNonce }),
+          body: JSON.stringify({ code: pairCode, name: deviceName.trim() || 'Phone', clientNonce,
+            ...(pairCode === initialCode && pairing.has('key') ? { linkKey: pairing.get('key') } : {}) }),
           signal: AbortSignal.timeout(15_000),
         });
         const result = await response.json();
