@@ -321,37 +321,50 @@ impl Database {
             return Ok(out);
         }
         let target = p.comparison.as_ref().unwrap_or(&p.reference);
-        let (ids, candidate) = {
+        let (matched, candidate) = {
             let conn = self.conn();
             let params = params![
                 target.document_id.to_string(),
                 target.source_id.to_string(),
                 p.quote
             ];
-            let mut stmt=conn.prepare("SELECT c.id FROM chunks c JOIN documents d ON d.id=c.document_id WHERE d.id=?1 AND d.source_id=?2 AND c.kind!='summary' AND instr(c.content,?3)>0 ORDER BY c.chunk_index LIMIT 2")?;
-            let ids = stmt
-                .query_map(params, |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            let candidate = if ids.is_empty() {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT c.id, c.content, {} FROM chunks c JOIN documents d ON d.id=c.document_id
+                 WHERE d.id=?1 AND d.source_id=?2 AND c.kind!='summary' AND instr(c.content,?3)>0
+                 ORDER BY c.chunk_index",
+                crate::evidence::CHUNK_OVERLAP_SQL
+            ))?;
+            let mut rows = stmt.query(params)?;
+            let mut matched = None;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let content: String = row.get(1)?;
+                let overlap: Option<String> = row.get(2)?;
+                let Some(body) = crate::evidence::indexed_body_start(&content, overlap.as_deref())
+                else {
+                    return Ok(out);
+                };
+                for offset in source_quote_offsets(&content, &p.quote, body) {
+                    if matched.is_some() {
+                        out.status = "ambiguous".into();
+                        return Ok(out);
+                    }
+                    matched = Some((id.clone(), offset));
+                }
+            }
+            let candidate = if matched.is_none() {
                 conn.query_row("SELECT c.id FROM chunks c JOIN documents d ON d.id=c.document_id WHERE d.id=?1 AND d.source_id=?2 AND c.kind!='summary' AND c.chunk_index=(SELECT chunk_index FROM evidence_records WHERE source_id=?2 AND chunk_id=?3 AND revision=?4 AND block_hash=?5 LIMIT 1) LIMIT 1",params![target.document_id.to_string(),target.source_id.to_string(),target.block_id.to_string(),target.revision,target.content_hash],|r|r.get::<_,String>(0)).optional()?
             } else {
                 None
             };
-            (ids, candidate)
+            (matched, candidate)
         };
-        let (id, status) = match ids.as_slice() {
-            [id] => (id.clone(), "unchanged"),
-            [] => {
-                if let Some(id) = candidate {
-                    (id, "compare")
-                } else {
-                    return Ok(out);
-                }
-            }
-            _ => {
-                out.status = "ambiguous".into();
-                return Ok(out);
-            }
+        let (id, offset, status) = if let Some((id, offset)) = matched {
+            (id, Some(offset), "unchanged")
+        } else if let Some(id) = candidate {
+            (id, None, "compare")
+        } else {
+            return Ok(out);
         };
         let card = crate::search::get_evidence_card(self, &id)?;
         if !card.evidence_ref.as_ref().is_some_and(|r| {
@@ -361,18 +374,23 @@ impl Database {
         }) {
             return Ok(out);
         }
-        if status == "unchanged" && card.content.match_indices(&p.quote).nth(1).is_some() {
-            out.status = "ambiguous".into();
+        if offset.is_some_and(|pos| {
+            !card
+                .content
+                .get(pos..)
+                .is_some_and(|s| s.starts_with(&p.quote))
+        }) {
             return Ok(out);
         }
         let mut current_context = None;
         let status = if let Some(current) = card.evidence_ref.as_ref().filter(|r| {
             status == "unchanged"
+                && (r.document_id != p.reference.document_id || r.revision != p.reference.revision)
                 && (r.document_hash != p.reference.document_hash
                     || r.content_hash != p.reference.content_hash)
         }) {
-            let old = quotation_context(self, &p.reference, &p.quote)?;
-            let new = quotation_context(self, current, &p.quote)?;
+            let old = quotation_context(self, &p.reference, &p.quote, None)?;
+            let new = quotation_context(self, current, &p.quote, offset)?;
             if old.is_none() || new.is_none() || old != new {
                 current_context = new;
                 "context"
@@ -393,10 +411,27 @@ impl Database {
     }
 }
 
+// A quotation belongs to a chunk when its end extends into the original body.
+// Searching up to one quotation length back retains matches across the boundary.
+fn source_quote_offsets<'a>(
+    text: &'a str,
+    quote: &'a str,
+    body: usize,
+) -> impl Iterator<Item = usize> + 'a {
+    let mut cursor = text.ceil_char_boundary(body.saturating_sub(quote.len().saturating_sub(1)));
+    std::iter::from_fn(move || {
+        let step = quote.chars().next()?.len_utf8();
+        let offset = cursor + text.get(cursor..)?.find(quote)?;
+        cursor = offset + step;
+        Some(offset)
+    })
+}
+
 fn quotation_context(
     db: &Database,
     reference: &EvidenceRef,
     quote: &str,
+    offset: Option<usize>,
 ) -> Result<Option<String>, CoreError> {
     let evidence = crate::evidence::context(db, reference, 1)?;
     let Some(index) = evidence
@@ -407,7 +442,7 @@ fn quotation_context(
         return Ok(None);
     };
     let cards = &evidence.cards;
-    let Some(mut lines) = context_lines(&cards[index].content, quote) else {
+    let Some(mut lines) = context_lines(&cards[index].content, quote, offset) else {
         return Ok(None);
     };
     // In native spreadsheets/PDFs a scope label can occupy the preceding
@@ -445,8 +480,11 @@ fn useful_neighbor(line: &str) -> bool {
         || (s.starts_with('第') && (s.ends_with('页') || s.ends_with('頁'))))
 }
 
-fn context_lines(text: &str, quote: &str) -> Option<Vec<String>> {
-    let pos = text.find(quote)?;
+fn context_lines(text: &str, quote: &str, offset: Option<usize>) -> Option<Vec<String>> {
+    let pos = offset.or_else(|| text.find(quote))?;
+    if !text.get(pos..)?.starts_with(quote) {
+        return None;
+    }
     let start = text[..pos].rfind('\n').map_or(0, |i| i + 1);
     let end = pos + quote.len();
     let stop = text[end..].find('\n').map_or(text.len(), |i| end + i);
@@ -465,8 +503,22 @@ fn context_lines(text: &str, quote: &str) -> Option<Vec<String>> {
 mod context_tests {
     use super::*;
     #[test]
+    fn quotation_ownership_uses_utf8_end_positions_and_keeps_true_repetitions() {
+        let offsets =
+            |text, quote, body| source_quote_offsets(text, quote, body).collect::<Vec<_>>();
+        assert_eq!(offsets("税税税", "税税", "税税".len()), vec!["税".len()]);
+        assert!(offsets("税额付款", "税额", "税额".len()).is_empty());
+        assert_eq!(
+            offsets("税额付款", "付款", "税额".len()),
+            vec!["税额".len()]
+        );
+        assert_eq!(offsets("税税税", "税税", 0), vec![0, "税".len()]);
+        assert_eq!(offsets("费 23% / 23%", "23%", 0).len(), 2);
+    }
+
+    #[test]
     fn qualifiers_on_neighboring_lines_are_checked_but_pagination_is_ignored() {
-        let sig = |s| context_lines(s, "23%").unwrap();
+        let sig = |s| context_lines(s, "23%", None).unwrap();
         assert_ne!(
             sig("Period: 2025\nReturn rate: 23%"),
             sig("Period: 2026\nReturn rate: 23%")

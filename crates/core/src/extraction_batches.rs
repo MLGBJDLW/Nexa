@@ -352,15 +352,9 @@ pub struct Document {
 // is normal for older documents and first chunks. Keep the original text for
 // review if a recorded boundary is invalid.
 fn strip_index_overlap(content: &mut String, recorded: Option<&str>) -> bool {
-    let Some(recorded) = recorded else {
-        return true;
-    };
-    let Ok(offset) = recorded.parse::<usize>() else {
+    let Some(offset) = crate::evidence::indexed_body_start(content, recorded) else {
         return false;
     };
-    if !content.is_char_boundary(offset) {
-        return false;
-    }
     content.replace_range(..offset, "");
     true
 }
@@ -368,14 +362,12 @@ fn strip_index_overlap(content: &mut String, recorded: Option<&str>) -> bool {
 pub fn document(db: &Database, source_id: &str, id: &str) -> Result<Document, CoreError> {
     let conn = db.conn();
     let (title,path,revision):(String,String,String)=conn.query_row("SELECT COALESCE(title,path),path,index_revision FROM documents WHERE id=?1 AND source_id=?2",params![id,source_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?.ok_or_else(||CoreError::NotFound("Extraction source document unavailable".into()))?;
-    let mut stmt = conn.prepare(
-        "SELECT id, length(content),
-                CASE WHEN json_valid(metadata_json) THEN metadata_json -> '$.overlap_start'
-                     WHEN metadata_json IS NOT NULL THEN 'invalid' END
-         FROM chunks
+    let mut stmt = conn.prepare(&format!(
+        "SELECT c.id, length(c.content), {} FROM chunks c
          WHERE document_id=?1 AND kind NOT IN ('summary','visual_artifact')
          ORDER BY chunk_index LIMIT 257",
-    )?;
+        crate::evidence::CHUNK_OVERLAP_SQL
+    ))?;
     let rows = stmt
         .query_map([id], |r| {
             Ok((

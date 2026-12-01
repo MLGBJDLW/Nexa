@@ -4,6 +4,21 @@ use crate::{db::Database, error::CoreError, models::EvidenceCard};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+// Read the raw JSON token: SQLite's json_extract would also convert true to 1.
+pub(crate) const CHUNK_OVERLAP_SQL: &str =
+    "CASE WHEN json_valid(c.metadata_json) THEN c.metadata_json -> '$.overlap_start'
+          WHEN c.metadata_json IS NOT NULL THEN 'invalid' END";
+
+/// Missing metadata denotes a chunk without a recorded prefix. A recorded
+/// offset is a UTF-8 byte count and must lie on a boundary in the same text.
+pub(crate) fn indexed_body_start(content: &str, recorded: Option<&str>) -> Option<usize> {
+    let offset = match recorded {
+        None => 0,
+        Some(value) => value.parse().ok()?,
+    };
+    content.is_char_boundary(offset).then_some(offset)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceContext {

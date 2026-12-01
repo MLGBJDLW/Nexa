@@ -153,6 +153,60 @@ fn actual_report_reopens_after_reindex_word_edits_and_withdrawal() {
 }
 
 #[test]
+fn report_quotes_resolve_to_owned_source_text_and_can_cross_chunk_boundaries() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = Database::open_memory().unwrap();
+    let source = register_source(&db, folder.path());
+    let file = folder.path().join("offer.txt");
+    let offer = "原始编号：AB-19\n\n按净额计算";
+    fs::write(&file, offer).unwrap();
+    crate::ingest::ingest_single_file(&db, &source, &file).unwrap();
+    let card = |index: usize| {
+        let id: String = db
+            .conn()
+            .query_row(
+                "SELECT c.id FROM chunks c JOIN documents d ON d.id=c.document_id
+             WHERE d.source_id=?1 AND c.chunk_index=?2",
+                params![source, index],
+                |r| r.get(0),
+            )
+            .unwrap();
+        crate::search::get_evidence_card(&db, &id).unwrap()
+    };
+    let first = card(0).evidence_ref.unwrap();
+    let second = card(1);
+    assert_eq!(second.content, offer);
+    let second = second.evidence_ref.unwrap();
+    let check = |reference: &EvidenceRef, quote: &str| {
+        db.review_passage_change(&ClaimPassage {
+            reference: reference.clone(),
+            title: "Offer".into(),
+            quote: quote.into(),
+            origin: None,
+            reason: None,
+            comparison: None,
+            comparison_missing: false,
+        })
+        .unwrap()
+    };
+    // Both displayed cards contain the words. They refer to one source occurrence.
+    for selected in [&first, &second] {
+        let change = check(selected, "AB-19");
+        assert_eq!(change.status, "unchanged");
+        assert_eq!(change.current.as_ref(), Some(&first));
+        assert_eq!(&change.old, selected);
+    }
+    // The ending belongs to the second chunk; the first alone cannot quote it.
+    let crossing = check(&second, "AB-19\n\n按净额");
+    assert_eq!(crossing.status, "unchanged");
+    assert_eq!(crossing.current.as_ref(), Some(&second));
+
+    fs::write(&file, format!("{offer}\n\n其他编号：AB-19")).unwrap();
+    crate::ingest::ingest_single_file(&db, &source, &file).unwrap();
+    assert_eq!(check(&first, "AB-19").status, "ambiguous");
+}
+
+#[test]
 fn revised_period_on_another_line_requires_review_even_if_percentage_is_identical() {
     let folder = tempfile::tempdir().unwrap();
     let db = Database::open_memory().unwrap();
