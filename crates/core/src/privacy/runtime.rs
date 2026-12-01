@@ -27,6 +27,7 @@ pub(crate) fn ensure_invocation_current() -> Result<(), CoreError> {
 #[derive(Default)]
 pub(crate) struct PrivacyRuns {
     policy_change: Mutex<()>,
+    pub(super) large_snapshot_write: Mutex<super::chat::RedactorCache>,
     active: Mutex<HashMap<String, (CancellationToken, CancellationToken)>>,
 }
 

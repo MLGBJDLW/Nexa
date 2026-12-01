@@ -425,6 +425,62 @@ pub(crate) fn redact_tool_output(
     Ok(())
 }
 
+#[derive(Default)]
+pub(super) struct RedactorCache {
+    previous: Option<(String, Option<Arc<Redactor>>)>,
+}
+
+impl RedactorCache {
+    fn get(&mut self, policy: &str) -> rusqlite::Result<Option<Arc<Redactor>>> {
+        if let Some((key, redactor)) = self.previous.as_ref() {
+            if key == policy {
+                return Ok(redactor.clone());
+            }
+        }
+        let value: Value = serde_json::from_str(policy)
+            .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
+        let config: PrivacyConfig = serde_json::from_value(value.clone())
+            .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
+        let revision = value
+            .get("_chatRevision")
+            .and_then(Value::as_str)
+            .unwrap_or("initial");
+        let redactor = if config.enabled {
+            Some(Arc::new(Redactor::new(&config, revision).map_err(
+                |error| rusqlite::Error::UserFunctionError(Box::new(error)),
+            )?))
+        } else {
+            None
+        };
+        self.previous = Some((policy.to_owned(), redactor.clone()));
+        Ok(redactor)
+    }
+
+    pub(super) fn prepare_snapshot(
+        &mut self,
+        policy: &str,
+        raw: &str,
+        original: &Value,
+        field: super::prepared_snapshot::Field,
+    ) -> rusqlite::Result<(Option<String>, Option<String>)> {
+        let Some(redactor) = self.get(policy)? else {
+            return Ok((None, field.preview(original)));
+        };
+        let mut value = original.clone();
+        project_value(&redactor, field.kind(), &mut value);
+        let safe = value.to_string();
+        Ok(((safe != raw).then_some(safe), field.preview(&value)))
+    }
+}
+
+fn project_value(redactor: &Redactor, kind: &str, value: &mut Value) {
+    if kind == "turn_trace" {
+        redactor.turn_trace(value);
+    } else {
+        redactor.structured(value);
+    }
+}
+
 /// SQL passes the policy value from its own transaction. No connection access
 /// or mutable global policy is allowed inside a SQLite callback.
 pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
@@ -443,8 +499,7 @@ pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
             Ok(policy.to_string())
         },
     )?;
-    type Cache = Option<(String, Arc<Redactor>)>;
-    let cache = Mutex::<Cache>::new(None);
+    let cache = Mutex::new(RedactorCache::default());
     conn.create_scalar_function(
         "nexa_chat_privacy_v1",
         4,
@@ -452,6 +507,15 @@ pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
             | FunctionFlags::SQLITE_DETERMINISTIC
             | FunctionFlags::SQLITE_INNOCUOUS,
         move |context| {
+            if let Ok(kind @ ("turn_trace" | "json")) = context.get_raw(1).as_str() {
+                if let (Ok(policy), Ok(raw)) =
+                    (context.get_raw(0).as_str(), context.get_raw(2).as_str())
+                {
+                    if let Some(safe) = super::prepared_snapshot::projected(policy, kind, raw) {
+                        return Ok(Some(safe));
+                    }
+                }
+            }
             let policy = context.get::<Option<String>>(0)?;
             let kind = context.get::<String>(1)?;
             let raw = context.get::<Option<String>>(2)?;
@@ -462,25 +526,12 @@ pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
             let Some(policy) = policy else {
                 return Ok(Some(raw));
             };
-            let redactor = {
-                let mut cached = cache.lock().unwrap_or_else(|error| error.into_inner());
-                if cached.as_ref().is_none_or(|(key, _)| key != &policy) {
-                    let config: PrivacyConfig = serde_json::from_str(&policy)
-                        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
-                    if !config.enabled {
-                        return Ok(Some(raw));
-                    }
-                    let value: Value = serde_json::from_str(&policy)
-                        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
-                    let revision = value
-                        .get("_chatRevision")
-                        .and_then(Value::as_str)
-                        .unwrap_or("initial");
-                    let redactor = Redactor::new(&config, revision)
-                        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
-                    *cached = Some((policy, Arc::new(redactor)));
-                }
-                cached.as_ref().expect("privacy policy cached").1.clone()
+            let Some(redactor) = cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get(&policy)?
+            else {
+                return Ok(Some(raw));
             };
             let projected = match kind.as_str() {
                 "unique_title" => {
@@ -512,18 +563,14 @@ pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
                     redactor.calls(&mut calls, !current);
                     serde_json::to_string(&calls).expect("tool calls are serializable")
                 }
-                "json" | "event_payload" | "turn_trace" => {
+                "turn_trace" | "json" | "event_payload" => {
                     // Old diagnostic traces can be malformed. Redact their raw
                     // text without interpreting it as a valid protocol object;
                     // keep the existing explicit detail-read error observable.
                     let Ok(mut value) = serde_json::from_str::<Value>(&raw) else {
                         return Ok(Some(redactor.text(&raw)));
                     };
-                    if kind == "turn_trace" {
-                        redactor.turn_trace(&mut value);
-                    } else {
-                        redactor.structured(&mut value);
-                    }
+                    project_value(&redactor, &kind, &mut value);
                     if kind == "event_payload" {
                         let scope = envelope_artifacts
                             .as_deref()

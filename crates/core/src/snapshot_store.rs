@@ -18,7 +18,7 @@ const HEADER_BYTES: usize = 8 + 1 + 8 + 32;
 const MIN_BYTES: usize = 32 * 1024;
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 
-fn eligible_size(bytes: usize) -> bool {
+pub(crate) fn eligible_size(bytes: usize) -> bool {
     (MIN_BYTES..=MAX_BYTES).contains(&bytes)
 }
 
@@ -30,6 +30,9 @@ fn invalid_frame(reason: &'static str) -> rusqlite::Error {
 }
 
 fn pack(raw: &str) -> rusqlite::Result<rusqlite::types::Value> {
+    if let Some(prepared) = crate::privacy::prepared_snapshot::packed(raw) {
+        return Ok(prepared);
+    }
     Ok(match pack_bytes(raw.as_bytes())? {
         Some(frame) => rusqlite::types::Value::Blob(frame),
         None => rusqlite::types::Value::Text(raw.to_owned()),
@@ -144,6 +147,14 @@ fn json(value: ValueRef<'_>) -> rusqlite::Result<Option<String>> {
     }
 }
 
+pub(crate) fn task_preview(value: &serde_json::Value) -> String {
+    serde_json::json!({
+        "display": crate::task_run_presentation::project_artifacts(value),
+        "catalog": crate::task_run_presentation::project_catalog(value),
+    })
+    .to_string()
+}
+
 pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DETERMINISTIC
@@ -174,18 +185,15 @@ pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
         let Some(raw) = context.get::<Option<String>>(0)? else {
             return Ok(None);
         };
+        if let Some(preview) = crate::privacy::prepared_snapshot::preview(&raw) {
+            return Ok(Some(preview));
+        }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
             // Legacy malformed text retains its existing explicit detail error;
             // it must not make the representation-only migration fail.
             return Ok(None);
         };
-        Ok(Some(
-            serde_json::json!({
-                "display": crate::task_run_presentation::project_artifacts(&value),
-                "catalog": crate::task_run_presentation::project_catalog(&value),
-            })
-            .to_string(),
-        ))
+        Ok(Some(task_preview(&value)))
     })?;
     conn.create_scalar_function("nexa_subtask_output_preview_v1", 1, flags, |context| {
         let Some(raw) = context.get::<Option<String>>(0)? else {
@@ -309,6 +317,140 @@ mod tests {
 
     fn trace(text: &str) -> Value {
         json!({"kind":"turnTrace","items":[{"kind":"reply","text":text}]})
+    }
+
+    #[test]
+    fn prepared_trace_uses_only_the_current_policy_and_rolls_back_failures() {
+        use crate::privacy::{prepared_snapshot, PrivacyConfig, RedactRule};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("trace.db");
+        let db = Database::new(&path).unwrap();
+        let external = Database::new(&path).unwrap();
+        let (_, turn, run) = fixture(&db);
+        let policy = |replacement: &str| PrivacyConfig {
+            redact_patterns: vec![RedactRule {
+                name: "test".into(),
+                pattern: "privateCODE".into(),
+                replacement: replacement.into(),
+            }],
+            ..Default::default()
+        };
+        db.save_privacy_config(&policy("redacted-1")).unwrap();
+        let text = "privateCODE ".repeat(6000);
+        let input = trace(&text);
+        let first = trace(&text.replace("privateCODE", "redacted-1")).to_string();
+        let second = trace(&text.replace("privateCODE", "redacted-2"));
+        let save = |conn: &Connection, raw: Option<&str>| {
+            conn.execute(
+                "UPDATE conversation_turns SET trace_json=?1 WHERE id=?2",
+                params![raw, turn],
+            )
+        };
+        db.write_snapshot(
+            crate::privacy::prepared_snapshot::Field::TurnTrace,
+            Some(&input),
+            |conn, raw| {
+                let changed = save(conn, raw)?;
+                assert!(matches!(
+                    prepared_snapshot::packed(&first),
+                    Some(rusqlite::types::Value::Blob(_))
+                ));
+                Ok(changed)
+            },
+        )
+        .unwrap();
+        assert!(prepared_snapshot::packed(&first).is_none());
+        db.write_snapshot(
+            crate::privacy::prepared_snapshot::Field::TurnTrace,
+            Some(&input),
+            |conn, raw| {
+                // The other connection commits between preparation and our write.
+                external.save_privacy_config(&policy("redacted-2")).unwrap();
+                let changed = save(conn, raw)?;
+                assert!(prepared_snapshot::packed(&first).is_none());
+                Ok(changed)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            db.get_conversation_turn(&turn).unwrap().trace,
+            Some(second.clone())
+        );
+        let artifacts = json!({"kind":"agentTaskArtifacts","trace":input});
+        let safe = json!({"kind":"agentTaskArtifacts","trace":second});
+        db.update_agent_task_run_progress(&run, None, None, None, None, None, Some(&artifacts))
+            .unwrap();
+        db.finish_agent_task_run(&run, "completed", None, None, Some(&artifacts))
+            .unwrap();
+        let (blob,detail,preview):(String,String,String)=db.conn().query_row(
+            "SELECT typeof(artifacts_json),nexa_snapshot_json_v1(artifacts_json),artifacts_preview_json
+             FROM agent_task_runs WHERE id=?1",[&run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+        ).unwrap();
+        assert_eq!(blob, "blob");
+        assert_eq!(serde_json::from_str::<Value>(&detail).unwrap(), safe);
+        assert_eq!(preview, task_preview(&safe));
+        // An invalid stored expression leaves the original trigger in charge of
+        // failing the statement; a speculative error must never write raw text.
+        let mut invalid = policy("x");
+        invalid.redact_patterns[0].pattern = "(".into();
+        db.conn()
+            .execute(
+                "UPDATE privacy_config SET value=?1 WHERE key='privacy_config'",
+                [serde_json::to_string(&invalid).unwrap()],
+            )
+            .unwrap();
+        assert!(db
+            .finalize_conversation_turn(&turn, "success", None, Some(&input))
+            .is_err());
+        assert!(prepared_snapshot::packed(&first).is_none());
+        let stored = db.get_conversation_turn(&turn).unwrap();
+        assert_eq!(stored.trace, Some(second));
+        assert_ne!(stored.status, "success");
+    }
+
+    #[test]
+    #[ignore = "local file-backed timing of the SQLite write section"]
+    fn benchmark_turn_trace_writer() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::new(temp.path().join("traces.db")).unwrap();
+        let (_, plain, _) = fixture(&db);
+        let (_, prepared, _) = fixture(&db);
+        let mut samples = [Vec::new(), Vec::new()];
+        for i in 0..7 {
+            let input = trace(&format!(
+                "{i} {}",
+                "an ordinary trace event with context ".repeat(16_000)
+            ));
+            let raw = input.to_string();
+            let sql = "UPDATE conversation_turns SET trace_json=?1 WHERE id=?2";
+            let start = std::time::Instant::now();
+            db.conn().execute(sql, params![raw, plain]).unwrap();
+            let original = start.elapsed();
+            let optimized = db
+                .write_snapshot(
+                    crate::privacy::prepared_snapshot::Field::TurnTrace,
+                    Some(&input),
+                    |conn, raw| {
+                        let start = std::time::Instant::now();
+                        conn.execute(sql, params![raw, prepared])?;
+                        Ok(start.elapsed())
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                db.get_conversation_turn(&plain).unwrap().trace,
+                db.get_conversation_turn(&prepared).unwrap().trace
+            );
+            if i > 0 {
+                samples[0].push(original);
+                samples[1].push(optimized);
+            }
+        }
+        samples.iter_mut().for_each(|s| s.sort());
+        eprintln!(
+            "six file-backed writes, median original write section {:?}, prepared {:?}",
+            samples[0][3], samples[1][3]
+        );
     }
 
     fn store(db: &Database, turn: &str, run: &str, trace: &Value) -> Value {

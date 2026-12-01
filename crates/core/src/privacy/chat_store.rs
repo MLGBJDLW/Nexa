@@ -3,7 +3,7 @@
 use crate::error::CoreError;
 use rusqlite::Connection;
 
-const POLICY: &str = "(SELECT nexa_chat_privacy_policy_v1(p.value,s.revision) FROM privacy_config p CROSS JOIN privacy_chat_state s WHERE p.key='privacy_config' AND s.id=1)";
+pub(super) const POLICY: &str = "(SELECT nexa_chat_privacy_policy_v1(p.value,s.revision) FROM privacy_config p CROSS JOIN privacy_chat_state s WHERE p.key='privacy_config' AND s.id=1)";
 
 struct Projection {
     name: &'static str,

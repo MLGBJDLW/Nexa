@@ -2278,20 +2278,21 @@ impl Database {
         assistant_message_id: Option<&str>,
         trace: Option<&serde_json::Value>,
     ) -> Result<(), CoreError> {
-        let trace_json = match trace {
-            Some(value) => Some(serde_json::to_string(value)?),
-            None => None,
-        };
-        let conn = self.conn();
-        let affected = conn.execute(
-            "UPDATE conversation_turns
+        let affected = self.write_snapshot(
+            crate::privacy::prepared_snapshot::Field::TurnTrace,
+            trace,
+            |conn, trace_json| {
+                conn.execute(
+                    "UPDATE conversation_turns
              SET status = ?2,
                  assistant_message_id = COALESCE(?3, assistant_message_id),
                  trace_json = COALESCE(?4, trace_json),
                  finished_at = datetime('now'),
                  updated_at = datetime('now')
              WHERE id = ?1",
-            rusqlite::params![turn_id, status, assistant_message_id, trace_json],
+                    rusqlite::params![turn_id, status, assistant_message_id, trace_json],
+                )
+            },
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("Conversation turn {turn_id}")));
@@ -2305,17 +2306,18 @@ impl Database {
         turn_id: &str,
         trace: Option<&serde_json::Value>,
     ) -> Result<(), CoreError> {
-        let trace_json = match trace {
-            Some(value) => Some(serde_json::to_string(value)?),
-            None => None,
-        };
-        let conn = self.conn();
-        let affected = conn.execute(
-            "UPDATE conversation_turns
+        let affected = self.write_snapshot(
+            crate::privacy::prepared_snapshot::Field::TurnTrace,
+            trace,
+            |conn, trace_json| {
+                conn.execute(
+                    "UPDATE conversation_turns
              SET trace_json = ?2,
                  updated_at = datetime('now')
              WHERE id = ?1",
-            rusqlite::params![turn_id, trace_json],
+                    rusqlite::params![turn_id, trace_json],
+                )
+            },
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("Conversation turn {turn_id}")));
@@ -2330,18 +2332,19 @@ impl Database {
         route_kind: Option<&str>,
         trace: Option<&serde_json::Value>,
     ) -> Result<(), CoreError> {
-        let trace_json = match trace {
-            Some(value) => Some(serde_json::to_string(value)?),
-            None => None,
-        };
-        let conn = self.conn();
-        let affected = conn.execute(
-            "UPDATE conversation_turns
+        let affected = self.write_snapshot(
+            crate::privacy::prepared_snapshot::Field::TurnTrace,
+            trace,
+            |conn, trace_json| {
+                conn.execute(
+                    "UPDATE conversation_turns
              SET route_kind = COALESCE(?2, route_kind),
                  trace_json = COALESCE(?3, trace_json),
                  updated_at = datetime('now')
              WHERE id = ?1",
-            rusqlite::params![turn_id, route_kind, trace_json],
+                    rusqlite::params![turn_id, route_kind, trace_json],
+                )
+            },
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("Conversation turn {turn_id}")));
@@ -3037,13 +3040,12 @@ impl Database {
             Some(value) => Some(serde_json::to_string(value)?),
             None => None,
         };
-        let artifacts_json = match artifacts {
-            Some(value) => Some(serde_json::to_string(value)?),
-            None => None,
-        };
-        let conn = self.conn();
-        let affected = conn.execute(
-            "UPDATE agent_task_runs
+        let affected = self.write_snapshot(
+            crate::privacy::prepared_snapshot::Field::RunArtifacts,
+            artifacts,
+            |conn, artifacts_json| {
+                conn.execute(
+                    "UPDATE agent_task_runs
              SET status = COALESCE(?2, status),
                  phase = COALESCE(?3, phase),
                  route_kind = COALESCE(?4, route_kind),
@@ -3057,15 +3059,17 @@ impl Database {
                  END,
                  updated_at = datetime('now')
              WHERE id = ?1",
-            rusqlite::params![
-                run_id,
-                status,
-                phase,
-                route_kind,
-                summary,
-                plan_json,
-                artifacts_json
-            ],
+                    rusqlite::params![
+                        run_id,
+                        status,
+                        phase,
+                        route_kind,
+                        summary,
+                        plan_json,
+                        artifacts_json
+                    ],
+                )
+            },
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("Agent task run {run_id}")));
@@ -3145,13 +3149,12 @@ impl Database {
         error_message: Option<&str>,
         artifacts: Option<&serde_json::Value>,
     ) -> Result<(), CoreError> {
-        let artifacts_json = match artifacts {
-            Some(value) => Some(serde_json::to_string(value)?),
-            None => None,
-        };
-        let conn = self.conn();
-        let affected = conn.execute(
-            "UPDATE agent_task_runs
+        let affected = self.write_snapshot(
+            crate::privacy::prepared_snapshot::Field::RunArtifacts,
+            artifacts,
+            |conn, artifacts_json| {
+                conn.execute(
+                    "UPDATE agent_task_runs
              SET status = ?2,
                  phase = 'done',
                  summary = COALESCE(?3, summary),
@@ -3160,7 +3163,9 @@ impl Database {
                  finished_at = COALESCE(finished_at, datetime('now')),
                  updated_at = datetime('now')
              WHERE id = ?1",
-            rusqlite::params![run_id, status, summary, error_message, artifacts_json],
+                    rusqlite::params![run_id, status, summary, error_message, artifacts_json],
+                )
+            },
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("Agent task run {run_id}")));
