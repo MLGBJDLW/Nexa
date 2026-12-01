@@ -2,80 +2,20 @@
 
 ## [0.22.3](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.2...nexa-monorepo-v0.22.3) (2026-12-01)
 
+### Improvements
 
-### Features
+- Open **Settings → Providers → Duplex voice models** or the **Live** workspace to choose an OpenAI, Gemini or Qwen voice model. Reuse a saved API key or open the matching provider's setup. Audio starts when you press **Start Live**.
+- Search large knowledge libraries with source-scoped ranking. Compact vectors let Nexa skip unnecessary full-precision comparisons. Fresh installs start from a consolidated schema. Existing libraries perform historical repairs once and skip the scans on later launches.
+- Share selected knowledge sources with an MCP client through a revocable, read-only grant. MCP tool calls can overlap within a single connection. Configure supported Runway, MiniMax and OpenRouter video models with the appropriate provider account.
+- Start typing while the rich editor loads. The transcript keeps its scroll position as the editor appears. Switch chats without holding every unsent image in memory. Draft attachments stay encrypted in local temporary storage when available. Checkpoints now retain their own image references so images can survive deletion of the original message.
+- Use the updated provider catalog, including newly available OpenRouter offerings and provider-specific retirement notices. Existing deployments retain their own model availability.
+- Open the settings referenced by an enabled capability package. The smaller offline Office validator keeps its document schemas and validates DOCX, XLSX and PPTX files locally. The Linux desktop distribution uses link-time optimization to reduce the native executable size.
 
-* **desktop:** register revocable knowledge sharing commands ([3c00fd9](https://github.com/MLGBJDLW/Nexa/commit/3c00fd98d0f9acea806a384212d925fa5b737510))
-* **live:** configure duplex voice models with saved provider connections ([4455dd5](https://github.com/MLGBJDLW/Nexa/commit/4455dd55f83a086c30928f51024ecd3a1393372f))
-* **mcp:** share approved knowledge sources through a revocable read-only server ([2395128](https://github.com/MLGBJDLW/Nexa/commit/2395128ccd4d219983dbf2f29a901d16841a89f4))
-* **packages:** discover scoped capabilities and installed skills ([6d74ac1](https://github.com/MLGBJDLW/Nexa/commit/6d74ac16e1c1a925ae9dc6e6a2480567494f62ff))
-* **packages:** open approved settings in their existing host panels ([5205307](https://github.com/MLGBJDLW/Nexa/commit/5205307f51dc5f1267de9a0535d435639e27dca2))
-* **runtime:** improve agent performance, duplex voice setup, and backend reliability ([a132a19](https://github.com/MLGBJDLW/Nexa/commit/a132a19d4957168c9c2c833c29c57215d2f3349b))
-* **runtime:** improve agent performance, duplex voice setup, and backend reliability ([#624](https://github.com/MLGBJDLW/Nexa/issues/624)) ([a132a19](https://github.com/MLGBJDLW/Nexa/commit/a132a19d4957168c9c2c833c29c57215d2f3349b))
-* **video:** route approved generation through configured provider accounts ([fa4825f](https://github.com/MLGBJDLW/Nexa/commit/fa4825f7de678f7fc1e32679160f9c537d870079))
-* **workflows:** preview portable recipes through the existing package host ([8df883b](https://github.com/MLGBJDLW/Nexa/commit/8df883be596b4ddb6d60b3ec1f54173d5422390f))
+### Fixes
 
-
-### Bug Fixes
-
-* **browser:** align drag feedback and panned WebView input ([765c7f9](https://github.com/MLGBJDLW/Nexa/commit/765c7f99db15dd5d127de0c2552d0b4cb73d14d4))
-* **browser:** serialize WebView mutations without holding runtime locks ([0427fd9](https://github.com/MLGBJDLW/Nexa/commit/0427fd95a76a711cc5ad8013bbf7963a6624ee0c))
-* **catalog:** reconcile December 1 provider lifecycle and routes ([c9dfcd7](https://github.com/MLGBJDLW/Nexa/commit/c9dfcd758210016a3f6bdad1b82954bd44e27ed7))
-* **catalog:** reconcile December 1 provider lifecycle and routes ([1db5caf](https://github.com/MLGBJDLW/Nexa/commit/1db5cafb1eb38685a5e9d14e9dcf6f7e8baeb029))
-* **chat:** delete checkpoint images and metadata atomically ([8ba5613](https://github.com/MLGBJDLW/Nexa/commit/8ba5613cf905c186ca5699569c6b9e638682cf55))
-* **chat:** preserve the transcript position while the draft editor loads ([ae07cfe](https://github.com/MLGBJDLW/Nexa/commit/ae07cfea7f47c34cf91c5edf3d9946dc3400100b))
-* **chat:** retain checkpoint images through recovery and privacy cleanup ([38b9dfc](https://github.com/MLGBJDLW/Nexa/commit/38b9dfcdb304cb72191001ef67c26a21af524460))
-* **deps:** update React Router to the patched desktop version ([234e22f](https://github.com/MLGBJDLW/Nexa/commit/234e22fa4415d4040e060bcc0558e1df50f75089))
-* **desktop:** retain async admission and share the delegation scheduler ([4554efa](https://github.com/MLGBJDLW/Nexa/commit/4554efa629b67b824dcf045c6336cf82d7d774b9))
-* **embeddings:** refresh pooled transports when proxy settings change ([09d30e4](https://github.com/MLGBJDLW/Nexa/commit/09d30e4f5b26bb24cfbe05ee3fb719fc985a3fba))
-* **knowledge:** hide out-of-scope IDs in document and evidence lookups ([fd7b181](https://github.com/MLGBJDLW/Nexa/commit/fd7b1819eb17880c8cce348112abf20cc4404a87))
-* **live:** normalize oversized native frames before submission ([b68df89](https://github.com/MLGBJDLW/Nexa/commit/b68df89f433a986b8095939aff052f752f82dcbd))
-* **live:** show the active saved voice connection in the model picker ([e960f82](https://github.com/MLGBJDLW/Nexa/commit/e960f8272c28374854dbb244c891841668469807))
-* **llm:** share UTF-8 safe SSE framing across four wire protocols ([6c64daa](https://github.com/MLGBJDLW/Nexa/commit/6c64daac3001b9af0643ded8a19326c4e7bbedf7))
-* **mcp:** cancel dropped calls and keep bidirectional pipes draining ([62631c6](https://github.com/MLGBJDLW/Nexa/commit/62631c6c694d9cef83527f72fbebffe6d6e12141))
-* **models:** reconcile serving routes and retire direct OpenAI image models ([0d7fe4f](https://github.com/MLGBJDLW/Nexa/commit/0d7fe4f41973f7dd52b2d81c3e58d92bf4c695b8))
-* **preview:** release native HTML previews when their window is destroyed ([57fd14a](https://github.com/MLGBJDLW/Nexa/commit/57fd14a58b8575cc4ad0b326d0c4f200cff6a603))
-* **remote:** migrate private device state and decouple socket audio from events ([3adadf8](https://github.com/MLGBJDLW/Nexa/commit/3adadf81efbcdbf4fae2a857a385a34e0343653c))
-* **remote:** protect pairing keys and enforce scoped admission through delivery ([15aed70](https://github.com/MLGBJDLW/Nexa/commit/15aed703b5dabae764c4a7a0ea94c42918f71e12))
-* **remote:** renew the paired phone policy after route rotation ([c0ee41c](https://github.com/MLGBJDLW/Nexa/commit/c0ee41c8e51fc981d9f05955c3a31b62253cfb90))
-* **remote:** retain only the first verified public tunnel ([fe574a5](https://github.com/MLGBJDLW/Nexa/commit/fe574a5bf5de7b4f253ce73127199cba5134ad42))
-* **remote:** retire rotated routes during the socket handshake ([5039f0c](https://github.com/MLGBJDLW/Nexa/commit/5039f0c54a8d3ce84f4b1b6e5a541419d9a094d9))
-* **remote:** scope concurrent socket tickets to their authenticated device ([452b752](https://github.com/MLGBJDLW/Nexa/commit/452b752b835b25a8ad6fe98533bd99a25479b05a))
-* **remote:** use infallible conversion for the local DNS constraint ([750f031](https://github.com/MLGBJDLW/Nexa/commit/750f0316a5fb42fdbfcbe172e5daec470568165c))
-* **runtime:** backpressure durable event producers when storage is busy ([019ff5b](https://github.com/MLGBJDLW/Nexa/commit/019ff5bf643ad67d41c11d49af53b477d2304ef8))
-* **runtime:** reserve durable event capacity during tool previews ([aa1f35e](https://github.com/MLGBJDLW/Nexa/commit/aa1f35e9056a207eab83e1a9d73ddeec57857f2b))
-* **runtime:** settle pending producers when the outbox actor stops ([679a3a8](https://github.com/MLGBJDLW/Nexa/commit/679a3a85b1dffd8af5f41629cab120e3da09fbba))
-* **terminal:** reconcile PTY batches with the attached snapshot ([5bf2974](https://github.com/MLGBJDLW/Nexa/commit/5bf29741b565b9bb1db39e750adff6d12e7174c1))
-* **terminal:** report native exit codes inside the PowerShell command scope ([02351b1](https://github.com/MLGBJDLW/Nexa/commit/02351b1365b302c08e51151d165bddc93bb9ddc6))
-* **terminal:** retain activity ownership across turns and recover interrupted prompts ([1e5982d](https://github.com/MLGBJDLW/Nexa/commit/1e5982da6de47d4dfad742869cbe79eed2841761))
-* **terminal:** retain command ownership through cancelled PTY writes ([5333bdf](https://github.com/MLGBJDLW/Nexa/commit/5333bdf47551c94ca091d8c4ac40593c0584755b))
-* **transports:** cancel outstanding MCP work and cache system proxy reads ([fc14c6c](https://github.com/MLGBJDLW/Nexa/commit/fc14c6cc878ff2ef1ca9c758aaedc240fe934980))
-
-
-### Performance Improvements
-
-* **browser:** share the socket reactor across tab proxy listeners ([4868c49](https://github.com/MLGBJDLW/Nexa/commit/4868c490d5f85db1853dd1e0551e8064868d71d1))
-* **chat:** copy checkpoint image references without decoding their blobs ([1015f60](https://github.com/MLGBJDLW/Nexa/commit/1015f60d6f3c0d984cca0683a99561da4bb70a25))
-* **chat:** deduplicate large message images with transactional binary storage ([a035625](https://github.com/MLGBJDLW/Nexa/commit/a035625bcd6c636763d460db90ec1a768b83af49))
-* **chat:** isolate stream updates and defer heavy desktop panels ([84e19f3](https://github.com/MLGBJDLW/Nexa/commit/84e19f348d41933306b258a7357a8a7ccd3d627e))
-* **chat:** spill unsent attachments to session-encrypted storage ([6026e10](https://github.com/MLGBJDLW/Nexa/commit/6026e10cb7779995e078f204fcbef84e121a01c0))
-* **core:** cache exact vector norms and bound image history reads ([99d99b7](https://github.com/MLGBJDLW/Nexa/commit/99d99b7eae8fc58e2fb0720ba2df01d73ffeea56))
-* **core:** isolate developer evaluations and offload rule discovery ([5d42bac](https://github.com/MLGBJDLW/Nexa/commit/5d42bac985637744f03095509198f050b5b21b49))
-* **desktop:** amortize PTY compaction and reuse captured window pixels ([b22e322](https://github.com/MLGBJDLW/Nexa/commit/b22e322c7873c1f4139d8de5f1b162fd3da5b80e))
-* **editor:** defer CodeMirror until a draft is mounted ([5fa680c](https://github.com/MLGBJDLW/Nexa/commit/5fa680cd457fe9ef0f35ed3c02179829cea4e604))
-* **ingest:** prune excluded trees and commit parsed documents in batches ([6e8e649](https://github.com/MLGBJDLW/Nexa/commit/6e8e649770cafd81976e80cb24a3c61724288787))
-* **mcp:** multiplex concurrent stdio requests by JSON-RPC identifier ([2e92a48](https://github.com/MLGBJDLW/Nexa/commit/2e92a487c7c41f1c5bb0dbb3885f9893c11f5af2))
-* **mcp:** multiplex network tool calls within a negotiated session ([4987da2](https://github.com/MLGBJDLW/Nexa/commit/4987da289edb1ee54a9d3eb9463d74bbafa3aba4))
-* **office:** shrink the offline validator and precompile its trimmed assemblies ([f4887ca](https://github.com/MLGBJDLW/Nexa/commit/f4887cae73ab06b3dcae7c730c44e2869f8d3e57))
-* **plugins:** index tool identities and reuse validated built-in manifests ([24386ee](https://github.com/MLGBJDLW/Nexa/commit/24386ee3a0567ededb3430de4e9f8e1d898009a6))
-* **privacy:** prepare large chat snapshots before SQLite writes ([2d7a38d](https://github.com/MLGBJDLW/Nexa/commit/2d7a38dd3b9fadbf038f38bfc7baaa1ed3388106))
-* **search:** screen indexed vectors before exact cosine reranking ([a96b95a](https://github.com/MLGBJDLW/Nexa/commit/a96b95ac07679c7f11b8338069a1438829ac92c0))
-* **storage:** bootstrap empty databases from the verified v168 schema ([b7461e9](https://github.com/MLGBJDLW/Nexa/commit/b7461e9b4b3b55a446f391b20a695351f782d5e5))
-* **storage:** normalize retrieval scores and isolate indexed workloads ([4853b58](https://github.com/MLGBJDLW/Nexa/commit/4853b58439d387a739786e590dc475138bf2760a))
-* **storage:** reuse embedders and page indexed retrieval and task summaries ([0769cf9](https://github.com/MLGBJDLW/Nexa/commit/0769cf995e21a297dbd865f84afef4a11d356aa9))
-* **storage:** verify legacy migration repairs once per database ([3424ce1](https://github.com/MLGBJDLW/Nexa/commit/3424ce15591cf938564a28a8fa6af37c4e972a31))
-* **terminal:** coalesce PTY output with ordered byte cursors ([0938af8](https://github.com/MLGBJDLW/Nexa/commit/0938af814da1175122e4c4bef275e28922f173c2))
-* **ui:** window long sessions and defer editor and graph work ([96844d2](https://github.com/MLGBJDLW/Nexa/commit/96844d24cd1d512f3db714b01ec431ad0fad21b4))
+- Align the browser's visible pointer with trusted clicks after pinch-zoom and panning, and keep the drag indicator on the actual pointer throughout a canvas gesture.
+- Keep long runs alive when the event queue fills during a slow save. Terminal output now arrives in ordered batches and the dock reconciles them with its opening snapshot. Cancelling a tool releases its resources while preserving the finish state of a command already sent to a shell.
+- Keep paired phone sessions scoped to their device and conversation, recover after a public endpoint changes, and enforce image dimensions before submitting native Live screenshots.
 
 <!-- nexa:merged-prs:start -->
 <!-- Release notes generated using configuration in .github/release.yml at a132a19d4957168c9c2c833c29c57215d2f3349b -->
