@@ -108,7 +108,7 @@ export function providerCapabilityLinks(source: AgentConfig, app: AppConfig, emb
   for (const preset of videos) {
     const endpoint = credentialFeatureEndpoint(source, 'video', preset);
     if (!endpoint) continue;
-    const linked = preset.providerId === 'openrouter' && source.provider === 'openrouter';
+    const linked = preset.models.some(model => model.selectable);
     routes.push({ id: 'video/' + preset.id, label: t('providers.capabilityVideo') + ' · ' + preset.name,
       detail: [linked ? t('providers.capabilityAvailable') : t('providers.capabilityCatalogOnly'), endpoint].join(' · '), linked, disabled: true });
   }

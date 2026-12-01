@@ -5,6 +5,8 @@
 //! persist their outputs through [`super::MediaGenerationRuntime`].
 
 mod http;
+mod input_media;
+pub(crate) use input_media::verify_input_media;
 mod minimax;
 mod minimax_hailuo;
 mod openrouter;
@@ -455,11 +457,11 @@ fn submission_response_error(mut error: NormalizedProviderError) -> NormalizedPr
 }
 
 fn find_capabilities(provider_id: &str) -> Vec<VideoModelManifest> {
-    crate::video_provider_catalog::load_video_provider_presets()
+    crate::video_provider_catalog::video_provider_presets()
         .unwrap_or_default()
-        .into_iter()
+        .iter()
         .filter(|preset| preset.provider_id == provider_id)
-        .flat_map(|preset| preset.models)
+        .flat_map(|preset| preset.models.iter().cloned())
         .collect()
 }
 

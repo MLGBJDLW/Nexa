@@ -1,4 +1,9 @@
 {
+  "videoGeneration": "视频生成",
+  "videoAccount": "视频服务账户",
+  "videoIndependentKey": "专用密钥或自动匹配连接",
+  "videoRemoveKey": "移除已保存的密钥",
+  "videoSettingsSaved": "视频设置已保存",
   "codeMode": "代码模式（实验性）",
   "codeModeDesc": "允许助手用 Luau 脚本调用本地文件和知识库工具，合并结果后只把所需内容发给模型。从下一轮生效。",
   "storageCleanupChats": "通过“管理对话”删除不需要的记录。",

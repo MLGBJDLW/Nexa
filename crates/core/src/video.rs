@@ -2459,23 +2459,33 @@ fn parse_media_probe(parsed: &serde_json::Value) -> MediaProbe {
 
 /// Probe streams, duration, and video metadata with one ffprobe process.
 pub fn probe_media(video_path: &Path, config: &VideoConfig) -> Result<MediaProbe, CoreError> {
+    probe_media_file(video_path, config, None)
+}
+
+pub(crate) fn probe_media_file(
+    video_path: &Path,
+    config: &VideoConfig,
+    reference_demuxer: Option<&str>,
+) -> Result<MediaProbe, CoreError> {
     let ffmpeg_path = config.ffmpeg_path.as_deref().unwrap_or("ffmpeg");
     let ffprobe = derive_ffprobe_path(ffmpeg_path);
     let video = video_path.to_string_lossy();
 
-    let output = run_ffmpeg_command(
-        &ffprobe,
-        &[
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-            &video,
-        ],
-        30,
-    )?;
+    let mut args = vec![
+        "-v",
+        "quiet",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+    ];
+    if let Some(demuxer) = reference_demuxer {
+        // Remote references have already been downloaded. Prevent secondary
+        // network loads and force the demuxer matched to their binary signature.
+        args.extend(["-protocol_whitelist", "file", "-f", demuxer]);
+    }
+    args.push(&video);
+    let output = run_ffmpeg_command(&ffprobe, &args, 30)?;
 
     let json_str = String::from_utf8_lossy(&output.stdout);
     let parsed: serde_json::Value = serde_json::from_str(&json_str)

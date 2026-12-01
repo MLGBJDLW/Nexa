@@ -1,4 +1,9 @@
 {
+  "videoGeneration": "동영상 생성",
+  "videoAccount": "동영상 서비스 계정",
+  "videoIndependentKey": "전용 키 또는 자동 연결",
+  "videoRemoveKey": "저장된 키 삭제",
+  "videoSettingsSaved": "동영상 설정을 저장했습니다",
   "codeMode": "코드 모드(실험적)",
   "codeModeDesc": "에이전트가 Luau 스크립트에서 로컬 파일 및 지식 도구를 호출하고 결과를 종합해 필요한 내용만 모델에 전달합니다. 다음 턴부터 적용됩니다.",
   "storageCleanupChats": "대화 관리에서 불필요한 대화를 삭제하세요.",

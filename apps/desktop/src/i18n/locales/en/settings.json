@@ -1,4 +1,9 @@
 {
+  "videoGeneration": "Video generation",
+  "videoAccount": "Video account",
+  "videoIndependentKey": "Provider key or automatic connection",
+  "videoRemoveKey": "Remove saved key",
+  "videoSettingsSaved": "Video settings saved",
   "codeMode": "Code Mode (experimental)",
   "codeModeDesc": "Let the agent call local file and knowledge tools from Luau scripts, combine their results and send a concise answer back to the model. Takes effect on the next turn.",
   "storageCleanupChats": "Remove conversations with Manage chats.",

@@ -33,6 +33,7 @@ import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { AgentConfigForm } from './AgentConfigForm';
 import { ImageGenerationSettingsPanel } from './ImageGenerationSettingsPanel';
+import { VideoGenerationSettingsPanel } from './VideoGenerationSettingsPanel';
 import { TextToSpeechSettingsPanel } from './TextToSpeechSettingsPanel';
 import { SpeechToTextSettingsPanel } from './SpeechToTextSettingsPanel';
 import { SystemOneSettingsPanel } from './SystemOneSettingsPanel';
@@ -496,6 +497,7 @@ export function ProvidersSettingsTab({
                   onSave={onAppConfigSave}
                 />
               </div>
+              <VideoGenerationSettingsPanel />
               <div className="space-y-3" data-provider-category="speech">
                 <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">
                   <AudioLines size={14} />

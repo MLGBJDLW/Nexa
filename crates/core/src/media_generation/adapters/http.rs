@@ -582,7 +582,7 @@ async fn fetch_output(
     unreachable!("redirect loop returns within the bounded iteration")
 }
 
-async fn pinned_public_client(
+pub(super) async fn pinned_public_client(
     provider_id: &str,
     url: &url::Url,
 ) -> Result<reqwest::Client, NormalizedProviderError> {

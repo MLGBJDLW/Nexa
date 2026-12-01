@@ -4,14 +4,13 @@ use serde_json::{json, Value};
 
 use crate::error::CoreError;
 use crate::media_generation::adapters::{
-    NormalizedVideoRequest, OpenRouterVideoAdapter, ProviderJobState, ProviderJobStatus,
-    VideoGenerationAdapter, VideoInputAsset,
+    MiniMaxHailuoVideoAdapter, MiniMaxVideoAdapter, NormalizedVideoRequest, OpenRouterVideoAdapter,
+    ProviderJobState, ProviderJobStatus, RunwayVideoAdapter, VideoGenerationAdapter,
+    VideoInputAsset, VideoInputRole,
 };
 use crate::media_generation::*;
 use crate::tools::{Tool, ToolExecutionContext, ToolResult};
 
-const PROVIDER: &str = "openrouter";
-const BASE_URL: &str = "https://openrouter.ai/api/v1";
 const MAX_OUTPUT_BYTES: u64 = 512 * 1024 * 1024;
 
 pub struct GenerateVideoTool(pub MediaGenerationRuntime);
@@ -19,6 +18,7 @@ pub struct GenerateVideoTool(pub MediaGenerationRuntime);
 #[derive(Deserialize)]
 struct Arguments {
     action: String,
+    provider_id: Option<String>,
     provider_config_id: Option<String>,
     job_id: Option<String>,
     request: Option<VideoRequest>,
@@ -27,6 +27,7 @@ struct Arguments {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VideoRequest {
+    #[serde(default)]
     model_id: String,
     operation: MediaOperation,
     prompt: String,
@@ -34,9 +35,34 @@ struct VideoRequest {
     resolution: String,
     aspect_ratio: String,
     #[serde(default)]
-    input_assets: Vec<VideoInputAsset>,
+    input_assets: Vec<VideoReference>,
     seed: Option<u32>,
     generate_audio: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VideoReference {
+    role: VideoInputRole,
+    uri: String,
+    media_type: String,
+}
+
+impl From<VideoReference> for VideoInputAsset {
+    fn from(reference: VideoReference) -> Self {
+        Self {
+            role: reference.role,
+            uri: reference.uri,
+            media_type: reference.media_type,
+            metadata_verified: false,
+            byte_length: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+            frame_rate: None,
+            video_codec: None,
+        }
+    }
 }
 
 #[async_trait]
@@ -46,7 +72,7 @@ impl Tool for GenerateVideoTool {
     }
 
     fn description(&self) -> &str {
-        "Generate an OpenRouter video in a durable job. Use models for supported operations and settings, submit once after approval, and status with the returned local job ID to retrieve the finished video. A pending job can be checked again later."
+        "Generate a video in a durable job using the model's provider. Use models for the saved default, supported operations and settings, submit once after approval, and status with the local job ID to retrieve the finished video."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -55,13 +81,14 @@ impl Tool for GenerateVideoTool {
             "required": ["action"],
             "properties": {
                 "action": {"type": "string", "enum": ["models", "submit", "status"]},
-                "provider_config_id": {"type": "string", "description": "Saved official OpenRouter model connection ID. Reuse the same connection when checking status. Optional when exactly one OpenRouter connection exists."},
+                "provider_id": {"type":"string","enum":["openrouter","runway","minimax"],"description":"Optional provider filter. For submission the official model ID identifies the provider."},
+                "provider_config_id": {"type": "string", "description": "Optional saved connection ID for this exact provider. Otherwise the account configured in video generation settings is used."},
                 "job_id": {"type": "string", "description": "Nexa job ID returned by submit."},
                 "request": {
                     "type": "object",
-                    "required": ["modelId", "operation", "prompt", "durationSeconds", "resolution", "aspectRatio"],
+                    "required": ["operation", "prompt", "durationSeconds", "resolution", "aspectRatio"],
                     "properties": {
-                        "modelId": {"type": "string"},
+                        "modelId": {"type": "string","description":"Exact model ID. May be omitted when provider_id is explicit and that provider has a saved default model."},
                         "operation": {"type": "string"},
                         "prompt": {"type": "string"},
                         "durationSeconds": {"type": "integer"},
@@ -93,7 +120,13 @@ impl Tool for GenerateVideoTool {
 
     fn confirmation_message(&self, args: &Value) -> Option<String> {
         self.requires_confirmation(args).then(|| {
-            "Send the video prompt and any supplied media URLs to OpenRouter. Generation can incur provider charges.".into()
+            let provider = args.pointer("/request/modelId").and_then(Value::as_str)
+                .and_then(|model| video_preset(model, args["provider_id"].as_str()).ok())
+                .map(|p| p.name.clone())
+                .or_else(|| args["provider_id"].as_str().and_then(|id| match id {
+                    "runway"=>Some("Runway"),"minimax"=>Some("MiniMax"),"openrouter"=>Some("OpenRouter"),_=>None
+                }).map(str::to_owned)).unwrap_or_else(|| "the selected video provider".into());
+            format!("Send the video prompt and supplied media URLs to {provider}. Nexa may read the supplied media to verify its format. Generation can incur provider charges.")
         })
     }
 
@@ -102,30 +135,61 @@ impl Tool for GenerateVideoTool {
             .map_err(|error| CoreError::InvalidInput(error.to_string()))?;
         let data = match args.action.as_str() {
             "models" => {
-                let models = crate::video_provider_catalog::load_video_provider_presets()
-                    .map_err(|error| CoreError::Internal(error.to_string()))?
+                let (default_provider, default_model) = context.db.video_generation_defaults()?;
+                let presets = settings::presets()?;
+                let providers: std::collections::BTreeSet<_> =
+                    presets.iter().map(|p| p.provider_id.as_str()).collect();
+                let provider = args.provider_id.as_deref().unwrap_or(&default_provider);
+                let models = presets
                     .into_iter()
-                    .filter(|preset| preset.provider_id == PROVIDER)
-                    .flat_map(|preset| preset.models)
+                    .filter(|preset| provider == preset.provider_id)
+                    .flat_map(|preset| &preset.models)
                     .filter(|model| model.selectable)
-                    .map(|model| json!({"modelId": model.model_id, "operations": model.operation_capabilities}))
+                    .map(|model| json!({"providerId":model.provider_id, "modelId": model.model_id, "operations": model.operation_capabilities}))
                     .collect::<Vec<_>>();
-                json!({"models": models})
+                json!({"models": models,"providers":providers,"defaultProviderId":default_provider,"defaultModelId":default_model})
             }
             "submit" | "status" => {
-                let adapter = resolve_adapter(context.db, args.provider_config_id.as_deref())?;
                 let conversation_id = context.conversation_id.ok_or_else(|| {
                     CoreError::InvalidInput(
                         "A chat conversation is required for video jobs.".into(),
                     )
                 })?;
                 if args.action == "submit" {
-                    let request = args.request.ok_or_else(|| missing("request"))?;
-                    self.submit(&adapter, &context, conversation_id, request)
+                    let mut request = args.request.ok_or_else(|| missing("request"))?;
+                    if request.model_id.is_empty() {
+                        let provider = args
+                            .provider_id
+                            .as_deref()
+                            .ok_or_else(|| missing("request.modelId or an explicit provider_id"))?;
+                        request.model_id = context
+                            .db
+                            .video_provider_default_model(provider)?
+                            .ok_or_else(|| missing("a saved default model or request.modelId"))?;
+                    }
+                    let adapter = resolve_adapter(
+                        context.db,
+                        &request.model_id,
+                        args.provider_id.as_deref(),
+                        args.provider_config_id.as_deref(),
+                    )?;
+                    self.submit(adapter.as_ref(), &context, conversation_id, request)
                         .await?
                 } else {
                     let id = args.job_id.as_deref().ok_or_else(|| missing("job_id"))?;
-                    self.status(&adapter, conversation_id, id).await?
+                    let job = self.0.get_job(id).await?;
+                    if job.job.conversation_id.as_deref() != Some(conversation_id) {
+                        return Err(CoreError::InvalidInput(
+                            "This video job belongs to another conversation.".into(),
+                        ));
+                    }
+                    if job.job.state.is_terminal() {
+                        self.summary(&job)?
+                    } else {
+                        let adapter =
+                            recover_adapter(context.db, &job, args.provider_config_id.as_deref())?;
+                        self.status(adapter.as_ref(), conversation_id, id).await?
+                    }
                 }
             }
             _ => return Err(CoreError::InvalidInput("Unknown video action.".into())),
@@ -142,7 +206,7 @@ impl Tool for GenerateVideoTool {
 impl GenerateVideoTool {
     async fn submit(
         &self,
-        adapter: &OpenRouterVideoAdapter,
+        adapter: &dyn VideoGenerationAdapter,
         context: &ToolExecutionContext<'_>,
         conversation_id: &str,
         input: VideoRequest,
@@ -156,7 +220,7 @@ impl GenerateVideoTool {
         let identity = json!([conversation_id, turn_id, execution_id]).to_string();
         let cancellation = context.cancel_token.cloned().unwrap_or_default();
         let privacy = context.db.privacy_lease(&cancellation)?;
-        let request = NormalizedVideoRequest {
+        let mut request = NormalizedVideoRequest {
             idempotency_key: format!(
                 "generate_video:{}",
                 blake3::hash(identity.as_bytes()).to_hex()
@@ -167,11 +231,27 @@ impl GenerateVideoTool {
             duration_seconds: input.duration_seconds,
             resolution: input.resolution,
             aspect_ratio: input.aspect_ratio,
-            input_assets: input.input_assets,
+            input_assets: input.input_assets.into_iter().map(Into::into).collect(),
             seed: input.seed,
             generate_audio: input.generate_audio,
             callback_url: None,
         };
+        if adapter.provider_id() != "openrouter" && !request.input_assets.is_empty() {
+            privacy.ensure_current()?;
+            // Reject unsupported operations, roles and reference counts before fetching media.
+            // Dimensions, durations and byte lengths are validated after probing the files.
+            if let Some(issue) = adapter.validate(&request).issues.into_iter().find(|issue| {
+                !issue.field.starts_with("inputAssets[")
+                    || issue.field.ends_with(".uri")
+                    || issue.field.ends_with(".mediaType")
+            }) {
+                return Err(CoreError::InvalidInput(issue.message));
+            }
+            tokio::select! {
+                _ = cancellation.cancelled() => return Err(CoreError::Cancelled("Video media verification cancelled.".into())),
+                result = adapters::verify_input_media(context.db, adapter.provider_id(), &mut request.input_assets) => result?,
+            }
+        }
         let cost = adapter
             .estimate_cost(&request)
             .await
@@ -196,7 +276,7 @@ impl GenerateVideoTool {
                 idempotency_key: request.idempotency_key.clone(),
                 project_id: None,
                 conversation_id: Some(conversation_id.into()),
-                provider_id: PROVIDER.into(),
+                provider_id: adapter.provider_id().into(),
                 provider_source: adapter.provider_source().into(),
                 model_id: request.model_id.clone(),
                 api_version: None,
@@ -206,7 +286,7 @@ impl GenerateVideoTool {
                 normalized_parameters: parameters,
                 provider_extras: json!({}),
                 observation_mode: MediaObservationMode::Polling,
-                estimated_cost_micros: None,
+                estimated_cost_micros: cost.amount_micros.and_then(|n| i64::try_from(n).ok()),
                 currency: cost.currency,
                 data_region: None,
                 remote_retention_expires_at: None,
@@ -236,7 +316,7 @@ impl GenerateVideoTool {
                 job_id: job.job.id.clone(),
                 expected_revision: job.job.revision,
                 idempotency_key: uuid::Uuid::new_v4().to_string(),
-                provider_id: PROVIDER.into(),
+                provider_id: adapter.provider_id().into(),
                 provider_source: adapter.provider_source().into(),
                 model_id: request.model_id.clone(),
                 api_version: None,
@@ -294,7 +374,7 @@ impl GenerateVideoTool {
 
     async fn status(
         &self,
-        adapter: &OpenRouterVideoAdapter,
+        adapter: &dyn VideoGenerationAdapter,
         conversation_id: &str,
         job_id: &str,
     ) -> Result<Value, CoreError> {
@@ -303,7 +383,7 @@ impl GenerateVideoTool {
             || job.job.provider_source != adapter.provider_source()
         {
             return Err(CoreError::InvalidInput(
-                "The video job belongs to another conversation or OpenRouter connection.".into(),
+                "The video job belongs to another conversation or provider account.".into(),
             ));
         }
         if job.job.state.is_terminal() {
@@ -434,7 +514,7 @@ impl GenerateVideoTool {
                 expected_revision: job.job.revision,
                 deduplication_key: format!("{attempt_id}:{event}"),
                 attempt_id,
-                provider_id: PROVIDER.into(),
+                provider_id: job.job.provider_id.clone(),
                 event_source: job.job.provider_source.clone(),
                 event_kind: event.into(),
                 payload: json!({}),
@@ -464,6 +544,7 @@ impl GenerateVideoTool {
             "jobId": job.job.id,
             "state": job.job.state,
             "modelId": job.job.model_id,
+            "providerId": job.job.provider_id,
             "finalCostMicros": job.job.final_cost_micros,
             "files": files,
             "error": job.attempts.last().and_then(|attempt| attempt.error.as_ref())
@@ -498,42 +579,85 @@ fn attempt_id(job: &MediaJobSnapshot) -> Result<String, CoreError> {
         .ok_or_else(|| CoreError::Internal("Video job has no active attempt.".into()))
 }
 
+fn video_preset(
+    model: &str,
+    provider: Option<&str>,
+) -> Result<&'static crate::video_provider_catalog::VideoProviderPreset, CoreError> {
+    settings::presets()?
+        .into_iter()
+        .find(|p| {
+            provider.is_none_or(|id| id == p.provider_id)
+                && p.models.iter().any(|m| m.model_id == model && m.selectable)
+        })
+        .ok_or_else(|| {
+            CoreError::InvalidInput(
+                "Choose a supported provider/model pair from the models action.".into(),
+            )
+        })
+}
+
 fn resolve_adapter(
     db: &crate::db::Database,
+    model: &str,
+    provider: Option<&str>,
     config_id: Option<&str>,
-) -> Result<OpenRouterVideoAdapter, CoreError> {
-    let official = |config: &crate::conversation::AgentConfig| {
-        config.provider == PROVIDER
-            && config
-                .base_url
-                .as_deref()
-                .unwrap_or(BASE_URL)
-                .trim_end_matches('/')
-                == BASE_URL
-    };
-    let config = if let Some(id) = config_id {
-        db.get_agent_config(id)?
-    } else {
-        let mut configs = db.list_agent_configs()?.into_iter().filter(official);
-        let config = configs
-            .next()
-            .ok_or_else(|| missing("OpenRouter connection"))?;
-        if configs.any(|other| other.api_key != config.api_key) {
+) -> Result<Box<dyn VideoGenerationAdapter>, CoreError> {
+    let preset = video_preset(model, provider)?;
+    let key = db.video_generation_key(&preset.provider_id, config_id)?;
+    build_adapter(&preset.api_style, key.trim())
+}
+
+fn recover_adapter(
+    db: &crate::db::Database,
+    job: &MediaJobSnapshot,
+    config_id: Option<&str>,
+) -> Result<Box<dyn VideoGenerationAdapter>, CoreError> {
+    // Use the original account and API version even when the default changed
+    // or the provider subsequently retired the model from the submission catalog.
+    let styles: &[&str] = match job.job.provider_id.as_str() {
+        "openrouter" => &["openrouter_video_v1"],
+        "minimax" => &["minimax_video_v1", "minimax_video_v2"],
+        "runway" => &["runway_tasks"],
+        _ => {
             return Err(CoreError::InvalidInput(
-                "Choose an OpenRouter provider_config_id because multiple API keys are configured."
-                    .into(),
-            ));
+                "Unknown video job provider.".into(),
+            ))
         }
-        config
     };
-    if !official(&config) {
-        return Err(CoreError::InvalidInput(
-            "Video generation requires an official OpenRouter connection.".into(),
-        ));
+    for key in db.video_recovery_keys(&job.job.provider_id, config_id)? {
+        for style in styles {
+            let adapter = build_adapter(style, key.trim())?;
+            if adapter.provider_source() == job.job.provider_source {
+                return Ok(adapter);
+            }
+        }
     }
-    let key = config.api_key.trim();
+    Err(CoreError::InvalidInput(
+        "Restore the original video provider account to check this job.".into(),
+    ))
+}
+
+fn build_adapter(style: &str, key: &str) -> Result<Box<dyn VideoGenerationAdapter>, CoreError> {
     let scope = blake3::hash(key.as_bytes()).to_hex();
-    OpenRouterVideoAdapter::new(key, scope.as_str()).map_err(provider_error)
+    Ok(match style {
+        "openrouter_video_v1" => {
+            Box::new(OpenRouterVideoAdapter::new(key, scope.as_str()).map_err(provider_error)?)
+        }
+        "minimax_video_v1" => {
+            Box::new(MiniMaxHailuoVideoAdapter::new(key, scope.as_str()).map_err(provider_error)?)
+        }
+        "minimax_video_v2" => {
+            Box::new(MiniMaxVideoAdapter::new(key, scope.as_str()).map_err(provider_error)?)
+        }
+        "runway_tasks" => {
+            Box::new(RunwayVideoAdapter::new(key, scope.as_str()).map_err(provider_error)?)
+        }
+        _ => {
+            return Err(CoreError::InvalidInput(
+                "Unsupported video transport.".into(),
+            ))
+        }
+    })
 }
 
 fn missing(field: &str) -> CoreError {
@@ -549,6 +673,57 @@ mod tests {
     use super::*;
     use crate::{db::Database, db_executor::DatabaseExecutor};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn configured_video_models_resolve_both_minimax_contracts_and_protect_secrets() {
+        let db = Database::open_memory().unwrap();
+        let initial = db.video_generation_settings().unwrap();
+        assert_eq!(initial.provider_id, "openrouter");
+        assert!(initial.accounts.is_empty());
+        for (provider, model, style) in [
+            ("runway", "gen4.5", "runway_tasks"),
+            ("minimax", "MiniMax-H3", "minimax_video_v2"),
+            ("minimax", "MiniMax-Hailuo-2.3", "minimax_video_v1"),
+            ("openrouter", "google/veo-3.1", "openrouter_video_v1"),
+        ] {
+            let view = db
+                .save_video_generation_settings(settings::SaveVideoSettings {
+                    provider_id: provider.into(),
+                    model_id: model.into(),
+                    connection_id: None,
+                    api_key: Some("video-fixture-key".into()),
+                })
+                .unwrap();
+            assert!(!serde_json::to_string(&view)
+                .unwrap()
+                .contains("video-fixture-key"));
+            let expected = build_adapter(style, "video-fixture-key").unwrap();
+            let actual = resolve_adapter(&db, model, Some(provider), None).unwrap();
+            assert_eq!(actual.provider_source(), expected.provider_source());
+            assert!(actual
+                .get_capabilities()
+                .iter()
+                .any(|m| m.model_id == model));
+            assert_eq!(
+                db.video_generation_defaults().unwrap(),
+                (provider.into(), Some(model.into()))
+            );
+        }
+        assert!(resolve_adapter(&db, "MiniMax-H3", Some("runway"), None).is_err());
+        let stored: String = db
+            .conn()
+            .query_row(
+                "SELECT value FROM app_config WHERE key='video_generation_routes'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!stored.contains("video-fixture-key"));
+        db.conn().execute("INSERT INTO agent_configs(id,name,provider,api_key,base_url,model,is_default) VALUES ('private','private','openrouter','secret','https://other.example/v1','test',0)",[]).unwrap();
+        assert!(db
+            .video_generation_key("openrouter", Some("private"))
+            .is_err());
+    }
 
     #[tokio::test]
     async fn approved_video_job_is_submitted_once_and_recovers_output() {

@@ -8,6 +8,40 @@ const imageProviderPresets = JSON.parse(
   readFileSync(new URL("../../../shared/image-provider-presets.json", import.meta.url), "utf8"),
 ) as unknown[];
 
+test('video settings bind a model to an account of the same provider', async ({ page }) => {
+  await page.goto('/settings');
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const original = host.invoke;
+    const view = {
+      providerId: 'openrouter', models: {}, accounts: {},
+      connections: [{ id: 'runway-account', name: 'Runway team', providerId: 'runway' }],
+      presets: [
+        { providerId: 'openrouter', models: [{ modelId: 'google/veo-3.1', displayName: 'Veo' }] },
+        { providerId: 'runway', models: [{ modelId: 'gen4.5', displayName: 'Gen-4.5' }] },
+      ],
+    };
+    host.invoke = async (command: string, args: any) => {
+      if (command === 'get_video_generation_settings_cmd') return view;
+      if (command === 'save_video_generation_settings_cmd') {
+        (window as any).__savedVideoRoute = args.input;
+        return { ...view, providerId: 'runway', accounts: { runway: { connectionId: 'runway-account', hasKey: false } } };
+      }
+      return original(command, args);
+    };
+  });
+  await page.getByRole('tab', { name: 'AI Providers', exact: true }).click();
+  const panel = page.locator('[data-provider-category="video-generation"]');
+  await selectControl(panel.getByRole('combobox').nth(0), 'runway');
+  await selectControl(panel.getByRole('combobox').nth(2), 'runway-account');
+  await expect(panel.locator('input[type=password]')).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(panel.getByRole('status')).toHaveText('Video settings saved');
+  expect(await page.evaluate(() => (window as any).__savedVideoRoute)).toEqual({
+    providerId: 'runway', modelId: 'gen4.5', connectionId: 'runway-account', apiKey: null,
+  });
+});
+
 test('Strata discovers a served model and saves the instance credential', async ({ page }) => {
   await page.goto('/settings');
   await page.evaluate(() => {
