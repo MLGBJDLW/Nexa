@@ -342,7 +342,21 @@ fn run_html_pointer_fixture(foreground: bool) {
                 let before_reload = state.eval_action(&session.id, &next.id, "window.fixtureDocumentId = crypto.randomUUID()").await?;
                 nexa_core::agent_pointer::configure([10, 20, 30], true);
                 state.refresh_pointer_appearance();
-                state.reload(&session.id, &next.id)?;
+                let reload = {
+                    let state = state.clone();
+                    let session_id = session.id.clone();
+                    let tab_id = next.id.clone();
+                    tauri::async_runtime::spawn_blocking(move || state.reload(&session_id, &tab_id))
+                };
+                let mut revision = state.session_info(&session.id)?.visibility_revision;
+                for width in [638.0, 639.0, 640.0] {
+                    revision += 1;
+                    state.set_bounds(&session.id, BrowserBounds { x: 0.0, y: 0.0, width, height: 480.0 }, true, revision).await?;
+                }
+                reload.await.map_err(|error| error.to_string())??;
+                if state.session_info(&session.id)?.visibility_revision != revision {
+                    return Err("Concurrent reload replaced the newest workspace bounds revision".into());
+                }
                 for _ in 0..80 {
                     let loaded = state.eval_action(&session.id, &next.id, "({ id: window.fixtureDocumentId ||= crypto.randomUUID(), ready: document.readyState })").await?;
                     if loaded["id"] != before_reload && loaded["ready"] == "complete" { break; }
@@ -443,7 +457,7 @@ fn native_dialog_and_download_complete_the_original_trusted_gesture() {
                 native_shadow_component_competence(&webview).await?;
                 let restricted = Arc::new(AtomicBool::new(true));
                 let dialogs = Arc::new(super::super::dialogs::DialogPolicy::default());
-                super::super::dialogs::install(&webview, dialogs.clone(), restricted.clone(), |_| {}).await?;
+                let _dialog_registration = super::super::dialogs::install(&webview, dialogs.clone(), restricted.clone(), |_| {}).await?;
                 let downloads = Arc::new(super::super::downloads::DownloadGate::default());
                 let blocked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 let blocked_event = blocked.clone();
@@ -695,7 +709,7 @@ async fn fixture_observe(
             serde_json::from_value(confirmed["frameLimitations"].clone())
                 .map_err(|error| error.to_string())?,
         ),
-        accessibility_tree: Vec::new(),
+        accessibility_tree: Default::default(),
         control_owner: BrowserControlOwner::Agent {
             call_id: "fixture".into(),
         },

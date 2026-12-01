@@ -15,7 +15,7 @@ use nexa_core::browser_runtime::{
 };
 use nexa_core::tools::run_shell_tool::{managed_loopback_permits, ManagedLoopbackPermit};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, Webview};
+use tauri::{AppHandle, Manager, Webview};
 use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
@@ -104,6 +104,16 @@ struct BrowserPageSnapshot {
     observation_coverage: Option<BrowserObservationCoverage>,
     #[serde(default)]
     frame_limitations: Option<BrowserFrameLimitations>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserVisualWitness {
+    url: String,
+    interaction_fingerprint: String,
+    coordinate_fingerprint: String,
+    user_epoch: u64,
+    text_match: Option<BrowserTextMatch>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -280,7 +290,7 @@ struct StoredObservation {
     coordinate_fingerprint: Option<String>,
     user_epoch: u64,
     lease_generation: u64,
-    elements: Vec<BrowserElement>,
+    elements: Arc<[BrowserElement]>,
     viewport: serde_json::Value,
     options: BrowserObservationOptions,
     claimed_for_action: bool,
@@ -341,6 +351,7 @@ pub type BrowserTabInfo = CoreBrowserTab;
 pub type BrowserSessionInfo = CoreBrowserSession;
 
 struct BrowserTab {
+    load_revision: u64,
     id: String,
     webview: Webview,
     url: String,
@@ -356,6 +367,8 @@ struct BrowserTab {
     _preview_profile: Option<tempfile::TempDir>,
     trusted_input_guard: BrowserTrustedInputGuard,
     dialogs: Arc<super::dialogs::DialogPolicy>,
+    #[cfg(windows)]
+    _dialog_registration: super::dialogs::DialogRegistration,
     downloads: Arc<super::downloads::DownloadGate>,
 }
 
@@ -446,6 +459,22 @@ struct OpeningTabGuard {
     armed: bool,
 }
 
+struct PendingWebview(Option<Webview>);
+
+impl PendingWebview {
+    fn registered(&mut self) {
+        self.0.take();
+    }
+}
+
+impl Drop for PendingWebview {
+    fn drop(&mut self) {
+        if let Some(view) = self.0.take() {
+            let _ = view.close();
+        }
+    }
+}
+
 impl OpeningTabGuard {
     fn disarm(&mut self) {
         self.armed = false;
@@ -515,9 +544,10 @@ impl BrowserState {
 
     pub fn emit(&self, kind: &str, payload: serde_json::Value) {
         let sequence = self.event_sequence.fetch_add(1, Ordering::AcqRel) + 1;
-        let _ = self.app.emit(
+        crate::app_events::emit_main_window_event(
+            &self.app,
             BROWSER_EVENT,
-            serde_json::json!({ "kind": kind, "payload": payload, "sequence": sequence }),
+            &serde_json::json!({ "kind": kind, "payload": payload, "sequence": sequence }),
         );
     }
 
@@ -648,6 +678,24 @@ impl BrowserState {
             .map_err(|_| "Browser UI operation was interrupted".to_string())?
     }
 
+    // Sync command handlers may already run on Wry's main thread, where the
+    // dispatcher runs inline. No runtime mutex is held while waiting.
+    fn on_ui_sync<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&Self) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let state = self.clone();
+        self.app
+            .run_on_main_thread(move || {
+                let _ = send.send(action(&state));
+            })
+            .map_err(|error| format!("Could not dispatch browser UI operation: {error}"))?;
+        receive
+            .recv()
+            .map_err(|_| "Browser UI operation was interrupted".to_string())?
+    }
+
     fn require_visible_focused_host_window(&self) -> Result<(), String> {
         let window = self
             .app
@@ -689,6 +737,7 @@ impl BrowserState {
                         tab.dialogs.navigation_started();
                         tab.network_proxy.retain_agent_loopback_permit_for_url(url);
                     }
+                    tab.load_revision = tab.load_revision.wrapping_add(1);
                     tab.url = url.to_string();
                     tab.loading = loading;
                     tab.status = if loading { "loading" } else { "idle" }.to_string();
@@ -730,7 +779,7 @@ impl BrowserState {
     }
 
     pub(super) fn record_user_takeover(&self, session_id: &str, tab_id: &str) {
-        let (owner, webviews) = if let Ok(mut runtime) = self.inner.lock() {
+        let (owner, views) = if let Ok(mut runtime) = self.inner.lock() {
             let Some(session) = runtime.sessions.get_mut(session_id) else {
                 return;
             };
@@ -743,7 +792,6 @@ impl BrowserState {
                 tab.network_proxy.revoke_agent_network_access();
                 tab.downloads.cancel();
                 tab.network_proxy.set_agent_restricted(false);
-                super::dialogs::sync_mode(&tab.webview, tab.agent_restricted.clone());
                 if let Ok(mut approved) = tab.approved_agent_urls.lock() {
                     approved.clear();
                 }
@@ -753,13 +801,16 @@ impl BrowserState {
                 session
                     .tabs
                     .values()
-                    .map(|tab| tab.webview.clone())
+                    .map(|tab| (tab.webview.clone(), tab.agent_restricted.clone()))
                     .collect::<Vec<_>>(),
             )
         } else {
             return;
         };
-        invalidate_for_user_takeover(&webviews);
+        for (view, restricted) in views {
+            super::dialogs::sync_mode(&view, restricted);
+            invalidate_for_user_takeover(std::slice::from_ref(&view));
+        }
         self.emit(
             "controlChanged",
             serde_json::json!({ "sessionId": session_id, "tabId": tab_id, "owner": owner, "reason": "directUserInput" }),
@@ -1048,8 +1099,8 @@ impl BrowserState {
                 return Err(
                     if session.tabs.len() + session.opening_tabs >= MAX_BROWSER_TABS_PER_SESSION {
                         format!(
-                        "Browser session reached the authoritative {MAX_BROWSER_TABS_PER_SESSION}-tab limit"
-                    )
+                            "Browser session reached the authoritative {MAX_BROWSER_TABS_PER_SESSION}-tab limit"
+                        )
                     } else {
                         "Browser Workspace must be visible before opening another tab or popup"
                             .to_string()
@@ -1123,6 +1174,8 @@ impl BrowserState {
             webview,
             approved_agent_urls,
             trusted_input_guard,
+            #[cfg(windows)]
+            dialog_registration,
             dialogs,
             downloads,
         } = create_child_webview(
@@ -1139,6 +1192,7 @@ impl BrowserState {
         )
         .await?;
         let navigation_webview = webview.clone();
+        let mut pending_webview = PendingWebview(Some(webview.clone()));
         let initial_bounds = effective_bounds
             .unwrap_or(BrowserBounds {
                 x: 0.0,
@@ -1147,138 +1201,142 @@ impl BrowserState {
                 height: 1.0,
             })
             .sanitized();
-        let info = {
-            let mut runtime = self
-                .inner
-                .lock()
-                .map_err(|_| "Browser runtime is unavailable".to_string())?;
-            {
+        let session_id = session_id.to_owned();
+        self.on_ui_commit(move |state| {
+            let session_id = session_id.as_str();
+            let mut hides = Vec::new();
+            let info = {
+                let mut runtime = state
+                    .inner
+                    .lock()
+                    .map_err(|_| "Browser runtime is unavailable".to_string())?;
+                {
+                    let session = runtime
+                        .sessions
+                        .get_mut(session_id)
+                        .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
+                    session.opening_tabs = session.opening_tabs.saturating_sub(1);
+                    opening_guard.disarm();
+                    if let Some((
+                        expected_visibility_revision,
+                        expected_generation,
+                        expected_call_id,
+                        expected_active_tab_id,
+                    )) = agent_open_fence.as_ref()
+                    {
+                        let fence_is_current = session.visibility_revision
+                            == *expected_visibility_revision
+                            && session.control_lease.generation() == *expected_generation
+                            && session.active_tab_id.as_deref() == expected_active_tab_id.as_deref()
+                            && matches!(
+                                session.control_lease.owner(),
+                                BrowserControlOwner::Agent { call_id } if call_id == expected_call_id
+                            )
+                            && expected_active_tab_id
+                                .as_deref()
+                                .is_some_and(|active_tab_id| {
+                                    require_agent_tab_surface(session, active_tab_id).is_ok()
+                                });
+                        if !fence_is_current {
+                            drop(runtime);
+                            network_proxy.shutdown();
+                            return Err(
+                                "Browser Workspace changed while the Agent was opening the tab; retry while it is visible"
+                                    .to_string(),
+                            );
+                        }
+                    }
+                    if actor == NavigationActor::Agent {
+                        if matches!(session.control_lease.owner(), BrowserControlOwner::User) {
+                            drop(runtime);
+                            network_proxy.shutdown();
+                            return Err(
+                                "Browser control belongs to the user; wait until they hand it back"
+                                    .to_string(),
+                            );
+                        }
+                        if matches!(session.control_lease.owner(), BrowserControlOwner::None) {
+                            session.control_lease.acquire(BrowserControlOwner::Agent {
+                                call_id: "open_tab".to_string(),
+                            });
+                        }
+                    }
+                }
+                if effective_bounds.is_some() {
+                    for (other_session_id, other) in &mut runtime.sessions {
+                        if other_session_id == session_id || !other.workspace_visible {
+                            continue;
+                        }
+                        other.workspace_visible = false;
+                        other.observations.clear();
+                        other.control_lease.invalidate();
+                        for tab in other.tabs.values() {
+                            tab.network_proxy.revoke_agent_network_access();
+                            hides.push(tab.webview.clone());
+                        }
+                    }
+                }
                 let session = runtime
                     .sessions
                     .get_mut(session_id)
-                    .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
-                session.opening_tabs = session.opening_tabs.saturating_sub(1);
-                opening_guard.disarm();
-                if let Some((
-                    expected_visibility_revision,
-                    expected_generation,
-                    expected_call_id,
-                    expected_active_tab_id,
-                )) = agent_open_fence.as_ref()
-                {
-                    let fence_is_current = session.visibility_revision
-                        == *expected_visibility_revision
-                        && session.control_lease.generation() == *expected_generation
-                        && session.active_tab_id.as_deref() == expected_active_tab_id.as_deref()
-                        && matches!(
-                            session.control_lease.owner(),
-                            BrowserControlOwner::Agent { call_id } if call_id == expected_call_id
-                        )
-                        && expected_active_tab_id
-                            .as_deref()
-                            .is_some_and(|active_tab_id| {
-                                require_agent_tab_surface(session, active_tab_id).is_ok()
-                            });
-                    if !fence_is_current {
-                        drop(runtime);
-                        network_proxy.shutdown();
-                        let _ = webview.close();
-                        return Err(
-                            "Browser Workspace changed while the Agent was opening the tab; retry while it is visible"
-                                .to_string(),
-                        );
-                    }
+                    .expect("validated browser session must remain present");
+                for tab in session.tabs.values() {
+                    hides.push(tab.webview.clone());
+                    tab.network_proxy.revoke_agent_network_access();
                 }
-                if actor == NavigationActor::Agent {
-                    if matches!(session.control_lease.owner(), BrowserControlOwner::User) {
-                        drop(runtime);
-                        network_proxy.shutdown();
-                        let _ = webview.close();
-                        return Err(
-                            "Browser control belongs to the user; wait until they hand it back"
-                                .to_string(),
-                        );
-                    }
-                    if matches!(session.control_lease.owner(), BrowserControlOwner::None) {
-                        session.control_lease.acquire(BrowserControlOwner::Agent {
-                            call_id: "open_tab".to_string(),
-                        });
-                    }
+                if effective_bounds.is_some() {
+                    session.workspace_visible = true;
                 }
-            }
-            if effective_bounds.is_some() {
-                for (other_session_id, other) in &mut runtime.sessions {
-                    if other_session_id == session_id || !other.workspace_visible {
-                        continue;
-                    }
-                    other.workspace_visible = false;
-                    other.observations.clear();
-                    other.control_lease.invalidate();
-                    for tab in other.tabs.values() {
-                        tab.network_proxy.revoke_agent_network_access();
-                        let _ = tab.webview.hide();
-                    }
-                }
-            }
-            let session = runtime
-                .sessions
-                .get_mut(session_id)
-                .expect("validated browser session must remain present");
-            for tab in session.tabs.values() {
-                let _ = tab.webview.hide();
-                tab.network_proxy.revoke_agent_network_access();
-            }
-            if effective_bounds.is_some() {
-                session.workspace_visible = true;
-            }
-            session.active_tab_id = Some(tab_id.clone());
-            session.tabs.insert(
-                tab_id.clone(),
-                BrowserTab {
-                    id: tab_id.clone(),
-                    webview,
-                    url: url.to_string(),
-                    title: url.host_str().unwrap_or("New tab").to_string(),
-                    loading: true,
-                    status: "loading".to_string(),
-                    bounds: initial_bounds,
-                    approved_agent_urls,
-                    agent_restricted,
-                    network_proxy,
-                    preview_origin,
-                    _preview_profile: preview_profile,
-                    trusted_input_guard,
-                    dialogs,
-                    downloads,
-                },
-            );
-            if let Ok(mut previews) = self.html_previews.lock() {
-                super::local_html::bind_preview_tab(
-                    &mut previews,
-                    conversation_id.as_deref(),
-                    &tab_id,
-                    &url,
+                session.active_tab_id = Some(tab_id.clone());
+                session.tabs.insert(
+                    tab_id.clone(),
+                    BrowserTab {
+                        load_revision: 0,
+                        id: tab_id.clone(),
+                        webview,
+                        url: url.to_string(),
+                        title: url.host_str().unwrap_or("New tab").to_string(),
+                        loading: true,
+                        status: "loading".to_string(),
+                        bounds: initial_bounds,
+                        approved_agent_urls,
+                        agent_restricted,
+                        network_proxy,
+                        preview_origin,
+                        _preview_profile: preview_profile,
+                        trusted_input_guard,
+                        #[cfg(windows)]
+                        _dialog_registration: dialog_registration,
+                        dialogs,
+                        downloads,
+                    },
                 );
+                pending_webview.registered();
+                if let Ok(mut previews) = state.html_previews.lock() {
+                    super::local_html::bind_preview_tab(
+                        &mut previews,
+                        conversation_id.as_deref(),
+                        &tab_id,
+                        &url,
+                    );
+                }
+                tab_info(session, session.tabs.get(&tab_id).expect("inserted browser tab must be visible"))
+            };
+            for view in hides { let _ = view.hide(); }
+            state.emit(
+                "tabOpened",
+                serde_json::json!({ "sessionId": session_id, "tabId": tab_id }),
+            );
+            // Never hold the runtime mutex across a native call: page-load events
+            // can run before navigate returns and must update the registered tab.
+            if let Err(error) = navigation_webview.navigate(url) {
+                let _ = state.close_tab(session_id, &tab_id);
+                return Err(format!(
+                    "Could not navigate the initialized browser tab: {error}"
+                ));
             }
-            session_info(session)
-                .tabs
-                .into_iter()
-                .find(|tab| tab.id == tab_id)
-                .expect("inserted browser tab must be visible")
-        };
-        self.emit(
-            "tabOpened",
-            serde_json::json!({ "sessionId": session_id, "tabId": tab_id }),
-        );
-        // Never hold the runtime mutex across a native call: page-load events
-        // can run before navigate returns and must update the registered tab.
-        if let Err(error) = navigation_webview.navigate(url) {
-            let _ = self.close_tab(session_id, &tab_id);
-            return Err(format!(
-                "Could not navigate the initialized browser tab: {error}"
-            ));
-        }
-        Ok(self.tab_info(session_id, &tab_id).unwrap_or(info))
+            Ok(state.tab_info(session_id, &tab_id).unwrap_or(info))
+        }).await
     }
 
     pub async fn navigate(
@@ -1318,8 +1376,8 @@ impl BrowserState {
                 return Err("This tab owns a temporary local HTML preview. Use open_tab for ordinary browsing so its sign-in profile is preserved.".into());
             }
         }
-        if actor == NavigationActor::Agent {
-            {
+        let agent_fence = if actor == NavigationActor::Agent {
+            let fence = {
                 let runtime = self
                     .inner
                     .lock()
@@ -1329,72 +1387,112 @@ impl BrowserState {
                     .get(session_id)
                     .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
                 require_agent_tab_surface(session, tab_id)?;
-            }
+                (
+                    session.control_lease.generation(),
+                    session.control_lease.owner().clone(),
+                )
+            };
             if matches!(url.scheme(), "http" | "https") {
                 self.prepare_agent_network_access(session_id, tab_id, &url)
                     .await?;
             }
+            Some(fence)
         } else {
             self.acquire_control(session_id, BrowserControlOwner::User)?;
-        }
-        {
-            let mut runtime = self
-                .inner
-                .lock()
-                .map_err(|_| "Browser runtime is unavailable".to_string())?;
-            let session = runtime
-                .sessions
-                .get_mut(session_id)
-                .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
-            if actor == NavigationActor::Agent {
-                if matches!(session.control_lease.owner(), BrowserControlOwner::User) {
-                    return Err(
-                        "Browser control belongs to the user; wait until they hand it back"
-                            .to_string(),
-                    );
-                }
-                require_agent_tab_surface(session, tab_id)?;
-                if matches!(session.control_lease.owner(), BrowserControlOwner::None) {
-                    session.control_lease.acquire(BrowserControlOwner::Agent {
-                        call_id: "navigate".to_string(),
-                    });
-                }
-            }
-            session.observations.clear();
-            let tab = session
-                .tabs
-                .get_mut(tab_id)
-                .ok_or_else(|| format!("Unknown browser tab '{tab_id}'"))?;
-            tab.downloads.cancel();
-            tab.network_proxy
-                .set_agent_restricted(actor == NavigationActor::Agent);
-            super::dialogs::sync_mode(&tab.webview, tab.agent_restricted.clone());
-            if actor != NavigationActor::Agent || !matches!(url.scheme(), "http" | "https") {
-                tab.network_proxy.revoke_agent_network_access();
-            }
-            if actor == NavigationActor::Agent {
-                tab.approved_agent_urls
+            None
+        };
+        let session_id = session_id.to_owned();
+        let tab_id = tab_id.to_owned();
+        let commit_tracker = commit_tracker.cloned();
+        self.on_ui_commit(move |state| {
+            let session_id = session_id.as_str();
+            let tab_id = tab_id.as_str();
+            let commit_tracker = commit_tracker.as_ref();
+            {
+                let mut runtime = state
+                    .inner
                     .lock()
-                    .map_err(|_| "Browser navigation policy is unavailable".to_string())?
-                    .insert(url.to_string());
-            }
-            if let Err(error) = dispatch_browser_navigation(commit_tracker, || {
-                tab.webview
-                    .navigate(url.clone())
-                    .map_err(|error| error.to_string())
-            }) {
+                    .map_err(|_| "Browser runtime is unavailable".to_string())?;
+                let session = runtime
+                    .sessions
+                    .get_mut(session_id)
+                    .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
+                if agent_fence.as_ref().is_some_and(|(generation, owner)| {
+                    session.control_lease.generation() != *generation
+                        || session.control_lease.owner() != owner
+                }) {
+                    return Err("Browser control changed before navigation".into());
+                }
                 if actor == NavigationActor::Agent {
-                    if let Ok(mut approved) = tab.approved_agent_urls.lock() {
-                        approved.remove(url.as_str());
+                    if matches!(session.control_lease.owner(), BrowserControlOwner::User) {
+                        return Err(
+                            "Browser control belongs to the user; wait until they hand it back"
+                                .to_string(),
+                        );
+                    }
+                    require_agent_tab_surface(session, tab_id)?;
+                    if matches!(session.control_lease.owner(), BrowserControlOwner::None) {
+                        session.control_lease.acquire(BrowserControlOwner::Agent {
+                            call_id: "navigate".to_string(),
+                        });
                     }
                 }
-                return Err(format!("Browser navigation failed: {error}"));
+                session.observations.clear();
+                let tab = session
+                    .tabs
+                    .get_mut(tab_id)
+                    .ok_or_else(|| format!("Unknown browser tab '{tab_id}'"))?;
+                tab.downloads.cancel();
+                tab.network_proxy
+                    .set_agent_restricted(actor == NavigationActor::Agent);
+
+                if actor != NavigationActor::Agent || !matches!(url.scheme(), "http" | "https") {
+                    tab.network_proxy.revoke_agent_network_access();
+                }
+                if actor == NavigationActor::Agent {
+                    tab.approved_agent_urls
+                        .lock()
+                        .map_err(|_| "Browser navigation policy is unavailable".to_string())?
+                        .insert(url.to_string());
+                }
+                let load_revision = tab.load_revision;
+                let view = tab.webview.clone();
+                let restricted = tab.agent_restricted.clone();
+                let approvals = tab.approved_agent_urls.clone();
+                drop(runtime);
+                super::dialogs::sync_mode(&view, restricted);
+                if let Err(error) = dispatch_browser_navigation(commit_tracker, || {
+                    view.navigate(url.clone())
+                        .map_err(|error| error.to_string())
+                }) {
+                    if actor == NavigationActor::Agent {
+                        if let Ok(mut approved) = approvals.lock() {
+                            approved.remove(url.as_str());
+                        }
+                    }
+                    return Err(format!("Browser navigation failed: {error}"));
+                }
+                // Some engines report a page-load event synchronously, including
+                // redirects. Only publish a provisional URL until one is observed.
+                let mut runtime = state
+                    .inner
+                    .lock()
+                    .map_err(|_| "Browser runtime is unavailable")?;
+                if let Some(tab) = runtime
+                    .sessions
+                    .get_mut(session_id)
+                    .and_then(|session| session.tabs.get_mut(tab_id))
+                {
+                    if tab.load_revision == load_revision {
+                        tab.url = url.to_string();
+                        tab.loading = true;
+                        tab.status = "loading".to_string();
+                    }
+                }
             }
-            tab.url = url.to_string();
-            tab.loading = true;
-            tab.status = "loading".to_string();
-        }
-        self.tab_info(session_id, tab_id)
+            state.tab_info(session_id, tab_id)
+        })
+        .await
     }
 
     pub async fn open_popup(
@@ -1427,11 +1525,19 @@ impl BrowserState {
     }
 
     pub fn tab_info(&self, session_id: &str, tab_id: &str) -> Result<BrowserTabInfo, String> {
-        self.session_info(session_id)?
+        let runtime = self
+            .inner
+            .lock()
+            .map_err(|_| "Browser runtime is unavailable")?;
+        let session = runtime
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
+        let tab = session
             .tabs
-            .into_iter()
-            .find(|tab| tab.id == tab_id)
-            .ok_or_else(|| format!("Unknown browser tab '{tab_id}'"))
+            .get(tab_id)
+            .ok_or_else(|| format!("Unknown browser tab '{tab_id}'"))?;
+        Ok(tab_info(session, tab))
     }
 
     pub fn activate_tab(
@@ -1452,6 +1558,20 @@ impl BrowserState {
     }
 
     fn activate_tab_checked(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        agent_call_id: Option<&str>,
+    ) -> Result<BrowserSessionInfo, String> {
+        let session_id = session_id.to_owned();
+        let tab_id = tab_id.to_owned();
+        let agent_call_id = agent_call_id.map(str::to_owned);
+        self.on_ui_sync(move |state| {
+            state.activate_tab_on_ui(&session_id, &tab_id, agent_call_id.as_deref())
+        })
+    }
+
+    fn activate_tab_on_ui(
         &self,
         session_id: &str,
         tab_id: &str,
@@ -1493,18 +1613,35 @@ impl BrowserState {
             session.control_lease.invalidate();
             session.observations.clear();
         }
+        let show = session
+            .workspace_visible
+            .then(|| target_tab.webview.clone());
+        let mut hides = Vec::new();
         for (id, tab) in &session.tabs {
-            if id == tab_id && session.workspace_visible {
-                tab.webview.show().map_err(|error| error.to_string())?;
-                if agent_call_id.is_none() {
-                    let _ = tab.webview.set_focus();
-                }
-            } else {
-                let _ = tab.webview.hide();
+            if id != tab_id || !session.workspace_visible {
                 tab.network_proxy.revoke_agent_network_access();
+                hides.push(tab.webview.clone());
             }
         }
-        session.active_tab_id = Some(tab_id.to_string());
+        drop(runtime);
+        for view in hides {
+            view.hide().map_err(|error| error.to_string())?;
+        }
+        if let Some(view) = show {
+            view.show().map_err(|error| error.to_string())?;
+            if agent_call_id.is_none() {
+                let _ = view.set_focus();
+            }
+        }
+        let mut runtime = self
+            .inner
+            .lock()
+            .map_err(|_| "Browser runtime is unavailable")?;
+        let session = runtime
+            .sessions
+            .get_mut(session_id)
+            .ok_or("Browser session closed")?;
+        session.active_tab_id = Some(tab_id.to_owned());
         let info = session_info(session);
         drop(runtime);
         self.emit(
@@ -1535,62 +1672,74 @@ impl BrowserState {
                 .clone()
         };
         let _surface_flight = surface_gate.acquire().await?;
-        let mut runtime = self
-            .inner
-            .lock()
-            .map_err(|_| "Browser runtime is unavailable".to_string())?;
-        {
+        let session_id = session_id.to_owned();
+        self.on_ui_commit(move |state| {
+            let session_id = session_id.as_str();
+            let mut runtime = state
+                .inner
+                .lock()
+                .map_err(|_| "Browser runtime is unavailable".to_string())?;
+            {
+                let session = runtime
+                    .sessions
+                    .get_mut(session_id)
+                    .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
+                accept_visibility_revision(&mut session.visibility_revision, visibility_revision)?;
+            }
+            let mut hides = Vec::new();
+            if visible {
+                for (other_session_id, other) in &mut runtime.sessions {
+                    if other_session_id == session_id || !other.workspace_visible {
+                        continue;
+                    }
+                    other.workspace_visible = false;
+                    other.observations.clear();
+                    other.control_lease.invalidate();
+                    for tab in other.tabs.values() {
+                        tab.network_proxy.revoke_agent_network_access();
+                        hides.push(tab.webview.clone());
+                    }
+                }
+            }
             let session = runtime
                 .sessions
                 .get_mut(session_id)
-                .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
-            accept_visibility_revision(&mut session.visibility_revision, visibility_revision)?;
-        }
-        if visible {
-            for (other_session_id, other) in &mut runtime.sessions {
-                if other_session_id == session_id || !other.workspace_visible {
-                    continue;
-                }
-                other.workspace_visible = false;
-                other.observations.clear();
-                other.control_lease.invalidate();
-                for tab in other.tabs.values() {
-                    tab.network_proxy.revoke_agent_network_access();
-                    let _ = tab.webview.hide();
-                }
+                .expect("validated browser session must remain present");
+            if visibility_request_is_satisfied(
+                session.visibility_request_revision,
+                visible,
+                visibility_revision,
+            ) {
+                session.visibility_requested = false;
+                session.visibility_request_revision = None;
             }
-        }
-        let session = runtime
-            .sessions
-            .get_mut(session_id)
-            .expect("validated browser session must remain present");
-        if visibility_request_is_satisfied(
-            session.visibility_request_revision,
-            visible,
-            visibility_revision,
-        ) {
-            session.visibility_requested = false;
-            session.visibility_request_revision = None;
-        }
-        session.observations.clear();
-        session.control_lease.invalidate();
-        session.workspace_visible = visible;
-        for (tab_id, tab) in &mut session.tabs {
-            tab.bounds = bounds;
-            tab.webview
-                .set_bounds(tauri::Rect {
+            session.observations.clear();
+            session.control_lease.invalidate();
+            session.workspace_visible = visible;
+            let mut views = Vec::with_capacity(session.tabs.len());
+            for (tab_id, tab) in &mut session.tabs {
+                tab.bounds = bounds;
+                let show = visible && session.active_tab_id.as_deref() == Some(tab_id);
+                if !show {
+                    tab.network_proxy.revoke_agent_network_access();
+                }
+                views.push((tab.webview.clone(), show));
+            }
+            drop(runtime);
+            for view in hides {
+                view.hide().map_err(|error| error.to_string())?;
+            }
+            for (view, show) in views {
+                view.set_bounds(tauri::Rect {
                     position: tauri::LogicalPosition::new(bounds.x, bounds.y).into(),
                     size: tauri::LogicalSize::new(bounds.width, bounds.height).into(),
                 })
                 .map_err(|error| format!("Could not resize browser: {error}"))?;
-            if visible && session.active_tab_id.as_deref() == Some(tab_id) {
-                tab.webview.show().map_err(|error| error.to_string())?;
-            } else {
-                tab.network_proxy.revoke_agent_network_access();
-                tab.webview.hide().map_err(|error| error.to_string())?;
+                if show { view.show() } else { view.hide() }.map_err(|error| error.to_string())?;
             }
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     pub async fn eval_action(
@@ -1706,36 +1855,49 @@ impl BrowserState {
         self.prepare_agent_network_access(session_id, tab_id, &target_url)
             .await?;
 
-        let runtime = self
-            .inner
-            .lock()
-            .map_err(|_| "Browser runtime is unavailable".to_string())?;
-        let session = runtime
-            .sessions
-            .get(session_id)
-            .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
-        if session.control_lease.generation() != lease_generation
-            || !matches!(
-                session.control_lease.owner(),
-                BrowserControlOwner::Agent { call_id: owner_call_id } if owner_call_id == call_id
-            )
-        {
-            return Err(format!(
-                "Browser control changed before the Agent could go {}",
-                direction.label()
-            ));
-        }
-        let tab = require_agent_tab_surface(session, tab_id)?;
-        let approval = target_url.to_string();
-        let target_key = serde_json::to_string(&target.key)
-            .map_err(|error| format!("Browser history key was invalid: {error}"))?;
-        with_agent_navigation_approval(&tab.approved_agent_urls, approval, || {
-            dispatch_browser_navigation(Some(commit_tracker), || {
-                tab.webview
-                    .eval(format!("window.navigation.traverseTo({target_key})"))
-                    .map_err(|error| error.to_string())
-            })
+        let session_id = session_id.to_owned();
+        let tab_id = tab_id.to_owned();
+        let call_id = call_id.to_owned();
+        let commit_tracker = commit_tracker.clone();
+        self.on_ui_commit(move |state| {
+            let session_id = session_id.as_str();
+            let tab_id = tab_id.as_str();
+            let call_id = call_id.as_str();
+            let commit_tracker = &commit_tracker;
+            let runtime = state
+                .inner
+                .lock()
+                .map_err(|_| "Browser runtime is unavailable".to_string())?;
+            let session = runtime
+                .sessions
+                .get(session_id)
+                .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
+            if session.control_lease.generation() != lease_generation
+                || !matches!(
+                    session.control_lease.owner(),
+                    BrowserControlOwner::Agent { call_id: owner_call_id } if owner_call_id == call_id
+                )
+            {
+                return Err(format!(
+                    "Browser control changed before the Agent could go {}",
+                    direction.label()
+                ));
+            }
+            let tab = require_agent_tab_surface(session, tab_id)?;
+            let approval = target_url.to_string();
+            let target_key = serde_json::to_string(&target.key)
+                .map_err(|error| format!("Browser history key was invalid: {error}"))?;
+            let approvals = tab.approved_agent_urls.clone();
+            let webview = tab.webview.clone();
+            drop(runtime);
+            with_agent_navigation_approval(&approvals, approval, || {
+                dispatch_browser_navigation(Some(commit_tracker), || {
+                    webview
+                        .eval(format!("window.navigation.traverseTo({target_key})"))
+                        .map_err(|error| error.to_string())
+                })
         })
+        }).await
     }
 
     pub fn acquire_control(
@@ -1743,52 +1905,64 @@ impl BrowserState {
         session_id: &str,
         owner: BrowserControlOwner,
     ) -> Result<BrowserSessionInfo, String> {
-        let mut runtime = self
-            .inner
-            .lock()
-            .map_err(|_| "Browser runtime is unavailable".to_string())?;
-        let session = runtime
-            .sessions
-            .get_mut(session_id)
-            .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
-        session.control_lease.acquire(owner);
-        session.observations.clear();
-        let agent_owned = matches!(
-            session.control_lease.owner(),
-            BrowserControlOwner::Agent { .. }
-        );
-        for tab in session.tabs.values() {
-            if !agent_owned {
-                tab.network_proxy.revoke_agent_network_access();
-            }
-            if !agent_owned {
-                tab.downloads.cancel();
-            }
-            tab.network_proxy.set_agent_restricted(agent_owned);
-            super::dialogs::sync_mode(&tab.webview, tab.agent_restricted.clone());
-            if matches!(session.control_lease.owner(), BrowserControlOwner::User) {
-                if let Ok(mut approved) = tab.approved_agent_urls.lock() {
-                    approved.clear();
+        let session_id = session_id.to_owned();
+        self.on_ui_sync(move |state| {
+            let session_id = session_id.as_str();
+            let mut runtime = state
+                .inner
+                .lock()
+                .map_err(|_| "Browser runtime is unavailable".to_string())?;
+            let session = runtime
+                .sessions
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
+            session.control_lease.acquire(owner);
+            session.observations.clear();
+            let agent_owned = matches!(
+                session.control_lease.owner(),
+                BrowserControlOwner::Agent { .. }
+            );
+            for tab in session.tabs.values() {
+                if !agent_owned {
+                    tab.network_proxy.revoke_agent_network_access();
+                }
+                if !agent_owned {
+                    tab.downloads.cancel();
+                }
+                tab.network_proxy.set_agent_restricted(agent_owned);
+
+                if matches!(session.control_lease.owner(), BrowserControlOwner::User) {
+                    if let Ok(mut approved) = tab.approved_agent_urls.lock() {
+                        approved.clear();
+                    }
                 }
             }
-        }
-        let webviews = matches!(session.control_lease.owner(), BrowserControlOwner::User)
-            .then(|| {
-                session
-                    .tabs
-                    .values()
-                    .map(|tab| tab.webview.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let info = session_info(session);
-        drop(runtime);
-        invalidate_for_user_takeover(&webviews);
-        self.emit(
-            "controlChanged",
-            serde_json::json!({ "sessionId": session_id, "owner": info.control_owner }),
-        );
-        Ok(info)
+            let webviews = matches!(session.control_lease.owner(), BrowserControlOwner::User)
+                .then(|| {
+                    session
+                        .tabs
+                        .values()
+                        .map(|tab| tab.webview.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let dialogs = session
+                .tabs
+                .values()
+                .map(|tab| (tab.webview.clone(), tab.agent_restricted.clone()))
+                .collect::<Vec<_>>();
+            let info = session_info(session);
+            drop(runtime);
+            for (webview, restricted) in dialogs {
+                super::dialogs::sync_mode(&webview, restricted);
+            }
+            invalidate_for_user_takeover(&webviews);
+            state.emit(
+                "controlChanged",
+                serde_json::json!({ "sessionId": session_id, "owner": info.control_owner }),
+            );
+            Ok(info)
+        })
     }
 
     pub fn acquire_agent_control(
@@ -1796,57 +1970,81 @@ impl BrowserState {
         session_id: &str,
         call_id: &str,
     ) -> Result<BrowserSessionInfo, String> {
-        let mut runtime = self
-            .inner
-            .lock()
-            .map_err(|_| "Browser runtime is unavailable".to_string())?;
-        let session = runtime
-            .sessions
-            .get_mut(session_id)
-            .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
-        if !session.control_lease.try_acquire_agent(call_id.to_string()) {
-            return Err(
-                "Browser control belongs to the user; wait until they hand it back".to_string(),
+        let session_id = session_id.to_owned();
+        let call_id = call_id.to_owned();
+        self.on_ui_sync(move |state| {
+            let session_id = session_id.as_str();
+            let call_id = call_id.as_str();
+            let mut runtime = state
+                .inner
+                .lock()
+                .map_err(|_| "Browser runtime is unavailable".to_string())?;
+            let session = runtime
+                .sessions
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
+            if !session.control_lease.try_acquire_agent(call_id.to_string()) {
+                return Err(
+                    "Browser control belongs to the user; wait until they hand it back".to_string(),
+                );
+            }
+            session.observations.clear();
+            for tab in session.tabs.values() {
+                tab.network_proxy.set_agent_restricted(true);
+            }
+            let dialogs = session
+                .tabs
+                .values()
+                .map(|tab| (tab.webview.clone(), tab.agent_restricted.clone()))
+                .collect::<Vec<_>>();
+            let info = session_info(session);
+            drop(runtime);
+            for (webview, restricted) in dialogs {
+                super::dialogs::sync_mode(&webview, restricted);
+            }
+            state.emit(
+                "controlChanged",
+                serde_json::json!({ "sessionId": session_id, "owner": info.control_owner }),
             );
-        }
-        session.observations.clear();
-        for tab in session.tabs.values() {
-            tab.network_proxy.set_agent_restricted(true);
-            super::dialogs::sync_mode(&tab.webview, tab.agent_restricted.clone());
-        }
-        let info = session_info(session);
-        drop(runtime);
-        self.emit(
-            "controlChanged",
-            serde_json::json!({ "sessionId": session_id, "owner": info.control_owner }),
-        );
-        Ok(info)
+            Ok(info)
+        })
     }
 
     pub fn release_control(&self, session_id: &str) -> Result<BrowserSessionInfo, String> {
-        let mut runtime = self
-            .inner
-            .lock()
-            .map_err(|_| "Browser runtime is unavailable".to_string())?;
-        let session = runtime
-            .sessions
-            .get_mut(session_id)
-            .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
-        session.control_lease.release();
-        session.observations.clear();
-        for tab in session.tabs.values() {
-            tab.network_proxy.revoke_agent_network_access();
-            tab.downloads.cancel();
-            tab.network_proxy.set_agent_restricted(false);
-            super::dialogs::sync_mode(&tab.webview, tab.agent_restricted.clone());
-        }
-        let info = session_info(session);
-        drop(runtime);
-        self.emit(
-            "controlChanged",
-            serde_json::json!({ "sessionId": session_id, "owner": info.control_owner }),
-        );
-        Ok(info)
+        let session_id = session_id.to_owned();
+        self.on_ui_sync(move |state| {
+            let session_id = session_id.as_str();
+            let mut runtime = state
+                .inner
+                .lock()
+                .map_err(|_| "Browser runtime is unavailable".to_string())?;
+            let session = runtime
+                .sessions
+                .get_mut(session_id)
+                .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
+            session.control_lease.release();
+            session.observations.clear();
+            for tab in session.tabs.values() {
+                tab.network_proxy.revoke_agent_network_access();
+                tab.downloads.cancel();
+                tab.network_proxy.set_agent_restricted(false);
+            }
+            let dialogs = session
+                .tabs
+                .values()
+                .map(|tab| (tab.webview.clone(), tab.agent_restricted.clone()))
+                .collect::<Vec<_>>();
+            let info = session_info(session);
+            drop(runtime);
+            for (webview, restricted) in dialogs {
+                super::dialogs::sync_mode(&webview, restricted);
+            }
+            state.emit(
+                "controlChanged",
+                serde_json::json!({ "sessionId": session_id, "owner": info.control_owner }),
+            );
+            Ok(info)
+        })
     }
 
     async fn prepare_agent_network_access(
@@ -2014,39 +2212,43 @@ impl BrowserState {
                 .clone()
         };
         let _flight = gate.acquire().await?;
-        let mut runtime = self
-            .inner
-            .lock()
-            .map_err(|_| "Browser runtime is unavailable")?;
-        let session = runtime
-            .sessions
-            .get_mut(session_id)
-            .ok_or("Browser session closed")?;
-        if !matches!(session.control_lease.owner(), BrowserControlOwner::Agent { call_id: owner } if owner == call_id)
-        {
-            return Err("Browser control changed before collapse".into());
-        }
-        session.visibility_revision = next_visibility_request_revision(
-            session.visibility_revision,
-            session.visibility_request_revision,
-        );
-        session.visibility_requested = false;
-        session.visibility_request_revision = None;
-        session.workspace_visible = false;
-        session.observations.clear();
-        session.control_lease.invalidate();
-        // Revoke admission before hiding; page state survives, stale inputs do not.
-        for tab in session.tabs.values() {
-            tab.network_proxy.revoke_agent_network_access();
-            tab.downloads.cancel();
-            let _ = tab
-                .webview
-                .eval("window.__NEXA_BROWSER_RUNTIME__?.invalidateForUserTakeover()");
-            tab.webview.hide().map_err(|error| error.to_string())?;
-        }
-        let info = session_info(session);
-        drop(runtime);
-        Ok(info)
+        let session_id = session_id.to_owned();
+        let call_id = call_id.to_owned();
+        self.on_ui_commit(move |state| {
+            let session_id = session_id.as_str();
+            let call_id = call_id.as_str();
+            let mut runtime = state
+                .inner
+                .lock()
+                .map_err(|_| "Browser runtime is unavailable")?;
+            let session = runtime
+                .sessions
+                .get_mut(session_id)
+                .ok_or("Browser session closed")?;
+            if !matches!(session.control_lease.owner(), BrowserControlOwner::Agent { call_id: owner } if owner == call_id)
+            {
+                return Err("Browser control changed before collapse".into());
+            }
+            session.visibility_revision = next_visibility_request_revision(
+                session.visibility_revision,
+                session.visibility_request_revision,
+            );
+            session.visibility_requested = false;
+            session.visibility_request_revision = None;
+            session.workspace_visible = false;
+            session.observations.clear();
+            session.control_lease.invalidate();
+            let views = session.tabs.values().map(|tab| {
+                tab.network_proxy.revoke_agent_network_access();
+                tab.downloads.cancel();
+                tab.webview.clone()
+            }).collect::<Vec<_>>();
+            let info = session_info(session);
+            drop(runtime);
+            invalidate_for_user_takeover(&views);
+            for view in views { view.hide().map_err(|error| error.to_string())?; }
+            Ok(info)
+        }).await
     }
 
     fn request_workspace_visibility(&self, session_id: &str) -> Result<(), String> {
@@ -2178,7 +2380,7 @@ impl BrowserState {
                 let (_, _, snapshot) = self
                     .read_page_snapshot(session_id, tab_id, call_id, options, false)
                     .await?;
-                serde_json::to_value(snapshot).map_err(|error| error.to_string())
+                Ok(snapshot)
             },
             || self.agent_lease_generation(session_id, tab_id, call_id),
             BROWSER_FINAL_OBSERVATION_TIMEOUT,
@@ -2193,7 +2395,7 @@ impl BrowserState {
         call_id: &str,
         options: &BrowserObservationOptions,
         capture_coordinates: bool,
-    ) -> Result<(Webview, u64, BrowserPageSnapshot), String> {
+    ) -> Result<(Webview, u64, serde_json::Value), String> {
         options.validate()?;
         {
             let runtime = self
@@ -2215,10 +2417,17 @@ impl BrowserState {
         let lease_generation = self.agent_lease_generation(session_id, tab_id, call_id)?;
         let webview = self.webview(session_id, tab_id)?;
         let deadline = Instant::now() + BROWSER_FINAL_OBSERVATION_TIMEOUT;
-        let observe_expression = format!(
+        let observation = format!(
             "window.__NEXA_BROWSER_RUNTIME__?.observe({}, {capture_coordinates})",
             serde_json::to_string(options).map_err(|error| error.to_string())?
         );
+        // Before the screenshot only the freshness witness crosses IPC. The
+        // confirmation after capture supplies the actual DOM and element refs.
+        let observe_expression = if capture_coordinates {
+            format!("(s => s && ({{url:s.url,readyState:s.readyState,interactionFingerprint:s.interactionFingerprint,coordinateFingerprint:s.coordinateFingerprint,userEpoch:s.userEpoch,textMatch:s.textMatch}}))({observation})")
+        } else {
+            observation
+        };
         let value = loop {
             self.revalidate_agent_lease(session_id, tab_id, call_id, lease_generation)?;
             let tab = self.tab_info(session_id, tab_id)?;
@@ -2248,9 +2457,7 @@ impl BrowserState {
             }
             tokio::time::sleep(Duration::from_millis(75)).await;
         };
-        let snapshot: BrowserPageSnapshot = serde_json::from_value(value)
-            .map_err(|error| format!("Could not decode browser observation: {error}"))?;
-        let snapshot_url = Url::parse(&snapshot.url)
+        let snapshot_url = Url::parse(value["url"].as_str().unwrap_or_default())
             .map_err(|_| "Browser observation returned an invalid URL".to_string())?;
         if snapshot_url.as_str() != "about:blank" {
             self.prepare_agent_network_access(session_id, tab_id, &snapshot_url)
@@ -2261,7 +2468,7 @@ impl BrowserState {
         if webview.url().map_err(|error| error.to_string())? != snapshot_url {
             return Err("stale observation: page navigated during observation".into());
         }
-        Ok((webview, lease_generation, snapshot))
+        Ok((webview, lease_generation, value))
     }
 
     async fn begin_observation(
@@ -2292,6 +2499,8 @@ impl BrowserState {
         let (webview, lease_generation, snapshot) = self
             .read_page_snapshot(session_id, tab_id, call_id, options, true)
             .await?;
+        let snapshot: BrowserVisualWitness = serde_json::from_value(snapshot)
+            .map_err(|error| format!("Could not decode browser visual witness: {error}"))?;
         let snapshot_url = Url::parse(&snapshot.url)
             .map_err(|_| "Browser observation returned an invalid URL".to_string())?;
         let screenshot = self.capture_screenshot(session_id, tab_id).await?;
@@ -2333,6 +2542,7 @@ impl BrowserState {
         let dispatched_url = webview
             .url()
             .map_err(|error| format!("Could not read browser address: {error}"))?;
+        let elements: Arc<[BrowserElement]> = snapshot.elements.into();
         let owner = {
             let mut runtime = self
                 .inner
@@ -2374,7 +2584,7 @@ impl BrowserState {
                 coordinate_fingerprint,
                 user_epoch: snapshot.user_epoch,
                 lease_generation,
-                elements: snapshot.elements.clone(),
+                elements: Arc::clone(&elements),
                 viewport: snapshot.viewport.clone(),
                 options: options.clone(),
                 claimed_for_action: false,
@@ -2405,10 +2615,10 @@ impl BrowserState {
             text_match: snapshot.text_match,
             viewport: snapshot.viewport,
             content_hash,
-            elements: snapshot.elements.clone(),
+            elements: Arc::clone(&elements),
             observation_coverage: snapshot.observation_coverage,
             frame_limitations: snapshot.frame_limitations,
-            accessibility_tree: snapshot.elements,
+            accessibility_tree: elements,
             control_owner: owner,
             screenshot: Some(screenshot),
         })
@@ -2457,93 +2667,108 @@ impl BrowserState {
         progress: &mut BrowserOperationProgress<'_>,
     ) -> Result<BrowserActOutcome, String> {
         self.require_visible_focused_host_window()?;
-        let current_url = self
-            .webview(request.session_id, request.tab_id)?
-            .url()
-            .map_err(|error| format!("Could not read browser address: {error}"))?
-            .to_string();
-        let (observation, mut expected, mut expected_end) = {
-            let mut runtime = self
-                .inner
-                .lock()
-                .map_err(|_| "Browser runtime is unavailable".to_string())?;
-            let session = runtime
-                .sessions
-                .get_mut(request.session_id)
-                .ok_or_else(|| format!("Unknown browser session '{}'", request.session_id))?;
-            require_agent_tab_surface(session, request.tab_id)?;
-            if matches!(session.control_lease.owner(), BrowserControlOwner::User) {
-                return Err(
-                    "Browser control belongs to the user; wait until they hand it back".to_string(),
-                );
-            }
-            session.control_lease.acquire(BrowserControlOwner::Agent {
-                call_id: request.call_id.to_string(),
-            });
-            let observation = session
-                .observations
-                .get(request.observation_id)
-                .cloned()
-                .ok_or_else(|| "stale observation: observe the tab again".to_string())?;
-            if observation.claimed_for_action {
-                return Err(
+        let session_id = request.session_id.to_owned();
+        let tab_id = request.tab_id.to_owned();
+        let observation_id = request.observation_id.to_owned();
+        let call_id = request.call_id.to_owned();
+        let target_ref = request.target_ref.map(str::to_owned);
+        let end_ref = request.end_ref.map(str::to_owned);
+        let delivery = request.delivery;
+        let commit_tracker = request.commit_tracker.clone();
+        let (observation, mut expected, mut expected_end) = self
+            .on_ui_commit(move |state| {
+                let current_url = state
+                    .webview(&session_id, &tab_id)?
+                    .url()
+                    .map_err(|error| format!("Could not read browser address: {error}"))?
+                    .to_string();
+                let mut runtime = state
+                    .inner
+                    .lock()
+                    .map_err(|_| "Browser runtime is unavailable".to_string())?;
+                let session = runtime
+                    .sessions
+                    .get_mut(&session_id)
+                    .ok_or_else(|| format!("Unknown browser session '{}'", session_id))?;
+                require_agent_tab_surface(session, &tab_id)?;
+                if matches!(session.control_lease.owner(), BrowserControlOwner::User) {
+                    return Err(
+                        "Browser control belongs to the user; wait until they hand it back"
+                            .to_string(),
+                    );
+                }
+                session
+                    .control_lease
+                    .acquire(BrowserControlOwner::Agent { call_id });
+                let generation = session.control_lease.generation();
+                let observation = session
+                    .observations
+                    .get_mut(&observation_id)
+                    .ok_or_else(|| "stale observation: observe the tab again".to_string())?;
+                if observation.claimed_for_action {
+                    return Err(
                     "stale observation: this browser observation was already consumed by an action"
                         .to_string(),
                 );
-            }
-            if observation.created_at.elapsed() > Duration::from_secs(120)
-                || observation.tab_id != request.tab_id
-                || observation.lease_generation != session.control_lease.generation()
-            {
-                return Err("stale observation: browser state or control owner changed".to_string());
-            }
-            if current_url != observation.url {
-                return Err("stale observation: page navigated".to_string());
-            }
-            let expected = request.target_ref.and_then(|target_ref| {
-                observation
-                    .elements
-                    .iter()
-                    .find(|element| element.element_ref == target_ref)
-                    .cloned()
-            });
-            if request.target_ref.is_some() && expected.is_none() {
-                return Err("stale observation: target is not part of this observation".to_string());
-            }
-            let expected_end = request.end_ref.and_then(|end_ref| {
-                observation
-                    .elements
-                    .iter()
-                    .find(|element| element.element_ref == end_ref)
-                    .cloned()
-            });
-            if request.end_ref.is_some() && expected_end.is_none() {
-                return Err(
-                    "stale observation: drag destination is not part of this observation"
-                        .to_string(),
-                );
-            }
-            #[cfg(windows)]
-            observation.pointer_focus.check_delivery(request.delivery)?;
-            #[cfg(not(windows))]
-            if request.delivery == BrowserInputDelivery::Background {
-                return Err("Background tab input requires Windows WebView2.".into());
-            }
-            // Claim while holding the session mutex, before the first await or
-            // WebView/native side effect. A dropped callback or aborted turn
-            // can no longer reuse the same pre-action state.
-            let claimed = session
-                .observations
-                .get_mut(request.observation_id)
-                .expect("observation remained present under the session lock");
-            claimed.claimed_for_action = true;
-            #[cfg(windows)]
-            {
-                claimed.delivery = request.delivery;
-            }
-            request.commit_tracker.mark_observation_consumed();
-            (observation, expected, expected_end)
-        };
+                }
+                if observation.created_at.elapsed() > Duration::from_secs(120)
+                    || observation.tab_id != tab_id
+                    || observation.lease_generation != generation
+                {
+                    return Err(
+                        "stale observation: browser state or control owner changed".to_string()
+                    );
+                }
+                if current_url != observation.url {
+                    return Err("stale observation: page navigated".to_string());
+                }
+                let expected = target_ref.as_deref().and_then(|target_ref| {
+                    observation
+                        .elements
+                        .iter()
+                        .find(|element| element.element_ref == target_ref)
+                        .cloned()
+                });
+                if target_ref.is_some() && expected.is_none() {
+                    return Err(
+                        "stale observation: target is not part of this observation".to_string()
+                    );
+                }
+                let expected_end = end_ref.as_deref().and_then(|end_ref| {
+                    observation
+                        .elements
+                        .iter()
+                        .find(|element| element.element_ref == end_ref)
+                        .cloned()
+                });
+                if end_ref.is_some() && expected_end.is_none() {
+                    return Err(
+                        "stale observation: drag destination is not part of this observation"
+                            .to_string(),
+                    );
+                }
+                #[cfg(windows)]
+                observation.pointer_focus.check_delivery(delivery)?;
+                #[cfg(not(windows))]
+                if delivery == BrowserInputDelivery::Background {
+                    return Err("Background tab input requires Windows WebView2.".into());
+                }
+                // Claim while holding the session mutex, before the first await or
+                // WebView/native side effect. A dropped callback or aborted turn
+                // can no longer reuse the same pre-action state.
+                observation.claimed_for_action = true;
+                #[cfg(windows)]
+                {
+                    observation.delivery = delivery;
+                }
+                // The exact two action targets were copied above. Retain only the
+                // freshness witness in the cache until the native dispatch finishes.
+                observation.elements = Arc::default();
+                let observation = observation.clone();
+                commit_tracker.mark_observation_consumed();
+                Ok((observation, expected, expected_end))
+            })
+            .await?;
         // Resolve screenshot pixels against the claimed observation before any
         // navigation authorization. A hit inside a link retains its real href.
         let default_scroll_point = (cfg!(windows)
@@ -3164,7 +3389,9 @@ impl BrowserState {
                 let recheck = if input_action == "drag" {
                     prepare_expression.clone()
                 } else {
-                    format!("window.__NEXA_BROWSER_RUNTIME__.prepareNativePointer({action_input},{prepared})")
+                    format!(
+                        "window.__NEXA_BROWSER_RUNTIME__.prepareNativePointer({action_input},{prepared})"
+                    )
                 };
                 let live = self
                     .dispatch_agent_action(
@@ -3664,29 +3891,42 @@ impl BrowserState {
         };
         self.prepare_agent_network_access(session_id, tab_id, &current_url)
             .await?;
-        let runtime = self
-            .inner
-            .lock()
-            .map_err(|_| "Browser runtime is unavailable".to_string())?;
-        let session = runtime
-            .sessions
-            .get(session_id)
-            .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
-        if session.control_lease.generation() != lease_generation
-            || !matches!(
-                session.control_lease.owner(),
-                BrowserControlOwner::Agent { call_id: owner_call_id } if owner_call_id == call_id
-            )
-        {
-            return Err("Browser control changed before the Agent could reload".to_string());
-        }
-        let tab = require_agent_tab_surface(session, tab_id)?;
-        let approval = current_url.to_string();
-        with_agent_navigation_approval(&tab.approved_agent_urls, approval, || {
-            dispatch_browser_navigation(Some(commit_tracker), || {
-                tab.webview.reload().map_err(|error| error.to_string())
-            })
+        let session_id = session_id.to_owned();
+        let tab_id = tab_id.to_owned();
+        let call_id = call_id.to_owned();
+        let commit_tracker = commit_tracker.clone();
+        self.on_ui_commit(move |state| {
+            let session_id = session_id.as_str();
+            let tab_id = tab_id.as_str();
+            let call_id = call_id.as_str();
+            let commit_tracker = &commit_tracker;
+            let runtime = state
+                .inner
+                .lock()
+                .map_err(|_| "Browser runtime is unavailable".to_string())?;
+            let session = runtime
+                .sessions
+                .get(session_id)
+                .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
+            if session.control_lease.generation() != lease_generation
+                || !matches!(
+                    session.control_lease.owner(),
+                    BrowserControlOwner::Agent { call_id: owner_call_id } if owner_call_id == call_id
+                )
+            {
+                return Err("Browser control changed before the Agent could reload".to_string());
+            }
+            let tab = require_agent_tab_surface(session, tab_id)?;
+            let approval = current_url.to_string();
+            let approvals = tab.approved_agent_urls.clone();
+            let webview = tab.webview.clone();
+            drop(runtime);
+            with_agent_navigation_approval(&approvals, approval, || {
+                dispatch_browser_navigation(Some(commit_tracker), || {
+                    webview.reload().map_err(|error| error.to_string())
+                })
         })
+        }).await
     }
 
     pub fn close_tab(&self, session_id: &str, tab_id: &str) -> Result<BrowserSessionInfo, String> {
@@ -3710,66 +3950,91 @@ impl BrowserState {
         agent_call_id: Option<&str>,
         commit_tracker: Option<&BrowserActCommitTracker>,
     ) -> Result<BrowserSessionInfo, String> {
-        let mut runtime = self
-            .inner
-            .lock()
-            .map_err(|_| "Browser runtime is unavailable".to_string())?;
-        let session = runtime
-            .sessions
-            .get_mut(session_id)
-            .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
-        if agent_call_id.is_some_and(|call_id| {
-            !matches!(
-                session.control_lease.owner(),
-                BrowserControlOwner::Agent { call_id: owner_call_id } if owner_call_id == call_id
+        let session_id = session_id.to_owned();
+        let tab_id = tab_id.to_owned();
+        let agent_call_id = agent_call_id.map(str::to_owned);
+        let commit_tracker = commit_tracker.cloned();
+        self.on_ui_sync(move |state| {
+            state.close_tab_on_ui(
+                &session_id,
+                &tab_id,
+                agent_call_id.as_deref(),
+                commit_tracker.as_ref(),
             )
-        }) {
-            return Err("Browser control changed before the Agent could close the tab".to_string());
-        }
-        let tab = session
-            .tabs
-            .get(tab_id)
-            .ok_or_else(|| format!("Unknown browser tab '{tab_id}'"))?;
-        tab.downloads.cancel();
+        })
+    }
+
+    fn close_tab_on_ui(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        agent_call_id: Option<&str>,
+        commit_tracker: Option<&BrowserActCommitTracker>,
+    ) -> Result<BrowserSessionInfo, String> {
+        let view = {
+            let runtime = self
+                .inner
+                .lock()
+                .map_err(|_| "Browser runtime is unavailable")?;
+            let session = runtime
+                .sessions
+                .get(session_id)
+                .ok_or("Browser session closed")?;
+            if agent_call_id.is_some_and(|call_id| {
+                !matches!(session.control_lease.owner(), BrowserControlOwner::Agent { call_id: owner } if owner == call_id)
+            }) { return Err("Browser control changed before the Agent could close the tab".into()); }
+            let tab = session
+                .tabs
+                .get(tab_id)
+                .ok_or_else(|| format!("Unknown browser tab '{tab_id}'"))?;
+            tab.downloads.cancel();
+            tab.webview.clone()
+        };
         dispatch_terminal_browser_mutation(commit_tracker, || {
-            tab.webview
-                .close()
+            view.close()
                 .map_err(|error| format!("Could not close browser tab: {error}"))
         })?;
-        let tab = session
-            .tabs
-            .remove(tab_id)
-            .expect("successfully closed browser tab must remain registered until commit");
+        let (tab, show, info) = {
+            let mut runtime = self
+                .inner
+                .lock()
+                .map_err(|_| "Browser runtime is unavailable")?;
+            let session = runtime
+                .sessions
+                .get_mut(session_id)
+                .ok_or("Browser session closed")?;
+            let tab = session
+                .tabs
+                .remove(tab_id)
+                .ok_or("Browser tab already closed")?;
+            let mut show = None;
+            if session.active_tab_id.as_deref() == Some(tab_id) {
+                session.active_tab_id = session.tabs.keys().next().cloned();
+                if session.workspace_visible {
+                    show = session
+                        .active_tab_id
+                        .as_ref()
+                        .and_then(|id| session.tabs.get(id))
+                        .map(|tab| tab.webview.clone());
+                }
+            }
+            session
+                .observations
+                .retain(|_, observation| observation.tab_id != tab_id);
+            (tab, show, session_info(session))
+        };
         tab.network_proxy.shutdown();
         if let Ok(mut previews) = self.html_previews.lock() {
             super::local_html::release_preview_tab(&mut previews, tab_id);
         }
-        let mut show_result = Ok(());
-        if session.active_tab_id.as_deref() == Some(tab_id) {
-            session.active_tab_id = session.tabs.keys().next().cloned();
-            if let Some(active) = session
-                .active_tab_id
-                .as_ref()
-                .and_then(|id| session.tabs.get(id))
-            {
-                if session.workspace_visible {
-                    show_result = active
-                        .webview
-                        .show()
-                        .map_err(|error| format!("Could not show the next browser tab: {error}"));
-                }
-            }
-        }
-        session
-            .observations
-            .retain(|_, observation| observation.tab_id != tab_id);
-        let info = session_info(session);
-        drop(runtime);
         self.emit(
             "tabClosed",
             serde_json::json!({ "sessionId": session_id, "tabId": tab_id }),
         );
-        show_result?;
+        if let Some(view) = show {
+            view.show()
+                .map_err(|error| format!("Could not show the next browser tab: {error}"))?;
+        }
         Ok(info)
     }
 
@@ -3791,105 +4056,45 @@ impl BrowserState {
         session_id: &str,
         agent_context: Option<(&str, &BrowserActCommitTracker)>,
     ) -> Result<(), String> {
-        if let Some((call_id, commit_tracker)) = agent_context {
-            return self.close_session_for_agent(session_id, call_id, commit_tracker);
-        }
-        self.close_session_for_user(session_id)
-    }
-
-    fn close_session_for_user(&self, session_id: &str) -> Result<(), String> {
-        self.begin_session_close(session_id, None, None)?;
+        let call_id = agent_context.map(|context| context.0);
+        let tracker = agent_context.map(|context| context.1);
+        let id = session_id.to_owned();
+        let owner = call_id.map(str::to_owned);
+        let commit = tracker.cloned();
+        self.on_ui_sync(move |state| {
+            state.begin_session_close(&id, owner.as_deref(), commit.as_ref())
+        })?;
         loop {
-            let active_tab_id = {
-                let runtime = self
-                    .inner
-                    .lock()
-                    .map_err(|_| "Browser runtime is unavailable".to_string())?;
-                let session = runtime
-                    .sessions
-                    .get(session_id)
-                    .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
-                let tab_ids = session.tabs.keys().cloned().collect::<Vec<_>>();
-                let active_tab_id =
-                    next_active_tab_for_terminal_close(session.active_tab_id.as_deref(), &tab_ids)?;
-                if session.temporary_profile {
-                    if let Some(active_tab_id) = active_tab_id.as_deref() {
-                        let tab = session
-                            .tabs
-                            .get(active_tab_id)
-                            .expect("validated active browser tab must remain registered");
-                        tab.webview.clear_all_browsing_data().map_err(|error| {
-                            format!(
-                                "Could not clear temporary browser data before closing: {error}"
-                            )
-                        })?;
-                    }
+            let id = session_id.to_owned();
+            let owner = call_id.map(str::to_owned);
+            let commit = tracker.cloned();
+            let closed_tab = self.on_ui_sync(move |state| {
+                let (target, clear_data) = {
+                    let runtime = state.inner.lock().map_err(|_| "Browser runtime is unavailable")?;
+                    let session = runtime.sessions.get(&id).ok_or("Browser session closed")?;
+                    if owner.as_deref().is_some_and(|call_id| {
+                        !matches!(session.control_lease.owner(), BrowserControlOwner::Agent { call_id: current } if current == call_id)
+                    }) { return Err("Browser control changed before temporary browser data could be cleared".into()); }
+                    let ids = session.tabs.keys().cloned().collect::<Vec<_>>();
+                    let target = next_active_tab_for_terminal_close(session.active_tab_id.as_deref(), &ids)?;
+                    let clear = target.as_ref().and_then(|id| session.tabs.get(id)).filter(|_| session.temporary_profile)
+                        .map(|tab| tab.webview.clone());
+                    (target, clear)
+                };
+                let Some(tab_id) = target else { return Ok(false); };
+                if let Some(view) = clear_data {
+                    dispatch_terminal_browser_mutation(commit.as_ref(), || {
+                        view.clear_all_browsing_data().map_err(|error| format!("Could not clear temporary browser data before closing: {error}"))
+                    })?;
                 }
-                active_tab_id
-            };
-            let Some(tab_id) = active_tab_id else {
+                state.close_tab_on_ui(&id, &tab_id, owner.as_deref(), commit.as_ref())?;
+                Ok(true)
+            })?;
+            if !closed_tab {
                 break;
-            };
-            self.close_tab_checked(session_id, &tab_id, None, None)?;
+            }
         }
-        self.finalize_empty_session_close(session_id, None, None)
-    }
-
-    fn close_session_for_agent(
-        &self,
-        session_id: &str,
-        call_id: &str,
-        commit_tracker: &BrowserActCommitTracker,
-    ) -> Result<(), String> {
-        let temporary_profile =
-            self.begin_session_close(session_id, Some(call_id), Some(commit_tracker))?;
-
-        loop {
-            let active_tab_id = {
-                let runtime = self
-                    .inner
-                    .lock()
-                    .map_err(|_| "Browser runtime is unavailable".to_string())?;
-                let session = runtime
-                    .sessions
-                    .get(session_id)
-                    .ok_or_else(|| format!("Unknown browser session '{session_id}'"))?;
-                if !matches!(
-                    session.control_lease.owner(),
-                    BrowserControlOwner::Agent { call_id: owner_call_id } if owner_call_id == call_id
-                ) {
-                    return Err(
-                        "Browser control changed before temporary browser data could be cleared"
-                            .to_string(),
-                    );
-                }
-                let tab_ids = session.tabs.keys().cloned().collect::<Vec<_>>();
-                let active_tab_id =
-                    next_active_tab_for_terminal_close(session.active_tab_id.as_deref(), &tab_ids)?;
-                if let Some(active_tab_id) = active_tab_id.as_deref() {
-                    let tab = session
-                        .tabs
-                        .get(active_tab_id)
-                        .ok_or_else(|| format!("Unknown browser tab '{active_tab_id}'"))?;
-                    if temporary_profile {
-                        dispatch_terminal_browser_mutation(Some(commit_tracker), || {
-                            tab.webview.clear_all_browsing_data().map_err(|error| {
-                                format!(
-                                    "Could not clear temporary browser data before closing: {error}"
-                                )
-                            })
-                        })?;
-                    }
-                }
-                active_tab_id
-            };
-            let Some(tab_id) = active_tab_id else {
-                break;
-            };
-            self.close_tab_checked(session_id, &tab_id, Some(call_id), Some(commit_tracker))?;
-        }
-
-        self.finalize_empty_session_close(session_id, Some(call_id), Some(commit_tracker))
+        self.finalize_empty_session_close(session_id, call_id, tracker)
     }
 
     fn begin_session_close(
@@ -4049,6 +4254,30 @@ impl BrowserState {
         call_id: &str,
         expression: &str,
     ) -> Result<PendingEvalJson, String> {
+        let session_id = session_id.to_owned();
+        let tab_id = tab_id.to_owned();
+        let observation_id = observation_id.to_owned();
+        let call_id = call_id.to_owned();
+        let expression = expression.to_owned();
+        self.on_ui_sync(move |state| {
+            state.dispatch_agent_action_on_ui(
+                &session_id,
+                &tab_id,
+                &observation_id,
+                &call_id,
+                &expression,
+            )
+        })
+    }
+
+    fn dispatch_agent_action_on_ui(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        observation_id: &str,
+        call_id: &str,
+        expression: &str,
+    ) -> Result<PendingEvalJson, String> {
         let runtime = self
             .inner
             .lock()
@@ -4077,7 +4306,9 @@ impl BrowserState {
         observation
             .pointer_focus
             .check_delivery(observation.delivery)?;
-        dispatch_eval_json(&tab.webview, expression)
+        let view = tab.webview.clone();
+        drop(runtime);
+        dispatch_eval_json(&view, expression)
     }
 
     #[cfg(windows)]
@@ -4147,16 +4378,19 @@ impl BrowserState {
             .ok_or_else(|| {
                 "Trusted browser input lost its exact claimed observation".to_string()
             })?;
-        let current_url = tab
-            .webview
+        let expected_url = observation.url.clone();
+        let guard = tab.trusted_input_guard.clone();
+        let view = tab.webview.clone();
+        drop(runtime);
+        let current_url = view
             .url()
             .map_err(|error| format!("Could not read browser address: {error}"))?;
-        if current_url.as_str() != observation.url {
+        if current_url.as_str() != expected_url {
             return Err(
                 "Trusted browser input was cancelled because the observed page changed".to_string(),
             );
         }
-        Ok(tab.trusted_input_guard.clone())
+        Ok(guard)
     }
 
     fn agent_lease_generation(
@@ -4588,8 +4822,7 @@ pub struct BrowserViewportPoint {
     pub y: f64,
 }
 
-pub(super) const FOREGROUND_REQUIRED: &str =
-    "Browser control paused. Restore the Nexa window and return to it before observing the tab again.";
+pub(super) const FOREGROUND_REQUIRED: &str = "Browser control paused. Restore the Nexa window and return to it before observing the tab again.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -4745,19 +4978,23 @@ pub(super) fn dispatch_terminal_browser_mutation<T>(
     mutate()
 }
 
+fn tab_info(session: &BrowserSession, tab: &BrowserTab) -> BrowserTabInfo {
+    BrowserTabInfo {
+        id: tab.id.clone(),
+        session_id: session.id.clone(),
+        url: tab.url.clone(),
+        title: tab.title.clone(),
+        active: session.active_tab_id.as_deref() == Some(tab.id.as_str()),
+        loading: tab.loading,
+        status: tab.status.clone(),
+    }
+}
+
 fn session_info(session: &BrowserSession) -> BrowserSessionInfo {
     let mut tabs: Vec<_> = session
         .tabs
         .values()
-        .map(|tab| BrowserTabInfo {
-            id: tab.id.clone(),
-            session_id: session.id.clone(),
-            url: tab.url.clone(),
-            title: tab.title.clone(),
-            active: session.active_tab_id.as_deref() == Some(tab.id.as_str()),
-            loading: tab.loading,
-            status: tab.status.clone(),
-        })
+        .map(|tab| tab_info(session, tab))
         .collect();
     tabs.sort_by(|left, right| left.id.cmp(&right.id));
     BrowserSessionInfo {

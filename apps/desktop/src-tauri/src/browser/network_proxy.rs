@@ -143,9 +143,7 @@ impl BrowserNetworkProxy {
     pub fn start(agent_restricted: Arc<AtomicBool>) -> Result<Self, String> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .map_err(|error| format!("Could not start browser network policy proxy: {error}"))?;
-        listener.set_nonblocking(true).map_err(|error| {
-            format!("Could not configure browser network policy proxy: {error}")
-        })?;
+        // Shutdown opens a loopback connection to wake blocking accept.
         let address = listener
             .local_addr()
             .map_err(|error| format!("Could not read browser network policy address: {error}"))?;
@@ -183,23 +181,30 @@ impl BrowserNetworkProxy {
                                 Arc::clone(&restriction_generation_for_thread);
                             let connections = Arc::clone(&connections_for_thread);
                             let connection_id = next_connection_id.fetch_add(1, Ordering::Relaxed);
-                            let _ = std::thread::Builder::new()
-                                .name("nexa-browser-network-request".to_string())
-                                .spawn(move || {
-                                    let _connection_budget_permit = connection_budget_permit;
-                                    let _ = handle_client(
-                                        client,
-                                        connection_id,
-                                        restriction,
-                                        loopback_permits,
-                                        restriction_generation,
-                                        connections,
-                                    );
-                                });
+                            let generation = restriction_generation.load(Ordering::Acquire);
+                            let Ok(active) =
+                                ActiveConnection::register(connection_id, &client, connections)
+                            else {
+                                continue;
+                            };
+                            if !running_for_thread.load(Ordering::Acquire) {
+                                break;
+                            }
+                            // Name resolution and the SOCKS handshake may block. Established
+                            // relays use the shared asynchronous socket reactor.
+                            tauri::async_runtime::spawn_blocking(move || {
+                                let _ = handle_client(
+                                    client,
+                                    active,
+                                    restriction,
+                                    loopback_permits,
+                                    restriction_generation,
+                                    generation,
+                                    connection_budget_permit,
+                                );
+                            });
                         }
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(20));
-                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                         Err(_) => break,
                     }
                 }
@@ -367,17 +372,16 @@ impl Drop for ActiveConnection {
 
 fn handle_client(
     mut client: TcpStream,
-    connection_id: u64,
+    active: ActiveConnection,
     agent_restricted: Arc<AtomicBool>,
     agent_loopback_permits: Arc<Mutex<HashSet<AgentLoopbackEndpoint>>>,
     restriction_generation: Arc<AtomicU64>,
-    active_connections: Arc<Mutex<HashMap<u64, Vec<TcpStream>>>>,
+    connection_generation: u64,
+    budget: ConnectionBudgetPermit,
 ) -> io::Result<()> {
-    let connection_generation = restriction_generation.load(Ordering::Acquire);
     client.set_nonblocking(false)?;
     client.set_read_timeout(Some(IO_TIMEOUT))?;
     client.set_write_timeout(Some(IO_TIMEOUT))?;
-    let _active = ActiveConnection::register(connection_id, &client, active_connections)?;
 
     let mut greeting = [0_u8; 2];
     client.read_exact(&mut greeting)?;
@@ -455,12 +459,12 @@ fn handle_client(
             break;
         }
     }
-    let Some(mut upstream) = upstream else {
+    let Some(upstream) = upstream else {
         send_reply(&mut client, 5, None)?;
         finish_rejection(&mut client);
         return Ok(());
     };
-    _active.register_peer(&upstream)?;
+    active.register_peer(&upstream)?;
     let peer_is_allowed = !restricted
         || upstream.peer_addr().is_ok_and(|address| {
             if loopback_permitted {
@@ -484,70 +488,78 @@ fn handle_client(
     send_reply(&mut client, 0, upstream.local_addr().ok())?;
     client.flush()?;
 
-    client.set_read_timeout(Some(COPY_INTERRUPT_POLL))?;
-    client.set_write_timeout(Some(IO_TIMEOUT))?;
-    upstream.set_read_timeout(Some(COPY_INTERRUPT_POLL))?;
-    upstream.set_write_timeout(Some(IO_TIMEOUT))?;
-    let mut client_reader = client.try_clone()?;
-    let mut upstream_writer = upstream.try_clone()?;
-    let reverse_generation = Arc::clone(&restriction_generation);
-    let reverse_permits = Arc::clone(&agent_loopback_permits);
-    let reverse_loopback_permit = loopback_permit.clone();
-    let reverse = std::thread::spawn(move || {
-        let _ = copy_until_authorization_changes(
-            &mut client_reader,
-            &mut upstream_writer,
-            reverse_generation.as_ref(),
-            connection_generation,
-            reverse_permits.as_ref(),
-            reverse_loopback_permit.as_ref(),
+    client.set_nonblocking(true)?;
+    upstream.set_nonblocking(true)?;
+    tauri::async_runtime::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        let (_active, _budget) = (active, budget);
+        let (Ok(mut client), Ok(mut upstream)) = (
+            tokio::net::TcpStream::from_std(client),
+            tokio::net::TcpStream::from_std(upstream),
+        ) else {
+            return;
+        };
+        let current = || {
+            connection_authorization_is_current(
+                &restriction_generation,
+                connection_generation,
+                &agent_loopback_permits,
+                loopback_permit.as_ref(),
+            )
+        };
+        let expiring = loopback_permit.is_some();
+        let (mut client_read, mut client_write) = client.split();
+        let (mut upstream_read, mut upstream_write) = upstream.split();
+        tokio::join!(
+            async {
+                let _ = copy_until_authorization_changes(
+                    &mut client_read,
+                    &mut upstream_write,
+                    &current,
+                    expiring,
+                )
+                .await;
+                let _ = upstream_write.shutdown().await;
+            },
+            async {
+                let _ = copy_until_authorization_changes(
+                    &mut upstream_read,
+                    &mut client_write,
+                    &current,
+                    expiring,
+                )
+                .await;
+                let _ = client_write.shutdown().await;
+            },
         );
-        let _ = upstream_writer.shutdown(Shutdown::Write);
     });
-    let _ = copy_until_authorization_changes(
-        &mut upstream,
-        &mut client,
-        restriction_generation.as_ref(),
-        connection_generation,
-        agent_loopback_permits.as_ref(),
-        loopback_permit.as_ref(),
-    );
-    let _ = client.shutdown(Shutdown::Write);
-    let _ = reverse.join();
     Ok(())
 }
 
-fn copy_until_authorization_changes(
-    reader: &mut TcpStream,
-    writer: &mut TcpStream,
-    restriction_generation: &AtomicU64,
-    connection_generation: u64,
-    permits: &Mutex<HashSet<AgentLoopbackEndpoint>>,
-    loopback_permit: Option<&AgentLoopbackEndpoint>,
+async fn copy_until_authorization_changes(
+    reader: &mut tokio::net::tcp::ReadHalf<'_>,
+    writer: &mut tokio::net::tcp::WriteHalf<'_>,
+    current: &impl Fn() -> bool,
+    expiring: bool,
 ) -> io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut buffer = [0_u8; 16 * 1024];
-    loop {
-        if !connection_authorization_is_current(
-            restriction_generation,
-            connection_generation,
-            permits,
-            loopback_permit,
-        ) {
-            return Ok(());
+    while current() {
+        let read = if expiring {
+            // A managed endpoint's permit can expire without a network event.
+            match tokio::time::timeout(COPY_INTERRUPT_POLL, reader.read(&mut buffer)).await {
+                Ok(result) => result?,
+                Err(_) => continue,
+            }
+        } else {
+            reader.read(&mut buffer).await?
+        };
+        if read == 0 || !current() {
+            break;
         }
-        match reader.read(&mut buffer) {
-            Ok(0) => return Ok(()),
-            Ok(read) => writer.write_all(&buffer[..read])?,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(error) => return Err(error),
-        }
+        tokio::time::timeout(IO_TIMEOUT, writer.write_all(&buffer[..read])).await??;
     }
+    Ok(())
 }
 
 fn connection_authorization_is_current(

@@ -181,20 +181,53 @@ impl Drop for DialogAction {
     }
 }
 
+// WebView2 callback registrations are apartment-bound. The tab owns only
+// the lookup key, so dropping it from a worker schedules removal on the STA.
+#[cfg(windows)]
+thread_local! {
+    static DIALOG_HANDLERS: std::cell::RefCell<std::collections::HashMap<String, Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+#[cfg(windows)]
+pub(super) struct DialogRegistration {
+    app: tauri::AppHandle,
+    key: String,
+}
+
+#[cfg(windows)]
+impl Drop for DialogRegistration {
+    fn drop(&mut self) {
+        let key = std::mem::take(&mut self.key);
+        let _ = self.app.run_on_main_thread(move || {
+            let remove = DIALOG_HANDLERS.with(|handlers| handlers.borrow_mut().remove(&key));
+            if let Some(remove) = remove {
+                remove();
+            }
+        });
+    }
+}
+
 #[cfg(windows)]
 pub(super) async fn install(
     webview: &tauri::Webview,
     policy: Arc<DialogPolicy>,
     restricted: Arc<std::sync::atomic::AtomicBool>,
     emit: impl Fn(DialogResult) + Send + Sync + 'static,
-) -> Result<(), String> {
+) -> Result<DialogRegistration, String> {
     use std::sync::atomic::Ordering;
+    use tauri::Manager;
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::{CoTaskMemPWSTR, ScriptDialogOpeningEventHandler};
     use windows_core_webview2::PWSTR;
     // with_webview runs on the main thread; initialization must report failure
     // through the callback channel before the tab can be used by an Agent.
     let emit = Arc::new(emit);
+    let registration = DialogRegistration {
+        app: webview.app_handle().clone(),
+        key: uuid::Uuid::new_v4().to_string(),
+    };
+    let key = registration.key.clone();
     let (sender, receiver) = tokio::sync::oneshot::channel();
     webview
         .with_webview(move |platform| unsafe {
@@ -308,13 +341,29 @@ pub(super) async fn install(
                     Ok(())
                 }));
                 let mut token = 0;
-                core.add_ScriptDialogOpening(&handler, &mut token)?;
+                if let Err(error) = core.add_ScriptDialogOpening(&handler, &mut token) {
+                    let _ = receiver.remove_DevToolsProtocolEventReceived(cdp_token);
+                    return Err(error);
+                }
+                DIALOG_HANDLERS.with(|handlers| {
+                    handlers.borrow_mut().insert(
+                        key,
+                        Box::new(move || {
+                            let _ = core.remove_ScriptDialogOpening(token);
+                            let _ = receiver.remove_DevToolsProtocolEventReceived(cdp_token);
+                        }),
+                    );
+                });
                 Ok(())
             })();
-            let _ = sender.send(installed.map_err(|error| error.to_string()));
+            let _ = sender.send(
+                installed
+                    .map(|_| registration)
+                    .map_err(|error| error.to_string()),
+            );
         })
         .map_err(|error| error.to_string())?;
-    tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
+    let registration = tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
         .await
         .map_err(|_| "Browser dialog initialization timed out".to_string())?
         .map_err(|_| "Browser dialog initialization was dropped".to_string())??;
@@ -326,7 +375,7 @@ pub(super) async fn install(
         None,
     )
     .await
-    .map(|_| ())
+    .map(|_| registration)
 }
 
 #[cfg(test)]

@@ -128,12 +128,12 @@ pub struct BrowserObservation {
     pub text_match: Option<BrowserTextMatch>,
     pub viewport: serde_json::Value,
     pub content_hash: String,
-    pub elements: Vec<BrowserElement>,
+    pub elements: std::sync::Arc<[BrowserElement]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation_coverage: Option<BrowserObservationCoverage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_limitations: Option<BrowserFrameLimitations>,
-    pub accessibility_tree: Vec<BrowserElement>,
+    pub accessibility_tree: std::sync::Arc<[BrowserElement]>,
     pub control_owner: BrowserControlOwner,
     pub screenshot: Option<BrowserScreenshot>,
 }
