@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { cellKey, extractCell, type Batch, type InputDocument } from './fieldExtraction.ts';
+import { cellKey, extractCell, type Batch, type Field, type InputDocument } from './fieldExtraction.ts';
 const xml = (text: string) =>
   text
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '')
@@ -10,6 +10,9 @@ const xml = (text: string) =>
 const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 type Value = string | number | boolean;
+function amountUnit(field: Field): string {
+  return field.kind === 'amount' ? field.unit.trim() : '';
+}
 function sheet(rows: Value[][], links: Array<{ cell: string; row: number }> = []) {
   return (
     '<worksheet xmlns="' +
@@ -61,7 +64,13 @@ export async function workbook(
     state: (s: string) => string;
   },
 ) {
-  const rows: Value[][] = [[labels.document, ...batch.state.fields.map((f) => f.label)]];
+  const headings = batch.state.fields.map((field) => {
+    const unit = amountUnit(field);
+    return unit && !field.label.trimEnd().toLowerCase().endsWith('(' + unit.toLowerCase() + ')')
+      ? field.label + ' (' + unit + ')'
+      : field.label;
+  });
+  const rows: Value[][] = [[labels.document, ...headings]];
   const links: Array<{ cell: string; row: number }> = [];
   const refs: Value[][] = [
     [
@@ -77,6 +86,7 @@ export async function workbook(
       'Revision',
       'Block ID',
       'Content hash',
+      'Unit',
     ],
   ];
   for (const doc of docs) {
@@ -110,6 +120,7 @@ export async function workbook(
           doc.revision,
           r?.blockId ?? '',
           r?.contentHash ?? '',
+          amountUnit(field),
         ]);
       }
     }

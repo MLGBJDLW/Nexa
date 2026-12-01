@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import JSZip from 'jszip';
 import {
+  cellKey,
   extractCell,
   normalizeValue,
   signature,
@@ -257,4 +258,31 @@ test('xlsx holds numeric cells, literal document names, rejected amount blanks a
   assert.match(evidence, /r1/);
   assert.match(evidence, /bhash0/);
   assert.match(evidence, /invalid/);
+});
+
+test('a reviewed numeric amount retains its configured unit without a currency in the selected passage', async () => {
+  const source = doc(['Approved by purchasing']);
+  const decision = {
+    value: '101',
+    raw: source.cards[0].content,
+    acceptedBlank: false,
+    reference: source.cards[0].evidenceRef!,
+    rule: signature(field),
+    revision: source.revision,
+  };
+  const reviewedBatch = {
+    ...batch,
+    state: { ...batch.state, decisions: { [cellKey(source.id, field.id)]: decision } },
+  };
+  const bytes = await workbook(reviewedBatch, [source], {
+    document: 'Document', field: 'Field', value: 'Value', status: 'Status', evidence: 'Evidence', state: (s) => s,
+  });
+  const zip = await JSZip.loadAsync(bytes);
+  const values = await zip.file('xl/worksheets/sheet1.xml')!.async('text');
+  const evidence = await zip.file('xl/worksheets/sheet2.xml')!.async('text');
+  assert.match(values, /r="B1"[^<]*><is><t[^>]*>Price \(USD\)<\/t>/);
+  assert.match(values, /<c r="B2"><v>101<\/v><\/c>/);
+  assert.match(evidence, /r="M1"[^<]*><is><t[^>]*>Unit<\/t>/);
+  assert.match(evidence, /r="M2"[^<]*><is><t[^>]*>USD<\/t>/);
+  assert.match(evidence, /Approved by purchasing/);
 });
