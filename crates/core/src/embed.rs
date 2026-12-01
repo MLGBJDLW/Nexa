@@ -672,20 +672,7 @@ impl Database {
         model: &str,
         vector: &[f32],
     ) -> Result<(), CoreError> {
-        let blob = vector_to_blob(vector);
-        let id = uuid::Uuid::new_v4().to_string();
-        let conn = self.conn();
-        conn.prepare_cached(UPSERT_EMBEDDING)?
-            .execute(rusqlite::params![
-                id,
-                chunk_id,
-                model,
-                blob,
-                vector.len() as i64,
-                vector_norm(vector)
-            ])?;
-        crate::vector_store::notify_sync();
-        Ok(())
+        self.store_vectors(std::iter::once((chunk_id, model, vector)))
     }
 
     /// Store multiple embeddings in a single transaction for bulk operations.
@@ -696,21 +683,42 @@ impl Database {
         &self,
         embeddings: &[(String, String, Vec<f32>)],
     ) -> Result<(), CoreError> {
+        self.store_vectors(
+            embeddings
+                .iter()
+                .map(|(chunk, model, v)| (chunk.as_str(), model.as_str(), v.as_slice())),
+        )
+    }
+
+    fn store_vectors<'a>(
+        &self,
+        vectors: impl Iterator<Item = (&'a str, &'a str, &'a [f32])>,
+    ) -> Result<(), CoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let mut statement = tx.prepare_cached(UPSERT_EMBEDDING)?;
-        for (chunk_id, model, vector) in embeddings {
+        let mut index = tx.prepare_cached(
+            "UPDATE embedding_search_codes SET code=?3 WHERE model=?1 AND chunk_id=?2",
+        )?;
+        for (chunk_id, model, vector) in vectors {
             let blob = vector_to_blob(vector);
             let id = uuid::Uuid::new_v4().to_string();
+            let norm = vector_norm(vector);
             statement.execute(rusqlite::params![
                 id,
                 chunk_id,
                 model,
                 blob,
                 vector.len() as i64,
-                vector_norm(vector)
+                norm
+            ])?;
+            index.execute(rusqlite::params![
+                model,
+                chunk_id,
+                crate::search::quantized::pack(vector, norm)
             ])?;
         }
+        drop(index);
         drop(statement);
         tx.commit()?;
         crate::vector_store::notify_sync();

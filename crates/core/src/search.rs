@@ -1137,6 +1137,8 @@ pub(crate) fn scoped_chunk_ids(
     Ok(ids)
 }
 
+pub(crate) mod quantized;
+
 // The heap root is the least desirable hit: lowest score, then largest ID.
 struct VectorHit {
     chunk_id: String,
@@ -1162,6 +1164,23 @@ impl PartialEq for VectorHit {
     }
 }
 impl Eq for VectorHit {}
+
+fn record_vector_hit(heap: &mut BinaryHeap<VectorHit>, k: usize, chunk_id: &str, score: f32) {
+    if heap.len() == k {
+        let mut worst = heap.peek_mut().expect("nonempty top-k heap");
+        if score > worst.score || (score == worst.score && chunk_id < worst.chunk_id.as_str()) {
+            *worst = VectorHit {
+                chunk_id: chunk_id.to_string(),
+                score,
+            };
+        }
+    } else {
+        heap.push(VectorHit {
+            chunk_id: chunk_id.to_string(),
+            score,
+        });
+    }
+}
 
 pub(crate) struct CosineQuery<'a> {
     vector: &'a [f32],
@@ -1245,6 +1264,11 @@ pub(crate) fn vector_search_top_k_scoped(
     let mut values = vec![rusqlite::types::Value::Text(model.to_owned())];
     let mut filters_sql = String::new();
     append_vector_filters(&mut filters_sql, &mut values, filters);
+    if let Some(hits) =
+        quantized::indexed_search(db, model, &query, k, min_similarity, &filters_sql, &values)?
+    {
+        return Ok(hits);
+    }
     let joins = if filters_sql.is_empty() {
         ""
     } else {
@@ -1288,22 +1312,7 @@ pub(crate) fn vector_search_top_k_scoped(
                 continue;
             };
             let chunk_id = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
-            if top_k.len() == k {
-                let mut worst = top_k.peek_mut().expect("nonempty top-k heap");
-                if score > worst.score
-                    || (score == worst.score && chunk_id < worst.chunk_id.as_str())
-                {
-                    *worst = VectorHit {
-                        chunk_id: chunk_id.to_owned(),
-                        score,
-                    };
-                }
-            } else {
-                top_k.push(VectorHit {
-                    chunk_id: chunk_id.to_owned(),
-                    score,
-                });
-            }
+            record_vector_hit(&mut top_k, k, chunk_id, score);
         }
         if count < BATCH_SIZE || last_rowid == last {
             break;
@@ -3077,6 +3086,176 @@ mod tests {
             scorer.score(&blob, None),
             scorer.score(&blob, Some(crate::embed::vector_norm(&vector)))
         );
+    }
+
+    #[test]
+    fn quantized_index_preserves_exact_order_scope_and_replacements() {
+        exercise_quantized_index(1120, 64, 4);
+    }
+
+    #[test]
+    #[ignore = "local file-backed warm latency benchmark"]
+    fn benchmark_quantized_index_against_full_precision() {
+        exercise_quantized_index(16_384, 384, 12);
+    }
+
+    fn exercise_quantized_index(count: usize, dimensions: usize, repetitions: usize) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("vectors.db");
+        let db = Database::new(&path).unwrap();
+        let mut seed = 232_313u32;
+        let mut uniform = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed as i32) as f32 / i32::MAX as f32
+        };
+        let vectors: Vec<_> = (0..count)
+            .map(|n| {
+                (
+                    format!("v{n:06}"),
+                    "sq8-fixture".to_owned(),
+                    (0..dimensions).map(|_| uniform()).collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let source = {
+            let conn = db.conn();
+            let sources = [insert_source(&conn), insert_source(&conn)];
+            let docs = sources
+                .each_ref()
+                .map(|id| insert_document(&conn, id, "text/plain"));
+            conn.execute_batch("BEGIN").unwrap();
+            let mut insert = conn.prepare("INSERT INTO chunks(id,document_id,chunk_index,content,start_offset,end_offset,line_start,line_end,content_hash) VALUES(?1,?2,?3,'text',0,4,1,1,'h')").unwrap();
+            for (n, (id, _, _)) in vectors.iter().enumerate() {
+                insert
+                    .execute(rusqlite::params![id, docs[n % 2], n as i64])
+                    .unwrap();
+            }
+            conn.execute_batch("COMMIT").unwrap();
+            sources[0].clone()
+        };
+        db.batch_store_embeddings(&vectors).unwrap();
+        db.store_embedding("v000001", "sq8-other", &vectors[0].2)
+            .unwrap();
+        let other = vector_search_top_k(&db, &vectors[0].2, "sq8-other", 10, Some(-1.)).unwrap();
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0].0, "v000001");
+        let filters = SearchFilters {
+            source_ids: vec![source.parse().unwrap()],
+            ..Default::default()
+        };
+        let reader = db.read_only_lane().unwrap();
+        let search = |database: &Database, q: &[f32], scope: &SearchFilters| {
+            vector_search_top_k_scoped(database, q, "sq8-fixture", 10, Some(-1.), scope).unwrap()
+        };
+        let no_index = || {
+            db.conn().execute_batch("CREATE TEMP VIEW embedding_search_codes AS SELECT * FROM main.embedding_search_codes WHERE 0").unwrap()
+        };
+        let restore = || {
+            db.conn()
+                .execute_batch("DROP VIEW temp.embedding_search_codes")
+                .unwrap()
+        };
+        let mut times = [Vec::new(), Vec::new()];
+        for i in 0..=repetitions {
+            let q = if i == 1 {
+                vec![0.125; dimensions]
+            } else {
+                vectors[(i * 787) % count].2.clone()
+            };
+            let scope = if i % 2 == 0 {
+                SearchFilters::default()
+            } else {
+                filters.clone()
+            };
+            no_index();
+            let start = std::time::Instant::now();
+            let exact = search(&db, &q, &scope);
+            let baseline = start.elapsed();
+            restore();
+            let start = std::time::Instant::now();
+            let indexed = search(&reader, &q, &scope);
+            let latency = start.elapsed();
+            assert_eq!(indexed, exact);
+            if i > 0 {
+                times[0].push(baseline);
+                times[1].push(latency);
+            }
+        }
+        times.iter_mut().for_each(|samples| samples.sort());
+        eprintln!(
+            "file-backed {count}x{dimensions}, {repetitions} exact top-10 matches; warm median full precision {:?}, SQ8 {:?}",
+            times[0][repetitions/2], times[1][repetitions/2],
+        );
+        let q = vectors[0].2.clone();
+        db.store_embedding("v000000", "sq8-fixture", &vec![0.; dimensions])
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE embeddings SET vector=?1 WHERE chunk_id='v000002'",
+                [crate::embed::vector_to_blob(&q)],
+            )
+            .unwrap();
+        assert_eq!(search(&reader, &q, &filters)[0].0, "v000002");
+        assert_eq!(quantized::backfill_batch(&db.conn()).unwrap(), 1);
+        db.conn()
+            .execute("DELETE FROM chunks WHERE id='v000002'", [])
+            .unwrap();
+        assert!(!search(&reader, &q, &filters)
+            .iter()
+            .any(|(id, _)| id == "v000002"));
+        no_index();
+        let exact = search(&db, &q, &filters);
+        restore();
+        assert_eq!(search(&reader, &q, &filters), exact);
+        {
+            let conn = db.conn();
+            conn.execute_batch(
+                "DROP TRIGGER embedding_search_codes_insert;
+                DROP TRIGGER embedding_search_codes_update; DROP TRIGGER embedding_search_codes_delete;
+                DROP TABLE embedding_search_codes; DROP TABLE embedding_search_backfill;
+                DELETE FROM _migrations WHERE name='v171_embedding_search_codes';",
+            ).unwrap();
+            crate::migrations::run_migrations(&conn).unwrap();
+            let rows: i64 = conn
+                .query_row("SELECT count(*) FROM embedding_search_codes", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(rows, 0, "startup must not scan or encode the legacy corpus");
+            quantized::backfill_batch(&conn).unwrap();
+            conn.execute_batch("VACUUM").unwrap();
+        }
+        assert_eq!(search(&reader, &q, &filters), exact);
+        let reopened = Database::new(&path).unwrap();
+        let start = std::time::Instant::now();
+        while reopened
+            .conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM embedding_search_backfill)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+        {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(60),
+                "legacy codes must fill after reopen"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let missing: i64 = reopened.conn().query_row(
+            "SELECT count(*) FROM embeddings e WHERE NOT EXISTS
+                (SELECT 1 FROM embedding_search_codes c WHERE c.chunk_id=e.chunk_id AND c.model=e.model AND c.code IS NOT NULL)",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(missing, 0);
+        assert_eq!(search(&reader, &q, &filters), exact);
+        reopened
+            .conn()
+            .execute("DELETE FROM sources WHERE id=?1", [&source])
+            .unwrap();
+        assert!(search(&reader, &q, &filters).is_empty());
+        assert!(!search(&reader, &q, &SearchFilters::default()).is_empty());
     }
 
     #[test]

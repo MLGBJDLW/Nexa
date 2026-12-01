@@ -2929,6 +2929,7 @@ Every answer that uses knowledge base search results.
          BEGIN
              UPDATE embeddings SET norm_revision = NULL WHERE rowid = NEW.rowid;
          END;"),
+    ("v171_embedding_search_codes", include_str!("v171_embedding_search_codes.sql")),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.
@@ -3144,6 +3145,7 @@ pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
     crate::lexical::register(conn)?;
     crate::privacy::chat::register(conn)?;
     crate::snapshot_store::register(conn)?;
+    crate::search::quantized::register(conn)?;
     ensure_migrations_table(conn)?;
 
     let markers = || -> rusqlite::Result<std::collections::HashSet<String>> {

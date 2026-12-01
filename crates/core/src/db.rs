@@ -68,12 +68,33 @@ impl Database {
                 "Capability Registry import failed; keeping legacy runtime reads available"
             );
         }
-        Ok(Self {
+        let database = Self {
             conn: Arc::new(Mutex::new(conn)),
             path: Some(path.as_ref().to_path_buf()),
             shared_storage_report: Arc::default(),
             privacy_runs: Arc::default(),
-        })
+        };
+        let pending: bool = database.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM embedding_search_backfill) OR
+                    EXISTS(SELECT 1 FROM embedding_search_codes WHERE code IS NULL)",
+            [],
+            |r| r.get(0),
+        )?;
+        if pending {
+            let owner = Arc::downgrade(&database.conn);
+            let path = path.as_ref().to_path_buf();
+            if let Err(error) = std::thread::Builder::new()
+                .name("nexa-vector-index".into())
+                .spawn(move || {
+                    if let Err(error) = crate::search::quantized::run_backfill(&path, owner) {
+                        tracing::warn!(%error, "Vector index backfill deferred until next open");
+                    }
+                })
+            {
+                tracing::warn!(%error,"Unable to start background vector index backfill");
+            }
+        }
+        Ok(database)
     }
 
     /// Open an in-memory database for testing.
