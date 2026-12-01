@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Headphones } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { NexaSelect } from '../../components/ui/overlay';
@@ -28,8 +28,9 @@ export function acceptsDuplexSelection(connections: LiveConnection[], selection:
 
 const field = 'min-h-10 w-full min-w-0 rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm text-text-primary';
 
-export function DuplexModelSetup({ connections, onUse, onConfigure, disabled = false }: {
+export function DuplexModelSetup({ connections, selection, onUse, onConfigure, disabled = false }: {
   connections: LiveConnection[];
+  selection?: DuplexSelection;
   onUse: (selection: DuplexSelection) => void;
   onConfigure?: (protocol: LiveProtocol) => void;
   disabled?: boolean;
@@ -38,6 +39,16 @@ export function DuplexModelSetup({ connections, onUse, onConfigure, disabled = f
   const [chosenProtocol, setProtocol] = useState<LiveProtocol>();
   const [chosenId, setId] = useState('');
   const [chosenModel, setModel] = useState('');
+  const activeId = selection?.connectionId;
+  const activeProtocol = selection?.protocol;
+  const activeModel = selection?.model;
+  useEffect(() => {
+    if (activeProtocol && activeId && activeModel) {
+      setProtocol(activeProtocol);
+      setId(activeId);
+      setModel(activeModel);
+    }
+  }, [activeId, activeProtocol, activeModel]);
   const protocols = Object.keys(duplexProviders) as LiveProtocol[];
   const protocol = chosenProtocol ?? protocols.find(p => connections.some(c => supports(c, p))) ?? 'openAiRealtime';
   const eligible = connections.filter(c => supports(c, protocol));

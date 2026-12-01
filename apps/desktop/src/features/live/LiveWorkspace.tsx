@@ -122,7 +122,9 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     {live.active && live.playbackOverrun && <p role="status" className="rounded-lg border border-border bg-surface-1 p-3 text-sm text-text-secondary">{t('live.playbackOverrun')}</p>}
     {live.error && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/30 bg-danger/5 p-3 text-sm text-danger"><span>{live.error}</span>{!live.active && <button className={button} onClick={() => { live.setError(''); setLoadRevision(value => value + 1); }}>{t('common.retry')}</button>}</div>}
     {!loading && !connections.length && <p role="status" className="rounded-xl border border-border bg-surface-1 p-4 text-sm text-text-secondary">{t('live.noConnections')}</p>}
-    {!live.active && <DuplexModelSetup connections={connections} disabled={loading} onUse={useDuplex} onConfigure={onConfigureDuplex} />}
+    {!live.active && <DuplexModelSetup connections={connections} disabled={loading}
+      selection={conversation && protocol ? { connectionId, protocol, model } : undefined}
+      onUse={useDuplex} onConfigure={onConfigureDuplex} />}
     <div className="grid items-start gap-6 xl:grid-cols-[320px_minmax(0,1fr)]">
       <section className="space-y-4 rounded-xl border border-border bg-surface-1/70 p-5" aria-label={t('live.setup')}>
         <h2 className="flex items-center gap-2 font-medium"><Activity size={17} className="text-accent" />{t('live.setup')}</h2>
