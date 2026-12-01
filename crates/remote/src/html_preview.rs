@@ -82,12 +82,18 @@ mod tests {
         assert!(store.read(&id).is_some());
         store.release("one", &id);
         assert!(store.read(&id).is_none());
-        for _ in 0..24 {
-            store.create("one", String::new()).unwrap();
-        }
+        let survivor = store.create("two", "still visible".into()).unwrap();
+        let closed: Vec<_> = (0..23)
+            .map(|_| store.create("one", String::new()).unwrap())
+            .collect();
         assert!(store.create("two", String::new()).is_err());
         store.revoke_owner("one");
-        assert!(store.create("two", String::new()).is_ok());
+        assert!(closed.iter().all(|id| store.read(id).is_none()));
+        assert_eq!(store.read(&survivor), Some(("two", "still visible")));
+        for _ in 0..23 {
+            store.create("two", String::new()).unwrap();
+        }
+        assert!(store.create("one", String::new()).is_err());
     }
     #[test]
     fn trusted_outer_frame_contains_only_fixed_markup_and_local_document_path() {

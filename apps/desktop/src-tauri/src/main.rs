@@ -845,6 +845,7 @@ fn main() {
         .manage(DesktopStartup(receiver))
         .invoke_system(command_dispatch::main_frame_invoke_script())
         .manage(chat_ui_preview::ChatUiPreviewState::default())
+        .on_window_event(chat_ui_preview::on_window_event)
         .register_uri_scheme_protocol("nexa-ui", |context, request| {
             chat_ui_preview::respond(context.app_handle(), request)
         })
