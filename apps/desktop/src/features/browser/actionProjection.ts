@@ -9,6 +9,7 @@ export interface BrowserActionEntry {
   operationId: string;
   callId: string;
   sequence: number;
+  controlLabel?: string;
 }
 
 export interface BrowserActionProjection {
@@ -46,6 +47,8 @@ export function projectBrowserAction(
     || typeof sequence !== 'number' || !Number.isSafeInteger(sequence) || sequence <= 0) return previous;
   const next: BrowserActionEntry = { action, phase: phase as BrowserActionPhase, tabId, operationId, callId, sequence };
   const index = previous.entries.findIndex(entry => entry.operationId === operationId && entry.tabId === tabId);
+  const label = typeof payload.controlLabel === 'string' ? payload.controlLabel.slice(0, 80) : previous.entries[index]?.controlLabel;
+  if (label) next.controlLabel = label;
   if (index < 0) {
     // Native event order lets one bounded watermark replace an unbounded set
     // of tombstones after old calls leave the six-row presentation window.

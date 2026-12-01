@@ -1435,7 +1435,7 @@ enum FileClassification {
 
 /// Include filesystem change time as well as modification time. A same-size
 /// edit followed by restoring mtime must still invalidate the fast path.
-fn file_identity(path: &Path) -> Option<String> {
+pub(crate) fn file_identity(path: &Path) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

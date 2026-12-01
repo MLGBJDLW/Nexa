@@ -77,6 +77,33 @@ show the timezone and upcoming occurrences before save. RFC 5545 recurrence is a
 future-compatible direction, not an accepted syntax until the runtime can parse,
 preview, migrate, and execute it with the same guarantees.
 
+## Start when the materials for one batch arrive
+
+In **Workflows → Automations**, choose **Materials complete**. Select one
+indexed Source and enter the store, period and required material types. Each
+filename includes `{store}` and `{period}`, for example
+`{store}-{period}-refunds.xlsx`. An optional heading must exactly match the
+first nonempty indexed line, or a cell in the first indexed worksheet row.
+For example, `Period: {period}` can keep an old report whose body mentions
+the new month out of the batch.
+Change the saved period to monitor the next batch. The desktop scheduler must
+be running, and incoming files must have been indexed in the selected Source.
+
+**Check materials** shows missing, unverified or conflicting items. An identical
+numbered download, such as `refunds (1).xlsx`, counts once. A conflicting
+copy, a recently modified file, an incomplete index or a missing required text
+keeps the batch waiting. The checklist supports 1–12 roles, up to 12 matching
+files per role, 64 MiB per file and 128 MiB across matching files. New inputs
+are inspected without making a model call. At claim time, bytes are verified
+against the index. The workflow receives one verified Source-relative path and
+content hash for each role, including matches in subfolders or numbered copies.
+Approval checks the current files again before dispatch.
+
+Each store/period owns one occurrence across retries and restarts. A later
+correction appears as changed material; a second copy of the report does not
+start automatically. If material changed while awaiting approval, inspect the
+revised sources before starting a separate, deliberate follow-up.
+
 ## Conversation delivery
 
 A task created from chat stays in that conversation. Existing chat-authored tasks

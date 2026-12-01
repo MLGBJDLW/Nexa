@@ -293,6 +293,7 @@ jobs:
           pdftoppm -v
           python3 -m venv /tmp/nexa-office-venv
           /tmp/nexa-office-venv/bin/python -m pip install --disable-pip-version-check --require-hashes -r crates/core/assets/skills/doc-script-editor/scripts/requirements.lock
+          /tmp/nexa-office-venv/bin/python -m unittest discover -v -s crates/core/tests -p test_field_workbook.py
           for suite in \
             crates/core/assets/skills/doc-script-editor/scripts \
             crates/core/assets/skills/docx-document-design/scripts \

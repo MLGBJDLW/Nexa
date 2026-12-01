@@ -284,6 +284,8 @@ export interface RuntimeProfile {
 }
 
 interface ChatSendOptionsBase {
+  /** Pin a new chat launched from an explicitly selected model connection. */
+  draftConnectionId?: string;
   collectionContext?: Conversation['collectionContext'];
   sourceIds?: string[];
   userArtifacts?: ArtifactPayload | null;
@@ -978,8 +980,10 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
       personaOverrideId?: string | null,
       options?: ChatSendOptions,
     ) => {
-      const configForSend = activeAgentConfigRef.current;
-      if (!configForSend) {
+      const configForSend = options?.draftConnectionId && !activeId
+        ? configs.find((entry) => entry.id === options.draftConnectionId)
+        : activeAgentConfigRef.current;
+      if (!configForSend || (options?.draftConnectionId && configForSend.id !== options.draftConnectionId)) {
         toast.error(t('chat.noConfigError'));
         return false;
       }
@@ -1195,7 +1199,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         }
       }
     },
-    [activeId, activePersonaId, allocateConversation, initialCollectionContext, timeline, streamSend, onConversationCreated, setMessagesForConversation, t],
+    [activeId, activePersonaId, allocateConversation, configs, initialCollectionContext, timeline, streamSend, onConversationCreated, setMessagesForConversation, t],
   );
 
   const stop = useCallback(() => {

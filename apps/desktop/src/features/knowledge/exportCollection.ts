@@ -2,9 +2,67 @@ import { invoke } from '@tauri-apps/api/core';
 import type { TranslationKey } from '../../i18n';
 import { evidenceLocationLabel } from '../../lib/evidenceLocation';
 import type { EvidenceCollection } from '../../lib/evidenceCollections';
+import type { CollectionClaim } from './collectionReview';
 
 type Format = 'md' | 'docx' | 'pptx';
 type Translate = (key: TranslationKey, params?: Record<string, string | number>) => string;
+
+export async function exportTrackedCollection(
+  collection: EvidenceCollection,
+  claims: CollectionClaim[],
+  t: Translate,
+) {
+  const { Document, Bookmark, EndnoteReferenceRun, Packer, Paragraph, TextRun, HeadingLevel } = await import(
+    'docx'
+  );
+  const reportId = crypto.randomUUID().replace(/-/g, '');
+  const notes: Record<number, { children: InstanceType<typeof Paragraph>[] }> = {};
+  let noteId = 0;
+  const paragraphs = claims.map((claim) => {
+    const references = claim.passages.map((p) => {
+      const number = ++noteId;
+      notes[number] = {
+        children: [
+          new Paragraph(p.title),
+          new Paragraph(evidenceLocationLabel(p.reference.locator, t)),
+          new Paragraph(p.quote),
+          new Paragraph(p.reference.revision),
+        ],
+      };
+      return new EndnoteReferenceRun(number);
+    });
+    return new Paragraph({
+      children: [
+        new Bookmark({ id: 'NexaC' + claim.id, children: [new TextRun(claim.sentence)] }),
+        ...references,
+      ],
+    });
+  });
+  const document = new Document({
+    endnotes: notes,
+    sections: [
+      {
+        children: [
+          new Paragraph({
+            heading: HeadingLevel.TITLE,
+            children: [
+              new Bookmark({ id: 'NexaR' + reportId, children: [new TextRun(collection.summary.title)] }),
+            ],
+          }),
+          ...paragraphs,
+        ],
+      },
+    ],
+  });
+  const blob = await Packer.toBlob(document);
+  await invoke('save_evidence_report', new Uint8Array(await blob.arrayBuffer()), {
+    headers: {
+      'x-nexa-format': 'docx',
+      'x-nexa-collection': collection.summary.id,
+      'x-nexa-report': reportId,
+    },
+  });
+}
 
 // Count wide glyphs conservatively so evidence and long paths remain readable
 // on the slide canvas. Continue on another slide instead of clipping an excerpt.

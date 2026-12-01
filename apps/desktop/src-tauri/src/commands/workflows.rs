@@ -656,6 +656,21 @@ pub fn list_workflow_run_history_cmd(
 }
 
 #[tauri::command]
+pub async fn material_batch_status_cmd(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    verify_bytes: Option<bool>,
+) -> Result<nexa_core::workflow_automation::MaterialBatchStatus, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        db.inspect_material_batch(&id, verify_bytes.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn get_workflow_run_snapshot_cmd(
     state: tauri::State<'_, AppState>,
     run_id: String,

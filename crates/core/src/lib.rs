@@ -29,6 +29,7 @@ pub mod capability_registry;
 pub mod chat_worktrees;
 pub mod citations;
 pub mod code_review;
+pub mod collection_review;
 pub mod companion;
 pub mod compile;
 pub mod connection_sync;
@@ -186,4 +187,6 @@ mod architecture_fitness;
 
 pub mod knowledge_services;
 
+pub mod extraction_batches;
+pub mod field_orders;
 pub mod research_workspace;

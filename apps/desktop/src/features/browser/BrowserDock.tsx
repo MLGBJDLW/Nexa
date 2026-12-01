@@ -36,6 +36,7 @@ import * as api from '../../lib/api';
 import { formatUserError } from '../../lib/userError';
 import { OPEN_BROWSER_WORKSPACE_EVENT, registerBrowserOpener, type OpenNexaBrowserDetail, type BrowserPreviewTarget } from './openNexaBrowser';
 import { browserActionInProgress, emptyBrowserActionProjection, interruptBrowserActions, projectBrowserAction } from './actionProjection';
+import { HandoffPractice } from './HandoffPractice';
 
 export interface BrowserDockStatus {
   tabCount: number;
@@ -1170,6 +1171,7 @@ export function BrowserDock({
           </div>
         )}
         <div className="mt-2 flex h-7 min-w-0 items-center gap-1 overflow-x-auto" aria-label={t('browser.recentActions')} aria-live="polite" data-testid="browser-action-trail">
+          <HandoffPractice entries={recentActions} labels={ACTION_LABELS}/>
           {recentActions.length === 0 && <span className="text-[10px] text-text-tertiary">{t('browser.recentActions')}</span>}
           {recentActions.map(entry => <span key={`${entry.tabId}:${entry.operationId}`} className="flex shrink-0 items-center gap-1 rounded border border-border/50 bg-surface-2/70 px-1.5 py-1 text-[10px] text-text-secondary" title={`${entry.action} · ${entry.phase}`}>
             {entry.phase === 'conditionMatched' ? '✓' : ['verified', 'observedChanged', 'observedUnchanged', 'observedPending'].includes(entry.phase) ? '○' : browserActionInProgress(entry.phase) ? '…' : '!'}

@@ -1,6 +1,59 @@
 import { selectControl } from './select-control';
 import { expect, test } from '@playwright/test';
 
+test('practice opens targeted search only for a reversal, hides rule identity until voting and checks a cited answer', async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem('nexa-locale','en'));
+  await page.goto('/e2e/fixtures/knowledge-evidence.html?mode=practice');
+  await page.getByText('Compare two pricing plans').click();
+  const comparison=page.getByTestId('decision-comparison');
+  await comparison.getByLabel('Usage unit').fill('GB');
+  await comparison.getByRole('checkbox').check();
+  for (const [label,value] of [
+    ['A · fixed charge','1000'],['A · price per unit','2'],['B · fixed charge','300'],
+    ['B · price per unit','4'],['Minimum expected usage','400'],['Maximum expected usage','500'],
+  ]) await comparison.getByLabel(label).fill(value);
+  await expect(comparison).toContainText('A costs less throughout this range.');
+  await expect(comparison.getByRole('button')).toHaveCount(0);
+  await comparison.getByLabel('Minimum expected usage').fill('300');
+  await expect(comparison).toContainText('Equal price at 350 GB.');
+  await comparison.getByRole('textbox').last().fill('July usage');
+  await comparison.getByRole('button').click();
+  await expect(page.getByTestId('targeted-search')).toHaveText('July usage');
+
+  await page.getByText('Test this rule on previous tasks').click();
+  await selectControl(page.getByRole('combobox'), 'model');
+  await page.getByRole('checkbox',{name:/Weekly report/}).check();
+  await page.getByRole('button', {name:'Compare answers (2 model calls)'}).click();
+  await expect(page.getByText('Short answer')).toBeVisible();
+  await expect(page.getByText('With rule', {exact:false})).toHaveCount(0);
+  await page.getByRole('button',{name:'No preference'}).click();
+  await expect(page.getByText(/^[AB] With rule$/)).toBeVisible();
+  await page.getByRole('button',{name:'Open historical evidence'}).click();
+  const reader=page.getByTestId('evidence-reader');
+  await reader.getByText('Rehearse this passage').click();
+  await selectControl(reader.getByRole('combobox'), 'model');
+  await reader.getByText('Compare with another passage').click();
+  await selectControl(reader.getByRole('combobox').nth(1), 'collection');
+  const other = reader.getByRole('combobox',{name:'Compare with another passage'});
+  await other.click();
+  await page.getByRole('option',{name:/Trial population/}).click();
+  await reader.getByRole('button',{name:'Generate three questions'}).click();
+  await reader.getByLabel('Your answer').fill('500 yuan');
+  await reader.getByRole('button',{name:'Review my answer'}).click();
+  await expect(reader).toContainText('Later limits are unknown');
+  await expect(reader.locator('blockquote')).toHaveText(['500 yuan','New users only.']);
+  await reader.getByRole('button',{name:'Next question'}).click();
+  await expect(reader).toContainText('2/3 · Which period?');
+  await page.evaluate(() => { (window as any).__failEvidence=true; });
+  await reader.getByRole('button',{name:'Continue in chat or voice'}).click();
+  await expect(reader.getByRole('alert')).toContainText('Context temporarily unavailable');
+  await page.evaluate(() => { (window as any).__failEvidence=false; });
+  await reader.getByRole('button',{name:'Continue in chat or voice'}).click();
+  await expect(page.getByTestId('practice-chat')).toContainText('"rehearsalConnectionId":"model"');
+  await expect(page.getByTestId('practice-chat')).toContainText('Original limit: 500 yuan.');
+  await expect(page.getByTestId('practice-chat')).toContainText('"rehearsalComparison"');
+});
+
 test('DOCX citations retain native paragraph identity when empty paragraphs are omitted', async ({page}) => {
   await page.addInitScript(() => localStorage.setItem('nexa-locale','en'));
   await page.goto('/e2e/fixtures/knowledge-evidence.html?mode=docx');

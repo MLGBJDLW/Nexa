@@ -4,8 +4,18 @@ use super::*;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WorkflowAutomationTrigger {
     Manual,
-    Schedule { cron: String },
-    Folder { path: String, pattern: String },
+    Schedule {
+        cron: String,
+    },
+    Folder {
+        path: String,
+        pattern: String,
+    },
+    MaterialBatch {
+        store: String,
+        period: String,
+        roles: Vec<MaterialRole>,
+    },
 }
 
 impl WorkflowAutomationTrigger {
@@ -14,6 +24,7 @@ impl WorkflowAutomationTrigger {
             Self::Manual => "manual",
             Self::Schedule { .. } => "schedule",
             Self::Folder { .. } => "folder",
+            Self::MaterialBatch { .. } => "material_batch",
         }
     }
 
@@ -22,6 +33,19 @@ impl WorkflowAutomationTrigger {
             Self::Manual => "manual run".to_string(),
             Self::Schedule { cron } => format!("schedule {cron}"),
             Self::Folder { path, pattern } => format!("folder watch {path} ({pattern})"),
+            Self::MaterialBatch {
+                store,
+                period,
+                roles,
+            } => roles
+                .iter()
+                .map(|role| {
+                    role.filename
+                        .replace("{store}", store)
+                        .replace("{period}", period)
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
         }
     }
 }

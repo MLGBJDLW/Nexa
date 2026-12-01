@@ -148,6 +148,37 @@ Missing documents or documents without indexed body text are visibly unavailable
 including cells never refreshed before removal. Saved evidence and notes remain;
 select a current document in a new set to replace a removed document identity.
 
+## Extract typed fields from documents
+
+Open **Search → Research workspace → Extract fields from documents**. Select one
+indexed Source and up to 64 documents from its search results. Define up to
+12 amount, date or yes/no fields. For each field, choose a teaching document
+and mark examples from a line such as `Gross total: USD 1,240.00`. A positive
+example supplies a label. A negative example excludes its exact line and
+excludes its label when that label has no positive example. Mark at least one
+positive example per field and leave one document out of teaching. **Preview
+unseen documents** shows up to three of those documents before processing
+the full batch.
+
+Extraction runs locally on the indexed text. Label/value pairs can use a colon,
+equals sign, tab or spaced pipe. Amounts with a currency or unit require that
+unit in the field definition. An empty unit permits bare numbers only. Additional
+qualifiers such as “excluding tax” send a value to review. Dates
+accept year-first calendar dates. Yes/no fields accept explicit affirmative
+and negative labels. Ambiguous, conditional, missing and incompatible values
+are shown for review. A document with more than 256 blocks or 500,000 extracted
+characters is marked incomplete. Check a value's source block, record a
+correction or explicitly accept a blank. A changed rule or source revision
+invalidates the corresponding reviewed value. Saved batches belong to their
+Source and use revision checks when saving changes.
+
+**Export XLSX with evidence** writes a workbook through a local save dialog.
+The values sheet links to an evidence sheet with review status, original
+excerpts where available, path, locator, source/document/block IDs and revision.
+Unresolved cells stay blank in the values sheet. For scanned material,
+extraction depends on searchable indexed text and the locator supplied by
+the parser. The existing research comparison has its own 8-document limit.
+
 ## Optional local model services
 
 In **Settings → Models & embedding → Local knowledge services**, configure
@@ -191,6 +222,36 @@ Recall Mode helps with vague memories by collecting clues about a document.
 Collections retain selected evidence and notes for later investigation. The
 code still uses `playbook` in several persistence/tool interfaces; this is the
 historical implementation name for the user-facing collection surface.
+
+### Track a report sentence and review its sources
+
+Open **Collections → Statement review and tracked DOCX**. Enter one conclusion,
+select its supporting passages, and trim each excerpt to the exact words that
+support it. Save the statement. Under **Review observation origins**, mark a
+passage as first-hand and quote the words that establish its origin. A retelling
+can then point to that confirmed passage with its own supporting words. Shared
+publication, study or report identifiers are leads for review. Unresolved
+sources remain in the unknown count. Withdrawing a first-hand classification
+also resets the retellings that depended on it.
+
+**Export tracked DOCX** saves confirmed statements with Word bookmarks and
+source endnotes, and registers the selected local path in the collection.
+After rescanning an updated source, choose **Check this report**. The review
+opens the actual DOCX at that path, links to its paragraph with the checked file hash, and checks the
+original quotation against the current index. A changed sentence, lost or
+ambiguous bookmark, altered surrounding wording, or different document at
+the saved path is flagged for manual review. If a quotation disappeared,
+the old block position supplies a candidate to inspect. The original and
+current evidence open separately. When a supplier sends a new file under a
+different name, collect the replacement passage and select it in **Compare
+future reports against**. Report checks are read-only.
+
+Removing a supporting collection item or source withdraws the dependent
+statement. Changed privacy settings restrict access to old evidence. A check
+reports how many statements have lost their supporting passages without
+redisplaying them. User-saved Word files remain on disk. Existing exports
+without tracking bookmarks can be read as before. To bring one into the
+tracking workflow, save its statements and export a tracked copy.
 
 ## Knowledge graph
 
@@ -309,6 +370,14 @@ Removing a Source removes its indexed document/chunk records through database
 cascades while leaving the original files on disk. For a moved/renamed folder,
 update its existing root instead of deleting and recreating the source. Check
 the [source tool contract](../reference/TOOLS.md#manage_source) before changing registration.
+
+## Decide what to research and practice with a source
+
+In Search, open **Compare two pricing plans**. Enter fixed charges, rates and a plausible usage interval in the same currency and billing period. Nexa calculates the exact break-even volume. If opposite ends of the interval favor different plans, enter the usage measure to search for in the current sources. For a tiered tariff or a decision that depends on several quantities, compare the terms manually.
+
+In the desktop evidence reader, open **Rehearse this passage** on an original or archived excerpt. To check a slide against a paper's sample or denominator, choose **Compare with another passage** and select the paper excerpt from a Collection. Choose a local model or API connection and generate three questions. A comparison round includes a question grounded in quotes from both excerpts. Submit an answer for feedback on evidence, scope and uncertainty. Edit it to try again, advance to the next question, or continue in chat with the citations and the existing voice controls. The selected connection receives the excerpts and the answers you submit.
+
+When drafting a project memory, open **Test this rule on previous tasks**. Choose up to three previous text requests that make sense on their own and include a case where the rule should have an exception. Requests with attachments, saved contextual artifacts or a linked Collection are excluded because the trial uses only the original request text. Each case uses two read-only calls to the same model. Vote for A, B or no preference to reveal which answer used the rule. Edit the proposal and rerun the comparison before saving it through the project memory form.
 
 ## Implementation and checks
 

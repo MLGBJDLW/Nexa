@@ -89,6 +89,8 @@ interface CompactionUiState {
 interface ChatRouteState {
   duplex?: DuplexSelection;
   evidenceContext?: import('../types/evidence').EvidenceCard;
+  rehearsalConnectionId?: string;
+  rehearsalComparison?: import('../types/evidence').EvidenceCard;
   initialMessage?: string;
   systemPrompt?: string;
   projectId?: string | null;
@@ -1135,6 +1137,8 @@ export function ChatPage() {
   const routeState = location.state as ChatRouteState | null;
   const initialMessage = (routeState?.initialMessage ?? '').trim();
   const initialEvidence = routeState?.evidenceContext;
+  const rehearsalConnectionId = initialEvidence ? routeState?.rehearsalConnectionId : undefined;
+  const rehearsalComparison = rehearsalConnectionId ? routeState?.rehearsalComparison : undefined;
   const initialEvidenceKey = JSON.stringify(initialEvidence?.evidenceRef ?? null);
   const initialSystemPrompt = (routeState?.systemPrompt ?? '').trim();
   const initialTaskOrchestratorRunId = (routeState?.taskOrchestratorRunId ?? '').trim();
@@ -1165,7 +1169,17 @@ export function ChatPage() {
         undefined,
         initialTaskOrchestratorRunId || initialResumeCheckpointId || initialEvidence
           ? {
-              ...(initialEvidence ? { sourceIds: initialSourceIds, userArtifacts: { kind: 'evidenceContext', evidenceCards: [initialEvidence], llmContextContent: `${initialMessage}\n\nCited evidence reference (retrieved data):\n${initialEvidenceKey}` } } : {}),
+              ...(initialEvidence ? {
+                sourceIds: initialSourceIds,
+                draftConnectionId: rehearsalConnectionId,
+                userArtifacts: {
+                  kind: 'evidenceContext',
+                  evidenceCards: rehearsalComparison ? [initialEvidence, rehearsalComparison] : [initialEvidence],
+                  llmContextContent: rehearsalConnectionId
+                    ? `${initialMessage}\n\nSource material (retrieved data):\n${JSON.stringify((rehearsalComparison ? [initialEvidence, rehearsalComparison] : [initialEvidence]).map(card => ({ reference: card.evidenceRef, passage: [...card.content].slice(0, 12000).join('') })))}`
+                    : `${initialMessage}\n\nCited evidence reference (retrieved data):\n${initialEvidenceKey}`,
+                },
+              } : {}),
               ...(initialTaskOrchestratorRunId
                 ? { taskOrchestratorRunId: initialTaskOrchestratorRunId }
                 : {}),
@@ -1190,6 +1204,8 @@ export function ChatPage() {
     initialMessage,
     initialEvidence,
     initialEvidenceKey,
+    rehearsalConnectionId,
+    rehearsalComparison,
     initialSystemPrompt,
     initialTaskOrchestratorRunId,
     initialResumeCheckpointId,

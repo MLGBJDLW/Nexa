@@ -2904,6 +2904,10 @@ impl BrowserState {
             serde_json::json!({
                 "targetRef": request.target_ref,
                 "endRef": request.end_ref,
+                // The practice author can recognize the control without capturing form values.
+                "controlLabel": expected.as_ref().filter(|e| {
+                    e.input_type.as_deref() != Some("password") && matches!(e.role.as_str(), "button"|"checkbox"|"combobox"|"radio"|"tab"|"menuitem")
+                }).map(|e| e.name.chars().take(80).collect::<String>()),
             }),
         );
         let webview = self.webview(request.session_id, request.tab_id)?;

@@ -21,6 +21,7 @@ import type { EvidenceRef } from '../../desktop/src/types/evidence';
 import { evidenceLocationLabel } from '../../desktop/src/lib/evidenceLocation';
 import { hostLabel, type NativeHost } from './nativeClient';
 import { LocalClient } from './localClient';
+import { PhoneFieldOrders } from '../../desktop/src/features/remote/PhoneFieldOrders';
 
 type Input = Record<string, unknown>;
 type Choice = { id: string; name: string };
@@ -126,6 +127,7 @@ export function WorkspaceSheet({
       {!hosts.some(sharesWorkspace) && (
         <p className="mobile-section-hint">{t('remote.workspaceRePair')}</p>
       )}
+      <PhoneFieldOrders key={host} host={host}/>
       {host ? (
         <Workspace key={`${host}:${policyRevision}`} host={host} />
       ) : (

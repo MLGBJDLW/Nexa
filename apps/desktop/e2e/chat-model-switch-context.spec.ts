@@ -251,6 +251,11 @@ test.beforeEach(async ({ page }) => {
           const model = String(args.model ?? '');
           return model === 'large-context' ? 1000000 : 16384;
         }
+        case 'create_conversation_cmd': {
+          const created = { ...conversations['conv-model-switch'], id: 'conv-practice', provider: String(args.provider), model: String(args.model) };
+          conversations[created.id] = created;
+          return clone(created);
+        }
         case 'list_conversations_cmd':
           if (localStorage.getItem('e2e-model-peer-chat')) {
             conversations.peer ??= { ...conversations['conv-model-switch'], id: 'peer', title: 'Other model chat', model: 'tiny-context' };
@@ -324,6 +329,20 @@ test.beforeEach(async ({ page }) => {
       },
     };
   });
+});
+
+test('rehearsal continuation starts on the chosen connection and carries the cited passage', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (location.pathname !== '/chat') return;
+    history.replaceState({idx:0, key:'practice', usr:{
+      initialMessage:'Ask the practice question.', rehearsalConnectionId:'cfg-large', sourceIds:['source'],
+      evidenceContext:{chunkId:'block',sourceId:'source',content:'From the original passage',evidenceRef:{blockId:'block',revision:'edition'}},
+    }}, '');
+  });
+  await page.goto('/chat');
+  await expect.poll(() => page.evaluate(() => (window as any).__lastAgentChatArgs?.agentConfigId)).toBe('cfg-large');
+  const args = await page.evaluate(() => (window as any).__lastAgentChatArgs);
+  expect(args.userArtifacts.llmContextContent).toContain('From the original passage');
 });
 
 test('missing saved connection keeps an explicit replacement picker without switching silently', async ({ page }) => {
@@ -620,11 +639,18 @@ test('provider icon restores each saved model and effort without reopening the m
 test('attachment-only messages share the composer surface and send no placeholder text', async ({ page }, testInfo) => {
   await page.goto('/chat/conv-model-switch');
   const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
-  await page.getByTestId('chat-input-textarea').evaluate((textarea, data) => {
+  // The fallback textarea can be replaced by CodeMirror between locating it
+  // and dispatching a synthetic DOM event. Select the enabled, attached editor
+  // and dispatch in the same browser task so either editor can accept the paste.
+  const paste = await page.waitForFunction((data) => {
+    const editor = document.querySelector('[data-testid="chat-input-textarea"][data-draft-key="conv-model-switch"][aria-disabled="false"]');
+    if (!editor) return false;
     const event = new Event('paste', { bubbles: true, cancelable: true });
     Object.defineProperty(event, 'clipboardData', { value: { files: [], items: [], getData: (type: string) => type === 'text/plain' ? `data:image/png;base64,${data}` : '' } });
-    textarea.dispatchEvent(event);
+    editor.dispatchEvent(event);
+    return { accepted: event.defaultPrevented };
   }, data);
+  expect(await paste.jsonValue()).toEqual({ accepted: true });
   await expect(page.getByTestId('chat-attachment-thumbnail')).toBeVisible();
   await expect(page.getByTestId('chat-attachments')).toHaveCSS('border-bottom-width', '0px');
   await expect(page.getByTestId('vision-turn-selector')).toHaveCSS('border-bottom-width', '0px');

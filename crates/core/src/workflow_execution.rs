@@ -300,13 +300,14 @@ fn scheduled_source_root_fingerprint(db: &Database, source_id: &str) -> Result<S
             source.root_path
         ))
     })?;
+    Ok(canonical_root_fingerprint(&canonical))
+}
+
+pub(crate) fn canonical_root_fingerprint(canonical: &std::path::Path) -> String {
     let normalized = canonical.to_string_lossy().replace('\\', "/");
     #[cfg(windows)]
     let normalized = normalized.to_ascii_lowercase();
-    Ok(format!(
-        "blake3:{}",
-        blake3::hash(normalized.as_bytes()).to_hex()
-    ))
+    format!("blake3:{}", blake3::hash(normalized.as_bytes()).to_hex())
 }
 
 fn validate_scheduled_allowed_tools(
@@ -388,10 +389,15 @@ fn prepare_workspace_target(
             ));
         }
     }
-    let source_root_fingerprint = if policy == WorkflowScheduleWorkspacePolicy::IsolatedPatch {
+    let bind_source = policy == WorkflowScheduleWorkspacePolicy::IsolatedPatch
+        || matches!(
+            input.trigger,
+            WorkflowAutomationTrigger::MaterialBatch { .. }
+        );
+    let source_root_fingerprint = if bind_source {
         if source_scope.len() != 1 {
             return Err(invalid(format!(
-                "Isolated scheduled patches require exactly one explicit Source; found {}.",
+                "This workflow requires exactly one explicit Source; found {}.",
                 source_scope.len()
             )));
         }
@@ -410,12 +416,17 @@ fn validate_scheduled_workspace_target(
 ) -> Result<(), CoreError> {
     let policy = automation.schedule_config.execution_policy.workspace_policy;
     validate_scheduled_allowed_tools(&automation.approval_policy.allowed_tools, policy)?;
-    if policy != WorkflowScheduleWorkspacePolicy::IsolatedPatch {
+    if policy != WorkflowScheduleWorkspacePolicy::IsolatedPatch
+        && !matches!(
+            automation.trigger,
+            WorkflowAutomationTrigger::MaterialBatch { .. }
+        )
+    {
         return Ok(());
     }
     if automation.source_scope.len() != 1 {
         return Err(invalid(format!(
-            "Isolated scheduled patches require exactly one snapshotted Source; found {}.",
+            "This workflow requires exactly one snapshotted Source; found {}.",
             automation.source_scope.len()
         )));
     }
@@ -425,7 +436,7 @@ fn validate_scheduled_workspace_target(
         .execution_policy
         .source_root_fingerprint
         .as_deref()
-        .ok_or_else(|| invalid("Isolated scheduled patch is missing its Source fingerprint."))?;
+        .ok_or_else(|| invalid("Scheduled workflow is missing its Source fingerprint."))?;
     if current != expected {
         return Err(invalid(
             "Scheduled Source root changed after this definition was saved; review and save it again.",

@@ -9,11 +9,13 @@ import type common from './locales/en/common.json';
 import type companion from './locales/en/companion.json';
 import type errorBoundary from './locales/en/errorBoundary.json';
 import type evidence from './locales/en/evidence.json';
+import type fieldDesk from './locales/en/fieldDesk.json';
 import type knowledge from './locales/en/knowledge.json';
 import type live from './locales/en/live.json';
 import type media from './locales/en/media.json';
 import type nativeError from './locales/en/nativeError.json';
 import type nav from './locales/en/nav.json';
+import type practice from './locales/en/practice.json';
 import type preview from './locales/en/preview.json';
 import type project from './locales/en/project.json';
 import type providers from './locales/en/providers.json';
@@ -61,11 +63,13 @@ export const translationNamespaces = [
   'companion',
   'errorBoundary',
   'evidence',
+  'fieldDesk',
   'knowledge',
   'live',
   'media',
   'nativeError',
   'nav',
+  'practice',
   'preview',
   'project',
   'providers',
@@ -101,11 +105,13 @@ type NamespaceKeyMap = {
   companion: typeof companion;
   errorBoundary: typeof errorBoundary;
   evidence: typeof evidence;
+  fieldDesk: typeof fieldDesk;
   knowledge: typeof knowledge;
   live: typeof live;
   media: typeof media;
   nativeError: typeof nativeError;
   nav: typeof nav;
+  practice: typeof practice;
   preview: typeof preview;
   project: typeof project;
   providers: typeof providers;

@@ -11,11 +11,13 @@ import common from './common.json';
 import companion from './companion.json';
 import errorBoundary from './errorBoundary.json';
 import evidence from './evidence.json';
+import fieldDesk from './fieldDesk.json';
 import knowledge from './knowledge.json';
 import live from './live.json';
 import media from './media.json';
 import nativeError from './nativeError.json';
 import nav from './nav.json';
+import practice from './practice.json';
 import preview from './preview.json';
 import project from './project.json';
 import providers from './providers.json';
@@ -48,11 +50,13 @@ export const zhCN: TranslationKeys = flattenTranslationNamespaces({
   companion,
   errorBoundary,
   evidence,
+  fieldDesk,
   knowledge,
   live,
   media,
   nativeError,
   nav,
+  practice,
   preview,
   project,
   providers,

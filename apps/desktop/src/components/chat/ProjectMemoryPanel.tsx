@@ -8,6 +8,7 @@ import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { Modal } from '../ui/Modal';
 import { useTranslation, type TranslationKey } from '../../i18n';
+import { RuleTrial } from '../../features/knowledge/RuleTrial';
 
 interface ProjectMemoryPanelProps {
   projectId: string | null;
@@ -151,6 +152,7 @@ export function ProjectMemoryPanel({ projectId, open, onClose }: ProjectMemoryPa
               {t('project.memoryAdd')}
             </Button>
           </div>
+          {open && projectId && content.trim() && <RuleTrial projectId={projectId} rule={content.trim()}/>}
         </div>
 
         <div className="flex items-center justify-between">

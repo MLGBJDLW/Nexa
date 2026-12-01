@@ -6,6 +6,8 @@ import { useFilePreview } from '../features/preview/filePreviewContext';
 import { evidenceLocationLabel } from '../lib/evidenceLocation';
 import { SendPack } from '../features/remote/DesktopWorkspace';
 import * as store from '../lib/evidenceCollections';
+import { listen } from '@tauri-apps/api/event';
+import { CollectionReviewPanel } from '../features/knowledge/CollectionReviewPanel';
 
 export function CollectionsPage() {
   const { t } = useTranslation();
@@ -18,6 +20,23 @@ export function CollectionsPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  useEffect(() => {
+    let active = true;
+    const invalidate = () => {
+      if (!active) return;
+      setData(null);
+      setRevision((n) => n + 1);
+    };
+    const subscriptions = [
+      listen('privacy:revoked', invalidate),
+      listen('knowledge:source-removed', invalidate),
+    ];
+    return () => {
+      active = false;
+      for (const subscription of subscriptions) void subscription.then((fn) => fn()).catch(() => {});
+    };
+  }, []);
   const [format, setFormat] = useState<'md' | 'docx' | 'pptx'>('md');
   const select = useCallback((next: string) => {
     store.selectCollection(next);
@@ -188,6 +207,12 @@ export function CollectionsPage() {
               </Button>
               <SendPack kind="collection" id={id} />
             </div>
+            <details open={reviewOpen} onToggle={(event) => setReviewOpen(event.currentTarget.open)}>
+              <summary className="cursor-pointer font-medium text-accent">
+                {t('evidence.claimReview')}
+              </summary>
+              {reviewOpen && <CollectionReviewPanel key={id + ':' + revision} collection={collection} />}
+            </details>
             {!collection.items.length && (
               <p className="text-text-secondary">{t('evidence.emptyCollection')}</p>
             )}
