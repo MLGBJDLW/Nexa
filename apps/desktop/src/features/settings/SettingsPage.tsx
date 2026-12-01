@@ -3,7 +3,8 @@ import { useReducedMotionPreference as useReducedMotion } from '../../lib/uiMoti
 import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import { motion } from 'framer-motion';
 import { INSTANT_TRANSITION, SOFT_FADE_TRANSITION } from '../../lib/uiMotion';
-import { useBlocker, useNavigate, useSearchParams } from 'react-router';
+import { useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router';
+import { packageSettingsSurface, SettingsSurfaceContext } from './packageSettingsSurfaces';
 import {
   Database,
   Brain,
@@ -55,7 +56,8 @@ const VideoSettingsSection = lazy(() => import('../../components/settings/VideoS
 
 /* ── Settings page ────────────────────────────────────────────────── */
 type SettingsTab = 'appearance' | 'theme' | 'models_embedding' | 'providers' | 'usage' | 'agent_quality' | 'media' | 'data_privacy' | 'extensions';
-function settingsTabFromQuery(value: string | null): SettingsTab {
+function settingsTabFromQuery(value: string | null, developerMode: boolean): SettingsTab {
+  if (developerMode && value === 'agent_quality') return value;
   return ['appearance', 'theme', 'models_embedding', 'providers', 'usage', 'media', 'data_privacy', 'extensions'].includes(value ?? '')
     ? value as SettingsTab : 'appearance';
 }
@@ -65,11 +67,16 @@ export function SettingsPage() {
   const { t, locale, setLocale, availableLocales } = useTranslation();
   const reduceMotion = useReducedMotion();
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
-  const requestedTab = settingsTabFromQuery(searchParams.get('tab'));
+  const [developerMode, updateDeveloperMode] = useDeveloperMode();
+  const requestedTab = settingsTabFromQuery(searchParams.get('tab'), developerMode);
   const lastRequestedTab = useRef(requestedTab);
   const [activeTab, setActiveTab] = useState<SettingsTab>(requestedTab);
-  const [developerMode, updateDeveloperMode] = useDeveloperMode();
+  const surfaceTarget = useMemo(() => {
+    const surface = packageSettingsSurface(searchParams.get('surface'), developerMode);
+    return surface?.route === `/settings?tab=${activeTab}` ? { id: surface.id, visit: location.key } : null;
+  }, [activeTab, developerMode, location.key, searchParams]);
   const [dirtyTabs, setDirtyTabs] = useState<Set<string>>(new Set());
   const [pendingTab, setPendingTab] = useState<SettingsTab | null>(null);
   const [discardingTabChanges, setDiscardingTabChanges] = useState(false);
@@ -1625,6 +1632,7 @@ export function SettingsPage() {
         initial={reduceMotion ? false : { opacity: 0, y: 7 }} animate={{ opacity: 1, y: 0 }}
         transition={reduceMotion ? INSTANT_TRANSITION : SOFT_FADE_TRANSITION}
         className="min-w-0 space-y-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40" data-testid="settings-tab-panel" data-reduce-motion={reduceMotion ? 'true' : 'false'}>
+      <SettingsSurfaceContext.Provider value={surfaceTarget}>
       <Suspense fallback={<div role="status" className="p-4 text-sm text-text-tertiary">{t('common.loading')}</div>}>
       {activeTab === 'appearance' && (
         <AppearanceSettingsTab
@@ -1952,6 +1960,7 @@ export function SettingsPage() {
       )}
 
       </Suspense>
+      </SettingsSurfaceContext.Provider>
       </motion.div>
 
       <ConfirmDialog

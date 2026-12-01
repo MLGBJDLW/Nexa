@@ -1061,6 +1061,7 @@ export interface PackageHostRecord {
   state: PackageLifecycleState;
   health: PackageHealthState;
   dependencies: string[];
+  settingsSurfaces?: string[];
   permissions: PackagePermission[];
   components: PackageComponent[];
 }

@@ -14,6 +14,7 @@ import { McpServerForm } from './McpServerForm';
 import { McpContentDisclosure } from '../chat/McpContentPanel';
 import { McpOAuthDisclosure } from './McpOAuthPanel';
 import { PackageHostSettingsPanel } from './PackageHostSettingsPanel';
+import { useSettingsSurface } from '../../features/settings/packageSettingsSurfaces';
 import { ProjectToolsPanel } from './ProjectToolsPanel';
 import { Section } from './SettingsSection';
 import { SkillEditor } from './SkillEditor';
@@ -468,6 +469,7 @@ export function ExtensionsSettingsTab({
   onPackageStateChange,
 }: ExtensionsSettingsTabProps) {
   const { t } = useTranslation();
+  const { target: extensionTarget, ref: extensionRef } = useSettingsSurface<HTMLDivElement>('extensions');
   const shouldReduceMotion = useReducedMotion();
   const personaCopy: PersonaCopy = {
     personas: t('settings.personas'),
@@ -529,6 +531,7 @@ export function ExtensionsSettingsTab({
     <>
       <div
         data-testid="user-extension-home"
+        ref={extensionRef} tabIndex={extensionTarget ? -1 : undefined}
         className="rounded-xl border border-accent/20 bg-accent/5 p-4"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1035,6 +1038,7 @@ export function ExtensionsSettingsTab({
 
       <Section
         icon={<Plug size={20} />}
+        surface="mcp"
         title={t('settings.mcpServers')}
         delay={0.06}
         description={t('settings.mcpServersDescription')}

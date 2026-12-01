@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router';
+import { packageSettingsSurface } from '../../features/settings/packageSettingsSurfaces';
+import { useDeveloperMode } from '../../lib/developerMode';
 import { NexaSelect } from '../ui/overlay';
 import { AlertTriangle, CheckCircle2, PackageCheck, RefreshCw, ShieldAlert } from 'lucide-react';
 import { toast } from 'sonner';
@@ -100,17 +103,19 @@ interface PackageRowProps {
   details?: PackageDescription;
   record: PackageHostRecord;
   busy: boolean;
+  mutationPending: boolean;
+  developerMode: boolean;
   onToggleEnabled: (record: PackageHostRecord) => void;
   onHealthChange: (record: PackageHostRecord, health: PackageHealthState) => void;
 }
 
-function PackageRow({ record, details, busy, onToggleEnabled, onHealthChange }: PackageRowProps) {
+function PackageRow({ record, details, busy, mutationPending, developerMode, onToggleEnabled, onHealthChange }: PackageRowProps) {
   const { t } = useTranslation();
   const runtimeVisible = isRuntimeVisible(record);
   const enabled = record.state === 'enabled';
 
   return (
-    <div className="rounded-lg border border-border bg-surface-2 px-4 py-3">
+    <div data-testid="package-host-record" className="rounded-lg border border-border bg-surface-2 px-4 py-3">
       <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -126,6 +131,14 @@ function PackageRow({ record, details, busy, onToggleEnabled, onHealthChange }: 
           <p className="mt-1 break-all text-xs text-text-tertiary">{details?.origin ?? record.id}</p>
           {details?.description && <p className="mt-1 text-sm">{details.description}</p>}
           {details?.diagnostics.map((message) => <p key={message} className="text-sm text-danger">{message}</p>)}
+          {runtimeVisible && !busy && record.settingsSurfaces?.length ? <div className="flex flex-wrap gap-x-4 gap-y-1">
+            {Array.from(new Set(record.settingsSurfaces)).map(id => {
+              const surface = packageSettingsSurface(id, developerMode);
+              return surface && <Link key={id} to={surface.href} className="text-sm text-accent underline">
+                {t(surface.label)}
+              </Link>;
+            })}
+          </div> : null}
           <div className="mt-3 grid gap-2 text-xs text-text-secondary sm:grid-cols-3">
             <div className="min-w-0">
               <p className="text-[11px] uppercase text-text-tertiary">{t('settings.packageHost.version')}</p>
@@ -150,7 +163,7 @@ function PackageRow({ record, details, busy, onToggleEnabled, onHealthChange }: 
             <span>{t('settings.packageHost.healthLabel')}</span>
             <NexaSelect
               value={record.health}
-              disabled={busy}
+              disabled={mutationPending}
               onChange={(event) => onHealthChange(record, event.target.value as PackageHealthState)}
               className="rounded border border-border bg-surface-0 px-2 py-1 text-xs text-text-primary outline-none focus:border-accent"
             >
@@ -164,7 +177,7 @@ function PackageRow({ record, details, busy, onToggleEnabled, onHealthChange }: 
             size="sm"
             loading={busy}
             onClick={() => onToggleEnabled(record)}
-            disabled={record.state === 'blocked'}
+            disabled={mutationPending || record.state === 'blocked'}
           >
             {enabled ? t('settings.packageHost.disable') : t('settings.packageHost.enable')}
           </Button>
@@ -180,6 +193,7 @@ interface PackageHostSettingsPanelProps {
 
 export function PackageHostSettingsPanel({ onPackageStateChange }: PackageHostSettingsPanelProps) {
   const { t } = useTranslation();
+  const [developerMode] = useDeveloperMode();
   const [snapshot, setSnapshot] = useState<PackageHostSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyPackageId, setBusyPackageId] = useState<string | null>(null);
@@ -227,17 +241,22 @@ export function PackageHostSettingsPanel({ onPackageStateChange }: PackageHostSe
     record: PackageHostRecord,
     action: () => Promise<PackageHostSnapshot>,
   ) => {
+    const generation = ++request.current;
+    setLoading(false);
     setBusyPackageId(record.id);
     setError(null);
     try {
-      setSnapshot(await action());
+      const next = await action();
+      if (request.current !== generation) return;
+      setSnapshot(next);
       onPackageStateChange?.();
     } catch (err) {
+      if (request.current !== generation) return;
       const message = err instanceof Error ? err.message : String(err);
       setError(message);
       toast.error(message);
     } finally {
-      setBusyPackageId(null);
+      if (request.current === generation) setBusyPackageId(null);
     }
   };
 
@@ -267,7 +286,7 @@ export function PackageHostSettingsPanel({ onPackageStateChange }: PackageHostSe
       <div className="min-w-0 space-y-3">
         {projects.length > 0 && <label className="flex items-center gap-2 text-sm">
           {t('workflows.project')}
-          <NexaSelect value={projectId} disabled={!!busyPackageId} onChange={event => { setSnapshot(null); setProjectId(event.target.value); }}>
+          <NexaSelect value={projectId} disabled={!!busyPackageId} onChange={event => { request.current++; setSnapshot(null); setProjectId(event.target.value); }}>
             <option value="">{t('workflows.projectNone')}</option>
             {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
           </NexaSelect>
@@ -297,6 +316,7 @@ export function PackageHostSettingsPanel({ onPackageStateChange }: PackageHostSe
             size="sm"
             icon={<RefreshCw size={14} />}
             loading={loading}
+            disabled={!!busyPackageId}
             onClick={() => { void loadSnapshot(); }}
           >
             {t('settings.packageHost.refresh')}
@@ -323,6 +343,8 @@ export function PackageHostSettingsPanel({ onPackageStateChange }: PackageHostSe
                 record={record}
                 details={snapshot.descriptions?.[record.id]}
                 busy={busyPackageId === record.id}
+                mutationPending={!!busyPackageId}
+                developerMode={developerMode}
                 onToggleEnabled={handleToggleEnabled}
                 onHealthChange={handleHealthChange}
               />

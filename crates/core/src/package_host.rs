@@ -127,6 +127,8 @@ pub struct PackageHostRecord {
     pub health: PackageHealthState,
     #[serde(default)]
     pub dependencies: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings_surfaces: Vec<String>,
     #[serde(default)]
     pub permissions: Vec<PackagePermission>,
     #[serde(default)]
@@ -517,6 +519,7 @@ fn package_host_record_from_manifest(manifest: &CapabilityPackageManifest) -> Pa
         state: PackageLifecycleState::Enabled,
         health: PackageHealthState::Healthy,
         dependencies: Vec::new(),
+        settings_surfaces: manifest.settings_surfaces.clone(),
         permissions: package_permissions_from_manifest(&manifest.permissions),
         components: package_components_from_manifest(manifest),
     }
@@ -834,6 +837,7 @@ mod tests {
                 state: PackageLifecycleState::Enabled,
                 health: PackageHealthState::Healthy,
                 dependencies: Vec::new(),
+                settings_surfaces: Vec::new(),
                 permissions: Vec::new(),
                 components: vec![component(
                     "skill-a",
@@ -847,6 +851,7 @@ mod tests {
                 state: PackageLifecycleState::Disabled,
                 health: PackageHealthState::Healthy,
                 dependencies: Vec::new(),
+                settings_surfaces: Vec::new(),
                 permissions: Vec::new(),
                 components: vec![component(
                     "workflow-b",
@@ -871,6 +876,7 @@ mod tests {
             state: PackageLifecycleState::Enabled,
             health: PackageHealthState::Unhealthy,
             dependencies: Vec::new(),
+            settings_surfaces: Vec::new(),
             permissions: Vec::new(),
             components: vec![component(
                 "workflow-b",
@@ -892,6 +898,7 @@ mod tests {
             state: PackageLifecycleState::Enabled,
             health: PackageHealthState::Healthy,
             dependencies: vec!["missing".to_string()],
+            settings_surfaces: Vec::new(),
             permissions: Vec::new(),
             components: Vec::new(),
         }]);

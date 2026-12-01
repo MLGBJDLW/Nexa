@@ -23,7 +23,7 @@ export function NetworkMirrorsPanel({
   const { t } = useTranslation();
 
   return (
-    <CollapsiblePanel
+    <CollapsiblePanel surface="network"
       title={t('settings.networkMirrors')}
       description={t('settings.networkMirrorsDesc')}
     >

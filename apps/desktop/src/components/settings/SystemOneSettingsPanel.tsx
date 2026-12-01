@@ -31,7 +31,7 @@ export function SystemOneSettingsPanel({ appConfig, agentConfigs, loading, onCha
     onMarkDirty();
   };
   return <div data-provider-category="structured-decisions" data-testid="system-one-settings">
-    <CollapsiblePanel title={t('settings.systemOneTitle')} description={t('settings.systemOneDescription')} defaultOpen={false} testId="system-one-settings">
+    <CollapsiblePanel surface="structured-decisions" title={t('settings.systemOneTitle')} description={t('settings.systemOneDescription')} defaultOpen={false} testId="system-one-settings">
       <div className="space-y-3">
         <SettingsRow label={t('settings.systemOneEnable')} htmlFor={`${id}-enabled`}>
           <input id={`${id}-enabled`} className="self-end" type="checkbox" checked={config.enabled} disabled={loading} onChange={event => update({ enabled: event.target.checked })} />

@@ -178,6 +178,7 @@ export function DataPrivacySettingsTab({
 
       <Section
         icon={<Shield size={20} />}
+        surface="data-privacy"
         title={t('settings.privacySection')}
         delay={0.1}
         collapsible

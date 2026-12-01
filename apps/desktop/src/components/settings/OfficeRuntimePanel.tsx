@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useSettingsSurface } from '../../features/settings/packageSettingsSurfaces';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   AlertTriangle,
@@ -43,6 +44,8 @@ export function OfficeRuntimePanel({
   const { t } = useTranslation();
   const shouldReduceMotion = useReducedMotion();
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const { target, ref: surfaceRef } = useSettingsSurface<HTMLDivElement>('office-runtime');
+  useEffect(() => { if (target) setDetailsOpen(true); }, [target]);
   const [capabilityPackage, setCapabilityPackage] = useState<CapabilityPackageView | null>(null);
   const loadCapabilityPackage = useCallback(async () => {
     try {
@@ -120,7 +123,7 @@ export function OfficeRuntimePanel({
   );
 
   return (
-    <div className="rounded-lg border border-border bg-surface-1 p-4">
+    <div ref={surfaceRef} tabIndex={target ? -1 : undefined} className="rounded-lg border border-border bg-surface-1 p-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -201,12 +204,17 @@ export function OfficeRuntimePanel({
           >
             <div className="mt-4 space-y-4 border-t border-border pt-4">
               <div className="grid gap-3 text-xs sm:grid-cols-2">
-                <div className="min-w-0">
-                  <p className="font-medium text-text-secondary">{t('settings.documentToolsManagedEnv')}</p>
-                  <p className="mt-1 truncate text-text-tertiary" title={readiness.appManagedEnvPath}>
-                    {readiness.appManagedEnvPath}
-                  </p>
-                </div>
+                {(capabilityPackage?.settingsSchema?.configKey === 'officeRuntime'
+                  ? capabilityPackage.settingsSchema.fields.filter(field => field.kind === 'readOnlyPath' && !field.secret)
+                  : [{ key: 'managedEnvironment', label: t('settings.documentToolsManagedEnv') }]
+                ).map(field => {
+                  const value = field.key === 'managedEnvironment' ? readiness.appManagedEnvPath
+                    : field.key === 'requirements' ? readiness.requirementsPath : undefined;
+                  return value && <div key={field.key} className="min-w-0">
+                    <p className="font-medium text-text-secondary">{field.key === 'managedEnvironment' ? t('settings.documentToolsManagedEnv') : field.label}</p>
+                    <p className="mt-1 truncate text-text-tertiary" title={value}>{value}</p>
+                  </div>;
+                })}
                 <div className="min-w-0">
                   <p className="font-medium text-text-secondary">{t('settings.documentToolsPython')}</p>
                   <p className="mt-1 truncate text-text-tertiary" title={readiness.pythonPath ?? readiness.pythonDownloadUrl}>

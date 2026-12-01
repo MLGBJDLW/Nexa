@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { SettingsSurfaceContext } from '../../features/settings/packageSettingsSurfaces';
 import { useNavigate, useSearchParams } from 'react-router';
 import { DuplexModelSetup, duplexProviders } from '../../features/live/DuplexModelSetup';
 import { desktopLiveTransport } from '../../features/live/desktopLiveTransport';
@@ -118,6 +119,13 @@ export function ProvidersSettingsTab({
   const agentRegistry = useExternalAgentRegistry();
   const [providerQuery, setProviderQuery] = useState('');
   const [connectionKind, setConnectionKind] = useState<'api' | 'agents'>('api');
+  const surface = useContext(SettingsSurfaceContext);
+  useEffect(() => {
+    if (surface && ['image-generation', 'text-to-speech', 'structured-decisions'].includes(surface.id)) {
+      setConnectionKind('api');
+      onProviderViewChange('list');
+    }
+  }, [surface, onProviderViewChange]);
   useEffect(() => { if (connectionKind === 'agents') void checkExternalAgentUpdates(false); }, [connectionKind]);
   const displayConfigs = agentConfigs.filter(config => Boolean(findProviderPreset(config)?.runtime) === (connectionKind === 'agents'));
   const [registrySummary, setRegistrySummary] = useState<RegistrySummaryState>({

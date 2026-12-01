@@ -1,5 +1,6 @@
 import { useReducedMotionPreference as useReducedMotion } from '../../lib/uiMotion';
-import { useId, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { SettingsSurfaceContext, useSettingsSurface, type SettingsSurfaceId } from '../../features/settings/packageSettingsSurfaces';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ChevronDown } from 'lucide-react';
 import { useTranslation } from '../../i18n';
@@ -14,6 +15,8 @@ interface SectionProps {
   summary?: ReactNode;
   collapsible?: boolean;
   defaultOpen?: boolean;
+  surface?: SettingsSurfaceId;
+  openFor?: readonly SettingsSurfaceId[];
 }
 
 export function Section({
@@ -25,10 +28,15 @@ export function Section({
   summary,
   collapsible = false,
   defaultOpen = false,
+  surface, openFor,
 }: SectionProps) {
   const { t } = useTranslation();
   const shouldReduceMotion = useReducedMotion();
   const [open, setOpen] = useState(defaultOpen);
+  const current = useContext(SettingsSurfaceContext);
+  const { target, ref: surfaceRef } = useSettingsSurface<HTMLElement>(surface);
+  const reveal = target ?? (current && openFor?.includes(current.id) ? current : null);
+  useEffect(() => { if (reveal) setOpen(true); }, [reveal]);
   const disclosureId = useId();
   const triggerId = `${disclosureId}-trigger`;
   const panelId = `${disclosureId}-panel`;
@@ -56,6 +64,7 @@ export function Section({
 
   return (
     <motion.section
+      ref={surfaceRef} tabIndex={target ? -1 : undefined}
       initial={shouldReduceMotion ? false : { opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={shouldReduceMotion ? INSTANT_TRANSITION : { duration: 0.24, delay, ease: [0.16, 1, 0.3, 1] }}
@@ -125,6 +134,7 @@ export function StatCard({ label, value }: { label: string; value: number | stri
 }
 
 interface CollapsiblePanelProps {
+  surface?: SettingsSurfaceId;
   title: string;
   description?: string;
   children: ReactNode;
@@ -144,10 +154,13 @@ export function CollapsiblePanel({
   open: controlledOpen,
   onOpenChange,
   testId,
+  surface,
 }: CollapsiblePanelProps) {
   const { t } = useTranslation();
   const shouldReduceMotion = useReducedMotion();
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
+  const { target, ref: surfaceRef } = useSettingsSurface<HTMLDivElement>(surface);
+  useEffect(() => { if (target) setInternalOpen(true); }, [target]);
   const open = controlledOpen ?? internalOpen;
   const disclosureId = useId();
   const triggerId = `${disclosureId}-trigger`;
@@ -167,6 +180,7 @@ export function CollapsiblePanel({
 
   return (
     <div
+      ref={surfaceRef} tabIndex={target ? -1 : undefined}
       className="overflow-hidden rounded-lg border border-border bg-surface-1"
       data-theme-surface="panel"
     >

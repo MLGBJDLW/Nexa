@@ -1,4 +1,5 @@
 import { SettingsRow, settingsSelectClass } from './SettingsRow';
+import { useSettingsSurface } from '../../features/settings/packageSettingsSurfaces';
 import type { RuntimeImageProviderPreset } from "../../lib/imageProviderCatalogHydration";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { NexaSelect } from "../ui/overlay";
@@ -137,6 +138,8 @@ export function ImageGenerationSettingsPanel({
 }: ImageGenerationSettingsPanelProps) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
+  const { target, ref: surfaceRef } = useSettingsSurface<HTMLDivElement>('image-generation');
+  useEffect(() => { if (target) setExpanded(true); }, [target]);
   const [showKey, setShowKey] = useState(false);
   const [preferAgentDefaults, setPreferAgentDefaults] = useState(true);
   const [capabilityPackage, setCapabilityPackage] = useState<CapabilityPackageView | null>(null);
@@ -274,6 +277,7 @@ export function ImageGenerationSettingsPanel({
     <div
       className="rounded-lg border border-border bg-surface-2"
       data-testid="image-generation-settings-panel"
+      ref={surfaceRef} tabIndex={target ? -1 : undefined}
     >
       <button
         type="button"

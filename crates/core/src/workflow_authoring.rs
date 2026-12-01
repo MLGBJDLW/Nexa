@@ -406,7 +406,7 @@ mod tests {
             )
             .unwrap();
         let template = crate::workflow_catalog::workflow_catalog().remove(0);
-        let manifest = "id: weekly\nname: Weekly reports\ndescription: Manual reports\nversion: 1\nsurface: capability_package\nworkflows: [review]\n";
+        let manifest = "id: weekly\nname: Weekly reports\ndescription: Manual reports\nversion: 1\nsurface: capability_package\nsettingsSurfaces: [office-runtime, appearance]\nworkflows: [review]\n";
         let package = WorkflowPackage {
             name: "Weekly review".into(),
             recipe: recipe(template),
@@ -433,14 +433,34 @@ mod tests {
             1
         );
         let scoped = snapshot(Some(&project.id));
-        let id = scoped
+        let declaration = scoped
             .snapshot
             .records
             .iter()
             .find(|r| r.id.starts_with("cap:project-"))
-            .unwrap()
-            .id
-            .clone();
+            .unwrap();
+        assert_eq!(declaration.state, PackageLifecycleState::Validated);
+        assert_eq!(
+            declaration.settings_surfaces,
+            ["office-runtime", "appearance"]
+        );
+        assert!(!global_only
+            .snapshot
+            .records
+            .iter()
+            .any(|r| r.id == declaration.id));
+        std::fs::write(
+            global.join("capability.yaml"),
+            manifest.replace("appearance]", "https://example.invalid/]"),
+        )
+        .unwrap();
+        let unknown = snapshot(None);
+        assert!(unknown
+            .snapshot
+            .records
+            .iter()
+            .any(|r| r.id.starts_with("cap:") && r.state == PackageLifecycleState::Blocked));
+        let id = declaration.id.clone();
         db.set_package_host_package_enabled(&id, true).unwrap();
         assert_eq!(snapshot(Some(&project.id)).workflows.len(), 1);
         assert!(snapshot(None).workflows.is_empty());

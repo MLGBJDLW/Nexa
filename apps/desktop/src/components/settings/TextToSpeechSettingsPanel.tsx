@@ -1,4 +1,5 @@
 import { SettingsRow } from './SettingsRow';
+import { useSettingsSurface } from '../../features/settings/packageSettingsSurfaces';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { NexaSelect } from '../ui/overlay';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -71,6 +72,8 @@ export function TextToSpeechSettingsPanel({
   const { t } = useTranslation();
   const config = appConfig.textToSpeech ?? DEFAULT_TTS_CONFIG;
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const { target, ref: surfaceRef } = useSettingsSurface<HTMLDivElement>('text-to-speech');
+  useEffect(() => { if (target) setExpanded(true); }, [target]);
   const [showKey, setShowKey] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
   const [cacheStatus, setCacheStatus] = useState<string | null>(null);
@@ -222,7 +225,7 @@ export function TextToSpeechSettingsPanel({
   };
 
   return (
-    <div className="rounded-lg border border-border bg-surface-2" data-testid="text-to-speech-settings-panel">
+    <div ref={surfaceRef} tabIndex={target ? -1 : undefined} className="rounded-lg border border-border bg-surface-2" data-testid="text-to-speech-settings-panel">
       <button
         type="button"
         aria-expanded={expanded}

@@ -3832,3 +3832,54 @@ test('Cursor API key is forwarded to Cursor discovery without becoming an xAI ke
   await expect(form.getByText(/select an included Grok or Composer model/i)).toBeVisible();
   expect(await page.evaluate(() => (window as any).cursorProbe?.launch.env.XAI_API_KEY)).toBeUndefined();
 });
+test('enabled package settings open the declared host panel in the selected project', async ({ page }) => {
+  await page.goto('/settings');
+  await page.evaluate(() => {
+    const host = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const invoke = host.invoke;
+    host.invoke = async (cmd, args) => {
+      if (cmd === 'list_projects_cmd') return [{ id: 'project-a', name: 'Project A' }];
+      if (cmd === 'get_package_host_snapshot_cmd') {
+        const record = (id: string, state: string, settingsSurfaces: string[]) => ({
+          id, state, health: 'healthy', dependencies: [], permissions: [], components: [], settingsSurfaces,
+        });
+        return { version: 1, records: [
+          record('active-global', 'enabled', ['web-search', 'https://example.invalid/', 'appearance', 'web-search', 'constructor']),
+          record('pending', 'validated', ['image-generation']),
+          ...(args?.projectId === 'project-a' ? [record('scoped-office', 'enabled', ['office-runtime'])] : []),
+        ] };
+      }
+      if (cmd === 'list_capability_packages_cmd' && args?.includeRuntimeChecks) return [{
+        id: 'office-documents', runtimeChecks: [], settingsSchema: { configKey: 'officeRuntime', fields: [
+          { key: 'requirements', label: 'Bundled requirements', kind: 'readOnlyPath' },
+          { key: 'managedEnvironment', label: 'Managed Python environment', kind: 'readOnlyPath' },
+          { key: 'pythonPath', label: 'Hidden secret', kind: 'readOnlyPath', secret: true },
+        ] },
+      }];
+      if (cmd === 'check_office_runtime_cmd') return {
+        status: 'ready', summary: 'Runtime ready', appManagedEnvPath: '/runtime/office', pythonPath: '/runtime/python',
+        requirementsPath: '/runtime/requirements.txt', deps: [], dependencies: [], needsPythonInstall: false,
+      };
+      return invoke(cmd, args);
+    };
+  });
+  await page.getByRole('tab', { name: 'Extensions', exact: true }).click();
+  const host = page.getByRole('button', { name: /Package Host/ });
+  await host.click();
+  const row = page.getByTestId('package-host-record');
+  await expect(row.filter({ hasText: 'Active Global' }).getByRole('link')).toHaveText(['Web search', 'Appearance']);
+  await expect(row.filter({ hasText: 'Pending' }).getByRole('link')).toHaveCount(0);
+  await expect(row.filter({ hasText: 'Scoped Office' })).toHaveCount(0);
+  await row.filter({ hasText: 'Active Global' }).getByRole('link', { name: 'Web search' }).click();
+  await expect(page.getByTestId('web-search-settings')).toBeVisible();
+  await expect(page).toHaveURL(/tab=extensions&surface=web-search/);
+  const region = page.getByRole('region', { name: /Package Host/ });
+  await region.getByRole('combobox').first().click();
+  await page.getByRole('option', { name: 'Project A', exact: true }).click();
+  await row.filter({ hasText: 'Scoped Office' }).getByRole('link', { name: 'Document tools' }).click();
+  await expect(page).toHaveURL(/tab=models_embedding&surface=office-runtime/);
+  await expect(page.getByText('Bundled requirements')).toBeVisible();
+  await expect(page.getByText('/runtime/requirements.txt', { exact: true })).toBeVisible();
+  await expect(page.getByText('/runtime/office', { exact: true })).toBeVisible();
+  await expect(page.getByText('Hidden secret')).toHaveCount(0);
+});

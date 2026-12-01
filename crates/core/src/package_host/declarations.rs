@@ -43,6 +43,7 @@ pub(super) fn append_installed_skills(
             },
             health: PackageHealthState::Healthy,
             dependencies: vec![],
+            settings_surfaces: vec![],
             permissions: vec![],
             components: vec![PackageComponent {
                 id: id.clone(),
@@ -214,11 +215,20 @@ fn read_package(
     for (kind, names) in [
         ("tools", &manifest.tools),
         ("skills", &manifest.skills),
-        ("settings", &manifest.settings_surfaces),
         ("runtime checks", &manifest.runtime_checks),
     ] {
         if !names.is_empty() {
             unsupported.push(format!("Unsupported {kind}: {}", names.join(", ")));
+        }
+    }
+    static SURFACES: std::sync::LazyLock<std::collections::HashMap<String, serde::de::IgnoredAny>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../assets/package-settings-surfaces.json"))
+                .expect("bundled settings surface registry")
+        });
+    for id in &manifest.settings_surfaces {
+        if !SURFACES.contains_key(id) {
+            unsupported.push(format!("Unknown settings surface: {id}"));
         }
     }
     let permissions = package_permissions_from_manifest(&manifest.permissions);
@@ -275,6 +285,7 @@ fn read_package(
         state,
         health: PackageHealthState::Healthy,
         dependencies: vec![],
+        settings_surfaces: manifest.settings_surfaces,
         permissions,
         components,
     };
