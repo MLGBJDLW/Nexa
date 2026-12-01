@@ -307,7 +307,9 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
   const [timeline, setTimeline] = useState<RemoteTimelineItem[]>([]);
   const [timelineRunId, setTimelineRunId] = useState<string | null>(null);
   const [runUserId, setRunUserId] = useState<string | null>(null);
-  const [finalMessageId, setFinalMessageId] = useState<string | null>(null);
+  const [runFinalId, setRunFinalId] = useState<string | null>(null);
+  const finalMessageId = useMemo(() => runFinalId && messages.some(message => message.id === runFinalId)
+    ? runFinalId : null, [runFinalId, messages]);
   const markReplyRead = archivePreview ? undefined : mobile?.onReplyRead;
   // Replay may reparent the canonical answer under a timeline after the
   // final ID is known. Observe the currently mounted article in either layout.
@@ -401,12 +403,17 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
     attachments: DraftAttachment[];
     settings: RemoteComposerSettings;
   } | null>(null);
-  const readWhole = useCallback(async (message: ChatMessage, current: () => boolean = () => true) => {
-    const parts = [message.content];
-    let offset = remoteCharacterCount(message.content);
-    while (offset < message.totalChars) {
+  const readWhole = useCallback(async (message: ChatMessage | string, current: () => boolean = () => true) => {
+    if (!current() || selectedConversation.current !== conversationId) throw new Error('cancelled');
+    const messageId = typeof message === 'string' ? message : message.id;
+    const first = typeof message === 'string'
+      ? await client.rpc<{content: string; totalChars: number}>('chat.message', {conversationId, messageId, offset: 0})
+      : message;
+    const parts = [first.content];
+    let offset = remoteCharacterCount(first.content);
+    while (offset < first.totalChars) {
       if (!current() || selectedConversation.current !== conversationId) throw new Error('cancelled');
-      const page = await client.rpc<{content: string}>('chat.message', {conversationId, messageId: message.id, offset});
+      const page = await client.rpc<{content: string}>('chat.message', {conversationId, messageId, offset});
       const count = remoteCharacterCount(page.content);
       if (!count) throw new Error('incomplete_message');
       parts.push(page.content);
@@ -512,7 +519,7 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
     let paint: ReturnType<typeof setTimeout> | null = null;
     const retired = new Set<string>();
     const terminal = new Set<string>();
-    setGeneration(undefined); setTimeline([]); setTimelineRunId(null); setRunUserId(null); setFinalMessageId(null); setRunStatus('');
+    setGeneration(undefined); setTimeline([]); setTimelineRunId(null); setRunUserId(null); setRunFinalId(null); setRunStatus('');
     setProgress(''); setRunning(false); setMessages([]); setPendingSteers([]); setDismissedFollowup('');
     setApprovals([]); setInteractions([]); setBeforeOrder(null);
     if (!conversationId) { setSyncingHistory(false); return; }
@@ -532,7 +539,7 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
       runGenerationScope = generationRouteReadyRef.current ? generationScopeRef.current : null;
       ordering._orderedRunId = id; ordering._lastEventSeq = 0; ordering._pendingRunEvents.clear();
       blocks.clear(); items.clear(); readNeeded = true;
-      setTimeline([]); setTimelineRunId(id); setRunUserId(null); setFinalMessageId(null); setProgress('');
+      setTimeline([]); setTimelineRunId(id); setRunUserId(null); setRunFinalId(null); setProgress('');
     };
     const updateStatus = (next: string, phase?: string) => {
       if (runId && terminal.has(runId) && !['completed', 'cancelled', 'failed', 'timed_out'].includes(next)) return;
@@ -559,8 +566,7 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
       }
       // Only the canonical message retires this run's live answer. Retry a missing
       // final on the live tail. A search page can end before that message.
-      if (finalId && result.messages.some(message => message.id === finalId)) setFinalMessageId(finalId);
-      else if (status === 'completed' && anchorOrder == null) readNeeded = true;
+      if (status === 'completed' && anchorOrder == null && !result.messages.some(message => message.id === finalId)) readNeeded = true;
     };
     if (archivePreview) {
       const readArchived = () => {
@@ -652,7 +658,10 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
         publish();
       }
       if (event.kind === 'done' || event.kind === 'error') {
-        if (typeof payload.assistantMessageId === 'string') finalId = payload.assistantMessageId;
+        if (typeof payload.assistantMessageId === 'string') {
+          finalId = payload.assistantMessageId;
+          setRunFinalId(finalId);
+        }
         const terminalStatus = String(payload.status || event.status || (event.kind === 'done' ? 'completed' : 'failed'));
         updateStatus(terminalStatus);
         readNeeded = true;
@@ -706,7 +715,10 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
           if (requestedRun !== page.run.id) { cursor = 0; highWater = undefined; }
           highWater ??= page.durableHighWater;
           setRunUserId(page.run.userMessageId ?? null);
-          if (page.run.finalMessageId) finalId = page.run.finalMessageId;
+          if (page.run.finalMessageId) {
+            finalId = page.run.finalMessageId;
+            setRunFinalId(finalId);
+          }
           updateStatus(page.run.status, page.run.phase);
           if (page.run.status === 'cancelled') setError('');
           else if (page.run.errorMessage) setError(page.run.errorMessage);
@@ -1011,14 +1023,16 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
       return;
     }
     if (runStatus === 'completed') {
-      const answer = messages.find(message => message.id === finalMessageId);
-      if (answer) voiceTurn.settle(readWhole(answer, () => !voiceTurn.signal.aborted));
+      if (runFinalId) {
+        const answer = messages.find(message => message.id === runFinalId) ?? runFinalId;
+        voiceTurn.settle(readWhole(answer, () => !voiceTurn.signal.aborted));
+      }
     } else if (['cancelled', 'failed', 'timed_out', 'paused', 'awaiting_user_input'].includes(runStatus)) {
       const label = runStatus === 'cancelled' ? 'remote.runCancelled' : runStatus === 'paused' ? 'remote.runPaused'
         : runStatus === 'awaiting_user_input' ? 'remote.runWaitingInput' : 'remote.runFailed';
       voiceTurn.settle(t(label));
     }
-  }, [conversationId, timelineRunId, runStatus, finalMessageId, messages, voiceTurn, readWhole, t]);
+  }, [conversationId, timelineRunId, runStatus, runFinalId, messages, voiceTurn, readWhole, t]);
   async function delegateVoice(prompt: string, signal: AbortSignal) {
     signal.throwIfAborted();
     const pending = voiceLaunch.current;
