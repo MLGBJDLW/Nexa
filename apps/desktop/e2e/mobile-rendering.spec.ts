@@ -54,15 +54,16 @@ test.describe('Android keyboard', () => {
 
 test('phone steers its active run and accepts a follow-up into an editable draft', async ({page}) => {
   await page.setViewportSize({width:360,height:780});
+  const loadEditor = await delayDraftEditor(page);
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat');
   const input = page.getByRole('textbox', {name:'Message', exact:true});
   const source = '**Review** this report';
+  await page.context().grantPermissions(['clipboard-write'], { origin: new URL(page.url()).origin });
   await input.focus();
-  await input.evaluate((element, text) => {
-    const clipboardData = new DataTransfer();
-    clipboardData.setData('text/plain', text);
-    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
-  }, source);
+  await page.evaluate(text => navigator.clipboard.writeText(text), source);
+  await input.press('ControlOrMeta+v');
+  await expect(input).toHaveValue(source);
+  await loadEditor();
   await expectDraft(input, source);
   await expect(input.locator('.draft-strong').filter({hasText: 'Review'})).toBeVisible();
   await page.getByRole('button', {name:'Send', exact:true}).click();
@@ -84,6 +85,10 @@ test('phone steers its active run and accepts a follow-up into an editable draft
   await expect(input).toHaveAttribute('aria-placeholder', next);
   await page.getByRole('button', {name:'Edit draft',exact:true}).click();
   await expectDraft(input, next);
+  await expect(input).toBeFocused();
+  await input.press('End');
+  await page.keyboard.insertText(' Include totals.');
+  await expectDraft(input, next + ' Include totals.');
   expect(await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions.filter((call:any) => call.method === 'chat.start').length)).toBe(1);
 });
 
