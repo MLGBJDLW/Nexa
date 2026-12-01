@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.22.4](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.3...nexa-monorepo-v0.22.4) (2026-12-01)
+
+### Improvements
+
+- Start **Voice conversation** from Chat. Replies play automatically, and you can speak over them or share a camera or screen with a compatible voice model.
+- Ask for tools and background work by voice. Nexa sends the request to the agent in the same chat, keeps its workspace and approval settings, and sends the result back to the voice model. The chat retains the voice transcript and task activity.
+- Open **Settings → Providers** to find **Duplex voice models** below **Text to Speech** and **Speech to Text**. Each section can be expanded independently.
+- Keep voice capture connected when a busy interface briefly delays microphone processing.
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at eb994851bb33cbcd065d6cc01b22961ea8106a50 -->
+
+### What's Changed
+* feat(chat): bring duplex voice, tools, and background work into conversations by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/626
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.3...nexa-monorepo-v0.22.4
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.3](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.2...nexa-monorepo-v0.22.3) (2026-12-01)
 
 ### Improvements
