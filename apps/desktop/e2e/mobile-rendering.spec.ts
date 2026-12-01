@@ -311,7 +311,8 @@ test('field note brings phone photo bytes into a computer draft for editing and 
   await message.fill('My introduction');
   await page.getByRole('button',{name:'Attach files',exact:true}).click();
   await page.locator('.composer-options input[type=file]').first().setInputFiles({
-    name:'earlier.png', mimeType:'image/png', buffer:Buffer.from(pngData,'base64'),
+    name:'earlier.png', mimeType:'image/png',
+    buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8Dwn4EBAAj+Af9IxWaQAAAAAElFTkSuQmCC','base64'),
   });
   const remove = page.getByRole('button', {name:'Remove attachment', exact:true});
   await expect(remove).toHaveCount(1);
@@ -322,7 +323,14 @@ test('field note brings phone photo bytes into a computer draft for editing and 
   await expectDraft(message, /!\[external\]\(https:\/\/example.org\/Photo-1.png\) and `!\[example\]\(Photo-2.jpg\)`/);
   await expect(remove).toHaveCount(2);
   const fieldAttachment = page.locator('.composer-options span.flex').filter({hasText:fieldPhoto});
-  expect(await fieldAttachment.locator('img').getAttribute('src')).toBe('data:image/png;base64,'+pngData);
+  const preview = fieldAttachment.locator('img');
+  await expect(preview).toBeVisible();
+  await expect.poll(() => preview.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight])).toEqual([1, 1]);
+  const previewBytes = await preview.evaluate(async (image: HTMLImageElement) => {
+    const response = await fetch(image.currentSrc);
+    return Array.from(new Uint8Array(await response.arrayBuffer()));
+  });
+  expect(Buffer.from(previewBytes).toString('base64')).toBe(pngData);
   expect(await page.evaluate(() => (window as any).__FIELD_NOTES__.reads)).toEqual([{path:'Inbox/'+fieldHash+'-'+fieldPhoto, expectedHash:fieldHash}]);
   expect(await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions.filter((a:any) => a.method === 'chat.start' || a.method.startsWith('files.')))).toEqual([]);
   await remove.first().click();
