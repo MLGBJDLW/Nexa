@@ -1162,6 +1162,7 @@ fn main() {
             commands::start_copilot_account_login_cmd,
             commands::cancel_copilot_account_login_cmd,
             commands::list_workflow_templates_cmd,
+            commands::list_workflow_packages_cmd,
             commands::save_workflow_automation_cmd,
             commands::preview_workflow_authoring_cmd,
             commands::preview_saved_workflow_run_cmd,

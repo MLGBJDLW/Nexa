@@ -132,6 +132,28 @@ fn visible_desktop_workflow_template_ids(
         .collect())
 }
 
+#[tauri::command]
+pub async fn list_workflow_packages_cmd(
+    state: tauri::State<'_, AppState>,
+) -> Result<nexa_core::workflow_authoring::WorkflowPackageCatalog, String> {
+    let directory = state.user_extensions.workflows_dir();
+    let visible = state
+        .db_executor
+        .read(|db| {
+            visible_desktop_workflow_template_ids(db)
+                .map_err(nexa_core::error::CoreError::InvalidInput)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .value;
+    tauri::async_runtime::spawn_blocking(move || {
+        nexa_core::workflow_authoring::list_workflow_packages(&directory, &visible)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
+}
+
 pub(super) fn ensure_workflow_template_runtime_visible(
     db: &Database,
     workflow_template_id: &str,

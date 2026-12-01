@@ -1177,6 +1177,9 @@ export const listProviderPresets = () =>
 export const listWorkflowTemplates = () =>
   invoke<WorkflowCatalogTemplate[]>('list_workflow_templates_cmd');
 
+export const listWorkflowPackages = () =>
+  invoke<import('../types/workflows').WorkflowPackageCatalog>('list_workflow_packages_cmd');
+
 function notifyScheduleChange<T>(value: T): T {
   window.dispatchEvent(new Event('nexa:schedules-changed'));
   return value;

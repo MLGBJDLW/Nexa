@@ -5,12 +5,13 @@ import { WorkflowStageEditor } from './WorkflowStageEditor';
 import * as api from '../../lib/api';
 import type { WorkflowCatalogTemplate } from '../../lib/api';
 import type { Source } from '../../types';
-import type { SaveWorkflowAutomationInput, WorkflowAuthoringPreview, WorkflowAutomation, WorkflowInputs, WorkflowRecipe, WorkflowRunOptions } from '../../types/workflows';
+import type { SaveWorkflowAutomationInput, WorkflowAuthoringPreview, WorkflowAutomation, WorkflowInputs, WorkflowPackage, WorkflowRecipe, WorkflowRunOptions } from '../../types/workflows';
 
 type WorkflowT = (key: string, params?: Record<string, string | number>) => string;
 type Props = {
   template: WorkflowCatalogTemplate;
   automation?: WorkflowAutomation;
+  workflowPackage?: WorkflowPackage;
   mode: 'create' | 'edit' | 'run';
   sources: Source[];
   tr: WorkflowT;
@@ -26,9 +27,9 @@ function defaultInputs(): WorkflowInputs {
 const inputClass = 'w-full rounded-lg border border-border/70 bg-surface-0 px-3 py-2 text-sm text-text-primary outline-none focus:border-accent';
 const actionClass = 'inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-border px-3 text-sm disabled:opacity-45';
 
-export function WorkflowAuthoringPanel({ template, automation, mode, sources, tr, onClose, onSaved, onRun }: Props) {
-  const existingRecipe = automation?.recipe?.version === 1 ? automation.recipe : null;
-  const [name, setName] = useState(automation?.name ?? template.label);
+export function WorkflowAuthoringPanel({ template, automation, workflowPackage, mode, sources, tr, onClose, onSaved, onRun }: Props) {
+  const existingRecipe = automation?.recipe?.version === 1 ? automation.recipe : workflowPackage?.recipe;
+  const [name, setName] = useState(automation?.name ?? workflowPackage?.name ?? template.label);
   const [inputs, setInputs] = useState<WorkflowInputs>(() => structuredClone(existingRecipe?.inputs ?? defaultInputs()));
   const [constraints, setConstraints] = useState(inputs.constraints.join('\n'));
   const [instructions, setInstructions] = useState(existingRecipe?.customInstructions ?? '');
