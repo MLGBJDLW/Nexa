@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { SettingsSurfaceContext } from '../../features/settings/packageSettingsSurfaces';
-import { useNavigate, useSearchParams } from 'react-router';
+import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { DuplexModelSetup, duplexProviders } from '../../features/live/DuplexModelSetup';
 import { desktopLiveTransport } from '../../features/live/desktopLiveTransport';
 import type { LiveConnection, LiveProtocol } from '../../features/live/liveTransport';
@@ -112,6 +112,7 @@ export function ProvidersSettingsTab({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [params] = useSearchParams();
+  const sourceChatId = useLocation().state?.duplexChatId;
   const requestedDuplex = params.get('duplex');
   const openedPreset = useRef<string | null>(null);
   const [liveConnections, setLiveConnections] = useState<LiveConnection[]>([]);
@@ -483,11 +484,6 @@ export function ProvidersSettingsTab({
             </div>
           )}
 
-          {connectionKind === 'api' && <div data-provider-category="duplex">
-            {liveLookup.error && <p role="alert" className="text-sm text-danger">{liveLookup.error}</p>}
-            <DuplexModelSetup connections={liveConnections} disabled={liveLookup.loading} onConfigure={configureDuplex}
-              onUse={duplex => navigate('/live', { state: { duplex } })} />
-          </div>}
           {appConfig && connectionKind === 'api' && (
             <>
               <SystemOneSettingsPanel appConfig={appConfig} agentConfigs={agentConfigs} loading={appConfigLoading} onChange={onAppConfigChange} onMarkDirty={onMarkAppConfigDirty} onSave={onAppConfigSave} />
@@ -506,12 +502,16 @@ export function ProvidersSettingsTab({
                 />
               </div>
               <VideoGenerationSettingsPanel />
-              <div className="space-y-3" data-provider-category="speech">
-                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">
-                  <AudioLines size={14} />
-                  <span>{t('settings.providerCategorySpeech')}</span>
-                </div>
-                <p className="text-xs leading-5 text-text-tertiary">{t('settings.providerCategorySpeechDesc')}</p>
+            </>
+          )}
+          {connectionKind === 'api' && (
+            <div className="space-y-3" data-provider-category="speech">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">
+                <AudioLines size={14} />
+                <span>{t('settings.providerCategorySpeech')}</span>
+              </div>
+              <p className="text-xs leading-5 text-text-tertiary">{t('settings.providerCategorySpeechDesc')}</p>
+              {appConfig && <>
                 <TextToSpeechSettingsPanel
                   appConfig={appConfig}
                   agentConfigs={agentConfigs}
@@ -533,8 +533,11 @@ export function ProvidersSettingsTab({
                   onRefreshMics={onRefreshMics}
                   localRuntimeReady={localSpeechRuntimeReady}
                 />
-              </div>
-            </>
+              </>}
+              <DuplexModelSetup collapsible connections={liveConnections} disabled={liveLookup.loading}
+                error={liveLookup.error} onConfigure={configureDuplex}
+                onUse={duplex => navigate(typeof sourceChatId === 'string' && sourceChatId ? `/chat/${encodeURIComponent(sourceChatId)}` : '/chat', { state: { duplex } })} />
+            </div>
           )}
 
           <div data-provider-category="capability-registry">

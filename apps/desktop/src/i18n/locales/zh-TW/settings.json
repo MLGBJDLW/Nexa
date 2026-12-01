@@ -865,7 +865,7 @@
   ,"providerCategoryTts": "雲端文字轉語音"
   ,"providerCategoryStt": "雲端語音轉文字"
   ,"providerCategorySpeech": "語音"
-  ,"providerCategorySpeechDesc": "文字轉語音與語音轉文字在此統一設定。雲端供應商需要 API Key；本機引擎下載模型後即可離線執行。"
+  ,"providerCategorySpeechDesc": "在這裡設定文字轉語音、語音轉文字和雙工語音。雲端服務使用 API 金鑰，本機引擎使用下載的模型。"
   ,"speechRuntimeLocal": "本機執行"
   ,"speechRuntimeCloud": "雲端"
   ,"speechProviderGroupCloud": "雲端供應商"

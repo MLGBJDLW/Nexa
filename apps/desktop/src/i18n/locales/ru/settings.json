@@ -865,7 +865,7 @@
   ,"providerCategoryTts": "Cloud text to speech"
   ,"providerCategoryStt": "Cloud speech to text"
   ,"providerCategorySpeech": "Speech"
-  ,"providerCategorySpeechDesc": "Text to speech and speech to text share this section. Cloud providers use an API key; on-device engines run locally from downloaded models."
+  ,"providerCategorySpeechDesc": "Настройте синтез и распознавание речи и дуплексную голосовую связь. Облачные сервисы используют ключ API, а локальные движки — загруженные модели."
   ,"speechRuntimeLocal": "On device"
   ,"speechRuntimeCloud": "Cloud"
   ,"speechProviderGroupCloud": "Cloud providers"

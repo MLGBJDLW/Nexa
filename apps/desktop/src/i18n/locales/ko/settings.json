@@ -865,7 +865,7 @@
   ,"providerCategoryTts": "Cloud text to speech"
   ,"providerCategoryStt": "Cloud speech to text"
   ,"providerCategorySpeech": "Speech"
-  ,"providerCategorySpeechDesc": "Text to speech and speech to text share this section. Cloud providers use an API key; on-device engines run locally from downloaded models."
+  ,"providerCategorySpeechDesc": "음성 합성, 음성 인식, 양방향 음성을 설정합니다. 클라우드 서비스에는 API 키가 필요하며, 기기에서는 다운로드한 모델을 사용합니다."
   ,"speechRuntimeLocal": "On device"
   ,"speechRuntimeCloud": "Cloud"
   ,"speechProviderGroupCloud": "Cloud providers"

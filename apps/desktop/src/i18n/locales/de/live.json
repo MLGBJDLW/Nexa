@@ -1,4 +1,7 @@
 {
+  "startVoice": "Sprachgespräch starten",
+  "stopVoice": "Sprachgespräch beenden",
+  "chatVoiceHint": "Antworten werden automatisch vorgelesen. Du kannst unterbrechen oder den Chat-Agenten bitten, Werkzeuge zu verwenden und Aufgaben auszuführen.",
   "duplexModels": "Duplex-Sprachmodelle",
   "duplexProvider": "Sprachanbieter",
   "savedConnection": "Gespeicherte API-Verbindung",

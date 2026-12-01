@@ -47,13 +47,23 @@ VAD/task protocols. A completed utterance advances the transcript checkpoint and
 does not stop the recording. Native Google and Meta file-ASR presets use the
 existing segmented-file path; their final-only delivery is shown in Settings.
 
-## Start a Live session
+## Voice conversation in Chat
 
-For a voice call, open **Settings → Providers → Duplex voice models** on the desktop,
-or **Duplex voice models** on the Live page of a paired phone. Choose the provider,
-saved connection, and model. **Use saved API key** prepares the call on that connection.
-If a connection is missing, **Add an API key** opens the provider form on the desktop.
-Choose **Start Live** when you are ready to speak. You can interrupt a spoken reply.
+Open **Voice conversation** in the chat composer on desktop or a paired phone.
+Choose a saved voice connection and model, then start the call. Replies play
+automatically. Speak during playback to interrupt. The current chat handles
+tool requests and background work using its selected agent, workspace and
+approval settings. You can review approvals and follow the work in the chat
+while the microphone stays open. With a vision-capable voice model, you can
+also select a camera or screen for the call. Ending the call stops capture and
+playback. The transcript stays in the chat.
+
+On desktop, **Settings → Providers** groups **Duplex voice models** below
+**Text to Speech** and **Speech to Text**. Expand the section to choose a saved
+connection or add a provider key. **Use saved API key** opens Chat with the
+chosen model. The microphone turns on when you start the call.
+
+## Start a Live session
 
 1. Open Live on the desktop or a [paired phone](remote-access.md).
 2. Select an available connection and input mode. Enable only the inputs needed
@@ -93,7 +103,9 @@ and [Gemini Live API](https://ai.google.dev/gemini-api/docs/live).
 Qwen Audio 3.1 and 3.0 support voice conversation. Qwen Omni also accepts
 camera or screen frames. Qwen3.8 Omni requires a Beijing or Singapore
 workspace-specific connection. Earlier Omni models and Qwen Audio can also
-use the corresponding regional DashScope endpoint. [Qwen Omni WebSocket](https://www.alibabacloud.com/help/en/model-studio/omni-realtime-websocket-access)
+use the corresponding regional DashScope endpoint. The chat picker offers
+Qwen models with function calling. The older `qwen3-omni-flash-realtime-2025-09-15`
+remains available for observation through the Live model field. [Qwen Omni WebSocket](https://www.alibabacloud.com/help/en/model-studio/omni-realtime-websocket-access)
 and [Qwen Audio WebSocket](https://www.alibabacloud.com/help/en/model-studio/audio-realtime-websocket-access).
 
 ## Runtime contract

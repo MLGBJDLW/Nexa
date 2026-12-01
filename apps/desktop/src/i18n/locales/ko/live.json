@@ -1,4 +1,7 @@
 {
+  "startVoice": "음성 대화 시작",
+  "stopVoice": "음성 대화 종료",
+  "chatVoiceHint": "응답이 자동으로 재생됩니다. 말해서 응답을 중단하거나 채팅 에이전트에게 도구 사용과 작업 실행을 요청하세요.",
   "duplexModels": "양방향 음성 모델",
   "duplexProvider": "음성 제공업체",
   "savedConnection": "저장된 API 연결",

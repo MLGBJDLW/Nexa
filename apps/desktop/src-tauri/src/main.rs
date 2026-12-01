@@ -1347,6 +1347,7 @@ fn main() {
             commands::live_frame_cmd,
             async commands::live_audio_cmd(app, request),
             commands::truncate_live_playback_cmd,
+            commands::live_resolve_delegation_cmd,
             async commands::stop_live_cmd(app, session_id),
             async commands::summarize_live_cmd(app, session_id, connection_id, model_selection),
             async commands::list_live_records_cmd(state),

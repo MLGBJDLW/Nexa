@@ -28,6 +28,8 @@ import { ConnectionModelPicker } from '../models/ConnectionModelPicker';
 import type { TurnModelSelection } from '../models/modelChoices';
 import { readChatModelDraft, resolveChatModel, type ChatConnection as Connection, type ChatConversation as Conversation, type ChatModelRoute } from './remoteChatModel';
 import { RemoteVoiceInput } from './RemoteVoiceInput';
+import { ChatDuplexControl } from '../live/ChatDuplexControl';
+import type { LiveTransport } from '../live/liveTransport';
 import { useHoldToDictate, type DictationControls } from '../voice/useHoldToDictate';
 import { NativeDictationInput } from './NativeDictationInput';
 import { NativeError, nativeErrorDetail } from './nativeError';
@@ -93,6 +95,7 @@ interface Interaction {
 
 interface RemoteChatProps {
   client: RemoteChatClient;
+  liveTransport?: LiveTransport;
   initialDraft: string;
   onDraftConsumed: () => void;
   emptyState?: ReactNode;
@@ -103,7 +106,7 @@ export function RemoteChat(props: RemoteChatProps) {
   return <RemoteChatSession key={props.client.paired.manifest.serverId} {...props} />;
 }
 
-function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, mobile }: RemoteChatProps) {
+function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsumed, emptyState, mobile }: RemoteChatProps) {
   const { t, locale } = useTranslation();
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const speechGeneration = useRef(0);
@@ -231,6 +234,13 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
   const draftRef = useRef(draft); draftRef.current = draft;
   const voiceDraft = useRef<VoiceDraftSession | null>(null);
   const [dictating, setDictating] = useState(false);
+  const [duplexActive, setDuplexActive] = useState(false);
+  useEffect(() => {
+    if (!duplexActive || !client.nativeSpeech) return;
+    speechGeneration.current++;
+    setSpeakingId(null);
+    void client.nativeSpeech.stop().catch(() => {});
+  }, [client, duplexActive]);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [composerSettings, setComposerSettings] = useState<RemoteComposerSettings>(() => {
     const saved = client.approvalModeAvailable ? localStorage.getItem(`nexa.approval.${client.paired.manifest.serverId}`) : null;
@@ -256,6 +266,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
   }
   const [sending, setSending] = useState(false);
   const sendLock = useRef(false);
+  const voiceLaunch = useRef<{ conversationId: string; handle: Promise<{runId: string; conversationId: string} | undefined> } | null>(null);
   const [archived, setArchived] = useState<Conversation[]>([]);
   const [archivedCursor, setArchivedCursor] = useState<string | null>(null);
   const [tasksOpen, setTasksOpen] = useState(false);
@@ -296,7 +307,9 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
   const [timeline, setTimeline] = useState<RemoteTimelineItem[]>([]);
   const [timelineRunId, setTimelineRunId] = useState<string | null>(null);
   const [runUserId, setRunUserId] = useState<string | null>(null);
-  const [finalMessageId, setFinalMessageId] = useState<string | null>(null);
+  const [runFinalId, setRunFinalId] = useState<string | null>(null);
+  const finalMessageId = useMemo(() => runFinalId && messages.some(message => message.id === runFinalId)
+    ? runFinalId : null, [runFinalId, messages]);
   const markReplyRead = archivePreview ? undefined : mobile?.onReplyRead;
   // Replay may reparent the canonical answer under a timeline after the
   // final ID is known. Observe the currently mounted article in either layout.
@@ -358,7 +371,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
   const heldControls = useRef<DictationControls | null>(null);
   const hasDictation = client.nativeSpeech ? !!client.nativeSpeech.finish : client.voiceAvailable !== false;
   const holdHandlers = useHoldToDictate({
-    enabled: hasDictation && !sending && !dictating,
+    enabled: hasDictation && !sending && !dictating && !duplexActive,
     onStart: () => { heldControls.current = dictationControls.current; heldControls.current?.start(); },
     onFinish: () => { heldControls.current?.finish(); heldControls.current = null; },
     onCancel: () => { heldControls.current?.cancel(); heldControls.current = null; },
@@ -390,12 +403,17 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     attachments: DraftAttachment[];
     settings: RemoteComposerSettings;
   } | null>(null);
-  const readWhole = useCallback(async (message: ChatMessage, current: () => boolean = () => true) => {
-    const parts = [message.content];
-    let offset = remoteCharacterCount(message.content);
-    while (offset < message.totalChars) {
+  const readWhole = useCallback(async (message: ChatMessage | string, current: () => boolean = () => true) => {
+    if (!current() || selectedConversation.current !== conversationId) throw new Error('cancelled');
+    const messageId = typeof message === 'string' ? message : message.id;
+    const first = typeof message === 'string'
+      ? await client.rpc<{content: string; totalChars: number}>('chat.message', {conversationId, messageId, offset: 0})
+      : message;
+    const parts = [first.content];
+    let offset = remoteCharacterCount(first.content);
+    while (offset < first.totalChars) {
       if (!current() || selectedConversation.current !== conversationId) throw new Error('cancelled');
-      const page = await client.rpc<{content: string}>('chat.message', {conversationId, messageId: message.id, offset});
+      const page = await client.rpc<{content: string}>('chat.message', {conversationId, messageId, offset});
       const count = remoteCharacterCount(page.content);
       if (!count) throw new Error('incomplete_message');
       parts.push(page.content);
@@ -501,7 +519,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     let paint: ReturnType<typeof setTimeout> | null = null;
     const retired = new Set<string>();
     const terminal = new Set<string>();
-    setGeneration(undefined); setTimeline([]); setTimelineRunId(null); setRunUserId(null); setFinalMessageId(null); setRunStatus('');
+    setGeneration(undefined); setTimeline([]); setTimelineRunId(null); setRunUserId(null); setRunFinalId(null); setRunStatus('');
     setProgress(''); setRunning(false); setMessages([]); setPendingSteers([]); setDismissedFollowup('');
     setApprovals([]); setInteractions([]); setBeforeOrder(null);
     if (!conversationId) { setSyncingHistory(false); return; }
@@ -521,7 +539,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
       runGenerationScope = generationRouteReadyRef.current ? generationScopeRef.current : null;
       ordering._orderedRunId = id; ordering._lastEventSeq = 0; ordering._pendingRunEvents.clear();
       blocks.clear(); items.clear(); readNeeded = true;
-      setTimeline([]); setTimelineRunId(id); setRunUserId(null); setFinalMessageId(null); setProgress('');
+      setTimeline([]); setTimelineRunId(id); setRunUserId(null); setRunFinalId(null); setProgress('');
     };
     const updateStatus = (next: string, phase?: string) => {
       if (runId && terminal.has(runId) && !['completed', 'cancelled', 'failed', 'timed_out'].includes(next)) return;
@@ -548,8 +566,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
       }
       // Only the canonical message retires this run's live answer. Retry a missing
       // final on the live tail. A search page can end before that message.
-      if (finalId && result.messages.some(message => message.id === finalId)) setFinalMessageId(finalId);
-      else if (status === 'completed' && anchorOrder == null) readNeeded = true;
+      if (status === 'completed' && anchorOrder == null && !result.messages.some(message => message.id === finalId)) readNeeded = true;
     };
     if (archivePreview) {
       const readArchived = () => {
@@ -641,7 +658,10 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
         publish();
       }
       if (event.kind === 'done' || event.kind === 'error') {
-        if (typeof payload.assistantMessageId === 'string') finalId = payload.assistantMessageId;
+        if (typeof payload.assistantMessageId === 'string') {
+          finalId = payload.assistantMessageId;
+          setRunFinalId(finalId);
+        }
         const terminalStatus = String(payload.status || event.status || (event.kind === 'done' ? 'completed' : 'failed'));
         updateStatus(terminalStatus);
         readNeeded = true;
@@ -695,7 +715,10 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
           if (requestedRun !== page.run.id) { cursor = 0; highWater = undefined; }
           highWater ??= page.durableHighWater;
           setRunUserId(page.run.userMessageId ?? null);
-          if (page.run.finalMessageId) finalId = page.run.finalMessageId;
+          if (page.run.finalMessageId) {
+            finalId = page.run.finalMessageId;
+            setRunFinalId(finalId);
+          }
           updateStatus(page.run.status, page.run.phase);
           if (page.run.status === 'cancelled') setError('');
           else if (page.run.errorMessage) setError(page.run.errorMessage);
@@ -837,12 +860,52 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     } catch (error) { errorText(error); }
     finally { setManaging(false); }
   }
-  async function send(message = draft) {
+  async function ensureDuplexConversation(signal: AbortSignal, bind: (id: string) => void) {
+    signal.throwIfAborted();
+    if (!connectionId || archivePreview) throw new Error(t('live.selectConnection'));
+    if (conversationId) return conversationId;
+    if (sendLock.current) throw new Error(t('remote.runRunning'));
+    sendLock.current = true;
+    let allocated: Conversation | undefined;
+    try {
+      allocated = await client.rpc<Conversation>('chat.create', {connectionId, modelSelection, forDuplex: true});
+      signal.throwIfAborted();
+      if (projectView?.selectedId) await projectView.move(allocated.id, projectView.selectedId);
+      signal.throwIfAborted();
+      if (selectedConversation.current !== conversationId) throw new Error(t('remote.runCancelled'));
+      bind(allocated.id);
+      rememberCreated(allocated);
+      selectConversation(allocated.id, undefined, true);
+      return allocated.id;
+    } catch (error) {
+      if (allocated) await client.rpc('chat.discardEmpty', {conversationId: allocated.id}).catch(() => {});
+      throw error;
+    } finally {
+      sendLock.current = false;
+    }
+  }
+  async function steer(message: string, runId: string, fromDraft: boolean) {
+    const item = { id: crypto.randomUUID(), runId, message: message.trim() };
+    setPendingSteers(current => [...current, item]);
+    try {
+      await client.rpc('chat.steer', { conversationId, runId, message: item.message });
+      if (selectedConversation.current === conversationId) {
+        if (fromDraft) setDraft(current => current === message ? '' : current);
+        refreshRef.current();
+      }
+    } catch (error) {
+      setPendingSteers(current => current.filter(entry => entry.id !== item.id));
+      throw error;
+    }
+  }
+  async function send(message = draft, duplex?: AbortSignal) {
+    duplex?.throwIfAborted();
+    if (duplex && (!conversationId || archivePreview || running || !connectionId)) throw new Error(t(running ? 'remote.runRunning' : 'live.selectConnection'));
     if (sendLock.current || dictating || (!message.trim() && !attachments.length)) return;
     if (running && (!canSteer || !message.trim() || attachments.length)) return;
     if (!running && !connectionId) return;
     const sourceDraft = message;
-    if (mobile && !running) {
+    if (mobile && !running && !duplex) {
       const match = /^\/([\w-]+)(?:\s+([\s\S]*))?$/.exec(message.trim());
       const command = match && portableCommands.find(item => item.name === match[1]);
       if (command && match) {
@@ -856,18 +919,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     setError("");
     try {
       if (running && timelineRunId) {
-        const item = { id: crypto.randomUUID(), runId: timelineRunId, message: message.trim() };
-        setPendingSteers(current => [...current, item]);
-        try {
-          await client.rpc('chat.steer', { conversationId, runId: item.runId, message: item.message });
-          if (selectedConversation.current === conversationId) {
-            setDraft(current => current === message ? '' : current);
-            refreshRef.current();
-          }
-        } catch (error) {
-          setPendingSteers(current => current.filter(entry => entry.id !== item.id));
-          throw error;
-        }
+        await steer(message, timelineRunId, true);
         return;
       }
       let id = conversationId;
@@ -898,7 +950,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
         }
         pendingProjectMove.current = null;
       }
-      const previous = pendingSend.current;
+      const previous = duplex ? null : pendingSend.current;
       const request =
         previous &&
         previous.message === message &&
@@ -913,23 +965,31 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
               conversationId: id,
               connectionId,
               modelSelection,
-              attachments,
+              attachments: duplex ? [] : attachments,
               settings: composerSettings,
             };
-      pendingSend.current = request;
-      await client.rpc("chat.start", {
+      if (!duplex) pendingSend.current = request;
+      const encodedAttachments = await encodeDraftAttachments(request.attachments);
+      duplex?.throwIfAborted();
+      if (duplex && selectedConversation.current !== id) throw new Error(t('remote.runCancelled'));
+      const launch = await client.rpc<{ runId: string }>("chat.start", {
         conversationId: id,
         connectionId,
         message: request.message,
         idempotencyKey: request.id,
         modelSelection: request.modelSelection,
-        attachments: await encodeDraftAttachments(request.attachments),
+        attachments: encodedAttachments,
         ...request.settings,
       });
       if (modelDraft && id === conversationId && !modelDraft.modelSelection && readChatModelDraft(routeKey)?.connectionId === connectionId) {
         storeRoute(id, { ...modelDraft, submitted: true });
       }
       if (pendingSend.current === request) pendingSend.current = null;
+      if (selectedConversation.current === id) {
+        setSelectedHit(null); followOutput.current = true;
+        setRunning(true); refreshRef.current();
+      }
+      if (duplex) return { runId: launch.runId, conversationId: id };
       const active = draftOwner.current === owner;
       const parked = storedDrafts.current.get(owner);
       const currentFiles = active ? attachmentsRef.current : parked?.attachments ?? [];
@@ -944,17 +1004,67 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
         if (text || kept.length) storedDrafts.current.set(owner, {text, attachments: kept});
         else storedDrafts.current.delete(owner);
       }
-      if (selectedConversation.current === id) {
-        setSelectedHit(null); followOutput.current = true;
-        setRunning(true);
-        refreshRef.current();
-      }
     } catch (error) {
+      if (duplex) throw error;
       errorText(error);
     } finally {
       sendLock.current = false;
       setSending(false);
     }
+  }
+  const [voiceTurn, setVoiceTurn] = useState<{
+    runId: string; previousRunId: string | null; conversationId: string; signal: AbortSignal;
+    settle: (result: string | Promise<string>) => void;
+  } | null>(null);
+  useEffect(() => {
+    if (!voiceTurn || voiceTurn.signal.aborted || voiceTurn.conversationId !== conversationId) return;
+    if (voiceTurn.runId !== timelineRunId) {
+      if (timelineRunId && timelineRunId !== voiceTurn.previousRunId) voiceTurn.settle(t('remote.runCancelled'));
+      return;
+    }
+    if (runStatus === 'completed') {
+      if (runFinalId) {
+        const answer = messages.find(message => message.id === runFinalId) ?? runFinalId;
+        voiceTurn.settle(readWhole(answer, () => !voiceTurn.signal.aborted));
+      }
+    } else if (['cancelled', 'failed', 'timed_out', 'paused', 'awaiting_user_input'].includes(runStatus)) {
+      const label = runStatus === 'cancelled' ? 'remote.runCancelled' : runStatus === 'paused' ? 'remote.runPaused'
+        : runStatus === 'awaiting_user_input' ? 'remote.runWaitingInput' : 'remote.runFailed';
+      voiceTurn.settle(t(label));
+    }
+  }, [conversationId, timelineRunId, runStatus, runFinalId, messages, voiceTurn, readWhole, t]);
+  async function delegateVoice(prompt: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const pending = voiceLaunch.current;
+    if (running || pending?.conversationId === conversationId) {
+      const runId = pending?.conversationId === conversationId ? (await pending.handle)?.runId : timelineRunId;
+      signal.throwIfAborted();
+      if (selectedConversation.current !== conversationId || !runId || runStatus === 'cancelling' ||
+          !client.paired.manifest.capabilities?.includes('chat-steering-v1')) throw new Error(t('remote.runRunning'));
+      await steer(prompt, runId, false);
+      return t('chat.subagentInputQueued');
+    }
+    const current = {conversationId, handle: send(prompt, signal)};
+    voiceLaunch.current = current;
+    try {
+      const launch = await current.handle;
+      signal.throwIfAborted();
+      if (!launch?.runId || selectedConversation.current !== launch.conversationId) throw new Error(t('remote.runFailed'));
+      return await waitForVoiceTurn(launch, signal);
+    } finally {
+      if (voiceLaunch.current === current) voiceLaunch.current = null;
+    }
+  }
+  function waitForVoiceTurn(launch: {runId: string; conversationId: string}, signal: AbortSignal) {
+    return new Promise<string>((resolve, reject) => {
+      const finish = () => {
+        signal.removeEventListener('abort', abort);
+        setVoiceTurn(current => current?.runId === launch.runId ? null : current);
+      };
+      const abort = () => { finish(); reject(signal.reason); };
+      signal.addEventListener('abort', abort, {once: true});
+      setVoiceTurn({...launch, previousRunId: timelineRunId, signal, settle: result => { finish(); resolve(result); }});
+    });
   }
   async function act(method: string, params: unknown) {
     setError("");
@@ -1147,7 +1257,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
       <RemoteTranscript readWhole={readWhole} onRetry={running || sending || archivePreview || searchAnchor || !connectionId || !!draft || attachments.length ? undefined : text => void send(text)} onReuse={archivePreview || running ? undefined : text => { setDraft(current => [current,text].filter(Boolean).join('\n\n')); composerInput.current?.focus(); }} messages={messages} focusMessageId={searchAnchor?.messageId} timeline={searchAnchor || archivePreview ? [] : timeline}
         running={!archivePreview && !searchAnchor && running} finalMessageId={searchAnchor || archivePreview ? null : finalMessageId}
         runUserId={searchAnchor || archivePreview ? null : runUserId} runId={timelineRunId} answerRef={markReplyRead ? setRenderedReply : undefined}
-        more={more} speak={client.nativeSpeech ? speak : undefined} speakingId={speakingId} loadAttachment={loadAttachment}/>
+        more={more} speak={client.nativeSpeech && !duplexActive ? speak : undefined} speakingId={speakingId} loadAttachment={loadAttachment}/>
     </div>
   </>;
   const errorNotice = client.nativeSpeech ? <NativeError detail={error}/> : error;
@@ -1436,6 +1546,10 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
           }}><Slash size={14}/>{command.name}</button>)}
         </div>}
         {followups && <div className="remote-followups" data-testid="followup-suggestions" aria-label={t('chat.followupSuggestions')}>{followups.items.map(item => <button key={item.prompt} type="button" title={item.prompt} onClick={() => { setDraft(item.prompt); draftRef.current = item.prompt; followOutput.current = true; void send(item.prompt); }}>{item.label}<ArrowUp size={13}/></button>)}</div>}
+        {liveTransport && !archivePreview && client.paired.manifest.capabilities?.includes('chat-duplex-v1') &&
+          <ChatDuplexControl transport={liveTransport} conversationId={conversationId || null}
+            ensureConversation={ensureDuplexConversation} onDelegate={delegateVoice} disabled={dictating || sending}
+            onActiveChange={setDuplexActive} onFinish={id => { if (id === selectedConversation.current) refreshRef.current(); }}/>}
         <div className="flex min-w-0 items-start">
         <MarkdownDraftEditor {...(mobile ? {} : holdHandlers)} editorRef={composerInput} draftKey={conversationId}
           label={t("remote.message")}
@@ -1469,11 +1583,11 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
             </select>
           </label>}
           {mobile && <><button type="button" ref={optionsTrigger} className="mobile-icon-button native-plus" aria-controls="remote-composer-options" aria-expanded={optionsOpen} aria-label={client.composerOptionsAvailable === false ? t('remote.mobileFiles') : t('remote.addAttachments')} onClick={() => client.composerOptionsAvailable === false ? mobile.onFiles() : setOptionsOpen(value => !value)}>{client.composerOptionsAvailable === false ? <FolderOpen size={20}/> : <Plus size={20}/>}</button><button type="button" className="mobile-model-chip" onClick={() => client.modelPickerAvailable === false ? mobile.onConfigure() : setModelOpen(true)}>{modelSelection?.model || connections.find(item => item.id === connectionId)?.model || t('remote.model')}<ChevronDown size={13}/></button><span className="native-composer-spacer"/></>}
-          {client.nativeSpeech && <NativeDictationInput controls={dictationControls} key={conversationId} speech={client.nativeSpeech} disabled={sending} onBusy={setDictating} onEvent={event => {
+          {client.nativeSpeech && <NativeDictationInput controls={dictationControls} key={conversationId} speech={client.nativeSpeech} disabled={sending || duplexActive} onBusy={setDictating} onEvent={event => {
             const projected = applyVoiceDictationEvent(draftRef.current, voiceDraft.current, event);
             voiceDraft.current = projected.session; draftRef.current = projected.draft; setDraft(projected.draft);
           }}/>}
-          {!client.nativeSpeech && client.voiceAvailable !== false && <RemoteVoiceInput controls={dictationControls} key={conversationId} client={client} disabled={sending} onBusy={setDictating} onEvent={event => {
+          {!client.nativeSpeech && client.voiceAvailable !== false && <RemoteVoiceInput controls={dictationControls} key={conversationId} client={client} disabled={sending || duplexActive} onBusy={setDictating} onEvent={event => {
             const projected = applyVoiceDictationEvent(draftRef.current, voiceDraft.current, event);
             voiceDraft.current = projected.session; draftRef.current = projected.draft; setDraft(projected.draft);
           }} />}

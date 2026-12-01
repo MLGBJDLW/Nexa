@@ -1,4 +1,7 @@
 {
+  "startVoice": "Start voice chat",
+  "stopVoice": "End voice chat",
+  "chatVoiceHint": "Replies play automatically. Speak to interrupt or ask the chat agent to use tools and run tasks.",
   "duplexModels": "Duplex voice models",
   "duplexProvider": "Voice provider",
   "savedConnection": "Saved API connection",

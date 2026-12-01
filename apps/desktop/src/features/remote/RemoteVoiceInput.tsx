@@ -103,12 +103,13 @@ export function RemoteVoiceInput({ client, disabled, onEvent, onBusy, controls }
     try {
       const opened = await client.rpc<{ sessionId:string; sampleRate:number }>('voice.start', { requestId:id });
       if (generation.current !== mine) { void client.rpc('voice.cancel', { sessionId:id }).catch(() => {}); return; }
-      const delivery = new LiveAudioQueue(Math.round(opened.sampleRate / 10) * 2,
+      const packetFrames = Math.round(opened.sampleRate / 10);
+      const delivery = new LiveAudioQueue(packetFrames * 2,
         bytes => client.audio(id, encodeLiveAudio(bytes), 'voice.audio'),
         error => clear(error instanceof Error ? error.message : refs.current.t('remote.voiceInterrupted')), 16, () => client.recoverAudio());
       queue.current = delivery;
       if (!connected.current) delivery.pause();
-      await refs.current.recorder.startRecording({ targetSampleRate:opened.sampleRate, onPcmChunk:bytes => delivery.append(bytes),
+      await refs.current.recorder.startRecording({ targetSampleRate:opened.sampleRate, maxBatchFrames:packetFrames, onPcmChunk:bytes => delivery.append(bytes),
         onCaptureIssue:() => clear(refs.current.t('remote.voiceInterrupted')) });
       if (generation.current !== mine) return;
       ready.current = true;

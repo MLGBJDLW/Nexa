@@ -13,6 +13,7 @@ export const desktopLiveTransport: LiveTransport = {
   frame: (sessionId, mimeType, data) => invoke('live_frame_cmd', { sessionId, mimeType, data }),
   audio: (sessionId, data) => invoke('live_audio_cmd', data, { headers: { 'x-nexa-live-session': sessionId } }),
   truncatePlayback: (sessionId, position) => invoke('truncate_live_playback_cmd', { sessionId, ...position }),
+  resolveDelegation: (sessionId, id, result) => invoke('live_resolve_delegation_cmd', { sessionId, id, result }),
   stop: sessionId => invoke('stop_live_cmd', { sessionId }),
   summarize: (sessionId, connectionId, modelSelection) => invoke('summarize_live_cmd', { sessionId, connectionId, modelSelection }),
   list: () => invoke('list_live_records_cmd'),

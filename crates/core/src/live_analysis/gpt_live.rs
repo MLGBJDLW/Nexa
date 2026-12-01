@@ -1,7 +1,8 @@
 //! The OpenAI Live primary socket is a continuous audio stream without response
 //! items, VAD turn boundaries, or server-side playback truncation.
 use super::{
-    native, Input, LiveEventKind, LivePhase, NativeLiveConfig, Session, B64, MAX_ENTRY_CHARS,
+    native, Input, LiveEventKind, LiveOptions, LivePhase, NativeLiveConfig, Session, B64,
+    MAX_ENTRY_CHARS,
 };
 use base64::Engine;
 use native::{receive, send};
@@ -46,7 +47,7 @@ impl Captions {
 pub(super) async fn run(
     session: &Session,
     config: &NativeLiveConfig,
-    purpose: &str,
+    options: &LiveOptions,
     mut socket: native::Socket,
     mut input: mpsc::Receiver<Input>,
 ) -> Result<(), String> {
@@ -54,7 +55,7 @@ pub(super) async fn run(
         "type":"session.start",
         "session":{
             "model":config.model,
-            "instructions":format!("Have a spoken conversation in the user's language. You have no tools or delegated backend. User's focus: {purpose}"),
+            "instructions":format!("Have a spoken conversation in the user's language. {} User's focus: {}", if options.chat_tools { super::delegation::INSTRUCTIONS } else { "" }, options.purpose),
             "audio":{"format":{"type":"audio/pcm","rate":24000},"output":{"voice":"marin"}},
             "delegation":{"type":"client"}
         }
@@ -62,6 +63,10 @@ pub(super) async fn run(
     let mut ready = false;
     let mut closing = false;
     let mut captions = Captions::default();
+    let mut delegations = super::delegation::Delegations::default();
+    let mut user_revision: u64 = 0;
+    let mut delegated_revision = 0;
+    let mut last_user_end_ms: Option<u64> = None;
     let mut playback_id = String::from("live-audio-0");
     let mut playback_epoch = 0u64;
     let setup_deadline = tokio::time::sleep(Duration::from_secs(10));
@@ -90,12 +95,32 @@ pub(super) async fn run(
                     }
                     "session.input_transcript.delta" | "session.output_transcript.delta" if ready => {
                         let role = if value["type"] == "session.input_transcript.delta" { "user" } else { "assistant" };
-                        if let Some(text) = value["delta"].as_str() { captions.append(session, role, text); }
+                        if let Some(text) = value["delta"].as_str() {
+                            captions.append(session, role, text);
+                            if role == "user" && !text.trim().is_empty() {
+                                user_revision += 1;
+                                last_user_end_ms = value["end_ms"].as_u64();
+                            }
+                        }
                     }
-                    "session.delegation.created" if ready && !closing => {
+                    "session.delegation.created" if ready && !closing && value.pointer("/delegation/target").and_then(Value::as_str) == Some("client") => {
                         if let Some(id) = value.pointer("/delegation/id").and_then(Value::as_str) {
-                            send(&mut socket, json!({"type":"session.instructions.append","delegation_id":id,
-                                "content":"There are no backend tools available in this voice conversation. Tell the caller when their request needs unavailable tools."})).await?;
+                            if delegations.has_seen(id) { continue; }
+                            let after_request = value["offset_ms"].as_u64().zip(last_user_end_ms)
+                                .is_some_and(|(offset, end)| end > offset);
+                            let prompt = session.snapshot().entries.into_iter().rev().find(|entry| entry.role == "user");
+                            let outcome = if !options.chat_tools {
+                                Err("This voice session has no chat agent attached.".to_string())
+                            } else if let Some(entry) = prompt.filter(|_| user_revision != delegated_revision && !after_request) {
+                                let result = delegations.request(session, id, &entry.text);
+                                if result.is_ok() { delegated_revision = user_revision; }
+                                result
+                            } else {
+                                Err("No matching user transcript reached the chat agent. Ask the caller to repeat the request.".into())
+                            };
+                            if let Err(error) = outcome {
+                                send(&mut socket, json!({"type":"session.instructions.append","delegation_id":id,"content":error})).await?;
+                            }
                         }
                     }
                     "session.closed" => { captions.finish(session); return Ok(()); }
@@ -104,6 +129,15 @@ pub(super) async fn run(
                 }
             }
             command = input.recv(), if ready && !closing => match command {
+                Some(Input::DelegationResult { id, result }) if session.finish_delegation(&id) => {
+                    // Live accepts at most 500 tokens per context append. A UTF-8 byte
+                    // bound also covers non-Latin speech without a model-specific tokenizer.
+                    let content = if result.len() <= 480 { result } else {
+                        let end = result.floor_char_boundary(420);
+                        format!("{}… (Full result in chat.)", &result[..end])
+                    };
+                    send(&mut socket, json!({"type":"session.commentary.append","delegation_id":id,"content":content})).await?;
+                }
                 Some(Input::Audio(pcm)) => send(&mut socket, json!({"type":"session.input_audio.append","audio":B64.encode(&pcm)})).await?,
                 Some(Input::Truncate { item_id, .. }) if item_id == playback_id => {
                     // The device flushed its buffer. Later audio continues as a new

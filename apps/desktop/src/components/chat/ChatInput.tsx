@@ -1,7 +1,7 @@
 import { useImageEditor } from './ImageEditContext';
 import { DraftImage } from './DraftImage';
 import { blobFromBase64, DraftAttachment, encodeDraftAttachments } from '../../lib/draftAttachments';
-import { useState, useRef, useCallback, useEffect, useMemo, type ReactNode } from "react";
+import { useState, useRef, useCallback, useEffect, useMemo, useImperativeHandle, type Ref, type ReactNode } from "react";
 import {
   NexaPopover,
   NexaPopoverAnchor,
@@ -87,6 +87,7 @@ export interface ChatInputSendOptions {
 }
 
 interface ChatInputProps {
+  voiceSendRef?: Ref<(prompt: string) => Promise<boolean>>;
   onSend: (
     message: string,
     attachments?: ImageAttachment[],
@@ -350,6 +351,20 @@ function persistChatInputDraft(draftKey: string, draft: ChatDraftState) {
   scheduleDraftFlush();
 }
 
+function conversationDraftKey(conversationId?: string | null, projectId?: string | null) {
+  return conversationId ?? (projectId ? `${NEW_CONVERSATION_DRAFT_KEY}:${projectId}` : NEW_CONVERSATION_DRAFT_KEY);
+}
+
+export function promoteVoiceChatDraft(projectId: string | null, conversationId: string) {
+  const key = conversationDraftKey(null, projectId);
+  const draft = readChatInputDraft(key);
+  if (!draft.value && !draft.attachments.length && !draft.activeSlashCommandId) return;
+  // Transfer ownership before clearing the old draft so attached files stay usable.
+  attachmentsByDraft.delete(key);
+  persistChatInputDraft(conversationId, draft);
+  persistChatInputDraft(key, { value: '', attachments: [], activeSlashCommandId: null });
+}
+
 function normalizeInputHistory(inputHistory: readonly string[]): string[] {
   const normalized: string[] = [];
   for (const item of inputHistory) {
@@ -376,6 +391,7 @@ function isCaretAtInputHistoryBoundary(
 }
 
 export function ChatInput({
+  voiceSendRef,
   onSend,
   onStop,
   onResume,
@@ -407,9 +423,7 @@ export function ChatInput({
   const [studio,setStudio] = useWorkspaceStudio(projectId);
   const [reviewDisclosure,setReviewDisclosure] = useState(false);
   const shouldReduceMotion = useReducedMotion();
-  const draftKey = conversationId ?? (projectId
-    ? `${NEW_CONVERSATION_DRAFT_KEY}:${projectId}`
-    : NEW_CONVERSATION_DRAFT_KEY);
+  const draftKey = conversationDraftKey(conversationId, projectId);
 
   const [value, setValue] = useState(() => readChatInputDraft(draftKey).value);
   const [dismissedFollowupKey, setDismissedFollowupKey] = useState<string | null>(null);
@@ -1045,6 +1059,51 @@ export function ChatInput({
     setCaretPosition(0);
   }, [activeSlashCommandId, attachments, draftKey, resetInputHistoryNavigation, value]);
 
+  const optionsForSend = useCallback((outgoingMessage: string, slashResolution: ReturnType<typeof resolveSlashCommandMessage>): ChatInputSendOptions => {
+    const planModeArtifact: ArtifactPayload | null = effectivePlanModeEnabled
+      ? {
+          kind: "executionMode",
+          mode: "plan",
+          source: "toggle",
+        }
+      : null;
+    const executionMode = slashResolution?.executionMode ?? (effectivePlanModeEnabled ? "plan" : undefined);
+    const slashArtifact = slashResolution
+      ? {
+          ...slashResolution.artifact,
+          ...(slashResolution.message !== outgoingMessage
+            ? { [LLM_CONTEXT_CONTENT_ARTIFACT_KEY]: slashResolution.message }
+            : {}),
+        }
+      : null;
+    const baseUserArtifacts = slashArtifact ?? planModeArtifact;
+    const activeGoal = !slashResolution && activeGoalContext?.status === "active"
+      ? activeGoalContext
+      : null;
+    const goalContextContent = activeGoal
+      ? buildGoalContinuationLlmContext(activeGoal, outgoingMessage)
+      : null;
+    const userArtifacts = activeGoal && goalContextContent
+      ? mergeGoalContextArtifact(baseUserArtifacts, activeGoal, goalContextContent)
+      : baseUserArtifacts;
+    return {
+      skillIds: slashResolution?.skillIds,
+      userArtifacts: reviewDisclosure && agentRuntime === 'api' ? { ...userArtifacts, reviewNextDisclosure: true } : userArtifacts,
+      executionMode,
+      powerMode: nativeAgent ? 'standard' : powerMode,
+      collaborationMode: agentRuntime === 'api' ? collaborationMode : 'direct',
+      moaPreset,
+      orchestrationProfile: nativeAgent ? 'balanced' : orchestrationProfile,
+      customOrchestration: !nativeAgent && orchestrationProfile === "custom" ? customOrchestration : null,
+      visionTurnOverride,
+    };
+  }, [effectivePlanModeEnabled, activeGoalContext, agentRuntime, nativeAgent, reviewDisclosure, powerMode, collaborationMode, moaPreset, orchestrationProfile, customOrchestration, visionTurnOverride]);
+  useImperativeHandle(voiceSendRef, () => async prompt => {
+    const accepted = await onSend(prompt, undefined, optionsForSend(prompt, null));
+    if (accepted) setReviewDisclosure(false);
+    return accepted;
+  }, [onSend, optionsForSend]);
+
   const handleSend = useCallback(async (suggestion?: string) => {
     if (suggestion && (value.length > 0 || attachments.length > 0 || isStreaming)) return;
     if (inputLocked || sendInFlightRef.current) return;
@@ -1127,44 +1186,8 @@ export function ChatInput({
     const outgoingMessage = slashResolution && !slashResolution.localAction
       ? (slashResolution.displayMessage || trimmed || slashResolution.message)
       : (slashResolution?.message || trimmed);
-    const planModeArtifact: ArtifactPayload | null = effectivePlanModeEnabled
-      ? {
-          kind: "executionMode",
-          mode: "plan",
-          source: "toggle",
-        }
-      : null;
-    const executionMode = slashResolution?.executionMode ?? (effectivePlanModeEnabled ? "plan" : undefined);
-    const slashArtifact = slashResolution
-      ? {
-          ...slashResolution.artifact,
-          ...(slashResolution.message !== outgoingMessage
-            ? { [LLM_CONTEXT_CONTENT_ARTIFACT_KEY]: slashResolution.message }
-            : {}),
-        }
-      : null;
-    const baseUserArtifacts = slashArtifact ?? planModeArtifact;
-    const activeGoal = !slashResolution && activeGoalContext?.status === "active"
-      ? activeGoalContext
-      : null;
-    const goalContextContent = activeGoal
-      ? buildGoalContinuationLlmContext(activeGoal, outgoingMessage)
-      : null;
-    const userArtifacts = activeGoal && goalContextContent
-      ? mergeGoalContextArtifact(baseUserArtifacts, activeGoal, goalContextContent)
-      : baseUserArtifacts;
-    const sendOptions: ChatInputSendOptions = {
-      skillIds: slashResolution?.skillIds,
-      userArtifacts: reviewDisclosure && agentRuntime === 'api' ? { ...userArtifacts, reviewNextDisclosure: true } : userArtifacts,
-      executionMode,
-      powerMode: nativeAgent ? 'standard' : powerMode,
-      collaborationMode: agentRuntime === 'api' ? collaborationMode : 'direct',
-      moaPreset,
-      orchestrationProfile: nativeAgent ? 'balanced' : orchestrationProfile,
-      customOrchestration: !nativeAgent && orchestrationProfile === "custom" ? customOrchestration : null,
-      visionTurnOverride,
-    };
-    if (executionMode === "plan") {
+    const sendOptions = optionsForSend(outgoingMessage, slashResolution);
+    if (sendOptions.executionMode === "plan") {
       setPlanMode(true);
     }
     sendInFlightRef.current = true;
@@ -1188,7 +1211,7 @@ export function ChatInput({
       sendInFlightRef.current = false;
       setSendPending(false);
     }
-  }, [draftKey, activeGoalContext, activeSlashCommand, agentRuntime, allSlashOptions, attachments, clearDraft, reviewDisclosure, collaborationMode, customOrchestration, effectivePlanModeEnabled, followupSuggestions, historyFork, inputLocked, isStreaming, moaPreset, nativeAgent, onCompact, onResume, onSend, orchestrationProfile, persistDraft, powerMode, resumeTask, runComposerAction, sendLocked, setPlanMode, slashOptions, t, value, visionTurnOverride]);
+  }, [draftKey, optionsForSend, activeSlashCommand, allSlashOptions, attachments, clearDraft, followupSuggestions, historyFork, inputLocked, isStreaming, nativeAgent, onCompact, onResume, onSend, persistDraft, resumeTask, runComposerAction, sendLocked, setPlanMode, slashOptions, t, value]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {

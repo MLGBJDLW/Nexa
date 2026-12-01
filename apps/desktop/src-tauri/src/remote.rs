@@ -594,6 +594,7 @@ impl RemoteHost for DesktopHost {
             "chat-archive-search-v1".into(),
             "chat-delete-archived-v1".into(),
             "chat-steering-v1".into(),
+            "chat-duplex-v1".into(),
         ]
     }
     async fn execute(&self, owner: &str, command: RemoteCommand) -> Result<Value, String> {
@@ -783,15 +784,23 @@ impl RemoteHost for DesktopHost {
             ArchiveConversation { conversation_id } => state.db_executor.write(move |db| { db.require_remote_conversation(&conversation_id)?; db.archive_conversations_batch(&[conversation_id]).map(|count| json!(count)) }).await.map(|r| r.value).map_err(|e| e.to_string()),
             DeleteArchivedConversation { conversation_id } => state.db_executor.write(move |db| { db.require_remote_conversation(&conversation_id)?; db.delete_archived_conversations_batch(&[conversation_id]).map(|count| json!(count)) }).await.map(|r| r.value).map_err(|e| e.to_string()),
             DeleteConversation { conversation_id } => state.db_executor.write(move |db| { db.require_remote_conversation(&conversation_id)?; db.delete_conversations_batch(&[conversation_id]).map(|count| json!(count)) }).await.map(|r| r.value).map_err(|e| e.to_string()),
-            CreateConversation { connection_id, model_selection } => state.db_executor.write(move |db| {
-                let saved = db.get_agent_config(&connection_id)?;
-                let config = match model_selection {
-                    Some(input) => serde_json::from_value::<nexa_core::conversation::TurnModelSelection>(input)?.apply(&saved)?,
-                    None => saved,
-                };
-                let conversation = db.create_routed_conversation(&config.provider, &config.id, &(&config).into())?;
-                Ok(json!({"id":conversation.id,"title":conversation.title,"model":conversation.model,"provider":conversation.provider,"agentConfigId":conversation.agent_config_id,"modelSelection":conversation.model_selection}))
-            }).await.map(|result| result.value).map_err(|e| e.to_string()),
+            DiscardEmptyConversation { conversation_id } => {
+                let owner = owner.to_owned();
+                state.db_executor.write(move |db| db.discard_empty_duplex_conversation(&owner, &conversation_id))
+                    .await.map(|r| json!(r.value)).map_err(|e| e.to_string())
+            }
+            CreateConversation { connection_id, model_selection, for_duplex } => {
+                let owner = owner.to_owned();
+                state.db_executor.write(move |db| {
+                    let saved = db.get_agent_config(&connection_id)?;
+                    let config = match model_selection {
+                        Some(input) => serde_json::from_value::<nexa_core::conversation::TurnModelSelection>(input)?.apply(&saved)?,
+                        None => saved,
+                    };
+                    let conversation = db.create_remote_routed_conversation(&config.provider, &config.id, &(&config).into(), for_duplex.then_some(owner.as_str()))?;
+                    Ok(json!({"id":conversation.id,"title":conversation.title,"model":conversation.model,"provider":conversation.provider,"agentConfigId":conversation.agent_config_id,"modelSelection":conversation.model_selection}))
+                }).await.map(|result| result.value).map_err(|e| e.to_string())
+            }
             StartTurn { conversation_id, connection_id, message, idempotency_key, model_selection, attachments, execution_mode, power_mode, collaboration_mode, vision_turn_override } => {
                 let request = serde_json::from_value(json!({
                     "conversationId":conversation_id,"agentConfigId":connection_id,
@@ -856,6 +865,7 @@ impl RemoteHost for DesktopHost {
                 Ok(Value::Null)
             }
             LiveStop { session_id } => value(live::stop(app, owner, &session_id).await?),
+            LiveResolveDelegation { session_id, id, result } => value(app.state::<LiveState>().manager.resolve_delegation(owner, &session_id, id, result)?),
             LiveTruncatePlayback { session_id, item_id, content_index, audio_end_ms, playback_overrun } => {
                 app.state::<LiveState>().manager.playback_cutoff(owner, &session_id, item_id, content_index, audio_end_ms, playback_overrun)?;
                 Ok(Value::Null)

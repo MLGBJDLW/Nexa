@@ -1,3 +1,8 @@
+import { ChatDuplexControl, type ChatVoiceDelegate } from '../features/live/ChatDuplexControl';
+import { desktopLiveTransport } from '../features/live/desktopLiveTransport';
+import { chatVoiceResult } from '../features/live/chatVoiceResult';
+import { promoteVoiceChatDraft } from '../components/chat/ChatInput';
+import type { DuplexSelection } from '../features/live/DuplexModelSetup';
 import { ImageEditProvider } from '../components/chat/ImageEditContext';
 import { useConversationSchedules } from "../lib/useConversationSchedules";
 import { isTextToSpeechConfigured } from '../lib/autoSpeech';
@@ -82,6 +87,7 @@ interface CompactionUiState {
 }
 
 interface ChatRouteState {
+  duplex?: DuplexSelection;
   evidenceContext?: import('../types/evidence').EvidenceCard;
   initialMessage?: string;
   systemPrompt?: string;
@@ -605,6 +611,7 @@ export function ChatPage() {
     interactionStore.replaceRequests(null, requests);
   }, []);
 
+  const [duplexActive, setDuplexActive] = useState(false);
   const [autoSpeechSaving, setAutoSpeechSaving] = useState(false);
   const { state: speechPlaybackState, speakMessage, stop: stopSpeech } = useSpeechPlayback();
   const finalSpeechCandidateRef = useRef<{ conversationId: string; text: string } | null>(null);
@@ -613,7 +620,11 @@ export function ChatPage() {
     phase: 'streaming' | 'settled';
     existingAssistantIds: Set<string>;
   } | null>(null);
-  const autoSpeechEnabled = appConfig?.textToSpeech?.autoSpeakFinalAnswers === true;
+  const autoSpeechEnabled = !duplexActive && appConfig?.textToSpeech?.autoSpeakFinalAnswers === true;
+  const autoVoiceOn = duplexActive || autoSpeechEnabled;
+  useEffect(() => {
+    if (duplexActive) stopSpeech();
+  }, [duplexActive, stopSpeech]);
   useEffect(() => {
     if (speechPlaybackState.status === 'error'
       && speechPlaybackState.inputLimit
@@ -751,9 +762,11 @@ export function ChatPage() {
     () => readGraphAgentContext(),
   );
   const [planModeEnabled, setPlanModeEnabled] = useState(false);
+  const promotedVoiceDraft = useRef<string | null>(null);
 
   useEffect(() => {
-    setPlanModeEnabled(false);
+    if (!chat.activeId || promotedVoiceDraft.current !== chat.activeId) setPlanModeEnabled(false);
+    promotedVoiceDraft.current = null;
   }, [chat.activeId]);
 
   useEffect(() => {
@@ -894,6 +907,32 @@ export function ChatPage() {
     toast.success(t('chat.decisionTraySupplementSaved'));
     return true;
   }, [activeInteraction, chat.reloadMessages, handleChatSend, t]);
+
+  const voiceSendRef = useRef<((prompt: string) => Promise<boolean>) | null>(null);
+  const voiceLaunchQueue = useRef<Promise<void>>(Promise.resolve());
+  const delegateVoiceTask = useCallback<ChatVoiceDelegate>(async (prompt, signal) => {
+    const id = chat.activeId;
+    if (!id || chat.activeConversation?.archivedAt) throw new Error(t('common.retry'));
+    // Serialize only the launch handshake. Later requests can steer a working
+    // agent as soon as its run ID is known, even while the first result is pending.
+    const launch = voiceLaunchQueue.current.then(async () => {
+      signal.throwIfAborted();
+      const before = streamStore.getStream(id);
+      const beforeRunId = before?.isStreaming ? before.turnHandle?.runId ?? before.taskRun?.id : null;
+      const accepted = await voiceSendRef.current?.(prompt);
+      if (!accepted) throw new Error(t('common.retry'));
+      if (activeInteraction) return { acknowledgement: 'The message was added to the pending interaction in this chat.' };
+      const state = streamStore.getStream(id);
+      const runId = state?.turnHandle?.runId ?? state?.taskRun?.id;
+      if (!runId) throw new Error('Chat task could not be identified');
+      if (runId === beforeRunId) return { acknowledgement: 'The running chat task received this update.' };
+      return { runId };
+    });
+    voiceLaunchQueue.current = launch.then(() => {}, () => {});
+    const result = await launch;
+    signal.throwIfAborted();
+    return result.acknowledgement ?? chatVoiceResult(id, result.runId!, signal);
+  }, [chat.activeId, chat.activeConversation?.archivedAt, activeInteraction, t]);
 
   const handleApprovePlan = useCallback(
     (planMarkdown: string, sourceMessageId: string) => {
@@ -1911,19 +1950,19 @@ export function ChatPage() {
                         type="button"
                         data-testid="chat-auto-tts-toggle"
                         onClick={() => void toggleAutoSpeech()}
-                        disabled={!appConfig?.textToSpeech || autoSpeechSaving}
-                        aria-pressed={autoSpeechEnabled}
+                        disabled={duplexActive || !appConfig?.textToSpeech || autoSpeechSaving}
+                        aria-pressed={autoVoiceOn}
                         className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-md border transition-colors disabled:pointer-events-none disabled:opacity-40 ${
-                          autoSpeechEnabled
+                          autoVoiceOn
                             ? 'border-accent/35 bg-accent/10 text-accent hover:bg-accent/15'
                             : 'border-border/50 bg-surface-2/70 text-text-tertiary hover:bg-surface-3 hover:text-text-primary'
                         }`}
-                        title={autoSpeechEnabled ? t('chat.autoTtsOn') : t('chat.autoTtsOff')}
-                        aria-label={autoSpeechEnabled ? t('chat.autoTtsOn') : t('chat.autoTtsOff')}
+                        title={autoVoiceOn ? t('chat.autoTtsOn') : t('chat.autoTtsOff')}
+                        aria-label={autoVoiceOn ? t('chat.autoTtsOn') : t('chat.autoTtsOff')}
                       >
                         {autoSpeechSaving
                           ? <Loader2 size={16} className="animate-spin" />
-                          : autoSpeechEnabled
+                          : autoVoiceOn
                             ? <Volume2 size={16} />
                             : <VolumeX size={16} />}
                       </button>
@@ -2139,7 +2178,17 @@ export function ChatPage() {
             >
               {!chat.activeId && initialProjectId && !routeState?.startConversation && <ProjectConversationStart projectId={initialProjectId} />}
               <LiveExternalAgentProgress livePreviewId={chat.livePreviewId} active={chat.isStreaming} />
+              <ChatDuplexControl transport={desktopLiveTransport} conversationId={chat.activeId} requestedDuplex={routeState?.duplex}
+                onConfigure={protocol => navigate(`/settings?tab=providers&duplex=${protocol}`, { state: { duplexChatId: chat.activeId } })}
+                onDelegate={delegateVoiceTask} ensureConversation={(signal, bind) => chat.ensureVoiceConversation(signal, id => {
+                  promoteVoiceChatDraft(initialProjectId, id);
+                  promotedVoiceDraft.current = id;
+                  bind(id);
+                })}
+                onFinish={conversationId => { void chat.reloadMessages({ conversationId }); }}
+                disabled={chat.loadingConfig || chat.loadingMsgs || !chat.agentConfig} onActiveChange={setDuplexActive}/>
               <ChatInput
+              voiceSendRef={voiceSendRef}
               agentRuntime={selectedAgentConfig && findProviderPreset(selectedAgentConfig)?.runtime === 'acp' ? 'acp' : manualCompactionAvailable ? 'api' : 'subscription'}
               onSend={handleComposerSend}
               onStop={chat.stop}

@@ -715,6 +715,19 @@ test('audio worklet keeps every sample through a main-thread stall and resumes a
   assert.ok(processor.port.messages.filter(({ message }) => message.type === 'pcm').length > delivered.length);
 });
 
+test('live capture delivers a stalled renderer backlog in transport-sized PCM batches', () => {
+  const VoicePcmProcessor = loadVoicePcmProcessor();
+  const processor = new VoicePcmProcessor({ processorOptions: {
+    targetSampleRate: 16_000, chunkFrames: 320, maxBatchFrames: 1600,
+  } });
+  processor.process([[new Float32Array(48_001)]]);
+  while (processor.pendingChunks.length) processor.port.onmessage({ data: { type: 'ack' } });
+  const sizes = processor.port.messages.filter(({ message }) => message.type === 'pcm')
+    .map(({ message }) => message.buffer.byteLength);
+  assert.equal(sizes.reduce((sum, bytes) => sum + bytes, 0), 32_000);
+  assert.ok(Math.max(...sizes) <= 3200, `Expected 100 ms packets, received ${Math.max(...sizes)} bytes`);
+});
+
 test('audio worklet safely stops a stalled renderer and drains its bounded contiguous prefix', () => {
   const VoicePcmProcessor = loadVoicePcmProcessor();
   const processor = new VoicePcmProcessor({ processorOptions: {

@@ -284,7 +284,7 @@ export function MobileApp() {
           </nav>
           <RemotePreviewProvider client={client}>
           {tab === 'screen' ? <div className="mx-auto w-full max-w-4xl p-3"><RemoteScreen client={client} onClose={() => setTab('chat')}/></div> : tab === 'chat' ? (
-            <RemoteChat client={client} initialDraft={draft} onDraftConsumed={draftConsumed} />
+            <RemoteChat client={client} liveTransport={liveTransport ?? undefined} initialDraft={draft} onDraftConsumed={draftConsumed} />
           ) : (
             liveTransport && (
               <LiveWorkspace

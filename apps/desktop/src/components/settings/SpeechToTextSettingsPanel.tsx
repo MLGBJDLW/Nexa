@@ -1,7 +1,8 @@
 import { SettingsRow } from './SettingsRow';
+import { SpeechSettingsHeader } from './SpeechSettingsHeader';
 import { useMemo, useState } from 'react';
 import { NexaSelect } from '../ui/overlay';
-import { ChevronDown, Cloud, Eye, EyeOff, Laptop, Mic2, RefreshCw, Save } from 'lucide-react';
+import { Cloud, Eye, EyeOff, Laptop, Mic2, RefreshCw, Save } from 'lucide-react';
 
 import { useTranslation } from '../../i18n';
 import { ProviderIcon } from '../../lib/providerIcons';
@@ -136,56 +137,43 @@ export function SpeechToTextSettingsPanel({
 
   return (
     <div className="rounded-lg border border-border bg-surface-2" data-testid="speech-to-text-settings-panel">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((value) => !value)}
-        className="flex w-full items-center gap-3 p-3 text-left transition-colors hover:bg-surface-3/40"
-      >
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
-          <Mic2 size={18} />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-semibold text-text-primary">{t('settings.speechToText')}</h3>
-            <Badge variant="default" className={configured
-              ? 'border-success/20 bg-success/10 text-success'
-              : 'border-warning/25 bg-warning/10 text-warning'}>
-              {!scopeActive
-                ? t('settings.speechProviderNotActive')
-                : configured
-                  ? t('settings.configured')
-                  : (isSherpa ? t('settings.sttNeedsLocalFiles') : t('settings.needsApiKey'))}
-            </Badge>
-            <Badge variant="default" className="gap-1 text-[10px]">
-              {runsOnDevice ? <Laptop size={10} /> : <Cloud size={10} />}
-              {runsOnDevice ? t('settings.speechRuntimeLocal') : t('settings.speechRuntimeCloud')}
-            </Badge>
-            <Badge variant="default" className={isWhisper && localRuntimeReady === true
-              ? 'border-success/20 bg-success/10 text-success'
-              : isWhisper && localRuntimeReady === false
-                ? 'border-danger/20 bg-danger/10 text-danger'
-                : 'border-border/70 bg-surface-1 text-text-tertiary'}>
-              {isWhisper
-                ? localRuntimeReady === true
-                  ? t('settings.runtimeReady')
-                  : localRuntimeReady === false
-                    ? t('settings.runtimeNotReady')
-                    : t('settings.runtimeChecking')
-                : t('settings.runtimeUnverified')}
-            </Badge>
-            <Badge variant="default" className={deliversLiveInterim
-              ? 'border-accent/25 bg-accent/10 text-accent'
-              : 'border-border/70 bg-surface-1 text-text-tertiary'}>
-              {deliversLiveInterim
-                ? t('settings.sttDeliveryLive')
-                : t('settings.sttDeliveryFinalOnly')}
-            </Badge>
-          </div>
-          <p className="mt-0.5 truncate text-xs text-text-tertiary">{activePreset.name} · {config.model}</p>
-        </div>
-        <ChevronDown size={16} className={`shrink-0 text-text-tertiary transition-transform ${expanded ? 'rotate-180' : ''}`} />
-      </button>
+      <SpeechSettingsHeader icon={<Mic2 size={18} />} title={t('settings.speechToText')}
+        summary={`${activePreset.name} · ${config.model}`}
+        expanded={expanded} onToggle={() => setExpanded((value) => !value)}>
+        <Badge variant="default" className={configured
+          ? 'border-success/20 bg-success/10 text-success'
+          : 'border-warning/25 bg-warning/10 text-warning'}>
+          {!scopeActive
+            ? t('settings.speechProviderNotActive')
+            : configured
+              ? t('settings.configured')
+              : (isSherpa ? t('settings.sttNeedsLocalFiles') : t('settings.needsApiKey'))}
+        </Badge>
+        <Badge variant="default" className="gap-1 text-[10px]">
+          {runsOnDevice ? <Laptop size={10} /> : <Cloud size={10} />}
+          {runsOnDevice ? t('settings.speechRuntimeLocal') : t('settings.speechRuntimeCloud')}
+        </Badge>
+        <Badge variant="default" className={isWhisper && localRuntimeReady === true
+          ? 'border-success/20 bg-success/10 text-success'
+          : isWhisper && localRuntimeReady === false
+            ? 'border-danger/20 bg-danger/10 text-danger'
+            : 'border-border/70 bg-surface-1 text-text-tertiary'}>
+          {isWhisper
+            ? localRuntimeReady === true
+              ? t('settings.runtimeReady')
+              : localRuntimeReady === false
+                ? t('settings.runtimeNotReady')
+                : t('settings.runtimeChecking')
+            : t('settings.runtimeUnverified')}
+        </Badge>
+        <Badge variant="default" className={deliversLiveInterim
+          ? 'border-accent/25 bg-accent/10 text-accent'
+          : 'border-border/70 bg-surface-1 text-text-tertiary'}>
+          {deliversLiveInterim
+            ? t('settings.sttDeliveryLive')
+            : t('settings.sttDeliveryFinalOnly')}
+        </Badge>
+      </SpeechSettingsHeader>
 
       {expanded && (
         <div className="border-t border-border px-4 py-4">

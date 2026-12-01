@@ -1,10 +1,12 @@
 //! Live observation sessions. Raw audio/video are ephemeral; observations are bounded.
 
+mod delegation;
 mod gpt_live;
 mod incremental;
 mod native;
 mod protocol;
 mod records;
+pub use delegation::LiveDelegation;
 pub use records::LiveRecord;
 
 use crate::llm::{CompletionRequest, LlmProvider};
@@ -82,8 +84,12 @@ pub struct LiveMetrics {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
     #[serde(default)]
     pub voice_conversation: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_delegations: Vec<LiveDelegation>,
     pub id: String,
     pub mode: LiveMode,
     pub model: String,
@@ -108,6 +114,9 @@ pub struct LiveEvent {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum LiveEventKind {
+    Delegations {
+        pending: Vec<LiveDelegation>,
+    },
     #[serde(rename_all = "camelCase")]
     OutputAudio {
         item_id: String,
@@ -145,7 +154,9 @@ pub enum LiveRoute {
 }
 
 pub struct LiveOptions {
+    pub conversation_id: Option<String>,
     pub voice_conversation: bool,
+    pub chat_tools: bool,
     pub purpose: String,
     pub interval: Duration,
     pub transcription_sample_rate: u32,
@@ -153,7 +164,9 @@ pub struct LiveOptions {
 impl Default for LiveOptions {
     fn default() -> Self {
         Self {
+            conversation_id: None,
             voice_conversation: false,
+            chat_tools: false,
             purpose: String::new(),
             interval: Duration::from_secs(2),
             transcription_sample_rate: 24_000,
@@ -169,6 +182,10 @@ struct Frame {
 }
 enum Input {
     Audio(Vec<u8>),
+    DelegationResult {
+        id: String,
+        result: String,
+    },
     Truncate {
         item_id: String,
         content_index: u32,
@@ -318,6 +335,9 @@ impl LiveSessionManager {
         if options.voice_conversation && matches!(&route, LiveRoute::Incremental { .. }) {
             return Err("Voice conversation requires a native Live protocol".into());
         }
+        if options.chat_tools && !options.voice_conversation {
+            return Err("Chat tools require a duplex conversation".into());
+        }
         if !matches!(options.transcription_sample_rate, 16_000 | 24_000) {
             return Err("Unsupported Live transcription sample rate".into());
         }
@@ -375,7 +395,9 @@ impl LiveSessionManager {
         let (frames, frame_rx) = watch::channel(None);
         let (events, _) = broadcast::channel(64);
         let snapshot = LiveSnapshot {
+            conversation_id: options.conversation_id.clone(),
             voice_conversation: options.voice_conversation,
+            pending_delegations: Vec::new(),
             id: uuid::Uuid::new_v4().to_string(),
             mode,
             model,

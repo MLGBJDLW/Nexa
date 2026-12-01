@@ -33,11 +33,11 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
         base_url: None,
     };
     assert_eq!(
-        openai.setup("Observe", false)["session"]["audio"]["input"]["format"]["rate"],
+        openai.setup("Observe", false, false)["session"]["audio"]["input"]["format"]["rate"],
         24000
     );
     assert!(!openai
-        .setup("Observe", false)
+        .setup("Observe", false, false)
         .to_string()
         .contains("private-test-key"));
     assert!(openai
@@ -57,14 +57,16 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
         base_url: None,
     };
     assert_eq!(google.protocol.default_model(), "gemini-3.8-live");
-    assert!(google.setup("Observe", false)["setup"]["generationConfig"]
-        .get("thinkingConfig")
-        .is_none());
+    assert!(
+        google.setup("Observe", false, false)["setup"]["generationConfig"]
+            .get("thinkingConfig")
+            .is_none()
+    );
     assert_eq!(
-        google.setup("Observe", false)["setup"]["generationConfig"]["responseModalities"],
+        google.setup("Observe", false, false)["setup"]["generationConfig"]["responseModalities"],
         json!(["AUDIO"])
     );
-    assert!(google.setup("Observe", false)["setup"]
+    assert!(google.setup("Observe", false, false)["setup"]
         .get("outputAudioTranscription")
         .is_some());
     assert_eq!(
@@ -80,7 +82,7 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
         base_url: Some("wss://workspace.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime".into()),
     };
     assert_eq!(
-        qwen.setup("Observe", false)["session"]["modalities"],
+        qwen.setup("Observe", false, false)["session"]["modalities"],
         json!(["text"])
     );
     assert!(qwen
@@ -88,7 +90,18 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
         .unwrap()
         .headers()
         .contains_key("Authorization"));
-    let voice = qwen.setup("Converse", true);
+    let voice = qwen.setup("Converse", true, false);
+    assert!(voice["session"].get("tools").is_none());
+    let tools = qwen.setup("Converse", true, true);
+    assert_eq!(
+        tools["session"]["tools"][0]["function"]["name"],
+        delegation::TOOL
+    );
+    let google_tools = google.setup("Converse", true, true);
+    assert_eq!(
+        google_tools["setup"]["tools"][0]["functionDeclarations"][0]["behavior"],
+        "NON_BLOCKING"
+    );
     assert_eq!(voice["session"]["modalities"], json!(["text", "audio"]));
     assert_eq!(voice["session"]["turn_detection"]["type"], "server_vad");
     assert_eq!(
@@ -253,6 +266,16 @@ async fn gpt_live_primary_socket_keeps_audio_duplex_and_drains_before_stop() {
                 .await
                 .unwrap();
         }
+        tx.send(message(
+            json!({"type":"session.delegation.created","delegation":{"id":"d1","target":"client"}}),
+        ))
+        .await
+        .unwrap();
+        let result = events.next().await.unwrap();
+        assert_eq!(
+            result,
+            json!({"type":"session.commentary.append","delegation_id":"d1","content":"Job paused."})
+        );
         assert_eq!(events.next().await.unwrap()["type"], "session.close");
         for event in [
             json!({"type":"session.output_transcript.delta","delta":"Listening."}),
@@ -271,6 +294,7 @@ async fn gpt_live_primary_socket_keeps_audio_duplex_and_drains_before_stop() {
             },
             LiveOptions {
                 voice_conversation: true,
+                chat_tools: true,
                 ..Default::default()
             },
         )
@@ -304,6 +328,33 @@ async fn gpt_live_primary_socket_keeps_audio_duplex_and_drains_before_stop() {
     })
     .await
     .unwrap();
+    until(|| {
+        !manager
+            .snapshot("phone", &started.id)
+            .unwrap()
+            .pending_delegations
+            .is_empty()
+    })
+    .await;
+    let pending = manager
+        .snapshot("phone", &started.id)
+        .unwrap()
+        .pending_delegations;
+    assert_eq!(pending[0].prompt, "Wait");
+    assert!(manager
+        .resolve_delegation("other", &started.id, "d1".into(), "Wrong caller".into())
+        .is_err());
+    manager
+        .resolve_delegation("phone", &started.id, "d1".into(), "Job paused.".into())
+        .unwrap();
+    until(|| {
+        manager
+            .snapshot("phone", &started.id)
+            .unwrap()
+            .pending_delegations
+            .is_empty()
+    })
+    .await;
     let stopped = manager.stop("phone", &started.id).await.unwrap();
     assert_eq!(stopped.phase, LivePhase::Stopped);
     assert!(stopped
@@ -318,6 +369,126 @@ async fn gpt_live_primary_socket_keeps_audio_duplex_and_drains_before_stop() {
         .unwrap()
         .contains("BQAGAA=="));
     peer.await.unwrap();
+}
+
+#[tokio::test]
+async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
+    use tokio_tungstenite::tungstenite::Message;
+    for protocol in [
+        NativeLiveProtocol::OpenAiRealtime,
+        NativeLiveProtocol::QwenRealtime,
+        NativeLiveProtocol::GeminiLive,
+    ] {
+        let gemini = protocol == NativeLiveProtocol::GeminiLive;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (client, server) = tokio::join!(
+            tokio_tungstenite::connect_async(format!("ws://{address}")),
+            async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await }
+        );
+        let (mut tx, rx) = server.unwrap().split();
+        let peer = tokio::spawn(async move {
+            let packet = |v: Value| Message::Text(v.to_string().into());
+            let mut rx =
+                rx.map(|v| serde_json::from_str::<Value>(v.unwrap().to_text().unwrap()).unwrap());
+            if protocol == NativeLiveProtocol::QwenRealtime {
+                tx.send(packet(json!({"type":"session.created"})))
+                    .await
+                    .unwrap();
+            }
+            let setup = rx.next().await.unwrap();
+            let declaration = match protocol {
+                NativeLiveProtocol::OpenAiRealtime => &setup["session"]["tools"][0],
+                NativeLiveProtocol::QwenRealtime => &setup["session"]["tools"][0]["function"],
+                NativeLiveProtocol::GeminiLive => {
+                    &setup["setup"]["tools"][0]["functionDeclarations"][0]
+                }
+            };
+            assert_eq!(declaration["name"], delegation::TOOL);
+            tx.send(packet(if gemini {
+                json!({"setupComplete":{}})
+            } else {
+                json!({"type":"session.updated"})
+            }))
+            .await
+            .unwrap();
+            let request = if gemini {
+                json!({"toolCall":{"functionCalls":[{"id":"call-1","name":"ask_nexa","args":{"prompt":"Run the job"}}]}})
+            } else {
+                tx.send(packet(
+                    json!({"type":"response.created","response":{"id":"r"}}),
+                ))
+                .await
+                .unwrap();
+                json!({"type":"response.function_call_arguments.done","call_id":"call-1","name":"ask_nexa","arguments":"{\"prompt\":\"Run the job\"}"})
+            };
+            tx.send(packet(request.clone())).await.unwrap();
+            tx.send(packet(request)).await.unwrap();
+            if !gemini {
+                tx.send(packet(
+                    json!({"type":"response.done","response":{"id":"r","status":"completed"}}),
+                ))
+                .await
+                .unwrap();
+            }
+            assert_eq!(rx.next().await.unwrap(), protocol::audio(protocol, &[0, 0]));
+            let result = rx.next().await.unwrap();
+            if gemini {
+                let reply = &result["toolResponse"]["functionResponses"][0];
+                assert_eq!(reply["id"], "call-1");
+                assert_eq!(reply["response"]["result"], "The job started.");
+                assert_eq!(reply["scheduling"], "WHEN_IDLE");
+            } else {
+                assert_eq!(
+                    result["item"],
+                    json!({"type":"function_call_output","call_id":"call-1","output":json!({"result":"The job started."}).to_string()})
+                );
+                assert_eq!(rx.next().await.unwrap()["type"], "response.create");
+            }
+        });
+        let manager = LiveSessionManager::default();
+        let opened = manager
+            .start(
+                "desktop",
+                LiveRoute::NativeSocket {
+                    config: NativeLiveConfig {
+                        protocol,
+                        api_key: "test".into(),
+                        model: protocol.default_model().into(),
+                        base_url: None,
+                    },
+                    socket: Box::new(client.unwrap().0),
+                },
+                LiveOptions {
+                    voice_conversation: true,
+                    chat_tools: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        until(|| {
+            manager
+                .snapshot("desktop", &opened.id)
+                .unwrap()
+                .pending_delegations
+                .len()
+                == 1
+        })
+        .await;
+        manager.audio("desktop", &opened.id, vec![0, 0]).unwrap();
+        manager
+            .resolve_delegation(
+                "desktop",
+                &opened.id,
+                "call-1".into(),
+                "The job started.".into(),
+            )
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), peer)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -627,6 +798,8 @@ async fn live_records_preserve_summary_and_enforce_device_ownership() {
     let db = crate::db::Database::open_memory().unwrap();
     let record = LiveRecord {
         snapshot: LiveSnapshot {
+            pending_delegations: vec![],
+            conversation_id: None,
             voice_conversation: false,
             id: "record".into(),
             mode: LiveMode::Incremental,
@@ -1069,4 +1242,92 @@ async fn slow_observer_consumes_latest_frame_and_speech_without_a_backlog() {
         manager.stop("owner", &session.id).await.unwrap().phase,
         LivePhase::Stopped
     );
+}
+
+#[test]
+fn duplex_transcript_survives_disconnect_and_repeated_stop_in_the_bound_chat() {
+    use crate::{conversation::CreateConversationInput, db::Database};
+    use rusqlite::params;
+    let db = Database::open_memory().unwrap();
+    let input = CreateConversationInput {
+        provider: "openai".into(),
+        model: "test".into(),
+        system_prompt: None,
+        collection_context: None,
+        project_id: None,
+        persona_id: None,
+    };
+    let chat = db.create_conversation(&input).unwrap().id;
+    let other = db.create_conversation(&input).unwrap().id;
+    let entry = |id: &str, role: &str, text: &str, complete| LiveEntry {
+        id: id.into(),
+        role: role.into(),
+        text: text.into(),
+        complete,
+        at_ms: 125,
+    };
+    let mut snapshot = LiveSnapshot {
+        conversation_id: Some(chat.clone()),
+        voice_conversation: true,
+        id: "call-one".into(),
+        mode: LiveMode::OpenAiRealtime,
+        model: "test".into(),
+        phase: LivePhase::Listening,
+        sample_rate: 24000,
+        started_at: chrono::Utc::now().to_rfc3339(),
+        sequence: 1,
+        entries: vec![
+            entry("u1", "user", "Hello", true),
+            entry("a1", "assistant", "He", false),
+        ],
+        metrics: Default::default(),
+        pending_delegations: vec![],
+        error: None,
+    };
+    db.save_duplex_transcript("phone", &snapshot).unwrap();
+    snapshot.entries[1].text = "Hello back".into();
+    snapshot.entries[1].complete = true;
+    db.save_duplex_transcript("phone", &snapshot).unwrap();
+    snapshot.entries.remove(0); // Earlier turns can fall out of the Live window.
+    snapshot.entries.extend([
+        entry("u2", "user", "Still here?", true),
+        entry("a2", "assistant", "Yes", false), // Provider disconnected mid-reply.
+        entry("n1", "notice", "Network disconnected", true),
+    ]);
+    snapshot.phase = LivePhase::Error;
+    let mut record = LiveRecord {
+        snapshot,
+        summary: None,
+    };
+    db.save_live_record("phone", &record).unwrap();
+    db.save_live_record("phone", &record).unwrap();
+    let messages = db.get_messages(&chat).unwrap();
+    assert_eq!(
+        messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>(),
+        ["Hello", "Hello back", "Still here?", "Yes"]
+    );
+    assert_eq!(
+        db.conversation_timeline_page(&chat, None, None, None, None)
+            .unwrap()
+            .messages
+            .len(),
+        4
+    );
+    assert!(db.get_messages(&other).unwrap().is_empty());
+    assert!(db.list_live_records("desktop").unwrap().is_empty());
+    db.conn()
+        .execute(
+            "UPDATE conversations SET parent_conversation_id=?1 WHERE id=?2",
+            params![chat, other],
+        )
+        .unwrap();
+    record.snapshot.conversation_id = Some(other.clone());
+    record.snapshot.id = "call-two".into();
+    assert!(db.save_live_record("phone", &record).is_err());
+    record.snapshot.voice_conversation = false;
+    assert!(db.save_live_record("desktop", &record).is_err());
+    assert!(db.get_messages(&other).unwrap().is_empty());
 }
