@@ -204,7 +204,8 @@ fn apply_privacy(
         .metadata
         .insert("redaction_enabled".into(), config.enabled.to_string());
     if config.enabled {
-        parsed.title = privacy::redact_content(&parsed.title, &config.redact_patterns);
+        let redactor = privacy::ContentRedactor::new(&config.redact_patterns);
+        parsed.title = redactor.redact(&parsed.title);
         parsed.metadata.retain(|key, value| {
             // Preserve operational identities/counts; everything else is source
             // display metadata, including frontmatter and parser warning text.
@@ -229,27 +230,27 @@ fn apply_privacy(
                     | "ocr_source"
                     | "media_analysis"
             ) {
-                if privacy::redact_content(key, &config.redact_patterns) != *key {
+                if redactor.redact(key) != *key {
                     return false;
                 }
-                *value = privacy::redact_content(value, &config.redact_patterns);
+                *value = redactor.redact(value);
             }
             true
         });
         for chunk in &mut parsed.chunks {
-            let content = privacy::redact_content(&chunk.content, &config.redact_patterns);
+            let content = redactor.redact(&chunk.content);
             if content != chunk.content {
                 // Original byte counts cannot trim an altered redacted prefix.
                 chunk.overlap_start = 0;
                 chunk.content = content;
             }
             if let Some(heading) = &mut chunk.heading_context {
-                *heading = privacy::redact_content(heading, &config.redact_patterns);
+                *heading = redactor.redact(heading);
             }
-            privacy::redact_locator(&mut chunk.locator, &config.redact_patterns);
+            privacy::redact_locator(&mut chunk.locator, &redactor);
         }
         crate::visual_document::redact_visual_artifacts(&mut parsed.visual_artifacts, |value| {
-            privacy::redact_content(value, &config.redact_patterns)
+            redactor.redact(value)
         });
     }
     Ok(())
@@ -549,7 +550,12 @@ fn scan_source_inner(
     )?;
 
     // Collect all files recursively, sorted for deterministic order.
-    let files = walk_directory(root)?;
+    let subtree_patterns = all_excludes
+        .iter()
+        .filter(|glob| glob.ends_with("/**"))
+        .cloned()
+        .collect::<Vec<_>>();
+    let files = walk_directory(root, &build_glob_set(&subtree_patterns)?)?;
     let total_files = files.len();
 
     // Emit initial progress.
@@ -568,9 +574,11 @@ fn scan_source_inner(
     // to avoid N individual database lookups during scanning.
     let existing_docs = db.get_document_paths_for_source(source_id)?;
 
-    // Collect new and updated documents for batched database operations.
+    // Commit parsed content throughout the scan so a large tree does not stay resident.
     let mut new_docs: Vec<ParsedDocument> = Vec::new();
     let mut update_docs: Vec<(String, ParsedDocument)> = Vec::new(); // (doc_id, parsed)
+
+    let mut pending_bytes = 0usize;
 
     // Progress throttle: emit every 10 files.
     let progress_interval: usize = 10;
@@ -707,14 +715,14 @@ fn scan_source_inner(
             Ok(FileClassification::New(parsed)) => {
                 // File succeeded — clear any previous error record.
                 let _ = db.clear_scan_error(source_id, &file_path_str);
+                pending_bytes = pending_bytes.saturating_add(scan_document_bytes(&parsed));
                 new_docs.push(parsed);
-                result.files_added += 1;
             }
             Ok(FileClassification::Changed(doc_id, parsed)) => {
                 // File succeeded — clear any previous error record.
                 let _ = db.clear_scan_error(source_id, &file_path_str);
+                pending_bytes = pending_bytes.saturating_add(scan_document_bytes(&parsed));
                 update_docs.push((doc_id, parsed));
-                result.files_updated += 1;
             }
             Ok(FileClassification::Unchanged) => {
                 let _ = db.clear_scan_error(source_id, &file_path_str);
@@ -729,22 +737,12 @@ fn scan_source_inner(
                 result.files_failed += 1;
             }
         }
+        if new_docs.len() + update_docs.len() >= 64 || pending_bytes >= 8 * 1024 * 1024 {
+            flush_scan_documents(db, source_id, &mut new_docs, &mut update_docs, &mut result)?;
+            pending_bytes = 0;
+        }
     }
-
-    // Batch-insert all new documents in a single transaction.
-    if !new_docs.is_empty() {
-        debug!("Batch-inserting {} new documents", new_docs.len());
-        let counts = commit_new_documents(db, source_id, &new_docs)?;
-        result.files_skipped += counts.unchanged;
-        result.files_added = counts.inserted;
-        result.files_updated += counts.updated;
-    }
-
-    // Batch-update all changed documents in a single transaction.
-    if !update_docs.is_empty() {
-        debug!("Batch-updating {} changed documents", update_docs.len());
-        batch_update_documents(db, &update_docs)?;
-    }
+    flush_scan_documents(db, source_id, &mut new_docs, &mut update_docs, &mut result)?;
 
     // Exclusion changes also apply to files already removed from the live index.
     let scope_paths = db.knowledge_scope_paths(source_id)?;
@@ -847,6 +845,37 @@ fn scan_source_inner(
 
     db.record_source_scan(&result)?;
     Ok(result)
+}
+
+/// Estimate the working set without allocating or serializing the document.
+fn scan_document_bytes(doc: &ParsedDocument) -> usize {
+    let content_bytes = doc
+        .chunks
+        .iter()
+        .map(|chunk| chunk.content.len())
+        .sum::<usize>();
+    content_bytes.max(usize::try_from(doc.file_size).unwrap_or(usize::MAX))
+}
+
+fn flush_scan_documents(
+    db: &Database,
+    source_id: &str,
+    new_docs: &mut Vec<ParsedDocument>,
+    updates: &mut Vec<(String, ParsedDocument)>,
+    result: &mut IngestResult,
+) -> Result<(), CoreError> {
+    if !new_docs.is_empty() {
+        let counts = commit_new_documents(db, source_id, new_docs)?;
+        result.files_added += counts.inserted;
+        result.files_updated += counts.updated;
+        result.files_skipped += counts.unchanged;
+        new_docs.clear();
+    }
+    if !updates.is_empty() {
+        result.files_updated += batch_update_documents(db, updates)?;
+        updates.clear();
+    }
+    Ok(())
 }
 
 /// Generate embeddings for all un-embedded chunks belonging to a source.
@@ -1855,28 +1884,30 @@ pub fn relative_source_path(root: &Path, path: &Path) -> Option<String> {
 }
 
 /// Recursively walk a directory, collecting all file paths (sorted).
-fn walk_directory(root: &Path) -> Result<Vec<PathBuf>, CoreError> {
+fn walk_directory(root: &Path, excluded_subtrees: &GlobSet) -> Result<Vec<PathBuf>, CoreError> {
     let mut files = Vec::new();
-    walk_recursive(root, &mut files)?;
-    files.sort();
-    Ok(files)
-}
-
-fn walk_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), CoreError> {
-    let entries = fs::read_dir(dir)?;
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        if entry.file_type()?.is_symlink() {
-            continue;
-        }
-        if path.is_dir() {
-            walk_recursive(&path, files)?;
-        } else if path.is_file() {
-            files.push(path);
+    let mut directories = vec![root.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let path = entry.path();
+            if kind.is_dir() {
+                let relative = path.strip_prefix(root).expect("descendant of scan root");
+                // Only patterns ending in /** cover the entire subtree. A bare
+                // directory name can match a file without excluding its children.
+                let mut subtree = relative.to_string_lossy().replace('\\', "/");
+                subtree.push('/');
+                if !excluded_subtrees.is_match(&subtree) {
+                    directories.push(path);
+                }
+            } else if kind.is_file() {
+                files.push(path);
+            }
         }
     }
-    Ok(())
+    files.sort();
+    Ok(files)
 }
 
 // ---------------------------------------------------------------------------
@@ -1889,6 +1920,27 @@ mod tests {
     use crate::sources::CreateSourceInput;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn scan_prunes_only_completely_excluded_subtrees() {
+        let root = TempDir::new().unwrap();
+        for directory in [
+            "node_modules",
+            "src/node_modules",
+            "src/target",
+            "src/targeted",
+        ] {
+            let path = root.path().join(directory);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("keep.txt"), "text").unwrap();
+        }
+        let excluded =
+            build_glob_set(&["**/node_modules/**".into(), "src/target/**".into()]).unwrap();
+        assert_eq!(
+            walk_directory(root.path(), &excluded).unwrap(),
+            [root.path().join("src/targeted/keep.txt")]
+        );
+    }
 
     #[test]
     fn image_ocr_failure_is_not_cached_as_complete_extraction() {
