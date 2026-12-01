@@ -1,4 +1,4 @@
-//! WebSearchTool — native no-key public web search.
+//! Web search planning, account-aware fallback, and result ranking.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures::{stream::FuturesUnordered, StreamExt};
-use reqwest::header::{ACCEPT, RETRY_AFTER};
 use tokio::sync::OnceCell;
 
 use crate::app_settings::{
@@ -84,16 +83,14 @@ enum SearchPlanItem {
     Custom(WebSearchCustomProviderConfig),
 }
 
-#[derive(Clone)]
-struct SearchPlanEntry {
+struct SearchPlanEntry<'a> {
     index: usize,
-    item: SearchPlanItem,
-    engine: SearchEngine,
+    item: &'a SearchPlanItem,
     runtime_key: ProviderRuntimeKey,
 }
 
-struct ProviderAttemptResult {
-    entry: SearchPlanEntry,
+struct ProviderAttemptResult<'a> {
+    entry: SearchPlanEntry<'a>,
     time_range_applied: bool,
     time_range_ignored: bool,
     outcome: ProviderAttemptOutcome,
@@ -137,7 +134,7 @@ impl ProviderRuntimeKey {
 
     fn custom(provider: &WebSearchCustomProviderConfig) -> Self {
         Self {
-            engine: engine_for_custom_provider(provider),
+            engine: SearchEngine::from(provider.preset),
             scope: ProviderRuntimeScope::Custom {
                 id: provider.id.clone(),
                 preset: provider.preset,
@@ -410,17 +407,6 @@ fn runtime_config_from_app_config(config: &WebSearchConfig) -> SearchRuntimeConf
     }
 }
 
-fn engine_for_custom_provider(provider: &WebSearchCustomProviderConfig) -> SearchEngine {
-    match provider.preset {
-        WebSearchCustomProviderPreset::Deepseek => SearchEngine::Deepseek,
-        WebSearchCustomProviderPreset::Brave => SearchEngine::Brave,
-        WebSearchCustomProviderPreset::Tavily => SearchEngine::Tavily,
-        WebSearchCustomProviderPreset::AnySearch => SearchEngine::AnySearch,
-        WebSearchCustomProviderPreset::SerpApiGoogle => SearchEngine::SerpApiGoogle,
-        WebSearchCustomProviderPreset::Searxng => SearchEngine::Searxng,
-    }
-}
-
 fn cache_key_for_runtime(request: &SearchRequest, runtime: &SearchRuntimeConfig) -> String {
     let engines = request
         .engines
@@ -481,10 +467,14 @@ fn build_provider_plan(
     }
 }
 
-fn engine_for_plan_item(plan_item: &SearchPlanItem) -> SearchEngine {
-    match plan_item {
-        SearchPlanItem::Native(engine) => *engine,
-        SearchPlanItem::Custom(provider) => engine_for_custom_provider(provider),
+fn provider_for_plan_item(
+    item: &SearchPlanItem,
+) -> Box<dyn crate::web_search::SearchProvider + '_> {
+    match item {
+        SearchPlanItem::Native(engine) => provider_for_engine(*engine),
+        SearchPlanItem::Custom(account) => {
+            crate::web_search::providers::configured_provider(account)
+        }
     }
 }
 
@@ -771,13 +761,12 @@ fn record_provider_failure(
 }
 
 fn run_info_for_success(
-    engine: SearchEngine,
     key: &ProviderRuntimeKey,
     latency_ms: u128,
     result_count: usize,
 ) -> SearchProviderRunInfo {
     SearchProviderRunInfo {
-        engine,
+        engine: key.engine,
         health: record_provider_success(key),
         skipped: false,
         latency_ms: Some(latency_ms),
@@ -788,14 +777,13 @@ fn run_info_for_success(
 }
 
 fn run_info_for_failure(
-    engine: SearchEngine,
     key: &ProviderRuntimeKey,
     latency_ms: u128,
     failure: &SearchProviderFailure,
 ) -> SearchProviderRunInfo {
     let (health, next_retry_seconds) = record_provider_failure(key, failure);
     SearchProviderRunInfo {
-        engine,
+        engine: key.engine,
         health,
         skipped: false,
         latency_ms: Some(latency_ms),
@@ -901,487 +889,23 @@ fn build_search_client(
         .map_err(|e| CoreError::Internal(format!("Failed to build web search client: {e}")))
 }
 
-fn search_clients() -> Result<(reqwest::Client, reqwest::Client), CoreError> {
-    static CLIENTS: OnceLock<(reqwest::Client, reqwest::Client)> = OnceLock::new();
+struct SearchClients {
+    html: reqwest::Client,
+    api: reqwest::Client,
+    redirect_probe: reqwest::Client,
+}
+
+fn search_clients() -> Result<&'static SearchClients, CoreError> {
+    static CLIENTS: OnceLock<SearchClients> = OnceLock::new();
     if let Some(clients) = CLIENTS.get() {
-        return Ok(clients.clone());
+        return Ok(clients);
     }
-    let clients = (
-        build_search_client(reqwest::redirect::Policy::limited(3))?,
-        build_search_client(reqwest::redirect::Policy::none())?,
-    );
-    // Failed initialization is retryable; concurrent first callers share the
-    // winner's pools. No API credentials or cookies are stored on either client.
-    Ok(CLIENTS.get_or_init(|| clients).clone())
-}
-
-fn custom_provider_failure(
-    provider: &WebSearchCustomProviderConfig,
-    code: impl Into<String>,
-    message: impl Into<String>,
-) -> SearchProviderFailure {
-    SearchProviderFailure::new(engine_for_custom_provider(provider), code, message)
-}
-
-fn retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
-    headers
-        .get(RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
-}
-
-async fn fetch_custom_json(
-    provider: &WebSearchCustomProviderConfig,
-    request_builder: reqwest::RequestBuilder,
-) -> Result<serde_json::Value, SearchProviderFailure> {
-    let response = request_builder.send().await.map_err(|e| {
-        custom_provider_failure(
-            provider,
-            "request_failed",
-            format!("{} request failed: {e}", provider.name),
-        )
-    })?;
-    let status = response.status();
-    let retry_after = retry_after_secs(response.headers());
-    if status.as_u16() == 401 || status.as_u16() == 403 {
-        return Err(custom_provider_failure(
-            provider,
-            "auth_failed",
-            format!(
-                "{} returned HTTP {status}; check the configured API key or endpoint",
-                provider.name
-            ),
-        ));
-    }
-    if status.as_u16() == 429 {
-        return Err(custom_provider_failure(
-            provider,
-            "rate_limited",
-            format!("{} returned HTTP {status}", provider.name),
-        )
-        .with_retry_after(retry_after));
-    }
-    if !status.is_success() {
-        return Err(custom_provider_failure(
-            provider,
-            "http_status",
-            format!("{} returned HTTP {status}", provider.name),
-        ));
-    }
-    response.json::<serde_json::Value>().await.map_err(|e| {
-        custom_provider_failure(
-            provider,
-            "body_read_failed",
-            format!("{} response JSON could not be read: {e}", provider.name),
-        )
-    })
-}
-
-fn value_string(value: &serde_json::Value, key: &str) -> String {
-    value
-        .get(key)
-        .and_then(|value| value.as_str())
-        .unwrap_or_default()
-        .trim()
-        .to_string()
-}
-
-fn first_value_string(value: &serde_json::Value, keys: &[&str]) -> String {
-    keys.iter()
-        .map(|key| value_string(value, key))
-        .find(|value| !value.is_empty())
-        .unwrap_or_default()
-}
-
-fn custom_result_item(
-    provider: &WebSearchCustomProviderConfig,
-    rank: usize,
-    title: String,
-    url: String,
-    snippet: String,
-) -> Option<SearchResultItem> {
-    let url_info = crate::web_search::providers::public_url_info(&url)?;
-    Some(SearchResultItem {
-        rank: 0,
-        title: if title.trim().is_empty() {
-            url_info.source.clone()
-        } else {
-            crate::web_search::providers::normalize_space(&title)
-        },
-        url: url_info.url,
-        display_url: url_info.display_url,
-        snippet: crate::web_search::providers::normalize_space(&snippet),
-        source: url_info.source,
-        engine: engine_for_custom_provider(provider),
-        provider_rank: rank,
-        resolved: true,
-        confidence: "high".to_string(),
-    })
-}
-
-fn language_code(language: SearchLanguage) -> &'static str {
-    match language {
-        SearchLanguage::Zh => "zh",
-        SearchLanguage::En | SearchLanguage::Auto => "en",
-    }
-}
-
-fn country_code(region: SearchRegion) -> &'static str {
-    match region {
-        SearchRegion::MainlandCn => "cn",
-        SearchRegion::Global | SearchRegion::Auto => "us",
-    }
-}
-
-fn time_range_for_serpapi(time_range: crate::web_search::TimeRange) -> Option<&'static str> {
-    match time_range {
-        crate::web_search::TimeRange::Day => Some("qdr:d"),
-        crate::web_search::TimeRange::Week => Some("qdr:w"),
-        crate::web_search::TimeRange::Month => Some("qdr:m"),
-        crate::web_search::TimeRange::Year => Some("qdr:y"),
-        crate::web_search::TimeRange::Any => None,
-    }
-}
-
-fn time_range_for_brave(time_range: crate::web_search::TimeRange) -> Option<&'static str> {
-    match time_range {
-        crate::web_search::TimeRange::Day => Some("pd"),
-        crate::web_search::TimeRange::Week => Some("pw"),
-        crate::web_search::TimeRange::Month => Some("pm"),
-        crate::web_search::TimeRange::Year => Some("py"),
-        crate::web_search::TimeRange::Any => None,
-    }
-}
-
-fn time_range_for_tavily(time_range: crate::web_search::TimeRange) -> Option<&'static str> {
-    match time_range {
-        crate::web_search::TimeRange::Day => Some("day"),
-        crate::web_search::TimeRange::Week => Some("week"),
-        crate::web_search::TimeRange::Month => Some("month"),
-        crate::web_search::TimeRange::Year => Some("year"),
-        crate::web_search::TimeRange::Any => None,
-    }
-}
-
-fn time_range_for_anysearch(time_range: crate::web_search::TimeRange) -> Option<&'static str> {
-    match time_range {
-        crate::web_search::TimeRange::Day => Some("day"),
-        crate::web_search::TimeRange::Week => Some("week"),
-        crate::web_search::TimeRange::Month => Some("month"),
-        crate::web_search::TimeRange::Year => Some("year"),
-        crate::web_search::TimeRange::Any => None,
-    }
-}
-
-fn time_range_for_searxng(time_range: crate::web_search::TimeRange) -> Option<&'static str> {
-    match time_range {
-        crate::web_search::TimeRange::Day => Some("day"),
-        crate::web_search::TimeRange::Month => Some("month"),
-        crate::web_search::TimeRange::Year => Some("year"),
-        crate::web_search::TimeRange::Any | crate::web_search::TimeRange::Week => None,
-    }
-}
-
-async fn search_brave_provider(
-    provider: &WebSearchCustomProviderConfig,
-    request: &SearchRequest,
-    client: &reqwest::Client,
-) -> Result<Vec<SearchResultItem>, SearchProviderFailure> {
-    let Some(base_url) = provider.effective_base_url() else {
-        return Err(custom_provider_failure(
-            provider,
-            "not_configured",
-            "Brave Search API endpoint is not configured",
-        ));
+    let clients = SearchClients {
+        html: build_search_client(reqwest::redirect::Policy::limited(3))?,
+        api: build_search_client(crate::web_search::providers::account_redirect_policy())?,
+        redirect_probe: build_search_client(reqwest::redirect::Policy::none())?,
     };
-    let mut url = crate::tools::fetch_url_tool::validate_url_for_fetch(&base_url)
-        .await
-        .map_err(|e| custom_provider_failure(provider, "invalid_base_url", e))?;
-    url.query_pairs_mut()
-        .append_pair("q", &request.effective_query)
-        .append_pair("count", &request.limit.min(20).to_string())
-        .append_pair("country", country_code(request.region))
-        .append_pair("search_lang", language_code(request.language));
-    if let Some(freshness) = time_range_for_brave(request.time_range) {
-        url.query_pairs_mut().append_pair("freshness", freshness);
-    }
-
-    let json = fetch_custom_json(
-        provider,
-        client
-            .get(url)
-            .header(ACCEPT, "application/json")
-            .header("X-Subscription-Token", provider.api_key.trim()),
-    )
-    .await?;
-    let results = json
-        .get("web")
-        .and_then(|value| value.get("results"))
-        .and_then(|value| value.as_array())
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .filter_map(|(index, item)| {
-            custom_result_item(
-                provider,
-                index + 1,
-                value_string(item, "title"),
-                value_string(item, "url"),
-                value_string(item, "description"),
-            )
-        })
-        .collect();
-    Ok(results)
-}
-
-async fn search_tavily_provider(
-    provider: &WebSearchCustomProviderConfig,
-    request: &SearchRequest,
-    client: &reqwest::Client,
-) -> Result<Vec<SearchResultItem>, SearchProviderFailure> {
-    let Some(base_url) = provider.effective_base_url() else {
-        return Err(custom_provider_failure(
-            provider,
-            "not_configured",
-            "Tavily Search endpoint is not configured",
-        ));
-    };
-    let url = crate::tools::fetch_url_tool::validate_url_for_fetch(&base_url)
-        .await
-        .map_err(|e| custom_provider_failure(provider, "invalid_base_url", e))?;
-    let mut body = serde_json::json!({
-        "query": request.effective_query,
-        "search_depth": "basic",
-        "max_results": request.limit.min(20),
-        "include_answer": false,
-        "include_images": false,
-    });
-    if let Some(time_range) = time_range_for_tavily(request.time_range) {
-        if let Some(body) = body.as_object_mut() {
-            body.insert("time_range".to_string(), serde_json::json!(time_range));
-        }
-    }
-    let json = fetch_custom_json(
-        provider,
-        client
-            .post(url)
-            .header(ACCEPT, "application/json")
-            .bearer_auth(provider.api_key.trim())
-            .json(&body),
-    )
-    .await?;
-    let results = json
-        .get("results")
-        .and_then(|value| value.as_array())
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .filter_map(|(index, item)| {
-            custom_result_item(
-                provider,
-                index + 1,
-                value_string(item, "title"),
-                value_string(item, "url"),
-                value_string(item, "content"),
-            )
-        })
-        .collect();
-    Ok(results)
-}
-
-async fn search_anysearch_provider(
-    provider: &WebSearchCustomProviderConfig,
-    request: &SearchRequest,
-    client: &reqwest::Client,
-) -> Result<Vec<SearchResultItem>, SearchProviderFailure> {
-    let Some(base_url) = provider.effective_base_url() else {
-        return Err(custom_provider_failure(
-            provider,
-            "not_configured",
-            "AnySearch endpoint is not configured",
-        ));
-    };
-    let url = crate::tools::fetch_url_tool::validate_url_for_fetch(&base_url)
-        .await
-        .map_err(|e| custom_provider_failure(provider, "invalid_base_url", e))?;
-    let mut body = serde_json::json!({
-        "query": request.effective_query,
-        "max_results": request.limit.min(100),
-        "language": match request.language {
-            SearchLanguage::Zh => "zh-CN",
-            SearchLanguage::En | SearchLanguage::Auto => "en",
-        },
-        "zone": match request.region {
-            SearchRegion::MainlandCn => "cn",
-            SearchRegion::Global | SearchRegion::Auto => "intl",
-        },
-    });
-    if let Some(freshness) = time_range_for_anysearch(request.time_range) {
-        if let Some(body) = body.as_object_mut() {
-            body.insert(
-                "constraint".to_string(),
-                serde_json::json!({ "freshness": freshness }),
-            );
-        }
-    }
-
-    let mut request_builder = client
-        .post(url)
-        .header(ACCEPT, "application/json")
-        .json(&body);
-    let api_key = provider.api_key.trim();
-    if !api_key.is_empty() {
-        request_builder = request_builder.bearer_auth(api_key);
-    }
-
-    let json = fetch_custom_json(provider, request_builder).await?;
-    let results = json
-        .get("results")
-        .and_then(|value| value.as_array())
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .filter_map(|(index, item)| {
-            custom_result_item(
-                provider,
-                index + 1,
-                value_string(item, "title"),
-                value_string(item, "url"),
-                first_value_string(item, &["description", "content", "raw_content"]),
-            )
-        })
-        .collect();
-    Ok(results)
-}
-
-async fn search_serpapi_google_provider(
-    provider: &WebSearchCustomProviderConfig,
-    request: &SearchRequest,
-    client: &reqwest::Client,
-) -> Result<Vec<SearchResultItem>, SearchProviderFailure> {
-    let Some(base_url) = provider.effective_base_url() else {
-        return Err(custom_provider_failure(
-            provider,
-            "not_configured",
-            "SerpAPI endpoint is not configured",
-        ));
-    };
-    let mut url = crate::tools::fetch_url_tool::validate_url_for_fetch(&base_url)
-        .await
-        .map_err(|e| custom_provider_failure(provider, "invalid_base_url", e))?;
-    {
-        let mut query = url.query_pairs_mut();
-        query
-            .append_pair("engine", "google")
-            .append_pair("q", &request.effective_query)
-            .append_pair("api_key", provider.api_key.trim())
-            .append_pair("num", &request.limit.min(20).to_string())
-            .append_pair("hl", language_code(request.language))
-            .append_pair("gl", country_code(request.region));
-        if let Some(tbs) = time_range_for_serpapi(request.time_range) {
-            query.append_pair("tbs", tbs);
-        }
-    }
-
-    let json =
-        fetch_custom_json(provider, client.get(url).header(ACCEPT, "application/json")).await?;
-    let results = json
-        .get("organic_results")
-        .and_then(|value| value.as_array())
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .filter_map(|(index, item)| {
-            custom_result_item(
-                provider,
-                index + 1,
-                value_string(item, "title"),
-                value_string(item, "link"),
-                value_string(item, "snippet"),
-            )
-        })
-        .collect();
-    Ok(results)
-}
-
-async fn search_searxng_provider(
-    provider: &WebSearchCustomProviderConfig,
-    request: &SearchRequest,
-    client: &reqwest::Client,
-) -> Result<Vec<SearchResultItem>, SearchProviderFailure> {
-    let Some(base_url) = provider.effective_base_url() else {
-        return Err(custom_provider_failure(
-            provider,
-            "not_configured",
-            "SearXNG instance URL is not configured",
-        ));
-    };
-    let mut url = crate::tools::fetch_url_tool::validate_url_for_fetch(&base_url)
-        .await
-        .map_err(|e| custom_provider_failure(provider, "invalid_base_url", e))?;
-    if !url.path().trim_end_matches('/').ends_with("/search") {
-        let base_path = url.path().trim_end_matches('/');
-        url.set_path(&format!("{base_path}/search"));
-    }
-    {
-        let mut query = url.query_pairs_mut();
-        query
-            .append_pair("q", &request.effective_query)
-            .append_pair("format", "json")
-            .append_pair("pageno", "1")
-            .append_pair("language", language_code(request.language));
-        if let Some(time_range) = time_range_for_searxng(request.time_range) {
-            query.append_pair("time_range", time_range);
-        }
-    }
-
-    let json =
-        fetch_custom_json(provider, client.get(url).header(ACCEPT, "application/json")).await?;
-    let results = json
-        .get("results")
-        .and_then(|value| value.as_array())
-        .into_iter()
-        .flatten()
-        .take(request.limit.min(20))
-        .enumerate()
-        .filter_map(|(index, item)| {
-            custom_result_item(
-                provider,
-                index + 1,
-                value_string(item, "title"),
-                value_string(item, "url"),
-                value_string(item, "content"),
-            )
-        })
-        .collect();
-    Ok(results)
-}
-
-async fn search_custom_provider(
-    provider: &WebSearchCustomProviderConfig,
-    request: &SearchRequest,
-    client: &reqwest::Client,
-) -> Result<Vec<SearchResultItem>, SearchProviderFailure> {
-    match provider.preset {
-        WebSearchCustomProviderPreset::Deepseek => {
-            crate::web_search::providers::deepseek::search(provider, request).await
-        }
-        WebSearchCustomProviderPreset::Brave => {
-            search_brave_provider(provider, request, client).await
-        }
-        WebSearchCustomProviderPreset::Tavily => {
-            search_tavily_provider(provider, request, client).await
-        }
-        WebSearchCustomProviderPreset::AnySearch => {
-            search_anysearch_provider(provider, request, client).await
-        }
-        WebSearchCustomProviderPreset::SerpApiGoogle => {
-            search_serpapi_google_provider(provider, request, client).await
-        }
-        WebSearchCustomProviderPreset::Searxng => {
-            search_searxng_provider(provider, request, client).await
-        }
-    }
+    Ok(CLIENTS.get_or_init(|| clients))
 }
 
 async fn resolve_search_redirects(
@@ -1444,55 +968,15 @@ fn runtime_key_for_plan_item(plan_item: &SearchPlanItem) -> ProviderRuntimeKey {
     }
 }
 
-fn custom_provider_supports_time_range(
-    preset: WebSearchCustomProviderPreset,
-    time_range: crate::web_search::TimeRange,
-) -> bool {
-    match preset {
-        WebSearchCustomProviderPreset::Deepseek => false,
-        WebSearchCustomProviderPreset::Brave => time_range_for_brave(time_range).is_some(),
-        WebSearchCustomProviderPreset::Tavily => time_range_for_tavily(time_range).is_some(),
-        WebSearchCustomProviderPreset::AnySearch => time_range_for_anysearch(time_range).is_some(),
-        WebSearchCustomProviderPreset::SerpApiGoogle => {
-            time_range_for_serpapi(time_range).is_some()
-        }
-        WebSearchCustomProviderPreset::Searxng => time_range_for_searxng(time_range).is_some(),
-    }
-}
-
-fn plan_item_time_range_support(
-    plan_item: &SearchPlanItem,
+async fn execute_provider_attempt<'a>(
     request: &SearchRequest,
-) -> (bool, bool) {
-    if request.time_range == crate::web_search::TimeRange::Any {
-        return (false, false);
-    }
-
-    match plan_item {
-        SearchPlanItem::Native(engine) => {
-            if provider_for_engine(*engine).supports_time_range(request.time_range) {
-                (true, false)
-            } else {
-                (false, true)
-            }
-        }
-        SearchPlanItem::Custom(provider) => {
-            if custom_provider_supports_time_range(provider.preset, request.time_range) {
-                (true, false)
-            } else {
-                (false, true)
-            }
-        }
-    }
-}
-
-async fn execute_provider_attempt(
-    request: SearchRequest,
-    client: reqwest::Client,
-    entry: SearchPlanEntry,
-) -> ProviderAttemptResult {
-    let (time_range_applied, time_range_ignored) =
-        plan_item_time_range_support(&entry.item, &request);
+    client: &reqwest::Client,
+    entry: SearchPlanEntry<'a>,
+) -> ProviderAttemptResult<'a> {
+    let provider = provider_for_plan_item(entry.item);
+    let requested_range = request.time_range != crate::web_search::TimeRange::Any;
+    let time_range_applied = requested_range && provider.supports_time_range(request.time_range);
+    let time_range_ignored = requested_range && !time_range_applied;
 
     match prepare_provider_call(entry.runtime_key.clone()).await {
         Ok(_) => {}
@@ -1508,15 +992,9 @@ async fn execute_provider_attempt(
     }
 
     let started_at = Instant::now();
-    let search_result = match &entry.item {
-        SearchPlanItem::Native(engine) => {
-            let ctx = SearchProviderContext { client: &client };
-            provider_for_engine(*engine).search(&request, &ctx).await
-        }
-        SearchPlanItem::Custom(provider) => {
-            search_custom_provider(provider, &request, &client).await
-        }
-    };
+    let search_result = provider
+        .search(request, &SearchProviderContext { client })
+        .await;
 
     match search_result {
         Ok(mut results) => {
@@ -1527,8 +1005,7 @@ async fn execute_provider_attempt(
                 }
             }
             let result_count = results.len();
-            let run_info =
-                run_info_for_success(entry.engine, &entry.runtime_key, latency_ms, result_count);
+            let run_info = run_info_for_success(&entry.runtime_key, latency_ms, result_count);
             ProviderAttemptResult {
                 entry,
                 time_range_applied,
@@ -1538,8 +1015,7 @@ async fn execute_provider_attempt(
         }
         Err(failure) => {
             let latency_ms = started_at.elapsed().as_millis();
-            let run_info =
-                run_info_for_failure(entry.engine, &entry.runtime_key, latency_ms, &failure);
+            let run_info = run_info_for_failure(&entry.runtime_key, latency_ms, &failure);
             ProviderAttemptResult {
                 entry,
                 time_range_applied,
@@ -1553,8 +1029,7 @@ async fn execute_provider_attempt(
 async fn execute_search_request(
     request: SearchRequest,
     runtime: SearchRuntimeConfig,
-    client: reqwest::Client,
-    redirect_client: reqwest::Client,
+    clients: &SearchClients,
 ) -> SearchExecution {
     let provider_plan = build_provider_plan(&request, &runtime);
 
@@ -1582,18 +1057,17 @@ async fn execute_search_request(
             .take(wave_end)
             .skip(next_index)
         {
-            let item = item.clone();
             let entry = SearchPlanEntry {
                 index,
-                engine: engine_for_plan_item(&item),
-                runtime_key: runtime_key_for_plan_item(&item),
+                runtime_key: runtime_key_for_plan_item(item),
                 item,
             };
-            wave.push(execute_provider_attempt(
-                request.clone(),
-                client.clone(),
-                entry,
-            ));
+            let client = if entry.runtime_key.engine.is_native() {
+                &clients.html
+            } else {
+                &clients.api
+            };
+            wave.push(execute_provider_attempt(&request, client, entry));
         }
 
         let mut attempts = Vec::new();
@@ -1605,21 +1079,22 @@ async fn execute_search_request(
         let mut last_plan_item = None;
         for attempt in attempts {
             attempted += 1;
-            engines_requested.push(attempt.entry.engine);
+            let engine = attempt.entry.runtime_key.engine;
+            engines_requested.push(engine);
             if attempt.time_range_applied {
-                time_range_applied_by.push(attempt.entry.engine);
+                time_range_applied_by.push(engine);
             }
             if attempt.time_range_ignored {
-                time_range_ignored_by.push(attempt.entry.engine);
+                time_range_ignored_by.push(engine);
             }
-            last_plan_item = Some(attempt.entry.item.clone());
+            last_plan_item = Some(attempt.entry.item);
 
             match attempt.outcome {
                 ProviderAttemptOutcome::Success {
                     mut results,
                     run_info,
                 } => {
-                    engines_responded.push(attempt.entry.engine);
+                    engines_responded.push(engine);
                     raw_results.append(&mut results);
                     provider_health.push(run_info);
                 }
@@ -1635,7 +1110,7 @@ async fn execute_search_request(
             if last_plan_item.is_some_and(|plan_item| {
                 should_continue_to_fallback_provider(
                     &request,
-                    &plan_item,
+                    plan_item,
                     &runtime,
                     raw_results.len(),
                 )
@@ -1647,7 +1122,7 @@ async fn execute_search_request(
     }
 
     let mut results = merge_and_rank_results(raw_results, request.limit, request.reranker);
-    let redirect_failures = resolve_search_redirects(&redirect_client, &mut results).await;
+    let redirect_failures = resolve_search_redirects(&clients.redirect_probe, &mut results).await;
     results = merge_and_rank_results(results, request.limit, request.reranker);
     engines_failed.extend(redirect_failures);
 
@@ -1700,7 +1175,7 @@ async fn execute_with_singleflight(
     runtime: SearchRuntimeConfig,
     cache_key: String,
 ) -> Result<SearchExecution, CoreError> {
-    let (client, redirect_client) = search_clients()?;
+    let clients = search_clients()?;
     let cell = {
         let in_flight = SEARCH_IN_FLIGHT.get_or_init(|| Mutex::new(HashMap::new()));
         let mut in_flight = in_flight.lock().map_err(|_| {
@@ -1729,8 +1204,7 @@ async fn execute_with_singleflight(
                 };
             }
             let execution =
-                execute_search_request(request_for_cell, runtime_for_cell, client, redirect_client)
-                    .await;
+                execute_search_request(request_for_cell, runtime_for_cell, clients).await;
             // Publish before removing the flight, closing the duplicate-request
             // gap between completion and cache insertion.
             store_response(cache_key_for_cell, &execution.response);
@@ -1833,7 +1307,7 @@ pub fn provider_status_snapshot(config: &WebSearchConfig) -> Vec<WebSearchProvid
     .collect::<Vec<_>>();
 
     for provider in &config.custom_providers {
-        let engine = engine_for_custom_provider(provider);
+        let engine = SearchEngine::from(provider.preset);
         let runtime_key = ProviderRuntimeKey::custom(provider);
         let runtime = locked.as_ref().and_then(|state| state.get(&runtime_key));
         statuses.push(WebSearchProviderStatus {
