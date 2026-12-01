@@ -10,7 +10,11 @@ use tauri::{AppHandle, State};
 use uuid::Uuid;
 
 use super::terminal_presentation::{TerminalAppearance, TerminalTextDecoder};
-use crate::app_events::emit_app_event;
+use crate::app_events::emit_main_window_event;
+use tokio::sync::{mpsc, oneshot};
+
+#[path = "terminal_output.rs"]
+mod terminal_output;
 
 #[tauri::command]
 pub fn terminal_appearance_cmd(shell: Option<String>, light: Option<bool>) -> TerminalAppearance {
@@ -93,6 +97,10 @@ pub struct TerminalSessionSnapshot {
 pub struct TerminalEvent {
     session_id: String,
     kind: TerminalEventKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_start: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_end: Option<u64>,
     data: Option<String>,
     exit_code: Option<u32>,
     signal: Option<String>,
@@ -328,15 +336,15 @@ fn start_terminal_process(
                 .insert(conversation_id.clone(), session_id.clone());
         }
 
-        spawn_terminal_reader(
-            app_handle.clone(),
+        let exit = spawn_terminal_reader(
+            app_handle,
             state.sessions.clone(),
             session_id.clone(),
             reader,
             output,
         );
         spawn_terminal_waiter(
-            app_handle,
+            exit,
             state.sessions.clone(),
             state.active_by_conversation.clone(),
             session_id.clone(),
@@ -440,64 +448,52 @@ fn spawn_terminal_reader(
     app_handle: AppHandle,
     sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
     session_id: String,
-    mut reader: Box<dyn Read + Send>,
+    reader: Box<dyn Read + Send>,
     output: Arc<Mutex<TerminalOutputBuffer>>,
-) {
+) -> oneshot::Sender<TerminalEvent> {
+    // Bound the decoded text in flight if a busy WebView cannot keep up.
+    let (chunks, receiver) = mpsc::channel(8);
+    let (exit, exit_status) = oneshot::channel();
+    let reader_id = session_id.clone();
     thread::spawn(move || {
-        let mut buffer = [0u8; 8192];
-        let mut decoder = TerminalTextDecoder::default();
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(n) => {
-                    let data = decoder.decode(&buffer[..n], n == 0);
-                    if data.is_empty() {
-                        if n == 0 {
-                            break;
-                        } else {
-                            continue;
-                        }
-                    }
-                    if let Ok(mut output) = output.lock() {
-                        append_terminal_output(&mut output, &data);
-                    }
-                    emit_app_event(
-                        &app_handle,
-                        TERMINAL_EVENT,
-                        &TerminalEvent {
-                            session_id: session_id.clone(),
-                            kind: TerminalEventKind::Data,
-                            data: Some(data),
-                            exit_code: None,
-                            signal: None,
-                        },
-                    );
-                    if n == 0 {
-                        break;
-                    }
-                }
-                Err(err) => {
-                    let still_running = sessions
-                        .lock()
-                        .ok()
-                        .is_some_and(|sessions| sessions.contains_key(&session_id));
-                    if still_running {
-                        emit_app_event(
-                            &app_handle,
-                            TERMINAL_EVENT,
-                            &TerminalEvent {
-                                session_id: session_id.clone(),
-                                kind: TerminalEventKind::Error,
-                                data: Some(format!("terminal read failed: {err}")),
-                                exit_code: None,
-                                signal: None,
-                            },
-                        );
-                    }
-                    break;
-                }
+        if let Err(error) = terminal_output::read(reader, &output, &chunks) {
+            let still_running = sessions
+                .lock()
+                .ok()
+                .is_some_and(|sessions| sessions.contains_key(&reader_id));
+            if still_running {
+                let _ = chunks.blocking_send(Err(format!("terminal read failed: {error}")));
             }
         }
     });
+    tauri::async_runtime::spawn(async move {
+        terminal_output::emit(receiver, |result, start, end| {
+            let (kind, data, output_start, output_end) = match result {
+                Ok(data) => (TerminalEventKind::Data, data, Some(start), Some(end)),
+                Err(error) => (TerminalEventKind::Error, error, None, None),
+            };
+            emit_main_window_event(
+                &app_handle,
+                TERMINAL_EVENT,
+                &TerminalEvent {
+                    session_id: session_id.clone(),
+                    kind,
+                    output_start,
+                    output_end,
+                    data: Some(data),
+                    exit_code: None,
+                    signal: None,
+                },
+            );
+        })
+        .await;
+        // Child::wait can finish before the last read. The waiter can drop the
+        // ConPTY master independently while this task drains the output pipe.
+        if let Ok(event) = exit_status.await {
+            emit_main_window_event(&app_handle, TERMINAL_EVENT, &event);
+        }
+    });
+    exit
 }
 
 impl TerminalState {
@@ -817,7 +813,7 @@ fn terminal_stop_succeeded(error: &std::io::Error) -> bool {
 }
 
 fn spawn_terminal_waiter(
-    app_handle: AppHandle,
+    exit: oneshot::Sender<TerminalEvent>,
     sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
     active_by_conversation: Arc<Mutex<HashMap<String, String>>>,
     session_id: String,
@@ -857,21 +853,19 @@ fn spawn_terminal_waiter(
             Err(err) => (None, None, Some(format!("terminal wait failed: {err}"))),
         };
         let data = cleanup_error.or(data);
-        emit_app_event(
-            &app_handle,
-            TERMINAL_EVENT,
-            &TerminalEvent {
-                session_id,
-                kind: if data.is_some() {
-                    TerminalEventKind::Error
-                } else {
-                    TerminalEventKind::Exit
-                },
-                data,
-                exit_code,
-                signal,
+        let _ = exit.send(TerminalEvent {
+            session_id,
+            kind: if data.is_some() {
+                TerminalEventKind::Error
+            } else {
+                TerminalEventKind::Exit
             },
-        );
+            output_start: None,
+            output_end: None,
+            data,
+            exit_code,
+            signal,
+        });
     });
 }
 
