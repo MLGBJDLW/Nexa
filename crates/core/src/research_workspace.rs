@@ -247,17 +247,18 @@ pub fn refresh(
     id: &str,
     progress: impl Fn(usize, usize),
 ) -> Result<ResearchSet, CoreError> {
-    let set = get(db, id)?;
+    let reader = db.read_only_lane()?;
+    let set = get(&reader, id)?;
     let start = std::time::Instant::now();
     let mut calls = 0;
     let total = set.documents.len() * set.questions.len();
     for document in set.documents {
         let current = {
-            let conn = db.conn();
+            let conn = reader.conn();
             conn.query_row("SELECT c.id FROM chunks c JOIN documents d ON d.id=c.document_id WHERE d.id=?1 AND d.source_id=?2 AND c.kind!='summary' ORDER BY c.chunk_index LIMIT 1",params![document.reference.document_id.to_string(),document.reference.source_id.to_string()],|row|row.get::<_,String>(0)).optional()?
         };
         let Some(current) = current else { continue };
-        let card = crate::search::get_evidence_card(db, &current)?;
+        let card = crate::search::get_evidence_card(&reader, &current)?;
         let reference = card
             .evidence_ref
             .ok_or_else(|| CoreError::InvalidInput("Document has no evidence reference".into()))?;
@@ -278,7 +279,7 @@ pub fn refresh(
                 limit: 3,
                 offset: 0,
             };
-            let result = crate::search::research_search(db, &query)?;
+            let result = crate::search::research_search(&reader, &query)?;
             calls += 1;
             let refs: Vec<EvidenceRef> = result
                 .evidence_cards

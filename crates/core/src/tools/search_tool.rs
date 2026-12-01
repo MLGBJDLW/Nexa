@@ -535,6 +535,7 @@ impl Tool for SearchTool {
         let source_scope_for_artifacts = source_scope.to_vec();
 
         tokio::task::spawn_blocking(move || {
+            let db = db.read_only_lane()?;
             if queries.len() == 1 {
                 let initial_result =
                     run_search_query(&db, filters.clone(), queries[0].clone(), limit)?;

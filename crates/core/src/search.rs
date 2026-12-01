@@ -1,6 +1,7 @@
 //! Search module — query execution and result ranking.
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::time::Instant;
 
 use rusqlite::params;
@@ -8,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::Database;
-use crate::embed::{cosine_similarity, create_embedder, Embedder, TfIdfEmbedder};
+use crate::embed::{create_embedder, Embedder, TfIdfEmbedder};
 use crate::error::CoreError;
 use crate::graph_retrieval::{self, GraphDocumentHit, GraphRetrievalReport};
 use crate::models::{EvidenceCard, FileType, Highlight, SearchFilters, SearchQuery};
@@ -628,6 +629,57 @@ pub fn resolve_evidence_ref(
     read_evidence_record(db, &reference.block_id.to_string(), Some(reference))
 }
 
+const EVIDENCE_CARD_QUERY: &str =
+    "SELECT chunk_id, document_id, content, chunk_index, kind, metadata_json,
+                document_path, document_title, source_id, root_path, document_metadata,
+                revision, block_hash, status, document_hash
+         FROM evidence_records";
+
+fn evidence_card_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EvidenceCard> {
+    let cid: String = row.get(0)?;
+    let did: String = row.get(1)?;
+    let content: String = row.get(2)?;
+    let chunk_index: i64 = row.get(3)?;
+    let chunk_kind: String = row.get(4)?;
+    let metadata_json: String = row.get(5)?;
+    let doc_path: String = row.get(6)?;
+    let doc_title: Option<String> = row.get(7)?;
+    let _source_id: String = row.get(8)?;
+    let source_root: String = row.get(9)?;
+    let doc_metadata: String = row.get(10)?;
+
+    let snippet = make_snippet(&content);
+    let mut card = EvidenceCard {
+        evidence_ref: None,
+        chunk_id: Uuid::parse_str(&cid).unwrap_or_default(),
+        document_id: Uuid::parse_str(&did).unwrap_or_default(),
+        source_id: Uuid::parse_str(&_source_id).unwrap_or_default(),
+        source_name: extract_source_name(&source_root),
+        document_path: doc_path,
+        document_title: doc_title.unwrap_or_default(),
+        chunk_index,
+        chunk_kind,
+        content,
+        heading_path: parse_heading_path(&metadata_json),
+        score: 0.0,
+        highlights: Vec::new(),
+        snippet,
+        document_date: extract_document_date(&doc_metadata),
+        credibility: None,
+        freshness_days: None,
+    };
+    card.evidence_ref = Some(crate::evidence::from_record(
+        &card,
+        row.get(11)?,
+        row.get(14)?,
+        row.get(12)?,
+        &metadata_json,
+        &card.chunk_kind,
+        row.get(13)?,
+    ));
+    Ok(card)
+}
+
 fn read_evidence_record(
     db: &Database,
     chunk_id: &str,
@@ -635,13 +687,12 @@ fn read_evidence_record(
 ) -> Result<EvidenceCard, CoreError> {
     let conn = db.conn();
     conn.query_row(
-        "SELECT chunk_id, document_id, content, chunk_index, kind, metadata_json,
-                document_path, document_title, source_id, root_path, document_metadata,
-                revision, block_hash, status, document_hash
-         FROM evidence_records WHERE chunk_id = ?1
+        &format!(
+            "{EVIDENCE_CARD_QUERY} WHERE chunk_id = ?1
            AND (?2 IS NULL OR source_id=?2) AND (?3 IS NULL OR document_id=?3)
            AND (?4 IS NULL OR revision=?4) AND (?5 IS NULL OR block_hash=?5)
-         ORDER BY (status='current') DESC, archived_at DESC LIMIT 1",
+         ORDER BY (status='current') DESC, archived_at DESC LIMIT 1"
+        ),
         params![
             chunk_id,
             reference.map(|r| r.source_id.to_string()),
@@ -649,50 +700,7 @@ fn read_evidence_record(
             reference.map(|r| &r.revision),
             reference.map(|r| &r.content_hash)
         ],
-        |row| {
-            let cid: String = row.get(0)?;
-            let did: String = row.get(1)?;
-            let content: String = row.get(2)?;
-            let chunk_index: i64 = row.get(3)?;
-            let chunk_kind: String = row.get(4)?;
-            let metadata_json: String = row.get(5)?;
-            let doc_path: String = row.get(6)?;
-            let doc_title: Option<String> = row.get(7)?;
-            let _source_id: String = row.get(8)?;
-            let source_root: String = row.get(9)?;
-            let doc_metadata: String = row.get(10)?;
-
-            let snippet = make_snippet(&content);
-            let mut card = EvidenceCard {
-                evidence_ref: None,
-                chunk_id: Uuid::parse_str(&cid).unwrap_or_default(),
-                document_id: Uuid::parse_str(&did).unwrap_or_default(),
-                source_id: Uuid::parse_str(&_source_id).unwrap_or_default(),
-                source_name: extract_source_name(&source_root),
-                document_path: doc_path,
-                document_title: doc_title.unwrap_or_default(),
-                chunk_index,
-                chunk_kind,
-                content,
-                heading_path: parse_heading_path(&metadata_json),
-                score: 0.0,
-                highlights: Vec::new(),
-                snippet,
-                document_date: extract_document_date(&doc_metadata),
-                credibility: None,
-                freshness_days: None,
-            };
-            card.evidence_ref = Some(crate::evidence::from_record(
-                &card,
-                row.get(11)?,
-                row.get(14)?,
-                row.get(12)?,
-                &metadata_json,
-                &card.chunk_kind,
-                row.get(13)?,
-            ));
-            Ok(card)
-        },
+        evidence_card_from_row,
     )
     .map_err(|e| match e {
         rusqlite::Error::QueryReturnedNoRows => {
@@ -702,14 +710,45 @@ fn read_evidence_record(
     })
 }
 
+fn current_evidence_cards(
+    db: &Database,
+    ids: &[&str],
+) -> Result<HashMap<String, EvidenceCard>, CoreError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let conn = db.conn();
+    let mut statement = conn.prepare_cached(&format!(
+        "{EVIDENCE_CARD_QUERY} WHERE status='current' AND chunk_id IN (SELECT value FROM json_each(?1))"
+    ))?;
+    let cards = statement
+        .query_map([serde_json::to_string(ids)?], |row| {
+            Ok((row.get(0)?, evidence_card_from_row(row)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(cards)
+}
+
 /// Retrieve multiple evidence cards by chunk ID, preserving input order.
 pub fn get_evidence_cards(
     db: &Database,
     chunk_ids: &[String],
 ) -> Result<Vec<EvidenceCard>, CoreError> {
-    let mut cards = Vec::with_capacity(chunk_ids.len());
-    for chunk_id in chunk_ids {
-        cards.push(get_evidence_card(db, chunk_id)?);
+    let ids = chunk_ids.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut current = current_evidence_cards(db, &ids)?;
+    let mut first_index: HashMap<&str, usize> = HashMap::new();
+    let mut cards: Vec<EvidenceCard> = Vec::with_capacity(ids.len());
+    for id in ids {
+        let card = if let Some(index) = first_index.get(id) {
+            cards[*index].clone()
+        } else if let Some(card) = current.remove(id) {
+            card
+        } else {
+            // Older citations may still resolve to a historical snapshot.
+            get_evidence_card(db, id)?
+        };
+        first_index.entry(id).or_insert(cards.len());
+        cards.push(card);
     }
     Ok(cards)
 }
@@ -921,22 +960,23 @@ fn hybrid_search_packed(
 
     candidate_limit_reached |= merged.len() > internal_limit;
     // Step 5: Assemble EvidenceCards for the same bounded pool on every page.
-    let fts_card_map: HashMap<String, EvidenceCard> = fts_result
+    let mut candidate_cards: HashMap<String, EvidenceCard> = fts_result
         .evidence_cards
         .into_iter()
         .map(|card| (card.chunk_id.to_string(), card))
         .collect();
 
+    let missing_ids = merged
+        .iter()
+        .take(internal_limit)
+        .map(|(id, _)| id.as_str())
+        .filter(|id| !candidate_cards.contains_key(*id))
+        .collect::<Vec<_>>();
+    candidate_cards.extend(current_evidence_cards(db, &missing_ids)?);
     let mut cards = Vec::new();
     for (chunk_id, rrf_score) in merged.iter().take(internal_limit) {
-        let mut card = if let Some(fts_card) = fts_card_map.get(chunk_id) {
-            fts_card.clone()
-        } else {
-            // Chunk only surfaced by vector search — fetch from DB.
-            match get_evidence_card(db, chunk_id) {
-                Ok(c) => c,
-                Err(_) => continue,
-            }
+        let Some(mut card) = candidate_cards.remove(chunk_id) else {
+            continue;
         };
         card.score = *rrf_score as f64;
         card.highlights = compute_highlights(&card.content, &terms);
@@ -1086,6 +1126,32 @@ pub(crate) fn scoped_chunk_ids(
     Ok(ids)
 }
 
+// The heap root is the least desirable hit: lowest score, then largest ID.
+struct VectorHit {
+    chunk_id: String,
+    score: f32,
+}
+
+impl Ord for VectorHit {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .score
+            .total_cmp(&self.score)
+            .then_with(|| self.chunk_id.cmp(&other.chunk_id))
+    }
+}
+impl PartialOrd for VectorHit {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for VectorHit {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for VectorHit {}
+
 pub(crate) fn vector_search_top_k_scoped(
     db: &Database,
     query_vec: &[f32],
@@ -1098,90 +1164,97 @@ pub(crate) fn vector_search_top_k_scoped(
         return Ok(Vec::new());
     }
 
-    const BATCH_SIZE: usize = 10_000;
+    const BATCH_SIZE: i64 = 512;
     let min_similarity = match min_sim {
         Some(explicit) => explicit,
         None => configured_min_similarity(db)?,
     };
-    let mut top_k: Vec<(String, f32)> = Vec::with_capacity(k + 1);
-    let lowest_ranked_index = |entries: &[(String, f32)]| {
-        entries
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
-            .map(|(index, _)| index)
-            .unwrap()
+    let query_norm = query_vec.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let mut top_k = BinaryHeap::<VectorHit>::new();
+    let mut values = vec![rusqlite::types::Value::Text(model.to_owned())];
+    let mut filters_sql = String::new();
+    append_vector_filters(&mut filters_sql, &mut values, filters);
+    let joins = if filters_sql.is_empty() {
+        ""
+    } else {
+        " JOIN chunks c ON c.id=e.chunk_id JOIN documents d ON d.id=c.document_id"
     };
-    let mut worst_index = 0;
-
-    let mut offset = 0usize;
+    // SQLite's existing model index orders equal model keys by rowid. Seek
+    // to the last row without sorting or walking previously scored vectors.
+    // Bound the scan to the rows present at admission. An active ingest can
+    // keep appending new rows while this search releases the lock between pages.
+    let last: Option<i64> = db.conn().query_row(
+        "SELECT max(rowid) FROM embeddings WHERE model=?1",
+        [model],
+        |row| row.get(0),
+    )?;
+    let Some(last) = last else {
+        return Ok(Vec::new());
+    };
+    values.push(last.into());
+    let upper = values.len();
+    values.push(i64::MIN.into());
+    let lower = values.len();
+    let sql = format!(
+        "SELECT e.rowid,e.chunk_id,e.vector FROM embeddings e{joins}
+        WHERE e.model=?1 {filters_sql} AND e.rowid BETWEEN ?{lower} AND ?{upper}
+        ORDER BY e.rowid LIMIT {BATCH_SIZE}"
+    );
     loop {
-        let batch = if filters.source_ids.is_empty()
-            && filters.document_ids.is_empty()
-            && filters.file_types.is_empty()
-            && filters.date_from.is_none()
-            && filters.date_to.is_none()
-        {
-            db.get_embeddings_batched(model, BATCH_SIZE, offset)?
-        } else {
-            let mut sql = "SELECT e.chunk_id, e.vector FROM embeddings e JOIN chunks c ON c.id=e.chunk_id JOIN documents d ON d.id=c.document_id WHERE e.model=?1".to_string();
-            let mut values: Vec<rusqlite::types::Value> = vec![model.to_string().into()];
-            append_vector_filters(&mut sql, &mut values, filters);
-            sql.push_str(&format!(
-                " ORDER BY e.rowid LIMIT ?{} OFFSET ?{}",
-                values.len() + 1,
-                values.len() + 2
-            ));
-            values.push((BATCH_SIZE as i64).into());
-            values.push((offset as i64).into());
-            let conn = db.conn();
-            let mut statement = conn.prepare(&sql)?;
-            let rows = statement
-                .query_map(rusqlite::params_from_iter(values), |row| {
-                    let vector: Vec<u8> = row.get(1)?;
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        crate::embed::blob_to_vector(&vector),
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            rows
-        };
-        if batch.is_empty() {
-            break;
-        }
-        let batch_len = batch.len();
-
-        for (chunk_id, vec) in batch {
-            if vec.len() != query_vec.len() || vec.iter().all(|value| *value == 0.0) {
+        let conn = db.conn();
+        let mut statement = conn.prepare_cached(&sql)?;
+        let mut rows = statement.query(rusqlite::params_from_iter(&values))?;
+        let mut count = 0;
+        let mut last_rowid = 0;
+        while let Some(row) = rows.next()? {
+            count += 1;
+            last_rowid = row.get(0)?;
+            let (components, trailing) = row
+                .get_ref(2)?
+                .as_blob()
+                .map_err(rusqlite::Error::from)?
+                .as_chunks::<4>();
+            if !trailing.is_empty() || components.len() != query_vec.len() {
                 continue;
             }
-            let sim = cosine_similarity(query_vec, &vec);
-            if !sim.is_finite() || sim < min_similarity {
+            let (mut dot, mut squared_norm) = (0.0_f32, 0.0_f32);
+            for (bytes, q) in components.iter().zip(query_vec) {
+                let value = f32::from_le_bytes(*bytes);
+                dot += q * value;
+                squared_norm += value * value;
+            }
+            let score = dot / (query_norm * squared_norm.sqrt());
+            if !score.is_finite() || score < min_similarity {
                 continue;
             }
-
-            if top_k.len() < k {
-                top_k.push((chunk_id, sim));
-                if top_k.len() == k {
-                    worst_index = lowest_ranked_index(&top_k);
+            let chunk_id = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+            if top_k.len() == k {
+                let mut worst = top_k.peek_mut().expect("nonempty top-k heap");
+                if score > worst.score
+                    || (score == worst.score && chunk_id < worst.chunk_id.as_str())
+                {
+                    *worst = VectorHit {
+                        chunk_id: chunk_id.to_owned(),
+                        score,
+                    };
                 }
-            } else if sim > top_k[worst_index].1
-                || (sim == top_k[worst_index].1 && chunk_id < top_k[worst_index].0)
-            {
-                top_k[worst_index] = (chunk_id, sim);
-                worst_index = lowest_ranked_index(&top_k);
+            } else {
+                top_k.push(VectorHit {
+                    chunk_id: chunk_id.to_owned(),
+                    score,
+                });
             }
         }
-
-        if batch_len < BATCH_SIZE {
+        if count < BATCH_SIZE || last_rowid == last {
             break;
         }
-        offset += BATCH_SIZE;
+        *values.last_mut().expect("rowid parameter") = (last_rowid + 1).into();
     }
-
-    top_k.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    Ok(top_k)
+    Ok(top_k
+        .into_sorted_vec()
+        .into_iter()
+        .map(|hit| (hit.chunk_id, hit.score))
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -3108,7 +3181,7 @@ mod tests {
 
     #[test]
     fn vector_search_top_k_breaks_ties_independently_of_insertion_order() {
-        let db = pagination_fixture(24, 1);
+        let db = pagination_fixture(3, 175);
         let ids: Vec<String> = {
             let conn = db.conn();
             let mut statement = conn

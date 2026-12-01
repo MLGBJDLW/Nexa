@@ -374,6 +374,36 @@ mod tests {
     }
 
     #[test]
+    fn turn_flags_are_classified_before_packing() {
+        let db = Database::open_memory().unwrap();
+        let (_, turn, _) = fixture(&db);
+        db.conn()
+            .create_scalar_function(
+                "nexa_snapshot_json_v1",
+                1,
+                FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS,
+                |context| match context.get_raw(0) {
+                    ValueRef::Blob(_) => {
+                        Err(invalid_frame("write inflated a freshly packed trace"))
+                    }
+                    value => json(value),
+                },
+            )
+            .unwrap();
+        db.update_conversation_turn_trace(&turn, Some(&trace(&"large trace".repeat(4000))))
+            .unwrap();
+        let stored = db
+            .conn()
+            .query_row(
+                "SELECT typeof(trace_json),display_trace_flags FROM conversation_turns WHERE id=?1",
+                [&turn],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, ("blob".to_string(), 2));
+    }
+
+    #[test]
     fn snapshot_failure_rolls_back_payload_preview_and_privacy_guard() {
         let db = Database::open_memory().unwrap();
         let (_, turn, run) = fixture(&db);
@@ -479,10 +509,23 @@ mod tests {
             for name in ["turn_trace", "run", "subtask"] {
                 conn.execute_batch(&format!("DROP TRIGGER privacy_chat_{name}_INSERT; DROP TRIGGER privacy_chat_{name}_UPDATE;")).unwrap();
             }
+            // Restore the v135 display view and triggers replaced in v168.
+            let legacy = include_str!("migrations/v135_conversation_timeline_indexes.sql");
+            let view = legacy
+                .find("CREATE VIEW timeline_turn_trace_flags")
+                .unwrap();
+            let end = legacy
+                .find("CREATE VIEW timeline_message_reasoning_candidate")
+                .unwrap();
+            conn.execute_batch(&legacy[view..end]).unwrap();
+            let start = legacy
+                .find("CREATE TRIGGER conversation_turns_display_trace_flags_insert")
+                .unwrap();
+            conn.execute_batch(&legacy[start..]).unwrap();
             conn.execute_batch(
                 "ALTER TABLE agent_task_runs DROP COLUMN artifacts_preview_json;
                 ALTER TABLE agent_subtask_runs DROP COLUMN output_preview_json;
-                DELETE FROM _migrations WHERE name='v157_owned_snapshot_storage';",
+                DELETE FROM _migrations WHERE name IN ('v157_owned_snapshot_storage','v168_project_packed_trace_flags');",
             )
             .unwrap();
             crate::privacy::chat_store::install_snapshot_projections(&conn).unwrap();

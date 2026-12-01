@@ -1089,55 +1089,47 @@ const TOKEN_PLAN_GLOBAL_ENDPOINT: &str =
 const ALIBABA_PAYG_CN_ENDPOINT: &str = "https://dashscope.aliyuncs.com/compatible-mode/v1";
 const ALIBABA_PAYG_GLOBAL_ENDPOINT: &str = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
 
-const AGENT_TASK_RUN_SUMMARY_QUERY: &str = r#"WITH event_counts AS (
-         SELECT run_id, COUNT(*) AS event_count
-         FROM agent_task_run_events
-         GROUP BY run_id
-     ), subtask_counts AS (
-         SELECT parent_run_id AS run_id,
-                COUNT(*) AS subtask_total,
-                SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS subtask_completed,
-                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS subtask_failed,
-                SUM(CASE WHEN status IN ('queued', 'running') THEN 1 ELSE 0 END) AS subtask_running
-         FROM agent_subtask_runs
-         GROUP BY parent_run_id
-     ), artifact_kinds AS (
-         SELECT run_id, json_group_array(DISTINCT kind) AS kinds_json
-         FROM agent_task_artifacts
-         GROUP BY run_id
-     )
-     SELECT r.id, r.conversation_id, r.turn_id, r.user_message_id, r.status, r.phase,
+// Keep the cursor and single-run forms directly seekable. Optional OR
+// predicates on these keys would rescan the index from its beginning.
+fn task_run_summary_query(has_cursor: bool, by_run_id: bool) -> String {
+    let selection = if by_run_id {
+        "r.id=?6"
+    } else if has_cursor {
+        "(r.updated_at,r.created_at,r.id) < (?1,?2,?3)"
+    } else {
+        "1"
+    };
+    format!(
+        r#"SELECT r.id, r.conversation_id, r.turn_id, r.user_message_id, r.status, r.phase,
             r.title, r.route_kind, r.summary, r.error_message, r.provider, r.model,
             r.created_at, r.updated_at, r.started_at, r.finished_at,
             NULLIF(c.title, '') AS conversation_title,
             t.launch_project_id,
             NULLIF(p.name, '') AS project_name,
             COALESCE(m.content, '') AS user_message_content,
-            COALESCE(ec.event_count, 0),
-            COALESCE(sc.subtask_total, 0),
-            COALESCE(sc.subtask_completed, 0),
-            COALESCE(sc.subtask_failed, 0),
-            COALESCE(sc.subtask_running, 0),
-            ak.kinds_json
+            (SELECT COUNT(*) FROM agent_task_run_events e WHERE e.run_id = r.id),
+            (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id),
+            (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id AND s.status = 'completed'),
+            (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id AND s.status = 'failed'),
+            (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id AND s.status IN ('queued', 'running')),
+            (SELECT json_group_array(DISTINCT a.kind) FROM agent_task_artifacts a WHERE a.run_id = r.id)
      FROM agent_task_runs r
      JOIN conversations c ON c.id = r.conversation_id
      JOIN conversation_turns t ON t.id = r.turn_id
      LEFT JOIN projects p ON p.id = t.launch_project_id
      LEFT JOIN messages m ON m.id = r.user_message_id
-     LEFT JOIN event_counts ec ON ec.run_id = r.id
-     LEFT JOIN subtask_counts sc ON sc.run_id = r.id
-     LEFT JOIN artifact_kinds ak ON ak.run_id = r.id
-     WHERE (?2 IS NULL OR (r.updated_at, r.created_at, r.id) < (?2, ?3, ?4))
-       AND (?5 IS NULL OR r.status = ?5
-            OR (?5 = 'active' AND r.status IN ('queued', 'running', 'cancelling')
+     WHERE {selection}
+       AND (?4 IS NULL OR r.status = ?4
+            OR (?4 = 'active' AND r.status IN ('queued', 'running', 'cancelling')
                 AND r.phase NOT IN ('paused', 'awaiting_user_input', 'approval'))
-            OR (?5 = 'attention' AND (r.status IN ('paused', 'awaiting_user_input', 'waiting_approval')
+            OR (?4 = 'attention' AND (r.status IN ('paused', 'awaiting_user_input', 'waiting_approval')
                 OR r.phase IN ('paused', 'awaiting_user_input', 'approval')))
-            OR (?5 = 'errors' AND r.status IN ('failed', 'timed_out')))
-       AND (?6 IS NULL OR t.launch_project_id = ?6)
-       AND (?7 IS NULL OR r.id = ?7)
+            OR (?4 = 'errors' AND r.status IN ('failed', 'timed_out')))
+       AND (?5 IS NULL OR t.launch_project_id = ?5)
      ORDER BY r.updated_at DESC, r.created_at DESC, r.id DESC
-     LIMIT ?1"#;
+     LIMIT ?7"#
+    )
+}
 
 /// Enforce credential boundaries that are part of a provider product contract.
 ///
@@ -3368,7 +3360,7 @@ impl Database {
              JOIN conversation_turns t ON t.id = r.turn_id
              LEFT JOIN projects p ON p.id = t.launch_project_id
              LEFT JOIN messages m ON m.id = r.user_message_id
-             ORDER BY datetime(r.updated_at) DESC, datetime(r.created_at) DESC, r.id DESC
+             ORDER BY r.updated_at DESC, r.created_at DESC, r.id DESC
              LIMIT ?1",
         )?;
         let rows = stmt.query_map(rusqlite::params![bounded_limit], |row| {
@@ -3418,7 +3410,7 @@ impl Database {
 
     /// Returns a keyset-paginated, summary-only task list. This query is the
     /// Task Center's initial-load seam: it deliberately excludes plan and
-    /// artifact payload JSON and aggregates related counts once per table.
+    /// artifact payload JSON and seeks related rows only for the requested page.
     pub fn list_agent_task_run_summaries(
         &self,
         limit: u32,
@@ -3464,19 +3456,20 @@ impl Database {
         let bounded_limit = i64::from(limit.clamp(1, 100));
         let fetch_limit = bounded_limit + 1;
         let conn = self.conn();
-        let mut stmt = conn.prepare(AGENT_TASK_RUN_SUMMARY_QUERY)?;
+        let sql = task_run_summary_query(cursor.is_some(), run_id.is_some());
+        let mut stmt = conn.prepare_cached(&sql)?;
         let cursor_updated_at = cursor.map(|value| value.updated_at.as_str());
         let cursor_created_at = cursor.map(|value| value.created_at.as_str());
         let cursor_id = cursor.map(|value| value.id.as_str());
         let rows = stmt.query_map(
             rusqlite::params![
-                fetch_limit,
                 cursor_updated_at,
                 cursor_created_at,
                 cursor_id,
                 status,
                 project_id,
                 run_id,
+                fetch_limit,
             ],
             |row| {
                 let artifact_kinds = row
@@ -7409,18 +7402,21 @@ mod tests {
             .unwrap();
             conn.execute_batch("ANALYZE;").unwrap();
 
-            let explain_sql = format!("EXPLAIN QUERY PLAN {AGENT_TASK_RUN_SUMMARY_QUERY}");
+            let explain_sql = format!(
+                "EXPLAIN QUERY PLAN {}",
+                task_run_summary_query(false, false)
+            );
             let mut explain = conn.prepare(&explain_sql).unwrap();
             let plan = explain
                 .query_map(
                     rusqlite::params![
+                        Option::<&str>::None,
+                        Option::<&str>::None,
+                        Option::<&str>::None,
+                        Option::<&str>::None,
+                        Option::<&str>::None,
+                        Option::<&str>::None,
                         26_i64,
-                        Option::<&str>::None,
-                        Option::<&str>::None,
-                        Option::<&str>::None,
-                        Option::<&str>::None,
-                        Option::<&str>::None,
-                        Option::<&str>::None,
                     ],
                     |row| row.get::<_, String>(3),
                 )

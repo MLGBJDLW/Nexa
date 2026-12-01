@@ -67,19 +67,20 @@ fn assignments(projection: &Projection, row: &str, update: bool, snapshots: bool
             let retained = if update && packed { format!("OLD.{column}") } else { format!("{row}{column}") };
             let preview = if snapshots {
                 match (projection.table, *column) {
-                    ("agent_task_runs", "artifacts_json") => Some(("artifacts_preview_json", "nexa_task_artifacts_preview_v1")),
-                    ("agent_subtask_runs", "output_json") => Some(("output_preview_json", "nexa_subtask_output_preview_v1")),
+                    ("conversation_turns", "trace_json") => Some(("display_trace_flags", include_str!("turn_trace_flags.sql"))),
+                    ("agent_task_runs", "artifacts_json") => Some(("artifacts_preview_json", "nexa_task_artifacts_preview_v1(snapshot.json)")),
+                    ("agent_subtask_runs", "output_json") => Some(("output_preview_json", "nexa_subtask_output_preview_v1(snapshot.json)")),
                     _ => None,
                 }
             } else { None };
-            if let Some((preview_column, preview_function)) = preview {
+            if let Some((preview_column, preview_expression)) = preview {
                 // Materialize the privacy projection once. Non-idempotent rules
                 // must not be applied again to derive the presentation copy.
                 // An unrelated status update preserves both snapshot and preview
                 // without inflating, parsing, or recompressing the old payload.
                 let stored = if packed { "nexa_snapshot_pack_v1(snapshot.json)" } else { "snapshot.json" };
                 let retained_preview = if update && packed { format!("OLD.{preview_column}") } else { format!("{row}{preview_column}") };
-                format!("({column},{preview_column})=(WITH snapshot AS MATERIALIZED (SELECT CASE WHEN {unchanged} THEN NULL ELSE {safe} END AS json) SELECT CASE WHEN {unchanged} THEN {retained} ELSE {stored} END, CASE WHEN {unchanged} THEN {retained_preview} ELSE {preview_function}(snapshot.json) END FROM snapshot)")
+                format!("({column},{preview_column})=(WITH snapshot AS MATERIALIZED (SELECT CASE WHEN {unchanged} THEN NULL ELSE {safe} END AS json) SELECT CASE WHEN {unchanged} THEN {retained} ELSE {stored} END, CASE WHEN {unchanged} THEN {retained_preview} ELSE {preview_expression} END FROM snapshot)")
             } else {
                 let stored = if packed { format!("nexa_snapshot_pack_v1({safe})") } else { safe };
                 format!("{column}=CASE WHEN {unchanged} THEN {retained} ELSE {stored} END")

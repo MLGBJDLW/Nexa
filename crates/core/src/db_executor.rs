@@ -35,6 +35,7 @@ pub struct DatabaseExecution<T> {
 
 #[derive(Clone)]
 pub struct DatabaseExecutor {
+    reader_database: Database,
     reader: Sender<DatabaseJob>,
     writer: Sender<DatabaseJob>,
     control_reader: Sender<DatabaseJob>,
@@ -55,14 +56,21 @@ impl DatabaseExecutor {
         // admission prevents UI settings/history traffic from rejecting run
         // ledger commits or checkpoints before they reach that connection.
         let control_writer = spawn_lane("nexa-db-control-writer", database.clone(), 16)?;
-        let reader = spawn_lane("nexa-db-reader", reader_database, capacity)?;
+        let reader = spawn_lane("nexa-db-reader", reader_database.clone(), capacity)?;
         let writer = spawn_lane("nexa-db-writer", database, capacity)?;
         Ok(Self {
+            reader_database,
             reader,
             writer,
             control_reader,
             control_writer,
         })
+    }
+
+    /// Use the WAL reader on a blocking worker for mixed I/O (e.g. ONNX or
+    /// remote search). Such work must not occupy the database queue between queries.
+    pub fn read_handle(&self) -> Database {
+        self.reader_database.clone()
     }
 
     pub async fn read<T, F>(&self, operation: F) -> Result<DatabaseExecution<T>, CoreError>

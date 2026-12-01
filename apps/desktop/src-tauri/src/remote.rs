@@ -629,7 +629,7 @@ impl RemoteHost for DesktopHost {
                     let reference: nexa_core::evidence::EvidenceRef = serde_json::from_value(reference).map_err(|error| error.to_string())?;
                     if reference.block_id.to_string() != chunk_id { return Err("Evidence block identity mismatch".into()); }
                     value(commands::resolve_evidence_ref(app.state(), reference).await?)
-                } else { value(commands::get_evidence_card(app.state(), chunk_id)?) }
+                } else { value(commands::get_evidence_card(app.state(), chunk_id).await?) }
             }
             EvidenceContext { reference } => value(commands::get_evidence_context(app.state(), serde_json::from_value(reference).map_err(|error| error.to_string())?).await?),
             EvidenceOutline { reference, after_index } => value(commands::get_document_outline(app.state(), serde_json::from_value(reference).map_err(|error| error.to_string())?, after_index).await?),

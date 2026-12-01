@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -125,7 +126,7 @@ pub struct EmbeddingIndexStatus {
 ///   construction via [`TfIdfEmbedder::build_from_corpus`] so this
 ///   factory cannot create one directly. Callers should handle TF-IDF
 ///   separately.
-pub fn create_embedder(config: &EmbedderConfig) -> Result<Box<dyn Embedder>, CoreError> {
+pub fn create_embedder(config: &EmbedderConfig) -> Result<Arc<dyn Embedder>, CoreError> {
     create_embedder_with_limits(config, EmbeddingRuntimeLimits::default())
 }
 
@@ -147,11 +148,49 @@ impl Default for EmbeddingRuntimeLimits {
     }
 }
 
+#[cfg(feature = "local-embeddings")]
+struct LocalRuntime {
+    dir: PathBuf,
+    model: LocalEmbeddingModel,
+    limits: EmbeddingRuntimeLimits,
+    files: [Option<(u64, Option<std::time::SystemTime>)>; 2],
+    embedder: Arc<OnnxEmbedder>,
+}
+
+#[cfg(feature = "local-embeddings")]
+static LOCAL_RUNTIME: std::sync::Mutex<Option<LocalRuntime>> = std::sync::Mutex::new(None);
+
+#[cfg(feature = "local-embeddings")]
+fn local_model_directory(
+    config: &EmbedderConfig,
+    model: &LocalEmbeddingModel,
+) -> Result<PathBuf, CoreError> {
+    if config.model_path.is_empty() {
+        default_model_dir_for(model)
+    } else {
+        Ok(PathBuf::from(&config.model_path))
+    }
+}
+
+#[cfg(feature = "local-embeddings")]
+pub(crate) fn release_unused_local_runtime(config: &EmbedderConfig) {
+    let mut cache = LOCAL_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = cache.as_ref() {
+        let model = config.local_embedding_model();
+        if config.provider != "local"
+            || cached.model != model
+            || local_model_directory(config, &model).ok().as_ref() != Some(&cached.dir)
+        {
+            *cache = None;
+        }
+    }
+}
+
 /// Create an embedder with explicit runtime resource limits.
 pub fn create_embedder_with_limits(
     config: &EmbedderConfig,
     _limits: EmbeddingRuntimeLimits,
-) -> Result<Box<dyn Embedder>, CoreError> {
+) -> Result<Arc<dyn Embedder>, CoreError> {
     match config.provider.as_str() {
         "local" => {
             #[cfg(not(feature = "local-embeddings"))]
@@ -159,27 +198,52 @@ pub fn create_embedder_with_limits(
                 tracing::warn!(
                     "local embeddings are disabled at compile time; falling back to TF-IDF"
                 );
-                Ok(Box::new(TfIdfEmbedder::build_from_corpus(&[])))
+                Ok(Arc::new(TfIdfEmbedder::build_from_corpus(&[])))
             }
             #[cfg(feature = "local-embeddings")]
             {
-                let model_path = if config.model_path.is_empty() {
-                    None
+                let model = config.local_embedding_model();
+                let dir = local_model_directory(config, &model)?;
+                let mut cache = LOCAL_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+                let files = ["model.onnx", "tokenizer.json"].map(|name| {
+                    let metadata = std::fs::metadata(dir.join(name)).ok()?;
+                    metadata
+                        .is_file()
+                        .then(|| (metadata.len(), metadata.modified().ok()))
+                });
+                if files.iter().all(Option::is_some) {
+                    if let Some(cached) = cache.as_ref() {
+                        if cached.dir == dir
+                            && cached.model == model
+                            && cached.limits == _limits
+                            && cached.files == files
+                        {
+                            return Ok(cached.embedder.clone());
+                        }
+                    }
+                    // Release the previous session before loading a different model.
+                    *cache = None;
+                    let embedder = Arc::new(OnnxEmbedder::new_with_limits(
+                        Some(dir.clone()),
+                        model.clone(),
+                        _limits,
+                    )?);
+                    *cache = Some(LocalRuntime {
+                        dir,
+                        model,
+                        limits: _limits,
+                        files,
+                        embedder: embedder.clone(),
+                    });
+                    Ok(embedder)
                 } else {
-                    Some(config.model_path.as_str())
-                };
-                let local_model = config.local_embedding_model();
-                if check_local_model_exists_for(model_path, &local_model) {
-                    let model_dir = model_path.map(PathBuf::from);
-                    let embedder = OnnxEmbedder::new_with_limits(model_dir, local_model, _limits)?;
-                    Ok(Box::new(embedder))
-                } else {
+                    *cache = None;
                     tracing::warn!(
                         "ONNX model not available, falling back to TF-IDF — \
                      search quality will be degraded. \
                      Download the model in Settings."
                     );
-                    Ok(Box::new(TfIdfEmbedder::build_from_corpus(&[])))
+                    Ok(Arc::new(TfIdfEmbedder::build_from_corpus(&[])))
                 }
             }
         }
@@ -200,7 +264,7 @@ pub fn create_embedder_with_limits(
                 None
             };
             let embedder = ApiEmbedder::new(config.api_key.clone(), base_url, model, dims)?;
-            Ok(Box::new(embedder))
+            Ok(Arc::new(embedder))
         }
         "tfidf" => Err(CoreError::InvalidInput(
             "TF-IDF embedder requires corpus construction; use embed_source() directly".into(),
@@ -225,7 +289,7 @@ pub fn check_local_model_exists_for(model_path: Option<&str>, model: &LocalEmbed
             Err(_) => return false,
         },
     };
-    dir.join("model.onnx").exists() && dir.join("tokenizer.json").exists()
+    dir.join("model.onnx").is_file() && dir.join("tokenizer.json").is_file()
 }
 
 /// Remove only files owned by the local embedding model. A custom directory may
@@ -239,6 +303,14 @@ pub fn delete_local_model_for(
         Some(path) => PathBuf::from(path),
         None => default_model_dir_for(model)?,
     };
+    // Serialize deletion with construction, including custom paths shared
+    // between model presets. Active callers retain their own session handle.
+    #[cfg(feature = "local-embeddings")]
+    let mut cache = LOCAL_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(feature = "local-embeddings")]
+    if cache.as_ref().is_some_and(|cached| cached.dir == dir) {
+        *cache = None;
+    }
     for filename in ["model.onnx", "tokenizer.json"] {
         let path = dir.join(filename);
         match std::fs::remove_file(&path) {
@@ -278,11 +350,13 @@ pub fn download_local_model_for(
     model_path: Option<&str>,
     model: &LocalEmbeddingModel,
 ) -> Result<(), CoreError> {
-    let dir = match model_path {
-        Some(p) if !p.is_empty() => PathBuf::from(p),
-        _ => default_model_dir_for(model)?,
-    };
-    download_model_files(&dir, model)
+    download_local_model_for_with_progress(
+        model_path,
+        model,
+        "https://hf-mirror.com",
+        |_| {},
+        &AtomicBool::new(false),
+    )
 }
 
 /// Progress information emitted during model download.
@@ -707,36 +781,6 @@ impl Database {
         Ok(results)
     }
 
-    /// Retrieve embeddings in batches using LIMIT/OFFSET for streaming large datasets.
-    ///
-    /// Avoids loading all embeddings into memory at once — essential for 1M+ chunks.
-    pub fn get_embeddings_batched(
-        &self,
-        model: &str,
-        batch_size: usize,
-        offset: usize,
-    ) -> Result<Vec<(String, Vec<f32>)>, CoreError> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT chunk_id, vector FROM embeddings WHERE model = ?1
-             ORDER BY chunk_id LIMIT ?2 OFFSET ?3",
-        )?;
-        let rows = stmt.query_map(
-            rusqlite::params![model, batch_size as i64, offset as i64],
-            |row| {
-                let chunk_id: String = row.get(0)?;
-                let blob: Vec<u8> = row.get(1)?;
-                Ok((chunk_id, blob))
-            },
-        )?;
-        let mut results = Vec::new();
-        for row in rows {
-            let (chunk_id, blob) = row?;
-            results.push((chunk_id, blob_to_vector(&blob)));
-        }
-        Ok(results)
-    }
-
     /// Delete all embeddings belonging to chunks of a given document.
     pub fn delete_embeddings_for_document(&self, document_id: &str) -> Result<(), CoreError> {
         let conn = self.conn();
@@ -798,6 +842,9 @@ impl Database {
         let transaction = conn.transaction()?;
         write_embedder_config(&transaction, config)?;
         transaction.commit()?;
+        drop(conn);
+        #[cfg(feature = "local-embeddings")]
+        release_unused_local_runtime(config);
         Ok(())
     }
 
@@ -1244,51 +1291,6 @@ pub fn default_model_root() -> Result<PathBuf, CoreError> {
     crate::local_storage::model_root()
 }
 
-/// Download `model.onnx` and `tokenizer.json` from HuggingFace.
-///
-/// Tries the primary HuggingFace URL first, then falls back to the default
-/// mirror (useful in regions where HuggingFace is blocked).
-///
-/// Requires `reqwest` with the `blocking` feature.
-fn download_model_files(target_dir: &Path, model: &LocalEmbeddingModel) -> Result<(), CoreError> {
-    const DEFAULT_HF_MIRROR_BASE: &str = "https://hf-mirror.com";
-    use std::time::Duration;
-
-    std::fs::create_dir_all(target_dir)?;
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(600))
-        .connect_timeout(Duration::from_secs(30))
-        .user_agent(crate::USER_AGENT)
-        .build()
-        .map_err(|e| CoreError::Embedding(format!("create HTTP client: {e}")))?;
-
-    let files = [
-        (model.model_url(), "model.onnx"),
-        (model.tokenizer_url(), "tokenizer.json"),
-    ];
-
-    for (primary_url, filename) in &files {
-        let dest = target_dir.join(filename);
-        if dest.exists() {
-            tracing::info!("{filename} already exists, skipping download");
-            continue;
-        }
-
-        let urls = embedding_download_urls(primary_url, DEFAULT_HF_MIRROR_BASE);
-        let response = download_embedding_response(&client, &urls, filename)?;
-
-        let bytes = response
-            .bytes()
-            .map_err(|e| CoreError::Embedding(format!("read {filename}: {e}")))?;
-
-        std::fs::write(&dest, &bytes)?;
-        tracing::info!("Downloaded {filename} ({} bytes)", bytes.len());
-    }
-
-    Ok(())
-}
-
 /// Download model files with progress reporting.
 fn download_model_files_with_progress(
     target_dir: &Path,
@@ -1297,7 +1299,6 @@ fn download_model_files_with_progress(
     on_progress: impl Fn(DownloadProgress),
     cancel: &AtomicBool,
 ) -> Result<(), CoreError> {
-    use std::io::Read;
     use std::time::Duration;
 
     std::fs::create_dir_all(target_dir)?;
@@ -1318,7 +1319,7 @@ fn download_model_files_with_progress(
 
     for (file_index, (primary_url, filename)) in files.iter().enumerate() {
         let dest = target_dir.join(filename);
-        if dest.exists() {
+        if dest.is_file() {
             tracing::info!("{filename} already exists, skipping download");
             continue;
         }
@@ -1326,45 +1327,73 @@ fn download_model_files_with_progress(
         let urls = embedding_download_urls(primary_url, hf_mirror_base);
         let response = download_embedding_response(&client, &urls, filename)?;
 
-        let total_bytes = response.content_length();
-        let mut bytes_downloaded: u64 = 0;
-        let mut reader = response;
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 65536];
-
-        on_progress(DownloadProgress {
+        let progress = DownloadProgress {
             filename: filename.to_string(),
             bytes_downloaded: 0,
-            total_bytes,
+            total_bytes: response.content_length(),
             file_index,
             total_files,
-        });
-
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(CoreError::Embedding("download cancelled".into()));
-            }
-            let n = reader
-                .read(&mut chunk)
-                .map_err(|e| CoreError::Embedding(format!("read {filename}: {e}")))?;
-            if n == 0 {
-                break;
-            }
-            buf.extend_from_slice(&chunk[..n]);
-            bytes_downloaded += n as u64;
-            on_progress(DownloadProgress {
-                filename: filename.to_string(),
-                bytes_downloaded,
-                total_bytes,
-                file_index,
-                total_files,
-            });
-        }
-
-        std::fs::write(&dest, &buf)?;
-        tracing::info!("Downloaded {filename} ({} bytes)", buf.len());
+        };
+        save_embedding_download(response, &dest, progress, &on_progress, cancel)?;
     }
 
+    Ok(())
+}
+
+fn save_embedding_download(
+    mut body: impl std::io::Read,
+    dest: &Path,
+    mut progress: DownloadProgress,
+    on_progress: impl Fn(DownloadProgress),
+    cancel: &AtomicBool,
+) -> Result<(), CoreError> {
+    use std::io::Write;
+    let parent = dest
+        .parent()
+        .ok_or_else(|| CoreError::InvalidInput("Missing model directory".into()))?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    let mut buffer = [0; 64 * 1024];
+    let mut last_report = std::time::Instant::now();
+    on_progress(progress.clone());
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CoreError::Embedding("download cancelled".into()));
+        }
+        let count = body.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        file.write_all(&buffer[..count])?;
+        progress.bytes_downloaded += count as u64;
+        if last_report.elapsed() >= std::time::Duration::from_millis(100) {
+            on_progress(progress.clone());
+            last_report = std::time::Instant::now();
+        }
+    }
+    if progress.bytes_downloaded == 0
+        || progress
+            .total_bytes
+            .is_some_and(|size| size != progress.bytes_downloaded)
+    {
+        return Err(CoreError::Embedding(format!(
+            "Incomplete download for {}",
+            progress.filename
+        )));
+    }
+    file.as_file().sync_all()?;
+    match file.persist_noclobber(dest) {
+        Ok(_) => (),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists && dest.is_file() => {
+            ()
+        }
+        Err(error) => return Err(error.error.into()),
+    }
+    tracing::info!(
+        "Downloaded {} ({} bytes)",
+        progress.filename,
+        progress.bytes_downloaded
+    );
+    on_progress(progress);
     Ok(())
 }
 
@@ -1980,23 +2009,6 @@ mod tests {
         assert_eq!(v2, vec![0.4, 0.5, 0.6]);
     }
 
-    #[test]
-    fn test_get_embeddings_batched() {
-        let (db, _doc_id, chunk_id) = setup_db_with_chunk();
-
-        db.store_embedding(&chunk_id, "tfidf-v1", &[1.0, 2.0, 3.0])
-            .unwrap();
-
-        let batch = db.get_embeddings_batched("tfidf-v1", 10, 0).unwrap();
-        assert_eq!(batch.len(), 1);
-        assert_eq!(batch[0].0, chunk_id);
-        assert_eq!(batch[0].1, vec![1.0, 2.0, 3.0]);
-
-        // Offset past all results returns empty.
-        let empty = db.get_embeddings_batched("tfidf-v1", 10, 100).unwrap();
-        assert!(empty.is_empty());
-    }
-
     // ── ONNX embedder ──────────────────────────────────────────────
 
     #[test]
@@ -2007,6 +2019,38 @@ mod tests {
         assert_eq!(model.dimensions(), 1024);
         assert_eq!(model.max_length(), 8192);
         assert!(model.model_url().ends_with("model_quantized.onnx"));
+    }
+
+    #[test]
+    fn incomplete_model_downloads_leave_no_visible_or_temporary_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model.onnx");
+        let size = 160_000;
+        let progress = DownloadProgress {
+            filename: "model.onnx".into(),
+            bytes_downloaded: 0,
+            total_bytes: Some(size),
+            file_index: 0,
+            total_files: 2,
+        };
+        let cancel = AtomicBool::new(false);
+        let data = vec![42_u8; size as usize];
+        assert!(
+            save_embedding_download(&data[..64], &path, progress.clone(), |_| {}, &cancel).is_err()
+        );
+        assert_eq!(directory.path().read_dir().unwrap().count(), 0);
+        assert!(save_embedding_download(
+            data.as_slice(),
+            &path,
+            progress.clone(),
+            |_| cancel.store(true, Ordering::Relaxed),
+            &cancel
+        )
+        .is_err());
+        assert_eq!(directory.path().read_dir().unwrap().count(), 0);
+        cancel.store(false, Ordering::Relaxed);
+        save_embedding_download(data.as_slice(), &path, progress, |_| {}, &cancel).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), data);
     }
 
     #[test]
@@ -2072,7 +2116,9 @@ mod tests {
     #[ignore] // requires model download (~46 MB)
     fn test_onnx_embed_dimensions() {
         let model = LocalEmbeddingModel::default();
-        let embedder = OnnxEmbedder::new(None, model.clone()).unwrap();
+        let config = EmbedderConfig::default();
+        let embedder = create_embedder(&config).unwrap();
+        assert!(Arc::ptr_eq(&embedder, &create_embedder(&config).unwrap()));
         let vec = embedder.embed("hello world").unwrap();
         assert_eq!(vec.len(), model.dimensions());
 

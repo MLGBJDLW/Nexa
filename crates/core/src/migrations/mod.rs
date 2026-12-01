@@ -2912,6 +2912,7 @@ Every answer that uses knowledge base search results.
     ("v165_evidence_collections", include_str!("v165_evidence_collections.sql")),
     ("v166_portable_workspace", include_str!("v166_portable_workspace.sql")),
     ("v167_private_pocket_originals", include_str!("v167_private_pocket_originals.sql")),
+    ("v168_project_packed_trace_flags", "DROP TRIGGER conversation_turns_display_trace_flags_insert; DROP TRIGGER conversation_turns_display_trace_flags_update; DROP VIEW timeline_turn_trace_flags;"),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.
@@ -3261,6 +3262,9 @@ pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
             if *name == "v157_owned_snapshot_storage" {
                 crate::privacy::chat_store::install_snapshot_projections(&transaction)?;
                 crate::snapshot_store::backfill(&transaction)?;
+            }
+            if *name == "v168_project_packed_trace_flags" {
+                crate::privacy::chat_store::install_snapshot_projections(&transaction)?;
             }
             transaction.execute("INSERT INTO _migrations (name) VALUES (?1)", [name])?;
             transaction.commit()?;
