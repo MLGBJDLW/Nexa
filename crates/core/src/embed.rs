@@ -609,12 +609,16 @@ fn is_cjk(ch: char) -> bool {
 
 /// L2 (Euclidean) normalize a vector in place.
 fn l2_normalize(v: &mut [f32]) {
-    let norm: f32 = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let norm = vector_norm(v);
     if norm > 0.0 {
         for x in v.iter_mut() {
             *x /= norm;
         }
     }
+}
+
+pub(crate) fn vector_norm(vector: &[f32]) -> f32 {
+    vector.iter().map(|x| x * x).sum::<f32>().sqrt()
 }
 
 /// Cosine similarity between two vectors.
@@ -623,8 +627,8 @@ fn l2_normalize(v: &mut [f32]) {
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     debug_assert_eq!(a.len(), b.len(), "vectors must have equal length");
     let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
-    let norm_a: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
-    let norm_b: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let norm_a = vector_norm(a);
+    let norm_b = vector_norm(b);
     if norm_a == 0.0 || norm_b == 0.0 {
         return 0.0;
     }
@@ -651,6 +655,14 @@ pub fn blob_to_vector(blob: &[u8]) -> Vec<f32> {
 
 // ── Database operations ─────────────────────────────────────────────
 
+const UPSERT_EMBEDDING: &str =
+    "INSERT INTO embeddings (id, chunk_id, model, vector, dimensions, vector_norm, norm_revision)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)
+     ON CONFLICT(chunk_id, model) DO UPDATE SET
+        revision = embeddings.revision + 1, norm_revision = embeddings.revision + 1,
+        vector = excluded.vector, vector_norm = excluded.vector_norm,
+        dimensions = excluded.dimensions, created_at = datetime('now')";
+
 impl Database {
     /// Store (upsert) a vector embedding for a chunk.
     /// Prefer [`Database::batch_store_embeddings`] for bulk indexing.
@@ -663,16 +675,15 @@ impl Database {
         let blob = vector_to_blob(vector);
         let id = uuid::Uuid::new_v4().to_string();
         let conn = self.conn();
-        conn.execute(
-            "INSERT INTO embeddings (id, chunk_id, model, vector, dimensions)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(chunk_id, model) DO UPDATE SET
-                revision = embeddings.revision + 1,
-                vector = excluded.vector,
-                dimensions = excluded.dimensions,
-                created_at = datetime('now')",
-            rusqlite::params![id, chunk_id, model, blob, vector.len() as i64],
-        )?;
+        conn.prepare_cached(UPSERT_EMBEDDING)?
+            .execute(rusqlite::params![
+                id,
+                chunk_id,
+                model,
+                blob,
+                vector.len() as i64,
+                vector_norm(vector)
+            ])?;
         crate::vector_store::notify_sync();
         Ok(())
     }
@@ -687,20 +698,20 @@ impl Database {
     ) -> Result<(), CoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let mut statement = tx.prepare_cached(UPSERT_EMBEDDING)?;
         for (chunk_id, model, vector) in embeddings {
             let blob = vector_to_blob(vector);
             let id = uuid::Uuid::new_v4().to_string();
-            tx.execute(
-                "INSERT INTO embeddings (id, chunk_id, model, vector, dimensions)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(chunk_id, model) DO UPDATE SET
-                    revision = embeddings.revision + 1,
-                    vector = excluded.vector,
-                    dimensions = excluded.dimensions,
-                    created_at = datetime('now')",
-                rusqlite::params![id, chunk_id, model, blob, vector.len() as i64],
-            )?;
+            statement.execute(rusqlite::params![
+                id,
+                chunk_id,
+                model,
+                blob,
+                vector.len() as i64,
+                vector_norm(vector)
+            ])?;
         }
+        drop(statement);
         tx.commit()?;
         crate::vector_store::notify_sync();
         Ok(())

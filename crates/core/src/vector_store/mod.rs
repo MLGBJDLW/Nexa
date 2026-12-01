@@ -129,16 +129,18 @@ pub(crate) fn cloud_candidates(
     let min_similarity = crate::search::configured_min_similarity(db)?;
     let conn = db.conn();
     let mut stmt = conn.prepare_cached(
-        "SELECT e.chunk_id, e.id || ':' || e.revision, d.source_id, e.vector
+        "SELECT e.chunk_id, e.id || ':' || e.revision, d.source_id, e.vector,
+                CASE WHEN e.norm_revision=e.revision THEN e.vector_norm END
          FROM embeddings e JOIN chunks c ON c.id=e.chunk_id JOIN documents d ON d.id=c.document_id
          WHERE e.model=?1 AND e.chunk_id IN (SELECT value FROM json_each(?2))",
     )?;
-    let query_norm = vector.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let query = crate::search::CosineQuery::new(vector);
     let mut checked = std::collections::HashMap::new();
     let mut rows = stmt.query(rusqlite::params![space, serde_json::to_string(&allowed)?])?;
     while let Some(row) = rows.next()? {
         let bytes = row.get_ref(3)?.as_blob().map_err(rusqlite::Error::from)?;
-        if crate::search::blob_cosine(vector, query_norm, bytes)
+        if query
+            .score(bytes, row.get(4)?)
             .is_some_and(|score| score >= min_similarity)
         {
             checked.insert(

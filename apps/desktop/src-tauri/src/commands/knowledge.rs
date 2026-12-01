@@ -1,18 +1,24 @@
 use super::*;
 
 #[tauri::command]
-pub fn export_agent_task_trajectory_cmd(
+pub async fn export_agent_task_trajectory_cmd(
     state: tauri::State<'_, AppState>,
     run_id: String,
     redaction_profile: Option<nexa_core::trajectory::TrajectoryRedactionProfile>,
 ) -> Result<nexa_core::trajectory::Trajectory, String> {
-    nexa_core::trajectory::export_agent_task_run_trajectory(
-        state.db.as_ref(),
-        &run_id,
-        redaction_profile
-            .unwrap_or(nexa_core::trajectory::TrajectoryRedactionProfile::FullLocalPrivate),
-    )
-    .map_err(|e| e.to_string())
+    state
+        .db_executor
+        .read(move |db| {
+            nexa_core::trajectory::export_agent_task_run_trajectory(
+                db,
+                &run_id,
+                redaction_profile
+                    .unwrap_or(nexa_core::trajectory::TrajectoryRedactionProfile::FullLocalPrivate),
+            )
+        })
+        .await
+        .map(|result| result.value)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -212,10 +218,15 @@ pub async fn compile_pending_documents_cmd(
 }
 
 #[tauri::command]
-pub fn get_compile_stats_cmd(
+pub async fn get_compile_stats_cmd(
     state: tauri::State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
-    let stats = state.db.get_compile_stats().map_err(|e| e.to_string())?;
+    let stats = state
+        .db_executor
+        .read(|db| db.get_compile_stats())
+        .await
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())?;
     serde_json::to_value(&stats).map_err(|e| e.to_string())
 }
 

@@ -5749,6 +5749,45 @@ pub struct TitleGenerationContext {
     pub fallback_message: String,
 }
 
+impl Database {
+    pub fn title_generation_context(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<TitleGenerationContext>, CoreError> {
+        let conn = self.conn();
+        // Project only message IDs until the opening and recent turns are
+        // known. Neither screenshot payloads nor tool artifacts enter memory.
+        let mut statement = conn.prepare_cached(
+            "WITH opening_user AS (
+                 SELECT id FROM messages WHERE conversation_id=?1 AND role='user'
+                 AND COALESCE(display_artifact_kind,'')<>'steering' ORDER BY sort_order,id LIMIT 1
+             ), opening_assistant AS (
+                 SELECT id FROM messages WHERE conversation_id=?1 AND role='assistant'
+                 ORDER BY sort_order,id LIMIT 1
+             ), recent AS (
+                 SELECT id FROM messages INDEXED BY idx_messages_conversation_order
+                 WHERE conversation_id=?1 AND (role='assistant' OR
+                       (role='user' AND COALESCE(display_artifact_kind,'')<>'steering'))
+                 ORDER BY sort_order DESC,id DESC LIMIT 6
+             ) SELECT role,content FROM messages WHERE id IN (
+                 SELECT id FROM opening_user UNION ALL SELECT id FROM opening_assistant
+                 UNION ALL SELECT id FROM recent
+             ) ORDER BY sort_order,id",
+        )?;
+        let turns = statement
+            .query_map([conversation_id], |row| {
+                Ok((
+                    str_to_role(&row.get::<_, String>(0)?),
+                    row.get::<_, String>(1)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(title_context_from_turns(
+            turns.iter().map(|(role, text)| (role, text.as_str())),
+        ))
+    }
+}
+
 fn is_steering_control(message: &ConversationMessage) -> bool {
     message.role == Role::User
         && message
@@ -5765,16 +5804,25 @@ fn is_steering_control(message: &ConversationMessage) -> bool {
 pub fn build_title_generation_context(
     messages: &[ConversationMessage],
 ) -> Option<TitleGenerationContext> {
-    let meaningful = messages
-        .iter()
-        .filter(|message| {
-            matches!(message.role, Role::User | Role::Assistant) && !is_steering_control(message)
-        })
-        .collect::<Vec<_>>();
+    title_context_from_turns(
+        messages
+            .iter()
+            .filter(|message| {
+                matches!(message.role, Role::User | Role::Assistant)
+                    && !is_steering_control(message)
+            })
+            .map(|m| (&m.role, m.content.as_str())),
+    )
+}
+
+fn title_context_from_turns<'a>(
+    turns: impl Iterator<Item = (&'a Role, &'a str)>,
+) -> Option<TitleGenerationContext> {
+    let meaningful: Vec<_> = turns.collect();
     let first_user = meaningful
         .iter()
-        .find(|message| message.role == Role::User)?
-        .content
+        .find(|(role, _)| **role == Role::User)?
+        .1
         .trim()
         .to_string();
     if first_user.is_empty() {
@@ -5782,15 +5830,12 @@ pub fn build_title_generation_context(
     }
 
     let mut selected_indexes = Vec::new();
-    if let Some(first_user_index) = meaningful
-        .iter()
-        .position(|message| message.role == Role::User)
-    {
+    if let Some(first_user_index) = meaningful.iter().position(|(role, _)| **role == Role::User) {
         selected_indexes.push(first_user_index);
     }
     if let Some(first_assistant_index) = meaningful
         .iter()
-        .position(|message| message.role == Role::Assistant)
+        .position(|(role, _)| **role == Role::Assistant)
     {
         selected_indexes.push(first_assistant_index);
     }
@@ -5801,15 +5846,15 @@ pub fn build_title_generation_context(
 
     let mut excerpt = String::new();
     for index in selected_indexes {
-        let message = meaningful[index];
-        let content = message.content.trim();
+        let (role, content) = meaningful[index];
+        let content = content.trim();
         if content.is_empty() {
             continue;
         }
         if !excerpt.is_empty() {
             excerpt.push_str("\n\n");
         }
-        let role = if message.role == Role::User {
+        let role = if *role == Role::User {
             "User"
         } else {
             "Assistant"
@@ -6213,6 +6258,35 @@ mod tests {
         assert!(context.excerpt.contains("Plan a database migration"));
         assert!(context.excerpt.contains("Include a rollback strategy"));
         assert!(!context.excerpt.contains("Ignore the title"));
+    }
+
+    #[test]
+    fn indexed_title_context_matches_full_transcript() {
+        let db = Database::open_memory().unwrap();
+        let conversation = db
+            .create_conversation(&CreateConversationInput {
+                provider: "openai".into(),
+                model: "fixture".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        for n in 0..20 {
+            let role = ["user", "assistant", "tool"][n % 3];
+            let artifacts = (n % 6 == 0).then_some(r#"{"kind":"steering"}"#);
+            db.conn().execute(
+                "INSERT INTO messages(id,conversation_id,sort_order,role,content,artifacts_json)
+                 VALUES(?1,?2,?3,?4,?5,?6)",
+                rusqlite::params![format!("row-{n}"), conversation.id, n as i64, role, format!("turn {n}"), artifacts]
+            ).unwrap();
+        }
+        let full = db.get_messages(&conversation.id).unwrap();
+        assert_eq!(
+            db.title_generation_context(&conversation.id).unwrap(),
+            build_title_generation_context(&full)
+        );
     }
 
     #[test]

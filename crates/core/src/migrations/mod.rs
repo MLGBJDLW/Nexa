@@ -2922,6 +2922,13 @@ Every answer that uses knowledge base search results.
     ("v167_private_pocket_originals", include_str!("v167_private_pocket_originals.sql")),
     ("v168_project_packed_trace_flags", "DROP TRIGGER conversation_turns_display_trace_flags_insert; DROP TRIGGER conversation_turns_display_trace_flags_update; DROP VIEW timeline_turn_trace_flags;"),
     ("v169_search_scan_indexes", "ALTER TABLE documents ADD COLUMN scan_file_identity TEXT; CREATE INDEX IF NOT EXISTS idx_playbook_citations_chunk ON playbook_citations(chunk_id, playbook_id);"),
+    ("v170_embedding_norms", "ALTER TABLE embeddings ADD COLUMN vector_norm REAL;
+         ALTER TABLE embeddings ADD COLUMN norm_revision INTEGER;
+         CREATE TRIGGER embeddings_invalidate_norm AFTER UPDATE OF vector ON embeddings
+         WHEN NEW.revision = OLD.revision AND NEW.norm_revision IS NOT NULL
+         BEGIN
+             UPDATE embeddings SET norm_revision = NULL WHERE rowid = NEW.rowid;
+         END;"),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.
@@ -3351,6 +3358,35 @@ fn total_migration_count() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_fresh_openers_commit_each_schema_change_once() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("concurrent.db");
+        let first = Connection::open(&path).unwrap();
+        first.pragma_update(None, "journal_mode", "WAL").unwrap();
+        let second = Connection::open(&path).unwrap();
+        let ready = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let jobs = [first, second].map(|conn| {
+                let ready = &ready;
+                scope.spawn(move || {
+                    conn.busy_timeout(std::time::Duration::from_secs(15))
+                        .unwrap();
+                    ready.wait();
+                    run_migrations(&conn).unwrap();
+                })
+            });
+            for job in jobs {
+                job.join().unwrap();
+            }
+        });
+        let conn = Connection::open(&path).unwrap();
+        let count: usize = conn
+            .query_row("SELECT count(*) FROM _migrations", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, MIGRATION_NAMES.len() + FUTURE_MIGRATIONS.len());
+    }
 
     #[test]
     fn run_event_lookup_indexes_upgrade_without_rewriting_ledger() {

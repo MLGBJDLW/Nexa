@@ -1163,19 +1163,64 @@ impl PartialEq for VectorHit {
 }
 impl Eq for VectorHit {}
 
-pub(crate) fn blob_cosine(vector: &[f32], norm: f32, bytes: &[u8]) -> Option<f32> {
-    let (components, trailing) = bytes.as_chunks::<4>();
-    if !trailing.is_empty() || components.len() != vector.len() {
-        return None;
+pub(crate) struct CosineQuery<'a> {
+    vector: &'a [f32],
+    norm: f32,
+    sparse: Option<Vec<(usize, f32)>>,
+}
+
+impl<'a> CosineQuery<'a> {
+    pub(crate) fn new(vector: &'a [f32]) -> Self {
+        // TF-IDF queries typically touch just a few dimensions. Dense model
+        // output keeps sequential access and needs no additional allocation.
+        let sparse =
+            (vector.iter().filter(|v| **v != 0.0).count() <= vector.len() / 8).then(|| {
+                vector
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter(|(_, v)| *v != 0.0)
+                    .collect()
+            });
+        Self {
+            vector,
+            norm: crate::embed::vector_norm(vector),
+            sparse,
+        }
     }
-    let (mut dot, mut squared_norm) = (0.0_f32, 0.0_f32);
-    for (bytes, q) in components.iter().zip(vector) {
-        let value = f32::from_le_bytes(*bytes);
-        dot += q * value;
-        squared_norm += value * value;
+
+    pub(crate) fn score(&self, bytes: &[u8], stored_norm: Option<f32>) -> Option<f32> {
+        let (components, trailing) = bytes.as_chunks::<4>();
+        if !trailing.is_empty() || components.len() != self.vector.len() {
+            return None;
+        }
+        let (dot, norm) = if let Some(norm) = stored_norm.filter(|n| n.is_finite()) {
+            let dot: f32 = match &self.sparse {
+                Some(entries) => entries
+                    .iter()
+                    .map(|(i, q)| q * f32::from_le_bytes(components[*i]))
+                    .sum(),
+                None => components
+                    .iter()
+                    .zip(self.vector)
+                    .map(|(v, q)| q * f32::from_le_bytes(*v))
+                    .sum(),
+            };
+            (dot, norm)
+        } else {
+            // Legacy rows, including vector replacements made by an older
+            // writer, retain the original exact cosine without a startup rebuild.
+            let (mut dot, mut squared_norm) = (0.0_f32, 0.0_f32);
+            for (bytes, q) in components.iter().zip(self.vector) {
+                let value = f32::from_le_bytes(*bytes);
+                dot += q * value;
+                squared_norm += value * value;
+            }
+            (dot, squared_norm.sqrt())
+        };
+        let score = dot / (self.norm * norm);
+        score.is_finite().then_some(score)
     }
-    let score = dot / (norm * squared_norm.sqrt());
-    score.is_finite().then_some(score)
 }
 
 pub(crate) fn vector_search_top_k_scoped(
@@ -1195,7 +1240,7 @@ pub(crate) fn vector_search_top_k_scoped(
         Some(explicit) => explicit,
         None => configured_min_similarity(db)?,
     };
-    let query_norm = query_vec.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let query = CosineQuery::new(query_vec);
     let mut top_k = BinaryHeap::<VectorHit>::new();
     let mut values = vec![rusqlite::types::Value::Text(model.to_owned())];
     let mut filters_sql = String::new();
@@ -1222,7 +1267,7 @@ pub(crate) fn vector_search_top_k_scoped(
     values.push(i64::MIN.into());
     let lower = values.len();
     let sql = format!(
-        "SELECT e.rowid,e.chunk_id,e.vector FROM embeddings e{joins}
+        "SELECT e.rowid,e.chunk_id,e.vector,CASE WHEN e.norm_revision=e.revision THEN e.vector_norm END FROM embeddings e{joins}
         WHERE e.model=?1 {filters_sql} AND e.rowid BETWEEN ?{lower} AND ?{upper}
         ORDER BY e.rowid LIMIT {BATCH_SIZE}"
     );
@@ -1236,8 +1281,9 @@ pub(crate) fn vector_search_top_k_scoped(
             count += 1;
             last_rowid = row.get(0)?;
             let bytes = row.get_ref(2)?.as_blob().map_err(rusqlite::Error::from)?;
-            let Some(score) =
-                blob_cosine(query_vec, query_norm, bytes).filter(|score| *score >= min_similarity)
+            let Some(score) = query
+                .score(bytes, row.get(3)?)
+                .filter(|score| *score >= min_similarity)
             else {
                 continue;
             };
@@ -2991,6 +3037,46 @@ mod tests {
         let db = test_db();
         let result = tfidf_vector_search(&db, "test query", 50);
         assert!(result.is_empty());
+    }
+
+    #[test]
+    fn exact_cosine_handles_sparse_queries_and_legacy_vector_updates() {
+        let db = test_db();
+        let chunk = {
+            let conn = db.conn();
+            let source = insert_source(&conn);
+            let doc = insert_document(&conn, &source, "text/plain");
+            insert_chunk(&conn, &doc, "indexed fixture")
+        };
+        let mut query = [0.0; 32];
+        query[1] = 7.5;
+        let model = "norm-fixture";
+        let mut vector = [0.25; 32];
+        let verify = |expected: &[f32]| {
+            let hits = vector_search_top_k(&db, &query, model, 1, Some(-1.0)).unwrap();
+            assert_eq!(hits[0].1, crate::embed::cosine_similarity(&query, expected));
+        };
+        db.store_embedding(&chunk, model, &vector).unwrap();
+        verify(&vector);
+        for legacy_sql in [
+            "UPDATE embeddings SET revision=revision+1,vector=? WHERE model='norm-fixture'",
+            "UPDATE embeddings SET vector=? WHERE model='norm-fixture'",
+        ] {
+            db.batch_store_embeddings(&[(chunk.clone(), model.into(), vector.to_vec())])
+                .unwrap();
+            vector[1] *= 3.0;
+            db.conn()
+                .execute(legacy_sql, [crate::embed::vector_to_blob(&vector)])
+                .unwrap();
+            verify(&vector);
+        }
+        let dense = [0.75; 32];
+        let blob = crate::embed::vector_to_blob(&vector);
+        let scorer = CosineQuery::new(&dense);
+        assert_eq!(
+            scorer.score(&blob, None),
+            scorer.score(&blob, Some(crate::embed::vector_norm(&vector)))
+        );
     }
 
     #[test]

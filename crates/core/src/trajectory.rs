@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::agent_run::{AgentRunEvent, AgentRunEventContractError, AgentRunEventKind};
-use crate::conversation::{AgentTaskRun, ConversationMessage};
+use crate::conversation::AgentTaskRun;
 use crate::db::Database;
 use crate::error::CoreError;
 use crate::runtime::AgentSessionConfig;
@@ -254,13 +254,22 @@ pub fn export_agent_task_run_trajectory(
 ) -> Result<Trajectory, CoreError> {
     let run = db.get_agent_task_run(run_id)?;
     let turn = db.get_conversation_turn(&run.turn_id).ok();
-    let messages = db.get_messages(&run.conversation_id)?;
-    let user_message = messages
-        .iter()
-        .find(|message| message.id == run.user_message_id);
-    let raw_user_input = user_message
-        .map(|message| message.content.clone())
-        .filter(|content| !content.trim().is_empty());
+    let (input, assistant_message): (Option<String>, Option<String>) = db
+        .conn()
+        .prepare_cached(
+            "SELECT (SELECT content FROM messages WHERE conversation_id=?1 AND id=?2),
+                (SELECT content FROM messages WHERE conversation_id=?1 AND id=?3)",
+        )?
+        .query_row(
+            rusqlite::params![
+                run.conversation_id,
+                run.user_message_id,
+                turn.as_ref()
+                    .and_then(|t| t.assistant_message_id.as_deref())
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+    let raw_user_input = input.filter(|content| !content.trim().is_empty());
     let traces = db.get_agent_traces(&run.conversation_id)?;
     let trace = matching_agent_trace(traces, &run, raw_user_input.as_deref());
 
@@ -280,13 +289,8 @@ pub fn export_agent_task_run_trajectory(
         .map(summarize_input)
         .unwrap_or_else(|| run.title.clone());
     trajectory.run_events = run_events;
-    trajectory.final_answer = final_answer_from_run_events(&trajectory.run_events).or_else(|| {
-        final_answer_from_messages(
-            &messages,
-            turn.as_ref()
-                .and_then(|turn| turn.assistant_message_id.as_deref()),
-        )
-    });
+    trajectory.final_answer = final_answer_from_run_events(&trajectory.run_events)
+        .or_else(|| assistant_message.filter(|content| !content.trim().is_empty()));
     trajectory.outcome = trace
         .as_ref()
         .map(|trace| trace.outcome.to_string())
@@ -500,18 +504,6 @@ fn final_answer_from_run_events(events: &[AgentRunEvent]) -> Option<String> {
         .find(|event| event.kind == AgentRunEventKind::Done)
         .and_then(|event| event.payload.get("message"))
         .and_then(message_text_from_value)
-}
-
-fn final_answer_from_messages(
-    messages: &[ConversationMessage],
-    assistant_message_id: Option<&str>,
-) -> Option<String> {
-    let assistant_message_id = assistant_message_id?;
-    messages
-        .iter()
-        .find(|message| message.id == assistant_message_id)
-        .map(|message| message.content.clone())
-        .filter(|content| !content.trim().is_empty())
 }
 
 fn message_text_from_value(message: &serde_json::Value) -> Option<String> {
