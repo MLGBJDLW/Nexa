@@ -618,7 +618,10 @@ fn partial_vector_schema_migration_repairs_tables_without_losing_vectors() {
     let db = Database::open_memory().unwrap();
     let (_, chunk) = add_chunk(&db, "model");
     db.conn()
-        .execute_batch("DROP TABLE vector_store_receipts; DROP TABLE vector_store_config;")
+        .execute_batch(
+            "DELETE FROM _migrations WHERE name='v174_verified_workflow_and_vector_repairs';
+             DROP TABLE vector_store_receipts; DROP TABLE vector_store_config;",
+        )
         .unwrap();
     crate::migrations::run_migrations(&db.conn()).unwrap();
     assert!(db.get_embedding(&chunk, "model").unwrap().is_some());

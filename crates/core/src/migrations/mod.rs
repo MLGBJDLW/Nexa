@@ -2482,7 +2482,7 @@ Every answer that uses knowledge base search results.
             OR builtin_id = 'playwright-browser';",
     ),
     (
-        "v119_durable_workflow_schedules",
+        DURABLE_WORKFLOW_SCHEDULES_MIGRATION,
         "CREATE TABLE IF NOT EXISTS workflow_automation_schedule_configs (
              automation_id TEXT PRIMARY KEY NOT NULL
                  REFERENCES workflow_automations(id) ON DELETE CASCADE,
@@ -2569,7 +2569,7 @@ Every answer that uses knowledge base search results.
             );",
     ),
     (
-        "v121_workflow_definition_revisions",
+        WORKFLOW_DEFINITION_REVISIONS_MIGRATION,
         "CREATE TABLE IF NOT EXISTS workflow_automation_definition_revisions (
              automation_id TEXT NOT NULL
                  REFERENCES workflow_automations(id) ON DELETE CASCADE,
@@ -2885,7 +2885,7 @@ Every answer that uses knowledge base search results.
     ),
     ("v131_live_records", "CREATE TABLE IF NOT EXISTS live_records (id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL, started_at TEXT NOT NULL, record_json TEXT NOT NULL); CREATE INDEX IF NOT EXISTS idx_live_records_owner_started ON live_records(owner, started_at DESC);"),
     ("v132_context_history", include_str!("v132_context_history.sql")),
-    ("v133_vector_stores", include_str!("v133_vector_stores.sql")),
+    (VECTOR_STORES, include_str!("v133_vector_stores.sql")),
     ("v134_project_workspace", "ALTER TABLE projects ADD COLUMN workspace_roots_json TEXT;"),
     ("v135_conversation_timeline_indexes", include_str!("v135_conversation_timeline_indexes.sql")),
     ("v136_project_hooks", include_str!("v136_project_hooks.sql")),
@@ -2933,6 +2933,7 @@ Every answer that uses knowledge base search results.
     ("v171_embedding_search_codes", include_str!("v171_embedding_search_codes.sql")),
     ("v172_chat_image_blobs", include_str!("v172_chat_image_blobs.sql")),
     ("v173_checkpoint_images", include_str!("v173_checkpoint_images.sql")),
+    (VERIFIED_LEGACY_REPAIRS, ""),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.
@@ -2955,6 +2956,8 @@ fn is_idempotent_schema_error(err: &SqlError) -> bool {
     )
 }
 
+const VERIFIED_LEGACY_REPAIRS: &str = "v174_verified_workflow_and_vector_repairs";
+const VECTOR_STORES: &str = "v133_vector_stores";
 const DURABLE_WORKFLOW_SCHEDULES_MIGRATION: &str = "v119_durable_workflow_schedules";
 const WORKFLOW_DEFINITION_REVISIONS_MIGRATION: &str = "v121_workflow_definition_revisions";
 
@@ -2972,7 +2975,7 @@ fn workflow_run_columns(conn: &Connection) -> Result<Vec<String>, CoreError> {
 ///
 /// An older `execute_batch` could stop on the first duplicate column and then
 /// mark the whole migration applied, leaving later columns or indexes absent.
-/// This repair runs even when the migration marker already exists.
+/// The one-time legacy verification also calls this for historical markers.
 fn ensure_durable_workflow_schedule_schema(conn: &Connection) -> Result<(), CoreError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS workflow_automation_schedule_configs (
@@ -3137,6 +3140,71 @@ fn ensure_workflow_definition_revision_schema(
     Ok(())
 }
 
+fn ensure_vector_store_schema(conn: &Connection, sql: &str) -> Result<(), CoreError> {
+    let mut statement = conn.prepare("PRAGMA table_info(embeddings)")?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !columns.iter().any(|column| column == "revision") {
+        conn.execute_batch(
+            "ALTER TABLE embeddings ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    conn.execute_batch(sql)?;
+    let mut receipts = conn.prepare("PRAGMA table_info(vector_store_receipts)")?;
+    let columns = receipts
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !columns.iter().any(|column| column == "acknowledged") {
+        conn.execute_batch(
+            "ALTER TABLE vector_store_receipts ADD COLUMN acknowledged INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    conn.prepare(
+        "SELECT singleton,owner_id,config_json,last_error FROM vector_store_config LIMIT 0",
+    )?;
+    conn.prepare("SELECT store_id,space_id,chunk_id,source_id,embedding_id,revision,acknowledged FROM vector_store_receipts LIMIT 0")?;
+    conn.prepare("SELECT revision FROM embeddings LIMIT 0")?;
+    Ok(())
+}
+
+const LEGACY_REPAIR_TARGETS: [&str; 3] = [
+    DURABLE_WORKFLOW_SCHEDULES_MIGRATION,
+    WORKFLOW_DEFINITION_REVISIONS_MIGRATION,
+    VECTOR_STORES,
+];
+
+fn repair_legacy_component(conn: &Connection, name: &str, sql: &str) -> Result<(), CoreError> {
+    match name {
+        DURABLE_WORKFLOW_SCHEDULES_MIGRATION => ensure_durable_workflow_schedule_schema(conn),
+        WORKFLOW_DEFINITION_REVISIONS_MIGRATION => {
+            ensure_workflow_definition_revision_schema(conn, sql)
+        }
+        VECTOR_STORES => ensure_vector_store_schema(conn, sql),
+        _ => unreachable!("only designated legacy migrations need repair"),
+    }
+}
+
+// Some old releases recorded individual migration names before all their
+// statements or data backfills succeeded. Certify the set under one writer
+// transaction so a failed or competing opener never publishes a partial repair.
+fn verify_legacy_repairs(conn: &Connection) -> Result<(), CoreError> {
+    let Some(tx) = start_missing_migration(conn, VERIFIED_LEGACY_REPAIRS)? else {
+        return Ok(());
+    };
+    for &(name, sql) in FUTURE_MIGRATIONS {
+        if LEGACY_REPAIR_TARGETS.contains(&name) {
+            repair_legacy_component(&tx, name, sql)?;
+        }
+    }
+    tx.execute(
+        "INSERT INTO _migrations(name) VALUES(?1)",
+        [VERIFIED_LEGACY_REPAIRS],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Runs all pending migrations against the given connection.
 ///
 /// - Empty, unversioned DB: installs the v168 schema and seeds, records its
@@ -3228,6 +3296,26 @@ fn apply_migrations(
         }
     }
 
+    // Repair marked legacy schemas before any outstanding migration can
+    // depend on them. A fresh v168 snapshot has no original steps in its tail
+    // and reaches the same verification in normal migration order.
+    if !applied.contains(VERIFIED_LEGACY_REPAIRS)
+        && LEGACY_REPAIR_TARGETS
+            .iter()
+            .all(|name| applied.contains(*name))
+        && migrations.iter().any(|(name, _)| *name == VECTOR_STORES)
+        && migrations
+            .iter()
+            .any(|(name, _)| *name == VERIFIED_LEGACY_REPAIRS)
+    {
+        verify_legacy_repairs(conn)?;
+        applied.insert(VERIFIED_LEGACY_REPAIRS.to_owned());
+    }
+
+    let repairs_verified = applied.contains(VERIFIED_LEGACY_REPAIRS);
+    if repairs_verified && migrations.iter().all(|(name, _)| applied.contains(*name)) {
+        return Ok(());
+    }
     // Apply any future incremental migrations.
     for (name, sql) in migrations {
         let migration_number = name
@@ -3249,47 +3337,30 @@ fn apply_migrations(
                     |row| row.get(0),
                 )?);
 
-        if *name == DURABLE_WORKFLOW_SCHEDULES_MIGRATION {
-            ensure_durable_workflow_schedule_schema(conn)?;
-            if !already_applied {
-                conn.execute("INSERT INTO _migrations (name) VALUES (?1)", [name])?;
-            }
+        let legacy = LEGACY_REPAIR_TARGETS.contains(name);
+        if already_applied && (repairs_verified || !legacy) {
             continue;
         }
-
-        if *name == WORKFLOW_DEFINITION_REVISIONS_MIGRATION {
-            ensure_workflow_definition_revision_schema(conn, sql)?;
-            if !already_applied {
-                conn.execute("INSERT INTO _migrations (name) VALUES (?1)", [name])?;
-            }
+        if *name == VERIFIED_LEGACY_REPAIRS {
+            verify_legacy_repairs(conn)?;
             continue;
         }
-
-        if *name == "v133_vector_stores" {
-            let mut statement = conn.prepare("PRAGMA table_info(embeddings)")?;
-            let columns = statement
-                .query_map([], |row| row.get::<_, String>(1))?
-                .collect::<Result<Vec<_>, _>>()?;
-            if !columns.iter().any(|column| column == "revision") {
-                conn.execute_batch(
-                    "ALTER TABLE embeddings ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;",
-                )?;
-            }
-            conn.execute_batch(sql)?;
-            let mut receipts = conn.prepare("PRAGMA table_info(vector_store_receipts)")?;
-            let columns = receipts
-                .query_map([], |row| row.get::<_, String>(1))?
-                .collect::<Result<Vec<_>, _>>()?;
-            if !columns.iter().any(|column| column == "acknowledged") {
-                conn.execute_batch("ALTER TABLE vector_store_receipts ADD COLUMN acknowledged INTEGER NOT NULL DEFAULT 0;")?;
-            }
+        if legacy {
+            let tx = if bootstrap.is_none() {
+                Some(rusqlite::Transaction::new_unchecked(
+                    conn,
+                    rusqlite::TransactionBehavior::Immediate,
+                )?)
+            } else {
+                None
+            };
+            repair_legacy_component(conn, name, sql)?;
             if !already_applied {
-                conn.execute("INSERT INTO _migrations(name) VALUES(?1)", [name])?;
+                conn.execute("INSERT OR IGNORE INTO _migrations(name) VALUES(?1)", [name])?;
             }
-            continue;
-        }
-
-        if already_applied {
+            if let Some(tx) = tx {
+                tx.commit()?;
+            }
             continue;
         }
 
@@ -3768,7 +3839,8 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         run_migrations(&conn).expect("baseline migrations should succeed");
         conn.execute_batch(
-            "DROP INDEX idx_workflow_automation_run_attempt;
+            "DELETE FROM _migrations WHERE name='v174_verified_workflow_and_vector_repairs';
+             DROP INDEX idx_workflow_automation_run_attempt;
              ALTER TABLE workflow_automation_runs DROP COLUMN scheduled_for;",
         )
         .expect("test should simulate a partially applied v119 schema");
@@ -3913,6 +3985,26 @@ mod tests {
         )
         .unwrap();
 
+        conn.execute(
+            "DELETE FROM _migrations WHERE name=?1",
+            [VERIFIED_LEGACY_REPAIRS],
+        )
+        .unwrap();
+        // Simulate a historical v119 partial marker and fail the next repair.
+        // Both the repaired index and the new proof must roll back together.
+        conn.execute_batch("DROP INDEX idx_workflow_automation_run_attempt;
+            CREATE TEMP TRIGGER reject_history_repair BEFORE INSERT ON workflow_automation_definition_revisions
+            BEGIN SELECT RAISE(ABORT,'injected legacy repair failure'); END;").unwrap();
+        assert!(run_migrations(&conn).is_err());
+        let partial: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM _migrations WHERE name=?1)
+             OR EXISTS(SELECT 1 FROM sqlite_schema WHERE name='idx_workflow_automation_run_attempt')",
+            [VERIFIED_LEGACY_REPAIRS],
+            |row| row.get(0),
+        ).unwrap();
+        assert!(!partial);
+        conn.execute_batch("DROP TRIGGER reject_history_repair")
+            .unwrap();
         run_migrations(&conn).expect("v121 backfill repair should run despite its marker");
 
         let snapshot_exists: bool = conn
@@ -3954,6 +4046,11 @@ mod tests {
                      '2098-01-01T09:00:00Z', 3, 1);",
         )
         .unwrap();
+        conn.execute(
+            "DELETE FROM _migrations WHERE name=?1",
+            [VERIFIED_LEGACY_REPAIRS],
+        )
+        .unwrap();
         run_migrations(&conn).expect("v121 should explicitly cancel orphaned revisions");
         let orphan_states: (String, String) = conn
             .query_row(
@@ -3980,6 +4077,11 @@ mod tests {
                   definition_revision, attempt)
              VALUES ('legacy-alias-run', 'repair-definition', 'pending',
                      'legacy-alias-occurrence', '2097-01-01T09:00:00Z', 2, 1);",
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM _migrations WHERE name=?1",
+            [VERIFIED_LEGACY_REPAIRS],
         )
         .unwrap();
         run_migrations(&conn).expect("v121 should normalize aliases before orphan cancellation");

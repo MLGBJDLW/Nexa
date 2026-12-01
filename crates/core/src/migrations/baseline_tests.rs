@@ -175,3 +175,78 @@ fn regenerate_fresh_v168_baseline() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/migrations/v168_fresh.sql");
     std::fs::write(path, sql).unwrap();
 }
+
+#[test]
+fn verified_existing_files_reopen_without_reading_legacy_histories() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("verified.db");
+    let old = &FUTURE_MIGRATIONS[..FUTURE_MIGRATIONS
+        .iter()
+        .position(|(n, _)| *n == VERIFIED_LEGACY_REPAIRS)
+        .unwrap()];
+    apply_migrations(&Connection::open(&path).unwrap(), old, true).unwrap();
+    run_migrations(&Connection::open(&path).unwrap()).unwrap();
+    for _ in 0..2 {
+        let mut conn = Connection::open(&path).unwrap();
+        conn.authorizer(Some(|context: AuthContext<'_>| match context.action {
+            AuthAction::Read { table_name, .. }
+                if table_name.starts_with("workflow_")
+                    || table_name.starts_with("vector_store_") =>
+            {
+                Authorization::Deny
+            }
+            AuthAction::Pragma {
+                pragma_name: "table_info",
+                pragma_value:
+                    Some("embeddings" | "workflow_automation_runs" | "vector_store_receipts"),
+            } => Authorization::Deny,
+            _ => Authorization::Allow,
+        }))
+        .unwrap();
+        run_migrations(&conn).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "measure physical database reopens with a populated workflow history"]
+fn benchmark_verified_workflow_reopen() {
+    let temp = tempfile::tempdir().unwrap();
+    let previous = &FUTURE_MIGRATIONS[..FUTURE_MIGRATIONS
+        .iter()
+        .position(|(n, _)| *n == VERIFIED_LEGACY_REPAIRS)
+        .unwrap()];
+    let old = temp.path().join("history-v173.db");
+    let new = temp.path().join("history-upgraded.db");
+    let conn = Connection::open(&old).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;",
+    )
+    .unwrap();
+    apply_migrations(&conn, previous, true).unwrap();
+    conn.execute_batch("BEGIN;
+        INSERT INTO workflow_automations(id,name,workflow_template_id,prompt,trigger_json,trigger_kind)
+            VALUES('history','History','report_brief','Run.','{}','schedule');
+        INSERT INTO workflow_automation_schedule_configs(automation_id,config_json) VALUES('history','{}');
+        WITH RECURSIVE numbers(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM numbers WHERE i<20000)
+        INSERT INTO workflow_automation_occurrences(id,automation_id,definition_revision,scheduled_for,status)
+            SELECT printf('occurrence-%05d',i),'history',1,printf('%08d',i),'completed' FROM numbers;
+        INSERT INTO workflow_automation_runs(id,automation_id,occurrence_id,status)
+            SELECT id,'history',id,'completed' FROM workflow_automation_occurrences;
+        COMMIT;").unwrap();
+    apply_migrations(&conn, previous, true).unwrap();
+    drop(conn);
+    std::fs::copy(&old, &new).unwrap();
+    for (label, path, chain) in [("v173", &old, previous), ("v174", &new, FUTURE_MIGRATIONS)] {
+        let mut samples = Vec::new();
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let db = Connection::open(path).unwrap();
+            db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL")
+                .unwrap();
+            apply_migrations(&db, chain, true).unwrap();
+            samples.push(start.elapsed());
+        }
+        eprintln!("{label}, 20,000 occurrences and 20,000 runs; opens 1/2/3 {samples:?}");
+    }
+}
