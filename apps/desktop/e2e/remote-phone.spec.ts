@@ -1,4 +1,5 @@
 import { expectDraft } from './draft-editor';
+import { draftFileBytes } from './draft-attachment-files';
 import { selectControl } from './select-control';
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 import { readFileSync } from 'node:fs';
@@ -931,6 +932,7 @@ test('phone sends attachments and execution choices with an idempotent retry', a
   await page.goto('/phone.html#pair=123456&server=desktop-1');
   await page.getByLabel('Attach files', {exact:true}).setInputFiles({ name:'brief.txt', mimeType:'text/plain', buffer:Buffer.from('Review the product brief') });
   await expect(page.getByText('brief.txt', {exact:true})).toBeVisible();
+  await expect.poll(async () => (await draftFileBytes(page))[0]?.size).toBe(Buffer.byteLength('Review the product brief') + 28);
   await selectControl(page.getByLabel('Execution mode', {exact:true}), 'plan');
   await page.getByLabel('Nexus', {exact:true}).check();
   app.uncertain();
@@ -940,6 +942,7 @@ test('phone sends attachments and execution choices with an idempotent retry', a
   expect(requests[0]).toEqual(requests[1]);
   expect(requests[0]).toMatchObject({ executionMode:'plan', powerMode:'nexus', attachments:[{originalName:'brief.txt',base64Data:Buffer.from('Review the product brief').toString('base64')}] });
   await expect(page.getByText('brief.txt', {exact:true})).toHaveCount(0);
+  await expect.poll(() => draftFileBytes(page)).toHaveLength(0);
 });
 
 test('native phone policy permits data media and file reads without allowing remote scripts', async ({ page }) => {

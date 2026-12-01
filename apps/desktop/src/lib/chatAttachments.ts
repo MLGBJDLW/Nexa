@@ -3,11 +3,13 @@ import type { ImageAttachment } from "../types/conversation";
 export const REMOTE_ATTACHMENT_COUNT = 8;
 
 export function remoteAttachmentsFit(
-  attachments: readonly ImageAttachment[],
+  attachments: readonly (ImageAttachment | { size: number })[],
   newFileSizes: readonly number[] = [],
 ) {
   if (attachments.length + newFileSizes.length > REMOTE_ATTACHMENT_COUNT) return false;
-  const bytes = attachments.reduce((sum, { base64Data }) => {
+  const bytes = attachments.reduce((sum, attachment) => {
+    if ("size" in attachment) return sum + attachment.size;
+    const { base64Data } = attachment;
     const padding = base64Data.endsWith("==") ? 2 : base64Data.endsWith("=") ? 1 : 0;
     return sum + (base64Data.length / 4) * 3 - padding;
   }, 0);

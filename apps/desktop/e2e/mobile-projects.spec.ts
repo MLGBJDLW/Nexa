@@ -153,9 +153,10 @@ test('opening an archive preview while a draft file is loading preserves the act
   await expect(page.locator('.native-plus')).toBeVisible();
   await page.evaluate(() => {
     (window as any).__MOBILE_CONTINUITY__.seedArchives();
-    const read = FileReader.prototype.readAsDataURL;
-    FileReader.prototype.readAsDataURL = function (file) {
-      (window as any).finishDraftRead = () => read.call(this, file);
+    const encrypt = SubtleCrypto.prototype.encrypt;
+    SubtleCrypto.prototype.encrypt = async function (...args) {
+      await new Promise<void>(resolve => { (window as any).finishDraftWrite = resolve; });
+      return encrypt.apply(this, args);
     };
   });
   await page.locator('.native-plus').click();
@@ -166,7 +167,8 @@ test('opening an archive preview while a draft file is loading preserves the act
   await button(page,'Archived conversations').click();
   await button(page,'Archived a').click();
   await expect(page.locator('.native-chat-heading')).toHaveText('Archived a');
-  await page.evaluate(() => (window as any).finishDraftRead());
+  await page.waitForFunction(() => typeof (window as any).finishDraftWrite === 'function');
+  await page.evaluate(() => (window as any).finishDraftWrite());
   await page.locator('.native-chat-header button').first().click();
   await page.keyboard.press('Escape');
   await page.locator('.native-plus').click();

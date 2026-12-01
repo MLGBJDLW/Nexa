@@ -1,4 +1,5 @@
 import { expectDraft } from './draft-editor';
+import { draftFileBytes } from './draft-attachment-files';
 import { expect, type Locator, test } from './timeline-test';
 
 async function paintedSurfaceStyle(locator: Locator, includeSelf = true) {
@@ -349,7 +350,7 @@ test('file drops outside the composer cannot navigate and a text drop inserts ed
   await expectDraft(page.getByTestId('chat-input-textarea'), 'dragged text');
 });
 
-test('a dropped file stays binary and belongs to its original draft across switches', async ({ page }) => {
+test('a dropped file stays encrypted and belongs to its original draft across switches and tabs', async ({ page, context }) => {
   await page.goto('/chat/conv-draft-a');
   const input = page.getByTestId('chat-input-textarea');
   await input.fill('A before the read');
@@ -361,12 +362,23 @@ test('a dropped file stays binary and belongs to its original draft across switc
       return read.call(this, blob);
     };
     const data = new DataTransfer();
-    data.items.add(new File(['notes'], 'slow-report.txt', { type: 'text/plain' }));
+    data.items.add(new File(['private-draft-notes'.repeat(60000)], 'slow-report.txt', { type: 'text/plain' }));
     document.querySelector('[data-testid="chat-input-textarea"]')!.dispatchEvent(
       new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }),
     );
   });
   await input.fill('A edited during the read');
+  const expected = 'private-draft-notes'.repeat(60000);
+  await expect.poll(async () => (await draftFileBytes(page))[0]?.size).toBe(expected.length + 2 * 28);
+  const [stored] = await draftFileBytes(page);
+  expect(stored.name).not.toContain('slow-report');
+  expect(stored.containsPlaintext).toBe(false);
+  const other = await context.newPage();
+  await other.setViewportSize({ width: 390, height: 844 });
+  await other.goto('/e2e/fixtures/mobile-shell.html?kind=chat&composer=1');
+  await other.locator('.native-plus').click();
+  await expect(other.locator('#remote-composer-options')).not.toContainText('slow-report.txt');
+  await other.close();
   await page.getByRole('button', { name: /Draft B/ }).click();
   await expectDraft(input, '');
   await expect(input).toBeEnabled();
@@ -378,6 +390,60 @@ test('a dropped file stays binary and belongs to its original draft across switc
   await page.getByRole('button', { name: /Draft B/ }).click();
   await expectDraft(input, 'B must stay separate');
   await expect(page.getByTestId('chat-input').getByText('slow-report.txt', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: /Draft A/ }).click();
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const invoke = host.invoke;
+    host.invoke = (cmd: string, args: any) => {
+      if (cmd === 'agent_chat_cmd') (window as any).sentDraft = args.request.attachments;
+      return invoke(cmd, args);
+    };
+  });
+  await input.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as any).sentDraft?.[0]?.base64Data?.length)).toBe(4 * Math.ceil(expected.length / 3));
+  expect(await page.evaluate(() => atob((window as any).sentDraft[0].base64Data) === 'private-draft-notes'.repeat(60000))).toBe(true);
+  await expect(page.getByTestId('chat-attachments')).toHaveCount(0);
+  await expect.poll(() => draftFileBytes(page)).toHaveLength(0);
+});
+
+test('a full temporary store preserves a rejected upload and edits made during retry', async ({ page }) => {
+  await page.goto('/chat/conv-draft-a');
+  const composer = page.getByTestId('chat-input');
+  const input = page.getByTestId('chat-input-textarea');
+  await expect(input).toBeEnabled();
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name === 'chunks') throw new DOMException('Full', 'QuotaExceededError');
+      return put.apply(this, args);
+    };
+    const host = (window as any).__TAURI_INTERNALS__;
+    const invoke = host.invoke;
+    let rejected = false;
+    host.invoke = async (cmd: string, args: any) => {
+      if (cmd === 'agent_chat_cmd') {
+        if (!rejected) { rejected = true; throw new Error('test route unavailable'); }
+        (window as any).acceptedFiles = args.request.attachments;
+        await new Promise<void>(resolve => { (window as any).finishDraftSend = resolve; });
+      }
+      return invoke(cmd, args);
+    };
+  });
+  const picker = composer.locator('input[type=file]');
+  await picker.setInputFiles({ name: 'first.txt', mimeType: 'text/plain', buffer: Buffer.from('private-draft-notes') });
+  await input.fill('send original');
+  await input.press('Enter');
+  await expect(page.getByText('test route unavailable').first()).toBeVisible();
+  await expect(composer.getByText('first.txt', {exact: true})).toBeVisible();
+  await input.press('Enter');
+  await page.waitForFunction(() => typeof (window as any).finishDraftSend === 'function');
+  expect(await page.evaluate(() => atob((window as any).acceptedFiles[0].base64Data))).toBe('private-draft-notes');
+  await picker.setInputFiles({ name: 'next.txt', mimeType: 'text/plain', buffer: Buffer.from('next') });
+  await input.fill('keep this next draft');
+  await page.evaluate(() => (window as any).finishDraftSend());
+  await expect(composer.getByText('first.txt', {exact: true})).toHaveCount(0);
+  await expect(composer.getByText('next.txt', {exact: true})).toBeVisible();
+  await expectDraft(input, 'keep this next draft');
 });
 
 test('context settings preview the real budget, persist, and reset without changing the draft', async ({ page }) => {
