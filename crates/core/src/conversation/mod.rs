@@ -1575,10 +1575,9 @@ fn normalize_artifact_label(value: &str, fallback: &str) -> String {
     }
 }
 
-fn is_compaction_summary_message(message: &ConversationMessage) -> bool {
-    message.role == Role::System
-        && message
-            .content
+fn is_compaction_summary(role: &str, content: &str) -> bool {
+    role == "system"
+        && content
             .trim_start()
             .starts_with("## Earlier conversation context (summarized)")
 }
@@ -2054,23 +2053,6 @@ impl Database {
         } else {
             String::new()
         })
-    }
-
-    fn copy_conversation_system_prompt_origin(
-        &self,
-        source_id: &str,
-        destination_id: &str,
-    ) -> Result<(), CoreError> {
-        let conn = self.conn();
-        conn.execute(
-            "UPDATE conversations
-             SET system_prompt_origin = COALESCE((
-                 SELECT system_prompt_origin FROM conversations WHERE id = ?1
-             ), system_prompt_origin)
-             WHERE id = ?2",
-            rusqlite::params![source_id, destination_id],
-        )?;
-        Ok(())
     }
 
     /// Update the structured collection context for a conversation.
@@ -4715,6 +4697,81 @@ fn insert_archived_messages(
     Ok(())
 }
 
+/// Freeze the source IDs before inserting into the same table. Original owners
+/// stay alive until all replacement references exist in this transaction.
+fn copy_checkpoint_messages(
+    tx: &rusqlite::Transaction<'_>,
+    checkpoint: &Checkpoint,
+    destination: &str,
+) -> Result<usize, CoreError> {
+    let mut archive_ids = tx.prepare(
+        "SELECT id FROM archived_messages WHERE checkpoint_id=?1 AND conversation_id=?2 ORDER BY original_sort_order"
+    )?;
+    let archived = archive_ids
+        .query_map(
+            rusqlite::params![checkpoint.id, checkpoint.conversation_id],
+            |row| Ok((row.get::<_, String>(0)?, false)),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut live_ids = tx.prepare(
+        "SELECT id,role,CASE WHEN role='system' THEN content ELSE '' END FROM messages WHERE conversation_id=?1 ORDER BY sort_order"
+    )?;
+    let live = live_ids
+        .query_map([&checkpoint.conversation_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                is_compaction_summary(row.get_ref(1)?.as_str()?, row.get_ref(2)?.as_str()?),
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut count = 0;
+    for (table, thinking, ids) in [
+        ("archived_messages", "NULL", archived.as_slice()),
+        ("messages", "thinking", live.as_slice()),
+    ] {
+        let mut read_images = tx.prepare(&format!(
+            "SELECT image_attachments_json FROM {table} WHERE id=?1"
+        ))?;
+        let mut copy = tx.prepare(&format!(
+            "INSERT INTO messages(id,conversation_id,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,sort_order,thinking,image_attachments_json)
+             SELECT ?1,?2,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,?3,{thinking},?4 FROM {table} WHERE id=?5"
+        ))?;
+        for (id, skip_summary) in ids {
+            if *skip_summary {
+                continue;
+            }
+            // Existing manifests contain references only. Historical inline images
+            // are packed a single row at a time instead of hydrating the whole chat.
+            let wire = read_images.query_row([id], |row| row.get(0))?;
+            let images = image_store::PreparedImages::new(wire)?;
+            copy.execute(rusqlite::params![
+                new_id(),
+                destination,
+                count,
+                images.store(tx)?,
+                id
+            ])?;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return Err(CoreError::InvalidInput(
+            "Checkpoint has no recoverable messages.".into(),
+        ));
+    }
+    if destination == checkpoint.conversation_id {
+        let mut remove = tx.prepare("DELETE FROM messages WHERE id=?1 AND conversation_id=?2")?;
+        for (id, _) in live {
+            remove.execute(rusqlite::params![id, destination])?;
+        }
+    }
+    tx.execute(
+        "UPDATE conversations SET updated_at=datetime('now') WHERE id=?1",
+        [destination],
+    )?;
+    Ok(count)
+}
+
 impl Database {
     /// Create a checkpoint and archive its evicted messages in one transaction.
     /// If any archived row fails, the checkpoint is rolled back as well.
@@ -4814,7 +4871,13 @@ impl Database {
     }
 
     pub fn get_checkpoint(&self, checkpoint_id: &str) -> Result<Checkpoint, CoreError> {
-        let conn = self.conn();
+        Self::read_checkpoint_header(&self.conn(), checkpoint_id)
+    }
+
+    fn read_checkpoint_header(
+        conn: &rusqlite::Connection,
+        checkpoint_id: &str,
+    ) -> Result<Checkpoint, CoreError> {
         conn.query_row(
             "SELECT id, conversation_id, label, message_count, estimated_tokens, created_at
              FROM conversation_checkpoints
@@ -4926,101 +4989,42 @@ impl Database {
         Ok(results)
     }
 
-    fn recover_checkpoint_messages(
-        conn: &rusqlite::Connection,
-        checkpoint: &Checkpoint,
-    ) -> Result<Vec<ConversationMessage>, CoreError> {
-        let archived_messages = Self::read_checkpoint_messages(conn, &checkpoint.id)?;
-        let current_messages = Self::read_messages(conn, &checkpoint.conversation_id)?;
-
-        let mut recovered = Vec::new();
-        recovered.extend(archived_messages);
-        recovered.extend(
-            current_messages
-                .into_iter()
-                .filter(|message| !is_compaction_summary_message(message)),
-        );
-
-        if recovered.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "Checkpoint has no recoverable messages.".to_string(),
-            ));
-        }
-
-        Ok(recovered)
-    }
-
     pub fn restore_checkpoint_into_conversation(
         &self,
         checkpoint_id: &str,
     ) -> Result<Vec<ConversationMessage>, CoreError> {
-        let checkpoint = self.get_checkpoint(checkpoint_id)?;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let recovered = Self::recover_checkpoint_messages(&tx, &checkpoint)?;
-        tx.execute(
-            "DELETE FROM messages WHERE conversation_id=?1",
-            [&checkpoint.conversation_id],
-        )?;
+        let checkpoint = Self::read_checkpoint_header(&tx, checkpoint_id)?;
+        copy_checkpoint_messages(&tx, &checkpoint, &checkpoint.conversation_id)?;
         invalidate_context_projection(&tx, &checkpoint.conversation_id)?;
-        for (index, mut message) in recovered.into_iter().enumerate() {
-            message.id = new_id();
-            message.conversation_id = checkpoint.conversation_id.clone();
-            message.sort_order = index as i64;
-            message.created_at = String::new();
-            let images = image_store::PreparedImages::from_attachments(
-                message.image_attachments.as_deref(),
-            )?;
-            insert_message(&tx, &message, &images)?;
-        }
-        tx.execute(
-            "UPDATE conversations SET updated_at=datetime('now') WHERE id=?1",
-            [&checkpoint.conversation_id],
-        )?;
         tx.commit()?;
         Self::read_messages(&conn, &checkpoint.conversation_id)
     }
 
     pub fn branch_checkpoint(&self, checkpoint_id: &str) -> Result<CheckpointBranch, CoreError> {
-        let checkpoint = self.get_checkpoint(checkpoint_id)?;
-        let source = self.get_conversation(&checkpoint.conversation_id)?;
-        let branch_messages = {
-            let conn = self.conn();
-            let tx = conn.unchecked_transaction()?;
-            let messages = Self::recover_checkpoint_messages(&tx, &checkpoint)?;
-            tx.commit()?;
-            messages
-        };
-
-        let conversation = self.create_conversation_with_selection(
-            &CreateConversationInput {
-                provider: source.provider.clone(),
-                model: source.model.clone(),
-                system_prompt: Some(source.system_prompt.clone()),
-                collection_context: source.collection_context.clone(),
-                project_id: source.project_id.clone(),
-                persona_id: source.persona_id.clone(),
-            },
-            source.agent_config_id.as_deref(),
-            source.model_selection.as_ref(),
+        let branch_id = new_id();
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let checkpoint = Self::read_checkpoint_header(&tx, checkpoint_id)?;
+        let source_title: String = tx.query_row(
+            "SELECT title FROM conversations WHERE id=?1",
+            [&checkpoint.conversation_id],
+            |row| row.get(0),
         )?;
-        self.copy_conversation_system_prompt_origin(&source.id, &conversation.id)?;
-        self.rename_conversation_by_user(
-            &conversation.id,
-            &checkpoint_branch_title(&source.title, &checkpoint.label),
+        tx.execute(
+            "INSERT INTO conversations(id,title,title_is_auto,provider,model,system_prompt,system_prompt_origin,
+                 collection_context_json,project_id,persona_id,agent_config_id,model_selection_json)
+             SELECT ?1,?2,0,provider,model,system_prompt,system_prompt_origin,collection_context_json,
+                 project_id,NULLIF(NULLIF(trim(persona_id),'default'),''),agent_config_id,model_selection_json
+             FROM conversations WHERE id=?3",
+            rusqlite::params![branch_id, checkpoint_branch_title(&source_title,&checkpoint.label), checkpoint.conversation_id]
         )?;
-
-        let message_count = branch_messages.len();
-        for (index, mut message) in branch_messages.into_iter().enumerate() {
-            message.id = new_id();
-            message.conversation_id = conversation.id.clone();
-            message.sort_order = index as i64;
-            message.created_at = String::new();
-            self.add_message(&message)?;
-        }
-
+        let message_count = copy_checkpoint_messages(&tx, &checkpoint, &branch_id)?;
+        tx.commit()?;
+        drop(conn);
         Ok(CheckpointBranch {
-            conversation: self.get_conversation(&conversation.id)?,
+            conversation: self.get_conversation(&branch_id)?,
             source_checkpoint: checkpoint,
             message_count,
         })
@@ -8852,7 +8856,7 @@ mod tests {
         );
         assert!(restored
             .iter()
-            .all(|message| !is_compaction_summary_message(message)));
+            .all(|message| !is_compaction_summary(role_to_str(&message.role), &message.content)));
     }
 
     #[test]

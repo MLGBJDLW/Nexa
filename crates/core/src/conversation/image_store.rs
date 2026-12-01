@@ -206,7 +206,26 @@ mod tests {
         db.delete_messages("a").unwrap();
         db.delete_checkpoint(&checkpoint).unwrap();
         assert_eq!(digest_count(), 1);
+        let decoded = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observer = decoded.clone();
+        db.conn()
+            .create_scalar_function(
+                "nexa_image_base64",
+                1,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                    | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
+                move |ctx| {
+                    observer.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    Ok(STANDARD.encode(ctx.get_raw(0).as_blob()?))
+                },
+            )
+            .unwrap();
         let branch = db.branch_checkpoint(&second).unwrap().conversation;
+        assert_eq!(
+            decoded.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "branching should copy stored image references"
+        );
         let restored = db.restore_checkpoint_into_conversation(&second).unwrap();
         assert_eq!(
             restored[0].image_attachments.as_ref().unwrap()[0].base64_data,
