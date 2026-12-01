@@ -1,4 +1,10 @@
 {
+  "duplexModels": "Duplex-Sprachmodelle",
+  "duplexProvider": "Sprachanbieter",
+  "savedConnection": "Gespeicherte API-Verbindung",
+  "useSavedKey": "Gespeicherten API-Schlüssel verwenden",
+  "configureKey": "API-Schlüssel hinzufügen",
+  "duplexNeedsKey": "Füge auf dem Desktop unter Einstellungen → Anbieter einen API-Schlüssel für diesen Anbieter hinzu.",
   "playbackOverrun": "Eine Antwort wurde nur teilweise abgespielt, weil der Ton schneller eintraf als er abgespielt werden konnte. Du kannst weitersprechen. Das Transkript kann ungehörte Wörter enthalten.",
   "replies": "Antworten",
   "voiceConversation": "Sprachgespräch",

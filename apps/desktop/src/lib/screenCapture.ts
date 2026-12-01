@@ -6,13 +6,17 @@ export interface DesktopMonitor { id: string; width: number; height: number; pri
 export interface DesktopWindow { id: string; title: string; appName: string; width: number; height: number }
 export interface ScreenCapture { stream: MediaStream; stop(): void }
 
+export function captureNativeJpeg(source: `window:${string}` | `monitor:${string}`): Promise<string> {
+  return source.startsWith('window:')
+    ? invoke<string>('capture_desktop_window_cmd', { windowId: source.slice(7) })
+    : invoke<string>('capture_desktop_monitor_cmd', { monitorId: source.slice(8) });
+}
+
 /** One screenshot, returned through the same image attachment path as paste. */
 export async function captureScreenSnapshot(signal: AbortSignal, monitorId?: string, windowId?: string): Promise<string> {
   signal.throwIfAborted();
   if (monitorId || windowId) {
-    const base64 = windowId
-      ? await invoke<string>('capture_desktop_window_cmd', { windowId })
-      : await invoke<string>('capture_desktop_monitor_cmd', { monitorId });
+    const base64 = await captureNativeJpeg(windowId ? `window:${windowId}` : `monitor:${monitorId}`);
     signal.throwIfAborted();
     return `data:image/jpeg;base64,${base64}`;
   }
@@ -81,45 +85,8 @@ export function useDesktopWindows(enabled = true) {
   return state;
 }
 
-/** Use the system window picker, or an explicitly selected native monitor. */
-export async function openScreenCapture(monitorId?: string, windowId?: string): Promise<ScreenCapture> {
-  if (!monitorId && !windowId) {
-    const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 2, displaySurface: 'monitor' }, audio: false });
-    return { stream, stop: () => stream.getTracks().forEach(track => track.stop()) };
-  }
-  const canvas = document.createElement('canvas');
-  const context = canvas.getContext('2d');
-  if (!context || !canvas.captureStream) throw new Error('Desktop capture is unavailable in this WebView');
-  let stopped = false;
-  let pending = false;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  let stream: MediaStream | undefined;
-  const stop = () => { stopped = true; clearInterval(timer); stream?.getTracks().forEach(track => track.stop()); };
-  const draw = async () => {
-    const base64 = windowId
-      ? await invoke<string>('capture_desktop_window_cmd', { windowId })
-      : await invoke<string>('capture_desktop_monitor_cmd', { monitorId });
-    if (stopped) return;
-    const frame = new Image();
-    frame.src = `data:image/jpeg;base64,${base64}`;
-    await frame.decode();
-    if (stopped) return;
-    if (canvas.width !== frame.naturalWidth || canvas.height !== frame.naturalHeight) {
-      canvas.width = frame.naturalWidth; canvas.height = frame.naturalHeight;
-    }
-    context.drawImage(frame, 0, 0);
-  };
-  await draw();
-  stream = canvas.captureStream(2);
-  timer = setInterval(() => {
-    if (stopped || stream?.getVideoTracks().every(track => track.readyState === 'ended')) { stop(); return; }
-    if (pending) return;
-    pending = true;
-    void draw().catch(() => {
-      const tracks = stream?.getVideoTracks() ?? [];
-      stop();
-      tracks.forEach(track => track.dispatchEvent(new Event('ended')));
-    }).finally(() => { pending = false; });
-  }, 1000);
-  return { stream, stop };
+/** The OS owns selection and the track lifetime for display-media capture. */
+export async function openScreenCapture(): Promise<ScreenCapture> {
+  const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 2, displaySurface: 'monitor' }, audio: false });
+  return { stream, stop: () => stream.getTracks().forEach(track => track.stop()) };
 }

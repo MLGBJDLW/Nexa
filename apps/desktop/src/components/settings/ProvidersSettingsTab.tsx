@@ -1,4 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router';
+import { DuplexModelSetup, duplexProviders } from '../../features/live/DuplexModelSetup';
+import { desktopLiveTransport } from '../../features/live/desktopLiveTransport';
+import type { LiveConnection, LiveProtocol } from '../../features/live/liveTransport';
 import {
   AudioLines,
   Bot,
@@ -104,6 +108,12 @@ export function ProvidersSettingsTab({
   localSpeechRuntimeReady,
 }: ProvidersSettingsTabProps) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const requestedDuplex = params.get('duplex');
+  const openedPreset = useRef<string | null>(null);
+  const [liveConnections, setLiveConnections] = useState<LiveConnection[]>([]);
+  const [liveLookup, setLiveLookup] = useState({ loading: true, error: '' });
   const agentRegistry = useExternalAgentRegistry();
   const [providerQuery, setProviderQuery] = useState('');
   const [connectionKind, setConnectionKind] = useState<'api' | 'agents'>('api');
@@ -145,6 +155,28 @@ export function ProvidersSettingsTab({
   const registryRefreshToken = agentConfigs
     .map((config) => `${config.id}:${config.updatedAt ?? ''}:${config.isDefault}`)
     .join('|');
+  function configureDuplex(protocol: LiveProtocol) {
+    const preset = PROVIDER_PRESETS.find(item => item.id === duplexProviders[protocol].preset);
+    if (!preset) return;
+    onEditingConfigChange(undefined);
+    onSelectedPresetChange(preset);
+    onProviderViewChange('form');
+  }
+  useEffect(() => {
+    if (requestedDuplex && Object.prototype.hasOwnProperty.call(duplexProviders, requestedDuplex) && openedPreset.current !== requestedDuplex) {
+      openedPreset.current = requestedDuplex;
+      configureDuplex(requestedDuplex as LiveProtocol);
+    }
+  }, [requestedDuplex]);
+  useEffect(() => {
+    if (providerView !== 'list' || connectionKind !== 'api') return;
+    let active = true;
+    setLiveLookup({ loading: true, error: '' });
+    void desktopLiveTransport.connections().then(items => {
+      if (active) { setLiveConnections(items ?? []); setLiveLookup({ loading: false, error: '' }); }
+    }).catch(error => { if (active) setLiveLookup({ loading: false, error: String(error) }); });
+    return () => { active = false; };
+  }, [providerView, connectionKind, registryRefreshToken]);
   const configuredPresetIds = useMemo(() => new Set(
     agentConfigs
       .map((config) => findProviderPreset({
@@ -442,6 +474,11 @@ export function ProvidersSettingsTab({
             </div>
           )}
 
+          {connectionKind === 'api' && <div data-provider-category="duplex">
+            {liveLookup.error && <p role="alert" className="text-sm text-danger">{liveLookup.error}</p>}
+            <DuplexModelSetup connections={liveConnections} disabled={liveLookup.loading} onConfigure={configureDuplex}
+              onUse={duplex => navigate('/live', { state: { duplex } })} />
+          </div>}
           {appConfig && connectionKind === 'api' && (
             <>
               <SystemOneSettingsPanel appConfig={appConfig} agentConfigs={agentConfigs} loading={appConfigLoading} onChange={onAppConfigChange} onMarkDirty={onMarkAppConfigDirty} onSave={onAppConfigSave} />

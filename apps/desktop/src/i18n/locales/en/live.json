@@ -1,4 +1,10 @@
 {
+  "duplexModels": "Duplex voice models",
+  "duplexProvider": "Voice provider",
+  "savedConnection": "Saved API connection",
+  "useSavedKey": "Use saved API key",
+  "configureKey": "Add an API key",
+  "duplexNeedsKey": "Add an API key for this provider in desktop Settings → Providers.",
   "playbackOverrun": "Playback stopped partway through a reply because audio arrived faster than it could play. You can keep talking. The transcript may include words you did not hear.",
   "replies": "Replies",
   "voiceConversation": "Voice conversation",

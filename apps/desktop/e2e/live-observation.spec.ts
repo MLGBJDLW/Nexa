@@ -20,18 +20,25 @@ test.beforeEach(async ({ page, context }) => {
       const payload={...event,sessionId:state.snapshot.id,sequence:++state.snapshot.sequence};
       for(const [id,listener] of listeners) if(listener.event==='live:event')callbacks.get(listener.handler)?.({event:'live:event',id,payload});
     };
-    const invoke=async (cmd:string,args:Record<string,unknown>={})=>{
+    const invoke=async (cmd:string,args:Record<string,unknown>={},options?:{ headers?: HeadersInit })=>{
       switch(cmd){
         case 'plugin:event|listen':{const id=lid++;listeners.set(id,{event:String(args.event),handler:Number(args.handler)});return id;}
         case 'plugin:event|unlisten':listeners.delete(Number(args.eventId));return null;
         case 'remote_screen_status_cmd': { screen.reads++; const snapshot=structuredClone(screen.shares); if(screen.hold)await new Promise<void>(resolve=>screen.releases.push(resolve)); return snapshot; }
         case 'remote_screen_share_cmd': screen.stops++;screen.shares=screen.shares.filter(share=>share.deviceId!==args.deviceId);screenChanged();return {active:false};
+        case 'list_desktop_monitors_cmd':return [{ id:'test-monitor', width:1280, height:720, primary:true }];
+        case 'capture_desktop_monitor_cmd':{
+          if (args.monitorId !== 'test-monitor') throw new Error('Wrong monitor');
+          const canvas=document.createElement('canvas');canvas.width=32;canvas.height=32;
+          const jpeg=canvas.toDataURL('image/jpeg').split(',')[1];
+          Object.assign(window,{__capturedMonitor:jpeg});return jpeg;
+        }
         case 'live_connections_cmd':return [{id:'qwen',name:'Qwen',model:'qwen-vl',isDefault:true,nativeProtocols:['qwenRealtime'],vision:'supported'},{id:'openai',name:'OpenAI',model:'chat',isDefault:false,nativeProtocols:['openAiRealtime'],voiceConversation:true,vision:'supported'},{id:'summary',name:'Summary',model:'deepseek',isDefault:false,nativeProtocols:[],vision:'unsupported'}];
         case 'start_live_cmd':Object.assign(window, { __liveRequest: args.request });state.starts++;if(delayed)await new Promise<void>(resolve=>{release=resolve;});return structuredClone(state.snapshot);
         case 'truncate_live_playback_cmd':Object.assign(window, { __truncatedPlayback: args });return null;
         case 'live_snapshot_cmd':state.snapshots++;if(!holdReady)state.snapshot.phase='listening';return structuredClone(state.snapshot);
-        case 'live_audio_cmd':state.audio++;if(state.snapshot.phase==='connecting')state.earlyAudio++;return null;
-        case 'live_frame_cmd':state.frames++;state.snapshot.metrics.framesSubmitted=state.frames;state.snapshot.metrics.lastResponseMs=85;state.snapshot.entries=[{id:'observation',role:'assistant',text:'A diagram is visible. The speaker proposes a Friday deadline.',atMs:1400,complete:false}];emit({type:'entry',entry:state.snapshot.entries[0]});emit({type:'metrics',metrics:state.snapshot.metrics});return null;
+        case 'live_audio_cmd':if (!(args instanceof Uint8Array) || !args.byteLength || args.byteLength % 2 || new Headers(options?.headers).get('x-nexa-live-session') !== state.snapshot.id) throw new Error('Expected session-scoped raw PCM16 bytes');state.audio++;if(state.snapshot.phase==='connecting')state.earlyAudio++;return null;
+        case 'live_frame_cmd':Object.assign(window,{__submittedFrame:args.data});state.frames++;state.snapshot.metrics.framesSubmitted=state.frames;state.snapshot.metrics.lastResponseMs=85;state.snapshot.entries=[{id:'observation',role:'assistant',text:'A diagram is visible. The speaker proposes a Friday deadline.',atMs:1400,complete:false}];emit({type:'entry',entry:state.snapshot.entries[0]});emit({type:'metrics',metrics:state.snapshot.metrics});return null;
         case 'stop_live_cmd':state.stopped++;if(failStop){failStop=false;throw new Error('Stop response lost');}state.snapshot.phase='stopped';return structuredClone(state.snapshot);
         case 'summarize_live_cmd':return {snapshot:structuredClone(state.snapshot),summary:'Decision: review the diagram by Friday. Owner remains unconfirmed.'};
         case 'list_live_records_cmd':return state.stopped?[{id:state.snapshot.id,startedAt:state.snapshot.startedAt,model:state.snapshot.model}]:[];
@@ -63,15 +70,34 @@ async function chooseQwen(page: import('@playwright/test').Page) {
 }
 const state = (page:import('@playwright/test').Page)=>page.evaluate(()=>{const s=(window as unknown as {__live:{audio:number;frames:number;stopped:number;starts:number;snapshots:number;earlyAudio:number;tracks:MediaStreamTrack[]}}).__live;return {...s,tracks:s.tracks.map(track=>track.readyState)};});
 
+test('opens a saved duplex connection from provider settings without starting capture', async ({page}) => {
+  await page.goto('/settings?tab=providers');
+  await page.getByTestId('duplex-model-setup').getByRole('button', {name:'Use saved API key'}).click();
+  await expect(page).toHaveURL(/\/live$/);
+  await expect(page.getByRole('heading', {name:'Voice conversation', exact:true})).toBeVisible();
+  expect((await state(page)).starts).toBe(0);
+});
+
+test('opens the matching provider key form when a duplex connection is missing', async ({page}) => {
+  await page.goto('/live');
+  const setup = page.getByTestId('duplex-model-setup');
+  await selectControl(setup.getByLabel('Voice provider'), 'geminiLive');
+  await setup.getByRole('button', {name:'Add an API key'}).click();
+  await expect(page).toHaveURL(/duplex=geminiLive/);
+  await expect(page.getByLabel('API Key', {exact:true})).toBeVisible();
+  await expect(page.locator('input[value*="generativelanguage.googleapis.com"]').first()).toHaveCount(1);
+});
+
 test('desktop voice conversation plays PCM and truncates only the heard part on interruption', async ({page}) => {
   await page.goto('/live');
   await expect(page.getByRole('checkbox', {name:/Voice conversation/})).toHaveCount(0);
-  await selectControl(page.getByLabel('Observation connection'), 'openai');
-  await selectControl(page.getByLabel('Analysis mode'), 'openAiRealtime');
-  await page.getByRole('checkbox', {name:/Voice conversation/}).check();
+  await page.getByTestId('duplex-model-setup').getByRole('button', {name:'Use saved API key'}).click();
+  await expect(page.getByRole('heading', {name:'Voice conversation', exact:true})).toBeVisible();
   await page.getByRole('button', {name:'Start Live', exact:true}).click();
   await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(1);
-  expect(await page.evaluate(() => (window as any).__liveRequest.voiceConversation)).toBe(true);
+  const request = await page.evaluate(() => (window as any).__liveRequest);
+  expect(request).toMatchObject({ connectionId:'openai', protocol:'openAiRealtime', nativeModel:'gpt-realtime-2.1', microphone:true, voiceConversation:true });
+  expect(request).not.toHaveProperty('apiKey');
   const emitOutput = () => page.evaluate(() => (window as any).__emitLive({
     type:'outputAudio', itemId:'answer', contentIndex:1, data:btoa('\0'.repeat(96_000)),
   }));
@@ -173,6 +199,18 @@ test('captures real browser PCM and frames only after ready, then stops and summ
   await page.keyboard.press('Escape');
   await expect(summaryWindow).not.toBeVisible();
   await expect(page.getByRole('button', { name: 'Expand summary' })).toBeFocused();
+});
+
+test('sends the selected native monitor JPEG unchanged and previews the same capture', async ({ page }) => {
+  await page.addInitScript(() => Object.assign(window, { isTauri: true }));
+  await chooseQwen(page);
+  await selectControl(page.getByLabel('Visual input'), 'monitor:test-monitor');
+  await page.getByRole('button', { name: 'Start Live', exact: true }).click();
+  await expect.poll(async () => (await state(page)).frames).toBeGreaterThan(0);
+  const bytes = await page.evaluate(() => [(window as any).__capturedMonitor, (window as any).__submittedFrame]);
+  expect(bytes[1]).toBe(bytes[0]);
+  await expect(page.locator('img[src^="data:image/jpeg;base64,"]').first()).toHaveAttribute('src', 'data:image/jpeg;base64,' + bytes[0]);
+  await page.getByRole('button', { name: 'Stop capture' }).click();
 });
 
 test('cancels a pending start and closes media when the late session arrives',async({page})=>{

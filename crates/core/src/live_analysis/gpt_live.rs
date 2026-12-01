@@ -1,0 +1,119 @@
+//! The OpenAI Live primary socket is a continuous audio stream without response
+//! items, VAD turn boundaries, or server-side playback truncation.
+use super::{
+    native, Input, LiveEventKind, LivePhase, NativeLiveConfig, Session, B64, MAX_ENTRY_CHARS,
+};
+use base64::Engine;
+use native::{receive, send};
+use serde_json::{json, Value};
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+#[derive(Default)]
+struct Captions {
+    role: &'static str,
+    id: String,
+    chars: usize,
+    sequence: u64,
+}
+
+impl Captions {
+    fn finish(&self, session: &Session) {
+        if !self.id.is_empty() {
+            session.entry(&self.id, self.role, "", true, true);
+        }
+    }
+
+    fn append(&mut self, session: &Session, role: &'static str, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let len = text.chars().count();
+        // Provider transcript fragments have no turn or transcript-done events.
+        // Preserve delivery order across overlapping speakers and bounded entries.
+        if self.role != role || self.chars + len > MAX_ENTRY_CHARS {
+            self.finish(session);
+            self.sequence += 1;
+            self.id = format!("live-caption-{}", self.sequence);
+            self.role = role;
+            self.chars = 0;
+        }
+        session.entry(&self.id, role, text, true, false);
+        self.chars += len;
+    }
+}
+
+pub(super) async fn run(
+    session: &Session,
+    config: &NativeLiveConfig,
+    purpose: &str,
+    mut socket: native::Socket,
+    mut input: mpsc::Receiver<Input>,
+) -> Result<(), String> {
+    send(&mut socket, json!({
+        "type":"session.start",
+        "session":{
+            "model":config.model,
+            "instructions":format!("Have a spoken conversation in the user's language. You have no tools or delegated backend. User's focus: {purpose}"),
+            "audio":{"format":{"type":"audio/pcm","rate":24000},"output":{"voice":"marin"}},
+            "delegation":{"type":"client"}
+        }
+    })).await?;
+    let mut ready = false;
+    let mut closing = false;
+    let mut captions = Captions::default();
+    let mut playback_id = String::from("live-audio-0");
+    let mut playback_epoch = 0u64;
+    let setup_deadline = tokio::time::sleep(Duration::from_secs(10));
+    tokio::pin!(setup_deadline);
+    loop {
+        tokio::select! {
+            _ = session.cancel.cancelled(), if !closing => {
+                closing = true;
+                if ready { send(&mut socket, json!({"type":"session.close"})).await?; }
+            }
+            _ = &mut setup_deadline, if !ready => return Err("GPT-Live did not acknowledge session.start".into()),
+            message = receive(&mut socket) => {
+                let value = message?;
+                match value["type"].as_str().unwrap_or_default() {
+                    "session.started" if !ready => {
+                        ready = true;
+                        if closing { send(&mut socket, json!({"type":"session.close"})).await?; }
+                        else { session.phase(LivePhase::Listening, None); }
+                    }
+                    "session.output_audio.delta" if ready && !closing => {
+                        if let Some(data) = value["delta"].as_str().filter(|data| !data.is_empty()) {
+                            session.update(|_| LiveEventKind::OutputAudio {
+                                item_id: playback_id.clone(), content_index: 0, data: data.into(),
+                            });
+                        }
+                    }
+                    "session.input_transcript.delta" | "session.output_transcript.delta" if ready => {
+                        let role = if value["type"] == "session.input_transcript.delta" { "user" } else { "assistant" };
+                        if let Some(text) = value["delta"].as_str() { captions.append(session, role, text); }
+                    }
+                    "session.delegation.created" if ready && !closing => {
+                        if let Some(id) = value.pointer("/delegation/id").and_then(Value::as_str) {
+                            send(&mut socket, json!({"type":"session.instructions.append","delegation_id":id,
+                                "content":"There are no backend tools available in this voice conversation. Tell the caller when their request needs unavailable tools."})).await?;
+                        }
+                    }
+                    "session.closed" => { captions.finish(session); return Ok(()); }
+                    "error" => return Err(config.safe_error(value.pointer("/error/message").and_then(Value::as_str).unwrap_or("GPT-Live rejected the session"))),
+                    _ => {}
+                }
+            }
+            command = input.recv(), if ready && !closing => match command {
+                Some(Input::Audio(pcm)) => send(&mut socket, json!({"type":"session.input_audio.append","audio":B64.encode(&pcm)})).await?,
+                Some(Input::Truncate { item_id, .. }) if item_id == playback_id => {
+                    // The device flushed its buffer. Later audio continues as a new
+                    // local playback segment. Live has no cancel or truncate command.
+                    playback_epoch += 1;
+                    playback_id = format!("live-audio-{playback_epoch}");
+                }
+                Some(_) => {}
+                None => { closing = true; send(&mut socket, json!({"type":"session.close"})).await?; }
+            }
+        }
+    }
+}

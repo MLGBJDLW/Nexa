@@ -887,6 +887,7 @@ export function AgentConfigForm({
           <div className="relative">
             <Input
               type={showKey ? "text" : "password"}
+              aria-label={t("settings.apiKey")}
               value={apiKey}
               onChange={(e) => { githubImportRevision.current += 1; setApiKey(e.target.value); }}
               placeholder={provider === "github_copilot_api" ? t("settings.copilotApiAccountToken") : provider === "bedrock" ? "Bedrock API key" : provider === "vertex" ? "API key / OAuth access token" : "sk-..."}

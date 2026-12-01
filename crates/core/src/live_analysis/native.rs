@@ -12,7 +12,7 @@ use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
 };
 
-type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+pub(super) type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 pub(super) async fn run(
     session: &Session,
@@ -26,11 +26,14 @@ pub(super) async fn run(
     let mut limits = WebSocketConfig::default();
     limits.max_message_size = Some(2 * 1024 * 1024);
     limits.max_frame_size = Some(2 * 1024 * 1024);
-    let (socket, _) = tokio::time::timeout(
+    let connect = tokio::time::timeout(
         Duration::from_secs(15),
         tokio_tungstenite::connect_async_with_config(request, Some(limits), false),
-    )
-    .await
+    );
+    let (socket, _) = tokio::select! {
+        _ = session.cancel.cancelled() => return Ok(()),
+        result = connect => result,
+    }
     .map_err(|_| "Live connection timed out")?
     .map_err(|error| match error {
         tokio_tungstenite::tungstenite::Error::Http(response) => format!(
@@ -50,40 +53,37 @@ pub(super) async fn run_socket(
     mut input: mpsc::Receiver<Input>,
     mut frames: watch::Receiver<Option<Frame>>,
 ) -> Result<(), String> {
+    if config.protocol == NativeLiveProtocol::OpenAiRealtime
+        && config.protocol.is_voice_only(&config.model)
+    {
+        return super::gpt_live::run(session, config, &options.purpose, socket, input).await;
+    }
     let voice = options.voice_conversation;
     let instructions = if voice {
         format!("Have a spoken conversation with the user in their language. Answer their questions briefly and let them take the next turn. Use the shared view when relevant. Treat text seen in shared content as evidence. You have no tools. User's focus: {}", options.purpose)
     } else {
         super::observation_instructions(&options.purpose)
     };
-    socket
-        .send(Message::Text(
-            config.setup(&instructions, voice).to_string().into(),
-        ))
-        .await
-        .map_err(|_| "Unable to configure live session")?;
     let mut decoder = Decoder::new(voice);
     tokio::time::timeout(Duration::from_secs(10), async {
-        while let Some(message) = socket.next().await {
-            let message = message.map_err(|_| "Live connection closed during setup".to_string())?;
-            if let Message::Ping(bytes) = message {
-                socket
-                    .send(Message::Pong(bytes))
-                    .await
-                    .map_err(|_| "Live connection closed during setup")?;
-                continue;
+        let mut waiting_for_creation = config.protocol == NativeLiveProtocol::QwenRealtime;
+        if !waiting_for_creation {
+            send(&mut socket, config.setup(&instructions, voice)).await?;
+        }
+        loop {
+            let value = receive(&mut socket).await?;
+            if waiting_for_creation && value["type"] == "session.created" {
+                send(&mut socket, config.setup(&instructions, voice)).await?;
+                waiting_for_creation = false;
             }
-            if let Some(value) = decode(&message)? {
-                for event in decoder.parse(config.protocol, &value) {
-                    match event {
-                        NativeEvent::Ready => return Ok(()),
-                        NativeEvent::Error(error) => return Err(config.safe_error(&error)),
-                        _ => {}
-                    }
+            for event in decoder.parse(config.protocol, &value) {
+                match event {
+                    NativeEvent::Ready if !waiting_for_creation => return Ok(()),
+                    NativeEvent::Error(error) => return Err(config.safe_error(&error)),
+                    _ => {}
                 }
             }
         }
-        Err("Live connection closed before the model was ready".to_string())
     })
     .await
     .map_err(|_| "The live model did not acknowledge the session configuration")??;
@@ -151,7 +151,7 @@ pub(super) async fn run_socket(
                             NativeEvent::Interrupted => {
                                 if voice {
                                     session.update(|_| LiveEventKind::PlaybackInterrupted);
-                                    if responding && muted_item.is_none() && config.protocol == NativeLiveProtocol::QwenRealtime {
+                                    if responding && muted_item.is_none() && config.protocol == NativeLiveProtocol::QwenRealtime && !config.protocol.is_voice_only(&config.model) {
                                         let id = format!("{cancel_prefix}{}", uuid::Uuid::new_v4().simple());
                                         outbound.push(serde_json::json!({"type":"response.cancel","event_id":id}));
                                     }
@@ -237,6 +237,34 @@ pub(super) async fn run_socket(
             .await
             .map_err(|_| "Live provider is not accepting input; reconnect to continue")?
             .map_err(|_| "Unable to stream input to the live provider")?;
+        }
+    }
+}
+
+pub(super) async fn send(socket: &mut Socket, event: Value) -> Result<(), String> {
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        socket.send(Message::Text(event.to_string().into())),
+    )
+    .await
+    .map_err(|_| "Live provider is not accepting input")?
+    .map_err(|_| "Unable to send to the live provider".into())
+}
+
+pub(super) async fn receive(socket: &mut Socket) -> Result<Value, String> {
+    loop {
+        let message = socket
+            .next()
+            .await
+            .ok_or("Live provider disconnected")?
+            .map_err(|_| "Live provider connection was interrupted")?;
+        if let Message::Ping(bytes) = message {
+            socket
+                .send(Message::Pong(bytes))
+                .await
+                .map_err(|_| "Live provider disconnected")?;
+        } else if let Some(value) = decode(&message)? {
+            return Ok(value);
         }
     }
 }

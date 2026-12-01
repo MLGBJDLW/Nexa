@@ -91,9 +91,24 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
     let voice = qwen.setup("Converse", true);
     assert_eq!(voice["session"]["modalities"], json!(["text", "audio"]));
     assert_eq!(voice["session"]["turn_detection"]["type"], "server_vad");
-    assert_eq!(voice["session"]["output_audio_format"], "pcm16");
+    assert_eq!(
+        voice["session"]["input_audio_transcription"]["model"],
+        "qwen3-asr-flash-realtime"
+    );
     let workspace = "https://workspace.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1";
     let socket = "wss://workspace.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime";
+    let provider = crate::llm::ProviderType::AlibabaModelStudio;
+    assert!(NativeLiveProtocol::duplex_catalog(provider, Some(workspace), false).is_empty());
+    assert!(
+        NativeLiveProtocol::duplex_catalog(provider, Some("https://private.example/v1"), true)
+            .is_empty()
+    );
+    let workspace_models = NativeLiveProtocol::duplex_catalog(provider, Some(workspace), true);
+    assert!(workspace_models[&qwen.protocol].contains(&"qwen3.8-omni-flash-realtime"));
+    assert!(
+        !NativeLiveProtocol::duplex_catalog(provider, None, true)[&qwen.protocol]
+            .contains(&"qwen3.8-omni-flash-realtime")
+    );
     assert_eq!(
         qwen_live_destination(Some(workspace), None).unwrap(),
         socket
@@ -170,6 +185,139 @@ fn duplex_decoders_preserve_qwen_hypotheses_and_gemini_turn_boundaries() {
     assert!(next
         .iter()
         .any(|e| matches!(e, NativeEvent::Entry {id,..} if id == "assistant:1")));
+}
+
+#[tokio::test]
+async fn gpt_live_primary_socket_keeps_audio_duplex_and_drains_before_stop() {
+    use tokio_tungstenite::tungstenite::Message;
+    let config = NativeLiveConfig {
+        protocol: NativeLiveProtocol::OpenAiRealtime,
+        model: "gpt-live-1.1".into(),
+        api_key: "fixture-private-key".into(),
+        base_url: None,
+    };
+    let request = config.request().unwrap();
+    assert_eq!(
+        request.uri().to_string(),
+        "wss://api.openai.com/v1/live/sessions"
+    );
+    assert!(request.headers().contains_key("Authorization"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (client, server) = tokio::join!(
+        tokio_tungstenite::connect_async(format!("ws://{address}")),
+        async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await }
+    );
+    let (mut tx, rx) = server.unwrap().split();
+    let peer = tokio::spawn(async move {
+        let mut events = rx.map(|message| {
+            serde_json::from_str::<Value>(message.unwrap().to_text().unwrap()).unwrap()
+        });
+        let message = |value: Value| Message::Text(value.to_string().into());
+        let setup = events.next().await.unwrap();
+        assert_eq!(setup["type"], "session.start");
+        assert_eq!(setup["session"]["model"], "gpt-live-1.1");
+        assert_eq!(
+            setup["session"]["audio"]["format"],
+            json!({"type":"audio/pcm","rate":24000})
+        );
+        assert!(!setup.to_string().contains("fixture-private-key"));
+        tx.send(message(
+            json!({"type":"session.started","session":{"id":"provider-session"}}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            events.next().await.unwrap(),
+            json!({"type":"session.input_audio.append","audio":"AQACAA=="})
+        );
+        for (kind, delta) in [
+            ("session.output_transcript.delta", "Nice "),
+            ("session.output_audio.delta", "AQACAA=="),
+        ] {
+            tx.send(message(json!({"type":kind,"delta":delta})))
+                .await
+                .unwrap();
+        }
+        // Microphone remains open while playing. Only the new microphone frame
+        // may reach the provider, even after a client-side playback cutoff.
+        assert_eq!(
+            events.next().await.unwrap(),
+            json!({"type":"session.input_audio.append","audio":"AwAEAA=="})
+        );
+        for (kind, delta) in [
+            ("session.input_transcript.delta", "Wait"),
+            ("session.output_audio.delta", "BQAGAA=="),
+        ] {
+            tx.send(message(json!({"type":kind,"delta":delta})))
+                .await
+                .unwrap();
+        }
+        assert_eq!(events.next().await.unwrap()["type"], "session.close");
+        for event in [
+            json!({"type":"session.output_transcript.delta","delta":"Listening."}),
+            json!({"type":"session.closed"}),
+        ] {
+            tx.send(message(event)).await.unwrap();
+        }
+    });
+    let manager = LiveSessionManager::default();
+    let started = manager
+        .start(
+            "phone",
+            LiveRoute::NativeSocket {
+                config,
+                socket: Box::new(client.unwrap().0),
+            },
+            LiveOptions {
+                voice_conversation: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut events = manager.subscribe("phone", &started.id).unwrap();
+    until(|| manager.input_state("phone", &started.id).unwrap().1 == LivePhase::Listening).await;
+    assert!(manager
+        .frame("phone", &started.id, "image/png", &png(1))
+        .is_err());
+    manager
+        .audio("phone", &started.id, vec![1, 0, 2, 0])
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let LiveEventKind::OutputAudio { item_id, data, .. } =
+                events.recv().await.unwrap().kind
+            {
+                if data == "BQAGAA==" {
+                    assert_eq!(item_id, "live-audio-1");
+                    break;
+                }
+                assert_eq!(data, "AQACAA==");
+                manager
+                    .playback_cutoff("phone", &started.id, item_id, 0, 10, true)
+                    .unwrap();
+                manager
+                    .audio("phone", &started.id, vec![3, 0, 4, 0])
+                    .unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let stopped = manager.stop("phone", &started.id).await.unwrap();
+    assert_eq!(stopped.phase, LivePhase::Stopped);
+    assert!(stopped
+        .entries
+        .iter()
+        .any(|entry| entry.role == "user" && entry.text == "Wait" && entry.complete));
+    assert!(stopped
+        .entries
+        .iter()
+        .any(|entry| entry.role == "assistant" && entry.text == "Listening." && entry.complete));
+    assert!(!serde_json::to_string(&stopped)
+        .unwrap()
+        .contains("BQAGAA=="));
+    peer.await.unwrap();
 }
 
 #[tokio::test]
@@ -326,9 +474,19 @@ async fn openai_voice_turns_use_vad_and_report_played_audio_without_saving_pcm()
 #[tokio::test]
 async fn qwen_and_gemini_keep_listening_after_playback_falls_behind() {
     use tokio_tungstenite::tungstenite::Message;
-    for protocol in [
-        NativeLiveProtocol::QwenRealtime,
-        NativeLiveProtocol::GeminiLive,
+    for (protocol, model) in [
+        (
+            NativeLiveProtocol::QwenRealtime,
+            "qwen3.8-omni-flash-realtime",
+        ),
+        (
+            NativeLiveProtocol::QwenRealtime,
+            "qwen-audio-3.1-realtime-plus",
+        ),
+        (
+            NativeLiveProtocol::GeminiLive,
+            "gemini-3.8-live-extended-thinking",
+        ),
     ] {
         let gemini = protocol == NativeLiveProtocol::GeminiLive;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -339,7 +497,25 @@ async fn qwen_and_gemini_keep_listening_after_playback_falls_behind() {
         );
         let (mut send, mut receive) = server.unwrap().split();
         let peer = tokio::spawn(async move {
-            let _setup = receive.next().await.unwrap().unwrap();
+            if !gemini {
+                send.send(Message::Text(
+                    json!({"type":"session.created"}).to_string().into(),
+                ))
+                .await
+                .unwrap();
+            }
+            let setup: Value =
+                serde_json::from_str(receive.next().await.unwrap().unwrap().to_text().unwrap())
+                    .unwrap();
+            if gemini {
+                assert_eq!(setup["setup"]["model"], format!("models/{model}"));
+            } else {
+                assert_eq!(setup["session"]["turn_detection"]["type"], "server_vad");
+                assert_eq!(
+                    setup["session"].get("input_audio_transcription").is_none(),
+                    protocol.is_voice_only(model)
+                );
+            }
             let ready = if gemini {
                 json!({"setupComplete":{}})
             } else {
@@ -403,7 +579,7 @@ async fn qwen_and_gemini_keep_listening_after_playback_falls_behind() {
                 LiveRoute::NativeSocket {
                     config: NativeLiveConfig {
                         protocol,
-                        model: "fixture".into(),
+                        model: model.into(),
                         api_key: "fixture".into(),
                         base_url: None,
                     },
@@ -690,6 +866,12 @@ async fn qwen_native_live_submits_audio_before_images_and_commits_each_observati
     let server = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        socket
+            .send(Message::Text(
+                json!({"type":"session.created"}).to_string().into(),
+            ))
+            .await
+            .unwrap();
         let setup: Value =
             serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(setup["session"]["modalities"], json!(["text"]));
