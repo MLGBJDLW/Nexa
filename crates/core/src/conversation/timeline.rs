@@ -1185,7 +1185,7 @@ fn read_message(
     } else {
         "artifacts_json"
     };
-    let row = connection.query_row(&format!("SELECT id,conversation_id,role,content,tool_call_id,tool_calls_json,{artifacts},token_count,created_at,sort_order,{thinking},image_attachments_json,display_reasoning_candidate,display_legacy_trace_flags FROM messages WHERE conversation_id=?1 AND id=?2"), params![conversation_id,message_id], |row| Ok((
+    let row = connection.query_row(&format!("SELECT id,conversation_id,role,content,tool_call_id,tool_calls_json,{artifacts},token_count,created_at,sort_order,{thinking},(SELECT payload FROM chat_message_images WHERE message_id=messages.id),display_reasoning_candidate,display_legacy_trace_flags FROM messages WHERE conversation_id=?1 AND id=?2"), params![conversation_id,message_id], |row| Ok((
         row.get::<_,String>(0)?, row.get::<_,String>(1)?, row.get::<_,String>(2)?, row.get::<_,String>(3)?, row.get::<_,Option<String>>(4)?, row.get::<_,Option<String>>(5)?, row.get::<_,Option<String>>(6)?, row.get::<_,u32>(7)?, row.get::<_,String>(8)?, row.get::<_,i64>(9)?, row.get::<_,Option<String>>(10)?, row.get::<_,Option<String>>(11)?,
         row.get::<_,bool>(12)?, row.get::<_,Option<i64>>(13)?,
     ))).optional()?;

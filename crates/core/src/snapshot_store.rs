@@ -148,6 +148,10 @@ pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DETERMINISTIC
         | FunctionFlags::SQLITE_INNOCUOUS;
+    conn.create_scalar_function("nexa_image_base64", 1, flags, |context| {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        Ok(STANDARD.encode(context.get_raw(0).as_blob()?))
+    })?;
     conn.create_scalar_function("nexa_snapshot_json_v1", 1, flags, |context| {
         json(context.get_raw(0))
     })?;

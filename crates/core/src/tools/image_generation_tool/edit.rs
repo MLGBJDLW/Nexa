@@ -19,7 +19,7 @@ pub fn current_image_edit(
         .turn_id
         .ok_or_else(|| CoreError::InvalidInput("Image editing requires the current turn".into()))?;
     let (artifacts, attachments): (String, String) = context.db.conn().query_row(
-        "SELECT m.artifacts_json, m.image_attachments_json FROM conversation_turns t JOIN messages m ON m.id=t.user_message_id WHERE t.id=?1 AND t.conversation_id=?2 AND m.conversation_id=?2 AND m.role='user'",
+        "SELECT m.artifacts_json, (SELECT payload FROM chat_message_images WHERE message_id=m.id) FROM conversation_turns t JOIN messages m ON m.id=t.user_message_id WHERE t.id=?1 AND t.conversation_id=?2 AND m.conversation_id=?2 AND m.role='user'",
         rusqlite::params![turn, conversation], |row| Ok((row.get(0)?,row.get(1)?)),
     ).map_err(|_| CoreError::InvalidInput("This turn has no image edit selection. Open the image editor and submit a selection.".into()))?;
     let value: Value = serde_json::from_str(&artifacts)?;

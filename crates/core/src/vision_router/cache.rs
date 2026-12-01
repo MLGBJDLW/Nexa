@@ -215,7 +215,7 @@ fn clear_persisted_observation_references(
     // Scan stable rowids in the caller's transaction. At most one message's
     // inline images are live while its derived observations are scrubbed.
     let mut statement = conn.prepare_cached(
-        "SELECT rowid,id,conversation_id,content,artifacts_json,image_attachments_json
+        "SELECT rowid,id,conversation_id,content,artifacts_json,(SELECT payload FROM chat_message_images WHERE message_id=messages.id)
          FROM messages WHERE rowid >= ?1 AND image_attachments_json IS NOT NULL ORDER BY rowid LIMIT 1",
     )?;
     let mut cursor = Some(i64::MIN);
@@ -305,7 +305,10 @@ fn clear_persisted_observation_references(
             params![
                 message_id,
                 serde_json::to_string(&artifacts)?,
-                serde_json::to_string(&attachments)?,
+                crate::conversation::image_store::PreparedImages::from_attachments(Some(
+                    &attachments
+                ))?
+                .store(conn)?,
             ],
         )?;
         let replay = artifacts

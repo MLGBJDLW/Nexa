@@ -789,12 +789,9 @@ impl Database {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
-        let image_attachments_json = message
-            .image_attachments
-            .as_ref()
-            .filter(|attachments| !attachments.is_empty())
-            .map(serde_json::to_string)
-            .transpose()?;
+        let images = crate::conversation::image_store::PreparedImages::from_attachments(
+            message.image_attachments.as_deref(),
+        )?;
 
         let mut conn = self.conn();
         expire_due_requests(&mut conn)?;
@@ -1014,7 +1011,7 @@ impl Database {
                 message.token_count,
                 user_message_sort_order,
                 &message.thinking,
-                &image_attachments_json,
+                images.store(&tx)?,
             ],
         )?;
         tx.execute(

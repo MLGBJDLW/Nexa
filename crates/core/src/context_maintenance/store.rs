@@ -262,7 +262,7 @@ fn source_prefix_matches(
     // existing checkpoint keeps its original digest and avoids reading blobs.
     let mut statement = conn.prepare(
         "SELECT id, sort_order, role, content, tool_call_id, tool_calls_json, artifacts_json,
-                CASE WHEN ?4 THEN image_attachments_json ELSE NULL END
+                CASE WHEN ?4 THEN (SELECT payload FROM chat_message_images WHERE message_id=messages.id) ELSE NULL END
          FROM messages
          WHERE conversation_id = ?1 AND sort_order >= ?2 AND sort_order <= ?3
          ORDER BY sort_order ASC",
@@ -584,7 +584,7 @@ fn get_messages_from_sort_order(
              CASE WHEN ?5 IS NULL THEN artifacts_json
                   WHEN artifacts_json IS NOT NULL THEN json_object('kind',json_extract(artifacts_json,'$.kind'))
                   ELSE NULL END AS artifacts_json,
-             token_count, created_at, sort_order, thinking, image_attachments_json
+             token_count, created_at, sort_order, thinking, (SELECT payload FROM chat_message_images WHERE message_id=messages.id) AS image_attachments_json
            FROM messages
            WHERE conversation_id = ?1 AND sort_order >= ?2
              AND (?3 IS NULL OR sort_order > ?3 OR id IN (SELECT value FROM json_each(?4)))

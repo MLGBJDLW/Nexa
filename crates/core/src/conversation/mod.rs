@@ -8,6 +8,7 @@ pub mod memory;
 pub(crate) mod model_selection;
 mod refine_draft;
 pub use refine_draft::refine_draft;
+pub(crate) mod image_store;
 mod remote_views;
 mod storage_management;
 pub use storage_management::{
@@ -83,7 +84,7 @@ pub struct CollectionContext {
 
 /// A single image attachment sent with a user message.
 ///
-/// Persisted alongside the message row as a JSON blob in the
+/// The wire format also reads historical inline images from the
 /// `image_attachments_json` column (see migration `v040`). The field name on
 /// the wire is `imageAttachments` to match the frontend DTO.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2551,12 +2552,8 @@ impl Database {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
-        let image_attachments_json = message
-            .image_attachments
-            .as_ref()
-            .filter(|attachments| !attachments.is_empty())
-            .map(serde_json::to_string)
-            .transpose()?;
+        let images =
+            image_store::PreparedImages::from_attachments(message.image_attachments.as_deref())?;
         let turn_id = new_id();
         let run_id = new_id();
         let mut conn = self.conn();
@@ -2603,7 +2600,7 @@ impl Database {
             let same_request = existing_message_id == retry_from_user_message_id
                 && existing_content == message.content
                 && existing_artifacts == artifacts_json
-                && existing_attachments == image_attachments_json
+                && images.matches(existing_attachments.as_deref())
                 && existing_provider.as_deref() == provider
                 && existing_model.as_deref() == model;
             if !same_request {
@@ -2705,7 +2702,7 @@ impl Database {
                 &message.content,
                 &artifacts_json,
                 message.token_count,
-                &image_attachments_json,
+                images.store(&tx)?,
             ],
         )?;
         route.update_conversation(&tx, &message.conversation_id)?;
@@ -2826,12 +2823,8 @@ impl Database {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
-        let image_attachments_json = message
-            .image_attachments
-            .as_ref()
-            .filter(|attachments| !attachments.is_empty())
-            .map(serde_json::to_string)
-            .transpose()?;
+        let images =
+            image_store::PreparedImages::from_attachments(message.image_attachments.as_deref())?;
 
         let turn_id = new_id();
         let run_id = new_id();
@@ -2880,7 +2873,7 @@ impl Database {
         {
             let same_request = existing_content == message.content
                 && existing_artifacts == artifacts_json
-                && existing_attachments == image_attachments_json
+                && images.matches(existing_attachments.as_deref())
                 && existing_provider.as_deref() == provider
                 && existing_model.as_deref() == model;
             if !same_request {
@@ -2920,7 +2913,7 @@ impl Database {
                 message.token_count,
                 user_message_sort_order,
                 &message.thinking,
-                &image_attachments_json,
+                images.store(&tx)?,
             ],
         )?;
         route.update_conversation(&tx, &message.conversation_id)?;
@@ -4184,15 +4177,18 @@ fn agent_task_artifact_version_from_row(
 impl Database {
     /// Add a message to a conversation.
     pub fn add_message(&self, msg: &ConversationMessage) -> Result<(), CoreError> {
-        let conn = self.conn();
-        insert_message(&conn, msg)?;
+        let images =
+            image_store::PreparedImages::from_attachments(msg.image_attachments.as_deref())?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        insert_message(&tx, msg, &images)?;
 
         // Bump the conversation's updated_at.
-        conn.execute(
+        tx.execute(
             "UPDATE conversations SET updated_at = datetime('now') WHERE id = ?1",
             rusqlite::params![&msg.conversation_id],
         )?;
-
+        tx.commit()?;
         Ok(())
     }
 
@@ -4204,6 +4200,9 @@ impl Database {
         envelope: &ProviderTurnEnvelope,
         scope: ProviderTurnPersistenceScope<'_>,
     ) -> Result<(), CoreError> {
+        let images = image_store::PreparedImages::from_attachments(
+            message.and_then(|msg| msg.image_attachments.as_deref()),
+        )?;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let provider_items_json = serde_json::to_string(&envelope.provider_items)?;
@@ -4227,7 +4226,7 @@ impl Database {
         }
 
         if let Some(message) = message {
-            insert_message(&tx, message)?;
+            insert_message(&tx, message, &images)?;
             tx.execute(
                 "UPDATE conversations SET updated_at = datetime('now') WHERE id = ?1",
                 rusqlite::params![&message.conversation_id],
@@ -4316,7 +4315,11 @@ impl Database {
     }
 }
 
-fn insert_message(conn: &rusqlite::Connection, msg: &ConversationMessage) -> Result<(), CoreError> {
+fn insert_message(
+    conn: &rusqlite::Connection,
+    msg: &ConversationMessage,
+    images: &image_store::PreparedImages,
+) -> Result<(), CoreError> {
     let role_str = role_to_str(&msg.role);
     let tool_calls_json = if msg.tool_calls.is_empty() {
         None
@@ -4327,11 +4330,6 @@ fn insert_message(conn: &rusqlite::Connection, msg: &ConversationMessage) -> Res
         Some(value) => Some(serde_json::to_string(value)?),
         None => None,
     };
-    let image_attachments_json = match &msg.image_attachments {
-        Some(atts) if !atts.is_empty() => Some(serde_json::to_string(atts)?),
-        _ => None,
-    };
-
     conn.execute(
             "INSERT INTO messages (id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, sort_order, thinking, image_attachments_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
@@ -4346,7 +4344,7 @@ fn insert_message(conn: &rusqlite::Connection, msg: &ConversationMessage) -> Res
                 msg.token_count,
                 msg.sort_order,
                 &msg.thinking,
-                &image_attachments_json,
+                images.store(conn)?,
             ],
         )?;
 
@@ -4438,7 +4436,7 @@ impl Database {
         let (conversation_id, content, artifacts_json, previous_attachments):
             (String, String, Option<String>, Option<String>) = transaction
             .query_row(
-                "SELECT conversation_id, content, artifacts_json, image_attachments_json FROM messages WHERE id = ?1",
+                "SELECT conversation_id, content, artifacts_json, (SELECT payload FROM chat_message_images WHERE message_id=messages.id) FROM messages WHERE id = ?1",
                 rusqlite::params![message_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -4498,7 +4496,11 @@ impl Database {
             "UPDATE messages
              SET artifacts_json = ?2, image_attachments_json = ?3
              WHERE id = ?1",
-            rusqlite::params![message_id, artifacts_json, attachments_json],
+            rusqlite::params![
+                message_id,
+                artifacts_json,
+                image_store::PreparedImages::new(attachments_json)?.store(&transaction)?
+            ],
         )?;
         if affected != 1 {
             return Err(CoreError::NotFound(format!("Message {message_id}")));
@@ -4526,7 +4528,7 @@ impl Database {
     ) -> Result<Vec<ConversationMessage>, CoreError> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, created_at, sort_order, thinking, image_attachments_json
+            "SELECT id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, created_at, sort_order, thinking, (SELECT payload FROM chat_message_images WHERE message_id=messages.id)
              FROM messages WHERE conversation_id = ?1 ORDER BY sort_order ASC",
         )?;
         let rows = stmt.query_map(rusqlite::params![conversation_id], |row| {

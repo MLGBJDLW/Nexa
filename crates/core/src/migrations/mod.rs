@@ -2930,6 +2930,7 @@ Every answer that uses knowledge base search results.
              UPDATE embeddings SET norm_revision = NULL WHERE rowid = NEW.rowid;
          END;"),
     ("v171_embedding_search_codes", include_str!("v171_embedding_search_codes.sql")),
+    ("v172_chat_image_blobs", include_str!("v172_chat_image_blobs.sql")),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.
