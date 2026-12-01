@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.22.3](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.2...nexa-monorepo-v0.22.3) (2026-12-01)
+
+### Improvements
+
+- Open **Settings → Providers → Duplex voice models** or the **Live** workspace to choose an OpenAI, Gemini or Qwen voice model. Reuse a saved API key or open the matching provider's setup. Audio starts when you press **Start Live**.
+- Search large knowledge libraries with source-scoped ranking. Compact vectors let Nexa skip unnecessary full-precision comparisons. Fresh installs start from a consolidated schema. Existing libraries perform historical repairs once and skip the scans on later launches.
+- Share selected knowledge sources with an MCP client through a revocable, read-only grant. MCP tool calls can overlap within a single connection. Configure supported Runway, MiniMax and OpenRouter video models with the appropriate provider account.
+- Start typing while the rich editor loads. The transcript keeps its scroll position as the editor appears. Switch chats without holding every unsent image in memory. Draft attachments stay encrypted in local temporary storage when available. Checkpoints now retain their own image references so images can survive deletion of the original message.
+- Use the updated provider catalog, including newly available OpenRouter offerings and provider-specific retirement notices. Existing deployments retain their own model availability.
+- Open the settings referenced by an enabled capability package. The smaller offline Office validator keeps its document schemas and validates DOCX, XLSX and PPTX files locally. The Linux desktop distribution uses link-time optimization to reduce the native executable size.
+
+### Fixes
+
+- Align the browser's visible pointer with trusted clicks after pinch-zoom and panning, and keep the drag indicator on the actual pointer throughout a canvas gesture.
+- Keep long runs alive when the event queue fills during a slow save. Terminal output now arrives in ordered batches and the dock reconciles them with its opening snapshot. Cancelling a tool releases its resources while preserving the finish state of a command already sent to a shell.
+- Keep paired phone sessions scoped to their device and conversation, recover after a public endpoint changes, and enforce image dimensions before submitting native Live screenshots.
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at a132a19d4957168c9c2c833c29c57215d2f3349b -->
+
+### What's Changed
+* fix(catalog): reconcile December 1 provider lifecycle and routes by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/622
+* feat(runtime): improve agent performance, duplex voice setup, and backend reliability by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/624
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.2...nexa-monorepo-v0.22.3
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.1...nexa-monorepo-v0.22.2) (2026-11-30)
 
 ### Improvements
