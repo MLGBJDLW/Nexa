@@ -58,7 +58,7 @@ test.beforeEach(async ({ page, context }) => {
           return {sessionId:chat.id,turnId:'turn1',runId:'run1',state:(window as any).__holdAgent ? 'running' : {terminal:'completed'}};
         }
         case 'agent_steer_cmd':Object.assign(window,{__voiceSteer:args});return null;
-        case 'get_agent_task_runs_cmd':return [{id:'run1',turnId:'turn1',status:'completed',userMessageId:'prompt1'}];
+        case 'get_agent_task_runs_cmd':return [{id:'run1',turnId:'turn1',status:(window as any).__runPaused ? 'paused' : 'completed',userMessageId:'prompt1'}];
         case 'get_conversation_timeline_details_cmd':return {turns:[{id:'turn1',assistantMessageId:'result1'}],messages:[{id:'result1',content:'The background check found two records.'}]};
         case 'live_resolve_delegation_cmd':Object.assign(window,{__voiceToolResult:args});return null;
         case 'get_conversation_timeline_page_cmd':return {conversation:chat,messages:[],turns:[],entries:[],taskRuns:[],range:null,oldestCursor:null,newestCursor:null,hasMoreBefore:false,hasMoreAfter:false};
@@ -69,6 +69,10 @@ test.beforeEach(async ({ page, context }) => {
     Object.assign(window,{__live:state,__delayLive:()=>{delayed=true;},__releaseLive:()=>release?.(),__disconnectLive:()=>emit({type:'state',phase:'error',error:'Fixture provider disconnected'})});
     Object.assign(window,{
       __emitLive:emit,
+      __emitVoiceRun:(event:Record<string,unknown>)=>{
+        const payload = {conversationId:chat.id,runEvent:{version:2,runId:'run1',turnId:'turn1',createdAt:now,visibility:'user',persistence:'durable',importance:'normal',label:'Voice task',...event}};
+        for (const [id,listener] of listeners) if (listener.event === 'agent://run-event') callbacks.get(listener.handler)?.({event:listener.event,id,payload});
+      },
       __screenStatus:screen,
       __setScreenShare:(active:boolean)=>{screen.shares=active?[{deviceId:'phone-1',active:true,control:true,source:'chosen-window'}]:[];screenChanged();},
       __releaseScreenStatus:()=>{screen.hold=false;screen.releases.splice(0).forEach(resolve=>resolve());},
@@ -189,6 +193,13 @@ test('voice corrections steer the running task after launch and keep the unsent 
   await page.evaluate(() => (window as any).__releaseAgent());
   await expect.poll(() => page.evaluate(() => (window as any).__voiceSteer)).toMatchObject({conversationId:'voice-chat',message:'Only check this month.'});
   await expect.poll(() => page.evaluate(() => (window as any).__voiceToolResult)).toMatchObject({id:'second',result:'The running chat task received this update.'});
+  await page.evaluate(() => {
+    (window as any).__runPaused = true;
+    const emit = (window as any).__emitVoiceRun;
+    emit({eventSeq:1,kind:'outputDelta',phase:'responding',displayKind:'output',payload:{channel:'answer',blockId:'answer',offset:0,delta:'I have started reading the records.'}});
+    emit({eventSeq:2,kind:'status',phase:'paused',status:'paused',displayKind:'status',payload:{content:'Paused'}});
+  });
+  await expect.poll(() => page.evaluate(() => (window as any).__voiceToolResult)).toMatchObject({id:'first',result:'The task is paused. Resume it in this chat.'});
   await expect.poll(() => editor.evaluate(el => el instanceof HTMLTextAreaElement ? el.value : el.textContent)).toBe('Keep this unsent draft.');
   await page.evaluate(() => window.dispatchEvent(new Event('nexa:activityStopped')));
   await expect(page.getByRole('button',{name:'Voice conversation',exact:true})).toHaveAttribute('aria-expanded','false');

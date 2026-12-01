@@ -1,6 +1,12 @@
 import { getAgentTaskRuns, getConversationTimelineDetails } from '../../lib/api';
 import { streamStore } from '../../lib/streamStore';
 
+function suspensionMessage(status?: string | null, phase?: string | null) {
+  if (status === 'awaitingUserInput' || status === 'awaiting_user_input' || phase === 'awaiting_user_input') return 'The task needs a response in this chat.';
+  if (status === 'paused' || phase === 'paused') return 'The task is paused. Resume it in this chat.';
+  return null;
+}
+
 // Follow only the run that accepted this request. A stopped voice session
 // releases its listener while the ordinary chat task can keep working.
 export async function chatVoiceResult(conversationId: string, runId: string, signal: AbortSignal): Promise<string> {
@@ -12,10 +18,15 @@ export async function chatVoiceResult(conversationId: string, runId: string, sig
       if (id !== conversationId) return;
       const state = streamStore.getStream(id);
       if (!state || (state.turnHandle?.runId ?? state.taskRun?.id) !== runId) return finish(null);
-      if (state.taskRun?.phase === 'awaiting_user_input' || state.turnHandle?.state === 'awaitingUserInput') return finish('The task needs a response in this chat.');
+      const handle = state.turnHandle?.state;
+      const suspended = suspensionMessage(state.taskRun?.status, state.taskRun?.phase)
+        ?? suspensionMessage(typeof handle === 'object' ? handle.terminal : handle);
+      if (suspended) return finish(suspended);
       if (state.isStreaming) return;
       if (state.error) { cleanup(); reject(new Error(state.error)); return; }
-      finish(state.streamText.trim() || null);
+      // A pause event can settle the stream before its task snapshot arrives.
+      // Only the durable turn can identify the final answer at that boundary.
+      finish(null);
     };
     const unsubscribe = streamStore.subscribe(check);
     function cleanup() { unsubscribe(); signal.removeEventListener('abort', abort); }
@@ -27,7 +38,10 @@ export async function chatVoiceResult(conversationId: string, runId: string, sig
   const runs = await getAgentTaskRuns(conversationId);
   const run = runs.find(item => item.id === runId);
   if (!run) throw new Error('Chat task result unavailable');
+  const suspended = suspensionMessage(run.status, run.phase);
+  if (suspended) return suspended;
   if (run.errorMessage) throw new Error(run.errorMessage);
+  if (run.status !== 'completed') return `Chat task status: ${run.status}`;
   const details = await getConversationTimelineDetails(conversationId, run.userMessageId);
   const turn = details.turns.find(item => item.id === run.turnId);
   const answer = details.messages.find(item => item.id === turn?.assistantMessageId);
