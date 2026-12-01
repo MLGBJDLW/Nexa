@@ -187,6 +187,87 @@ pub fn save(db: &Database, mut batch: Batch) -> Result<Batch, CoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_excludes_only_index_overlap_and_keeps_original_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("index.sqlite")).unwrap();
+        let root = dir.path().join("docs");
+        std::fs::create_dir(&root).unwrap();
+        let sections = [
+            "零件甲\n总价: 54 元",
+            "中间信息\n税额: 3 元",
+            "零件乙\n总价: 54 元",
+        ];
+        std::fs::write(root.join("quotes.txt"), sections.join("\n\n")).unwrap();
+        let source = db
+            .add_source(crate::sources::CreateSourceInput {
+                root_path: root.display().to_string(),
+                include_globs: vec!["**/*.txt".into()],
+                exclude_globs: vec![],
+                watch_enabled: false,
+            })
+            .unwrap()
+            .id
+            .to_string();
+        crate::ingest::scan_source(&db, &source).unwrap();
+        let id: String = db
+            .conn()
+            .query_row(
+                "SELECT id FROM documents WHERE source_id=?1",
+                [&source],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let extracted = document(&db, &source, &id).unwrap();
+        assert!(!extracted.incomplete);
+        assert_eq!(
+            extracted
+                .cards
+                .iter()
+                .map(|c| c.content.as_str())
+                .collect::<Vec<_>>(),
+            sections
+        );
+        for (index, card) in extracted.cards.iter().enumerate() {
+            let original =
+                crate::search::get_evidence_card(&db, &card.chunk_id.to_string()).unwrap();
+            assert_eq!(card.evidence_ref, original.evidence_ref);
+            if index > 0 {
+                assert!(original.content.contains(sections[index - 1]));
+                assert_ne!(original.content, card.content);
+            }
+        }
+        // Damage the recorded offset without changing the UTF-8 source bytes.
+        let second = extracted.cards[1].chunk_id.to_string();
+        db.conn().execute(
+            "UPDATE chunks SET metadata_json=json_set(metadata_json,'$.overlap_start',1) WHERE id=?1",
+            [&second],
+        ).unwrap();
+        let damaged = document(&db, &source, &id).unwrap();
+        assert!(damaged.incomplete);
+        assert_eq!(
+            damaged.cards[1].content,
+            crate::search::get_evidence_card(&db, &second)
+                .unwrap()
+                .content
+        );
+    }
+
+    #[test]
+    fn invalid_overlap_metadata_keeps_the_review_text() {
+        for offset in ["-", "-1", "100", "1.5", "true", "\"3\"", "1"] {
+            let mut text = String::from("税额");
+            assert!(!strip_index_overlap(&mut text, Some(offset)));
+            assert_eq!(text, "税额");
+        }
+        let mut text = String::from("税额");
+        assert!(strip_index_overlap(&mut text, None));
+        assert_eq!(text, "税额");
+        assert!(strip_index_overlap(&mut text, Some("3")));
+        assert_eq!(text, "额");
+    }
+
     #[test]
     fn extraction_batch_round_trip_checks_source_and_competing_writes() {
         let dir = tempfile::tempdir().unwrap();
@@ -267,13 +348,41 @@ pub struct Document {
     pub incomplete: bool,
     pub cards: Vec<crate::models::EvidenceCard>,
 }
+// The index records the UTF-8 byte length of the copied prefix. Absent metadata
+// is normal for older documents and first chunks. Keep the original text for
+// review if a recorded boundary is invalid.
+fn strip_index_overlap(content: &mut String, recorded: Option<&str>) -> bool {
+    let Some(recorded) = recorded else {
+        return true;
+    };
+    let Ok(offset) = recorded.parse::<usize>() else {
+        return false;
+    };
+    if !content.is_char_boundary(offset) {
+        return false;
+    }
+    content.replace_range(..offset, "");
+    true
+}
+
 pub fn document(db: &Database, source_id: &str, id: &str) -> Result<Document, CoreError> {
     let conn = db.conn();
     let (title,path,revision):(String,String,String)=conn.query_row("SELECT COALESCE(title,path),path,index_revision FROM documents WHERE id=?1 AND source_id=?2",params![id,source_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?.ok_or_else(||CoreError::NotFound("Extraction source document unavailable".into()))?;
-    let mut stmt=conn.prepare("SELECT id,length(content) FROM chunks WHERE document_id=?1 AND kind NOT IN ('summary','visual_artifact') ORDER BY chunk_index LIMIT 257")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, length(content),
+                CASE WHEN json_valid(metadata_json) THEN metadata_json -> '$.overlap_start'
+                     WHEN metadata_json IS NOT NULL THEN 'invalid' END
+         FROM chunks
+         WHERE document_id=?1 AND kind NOT IN ('summary','visual_artifact')
+         ORDER BY chunk_index LIMIT 257",
+    )?;
     let rows = stmt
         .query_map([id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, usize>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     drop(stmt);
@@ -281,13 +390,13 @@ pub fn document(db: &Database, source_id: &str, id: &str) -> Result<Document, Co
     let mut cards = Vec::new();
     let mut chars = 0;
     let mut incomplete = rows.is_empty();
-    for (index, (chunk, length)) in rows.into_iter().enumerate() {
+    for (index, (chunk, length, overlap)) in rows.into_iter().enumerate() {
         chars += length;
         if index >= 256 || chars > 500_000 {
             incomplete = true;
             break;
         }
-        let card = crate::search::get_evidence_card(db, &chunk)?;
+        let mut card = crate::search::get_evidence_card(db, &chunk)?;
         if card.evidence_ref.as_ref().is_none_or(|r| {
             r.revision != revision
                 || r.source_id.to_string() != source_id
@@ -297,6 +406,9 @@ pub fn document(db: &Database, source_id: &str, id: &str) -> Result<Document, Co
             return Err(CoreError::Conflict(
                 "Document changed during extraction".into(),
             ));
+        }
+        if !strip_index_overlap(&mut card.content, overlap.as_deref()) {
+            incomplete = true;
         }
         cards.push(card);
     }
