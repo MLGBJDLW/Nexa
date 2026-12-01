@@ -865,7 +865,7 @@
   ,"providerCategoryTts": "云端文字转语音"
   ,"providerCategoryStt": "云端语音转文字"
   ,"providerCategorySpeech": "语音"
-  ,"providerCategorySpeechDesc": "文字转语音与语音转文字在此统一配置。云端供应商需要 API Key；本地引擎下载模型后即可离线运行。"
+  ,"providerCategorySpeechDesc": "在这里配置文字转语音、语音转文字和双工语音。云端服务使用 API 密钥，本地引擎使用下载的模型。"
   ,"speechRuntimeLocal": "本地运行"
   ,"speechRuntimeCloud": "云端"
   ,"speechProviderGroupCloud": "云端供应商"

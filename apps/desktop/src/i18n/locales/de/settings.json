@@ -865,7 +865,7 @@
   ,"providerCategoryTts": "Cloud text to speech"
   ,"providerCategoryStt": "Cloud speech to text"
   ,"providerCategorySpeech": "Speech"
-  ,"providerCategorySpeechDesc": "Text to speech and speech to text share this section. Cloud providers use an API key; on-device engines run locally from downloaded models."
+  ,"providerCategorySpeechDesc": "Hier lassen sich Sprachausgabe, Spracherkennung und Duplex-Sprache konfigurieren. Cloud-Anbieter verwenden einen API-Schlüssel. Lokale Engines verwenden heruntergeladene Modelle."
   ,"speechRuntimeLocal": "On device"
   ,"speechRuntimeCloud": "Cloud"
   ,"speechProviderGroupCloud": "Cloud providers"

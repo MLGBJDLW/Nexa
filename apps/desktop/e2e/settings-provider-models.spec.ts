@@ -2549,6 +2549,20 @@ test("settings keeps local and cloud speech engines in one provider category", a
   await expect(page.locator('[data-provider-category="image-generation"]')).toContainText("Image generation");
   const speechCategory = page.locator('[data-provider-category="speech"]');
   await expect(speechCategory).toContainText("Speech");
+  await expect(speechCategory.getByRole("heading", { level: 3 })).toHaveText([
+    "Text to Speech", "Speech to Text", "Duplex voice models",
+  ]);
+  const duplex = speechCategory.getByTestId("duplex-settings-panel");
+  const toggle = duplex.getByRole("button", { name: /Duplex voice models/ });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(duplex.getByLabel("Voice provider")).toHaveCount(0);
+  await toggle.click();
+  await selectControl(duplex.getByLabel("Voice provider"), "geminiLive");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toContainText("Gemini Live");
+  await toggle.press("Enter");
+  await expect(duplex.getByLabel("Voice provider")).toHaveAttribute("data-value", "geminiLive");
   const localTts = speechCategory.getByTestId("text-to-speech-settings-panel");
   await localTts.locator("button").first().click();
   await selectControl(localTts.locator("[data-nexa-select-trigger]:not(#image-generation-source)").first(), "sherpa-onnx");

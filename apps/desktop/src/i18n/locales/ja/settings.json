@@ -865,7 +865,7 @@
   ,"providerCategoryTts": "Cloud text to speech"
   ,"providerCategoryStt": "Cloud speech to text"
   ,"providerCategorySpeech": "Speech"
-  ,"providerCategorySpeechDesc": "Text to speech and speech to text share this section. Cloud providers use an API key; on-device engines run locally from downloaded models."
+  ,"providerCategorySpeechDesc": "音声合成、音声認識、双方向音声を設定します。クラウドサービスには API キーが必要です。端末内ではダウンロードしたモデルを使用します。"
   ,"speechRuntimeLocal": "On device"
   ,"speechRuntimeCloud": "Cloud"
   ,"speechProviderGroupCloud": "Cloud providers"

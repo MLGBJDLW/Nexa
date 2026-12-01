@@ -1,9 +1,10 @@
 import { SettingsRow } from './SettingsRow';
+import { SpeechSettingsHeader } from './SpeechSettingsHeader';
 import { useSettingsSurface } from '../../features/settings/packageSettingsSurfaces';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { NexaSelect } from '../ui/overlay';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Cloud, Eye, EyeOff, Laptop, Play, RefreshCw, Save, Search, Trash2, Volume2 } from 'lucide-react';
+import { Cloud, Eye, EyeOff, Laptop, Play, RefreshCw, Save, Search, Trash2, Volume2 } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { clearSpeechCache, refreshTtsVoiceCatalog, synthesizeSpeechPreview } from '../../lib/api';
 import { ProviderIcon } from '../../lib/providerIcons';
@@ -226,43 +227,28 @@ export function TextToSpeechSettingsPanel({
 
   return (
     <div ref={surfaceRef} tabIndex={target ? -1 : undefined} className="rounded-lg border border-border bg-surface-2" data-testid="text-to-speech-settings-panel">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((value) => !value)}
-        className="flex w-full items-center gap-3 p-3 text-left transition-colors hover:bg-surface-3/40"
-      >
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
-          <Volume2 size={18} />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-semibold text-text-primary">{t('settings.textToSpeech')}</h3>
-            <Badge
-              variant="default"
-              className={configured
-                ? 'border-success/20 bg-success/10 text-success'
-                : 'border-warning/25 bg-warning/10 text-warning'}
-            >
-              {!scopeActive
-                ? t('settings.speechProviderNotActive')
-                : configured
-                ? t('settings.configured')
-                : localProvider
-                  ? t('settings.ttsNeedsLocalFiles')
-                  : t('settings.needsApiKey')}
-            </Badge>
-            <Badge variant="default" className="gap-1 text-[10px]">
-              {localProvider ? <Laptop size={10} /> : <Cloud size={10} />}
-              {localProvider ? t('settings.speechRuntimeLocal') : t('settings.speechRuntimeCloud')}
-            </Badge>
-          </div>
-          <p className="mt-0.5 truncate text-xs text-text-tertiary">
-            {activePreset.name} · {config.model} · {config.voice}
-          </p>
-        </div>
-        <ChevronDown size={16} className={`shrink-0 text-text-tertiary transition-transform ${expanded ? 'rotate-180' : ''}`} />
-      </button>
+      <SpeechSettingsHeader icon={<Volume2 size={18} />} title={t('settings.textToSpeech')}
+        summary={`${activePreset.name} · ${config.model} · ${config.voice}`}
+        expanded={expanded} onToggle={() => setExpanded((value) => !value)}>
+        <Badge
+          variant="default"
+          className={configured
+            ? 'border-success/20 bg-success/10 text-success'
+            : 'border-warning/25 bg-warning/10 text-warning'}
+        >
+          {!scopeActive
+            ? t('settings.speechProviderNotActive')
+            : configured
+            ? t('settings.configured')
+            : localProvider
+              ? t('settings.ttsNeedsLocalFiles')
+              : t('settings.needsApiKey')}
+        </Badge>
+        <Badge variant="default" className="gap-1 text-[10px]">
+          {localProvider ? <Laptop size={10} /> : <Cloud size={10} />}
+          {localProvider ? t('settings.speechRuntimeLocal') : t('settings.speechRuntimeCloud')}
+        </Badge>
+      </SpeechSettingsHeader>
 
       {expanded && (
         <div className="border-t border-border px-4 py-4">
