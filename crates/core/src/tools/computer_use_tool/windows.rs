@@ -3973,7 +3973,7 @@ Add-Type 'using System.Runtime.InteropServices; public static class NativeDpi { 
 [NativeDpi]::SetProcessDPIAware() | Out-Null
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $form = [System.Windows.Forms.Form]::new()
-$form.Text = 'Nexa hover-click fixture'
+$form.Text = 'Nexa hover-click fixture starting'
 $form.ClientSize = [System.Drawing.Size]::new(420,240)
 $form.StartPosition = 'CenterScreen'
 $panel = [System.Windows.Forms.Panel]::new()
@@ -3983,6 +3983,10 @@ $panel.Size = [System.Drawing.Size]::new(220,80)
 $panel.BackColor = [System.Drawing.Color]::RoyalBlue
 $panel.Add_MouseEnter({ $panel.BackColor = [System.Drawing.Color]::Gold })
 $panel.Add_MouseLeave({ $panel.BackColor = [System.Drawing.Color]::RoyalBlue })
+$panel.Add_MouseDown({ param($sender, $event)
+    $screen = $sender.PointToScreen($event.Location)
+    [IO.File]::WriteAllText($env:NEXA_POINTER_FIXTURE_POINT, "$($screen.X),$($screen.Y)")
+})
 $panel.Add_Click({ $form.Text = 'Nexa hover-click fixture CLICKED'; $panel.BackColor = [System.Drawing.Color]::LimeGreen })
 $form.Controls.Add($panel)
 $button = [System.Windows.Forms.Button]::new()
@@ -3991,14 +3995,21 @@ $button.Location = [System.Drawing.Point]::new(275,150)
 $button.Size = [System.Drawing.Size]::new(125,55)
 $button.Add_Click({ $form.Text = 'Nexa element fixture CLICKED' })
 $form.Controls.Add($button)
-$form.Add_Shown({ $form.TopMost = $true; $form.Activate(); $form.TopMost = $false })
+$form.Add_Shown({
+    $form.TopMost = $true
+    $form.Activate()
+    $form.Text = 'Nexa hover-click fixture'
+})
 [System.Windows.Forms.Application]::Run($form)
 "#;
+        let evidence = tempfile::tempdir().unwrap();
+        let received = evidence.path().join("button-down.txt");
         let fixture = Fixture(
             Command::new("powershell.exe")
                 // CREATE_NO_WINDOW hides the shell; the disposable test form must
                 // remain visible for real Windows capture/input acceptance.
                 .args(["-NoProfile", "-STA", "-Command", script])
+                .env("NEXA_POINTER_FIXTURE_POINT", &received)
                 .creation_flags(0x08000000)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -4020,9 +4031,23 @@ $form.Add_Shown({ $form.TopMost = $true; $form.Activate(); $form.TopMost = $fals
             thread::sleep(Duration::from_millis(50));
         };
         let setup = ControlCommitTracker::default();
+        let _pixels = PhysicalPixels::enter().unwrap();
+        if unsafe { GetForegroundWindow() } != hwnd(target.id) {
+            // A background test runner cannot necessarily activate its child
+            // on Windows. Click only the verified blank surface of our own
+            // disposable form before exercising the production focus guard.
+            let mut blank = windows::Win32::Foundation::POINT { x: 12, y: 220 };
+            assert!(unsafe {
+                windows::Win32::Graphics::Gdi::ClientToScreen(hwnd(target.id), &mut blank)
+            }
+            .as_bool());
+            let blank = (blank.x, blank.y);
+            ensure_point_targets_window(blank, &target).unwrap();
+            send_mouse_click(MouseButton::Left, Some(blank), &[], &setup).unwrap();
+            thread::sleep(INPUT_SETTLE);
+        }
         focus_window(&target, &setup, true).unwrap();
         let (_, target) = current_window(&target).unwrap();
-        let _pixels = PhysicalPixels::enter().unwrap();
         let mut point = windows::Win32::Foundation::POINT { x: 160, y: 90 };
         assert!(unsafe {
             windows::Win32::Graphics::Gdi::ClientToScreen(hwnd(target.id), &mut point)
@@ -4094,6 +4119,14 @@ $form.Add_Shown({ $form.TopMost = $true; $form.Activate(); $form.TopMost = $fals
         );
         let (x, y) = cursor_position().unwrap();
         assert!((x - point.x).abs() <= 1 && (y - point.y).abs() <= 1);
+        let event = std::fs::read_to_string(received).unwrap();
+        let (event_x, event_y) = event.split_once(',').unwrap();
+        let (event_x, event_y) = (
+            event_x.parse::<i32>().unwrap(),
+            event_y.parse::<i32>().unwrap(),
+        );
+        assert!(event_x.abs_diff(point.x) <= 1 && event_y.abs_diff(point.y) <= 1);
+        eprintln!("Win32 physical pixels: target=({}, {}), OS pointer=({x}, {y}), MouseDown=({event_x}, {event_y})", point.x, point.y);
 
         let tree = capture_window(&after, CaptureOptions::from_control(&args).unwrap()).unwrap();
         let button = tree
