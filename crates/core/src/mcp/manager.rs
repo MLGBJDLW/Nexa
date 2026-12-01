@@ -71,6 +71,42 @@ impl DesiredConnector {
     }
 }
 
+// Stdio routes interleaved replies by ID. The HTTP transports retain their
+// session owner while negotiating or consuming server-initiated requests.
+enum AdmittedToolCall<'a> {
+    Stdio(super::client::StdioToolCall),
+    Serial {
+        client: tokio::sync::MutexGuard<'a, McpClient>,
+        id: i64,
+    },
+}
+
+impl<'a> AdmittedToolCall<'a> {
+    fn new(client: tokio::sync::MutexGuard<'a, McpClient>) -> Self {
+        match client.concurrent_stdio_call() {
+            Some(call) => Self::Stdio(call),
+            None => Self::Serial {
+                id: client.next_request_id(),
+                client,
+            },
+        }
+    }
+
+    async fn execute(&mut self, name: &str, arguments: Value) -> Result<McpCallOutcome, CoreError> {
+        match self {
+            Self::Stdio(call) => call.call(name, arguments).await,
+            Self::Serial { client, .. } => client.call_tool(name, arguments).await,
+        }
+    }
+
+    async fn cancel(&mut self) {
+        match self {
+            Self::Stdio(call) => call.cancel().await,
+            Self::Serial { client, id } => client.cancel_started_request(*id).await,
+        }
+    }
+}
+
 struct McpConnection {
     epoch: u64,
     client: Arc<Mutex<McpClient>>,
@@ -683,7 +719,7 @@ impl McpConnectorSlot {
                 "MCP connector was disabled before execution".into(),
             ));
         }
-        let mut client = tokio::select! {
+        let client = tokio::select! {
             biased;
             _ = desired.cancelled.cancelled() => return Err(CoreError::Mcp("MCP connector was disabled before execution".into())),
             _ = caller_cancelled.cancelled() => return Err(CoreError::Mcp("MCP tool cancelled before execution".into())),
@@ -696,17 +732,21 @@ impl McpConnectorSlot {
                 "MCP connector changed before execution; no call was sent".into(),
             ));
         }
-        let request_id = client.next_request_id();
+        let mut call = AdmittedToolCall::new(client);
         let mut result = tokio::select! {
             biased;
             _ = desired.cancelled.cancelled() => Err(CoreError::McpTransport("MCP connector disabled during execution; effects may have occurred and the call was not replayed".into())),
             _ = caller_cancelled.cancelled() => Err(CoreError::McpTransport("MCP call cancelled; effects may have occurred and the call was not replayed".into())),
-            result = client.call_tool(&identity.id.tool_name, arguments) => result,
+            result = call.execute(&identity.id.tool_name, arguments) => result,
         };
         if desired.cancelled.is_cancelled() || caller_cancelled.is_cancelled() {
-            client.cancel_started_request(request_id).await;
+            call.cancel().await;
+            if matches!(call, AdmittedToolCall::Stdio(_)) && !desired.cancelled.is_cancelled() {
+                // The reader discarded only this waiter. Other requests keep their session.
+                return result;
+            }
         }
-        drop(client);
+        drop(call);
         if matches!(result, Err(CoreError::McpTransport(_))) {
             let recover = {
                 let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());

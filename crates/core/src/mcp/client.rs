@@ -1,5 +1,8 @@
 //! MCP client for stdio, legacy SSE, and Streamable HTTP transports.
 
+mod stdio;
+use stdio::StdioRpc;
+
 use std::collections::{HashMap, HashSet};
 use std::env;
 #[cfg(windows)]
@@ -56,8 +59,8 @@ fn content_catalog_part(
 
 struct StdioTransport {
     child: Child,
-    stdin: tokio::io::BufWriter<tokio::process::ChildStdin>,
-    stdout_rx: mpsc::Receiver<Value>,
+    rpc: StdioRpc,
+    writer_handle: tokio::task::JoinHandle<()>,
     reader_handle: tokio::task::JoinHandle<()>,
     stderr_buf: Arc<Mutex<String>>,
     stderr_handle: tokio::task::JoinHandle<()>,
@@ -69,6 +72,8 @@ impl Drop for StdioTransport {
         // Failed discovery and cancelled connection futures do not reach the
         // manager's explicit shutdown path. The transport still owns its I/O
         // tasks and child in those cases.
+        self.rpc.close();
+        self.writer_handle.abort();
         self.reader_handle.abort();
         self.stderr_handle.abort();
         let _ = self.child.start_kill();
@@ -605,6 +610,8 @@ impl McpClient {
     pub async fn shutdown(&mut self) -> Result<(), CoreError> {
         if let Transport::Stdio(transport) = &mut self.transport {
             let _ = transport.child.kill().await;
+            transport.rpc.close();
+            transport.writer_handle.abort();
             transport.reader_handle.abort();
             transport.stderr_handle.abort();
             return Ok(());
@@ -669,6 +676,18 @@ impl McpClient {
         }))
     }
 
+    pub(super) fn concurrent_stdio_call(&self) -> Option<StdioToolCall> {
+        let Transport::Stdio(transport) = &self.transport else {
+            return None;
+        };
+        Some(StdioToolCall {
+            rpc: transport.rpc.clone(),
+            id: self.request_id.fetch_add(1, Ordering::SeqCst),
+            timeout: self.call_timeout,
+            server: self.server_name.clone(),
+        })
+    }
+
     pub(super) fn next_request_id(&self) -> i64 {
         self.request_id.load(Ordering::SeqCst)
     }
@@ -728,6 +747,10 @@ impl McpClient {
         // Discovery remains bounded even on heartbeat-heavy streams.
         let operation = async {
             match &self.transport {
+                Transport::Stdio(transport) => {
+                    let response = transport.rpc.request(id, request, timeout).await?;
+                    rpc_result(response, &self.server_name, method)
+                }
                 Transport::StreamableHttp(_) => {
                     self.send_streamable_http_request(request, id, method, allow_reinitialize)
                         .await
@@ -784,26 +807,7 @@ impl McpClient {
 
     async fn send_transport_message(&mut self, payload: &Value) -> Result<(), CoreError> {
         if let Transport::Stdio(transport) = &mut self.transport {
-            let mut msg = serde_json::to_string(payload)
-                .map_err(|e| CoreError::Mcp(format!("Failed to serialize request: {e}")))?;
-            msg.push('\n');
-            let writing = tokio::time::timeout(self.call_timeout, async {
-                transport
-                    .stdin
-                    .write_all(msg.as_bytes())
-                    .await
-                    .map_err(|e| {
-                        CoreError::McpTransport(format!("Failed to write to MCP server stdin: {e}"))
-                    })?;
-                transport.stdin.flush().await.map_err(|e| {
-                    CoreError::McpTransport(format!("Failed to flush MCP server stdin: {e}"))
-                })
-            })
-            .await;
-            return match writing {
-                Ok(result) => result,
-                Err(_) => Err(self.transport_timeout_error("stdio write").await),
-            };
+            return transport.rpc.write(payload, self.call_timeout).await;
         }
 
         if matches!(&self.transport, Transport::LegacySse(_)) {
@@ -833,7 +837,7 @@ impl McpClient {
         // a result, transport failure, or cancellation by the owning caller.
         loop {
             let next = match &mut self.transport {
-                Transport::Stdio(transport) => transport.stdout_rx.recv().await,
+                Transport::Stdio(_) => unreachable!("stdio dispatches replies by request ID"),
                 Transport::LegacySse(transport) => transport.events_rx.recv().await,
                 Transport::StreamableHttp(_) => {
                     unreachable!("queue wait only used for stdio/SSE")
@@ -1084,25 +1088,7 @@ impl McpClient {
             return Ok(None);
         }
 
-        if let Some(error) = message.get("error") {
-            return Err(CoreError::McpRpc {
-                code: error.get("code").and_then(Value::as_i64).unwrap_or(-32000),
-                message: format!(
-                    "MCP {context} failed on server '{}': {}",
-                    self.server_name,
-                    format_json_rpc_error(error)
-                ),
-            });
-        }
-
-        if let Some(result) = message.get("result") {
-            return Ok(Some(result.clone()));
-        }
-
-        Err(CoreError::Mcp(format!(
-            "MCP server '{}' returned a response for {context} without result or error.",
-            self.server_name
-        )))
+        rpc_result(message, &self.server_name, context).map(Some)
     }
 
     async fn respond_method_not_found(&mut self, message: &Value) -> Result<(), CoreError> {
@@ -1227,7 +1213,8 @@ impl McpClient {
         let diagnostics = Arc::new(Mutex::new(String::new()));
         let events = Arc::new(McpClientEvents::default());
         let reader_events = Arc::clone(&events);
-        let (stdout_tx, stdout_rx) = mpsc::channel(64);
+        let (rpc, writer_handle) = StdioRpc::new(stdin);
+        let reader_rpc = rpc.clone();
         let stdout_diagnostics = diagnostics.clone();
         let reader_handle = tokio::spawn(async move {
             let mut lines = BufReader::new(stdout);
@@ -1244,8 +1231,14 @@ impl McpClient {
                                 if reader_events.observe(&value) || value.get("id").is_none() {
                                     continue;
                                 }
-                                if stdout_tx.send(value).await.is_err() {
-                                    break;
+                                if is_server_request(&value) {
+                                    let response = serde_json::json!({"jsonrpc":JSONRPC_VERSION,"id":value["id"],
+                                        "error":{"code":METHOD_NOT_FOUND_CODE,"message":"Method not found"}});
+                                    if reader_rpc.write(&response, DEFAULT_TIMEOUT).await.is_err() {
+                                        break;
+                                    }
+                                } else {
+                                    reader_rpc.deliver(value);
                                 }
                             }
                             Err(err) => {
@@ -1268,6 +1261,7 @@ impl McpClient {
                     }
                 }
             }
+            reader_rpc.close();
         });
 
         let stderr_diagnostics = diagnostics.clone();
@@ -1291,8 +1285,8 @@ impl McpClient {
 
         Ok(StdioTransport {
             child,
-            stdin: tokio::io::BufWriter::new(stdin),
-            stdout_rx,
+            rpc,
+            writer_handle,
             reader_handle,
             stderr_buf: diagnostics,
             stderr_handle,
@@ -2237,6 +2231,57 @@ fn parse_sse_event(raw_event: &str) -> (Option<String>, String) {
     (event_name, data_lines.join("\n"))
 }
 
+pub(super) struct StdioToolCall {
+    rpc: StdioRpc,
+    id: i64,
+    timeout: Duration,
+    server: String,
+}
+
+impl StdioToolCall {
+    pub(super) async fn call(
+        &self,
+        name: &str,
+        arguments: Value,
+    ) -> Result<super::result::McpCallOutcome, CoreError> {
+        let request = serde_json::json!({"jsonrpc":JSONRPC_VERSION,"id":self.id,"method":"tools/call",
+            "params":{"name":name,"arguments":arguments,"_meta":{"progressToken":self.id}}});
+        let reply = self.rpc.request(self.id, request, self.timeout).await?;
+        super::result::McpCallOutcome::from_response(rpc_result(reply, &self.server, "tools/call")?)
+    }
+
+    pub(super) async fn cancel(&self) {
+        let notification = serde_json::json!({"jsonrpc":JSONRPC_VERSION,"method":"notifications/cancelled",
+            "params":{"requestId":self.id,"reason":"Request cancelled"}});
+        let _ = self
+            .rpc
+            .write(&notification, Duration::from_millis(250))
+            .await;
+    }
+}
+
+fn rpc_result(mut message: Value, server_name: &str, context: &str) -> Result<Value, CoreError> {
+    if let Some(error) = message.get("error") {
+        return Err(CoreError::McpRpc {
+            code: error.get("code").and_then(Value::as_i64).unwrap_or(-32000),
+            message: format!(
+                "MCP {context} failed on server '{}': {}",
+                server_name,
+                format_json_rpc_error(error)
+            ),
+        });
+    }
+
+    if let Some(result) = message.get_mut("result") {
+        return Ok(result.take());
+    }
+
+    Err(CoreError::Mcp(format!(
+        "MCP server '{}' returned a response for {context} without result or error.",
+        server_name
+    )))
+}
+
 fn is_server_request(message: &Value) -> bool {
     message.get("method").is_some() && message.get("id").is_some()
 }
@@ -2821,6 +2866,70 @@ mod tests {
             matches!(&result, Ok(Err(CoreError::McpTransport(message))) if message.contains("upload")),
             "upload was not bounded independently: {result:?}"
         );
+    }
+
+    #[test]
+    #[ignore = "subprocess fixture for interleaved stdio calls"]
+    fn stdio_reverse_reply_fixture() {
+        use std::io::{BufRead, Write};
+        let mut lines = std::io::stdin().lock().lines();
+        let calls: Vec<Value> = (0..2)
+            .map(|_| serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap())
+            .collect();
+        for call in calls.iter().rev() {
+            println!(
+                "{}",
+                json!({"jsonrpc":"2.0", "id":call["id"].to_string(),
+                "result":{"content":[{"type":"text","text":call["params"]["name"]}]}})
+            );
+        }
+        std::io::stdout().flush().unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_stdio_tools_receive_their_own_out_of_order_reply() {
+        let transport = McpClient::build_stdio_transport(
+            std::env::current_exe().unwrap().to_str().unwrap(),
+            &[
+                "--exact".into(),
+                "mcp::client::tests::stdio_reverse_reply_fixture".into(),
+                "--ignored".into(),
+                "--nocapture".into(),
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+        let mut client = McpClient {
+            transport: Transport::Stdio(transport),
+            request_id: AtomicI64::new(1),
+            server_name: "multiplex".into(),
+            protocol_version: SUPPORTED_PROTOCOL_VERSIONS[0].into(),
+            server_capabilities: json!({}),
+            call_timeout: Duration::from_secs(2),
+            auth: None,
+        };
+        let one = client.concurrent_stdio_call().unwrap();
+        let two = client.concurrent_stdio_call().unwrap();
+        let (a, b) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(one.call("first", json!({})), two.call("second", json!({})))
+        })
+        .await
+        .unwrap();
+        use crate::mcp::result::McpContentBlock;
+        assert_eq!(
+            a.unwrap().content_blocks,
+            [McpContentBlock::Text {
+                text: "first".into()
+            }]
+        );
+        assert_eq!(
+            b.unwrap().content_blocks,
+            [McpContentBlock::Text {
+                text: "second".into()
+            }]
+        );
+        client.shutdown().await.unwrap();
     }
 
     #[test]
