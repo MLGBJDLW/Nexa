@@ -1,5 +1,5 @@
-// A quote's stated currency applies across pages. Tax, equipment and cancellation
-// clauses are checked only against an adjacent line in the same evidence block.
+// Currency declarations may apply across pages. Tax, equipment and cancellation
+// clauses qualify adjacent source lines with verified continuity.
 const currencyNames: Record<string, string> = {
   'us dollars': 'USD', 'us dollar': 'USD', 美元: 'USD',
   'canadian dollars': 'CAD', 'canadian dollar': 'CAD', 加元: 'CAD', 加币: 'CAD', 加幣: 'CAD',

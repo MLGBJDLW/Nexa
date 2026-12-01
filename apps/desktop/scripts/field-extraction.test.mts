@@ -11,6 +11,7 @@ import {
   type Batch,
 } from '../src/features/knowledge/fieldExtraction.ts';
 import { workbook } from '../src/features/knowledge/extractionWorkbook.ts';
+import type { EvidenceLocator } from '../src/types/evidence.ts';
 const field: Field = {
   id: 'total',
   label: 'Price',
@@ -133,6 +134,73 @@ test('ordinary prices and unrelated clauses remain eligible; only positive examp
   assert.equal(extractCell(doc(['Total: USD 300\nTax: Excluded']), generic).value, '300');
   generic.examples[0].positive = true;
   assert.equal(extractCell(doc(['Total: USD 300\nTax: Excluded']), generic).state, 'ambiguous');
+});
+
+test('only contiguous native lines join split quote clauses; each keeps its original bookmark', async () => {
+  const gross = { ...field, label: '含税总额' };
+  const amount = '含税总额：USD 810', clause = 'Tax: Excluded';
+  function splitQuote(left: EvidenceLocator, right: EvidenceLocator, second = clause) {
+    const quote = doc([amount, second]);
+    quote.cards.forEach((card, i) => {
+      card.chunkIndex = 4 + i;
+      card.headingPath = ['同一报价'];
+      card.evidenceRef!.extractionMethod = 'native';
+      card.evidenceRef!.locator = i ? right : left;
+    });
+    return quote;
+  }
+  const pdf = (page: number, start?: number, end?: number): EvidenceLocator =>
+    ({ kind: 'pdf', page, extractedLineStart: start, extractedLineEnd: end });
+  const text = (start: number, end: number, first: number, last: number): EvidenceLocator =>
+    ({ kind: 'text', byteStart: start, byteEnd: end, lineStart: first, lineEnd: last });
+  const left = pdf(2, 11, 11);
+  // Like the real parser, the right locator still starts at the preceding
+  // search prefix even though read_extraction_document stripped that prefix.
+  const right = pdf(2, 11, 12);
+  const joined = splitQuote(left, right);
+  assert.deepEqual(extractCell(joined, gross).candidates.map(c => [c.raw, c.reference.blockId]),
+    [[amount, 'b0'], [clause, 'b1']]);
+  assert.equal(extractCell(joined, gross).state, 'ambiguous');
+  const reverse = splitQuote(left, right);
+  reverse.cards[0].content = clause;
+  reverse.cards[1].content = amount;
+  assert.equal(extractCell(reverse, gross).state, 'ambiguous');
+  const base = 60, end = base + Buffer.byteLength(amount);
+  const textLeft = text(base, end, 11, 11);
+  for (const newlineBytes of [1, 2]) {
+    const textRight = text(end - 3, end + newlineBytes + Buffer.byteLength(clause), 11, 12);
+    assert.equal(extractCell(splitQuote(textLeft, textRight), gross).state, 'ambiguous');
+  }
+  const gaps = [
+    splitQuote(left, pdf(3, 11, 12)),
+    splitQuote(left, pdf(2)),
+    splitQuote(left, pdf(2, 11, 13)),
+    splitQuote(left, pdf(2, 11, 11)),
+    splitQuote(left, pdf(2, 11, 13), 'Deposit: $70\n' + clause),
+    splitQuote(textLeft, text(end - 3, end + 20 + Buffer.byteLength(clause), 11, 12)),
+    splitQuote(textLeft, text(end - 3, end + 2 + Buffer.byteLength(clause), 11, 13)),
+  ];
+  for (const mutate of [
+    (q: InputDocument) => { q.cards[1].chunkIndex = 7; },
+    (q: InputDocument) => { q.cards[1].headingPath = ['其他报价']; },
+    (q: InputDocument) => { q.cards[1].evidenceRef!.revision = 'different'; },
+    (q: InputDocument) => { q.cards[1].evidenceRef!.documentId = 'other'; },
+    (q: InputDocument) => { q.cards[1].evidenceRef!.documentHash = 'other'; },
+    (q: InputDocument) => { q.cards[1].evidenceRef!.extractionMethod = 'page_ocr'; },
+  ]) {
+    const q = splitQuote(left, right);
+    mutate(q);
+    gaps.push(q);
+  }
+  for (const q of gaps) assert.equal(extractCell(q, gross).state, 'matched');
+  const bytes = await workbook({ ...batch, state: { ...batch.state, fields: [gross] } }, [joined], {
+    document: 'Document', field: 'Field', value: 'Value', status: 'Status', evidence: 'Evidence', state: s => s,
+  });
+  const zip = await JSZip.loadAsync(bytes);
+  assert.doesNotMatch(await zip.file('xl/worksheets/sheet1.xml')!.async('text'), /<v>810<\/v>/);
+  const evidence = await zip.file('xl/worksheets/sheet2.xml')!.async('text');
+  assert.match(evidence, /含税总额：USD 810.*?>b0<\/t>/u);
+  assert.match(evidence, /Tax: Excluded.*?>b1<\/t>/u);
 });
 
 test('a taught alias extracts a typed value at its page; an excluded label, mixed units, incomplete reads or conflicting pages require attention', () => {

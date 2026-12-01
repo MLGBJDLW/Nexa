@@ -93,28 +93,83 @@ interface Passage {
   reference: EvidenceRef;
 }
 interface QuoteText {
-  lines: Array<Passage & { neighbors: string[] }>;
+  lines: Array<Passage & { neighbors: Passage[] }>;
   currencies: Array<Passage & CurrencyDeclaration>;
   multipleCurrencies: boolean;
 }
 const documentText = new WeakMap<InputDocument, QuoteText>();
+interface QuoteBlock {
+  card: EvidenceCard;
+  lines: Passage[];
+}
+
+function continuousBlocks(doc: InputDocument, a: QuoteBlock, b: QuoteBlock): boolean {
+  const left = a.card.evidenceRef;
+  const right = b.card.evidenceRef;
+  if (!left || !right || left.status !== 'current' || right.status !== 'current' ||
+      left.documentId !== doc.id || right.documentId !== doc.id ||
+      left.revision !== doc.revision || right.revision !== doc.revision ||
+      !left.documentHash || left.documentHash !== right.documentHash ||
+      left.sourceId !== right.sourceId || left.extractionMethod !== right.extractionMethod ||
+      a.card.chunkIndex === undefined || b.card.chunkIndex !== a.card.chunkIndex + 1 ||
+      !Array.isArray(a.card.headingPath) || !Array.isArray(b.card.headingPath) ||
+      a.card.headingPath.length !== b.card.headingPath.length ||
+      a.card.headingPath.some((part, i) => part !== b.card.headingPath[i])) return false;
+
+  const x = left.locator, y = right.locator;
+  let first: number | undefined, last: number | undefined;
+  let nextFirst: number | undefined, nextLast: number | undefined;
+  if (x.kind === 'pdf' && y.kind === 'pdf' && x.page === y.page) {
+    first = x.extractedLineStart;
+    last = x.extractedLineEnd;
+    nextFirst = y.extractedLineStart;
+    nextLast = y.extractedLineEnd;
+  } else if (x.kind === 'text' && y.kind === 'text') {
+    // The native citation starts at the copied search prefix; the stripped
+    // source text still ends at byteEnd. Check the inferred original bounds.
+    const encoder = new TextEncoder();
+    const leftStart = x.byteEnd - encoder.encode(a.card.content).length;
+    const rightStart = y.byteEnd - encoder.encode(b.card.content).length;
+    const gap = rightStart - x.byteEnd;
+    if (leftStart < x.byteStart || rightStart < y.byteStart || (gap !== 1 && gap !== 2)) return false;
+    first = x.lineStart;
+    last = x.lineEnd;
+    nextFirst = y.lineStart;
+    nextLast = y.lineEnd;
+  } else {
+    return false;
+  }
+  if (first === undefined || last === undefined || nextFirst === undefined || nextLast === undefined) return false;
+  if (![first, last, nextFirst, nextLast].every(n => Number.isSafeInteger(n) && n > 0)) return false;
+  // Both locator kinds include the prefix in their start line only. Recover
+  // the actual first line from the inclusive end and the stripped line count.
+  const rightLine = nextLast - b.lines.length + 1;
+  return last - a.lines.length + 1 >= first && rightLine >= nextFirst && rightLine === last + 1;
+}
 function quoteText(doc: InputDocument): QuoteText {
   const cached = documentText.get(doc);
   if (cached) return cached;
   const result: QuoteText = { lines: [], currencies: [], multipleCurrencies: false };
-  for (const card of doc.cards) {
-    const reference = card.evidenceRef;
-    if (!reference) continue;
-    const lines = card.content.split(/\r?\n/).map((line) => line.trim());
-    lines.forEach((line, i) => {
+  const blocks = doc.cards.map((card) => ({
+    card,
+    lines: card.evidenceRef
+      ? card.content.split(/\r?\n/).map((line) => ({ line: line.trim(), reference: card.evidenceRef! }))
+      : [],
+  }));
+  const adjacent = blocks.map((block, i) => i > 0 && continuousBlocks(doc, blocks[i - 1], block));
+  blocks.forEach(({ lines }, block) => {
+    lines.forEach(({ line, reference }, i) => {
       const declaration = quoteCurrency(line);
       if (declaration) result.currencies.push({ line, reference, ...declaration });
       if (split(line)) {
-        const neighbors = [lines[i - 1], lines[i + 1]].filter(Boolean);
+        const prev = i > 0 ? lines[i - 1] :
+          adjacent[block] ? blocks[block - 1].lines[blocks[block - 1].lines.length - 1] : undefined;
+        const next = lines[i + 1] ?? (adjacent[block + 1] ? blocks[block + 1].lines[0] : undefined);
+        const neighbors = [prev, next].filter((p): p is Passage => Boolean(p?.line));
         result.lines.push({ line, reference, neighbors });
       }
     });
-  }
+  });
   result.multipleCurrencies = new Set(result.currencies.map((item) => item.unit)).size > 1;
   documentText.set(doc, result);
   return result;
@@ -230,11 +285,12 @@ function readCell(doc: InputDocument, field: Field, decision?: Decision): Cell {
     const basis = labelBasis ?? quoteBasis(field.kind, key);
     if (basis) {
       for (const neighbor of neighbors) {
-        if (conflictingClause(basis, value, neighbor)) flag({ line: neighbor, reference });
+        if (conflictingClause(basis, value, neighbor.line)) flag(neighbor);
       }
     }
     if (field.kind === 'amount' && knownCurrency(expectedUnit)) {
-      const local = text.currencies.filter((item) => item.reference.blockId === reference.blockId && neighbors.includes(item.line));
+      const local = text.currencies.filter((item) => neighbors.some((p) =>
+        p.reference.blockId === item.reference.blockId && p.line === item.line));
       const unscopedSymbol = /[$¥￥]/u.test(match[2]) && !local.length;
       for (const declaration of text.currencies) {
         const applies = declaration.global || !text.multipleCurrencies || local.includes(declaration) || unscopedSymbol;
