@@ -382,10 +382,15 @@ pub struct BuiltinPackageHost;
 
 impl PackageHost for BuiltinPackageHost {
     fn snapshot(&self) -> Result<PackageHostSnapshot, PackageHostContractError> {
-        let manifests = crate::ecosystem::builtin_ecosystem_manifests();
-        let snapshot = package_host_snapshot_from_manifests(&manifests);
-        snapshot.validate()?;
-        Ok(snapshot)
+        static BUILTINS: std::sync::LazyLock<
+            Result<PackageHostSnapshot, PackageHostContractError>,
+        > = std::sync::LazyLock::new(|| {
+            let manifests = crate::ecosystem::builtin_ecosystem_manifests();
+            let snapshot = package_host_snapshot_from_manifests(&manifests);
+            snapshot.validate()?;
+            Ok(snapshot)
+        });
+        BUILTINS.clone()
     }
 }
 
@@ -711,7 +716,7 @@ fn package_surface_kind_from_manifest(surface: EcosystemSurfaceKind) -> PackageS
     }
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PackageHostContractError {
     #[error("unsupported package host contract version {version}")]
     UnsupportedVersion { version: u16 },

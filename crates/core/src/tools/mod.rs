@@ -1,7 +1,7 @@
 //! Tool system — trait, registry, and built-in tools for the agent framework.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
@@ -914,6 +914,8 @@ pub trait Tool: Send + Sync {
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
     tools: Vec<Arc<dyn Tool>>,
+    by_name: HashMap<String, usize>,
+    connector_ids: HashSet<crate::mcp::CanonicalToolId>,
     web_account_keys: Option<Arc<dyn crate::web_search::providers::deepseek::AccountKeys>>,
     file_change_owner: Option<crate::turn_file_changes::FileChangeOwner>,
     workspace: Option<crate::workspace::Workspace>,
@@ -995,21 +997,17 @@ impl ToolRegistry {
                 tool.name()
             )));
         }
-        let identity = tool.canonical_identity();
-        if self.tools.iter().any(|existing| {
-            existing.name() == tool.name()
-                || identity.as_ref().is_some_and(|identity| {
-                    existing
-                        .canonical_identity()
-                        .as_ref()
-                        .is_some_and(|other| other.id == identity.id)
-                })
-        }) {
+        let name = tool.name();
+        if self.by_name.contains_key(name)
+            || tool
+                .canonical_identity()
+                .is_some_and(|identity| !self.connector_ids.insert(identity.id))
+        {
             return Err(CoreError::InvalidInput(format!(
-                "Duplicate tool alias or canonical identity: {}",
-                tool.name()
+                "Duplicate tool alias or canonical identity: {name}"
             )));
         }
+        self.by_name.insert(name.to_string(), self.tools.len());
         self.tools.push(tool);
         Ok(())
     }
@@ -1042,20 +1040,19 @@ impl ToolRegistry {
 
     /// Look up a tool by name.
     pub fn get(&self, name: &str) -> Option<&dyn Tool> {
-        let name = canonical_tool_name(name);
-        self.tools
-            .iter()
-            .find(|t| t.name() == name)
-            .map(|t| t.as_ref())
+        self.by_name
+            .get(canonical_tool_name(name))
+            .map(|&index| self.tools[index].as_ref())
     }
 
     /// Check whether a tool name is already registered.
     pub fn contains(&self, name: &str) -> bool {
-        let name = canonical_tool_name(name);
-        self.tools.iter().any(|tool| {
-            tool.name() == name
-                || (name == unified_control::TOOL_NAME && unified_control::is_backend(tool.name()))
-        })
+        if name == unified_control::TOOL_NAME {
+            return unified_control::BACKEND_NAMES
+                .iter()
+                .any(|name| self.by_name.contains_key(*name));
+        }
+        self.by_name.contains_key(canonical_tool_name(name))
     }
 
     /// Return registered tool names in registry order.
