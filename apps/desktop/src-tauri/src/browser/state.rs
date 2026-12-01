@@ -34,6 +34,16 @@ use super::webview_host::{
 };
 
 pub const BROWSER_EVENT: &str = "browser:event";
+// DOM geometry and pointer events use layout-viewport CSS pixels. Chromium's
+// Input.dispatchMouseEvent origin follows the visual viewport after pinch/pan.
+#[cfg(windows)]
+fn cdp_point(bounds: &BrowserElementBounds, viewport: &serde_json::Value) -> (f64, f64) {
+    (
+        bounds.x + bounds.width / 2.0 - viewport["visualOffsetX"].as_f64().unwrap_or_default(),
+        bounds.y + bounds.height / 2.0 - viewport["visualOffsetY"].as_f64().unwrap_or_default(),
+    )
+}
+
 const MAX_OBSERVATIONS: usize = 64;
 const MAX_BROWSER_TABS_PER_SESSION: usize = 16;
 
@@ -3009,6 +3019,7 @@ impl BrowserState {
                     pointer.move_to(point, || request.commit_tracker.mark_committed())?;
                     "system_pointer"
                 } else {
+                    let point = cdp_point(&target_bounds, &prepared["systemViewport"]);
                     super::webview_host::dispatch_webview_pointer_move(
                         &webview,
                         point.0,
@@ -3587,8 +3598,8 @@ impl BrowserState {
                 let end = end_bounds.as_ref().expect("parsed drag destination");
                 super::webview_host::dispatch_trusted_drag(
                     &armed_guard,
-                    (start.x + start.width / 2.0, start.y + start.height / 2.0),
-                    (end.x + end.width / 2.0, end.y + end.height / 2.0),
+                    cdp_point(start, &prepared["systemViewport"]),
+                    cdp_point(end, &prepared["systemViewport"]),
                     request.modifiers,
                 )
                 .await
@@ -3617,10 +3628,11 @@ impl BrowserState {
             }
             ("scroll", None) => {
                 let bounds = pointer_bounds.as_ref().expect("parsed pointer bounds");
+                let (x, y) = cdp_point(bounds, &prepared["systemViewport"]);
                 super::webview_host::dispatch_trusted_wheel(
                     &armed_guard,
-                    bounds.x + bounds.width / 2.0,
-                    bounds.y + bounds.height / 2.0,
+                    x,
+                    y,
                     request.scroll_x,
                     request.scroll_y,
                     request.modifiers,
@@ -3631,10 +3643,11 @@ impl BrowserState {
                 let bounds = pointer_bounds
                     .as_ref()
                     .expect("pointer actions always parse prepared target bounds");
+                let (x, y) = cdp_point(bounds, &prepared["systemViewport"]);
                 dispatch_trusted_pointer_click(
                     &armed_guard,
-                    bounds.x + bounds.width / 2.0,
-                    bounds.y + bounds.height / 2.0,
+                    x,
+                    y,
                     request.button.unwrap_or("left"),
                     request.modifiers,
                     if request.action == "double_click" {
