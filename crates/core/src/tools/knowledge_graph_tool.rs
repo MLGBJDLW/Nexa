@@ -112,6 +112,7 @@ impl Tool for KnowledgeGraphTool {
         let source_scope_active = scope_is_active(source_scope);
 
         tokio::task::spawn_blocking(move || {
+            let db = db.read_only_lane()?;
             let limit = args.limit.clamp(1, 80);
             match args.action.as_str() {
                 "context" | "map" => {

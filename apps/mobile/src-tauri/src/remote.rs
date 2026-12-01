@@ -243,6 +243,9 @@ pub async fn pair(
         return Err("This pairing link points to a different or incompatible computer.".into());
     }
     let mut request_body = json!({"code":code,"name":name,"clientNonce":client_nonce});
+    if let Some(key) = fields.get("key") {
+        request_body["linkKey"] = json!(key);
+    }
     // Older hosts reject unknown fields, and existing pairings retain their original grants.
     if health["capabilities"]
         .as_array()
@@ -584,6 +587,12 @@ impl RemoteHosts {
                     request.headers_mut().insert(
                         "Origin",
                         HeaderValue::from_str(&endpoint).map_err(|e| e.to_string())?,
+                    );
+                    let token = saved["token"].as_str().ok_or("Missing pairing token")?;
+                    request.headers_mut().insert(
+                        "Authorization",
+                        HeaderValue::from_str(&format!("Bearer {token}"))
+                            .map_err(|_| "Invalid pairing token")?,
                     );
                     request
                         .headers_mut()

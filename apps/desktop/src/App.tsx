@@ -99,9 +99,7 @@ function withPageTransition(Component: ComponentType) {
 function InitialRouteLoader() {
   const location = useLocation();
   return (
-    <I18nProvider>
       <AppWindowFrame area={location.pathname === '/' ? 'home' : 'task'}><PageLoader /></AppWindowFrame>
-    </I18nProvider>
   );
 }
 
@@ -170,7 +168,6 @@ function AppShell() {
   }, [navigate]);
 
   return (
-    <I18nProvider>
       <MotionConfig reducedMotion="user">
         <FilePreviewProvider>
           <AppWindowFrame area={location.pathname === '/' ? 'home' : 'task'}>
@@ -195,7 +192,6 @@ function AppShell() {
           </AppWindowFrame>
         </FilePreviewProvider>
       </MotionConfig>
-    </I18nProvider>
   );
 }
 
@@ -222,7 +218,7 @@ const router = createBrowserRouter(
     <>
       <Route path="/desktop-control-status" ErrorBoundary={RouteErrorScreen} hydrateFallbackElement={null} lazy={async () => {
         const { DesktopControlStatusPage } = await import('./pages/DesktopControlStatusPage');
-        return { Component: () => <I18nProvider><DesktopControlStatusPage /></I18nProvider> };
+        return { Component: DesktopControlStatusPage };
       }} />
       <Route
         path="/companion"
@@ -231,9 +227,7 @@ const router = createBrowserRouter(
         lazy={async () => {
           const { CompanionWindowPage } = await import("./pages/CompanionWindowPage");
           return { Component: () => (
-            <I18nProvider>
-              <MotionConfig reducedMotion="user"><CompanionWindowPage /></MotionConfig>
-            </I18nProvider>
+            <MotionConfig reducedMotion="user"><CompanionWindowPage /></MotionConfig>
           ) };
         }}
       />
@@ -261,9 +255,11 @@ const router = createBrowserRouter(
 function App() {
   return (
     <ErrorBoundary>
-      <StreamProvider>
-        <RouterProvider router={router} />
-      </StreamProvider>
+      <I18nProvider>
+        <StreamProvider>
+          <RouterProvider router={router} />
+        </StreamProvider>
+      </I18nProvider>
     </ErrorBoundary>
   );
 }

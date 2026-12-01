@@ -4,6 +4,7 @@
 //! progress, and immediate per-batch persistence for embedding work.
 
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::Instant;
 use tracing::info;
 
@@ -112,10 +113,10 @@ pub fn run_source(
     let config = db.runtime_embedder_config()?;
     let batch_size = limits.batch_size.max(1);
 
-    let (model, embedder): (String, Box<dyn Embedder>) = if config.provider == "tfidf" {
+    let (model, embedder): (String, Arc<dyn Embedder>) = if config.provider == "tfidf" {
         let model = "tfidf-v1".to_string();
         let embedder = load_or_build_tfidf(db, &model, control)?;
-        (model, Box::new(embedder))
+        (model, Arc::new(embedder))
     } else {
         let embedder = create_embedder_with_limits(
             &config,
@@ -169,7 +170,7 @@ pub fn rebuild_all(
     let config = db.runtime_embedder_config()?;
     let batch_size = limits.batch_size.max(1);
 
-    let (model, embedder): (String, Box<dyn Embedder>) = if config.provider == "tfidf" {
+    let (model, embedder): (String, Arc<dyn Embedder>) = if config.provider == "tfidf" {
         let model = "tfidf-v1".to_string();
         let all_chunks = db.get_all_chunks()?;
         control.checkpoint()?;
@@ -180,7 +181,7 @@ pub fn rebuild_all(
         let embedder = TfIdfEmbedder::build_from_corpus(&corpus);
         db.save_embedder_state(&model, &embedder.vocabulary, &embedder.idf)?;
         drop(all_chunks);
-        (model, Box::new(embedder))
+        (model, Arc::new(embedder))
     } else {
         let embedder = create_embedder_with_limits(
             &config,

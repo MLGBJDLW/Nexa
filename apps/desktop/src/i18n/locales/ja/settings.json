@@ -1,4 +1,9 @@
 {
+  "videoGeneration": "動画生成",
+  "videoAccount": "動画サービスのアカウント",
+  "videoIndependentKey": "専用キーまたは自動接続",
+  "videoRemoveKey": "保存したキーを削除",
+  "videoSettingsSaved": "動画設定を保存しました",
   "codeMode": "コードモード（試験的）",
   "codeModeDesc": "エージェントが Luau スクリプトからローカルのファイルやナレッジのツールを呼び出し、結果をまとめて必要な情報だけをモデルに渡します。次のターンから有効です。",
   "storageCleanupChats": "会話の管理から不要な会話を削除できます。",

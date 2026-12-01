@@ -41,6 +41,8 @@ import type {
   WorkflowSchedulePreview,
   TaskOrchestratorWorkflowStartOutcome,
   WorkflowRunOptions,
+  WorkflowPackage,
+  WorkflowPackageCatalog,
 } from '../types/workflows';
 
 type Tab = 'templates' | 'automations' | 'recorder' | 'governance' | 'browser';
@@ -53,7 +55,7 @@ function detectedTimezone() {
   }
 }
 
-function defaultScheduleConfig(): WorkflowAutomationScheduleConfig {
+function defaultScheduleConfig(projectId: string | null = null): WorkflowAutomationScheduleConfig {
   return {
     version: 2,
     timezone: detectedTimezone(),
@@ -61,7 +63,7 @@ function defaultScheduleConfig(): WorkflowAutomationScheduleConfig {
     misfireGraceSeconds: 300,
     overlapPolicy: 'skip',
       executionPolicy: {
-        projectId: null,
+        projectId,
         workspacePolicy: 'deny_writes',
         sourceRootFingerprint: null,
         agentConfigId: null,
@@ -223,6 +225,8 @@ export function WorkflowsPage() {
   }, [setSearchParams]);
   const [loading, setLoading] = useState(true);
   const [templates, setTemplates] = useState<WorkflowCatalogTemplate[]>([]);
+  const [packageCatalog, setPackageCatalog] = useState<WorkflowPackageCatalog>({ packages: [], errors: [] });
+  const [packageProject, setPackageProject] = useState('');
   const [automations, setAutomations] = useState<WorkflowAutomation[]>([]);
   const [dueRuns, setDueRuns] = useState<WorkflowAutomationDueRun[]>([]);
   const [approvalRuns, setApprovalRuns] = useState<WorkflowAutomationRun[]>([]);
@@ -237,9 +241,11 @@ export function WorkflowsPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [schedulePreview, setSchedulePreview] = useState<WorkflowSchedulePreview | null>(null);
   const [schedulePreviewError, setSchedulePreviewError] = useState<string | null>(null);
-  const [authoring, setAuthoring] = useState<{ template: WorkflowCatalogTemplate; automation?: WorkflowAutomation; mode: 'create' | 'edit' | 'run' } | null>(null);
+  const [authoring, setAuthoring] = useState<{ template: WorkflowCatalogTemplate; automation?: WorkflowAutomation; workflowPackage?: WorkflowPackage; mode: 'create' | 'edit' | 'run' } | null>(null);
   const [recordingAutomation, setRecordingAutomation] = useState<WorkflowAutomation | null>(null);
   const [historyAutomation, setHistoryAutomation] = useState<WorkflowAutomation | null>(null);
+  const packageProjectId = authoring?.workflowPackage?.projectId;
+  const projectSources = projects.find(project => project.id === packageProjectId)?.sourceScope;
 
   const scheduleConfig = form.scheduleConfig ?? defaultScheduleConfig();
   const approvalRunsByAutomation = useMemo(() => {
@@ -254,6 +260,17 @@ export function WorkflowsPage() {
     }
     return grouped;
   }, [approvalRuns]);
+
+  useEffect(() => {
+    if (tab !== 'templates' || loading) return;
+    let active = true;
+    void api.listWorkflowPackages(packageProject).then(catalog => {
+      if (active && catalog) setPackageCatalog(catalog);
+    }).catch((error: unknown) => {
+      if (active) setPackageCatalog({ packages: [], errors: [String(error)] });
+    });
+    return () => { active = false; };
+  }, [tab, loading, packageProject]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -545,6 +562,27 @@ export function WorkflowsPage() {
           {tab === 'templates' && (
             <div className="grid gap-4 xl:grid-cols-[1fr_360px]">
               <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                {projects.length > 0 && <label className="col-span-full flex items-center gap-2 text-sm">
+                  {tr('project')}
+                  <NexaSelect value={packageProject} onChange={event => { setPackageCatalog({packages: [], errors: []}); setPackageProject(event.target.value); }}>
+                    <option value="">{tr('projectNone')}</option>
+                    {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+                  </NexaSelect>
+                </label>}
+                {packageCatalog.errors.map((error, index) => <p key={index} role="alert" className="break-words text-sm text-danger">{error}</p>)}
+                {packageCatalog.packages.map((workflowPackage, index) => (
+                  <article key={index} className="rounded-lg border border-border/70 bg-surface-1 p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <h2 className="break-words text-sm font-semibold text-text-primary">{workflowPackage.name}</h2>
+                        <p className="mt-1 line-clamp-3 text-xs leading-5 text-text-secondary">{workflowPackage.recipe.inputs.goal}</p>
+                      </div>
+                      <Button onClick={() => setAuthoring({ template: workflowPackage.recipe.templateSnapshot, workflowPackage, mode: 'create' })}>
+                        {tr('authoringPreview')}
+                      </Button>
+                    </div>
+                  </article>
+                ))}
                 {templates.map((template) => (
                   <article key={template.id} className="rounded-lg border border-border/70 bg-surface-1 p-4">
                     <div className="flex items-start justify-between gap-3">
@@ -1063,7 +1101,11 @@ export function WorkflowsPage() {
           )}
         </main>
       )}
-      {authoring && <WorkflowAuthoringPanel {...authoring} sources={sources} tr={tr} onClose={() => setAuthoring(null)} onRun={runAutomation} onSaved={async () => { setAuthoring(null); setTab('automations'); await load(); }} />}
+      {authoring && <WorkflowAuthoringPanel {...authoring}
+        sources={projectSources ? sources.filter(source => projectSources.includes(source.id)) : sources}
+        projectSourceScope={projectSources ?? undefined}
+        projectSchedule={packageProjectId ? defaultScheduleConfig(packageProjectId) : undefined}
+        tr={tr} onClose={() => setAuthoring(null)} onRun={runAutomation} onSaved={async () => { setAuthoring(null); setTab('automations'); await load(); }} />}
       {historyAutomation && <WorkflowRunHistory automation={historyAutomation} tr={tr} onClose={() => setHistoryAutomation(null)} />}
     </div>
   );

@@ -1,11 +1,10 @@
 import { createContext, useContext, useEffect, useState, useCallback, useMemo, type ReactNode } from 'react';
 import type { Locale, TranslationKeys } from './types';
-import { en } from './locales/en';
 import { updateTrayMenu } from '../lib/api';
 
 const localeLoaders: Record<Locale, () => Promise<TranslationKeys>> = {
   'zh-CN': () => import('./locales/zh-CN').then((module) => module.zhCN),
-  en: async () => en,
+  en: () => import('./locales/en').then(module => module.en),
   ja: () => import('./locales/ja').then((module) => module.ja),
   ko: () => import('./locales/ko').then((module) => module.ko),
   'zh-TW': () => import('./locales/zh-TW').then((module) => module.zhTW),
@@ -17,10 +16,6 @@ const localeLoaders: Record<Locale, () => Promise<TranslationKeys>> = {
 };
 
 const STORAGE_KEY = 'nexa-locale';
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 function isSupportedLocale(value: string): value is Locale {
   return value in localeLoaders;
@@ -54,7 +49,9 @@ const I18nContext = createContext<I18nContextType>(null!);
 
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [locale, setLocaleState] = useState<Locale>(detectLocale);
-  const [translations, setTranslations] = useState<Partial<Record<Locale, TranslationKeys>>>({ en });
+  const [translations, setTranslations] = useState<{ locale: Locale; keys: TranslationKeys }>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -65,23 +62,21 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   }, [locale]);
 
   useEffect(() => {
-    if (translations[locale]) return;
-
     let cancelled = false;
-    localeLoaders[locale]()
-      .then((loaded) => {
-        if (cancelled) return;
-        setTranslations((current) => ({ ...current, [locale]: loaded }));
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setTranslations((current) => ({ ...current, [locale]: en }));
-      });
-
-    return () => {
-      cancelled = true;
+    const load = async () => {
+      try {
+        const keys = await localeLoaders[locale]().catch(error => {
+          if (locale === 'en') throw error;
+          return localeLoaders.en();
+        });
+        if (!cancelled) { setFailed(false); setTranslations({ locale, keys }); }
+      } catch {
+        if (!cancelled) setFailed(true);
+      }
     };
-  }, [locale, translations]);
+    void load();
+    return () => { cancelled = true; };
+  }, [locale, attempt]);
 
   const setLocale = useCallback((l: Locale) => {
     setLocaleState(l);
@@ -89,16 +84,12 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const t = useCallback((key: keyof TranslationKeys, params?: Record<string, string | number>) => {
-    let text = translations[locale]?.[key] ?? en[key] ?? key;
-    if (params) {
-      for (const [k, v] of Object.entries(params)) {
-        const escapedKey = escapeRegExp(k);
-        text = text.replace(new RegExp(`\\{\\{\\s*${escapedKey}\\s*\\}\\}`, 'g'), String(v));
-        text = text.replace(new RegExp(`\\{${escapedKey}\\}`, 'g'), String(v));
-      }
-    }
-    return text;
-  }, [locale, translations]);
+    const text = translations?.keys[key] ?? key;
+    return params ? text.replace(/\{\{\s*([\w.-]+)\s*\}\}|\{([\w.-]+)\}/g, (placeholder, double, single) => {
+      const name = double ?? single;
+      return Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : placeholder;
+    }) : text;
+  }, [translations]);
 
   const availableLocales = useMemo<I18nContextType['availableLocales']>(() => [
     { code: 'zh-CN', name: '简体中文' },
@@ -117,6 +108,10 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     [locale, setLocale, t, availableLocales],
   );
 
+  if (!translations) return <div role="status" aria-busy={!failed} className="grid h-full place-items-center">
+    {failed ? <button onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Retry loading language</button>
+      : <span className="h-5 w-5 animate-spin rounded-full border-2 border-accent border-t-transparent" />}
+  </div>;
   return (
     <I18nContext.Provider value={contextValue}>
       {children}

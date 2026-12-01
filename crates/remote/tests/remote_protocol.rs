@@ -320,6 +320,24 @@ async fn fixed_https_origins_accept_browser_normalization_for_pairing_and_websoc
         "A browser-normalized Origin must match the configured HTTPS origin"
     );
     let paired: Value = paired.json().await.unwrap();
+    let mut tickets = Vec::new();
+    for _ in 0..2 {
+        let value: Value = client
+            .post(format!("http://{}/api/socket-ticket", listener.address))
+            .header("Host", "example.test")
+            .header("Origin", origin)
+            .bearer_auth(paired["token"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        tickets.push(value["ticket"].as_str().unwrap().to_owned());
+    }
+    assert_ne!(tickets[0], tickets[1]);
     let mut request = format!("ws://{}/api/events", listener.address)
         .into_client_request()
         .unwrap();
@@ -329,6 +347,12 @@ async fn fixed_https_origins_accept_browser_normalization_for_pairing_and_websoc
     request
         .headers_mut()
         .insert("Origin", origin.parse().unwrap());
+    request.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        format!("nexa.remote.v1, nexa-ticket.{}", tickets[0])
+            .parse()
+            .unwrap(),
+    );
     let (mut socket, _) = connect_async(request).await.unwrap();
     socket
         .send(Message::Text(
@@ -698,13 +722,9 @@ async fn lan_tls_recovers_each_incomplete_certificate_pair() {
         let dir = tempfile::tempdir().unwrap();
         let addresses = vec!["127.0.0.1".parse().unwrap()];
         tls::identity(dir.path(), &addresses).await.unwrap();
-        let stored: Value = serde_json::from_slice(
-            &std::fs::read(dir.path().join("lan-ca-identity.json")).unwrap(),
-        )
-        .unwrap();
         std::fs::write(
             dir.path().join("lan-ca-key.pem"),
-            stored["key_pem"].as_str().unwrap(),
+            rcgen::KeyPair::generate().unwrap().serialize_pem(),
         )
         .unwrap();
         std::fs::remove_file(dir.path().join("lan-ca-identity.json")).unwrap();

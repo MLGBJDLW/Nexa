@@ -11,10 +11,10 @@ type RenderSnapshot = {
 /** Instrument the served production module, without replacing components,
  * adding a React wrapper, or changing a memo boundary. The Highlight counter
  * runs in the render-prop callback invoked by the actual Prism component. */
-function instrumentModule(source: string, kind: 'message' | 'markdown'): string {
+function instrumentModule(source: string, kind: 'message' | 'markdown' | 'highlight'): string {
   const file = ts.createSourceFile('served-module.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const functions: Array<ts.FunctionDeclaration | ts.FunctionExpression> = [];
-  const name = kind === 'message' ? /^MessageBubbleInner\d*$/ : /^CodeBlock\d*$/;
+  const name = kind === 'message' ? /^MessageBubbleInner\d*$/ : kind === 'highlight' ? /^HighlightedCode\d*$/ : /^CodeBlock\d*$/;
   const visit = (node: ts.Node) => {
     if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name && name.test(node.name.text)) functions.push(node);
     ts.forEachChild(node, visit);
@@ -29,11 +29,11 @@ function instrumentModule(source: string, kind: 'message' | 'markdown'): string 
   const binding = argument.elements.find(element => (element.propertyName ?? element.name).getText(file) === property);
   if (!binding || !ts.isIdentifier(binding.name)) throw new Error(`${kind}: missing ${property} prop binding`);
   const value = binding.name.text;
-  const patches = [{
+  const patches = kind === 'highlight' ? [] : [{
     position: target.body.getStart(file) + 1,
     text: `\nglobalThis.__HISTORY_MARKDOWN_AUDIT__?.${kind === 'message' ? 'messageBubble' : 'codeBlock'}(${value}${kind === 'message' ? '.id' : ''});\n`,
   }];
-  if (kind === 'markdown') {
+  if (kind === 'highlight') {
     const callbacks: ts.ArrowFunction[] = [];
     const findHighlight = (node: ts.Node) => {
       if (ts.isArrowFunction(node)) {
@@ -78,6 +78,7 @@ test('live tool progress does not render or re-highlight twenty historical rich 
   const instrumented = new Set<string>();
   for (const [kind, pattern] of [
     ['message', /\/src\/components\/chat\/MessageBubble\.tsx(?:\?.*)?$/],
+    ['highlight', /\/src\/components\/chat\/HighlightedCode\.tsx(?:\?.*)?$/],
     ['markdown', /\/src\/components\/chat\/markdownComponents\.tsx(?:\?.*)?$/],
   ] as const) {
     await page.route(pattern, async route => {
@@ -202,8 +203,8 @@ test('live tool progress does not render or re-highlight twenty historical rich 
   const history = page.locator('[data-timeline-key="turn-rich-history-turn"]');
   await expect(history.locator('pre code')).toHaveCount(20);
   await expect(history.locator('pre[data-code-presentation="plain"]')).toHaveCount(0);
-  expect(await history.locator('pre code .token').count()).toBeGreaterThan(20);
-  expect([...instrumented].sort()).toEqual(['markdown', 'message']);
+  await expect.poll(() => history.locator('pre code .token').count()).toBeGreaterThan(20);
+  expect([...instrumented].sort()).toEqual(['highlight', 'markdown', 'message']);
   await expect.poll(() => page.evaluate(() => (window as any).__HISTORY_MARKDOWN_AUDIT__.pendingInsights())).toEqual(['get_knowledge_gaps_cmd', 'suggest_explorations_cmd']);
 
   await page.evaluate(async () => {

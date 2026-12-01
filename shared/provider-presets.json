@@ -7596,6 +7596,173 @@
         "maxOutputTokens": 943718
       },
       {
+        "id": "~google/gemini-carbon-latest",
+        "name": "Google: Gemini Carbon Latest",
+        "tagKey": "providers.tagReasoning",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-01",
+        "documentationRef": "https://openrouter.ai/~google/gemini-carbon-latest",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 943718,
+        "inputModalities": [
+          "audio",
+          "file",
+          "image",
+          "text",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "include_reasoning",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "defaultEffort": "medium",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
+        "id": "~google/gemini-hydrogen-latest",
+        "name": "Google: Gemini Hydrogen Latest",
+        "tagKey": "providers.tagReasoning",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-01",
+        "documentationRef": "https://openrouter.ai/~google/gemini-hydrogen-latest",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 943718,
+        "inputModalities": [
+          "audio",
+          "file",
+          "image",
+          "text",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "include_reasoning",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ],
+            "defaultEffort": "medium",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
+        "id": "~google/gemini-neon-latest",
+        "name": "Google: Gemini Neon Latest",
+        "tagKey": "providers.tagReasoning",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-01",
+        "documentationRef": "https://openrouter.ai/~google/gemini-neon-latest",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 65536,
+        "inputModalities": [
+          "audio",
+          "file",
+          "image",
+          "text",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "include_reasoning",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ],
+            "defaultEffort": "medium",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
         "id": "~moonshotai/kimi-pro-latest",
         "name": "MoonshotAI Kimi Pro Latest",
         "tagKey": "providers.tagReasoning",
@@ -10882,7 +11049,6 @@
         "supportedParameters": [
           "frequency_penalty",
           "include_reasoning",
-          "logprobs",
           "max_tokens",
           "presence_penalty",
           "reasoning",
@@ -10895,11 +11061,10 @@
           "tool_choice",
           "tools",
           "top_k",
-          "top_logprobs",
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-01",
         "documentationRef": "https://openrouter.ai/z-ai/glm-5",
         "maxOutputTokens": 131072
       },
@@ -13675,7 +13840,6 @@
         "supportsStructuredOutput": true,
         "supportedParameters": [
           "include_reasoning",
-          "max_completion_tokens",
           "max_tokens",
           "reasoning",
           "response_format",
@@ -20232,7 +20396,6 @@
           "include_reasoning",
           "max_completion_tokens",
           "max_tokens",
-          "presence_penalty",
           "reasoning",
           "reasoning_effort",
           "response_format",
@@ -20245,7 +20408,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-12-01",
         "documentationRef": "https://openrouter.ai/tencent/hy4-preview",
         "maxOutputTokens": 64000,
         "capabilities": {
@@ -22726,10 +22889,10 @@
         "access": "public",
         "recommended": false,
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-01",
         "documentationRef": "https://openrouter.ai/stepfun/step-5-preview",
-        "contextTokens": 1000000,
-        "maxOutputTokens": 64000,
+        "contextTokens": 262144,
+        "maxOutputTokens": 32768,
         "inputModalities": [
           "text",
           "image",
@@ -22760,7 +22923,6 @@
         "supportedParameters": [
           "frequency_penalty",
           "include_reasoning",
-          "logprobs",
           "max_tokens",
           "min_p",
           "presence_penalty",
@@ -22775,7 +22937,6 @@
           "tool_choice",
           "tools",
           "top_k",
-          "top_logprobs",
           "top_p"
         ]
       },

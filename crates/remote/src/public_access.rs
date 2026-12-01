@@ -240,7 +240,9 @@ pub async fn start(
         stop: stop.clone(),
         statuses: statuses.clone(),
     };
+    let active_route = Arc::new(tokio::sync::Semaphore::new(1));
     for selected in providers {
+        let active_route = active_route.clone();
         let server = server.clone();
         let directory = directory.clone();
         let loopback = loopback.clone();
@@ -275,18 +277,9 @@ pub async fn start(
                 if stop.is_cancelled() {
                     break;
                 }
-                if provider == PublicTunnelProvider::Auto
-                    && selected == PublicTunnelProvider::Cloudflare
-                    && statuses
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .iter()
-                        .filter(|route| route.phase == "ready")
-                        .count()
-                        >= 2
-                {
+                if active_route.available_permits() == 0 {
                     update("standby", vec![], None, None);
-                    tokio::select! { _ = stop.cancelled() => break, _ = tokio::time::sleep(Duration::from_secs(15)) => {} }
+                    tokio::select! { _ = stop.cancelled() => break, permit = active_route.acquire() => drop(permit) }
                     continue;
                 }
                 update("connecting", vec![], None, None);
@@ -302,6 +295,7 @@ pub async fn start(
                     tokio::select! { _ = stop.cancelled() => break, result = attempt => result };
                 match result {
                     Ok(tunnel) => {
+                        let mut serving = None;
                         let mut registered = Vec::<String>::new();
                         let started = tokio::time::Instant::now();
                         let mut missed = 0;
@@ -322,6 +316,12 @@ pub async fn start(
                                     .filter(|url| !registered.contains(url))
                                     .collect::<Vec<_>>(),
                             );
+                            if !reachable.is_empty() && serving.is_none() {
+                                let Ok(lease) = active_route.try_acquire() else {
+                                    break;
+                                };
+                                serving = Some(lease);
+                            }
                             if reachable.is_empty() {
                                 update("checking", vec![], None, error);
                                 missed += 1;

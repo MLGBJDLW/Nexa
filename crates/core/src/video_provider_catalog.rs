@@ -120,7 +120,17 @@ const VIDEO_PROVIDER_PRESETS_JSON: &str =
     include_str!("../../../shared/video-provider-presets.json");
 
 pub fn load_video_provider_presets() -> Result<Vec<VideoProviderPreset>, serde_json::Error> {
-    serde_json::from_str(VIDEO_PROVIDER_PRESETS_JSON)
+    Ok(video_provider_presets()?.to_vec())
+}
+
+pub(crate) fn video_provider_presets() -> Result<&'static [VideoProviderPreset], serde_json::Error>
+{
+    static CATALOG: std::sync::OnceLock<Vec<VideoProviderPreset>> = std::sync::OnceLock::new();
+    if let Some(catalog) = CATALOG.get() {
+        return Ok(catalog);
+    }
+    let catalog = serde_json::from_str(VIDEO_PROVIDER_PRESETS_JSON)?;
+    Ok(CATALOG.get_or_init(|| catalog))
 }
 
 pub fn find_video_provider_preset(

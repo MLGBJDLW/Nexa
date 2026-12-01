@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::params;
 
@@ -113,56 +113,42 @@ pub(crate) fn load_entries(db: &Database) -> Result<LoadedActivityEntries, CoreE
 
     // Explicit index ranges avoid reading or scanning a worker's complete
     // transcript just to reconstruct the bounded runtime ring at startup.
-    let mut events_stmt = conn.prepare(
-        "SELECT seq, event_json FROM activity_events
-         WHERE activity_id=?1 AND seq>?2 AND seq<=?3 ORDER BY seq",
-    )?;
-    let ranges: Vec<_> = entries
+    let ranges: HashMap<_, _> = entries
         .iter()
-        .map(|(id, entry)| (id.clone(), entry.record.last_event_seq))
+        .map(|(id, entry)| (id, entry.record.last_event_seq))
         .collect();
-    for (id, expected) in ranges {
-        let events = events_stmt.query_map(
-            params![
-                id,
-                expected.saturating_sub(DEFAULT_MAX_EVENTS_PER_ACTIVITY as u64) as i64,
-                expected as i64
-            ],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-        )?;
-        for row in events {
-            let (seq, event_json) = row?;
+    let mut events_stmt = conn.prepare(
+        "SELECT e.activity_id, e.seq, e.event_json
+         FROM json_each(?1) r CROSS JOIN activity_events e
+         WHERE e.activity_id = r.key AND e.seq > max(0, r.value - ?2) AND e.seq <= r.value",
+    )?;
+    let ranges = serde_json::to_string(&ranges)?;
+    let mut events = events_stmt.query(params![ranges, DEFAULT_MAX_EVENTS_PER_ACTIVITY as i64])?;
+    while let Some(row) = events.next()? {
+        let id: String = row.get(0)?;
+        if let Some(entry) = entries.get_mut(&id) {
+            let seq: i64 = row.get(1)?;
+            let event_json: String = row.get(2)?;
             match serde_json::from_str::<ActivityEvent>(&event_json) {
                 Ok(event)
-                    if event.activity_id == id
-                        && seq > 0
-                        && u64::try_from(seq).ok() == Some(event.seq) =>
+                    if event.activity_id == id && u64::try_from(seq).ok() == Some(event.seq) =>
                 {
-                    if let Some(entry) = entries.get_mut(&id) {
-                        entry.events.push_back(event);
-                    }
+                    entry.events.push_back(event);
                 }
                 _ => {
                     // A partial journal must not look like a complete replay.
                     entries.remove(&id);
                     tracing::error!(activity_id=%id, seq, "Quarantined unreadable activity journal; original database rows retained");
-                    quarantined.insert(id.clone());
-                    break;
+                    quarantined.insert(id);
                 }
             }
         }
     }
     for entry in entries.values_mut() {
-        let expected = entry.record.last_event_seq;
-        entry.events = std::mem::take(&mut entry.events)
-            .into_iter()
-            .filter(|event| event.seq <= expected)
-            .rev()
-            .take(DEFAULT_MAX_EVENTS_PER_ACTIVITY)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect::<VecDeque<_>>();
+        entry
+            .events
+            .make_contiguous()
+            .sort_unstable_by_key(|event| event.seq);
     }
     Ok(LoadedActivityEntries {
         entries,

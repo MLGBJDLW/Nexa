@@ -594,11 +594,7 @@ async fn generate_openai_image(
     } else {
         "OpenAI image API"
     };
-    let base_url = config.endpoint_base_url(if is_xai {
-        "https://api.x.ai/v1"
-    } else {
-        "https://api.openai.com/v1"
-    });
+    let base_url = config.endpoint(provider);
     let base = base_url.trim_end_matches('/');
     let openrouter = config.api_style.as_deref() == Some("openrouter_images");
     let url = if openrouter {
@@ -1227,7 +1223,7 @@ async fn generate_google_image(
     args: &GenerateImageArgs,
     model: &str,
 ) -> Result<GeneratedImage, CoreError> {
-    let base_url = config.endpoint_base_url("https://generativelanguage.googleapis.com/v1beta");
+    let base_url = config.endpoint(ImageProvider::Google);
     let base = base_url.trim_end_matches('/');
     let url = format!("{base}/models/{model}:generateContent");
     let body = build_google_image_body(args, config.size.as_deref(), Some(base));
@@ -1287,7 +1283,7 @@ async fn generate_qwen_image(
     args: &GenerateImageArgs,
     model: &str,
 ) -> Result<GeneratedImage, CoreError> {
-    let url = config.qwen_endpoint();
+    let url = config.endpoint(ImageProvider::Qwen);
     let body = build_qwen_image_body(config, args, model);
 
     let response = client

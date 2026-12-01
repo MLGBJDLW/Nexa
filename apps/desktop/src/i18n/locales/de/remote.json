@@ -1,4 +1,5 @@
 {
+  "routePolicyHint": "Die Desktop-Adresse hat sich geändert. Verbinde dich erneut mit dem ursprünglichen Netzwerk, um diese Seite zu aktualisieren, oder scanne den aktuellen QR-Code auf dem Computer.",
   "pocketRefreshHint": "Eine neue Pfadausnahme oder eine Änderung einer aktiven Schwärzungsregel entfernt bisherige Offline-Pakete. Speichern Sie die Sammlung erneut vom gekoppelten Computer, um die freigegebenen Passagen zu lesen.",
   "pocketPackProtected": "Die Datenschutzregeln dieses Geräts schließen alle Passagen dieser Sammlung aus.",
   "pocketOriginalProtected": "Original durch Datenschutzregeln geschützt",

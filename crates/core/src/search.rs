@@ -1,6 +1,7 @@
 //! Search module — query execution and result ranking.
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::time::Instant;
 
 use rusqlite::params;
@@ -8,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::Database;
-use crate::embed::{cosine_similarity, create_embedder, Embedder, TfIdfEmbedder};
+use crate::embed::{create_embedder, Embedder, TfIdfEmbedder};
 use crate::error::CoreError;
 use crate::graph_retrieval::{self, GraphDocumentHit, GraphRetrievalReport};
 use crate::models::{EvidenceCard, FileType, Highlight, SearchFilters, SearchQuery};
@@ -281,7 +282,7 @@ fn search_internal(
         let conn = db.conn();
         let param_refs: Vec<&dyn rusqlite::types::ToSql> =
             param_values.iter().map(|p| p.as_ref()).collect();
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare_cached(&sql)?;
 
         let mut cards: Vec<EvidenceCard> = stmt
             .query_map(param_refs.as_slice(), |row| {
@@ -355,6 +356,17 @@ fn search_internal(
     })
 }
 
+/// BM25 is corpus-dependent and RRF depends on the number of contributing
+/// lists. Preserve within-query score ratios and ties before blending priors.
+pub(crate) fn normalize_candidate_scores(cards: &mut [EvidenceCard]) {
+    let peak = cards.iter().map(|card| card.score).fold(0.0_f64, f64::max);
+    if peak > 0.0 {
+        for card in cards {
+            card.score /= peak;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finalize_search_result(
     db: &Database,
@@ -366,6 +378,7 @@ fn finalize_search_result(
     limit: usize,
     blocks_per_document: usize,
 ) -> Result<SearchResult, CoreError> {
+    normalize_candidate_scores(&mut cards);
     let graph_retrieval = apply_graph_retrieval(db, query, &mut cards, GRAPH_DOCUMENT_LIMIT)?;
     let candidate_limit_reached = candidate_limit_reached
         || graph_retrieval
@@ -385,7 +398,6 @@ fn finalize_search_result(
     // evidence benefits from the same user-feedback and freshness layers.
     apply_feedback_reranking(&mut cards, db, query.text.trim())?;
     apply_credibility_scoring(&mut cards);
-    apply_query_relevance_adjustment(&mut cards, query.text.trim());
     rag::rerank_evidence_cards(&mut cards, query.text.trim());
     apply_graph_final_boost(&mut cards, graph_retrieval.as_ref());
 
@@ -533,7 +545,7 @@ fn best_graph_chunk_for_document(
     plan: &graph_retrieval::GraphRetrievalPlan,
 ) -> Result<Option<(String, f64)>, CoreError> {
     let conn = db.conn();
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, content, metadata_json, chunk_index
          FROM chunks
          WHERE document_id = ?1
@@ -628,6 +640,57 @@ pub fn resolve_evidence_ref(
     read_evidence_record(db, &reference.block_id.to_string(), Some(reference))
 }
 
+const EVIDENCE_CARD_QUERY: &str =
+    "SELECT chunk_id, document_id, content, chunk_index, kind, metadata_json,
+                document_path, document_title, source_id, root_path, document_metadata,
+                revision, block_hash, status, document_hash
+         FROM evidence_records";
+
+fn evidence_card_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EvidenceCard> {
+    let cid: String = row.get(0)?;
+    let did: String = row.get(1)?;
+    let content: String = row.get(2)?;
+    let chunk_index: i64 = row.get(3)?;
+    let chunk_kind: String = row.get(4)?;
+    let metadata_json: String = row.get(5)?;
+    let doc_path: String = row.get(6)?;
+    let doc_title: Option<String> = row.get(7)?;
+    let _source_id: String = row.get(8)?;
+    let source_root: String = row.get(9)?;
+    let doc_metadata: String = row.get(10)?;
+
+    let snippet = make_snippet(&content);
+    let mut card = EvidenceCard {
+        evidence_ref: None,
+        chunk_id: Uuid::parse_str(&cid).unwrap_or_default(),
+        document_id: Uuid::parse_str(&did).unwrap_or_default(),
+        source_id: Uuid::parse_str(&_source_id).unwrap_or_default(),
+        source_name: extract_source_name(&source_root),
+        document_path: doc_path,
+        document_title: doc_title.unwrap_or_default(),
+        chunk_index,
+        chunk_kind,
+        content,
+        heading_path: parse_heading_path(&metadata_json),
+        score: 0.0,
+        highlights: Vec::new(),
+        snippet,
+        document_date: extract_document_date(&doc_metadata),
+        credibility: None,
+        freshness_days: None,
+    };
+    card.evidence_ref = Some(crate::evidence::from_record(
+        &card,
+        row.get(11)?,
+        row.get(14)?,
+        row.get(12)?,
+        &metadata_json,
+        &card.chunk_kind,
+        row.get(13)?,
+    ));
+    Ok(card)
+}
+
 fn read_evidence_record(
     db: &Database,
     chunk_id: &str,
@@ -635,13 +698,12 @@ fn read_evidence_record(
 ) -> Result<EvidenceCard, CoreError> {
     let conn = db.conn();
     conn.query_row(
-        "SELECT chunk_id, document_id, content, chunk_index, kind, metadata_json,
-                document_path, document_title, source_id, root_path, document_metadata,
-                revision, block_hash, status, document_hash
-         FROM evidence_records WHERE chunk_id = ?1
+        &format!(
+            "{EVIDENCE_CARD_QUERY} WHERE chunk_id = ?1
            AND (?2 IS NULL OR source_id=?2) AND (?3 IS NULL OR document_id=?3)
            AND (?4 IS NULL OR revision=?4) AND (?5 IS NULL OR block_hash=?5)
-         ORDER BY (status='current') DESC, archived_at DESC LIMIT 1",
+         ORDER BY (status='current') DESC, archived_at DESC LIMIT 1"
+        ),
         params![
             chunk_id,
             reference.map(|r| r.source_id.to_string()),
@@ -649,50 +711,7 @@ fn read_evidence_record(
             reference.map(|r| &r.revision),
             reference.map(|r| &r.content_hash)
         ],
-        |row| {
-            let cid: String = row.get(0)?;
-            let did: String = row.get(1)?;
-            let content: String = row.get(2)?;
-            let chunk_index: i64 = row.get(3)?;
-            let chunk_kind: String = row.get(4)?;
-            let metadata_json: String = row.get(5)?;
-            let doc_path: String = row.get(6)?;
-            let doc_title: Option<String> = row.get(7)?;
-            let _source_id: String = row.get(8)?;
-            let source_root: String = row.get(9)?;
-            let doc_metadata: String = row.get(10)?;
-
-            let snippet = make_snippet(&content);
-            let mut card = EvidenceCard {
-                evidence_ref: None,
-                chunk_id: Uuid::parse_str(&cid).unwrap_or_default(),
-                document_id: Uuid::parse_str(&did).unwrap_or_default(),
-                source_id: Uuid::parse_str(&_source_id).unwrap_or_default(),
-                source_name: extract_source_name(&source_root),
-                document_path: doc_path,
-                document_title: doc_title.unwrap_or_default(),
-                chunk_index,
-                chunk_kind,
-                content,
-                heading_path: parse_heading_path(&metadata_json),
-                score: 0.0,
-                highlights: Vec::new(),
-                snippet,
-                document_date: extract_document_date(&doc_metadata),
-                credibility: None,
-                freshness_days: None,
-            };
-            card.evidence_ref = Some(crate::evidence::from_record(
-                &card,
-                row.get(11)?,
-                row.get(14)?,
-                row.get(12)?,
-                &metadata_json,
-                &card.chunk_kind,
-                row.get(13)?,
-            ));
-            Ok(card)
-        },
+        evidence_card_from_row,
     )
     .map_err(|e| match e {
         rusqlite::Error::QueryReturnedNoRows => {
@@ -702,14 +721,45 @@ fn read_evidence_record(
     })
 }
 
+fn current_evidence_cards(
+    db: &Database,
+    ids: &[&str],
+) -> Result<HashMap<String, EvidenceCard>, CoreError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let conn = db.conn();
+    let mut statement = conn.prepare_cached(&format!(
+        "{EVIDENCE_CARD_QUERY} WHERE status='current' AND chunk_id IN (SELECT value FROM json_each(?1))"
+    ))?;
+    let cards = statement
+        .query_map([serde_json::to_string(ids)?], |row| {
+            Ok((row.get(0)?, evidence_card_from_row(row)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(cards)
+}
+
 /// Retrieve multiple evidence cards by chunk ID, preserving input order.
 pub fn get_evidence_cards(
     db: &Database,
     chunk_ids: &[String],
 ) -> Result<Vec<EvidenceCard>, CoreError> {
-    let mut cards = Vec::with_capacity(chunk_ids.len());
-    for chunk_id in chunk_ids {
-        cards.push(get_evidence_card(db, chunk_id)?);
+    let ids = chunk_ids.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut current = current_evidence_cards(db, &ids)?;
+    let mut first_index: HashMap<&str, usize> = HashMap::new();
+    let mut cards: Vec<EvidenceCard> = Vec::with_capacity(ids.len());
+    for id in ids {
+        let card = if let Some(index) = first_index.get(id) {
+            cards[*index].clone()
+        } else if let Some(card) = current.remove(id) {
+            card
+        } else {
+            // Older citations may still resolve to a historical snapshot.
+            get_evidence_card(db, id)?
+        };
+        first_index.entry(id).or_insert(cards.len());
+        cards.push(card);
     }
     Ok(cards)
 }
@@ -921,22 +971,23 @@ fn hybrid_search_packed(
 
     candidate_limit_reached |= merged.len() > internal_limit;
     // Step 5: Assemble EvidenceCards for the same bounded pool on every page.
-    let fts_card_map: HashMap<String, EvidenceCard> = fts_result
+    let mut candidate_cards: HashMap<String, EvidenceCard> = fts_result
         .evidence_cards
         .into_iter()
         .map(|card| (card.chunk_id.to_string(), card))
         .collect();
 
+    let missing_ids = merged
+        .iter()
+        .take(internal_limit)
+        .map(|(id, _)| id.as_str())
+        .filter(|id| !candidate_cards.contains_key(*id))
+        .collect::<Vec<_>>();
+    candidate_cards.extend(current_evidence_cards(db, &missing_ids)?);
     let mut cards = Vec::new();
     for (chunk_id, rrf_score) in merged.iter().take(internal_limit) {
-        let mut card = if let Some(fts_card) = fts_card_map.get(chunk_id) {
-            fts_card.clone()
-        } else {
-            // Chunk only surfaced by vector search — fetch from DB.
-            match get_evidence_card(db, chunk_id) {
-                Ok(c) => c,
-                Err(_) => continue,
-            }
+        let Some(mut card) = candidate_cards.remove(chunk_id) else {
+            continue;
         };
         card.score = *rrf_score as f64;
         card.highlights = compute_highlights(&card.content, &terms);
@@ -1086,6 +1137,111 @@ pub(crate) fn scoped_chunk_ids(
     Ok(ids)
 }
 
+pub(crate) mod quantized;
+
+// The heap root is the least desirable hit: lowest score, then largest ID.
+struct VectorHit {
+    chunk_id: String,
+    score: f32,
+}
+
+impl Ord for VectorHit {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .score
+            .total_cmp(&self.score)
+            .then_with(|| self.chunk_id.cmp(&other.chunk_id))
+    }
+}
+impl PartialOrd for VectorHit {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for VectorHit {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for VectorHit {}
+
+fn record_vector_hit(heap: &mut BinaryHeap<VectorHit>, k: usize, chunk_id: &str, score: f32) {
+    if heap.len() == k {
+        let mut worst = heap.peek_mut().expect("nonempty top-k heap");
+        if score > worst.score || (score == worst.score && chunk_id < worst.chunk_id.as_str()) {
+            *worst = VectorHit {
+                chunk_id: chunk_id.to_string(),
+                score,
+            };
+        }
+    } else {
+        heap.push(VectorHit {
+            chunk_id: chunk_id.to_string(),
+            score,
+        });
+    }
+}
+
+pub(crate) struct CosineQuery<'a> {
+    vector: &'a [f32],
+    norm: f32,
+    sparse: Option<Vec<(usize, f32)>>,
+}
+
+impl<'a> CosineQuery<'a> {
+    pub(crate) fn new(vector: &'a [f32]) -> Self {
+        // TF-IDF queries typically touch just a few dimensions. Dense model
+        // output keeps sequential access and needs no additional allocation.
+        let sparse =
+            (vector.iter().filter(|v| **v != 0.0).count() <= vector.len() / 8).then(|| {
+                vector
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter(|(_, v)| *v != 0.0)
+                    .collect()
+            });
+        Self {
+            vector,
+            norm: crate::embed::vector_norm(vector),
+            sparse,
+        }
+    }
+
+    pub(crate) fn score(&self, bytes: &[u8], stored_norm: Option<f32>) -> Option<f32> {
+        let (components, trailing) = bytes.as_chunks::<4>();
+        if !trailing.is_empty() || components.len() != self.vector.len() {
+            return None;
+        }
+        let (dot, norm) = if let Some(norm) = stored_norm.filter(|n| n.is_finite()) {
+            let dot: f32 = match &self.sparse {
+                Some(entries) => entries
+                    .iter()
+                    .map(|(i, q)| q * f32::from_le_bytes(components[*i]))
+                    .sum(),
+                None => components
+                    .iter()
+                    .zip(self.vector)
+                    .map(|(v, q)| q * f32::from_le_bytes(*v))
+                    .sum(),
+            };
+            (dot, norm)
+        } else {
+            // Legacy rows, including vector replacements made by an older
+            // writer, retain the original exact cosine without a startup rebuild.
+            let (mut dot, mut squared_norm) = (0.0_f32, 0.0_f32);
+            for (bytes, q) in components.iter().zip(self.vector) {
+                let value = f32::from_le_bytes(*bytes);
+                dot += q * value;
+                squared_norm += value * value;
+            }
+            (dot, squared_norm.sqrt())
+        };
+        let score = dot / (self.norm * norm);
+        score.is_finite().then_some(score)
+    }
+}
+
 pub(crate) fn vector_search_top_k_scoped(
     db: &Database,
     query_vec: &[f32],
@@ -1098,90 +1254,76 @@ pub(crate) fn vector_search_top_k_scoped(
         return Ok(Vec::new());
     }
 
-    const BATCH_SIZE: usize = 10_000;
+    const BATCH_SIZE: i64 = 512;
     let min_similarity = match min_sim {
         Some(explicit) => explicit,
         None => configured_min_similarity(db)?,
     };
-    let mut top_k: Vec<(String, f32)> = Vec::with_capacity(k + 1);
-    let lowest_ranked_index = |entries: &[(String, f32)]| {
-        entries
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
-            .map(|(index, _)| index)
-            .unwrap()
-    };
-    let mut worst_index = 0;
-
-    let mut offset = 0usize;
-    loop {
-        let batch = if filters.source_ids.is_empty()
-            && filters.document_ids.is_empty()
-            && filters.file_types.is_empty()
-            && filters.date_from.is_none()
-            && filters.date_to.is_none()
-        {
-            db.get_embeddings_batched(model, BATCH_SIZE, offset)?
-        } else {
-            let mut sql = "SELECT e.chunk_id, e.vector FROM embeddings e JOIN chunks c ON c.id=e.chunk_id JOIN documents d ON d.id=c.document_id WHERE e.model=?1".to_string();
-            let mut values: Vec<rusqlite::types::Value> = vec![model.to_string().into()];
-            append_vector_filters(&mut sql, &mut values, filters);
-            sql.push_str(&format!(
-                " ORDER BY e.rowid LIMIT ?{} OFFSET ?{}",
-                values.len() + 1,
-                values.len() + 2
-            ));
-            values.push((BATCH_SIZE as i64).into());
-            values.push((offset as i64).into());
-            let conn = db.conn();
-            let mut statement = conn.prepare(&sql)?;
-            let rows = statement
-                .query_map(rusqlite::params_from_iter(values), |row| {
-                    let vector: Vec<u8> = row.get(1)?;
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        crate::embed::blob_to_vector(&vector),
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            rows
-        };
-        if batch.is_empty() {
-            break;
-        }
-        let batch_len = batch.len();
-
-        for (chunk_id, vec) in batch {
-            if vec.len() != query_vec.len() || vec.iter().all(|value| *value == 0.0) {
-                continue;
-            }
-            let sim = cosine_similarity(query_vec, &vec);
-            if !sim.is_finite() || sim < min_similarity {
-                continue;
-            }
-
-            if top_k.len() < k {
-                top_k.push((chunk_id, sim));
-                if top_k.len() == k {
-                    worst_index = lowest_ranked_index(&top_k);
-                }
-            } else if sim > top_k[worst_index].1
-                || (sim == top_k[worst_index].1 && chunk_id < top_k[worst_index].0)
-            {
-                top_k[worst_index] = (chunk_id, sim);
-                worst_index = lowest_ranked_index(&top_k);
-            }
-        }
-
-        if batch_len < BATCH_SIZE {
-            break;
-        }
-        offset += BATCH_SIZE;
+    let query = CosineQuery::new(query_vec);
+    let mut top_k = BinaryHeap::<VectorHit>::new();
+    let mut values = vec![rusqlite::types::Value::Text(model.to_owned())];
+    let mut filters_sql = String::new();
+    append_vector_filters(&mut filters_sql, &mut values, filters);
+    if let Some(hits) =
+        quantized::indexed_search(db, model, &query, k, min_similarity, &filters_sql, &values)?
+    {
+        return Ok(hits);
     }
-
-    top_k.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    Ok(top_k)
+    let joins = if filters_sql.is_empty() {
+        ""
+    } else {
+        " JOIN chunks c ON c.id=e.chunk_id JOIN documents d ON d.id=c.document_id"
+    };
+    // SQLite's existing model index orders equal model keys by rowid. Seek
+    // to the last row without sorting or walking previously scored vectors.
+    // Bound the scan to the rows present at admission. An active ingest can
+    // keep appending new rows while this search releases the lock between pages.
+    let last: Option<i64> = db.conn().query_row(
+        "SELECT max(rowid) FROM embeddings WHERE model=?1",
+        [model],
+        |row| row.get(0),
+    )?;
+    let Some(last) = last else {
+        return Ok(Vec::new());
+    };
+    values.push(last.into());
+    let upper = values.len();
+    values.push(i64::MIN.into());
+    let lower = values.len();
+    let sql = format!(
+        "SELECT e.rowid,e.chunk_id,e.vector,CASE WHEN e.norm_revision=e.revision THEN e.vector_norm END FROM embeddings e{joins}
+        WHERE e.model=?1 {filters_sql} AND e.rowid BETWEEN ?{lower} AND ?{upper}
+        ORDER BY e.rowid LIMIT {BATCH_SIZE}"
+    );
+    loop {
+        let conn = db.conn();
+        let mut statement = conn.prepare_cached(&sql)?;
+        let mut rows = statement.query(rusqlite::params_from_iter(&values))?;
+        let mut count = 0;
+        let mut last_rowid = 0;
+        while let Some(row) = rows.next()? {
+            count += 1;
+            last_rowid = row.get(0)?;
+            let bytes = row.get_ref(2)?.as_blob().map_err(rusqlite::Error::from)?;
+            let Some(score) = query
+                .score(bytes, row.get(3)?)
+                .filter(|score| *score >= min_similarity)
+            else {
+                continue;
+            };
+            let chunk_id = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+            record_vector_hit(&mut top_k, k, chunk_id, score);
+        }
+        if count < BATCH_SIZE || last_rowid == last {
+            break;
+        }
+        *values.last_mut().expect("rowid parameter") = (last_rowid + 1).into();
+    }
+    Ok(top_k
+        .into_sorted_vec()
+        .into_iter()
+        .map(|hit| (hit.chunk_id, hit.score))
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -1236,7 +1378,7 @@ fn get_document_recency_boosts(
         "SELECT id, modified_at FROM documents WHERE id IN ({})",
         placeholders.join(", ")
     );
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let params: Vec<Box<dyn rusqlite::types::ToSql>> = doc_ids
         .iter()
         .map(|id| Box::new(id.clone()) as Box<dyn rusqlite::types::ToSql>)
@@ -1260,13 +1402,17 @@ fn get_document_recency_boosts(
 
 /// Query the `playbook_citations` table and return a map of chunk_id → number of
 /// distinct playbooks citing that chunk. Used by Layer 5 of feedback reranking.
-fn get_playbook_cited_chunks(db: &Database) -> Result<HashMap<String, usize>, CoreError> {
+fn get_playbook_cited_chunks(
+    db: &Database,
+    ids: &[String],
+) -> Result<HashMap<String, usize>, CoreError> {
     let conn = db.conn();
-    let mut stmt = conn.prepare(
-        "SELECT chunk_id, COUNT(DISTINCT playbook_id) FROM playbook_citations GROUP BY chunk_id",
+    let mut stmt = conn.prepare_cached(
+        "SELECT chunk_id, COUNT(DISTINCT playbook_id) FROM playbook_citations
+         WHERE chunk_id IN (SELECT value FROM json_each(?1)) GROUP BY chunk_id",
     )?;
     let mut map = HashMap::new();
-    let rows = stmt.query_map([], |row| {
+    let rows = stmt.query_map([serde_json::to_string(ids)?], |row| {
         let chunk_id: String = row.get(0)?;
         let count: i64 = row.get(1)?;
         Ok((chunk_id, count as usize))
@@ -1287,42 +1433,48 @@ fn get_playbook_cited_chunks(db: &Database) -> Result<HashMap<String, usize>, Co
 /// - Local files → 0.7 (user-curated content)
 /// - Unknown/low-quality → 0.3–0.5
 fn compute_credibility(document_path: &str) -> f64 {
-    let path_lower = document_path.to_lowercase();
-
-    // Check for web URLs first.
-    if path_lower.starts_with("http://") || path_lower.starts_with("https://") {
-        // Official / authoritative domains
-        if path_lower.contains(".gov")
-            || path_lower.contains(".edu")
-            || path_lower.contains("reuters.com")
-            || path_lower.contains("apnews.com")
-            || path_lower.contains("bbc.com")
-            || path_lower.contains("nytimes.com")
-        {
-            return 0.95;
-        }
-        // Known tech sources
-        if path_lower.contains("stackoverflow.com")
-            || path_lower.contains("github.com")
-            || path_lower.contains("developer.mozilla.org")
-            || path_lower.contains("docs.rs")
-            || path_lower.contains("docs.python.org")
-            || path_lower.contains("docs.microsoft.com")
-            || path_lower.contains("learn.microsoft.com")
-            || path_lower.contains("dev.to")
-        {
-            return 0.85;
-        }
-        // Known general sources
-        if path_lower.contains("wikipedia.org") || path_lower.contains(".org") {
-            return 0.7;
-        }
-        // General web
-        return 0.5;
+    let Ok(url) = url::Url::parse(document_path) else {
+        return 0.7;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return 0.7;
     }
-
-    // Local files — user-curated content.
-    0.7
+    let Some(host) = url.host_str() else {
+        return 0.5;
+    };
+    let host = host.trim_end_matches('.');
+    let matches_domain = |domain: &str| {
+        host == domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    };
+    if host.ends_with(".gov")
+        || host.ends_with(".edu")
+        || ["reuters.com", "apnews.com", "bbc.com", "nytimes.com"]
+            .into_iter()
+            .any(matches_domain)
+    {
+        0.95
+    } else if [
+        "stackoverflow.com",
+        "github.com",
+        "developer.mozilla.org",
+        "docs.rs",
+        "docs.python.org",
+        "docs.microsoft.com",
+        "learn.microsoft.com",
+        "dev.to",
+    ]
+    .into_iter()
+    .any(matches_domain)
+    {
+        0.85
+    } else if host.ends_with(".org") {
+        0.7
+    } else {
+        0.5
+    }
 }
 
 /// Compute freshness in days from a document date string, and return
@@ -1396,80 +1548,6 @@ fn apply_credibility_scoring(cards: &mut [EvidenceCard]) {
     });
 }
 
-fn normalized_query_terms(query_text: &str) -> Vec<String> {
-    let mut terms: Vec<String> = extract_terms(query_text)
-        .into_iter()
-        .map(|term| {
-            term.trim_matches(|c: char| !c.is_alphanumeric())
-                .to_string()
-        })
-        .filter(|term| term.chars().count() > 1)
-        .collect();
-    terms.sort();
-    terms.dedup();
-    terms
-}
-
-fn apply_query_relevance_adjustment(cards: &mut [EvidenceCard], query_text: &str) {
-    let terms = normalized_query_terms(query_text);
-    if terms.is_empty() {
-        return;
-    }
-
-    let phrase = query_text.trim().to_lowercase();
-
-    for card in cards.iter_mut() {
-        let title_path = format!(
-            "{} {} {}",
-            card.document_title, card.document_path, card.source_name
-        )
-        .to_lowercase();
-        let haystack = format!(
-            "{} {} {} {}",
-            title_path,
-            card.heading_path.join(" "),
-            card.snippet.as_deref().unwrap_or(""),
-            card.content
-        )
-        .to_lowercase();
-
-        let matched_terms = terms
-            .iter()
-            .filter(|term| haystack.contains(term.as_str()))
-            .count();
-        let coverage = matched_terms as f64 / terms.len() as f64;
-
-        if coverage <= f64::EPSILON {
-            card.score *= 0.55;
-            continue;
-        }
-
-        if coverage < 0.34 {
-            card.score *= 0.75;
-            continue;
-        }
-
-        let phrase_bonus = if !phrase.is_empty() && haystack.contains(&phrase) {
-            0.04
-        } else {
-            0.0
-        };
-        let source_hint_bonus = if terms.iter().any(|term| title_path.contains(term.as_str())) {
-            0.02
-        } else {
-            0.0
-        };
-
-        card.score = (card.score + 0.04 * coverage + phrase_bonus + source_hint_bonus).max(0.0);
-    }
-
-    cards.sort_by(|a, b| {
-        b.score
-            .total_cmp(&a.score)
-            .then_with(|| a.chunk_id.cmp(&b.chunk_id))
-    });
-}
-
 /// Apply feedback-based score adjustments, document-level feedback propagation,
 /// recency boost, source preference injection, playbook citation boost, and re-sort.
 ///
@@ -1507,7 +1585,7 @@ fn apply_feedback_reranking(
         .collect();
 
     // Layer 5: Playbook citation boost
-    let playbook_cited = get_playbook_cited_chunks(db)?;
+    let playbook_cited = get_playbook_cited_chunks(db, &chunk_ids)?;
 
     for card in cards.iter_mut() {
         let id = card.chunk_id.to_string();
@@ -1533,7 +1611,7 @@ fn apply_feedback_reranking(
         }
 
         if adj.abs() > 1e-9 {
-            card.score = (card.score + adj).clamp(0.0, 1.0);
+            card.score = (card.score + adj).max(0.0);
         }
     }
     cards.sort_by(|a, b| {
@@ -2971,6 +3049,216 @@ mod tests {
     }
 
     #[test]
+    fn exact_cosine_handles_sparse_queries_and_legacy_vector_updates() {
+        let db = test_db();
+        let chunk = {
+            let conn = db.conn();
+            let source = insert_source(&conn);
+            let doc = insert_document(&conn, &source, "text/plain");
+            insert_chunk(&conn, &doc, "indexed fixture")
+        };
+        let mut query = [0.0; 32];
+        query[1] = 7.5;
+        let model = "norm-fixture";
+        let mut vector = [0.25; 32];
+        let verify = |expected: &[f32]| {
+            let hits = vector_search_top_k(&db, &query, model, 1, Some(-1.0)).unwrap();
+            assert_eq!(hits[0].1, crate::embed::cosine_similarity(&query, expected));
+        };
+        db.store_embedding(&chunk, model, &vector).unwrap();
+        verify(&vector);
+        for legacy_sql in [
+            "UPDATE embeddings SET revision=revision+1,vector=? WHERE model='norm-fixture'",
+            "UPDATE embeddings SET vector=? WHERE model='norm-fixture'",
+        ] {
+            db.batch_store_embeddings(&[(chunk.clone(), model.into(), vector.to_vec())])
+                .unwrap();
+            vector[1] *= 3.0;
+            db.conn()
+                .execute(legacy_sql, [crate::embed::vector_to_blob(&vector)])
+                .unwrap();
+            verify(&vector);
+        }
+        let dense = [0.75; 32];
+        let blob = crate::embed::vector_to_blob(&vector);
+        let scorer = CosineQuery::new(&dense);
+        assert_eq!(
+            scorer.score(&blob, None),
+            scorer.score(&blob, Some(crate::embed::vector_norm(&vector)))
+        );
+    }
+
+    #[test]
+    fn quantized_index_preserves_exact_order_scope_and_replacements() {
+        exercise_quantized_index(1120, 64, 4);
+    }
+
+    #[test]
+    #[ignore = "local file-backed warm latency benchmark"]
+    fn benchmark_quantized_index_against_full_precision() {
+        exercise_quantized_index(16_384, 384, 12);
+    }
+
+    fn exercise_quantized_index(count: usize, dimensions: usize, repetitions: usize) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("vectors.db");
+        let db = Database::new(&path).unwrap();
+        let mut seed = 232_313u32;
+        let mut uniform = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed as i32) as f32 / i32::MAX as f32
+        };
+        let vectors: Vec<_> = (0..count)
+            .map(|n| {
+                (
+                    format!("v{n:06}"),
+                    "sq8-fixture".to_owned(),
+                    (0..dimensions).map(|_| uniform()).collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let source = {
+            let conn = db.conn();
+            let sources = [insert_source(&conn), insert_source(&conn)];
+            let docs = sources
+                .each_ref()
+                .map(|id| insert_document(&conn, id, "text/plain"));
+            conn.execute_batch("BEGIN").unwrap();
+            let mut insert = conn.prepare("INSERT INTO chunks(id,document_id,chunk_index,content,start_offset,end_offset,line_start,line_end,content_hash) VALUES(?1,?2,?3,'text',0,4,1,1,'h')").unwrap();
+            for (n, (id, _, _)) in vectors.iter().enumerate() {
+                insert
+                    .execute(rusqlite::params![id, docs[n % 2], n as i64])
+                    .unwrap();
+            }
+            conn.execute_batch("COMMIT").unwrap();
+            sources[0].clone()
+        };
+        db.batch_store_embeddings(&vectors).unwrap();
+        db.store_embedding("v000001", "sq8-other", &vectors[0].2)
+            .unwrap();
+        let other = vector_search_top_k(&db, &vectors[0].2, "sq8-other", 10, Some(-1.)).unwrap();
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0].0, "v000001");
+        let filters = SearchFilters {
+            source_ids: vec![source.parse().unwrap()],
+            ..Default::default()
+        };
+        let reader = db.read_only_lane().unwrap();
+        let search = |database: &Database, q: &[f32], scope: &SearchFilters| {
+            vector_search_top_k_scoped(database, q, "sq8-fixture", 10, Some(-1.), scope).unwrap()
+        };
+        let no_index = || {
+            db.conn().execute_batch("CREATE TEMP VIEW embedding_search_codes AS SELECT * FROM main.embedding_search_codes WHERE 0").unwrap()
+        };
+        let restore = || {
+            db.conn()
+                .execute_batch("DROP VIEW temp.embedding_search_codes")
+                .unwrap()
+        };
+        let mut times = [Vec::new(), Vec::new()];
+        for i in 0..=repetitions {
+            let q = if i == 1 {
+                vec![0.125; dimensions]
+            } else {
+                vectors[(i * 787) % count].2.clone()
+            };
+            let scope = if i % 2 == 0 {
+                SearchFilters::default()
+            } else {
+                filters.clone()
+            };
+            no_index();
+            let start = std::time::Instant::now();
+            let exact = search(&db, &q, &scope);
+            let baseline = start.elapsed();
+            restore();
+            let start = std::time::Instant::now();
+            let indexed = search(&reader, &q, &scope);
+            let latency = start.elapsed();
+            assert_eq!(indexed, exact);
+            if i > 0 {
+                times[0].push(baseline);
+                times[1].push(latency);
+            }
+        }
+        times.iter_mut().for_each(|samples| samples.sort());
+        eprintln!(
+            "file-backed {count}x{dimensions}, {repetitions} exact top-10 matches; warm median full precision {:?}, SQ8 {:?}",
+            times[0][repetitions/2], times[1][repetitions/2],
+        );
+        let q = vectors[0].2.clone();
+        db.store_embedding("v000000", "sq8-fixture", &vec![0.; dimensions])
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE embeddings SET vector=?1 WHERE chunk_id='v000002'",
+                [crate::embed::vector_to_blob(&q)],
+            )
+            .unwrap();
+        assert_eq!(search(&reader, &q, &filters)[0].0, "v000002");
+        assert_eq!(quantized::backfill_batch(&db.conn()).unwrap(), 1);
+        db.conn()
+            .execute("DELETE FROM chunks WHERE id='v000002'", [])
+            .unwrap();
+        assert!(!search(&reader, &q, &filters)
+            .iter()
+            .any(|(id, _)| id == "v000002"));
+        no_index();
+        let exact = search(&db, &q, &filters);
+        restore();
+        assert_eq!(search(&reader, &q, &filters), exact);
+        {
+            let conn = db.conn();
+            conn.execute_batch(
+                "DROP TRIGGER embedding_search_codes_insert;
+                DROP TRIGGER embedding_search_codes_update; DROP TRIGGER embedding_search_codes_delete;
+                DROP TABLE embedding_search_codes; DROP TABLE embedding_search_backfill;
+                DELETE FROM _migrations WHERE name='v171_embedding_search_codes';",
+            ).unwrap();
+            crate::migrations::run_migrations(&conn).unwrap();
+            let rows: i64 = conn
+                .query_row("SELECT count(*) FROM embedding_search_codes", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(rows, 0, "startup must not scan or encode the legacy corpus");
+            quantized::backfill_batch(&conn).unwrap();
+            conn.execute_batch("VACUUM").unwrap();
+        }
+        assert_eq!(search(&reader, &q, &filters), exact);
+        let reopened = Database::new(&path).unwrap();
+        let start = std::time::Instant::now();
+        while reopened
+            .conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM embedding_search_backfill)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+        {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(60),
+                "legacy codes must fill after reopen"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let missing: i64 = reopened.conn().query_row(
+            "SELECT count(*) FROM embeddings e WHERE NOT EXISTS
+                (SELECT 1 FROM embedding_search_codes c WHERE c.chunk_id=e.chunk_id AND c.model=e.model AND c.code IS NOT NULL)",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(missing, 0);
+        assert_eq!(search(&reader, &q, &filters), exact);
+        reopened
+            .conn()
+            .execute("DELETE FROM sources WHERE id=?1", [&source])
+            .unwrap();
+        assert!(search(&reader, &q, &filters).is_empty());
+        assert!(!search(&reader, &q, &SearchFilters::default()).is_empty());
+    }
+
+    #[test]
     fn test_vector_search_top_k_basic() {
         let db = test_db();
         let chunk_ids;
@@ -3108,7 +3396,7 @@ mod tests {
 
     #[test]
     fn vector_search_top_k_breaks_ties_independently_of_insertion_order() {
-        let db = pagination_fixture(24, 1);
+        let db = pagination_fixture(3, 175);
         let ids: Vec<String> = {
             let conn = db.conn();
             let mut statement = conn
@@ -3338,6 +3626,42 @@ mod tests {
     }
 
     #[test]
+    fn priors_preserve_retrieval_order_across_bm25_and_rrf_scales() {
+        let db = test_db();
+        let (recent_id, old_id) = {
+            let conn = db.conn();
+            let source = insert_source(&conn);
+            let recent = insert_document(&conn, &source, "text/markdown");
+            let old = insert_document(&conn, &source, "text/markdown");
+            conn.execute(
+                "UPDATE documents SET modified_at='2010-01-01 00:00:00' WHERE id=?1",
+                [&old],
+            )
+            .unwrap();
+            (
+                Uuid::parse_str(&recent).unwrap(),
+                Uuid::parse_str(&old).unwrap(),
+            )
+        };
+        for (top, tail) in [(8.5, 2.4), (0.0328, 0.0091)] {
+            let mut cards = vec![
+                test_card("local.md", "Relevant", "", top),
+                test_card("https://www.nasa.gov/", "Peripheral", "", tail),
+            ];
+            cards[0].document_id = recent_id;
+            cards[1].document_id = old_id;
+            normalize_candidate_scores(&mut cards);
+            apply_feedback_reranking(&mut cards, &db, "query").unwrap();
+            assert!(
+                cards[0].score > 1.0,
+                "positive signals must not lower or saturate the top hit"
+            );
+            apply_credibility_scoring(&mut cards);
+            assert_eq!(cards[0].document_id, recent_id);
+        }
+    }
+
+    #[test]
     fn test_feedback_adjustment_clamped_to_half() {
         use crate::feedback::FeedbackAction;
 
@@ -3400,7 +3724,7 @@ mod tests {
     }
 
     #[test]
-    fn test_query_relevance_penalizes_unmatched_cards() {
+    fn lexical_bonus_preserves_semantic_matches() {
         let mut cards = vec![
             test_card(
                 "/tmp/planning.md",
@@ -3416,16 +3740,16 @@ mod tests {
             ),
         ];
 
-        apply_query_relevance_adjustment(&mut cards, "budget forecast");
+        rag::rerank_evidence_cards(&mut cards, "budget forecast");
 
         assert_eq!(cards[0].document_title, "Planning Notes");
         assert!(
             cards[0].score > cards[1].score,
             "matched evidence should outrank unrelated evidence"
         );
-        assert!(
-            cards[1].score < 0.8,
-            "unmatched evidence should be penalized"
+        assert_eq!(
+            cards[1].score, 0.8,
+            "semantic-only evidence retains its retrieval score"
         );
     }
 
@@ -3446,7 +3770,7 @@ mod tests {
             ),
         ];
 
-        apply_query_relevance_adjustment(&mut cards, "fetch api");
+        rag::rerank_evidence_cards(&mut cards, "fetch api");
 
         assert!(cards[0].document_path.starts_with("https://"));
         assert!(cards[0].score > cards[1].score);
@@ -3484,5 +3808,14 @@ mod tests {
     fn test_compute_credibility_recognizes_web_urls() {
         assert!(compute_credibility("https://developer.mozilla.org/en-US/") > 0.8);
         assert_eq!(compute_credibility("/tmp/local-notes.md"), 0.7);
+        assert_eq!(compute_credibility("https://docs.nasa.gov./"), 0.95);
+        for url in [
+            "https://untrusted.example/path.gov",
+            "https://notgithub.com/",
+            "https://bbc.com.untrusted.example/?github.com",
+            "https://reuters.com@untrusted.example/",
+        ] {
+            assert_eq!(compute_credibility(url), 0.5, "{url}");
+        }
     }
 }

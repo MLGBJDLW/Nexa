@@ -1,7 +1,7 @@
 import { MAX_HIGHLIGHT_DOCUMENT_CHARS } from '../../lib/streaming/markdownPresentation';
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown from './MathMarkdown';
 import { Check, CheckCircle2, ClipboardList, CornerDownRight, HelpCircle, ShieldCheck, Target, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { toast } from 'sonner';

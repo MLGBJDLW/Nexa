@@ -35,12 +35,9 @@ impl Database {
             "version": 1,
             "checkpointId": &checkpoint_id,
         }))?);
-        let image_attachments_json = message
-            .image_attachments
-            .as_ref()
-            .filter(|attachments| !attachments.is_empty())
-            .map(serde_json::to_string)
-            .transpose()?;
+        let images = crate::conversation::image_store::PreparedImages::from_attachments(
+            message.image_attachments.as_deref(),
+        )?;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::conversation::ensure_conversation_writable(&tx, &message.conversation_id)?;
@@ -216,7 +213,7 @@ impl Database {
                 message.token_count,
                 user_message_sort_order,
                 &message.thinking,
-                &image_attachments_json,
+                images.store(&tx)?,
             ],
         )?;
         let checkpoint_updated = tx.execute(

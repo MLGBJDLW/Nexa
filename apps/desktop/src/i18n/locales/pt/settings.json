@@ -1,4 +1,9 @@
 {
+  "videoGeneration": "Geração de vídeo",
+  "videoAccount": "Conta de vídeo",
+  "videoIndependentKey": "Chave dedicada ou conexão automática",
+  "videoRemoveKey": "Remover chave salva",
+  "videoSettingsSaved": "Configurações de vídeo salvas",
   "codeMode": "Modo de código (experimental)",
   "codeModeDesc": "Permite que o agente chame ferramentas locais de arquivos e conhecimento em scripts Luau e envie um resultado conciso ao modelo. A alteração vale a partir do próximo turno.",
   "storageCleanupChats": "Remova conversas no gerenciamento de chats.",

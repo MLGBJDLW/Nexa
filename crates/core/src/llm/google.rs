@@ -1292,51 +1292,6 @@ fn extract_response(resp: &GeminiResponse) -> Result<GeminiExtractedResponse, Co
 // Gemini SSE stream parser
 // ---------------------------------------------------------------------------
 
-/// Append one arbitrary network byte chunk to a UTF-8 string buffer.
-///
-/// `reqwest::bytes_stream()` does not guarantee that each yielded byte chunk is
-/// a complete UTF-8 string. Large Chinese/Japanese/Korean text or emoji can be
-/// split across byte chunks, so per-chunk `str::from_utf8` creates false
-/// "incomplete utf-8 byte sequence" failures. This helper keeps an unfinished
-/// UTF-8 suffix in `pending_utf8` until the next network chunk arrives.
-fn push_utf8_stream_chunk(
-    buffer: &mut String,
-    pending_utf8: &mut Vec<u8>,
-    chunk: &[u8],
-) -> Result<(), CoreError> {
-    pending_utf8.extend_from_slice(chunk);
-
-    loop {
-        match std::str::from_utf8(pending_utf8) {
-            Ok(text) => {
-                buffer.push_str(text);
-                pending_utf8.clear();
-                return Ok(());
-            }
-            Err(error) => {
-                let valid_up_to = error.valid_up_to();
-                if valid_up_to > 0 {
-                    let valid = std::str::from_utf8(&pending_utf8[..valid_up_to])
-                        .map_err(|e| CoreError::Llm(format!("Invalid UTF-8 in stream: {e}")))?
-                        .to_string();
-                    buffer.push_str(&valid);
-                    pending_utf8.drain(..valid_up_to);
-                    continue;
-                }
-
-                // No valid prefix and no definite invalid byte: the entire
-                // pending buffer is an incomplete multi-byte sequence. Wait for
-                // the next network chunk instead of failing the stream.
-                if error.error_len().is_none() {
-                    return Ok(());
-                }
-
-                return Err(CoreError::Llm(format!("Invalid UTF-8 in stream: {error}")));
-            }
-        }
-    }
-}
-
 async fn send_gemini_content_chunks(
     tx: &mpsc::Sender<Result<StreamChunk, CoreError>>,
     text_delta: String,
@@ -1699,8 +1654,7 @@ async fn parse_gemini_hop(
     tool_call_state: &mut GeminiToolCallStreamState,
 ) -> Result<Option<String>, CoreError> {
     let mut byte_stream = response.bytes_stream();
-    let mut buffer = String::new();
-    let mut pending_utf8: Vec<u8> = Vec::new();
+    let mut buffer = Vec::new();
     let mut event_data_lines: Vec<String> = Vec::new();
     tool_call_state.continuation_token = None;
     let mut saw_finish_reason = false;
@@ -1738,13 +1692,8 @@ async fn parse_gemini_hop(
             }
             Err(error) => return Err(error),
         };
-        push_utf8_stream_chunk(&mut buffer, &mut pending_utf8, &chunk)?;
-
-        // Process complete lines.
-        while let Some(newline_pos) = buffer.find('\n') {
-            let line = buffer[..newline_pos].trim_end_matches('\r').to_string();
-            buffer = buffer[newline_pos + 1..].to_string();
-
+        for line in super::streaming::strict_sse_lines(&mut buffer, &chunk) {
+            let line = line?;
             // Empty line marks the end of an SSE event; process buffered `data:` lines.
             if line.is_empty() {
                 if event_data_lines.is_empty() {
@@ -1771,8 +1720,14 @@ async fn parse_gemini_hop(
         }
     }
 
-    if clean_eof && pending_utf8.is_empty() {
-        if let Some(data) = buffer.trim_end_matches('\r').strip_prefix("data:") {
+    let tail = std::str::from_utf8(&buffer);
+    if clean_eof {
+        if let Some(data) = tail
+            .ok()
+            .unwrap_or_default()
+            .trim_end_matches('\r')
+            .strip_prefix("data:")
+        {
             // Compatible servers may omit the separator before the final
             // usage event or sentinel, as well as its last newline.
             if saw_finish_reason {
@@ -1804,11 +1759,10 @@ async fn parse_gemini_hop(
                     .await?;
             }
         }
-        pending_utf8.clear();
         event_data_lines.clear();
     }
 
-    if !pending_utf8.is_empty() {
+    if !saw_finish_reason && tail.is_err() {
         return Err(CoreError::Llm(
             "Invalid UTF-8 in stream: incomplete UTF-8 byte sequence at end of stream".to_string(),
         ));
@@ -4392,23 +4346,27 @@ mod tests {
         let bytes = text.as_bytes();
 
         for split in 1..bytes.len() {
-            let mut buffer = String::new();
             let mut pending = Vec::new();
-
-            push_utf8_stream_chunk(&mut buffer, &mut pending, &bytes[..split]).unwrap();
-            push_utf8_stream_chunk(&mut buffer, &mut pending, &bytes[split..]).unwrap();
-
-            assert_eq!(buffer, text);
+            let mut lines =
+                super::super::streaming::strict_sse_lines(&mut pending, &bytes[..split]);
+            lines.extend(super::super::streaming::strict_sse_lines(
+                &mut pending,
+                &bytes[split..],
+            ));
+            assert_eq!(
+                lines.into_iter().collect::<Result<Vec<_>, _>>().unwrap(),
+                [text.trim_end(), ""]
+            );
             assert!(pending.is_empty());
         }
     }
 
     #[test]
     fn test_push_utf8_stream_chunk_rejects_invalid_utf8() {
-        let mut buffer = String::new();
         let mut pending = Vec::new();
-
-        let err = push_utf8_stream_chunk(&mut buffer, &mut pending, &[0xff])
+        let err = super::super::streaming::strict_sse_lines(&mut pending, &[0xff, b'\n'])
+            .pop()
+            .unwrap()
             .expect_err("invalid byte should be rejected");
         assert!(err.to_string().contains("Invalid UTF-8 in stream"));
     }

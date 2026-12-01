@@ -135,7 +135,7 @@ pub async fn list_source_tree_cmd(
     depth: Option<usize>,
     limit: Option<usize>,
 ) -> Result<SourceTree, String> {
-    let db = state.db.clone();
+    let db = state.db_executor.read_handle();
     tokio::task::spawn_blocking(move || {
         nexa_core::source_tree::list_source_tree(
             &db,
@@ -342,29 +342,34 @@ pub async fn search(
         limit: limit.unwrap_or(0),
         offset: offset.unwrap_or(0),
     };
-    let db = state.db.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let result = search::search(&db, &query)?;
-        let _ = db.log_query(
-            &query.text,
-            result.total_matches as i32,
-            result.search_time_ms as i64,
-        );
-        Ok::<_, nexa_core::error::CoreError>(result)
+    let db = state.db_executor.read_handle();
+    let (result, text) = tokio::task::spawn_blocking(move || {
+        search::search(&db, &query).map(|result| (result, query.text))
     })
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| error.to_string())?;
+    let matches = result.total_matches as i32;
+    let elapsed = result.search_time_ms as i64;
+    let _ = state
+        .db_executor
+        .write(move |db| db.log_query(&text, matches, elapsed))
+        .await;
 
     Ok(result)
 }
 
 #[tauri::command]
-pub fn get_evidence_card(
+pub async fn get_evidence_card(
     state: tauri::State<'_, AppState>,
     chunk_id: String,
 ) -> Result<EvidenceCard, String> {
-    search::get_evidence_card(&state.db, &chunk_id).map_err(|e| e.to_string())
+    state
+        .db_executor
+        .read(move |db| search::get_evidence_card(db, &chunk_id))
+        .await
+        .map(|execution| execution.value)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -408,11 +413,16 @@ pub async fn get_document_outline(
 }
 
 #[tauri::command]
-pub fn get_evidence_cards(
+pub async fn get_evidence_cards(
     state: tauri::State<'_, AppState>,
     chunk_ids: Vec<String>,
 ) -> Result<Vec<EvidenceCard>, String> {
-    search::get_evidence_cards(&state.db, &chunk_ids).map_err(|e| e.to_string())
+    state
+        .db_executor
+        .read(move |db| search::get_evidence_cards(db, &chunk_ids))
+        .await
+        .map(|execution| execution.value)
+        .map_err(|e| e.to_string())
 }
 
 // ── Index Commands ──────────────────────────────────────────────────────
@@ -680,7 +690,7 @@ pub async fn hybrid_search(
         limit: limit.unwrap_or(0),
         offset: offset.unwrap_or(0),
     };
-    let db = state.db.clone();
+    let db = state.db_executor.read_handle();
     tokio::task::spawn_blocking(move || search::hybrid_search(&db, &query))
         .await
         .map_err(|error| error.to_string())?

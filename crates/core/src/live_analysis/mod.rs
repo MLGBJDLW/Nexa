@@ -1,5 +1,6 @@
 //! Live observation sessions. Raw audio/video are ephemeral; observations are bounded.
 
+mod gpt_live;
 mod incremental;
 mod native;
 mod protocol;
@@ -30,6 +31,7 @@ const MAX_ENTRY_CHARS: usize = 8_000;
 pub const MAX_FRAME_BYTES: usize = 512 * 1024;
 pub const MAX_AUDIO_BYTES: usize = 32 * 1024;
 const LEASE_TIMEOUT: Duration = Duration::from_secs(45);
+const LIVE_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -183,6 +185,7 @@ enum Input {
 
 struct Session {
     owner: String,
+    audio_only: bool,
     snapshot: Mutex<LiveSnapshot>,
     events: broadcast::Sender<LiveEvent>,
     input: mpsc::Sender<Input>,
@@ -339,6 +342,16 @@ impl LiveSessionManager {
                 config.protocol.sample_rate(),
             ),
         };
+        let audio_only = match mode {
+            LiveMode::OpenAiRealtime => NativeLiveProtocol::OpenAiRealtime.is_voice_only(&model),
+            LiveMode::QwenRealtime => NativeLiveProtocol::QwenRealtime.is_voice_only(&model),
+            _ => false,
+        };
+        if audio_only && mode == LiveMode::OpenAiRealtime && !options.voice_conversation {
+            return Err(
+                "This voice model requires a conversation with microphone input only".into(),
+            );
+        }
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if sessions
             .values()
@@ -376,6 +389,7 @@ impl LiveSessionManager {
         };
         let session = Arc::new(Session {
             owner: owner.into(),
+            audio_only,
             snapshot: Mutex::new(snapshot.clone()),
             events,
             input,
@@ -412,7 +426,23 @@ impl LiveSessionManager {
                     }
                 }
             };
-            let result = tokio::select! { _ = session.cancel.cancelled() => Ok(()), _ = lease => Ok(()), result = work => result };
+            tokio::pin!(work);
+            let completed = tokio::select! {
+                result = &mut work => Some(result),
+                _ = session.cancel.cancelled() => None,
+                _ = lease => { session.cancel.cancel(); None },
+            };
+            let result = match completed {
+                Some(result) => result,
+                // A GPT-Live primary socket must send session.close and receive
+                // session.closed. Give the transport time to drain its final events.
+                None if audio_only && mode == LiveMode::OpenAiRealtime => {
+                    tokio::time::timeout(LIVE_CLOSE_TIMEOUT, work)
+                        .await
+                        .unwrap_or_else(|_| Err("GPT-Live did not confirm session closure".into()))
+                }
+                None => Ok(()),
+            };
             if session.snapshot().phase != LivePhase::Error {
                 match result {
                     Ok(()) => session.phase(LivePhase::Stopped, None),
@@ -469,6 +499,9 @@ impl LiveSessionManager {
     }
     pub fn frame(&self, owner: &str, id: &str, mime_type: &str, data: &str) -> Result<(), String> {
         let session = self.session(owner, id)?;
+        if session.audio_only {
+            return Err("This voice model accepts microphone input only".into());
+        }
         if self.input_state(owner, id)?.0 == LiveMode::QwenRealtime
             && (mime_type != "image/jpeg" || data.len() > 256 * 1024)
         {
@@ -599,6 +632,9 @@ impl LiveSessionManager {
             }
             snapshot.mode
         };
+        if session.audio_only && mode == LiveMode::OpenAiRealtime {
+            return Err("GPT-Live receives transcripts directly from microphone audio".into());
+        }
         if mode != LiveMode::Incremental && complete {
             session
                 .input
@@ -617,10 +653,16 @@ impl LiveSessionManager {
     pub async fn stop(&self, owner: &str, id: &str) -> Result<LiveSnapshot, String> {
         let session = self.session(owner, id)?;
         let stopped = session.stopped.notified();
-        if !session.snapshot().phase.is_terminal() {
+        let (mode, phase) = self.input_state(owner, id)?;
+        if !phase.is_terminal() {
             session.phase(LivePhase::Stopping, None);
             session.cancel.cancel();
-            let _ = tokio::time::timeout(Duration::from_secs(3), stopped).await;
+            let wait = if session.audio_only && mode == LiveMode::OpenAiRealtime {
+                LIVE_CLOSE_TIMEOUT + Duration::from_secs(1)
+            } else {
+                Duration::from_secs(3)
+            };
+            let _ = tokio::time::timeout(wait, stopped).await;
         }
         Ok(session.snapshot())
     }

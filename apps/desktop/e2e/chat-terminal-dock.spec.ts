@@ -1,5 +1,6 @@
 import { expectDraft } from './draft-editor';
 import { expect, test } from './timeline-test';
+import type { Page } from '@playwright/test';
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -32,6 +33,7 @@ test.beforeEach(async ({ page }) => {
       updatedAt: nowIso,
     };
     const race = new URL(location.href).searchParams.get('terminalRace');
+    const cursorFixture = race === 'cursor-restore' || race === 'cursor-start';
     const otherConversation = { ...conversation, id: 'conv-terminal-other', title: 'Other terminal conversation' };
     const otherSession = {
       id: 'terminal-other', shell: 'PowerShell', cwd: 'D:\\project-B', processId: 4243,
@@ -47,6 +49,7 @@ test.beforeEach(async ({ page }) => {
 
     const callbackMap = new Map<number, (event: unknown) => void>();
     const listeners = new Map<number, { event: string; handlerId: number }>();
+    let startedPromptEmitted = false;
     let callbackSeq = 1;
     let listenerSeq = 1;
 
@@ -158,7 +161,12 @@ test.beforeEach(async ({ page }) => {
             terminalDiagnostics.pending.push('start');
             await hold('start');
           }
+          if (cursorFixture) {
+            emitEvent('terminal:event', { sessionId: session.id, kind: 'data', data: '早', outputStart: 0, outputEnd: 3 });
+            return session;
+          }
           setTimeout(() => {
+            startedPromptEmitted = true;
             emitEvent('terminal:event', {
               sessionId: session.id,
               kind: 'data',
@@ -195,6 +203,17 @@ test.beforeEach(async ({ page }) => {
             conversationId: String(args.conversationId ?? ''),
           };
         case 'terminal_snapshot_session_cmd':
+          if (cursorFixture && args.sessionId === initialSession.id) {
+            terminalDiagnostics.pending.push('cursor-snapshot');
+            // The snapshot is already taken. A delayed native batch covers
+            // its final code point and the first output written after it.
+            emitEvent('terminal:event', {
+              sessionId: initialSession.id, kind: 'data', data: '🌍你', outputStart: 3, outputEnd: 10,
+            });
+            emitEvent('terminal:event', { sessionId: otherSession.id, kind: 'data', data: 'WRONG_SESSION' });
+            await hold('cursor-snapshot');
+            return { session: clone(initialSession), output: '早🌍', outputStart: 0, outputEnd: 7 };
+          }
           if (args.sessionId === otherSession.id) return { session: clone(otherSession), output: 'B prompt> ' };
           if (race && args.sessionId === alternateSession.id) {
             terminalDiagnostics.pending.push('snapshot');
@@ -209,18 +228,19 @@ test.beforeEach(async ({ page }) => {
               processId: 4242,
               conversationId: 'conv-terminal-dock',
             },
-            output: `${race === 'paste-protocol' ? '\x1b[?2004h' : ''}PS D:\\Apps\\ask_myself> `,
+            output: terminalDiagnostics.starts.length && !startedPromptEmitted ? ''
+              : `${race === 'paste-protocol' ? '\x1b[?2004h' : ''}PS D:\\Apps\\ask_myself> `,
           };
         case 'terminal_list_sessions_cmd':
           if (race === 'restore' && location.pathname.endsWith(otherConversation.id)) {
             terminalDiagnostics.pending.push('list');
             await hold('list');
           }
-          return race === 'start' ? [clone(otherSession)]
+          return race === 'start' || race === 'cursor-start' ? [clone(otherSession)]
             : race ? [clone(initialSession), clone(alternateSession), clone(otherSession)] : [];
         case 'terminal_active_session_cmd':
           return args.conversationId === otherConversation.id ? clone(otherSession)
-            : race && race !== 'start' ? clone(initialSession) : null;
+            : race && race !== 'start' && race !== 'cursor-start' ? clone(initialSession) : null;
         case 'terminal_appearance_cmd':
           return {
             source: 'Windows Terminal', fontFamily: 'Consolas', fontSize: 18,
@@ -233,6 +253,8 @@ test.beforeEach(async ({ page }) => {
     };
 
     (window as unknown as { __terminalDiagnostics__: unknown }).__terminalDiagnostics__ = terminalDiagnostics;
+    (window as unknown as { __emitTerminalFixtureEvent__: unknown }).__emitTerminalFixtureEvent__ =
+      (payload: Record<string, unknown>) => emitEvent('terminal:event', payload);
     (window as unknown as { __releaseTerminalCommand__: (key: string) => void }).__releaseTerminalCommand__ = (key) => {
       const resolve = pendingCommands.get(key);
       if (!resolve) throw new Error(`No pending terminal command: ${key}`);
@@ -271,7 +293,7 @@ test('terminal inherits the native profile font and palette', async ({ page }, t
   await page.getByTestId('terminal-screen').screenshot({ path: testInfo.outputPath('terminal-native-theme.png') });
 });
 
-test('terminal remains interactive when WebGL is unavailable', async ({ page }) => {
+async function useTerminalDomRenderer(page: Page) {
   await page.addInitScript(() => {
     const original = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (kind: string, ...args: unknown[]) {
@@ -279,6 +301,10 @@ test('terminal remains interactive when WebGL is unavailable', async ({ page }) 
       return Reflect.apply(original, this, [kind, ...args]);
     } as typeof original;
   });
+}
+
+test('terminal remains interactive when WebGL is unavailable', async ({ page }) => {
+  await useTerminalDomRenderer(page);
   await page.goto('/chat/conv-terminal-dock');
   await page.getByRole('button', { name: 'Toggle terminal' }).click();
   await expect(page.locator('.xterm-rows')).toBeVisible();
@@ -289,6 +315,34 @@ test('terminal remains interactive when WebGL is unavailable', async ({ page }) 
   await page.keyboard.type('echo hello');
   await expect.poll(() => page.evaluate(() => (window as unknown as { __terminalDiagnostics__: { writes: string[] } }).__terminalDiagnostics__.writes.join(''))).toContain('echo hello');
 });
+
+for (const operation of ['restore', 'start']) {
+  test(`terminal ${operation} reconciles UTF-8 output across a snapshot and delayed batches`, async ({ page }) => {
+    await useTerminalDomRenderer(page);
+    await page.goto(`/chat/conv-terminal-dock?terminalRace=cursor-${operation}`);
+    await page.getByRole('button', { name: 'Toggle terminal' }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as {
+      __terminalDiagnostics__: { pending: string[] };
+    }).__terminalDiagnostics__.pending)).toContain('cursor-snapshot');
+    await page.evaluate(() => (window as unknown as {
+      __releaseTerminalCommand__: (name: string) => void;
+    }).__releaseTerminalCommand__('cursor-snapshot'));
+    const rows = page.locator('.xterm-rows');
+    await expect(rows).toContainText('早🌍你');
+    await page.evaluate(() => {
+      const emit = (window as unknown as { __emitTerminalFixtureEvent__: (e: Record<string, unknown>) => void }).__emitTerminalFixtureEvent__;
+      const data = { sessionId: 'terminal-session-1', kind: 'data' };
+      emit({ ...data, data: '早🌍', outputStart: 0, outputEnd: 7 });
+      emit({ ...data, data: '你✅', outputStart: 7, outputEnd: 13 });
+      emit({ ...data, data: '!' }); // Older hosts and fixtures may omit byte cursors.
+    });
+    await expect(rows).toContainText('早🌍你✅!');
+    const visible = await rows.innerText();
+    expect(visible.match(/早/g)).toHaveLength(1);
+    expect(visible.match(/🌍/gu)).toHaveLength(1);
+    expect(visible).not.toContain('WRONG_SESSION');
+  });
+}
 
 test('interactive terminal dock: close stops the running session in one click', async ({ page }) => {
   await page.goto('/chat/conv-terminal-dock');

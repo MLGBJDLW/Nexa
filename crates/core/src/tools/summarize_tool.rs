@@ -14,7 +14,8 @@ use serde_json::json;
 use crate::error::CoreError;
 
 use super::{
-    current_scope_miss_message, ensure_source_in_scope, Tool, ToolCategory, ToolDef, ToolResult,
+    current_scope_miss_message, ensure_source_in_scope, scope_is_active, Tool, ToolCategory,
+    ToolDef, ToolResult,
 };
 
 static DEF: OnceLock<ToolDef> = OnceLock::new();
@@ -97,7 +98,10 @@ impl Tool for RetrieveEvidenceTool {
                         artifact["path"]=json!(card.document_path);artifact["title"]=json!(card.document_title);
                         artifacts.push(artifact);
                     }
-                    Err(CoreError::NotFound(_))=>text.push_str(&format!("--- Chunk {chunk_id} ---\nNot found.\n\n")),
+                    Err(CoreError::NotFound(_)) => {
+                        let message = if scope_is_active(&source_scope) { current_scope_miss_message() } else { "Not found." };
+                        text.push_str(&format!("--- Chunk {chunk_id} ---\n{message}\n\n"));
+                    }
                     Err(error)=>return Err(error),
                 }
             }

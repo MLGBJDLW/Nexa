@@ -1,123 +1,82 @@
-import { startTransition, useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useMemo, useRef, useEffect, useLayoutEffect } from 'react';
 import * as api from './api';
 import { streamStore } from './streamStore';
-import type {
-  ApprovalRequest,
-  UsageTotal,
-} from '../types/conversation';
+import { useStreamSelector } from './useStreamSelector';
+import type { ApprovalRequest, UsageTotal } from '../types/conversation';
 import type { StreamState } from './streamStore';
 import type { StreamRoundEvent, ToolCallEvent, TraceEvent } from './streaming/protocol';
 import type { AgentChatRequestInput } from './agentChatRequest';
 import { agentTurnStateSuspendsStream } from './streaming/runEventLifecycle';
 import { toast } from 'sonner';
 
-type AutoCompactedInfo = { summary: string } | null;
-
-// Stable references for empty collections (avoids re-renders)
 const EMPTY_ROUNDS: StreamRoundEvent[] = [];
 const EMPTY_TOOLS: ToolCallEvent[] = [];
 const EMPTY_TRACE_EVENTS: TraceEvent[] = [];
 const EMPTY_APPROVALS: ApprovalRequest[] = [];
-const EMPTY_TASK_EVENTS: NonNullable<StreamState['taskEvents']> = [];
+const EMPTY_TASK_EVENTS: StreamState['taskEvents'] = [];
 
-interface UseAgentStreamReturn {
-  send: (
-    input: AgentChatRequestInput,
-    options?: { propagateErrors?: boolean },
-  ) => Promise<void>;
-  stop: (conversationId: string) => Promise<void>;
-  isStreaming: boolean;
-  streamText: string;
-  streamRounds: StreamRoundEvent[];
-  traceEvents: TraceEvent[];
-  thinkingText: string;
-  isThinking: boolean;
-  toolCalls: ToolCallEvent[];
-  error: string | null;
-  lastUsage: UsageTotal | null;
-  lastCached: boolean;
-  finishReason: string | null;
-  contextOverflow: boolean;
-  rateLimited: boolean;
-  connectionState: StreamState['connectionState'];
-  autoCompacted: AutoCompactedInfo;
-  pendingApprovals: ApprovalRequest[];
-  taskRun: StreamState['taskRun'];
-  taskEvents: StreamState['taskEvents'];
-  turnHandle: StreamState['turnHandle'];
-  turnTiming: StreamState['turnTiming'];
-  clearPreview: () => void;
-  reset: () => void;
+function transcript(state: StreamState | undefined) {
+  return {
+    streamText: state?.streamText ?? '',
+    streamRounds: state?.streamRounds ?? EMPTY_ROUNDS,
+    traceEvents: state?.traceEvents ?? EMPTY_TRACE_EVENTS,
+    thinkingText: state?.thinkingText ?? '',
+    isThinking: state?.isThinking ?? false,
+  };
 }
 
-/**
- * Hook that reads/writes stream state from the global StreamStore.
- *
- * @param watchConversationId  Optional conversation to watch — when provided,
- *   the hook returns that conversation's streaming state from the store.
- *   Falls back to the conversation set by the last `send()` call.
- */
-export function useAgentStream(watchConversationId?: string | null): UseAgentStreamReturn {
-  const [storeState, setStoreState] = useState<StreamState | null>(() => {
-    if (watchConversationId) {
-      return streamStore.getStream(watchConversationId) ?? null;
-    }
-    return null;
-  });
+function session(state: StreamState | undefined) {
+  const lastUsage: UsageTotal | null = state?.lastUsage ?? null;
+  return {
+    hasTraceOrRounds: Boolean(state?.traceEvents.length || state?.streamRounds.length),
+    hasAnswer: Boolean(state?.streamText),
+    toolCalls: state?.toolCalls ?? EMPTY_TOOLS,
+    turnHandle: state?.turnHandle ?? null,
+    turnTiming: state?.turnTiming ?? null,
+    isStreaming: state?.isStreaming ?? false,
+    error: state?.error ?? null,
+    lastUsage,
+    lastCached: state?.lastCached ?? false,
+    finishReason: state?.finishReason ?? null,
+    contextOverflow: state?.contextOverflow ?? false,
+    rateLimited: state?.rateLimited ?? false,
+    connectionState: state?.connectionState ?? null,
+    autoCompacted: state?.autoCompacted ?? null,
+    pendingApprovals: state?.pendingApprovals ?? EMPTY_APPROVALS,
+    taskRun: state?.taskRun ?? null,
+    taskEvents: state?.taskEvents ?? EMPTY_TASK_EVENTS,
+  };
+}
 
-  const watchIdRef = useRef(watchConversationId);
-  const activeConversationRef = useRef<string | null>(watchConversationId ?? null);
+// The store publishes immutable field values. Keep each consumer's snapshot
+// stable until one of its selected fields actually changes.
+function useProjection<T extends Record<string, unknown>>(
+  conversationId: string | null | undefined, project: (state: StreamState | undefined) => T,
+): T {
+  const selector = useMemo(() => {
+    let previous: T | undefined;
+    return (state: StreamState | undefined) => {
+      const next = project(state);
+      const cached = previous;
+      if (cached && Object.keys(next).every(key => next[key] === cached[key])) return cached;
+      previous = next;
+      return next;
+    };
+  }, [project]);
+  return useStreamSelector(conversationId ?? '', selector);
+}
 
-  // Sync when watched conversation changes externally
-  useEffect(() => {
-    watchIdRef.current = watchConversationId ?? null;
-    if (watchConversationId) {
-      setStoreState(streamStore.getStream(watchConversationId) ?? null);
-    } else if (!activeConversationRef.current) {
-      setStoreState(null);
-    }
-  }, [watchConversationId]);
+export function useStreamTranscript(conversationId?: string | null) {
+  return useProjection(conversationId, transcript);
+}
 
-  // Subscribe to store — update React state when watched conversation changes
-  useEffect(() => {
-    return streamStore.subscribe((changedId) => {
-      const convId = watchIdRef.current ?? activeConversationRef.current;
-      if (!convId || changedId !== convId) return;
-      const next = streamStore.getStream(convId) ?? null;
-      // Stream projection is background work. Marking it as a transition lets
-      // navigation, sidebar, stop, and input interactions interrupt a large
-      // transcript render instead of waiting behind it on the main thread.
-      startTransition(() => {
-        setStoreState(prev => {
-          if (prev === null && next === null) return prev;
-          if (prev === null || next === null) return next;
-          if (
-            prev.isStreaming === next.isStreaming &&
-            prev.turnHandle === next.turnHandle &&
-            prev.streamText === next.streamText &&
-            prev.thinkingText === next.thinkingText &&
-            prev.isThinking === next.isThinking &&
-            prev.streamRounds === next.streamRounds &&
-            prev.toolCalls === next.toolCalls &&
-            prev.traceEvents === next.traceEvents &&
-            prev.error === next.error &&
-            prev.lastUsage === next.lastUsage &&
-            prev.lastCached === next.lastCached &&
-            prev.finishReason === next.finishReason &&
-            prev.contextOverflow === next.contextOverflow &&
-            prev.rateLimited === next.rateLimited &&
-            prev.connectionState === next.connectionState &&
-            prev.autoCompacted === next.autoCompacted &&
-            prev.pendingApprovals === next.pendingApprovals &&
-            prev.taskRun === next.taskRun &&
-            prev.taskEvents === next.taskEvents &&
-            prev.turnTiming === next.turnTiming
-          ) return prev;
-          return next;
-        });
-      });
-    });
-  }, []);
+export function useSessionAgentStream(watchConversationId?: string | null) {
+  const [sentId, setSentId] = useState<string | null>(null);
+  const activeConversation = watchConversationId === undefined ? sentId : watchConversationId;
+  useLayoutEffect(() => activeConversation ? streamStore.retainView(activeConversation) : undefined, [activeConversation]);
+  const state = useProjection(activeConversation, session);
+  const activeConversationRef = useRef(activeConversation);
+  activeConversationRef.current = activeConversation;
 
   const send = useCallback(async (
     input: AgentChatRequestInput,
@@ -125,6 +84,7 @@ export function useAgentStream(watchConversationId?: string | null): UseAgentStr
   ) => {
     const { conversationId } = input;
     activeConversationRef.current = conversationId;
+    setSentId(conversationId);
     streamStore.startStream(conversationId);
 
     try {
@@ -165,49 +125,23 @@ export function useAgentStream(watchConversationId?: string | null): UseAgentStr
   }, []);
 
   const clearPreview = useCallback(() => {
-    const convId = watchIdRef.current ?? activeConversationRef.current;
+    const convId = activeConversationRef.current;
     if (convId) streamStore.clearPreview(convId);
   }, []);
 
   const reset = useCallback(() => {
-    const convId = watchIdRef.current ?? activeConversationRef.current;
+    const convId = activeConversationRef.current;
     if (convId) streamStore.clearStream(convId);
     activeConversationRef.current = null;
+    setSentId(null);
   }, []);
 
-  // Effects synchronize the subscription after a route change. Reading the
-  // watched stream directly prevents one stale render from showing the prior
-  // conversation's run state in the meantime.
-  const resolvedState = watchConversationId
-    ? streamStore.getStream(watchConversationId) ?? null
-    : storeState;
+  return { ...state, send, stop, clearPreview, reset, activeConversation };
+}
 
-  return {
-    send,
-    stop,
-    turnHandle: resolvedState?.turnHandle ?? null,
-    turnTiming: resolvedState?.turnTiming ?? null,
-    isStreaming: resolvedState?.isStreaming ?? false,
-    streamText: resolvedState?.streamText ?? '',
-    streamRounds: resolvedState?.streamRounds ?? EMPTY_ROUNDS,
-    traceEvents: resolvedState?.traceEvents ?? EMPTY_TRACE_EVENTS,
-    thinkingText: resolvedState?.thinkingText ?? '',
-    isThinking: resolvedState?.isThinking ?? false,
-    toolCalls: resolvedState?.toolCalls ?? EMPTY_TOOLS,
-    error: resolvedState?.error ?? null,
-    lastUsage: resolvedState?.lastUsage ?? null,
-    lastCached: resolvedState?.lastCached ?? false,
-    finishReason: resolvedState?.finishReason ?? null,
-    contextOverflow: resolvedState?.contextOverflow ?? false,
-    rateLimited: resolvedState?.rateLimited ?? false,
-    connectionState: resolvedState?.connectionState ?? null,
-    autoCompacted: resolvedState?.autoCompacted ?? null,
-    pendingApprovals: resolvedState?.pendingApprovals ?? EMPTY_APPROVALS,
-    taskRun: resolvedState?.taskRun ?? null,
-    taskEvents: resolvedState?.taskEvents ?? EMPTY_TASK_EVENTS,
-    clearPreview,
-    reset,
-  };
+export function useAgentStream(conversationId?: string | null) {
+  const controls = useSessionAgentStream(conversationId);
+  return { ...controls, ...useStreamTranscript(controls.activeConversation) };
 }
 
 /** Subscribe to the global run registry without coupling it to the open chat. */
@@ -216,15 +150,18 @@ export function useRunningConversationIds(): ReadonlySet<string> {
     () => new Set(streamStore.getRunningConversationIds()),
   );
 
-  useEffect(() => streamStore.subscribe(() => {
-    const nextIds = streamStore.getRunningConversationIds();
-    setRunningIds((previous) => {
-      if (previous.size === nextIds.length && nextIds.every(id => previous.has(id))) {
-        return previous;
-      }
-      return new Set(nextIds);
+  useEffect(() => {
+    let current = new Set(streamStore.getRunningConversationIds());
+    setRunningIds(current);
+    const unsubscribe = streamStore.subscribe(changedId => {
+      const running = streamStore.selectStream(changedId, state => Boolean(state?.isStreaming));
+      if (current.has(changedId) === running) return;
+      current = new Set(current);
+      if (running) current.add(changedId);
+      else current.delete(changedId);
+      setRunningIds(current);
     });
-  }), []);
-
+    return unsubscribe;
+  }, []);
   return runningIds;
 }

@@ -39,6 +39,7 @@ import {
 } from '../src/lib/useElapsedTime';
 import { armStreamWatchdog, clearStreamWatchdog } from '../src/lib/streaming/watchdog';
 import { streamStore } from '../src/lib/streamStore';
+import { attentionInbox } from '../src/lib/attentionInbox';
 import { durableRunReconciler } from '../src/lib/streaming/runReconciliationRuntime';
 import { ConversationFrameBatcher } from '../src/lib/streaming/frameBatcher';
 import { parseAgentFrontendEvent } from '../src/lib/streaming/runEventWire';
@@ -48,7 +49,7 @@ import { projectChatStreamingVisibility } from '../src/lib/streaming/chatVisibil
 import { applyToolRunEvent } from '../src/lib/streaming/toolProjection';
 import { createDefaultState } from '../src/lib/streaming/state';
 import { takeAuthoritativeRunEventSuffix } from '../src/lib/streaming/ordering';
-import { upsertBoundedConversationCache } from '../src/lib/boundedConversationCache';
+import { estimateTimelineRowsBytes } from '../src/lib/boundedConversationCache';
 import { buildAgentChatRequest } from '../src/lib/agentChatRequest';
 import {
   invalidateTaskCheckpointLoadState,
@@ -3738,31 +3739,13 @@ test('ordinary stream notifications coalesce by frame while urgent state flushes
   assertEqual(flushed.join(','), 'conversation-a,conversation-b', 'urgent state is not duplicated');
 });
 
-test('conversation cache evicts least-recently-used entries by count and bytes', () => {
-  const recency = new Map<string, number>();
-  let cache: Record<string, string> = {};
-  const upsert = (id: string, value: string, tick: number, protectedKeys: string[] = []) => {
-    cache = upsertBoundedConversationCache(cache, id, value, {
-      maxEntries: 3,
-      maxBytes: 9,
-      estimateBytes: entry => entry.length,
-      recency,
-      protectedKeys,
-      tick,
-    });
-  };
-
-  upsert('a', 'aaa', 1);
-  upsert('b', 'bbb', 2);
-  upsert('c', 'ccc', 3);
-  upsert('d', 'ddd', 4, ['a']);
-  assert(Boolean(cache.a), 'protected conversation remains cached');
-  assert(!cache.b, 'least-recently-used unprotected conversation is evicted');
-  assertEqual(Object.keys(cache).length, 3, 'entry count remains bounded');
-
-  upsert('oversized', '1234567890', 5);
-  assert(Boolean(cache.oversized), 'new active entry remains available even above byte budget');
-  assert(!cache.c && !cache.d, 'older entries are evicted to satisfy the byte budget');
+test('timeline byte estimates reuse immutable rows across pages', () => {
+  let reads = 0;
+  const attachment = { get data() { reads++; return 'image-data'.repeat(1024); } };
+  const first = estimateTimelineRowsBytes([attachment]);
+  assert(first >= 10240, 'large payloads count toward the byte budget');
+  assert(estimateTimelineRowsBytes([attachment, { text: 'next' }]) > first, 'a new row increases the estimate');
+  assertEqual(reads, 1, 'the next page does not walk old attachments');
 });
 
 test('large hydration yields to input and retains a bounded trace', async () => {
@@ -3797,6 +3780,14 @@ test('large hydration yields to input and retains a bounded trace', async () => 
 });
 
 test('completed stream state is bounded and recoverable from durable events', async () => {
+  const openId = 'open-suspended-run';
+  const release = streamStore.retainView(openId);
+  const releaseSecond = streamStore.retainView(openId);
+  streamStore.startStream(openId);
+  const request = approvalRequest();
+  streamStore.dispatch(openId, frontendEvent(runEvent({ eventSeq: 1, kind: 'approvalRequested', payload: { request } })));
+  streamStore.markResumableSuspension(openId);
+  releaseSecond();
   const ids = Array.from({ length: 40 }, (_, index) => `bounded-stream-${index}`);
   for (const id of ids) await streamStore.restoreFromRunEvents(id, taskRun('completed'), []);
 
@@ -3809,6 +3800,13 @@ test('completed stream state is bounded and recoverable from durable events', as
     streamStore.getStream(ids[ids.length - 1]),
     'the newest completed stream remains available',
   );
+
+  assert(streamStore.selectStream(openId, state => !!state), 'an open suspended run survives unrelated terminal activity');
+  assert(attentionInbox.getApprovals(openId).some(item => item.id === request.id), 'the open approval remains actionable');
+  release();
+  await streamStore.restoreFromRunEvents('after-close', taskRun('completed'), []);
+  assertEqual(streamStore.getStream(openId), undefined, 'closing the last view restores ordinary eviction');
+  streamStore.clearStream('after-close');
 
   const restoredId = ids[0];
   await streamStore.restoreFromRunEvents(restoredId, taskRun('completed'), []);

@@ -1237,6 +1237,7 @@ pub fn run() {
                 .replace("__NEXA_OS__", &format!("{:?}", std::env::consts::OS)),
         )
         .manage(chat_ui_preview::ChatUiPreviewState::default())
+        .on_window_event(chat_ui_preview::on_window_event)
         .register_uri_scheme_protocol("nexa-ui", |context, request| {
             chat_ui_preview::respond(context.app_handle(), request)
         })

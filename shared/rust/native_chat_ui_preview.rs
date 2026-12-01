@@ -10,17 +10,46 @@ use tauri::{
 #[derive(Default)]
 pub struct ChatUiPreviewState(pub Mutex<HtmlPreviewStore>);
 
+struct ClosedPreviewWindow;
+impl tauri::Resource for ClosedPreviewWindow {}
+
+pub fn on_window_event<R: tauri::Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
+    if matches!(event, tauri::WindowEvent::Destroyed) {
+        let state = window.state::<ChatUiPreviewState>();
+        let mut store = state.0.lock().unwrap_or_else(|error| error.into_inner());
+        // A desktop IPC job may retain this Window after it leaves the manager.
+        // A new window with the same label has a fresh resource table.
+        window.resources_table().add(ClosedPreviewWindow);
+        store.revoke_owner(window.label());
+    }
+}
+
+pub(super) fn create_for_window<R: tauri::Runtime>(
+    state: &ChatUiPreviewState,
+    window: &tauri::Window<R>,
+    html: String,
+) -> Result<String, String> {
+    let mut store = state
+        .0
+        .lock()
+        .map_err(|_| "HTML preview state unavailable")?;
+    if window
+        .resources_table()
+        .names()
+        .any(|(_, name)| name == std::any::type_name::<ClosedPreviewWindow>())
+    {
+        return Err("HTML preview window closed".into());
+    }
+    store.create(window.label(), html)
+}
+
 #[tauri::command]
 pub fn create_chat_ui_preview_cmd(
     state: tauri::State<'_, ChatUiPreviewState>,
     window: tauri::WebviewWindow,
     html: String,
 ) -> Result<String, String> {
-    let id = state
-        .0
-        .lock()
-        .map_err(|_| "HTML preview state unavailable")?
-        .create(window.label(), html)?;
+    let id = create_for_window(&state, &window.as_ref().window(), html)?;
     Ok(format!("/preview/{id}"))
 }
 

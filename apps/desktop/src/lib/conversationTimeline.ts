@@ -2,7 +2,7 @@ import type {
   AgentTaskRun, ConversationMessage, ConversationTimelineCursor, ConversationTimelineDetails,
   ConversationTimelineEntry, ConversationTimelinePage, ConversationTimelineRange, ConversationTurn,
 } from '../types/conversation';
-import { estimateJsonBytes } from './boundedConversationCache';
+import { estimateTimelineRowsBytes } from './boundedConversationCache';
 
 export interface TimelineEntry extends ConversationTimelineEntry {
   detailsLoaded?: boolean;
@@ -244,7 +244,10 @@ export class ConversationTimeline {
     }
     this.snapshots.delete(id);
     this.snapshots.set(id,snapshot);
-    if (dataChanged) this.sizes.set(id, estimateJsonBytes(snapshot));
+    if (dataChanged) {
+      this.sizes.set(id, estimateTimelineRowsBytes(snapshot.messages) + estimateTimelineRowsBytes(snapshot.turns)
+        + estimateTimelineRowsBytes(snapshot.taskRuns) + estimateTimelineRowsBytes(snapshot.entries));
+    }
     const protectedIds = new Set([id,...this.port.protectedIds()]);
     let bytes = [...this.sizes.values()].reduce((total,size) => total+size,0);
     for (const candidate of this.snapshots.keys()) {

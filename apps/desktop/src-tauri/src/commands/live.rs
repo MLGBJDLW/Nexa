@@ -3,7 +3,6 @@ use super::{
     db_config_to_provider_config, provider_type_for_config, realtime_transcription::*, AppState,
     DbAgentConfig,
 };
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use nexa_core::{
     live_analysis::*,
     llm::{create_provider, CompletionRequest, Message, Role},
@@ -45,6 +44,8 @@ pub struct LiveConnection {
     model: String,
     is_default: bool,
     native_protocols: Vec<NativeLiveProtocol>,
+    duplex_models: std::collections::BTreeMap<NativeLiveProtocol, Vec<&'static str>>,
+    audio_only_models: Vec<&'static str>,
     voice_conversation: bool,
     vision: &'static str,
 }
@@ -67,7 +68,11 @@ pub struct StartLiveRequest {
 
 fn connection(config: &DbAgentConfig) -> LiveConnection {
     let provider = provider_type_for_config(config);
-    let protocols = NativeLiveProtocol::for_connection(provider, config.base_url.as_deref());
+    let duplex_models = NativeLiveProtocol::duplex_catalog(
+        provider,
+        config.base_url.as_deref(),
+        !config.api_key.trim().is_empty(),
+    );
     let endpoint = nexa_core::model_catalog::resolve_builtin_endpoint_id(
         "text",
         &config.provider,
@@ -75,12 +80,12 @@ fn connection(config: &DbAgentConfig) -> LiveConnection {
     );
     let vision = endpoint
         .and_then(|endpoint| {
-            nexa_core::model_catalog::load_builtin_catalog()
+            nexa_core::model_catalog::builtin_catalog()
                 .ok()
                 .and_then(|catalog| {
                     catalog
                         .models
-                        .into_iter()
+                        .iter()
                         .find(|model| {
                             model.endpoint_ids.contains(&endpoint)
                                 && (model.id == config.model
@@ -96,8 +101,18 @@ fn connection(config: &DbAgentConfig) -> LiveConnection {
         name: config.name.clone(),
         model: config.model.clone(),
         is_default: config.is_default,
-        voice_conversation: !protocols.is_empty(),
-        native_protocols: protocols,
+        voice_conversation: !duplex_models.is_empty(),
+        native_protocols: duplex_models.keys().copied().collect(),
+        audio_only_models: duplex_models
+            .iter()
+            .flat_map(|(protocol, models)| {
+                models
+                    .iter()
+                    .copied()
+                    .filter(move |model| protocol.is_voice_only(model))
+            })
+            .collect(),
+        duplex_models,
         vision,
     }
 }
@@ -181,12 +196,18 @@ pub async fn start(
         if protocol == NativeLiveProtocol::QwenRealtime && !input.microphone {
             return Err("Qwen native Live requires microphone input before video frames".into());
         }
+        let model = input
+            .native_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .unwrap_or_else(|| protocol.default_model());
+        if protocol.is_voice_only(model) && input.images {
+            return Err("The selected voice model does not support camera or screen input".into());
+        }
         LiveRoute::Native(NativeLiveConfig {
             protocol,
-            model: input
-                .native_model
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| protocol.default_model().into()),
+            model: model.into(),
             api_key: cfg.api_key,
             base_url: if protocol == NativeLiveProtocol::QwenRealtime {
                 Some(qwen_live_destination(
@@ -546,19 +567,22 @@ pub fn live_frame_cmd(
 #[tauri::command]
 pub async fn live_audio_cmd(
     app: AppHandle,
-    session_id: String,
-    data: String,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
-    if data.len() > MAX_AUDIO_BYTES * 4 / 3 + 4 {
-        return Err("Live audio chunk is too large".into());
+    let session_id = request
+        .headers()
+        .get("x-nexa-live-session")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+        .ok_or("Missing Live session header")?
+        .to_owned();
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected raw Live PCM audio".into());
+    };
+    if bytes.len() > MAX_AUDIO_BYTES || bytes.len() % 2 != 0 {
+        return Err("Invalid Live PCM audio length".into());
     }
-    audio(
-        &app,
-        "desktop",
-        &session_id,
-        B64.decode(data).map_err(|_| "Invalid audio encoding")?,
-    )
-    .await
+    audio(&app, "desktop", &session_id, bytes.clone()).await
 }
 #[tauri::command]
 pub fn truncate_live_playback_cmd(
@@ -625,6 +649,47 @@ pub async fn load_live_record_cmd(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplex_connections_publish_only_models_for_the_saved_authority_and_credential() {
+        let mut config: DbAgentConfig = serde_json::from_value(serde_json::json!({
+            "id":"phone", "name":"My connection", "provider":"alibaba_model_studio", "model":"qwen3.8-max",
+            "apiKey":"fixture-private-key", "isDefault":false, "createdAt":"", "updatedAt":"",
+            "baseUrl":"https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+        })).unwrap();
+        let projection = serde_json::to_value(connection(&config)).unwrap();
+        assert!(!projection.to_string().contains("fixture-private-key"));
+        assert!(!projection.to_string().contains("maas.aliyuncs.com"));
+        let models = projection["duplexModels"]["qwenRealtime"]
+            .as_array()
+            .unwrap();
+        assert!(models.iter().any(|id| id == "qwen3.8-omni-flash-realtime"));
+        assert!(projection["audioOnlyModels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "qwen-audio-3.1-realtime-plus"));
+        config.base_url = Some("https://dashscope.aliyuncs.com/compatible-mode/v1".into());
+        let legacy = connection(&config);
+        assert!(!legacy.duplex_models[&NativeLiveProtocol::QwenRealtime]
+            .contains(&"qwen3.8-omni-flash-realtime"));
+        config.base_url = Some(
+            "https://workspace.cn-beijing.maas.aliyuncs.com.example.org/compatible-mode/v1".into(),
+        );
+        assert!(connection(&config).native_protocols.is_empty());
+        config.provider = "open_ai".into();
+        config.base_url = None;
+        assert!(connection(&config)
+            .audio_only_models
+            .contains(&"gpt-live-1.1"));
+        config.api_key = " ".into();
+        let blank = connection(&config);
+        assert!(
+            blank.duplex_models.is_empty()
+                && blank.native_protocols.is_empty()
+                && !blank.voice_conversation
+        );
+    }
 
     fn terminal_event() -> LiveEvent {
         LiveEvent {

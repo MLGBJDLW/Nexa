@@ -15,7 +15,7 @@ import type {
   MoaPresetId,
   OrchestrationProfile,
 } from './api';
-import { useAgentStream, useRunningConversationIds } from './useAgentStream';
+import { useSessionAgentStream, useRunningConversationIds } from './useAgentStream';
 import { streamStore } from './streamStore';
 import { replaceRunUsage } from './liveUsageAggregate';
 import { useGenerationMetrics } from './useGenerationMetrics';
@@ -315,19 +315,16 @@ export interface UseChatSessionReturn {
   loadLatestMessages: () => Promise<void>;
   loadTurnDetails: (anchorId: string) => Promise<void>;
   taskRun: AgentTaskRun | null;
-  taskEvents: ReturnType<typeof useAgentStream>['taskEvents'];
-  turnTiming: ReturnType<typeof useAgentStream>['turnTiming'];
+  taskEvents: ReturnType<typeof useSessionAgentStream>['taskEvents'];
+  turnTiming: ReturnType<typeof useSessionAgentStream>['turnTiming'];
   conversations: Conversation[];
   runningConversationIds: ReadonlySet<string>;
   setConversations: React.Dispatch<React.SetStateAction<Conversation[]>>;
   isStreaming: boolean;
-  streamText: string;
-  streamRounds: ReturnType<typeof useAgentStream>['streamRounds'];
-  traceEvents: ReturnType<typeof useAgentStream>['traceEvents'];
-  thinkingText: string;
-  isThinking: boolean;
-  toolCalls: ReturnType<typeof useAgentStream>['toolCalls'];
-  connectionState: ReturnType<typeof useAgentStream>['connectionState'];
+  livePreviewId: string | null;
+  hasLiveTimelineItems: boolean;
+  toolCalls: ReturnType<typeof useSessionAgentStream>['toolCalls'];
+  connectionState: ReturnType<typeof useSessionAgentStream>['connectionState'];
   loadingMsgs: boolean;
   loadingConfig: boolean;
   agentConfig: AgentConfig | null;
@@ -524,11 +521,8 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     send: streamSend,
     stop: streamStop,
     isStreaming,
-    streamText,
-    streamRounds,
-    traceEvents,
-    thinkingText,
-    isThinking,
+    hasAnswer,
+    hasTraceOrRounds,
     toolCalls,
     error: streamError,
     lastUsage,
@@ -541,7 +535,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     taskRun: streamTaskRun,
     taskEvents: streamTaskEvents,
     turnTiming: streamTurnTiming,
-  } = useAgentStream(activeId);
+  } = useSessionAgentStream(activeId);
   const runningConversationIds = useRunningConversationIds();
 
   useEffect(() => {
@@ -1499,16 +1493,11 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
   /* ── Computed ────────────────────────────────────────────────────── */
 
   const isViewingStreamingConversation =
-    activeId != null && streamHasVisiblePreview(activeId);
+    activeId != null && (isStreaming || hasTraceOrRounds || hasAnswer);
   const shouldShowLivePreview =
     isViewingStreamingConversation && (isStreaming || !hasPersistedStreamResult);
   const activeTurns = turns;
   const activeIsStreaming = shouldShowLivePreview && isStreaming;
-  const activeStreamText = shouldShowLivePreview ? streamText : '';
-  const activeStreamRounds = shouldShowLivePreview ? streamRounds : [];
-  const activeTraceEvents = shouldShowLivePreview ? traceEvents : [];
-  const activeThinkingText = shouldShowLivePreview ? thinkingText : '';
-  const activeIsThinking = shouldShowLivePreview ? isThinking : false;
   const activeToolCalls = shouldShowLivePreview ? toolCalls : [];
   const latestPersistedTaskRun = taskRuns.length > 0 ? taskRuns[taskRuns.length - 1] : null;
   const activeTaskRun = isViewingStreamingConversation
@@ -1683,11 +1672,8 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     runningConversationIds,
     setConversations,
     isStreaming: activeIsStreaming,
-    streamText: activeStreamText,
-    streamRounds: activeStreamRounds,
-    traceEvents: activeTraceEvents,
-    thinkingText: activeThinkingText,
-    isThinking: activeIsThinking,
+    livePreviewId: shouldShowLivePreview ? activeId : null,
+    hasLiveTimelineItems: shouldShowLivePreview && hasTraceOrRounds,
     toolCalls: activeToolCalls,
     loadingMsgs,
     loadingConfig: loadingConfig || loadingConvos,

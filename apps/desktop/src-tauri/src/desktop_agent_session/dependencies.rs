@@ -120,6 +120,7 @@ pub async fn build_desktop_agent_session_dependencies(
     request: DesktopAgentSessionDependencyRequest<'_>,
 ) -> Result<DesktopAgentSessionDependencies, String> {
     let DesktopAgentSessionDependencyRequest {
+        app_cfg,
         phone_host,
         media_generation,
         workspace,
@@ -148,41 +149,19 @@ pub async fn build_desktop_agent_session_dependencies(
     let parent_runtime = agent_runtime.clone();
     let image_subscription = agent_runtime.clone();
     let image_model = executor_config.model.clone();
-    let (image_source, code_mode) = db
-        .load_app_config()
-        .map(|config| {
-            (
-                config.image_generation.source,
-                config.experimental_code_mode,
-            )
-        })
-        .unwrap_or_default();
+    let image_source = app_cfg.image_generation.source;
+    let code_mode = app_cfg.experimental_code_mode;
 
     let skill_select_started = Instant::now();
-    let selected_skills = if pinned_skill_ids.is_empty() {
-        nexa_core::skills::get_available_skills_for_query(db, message)
-    } else {
-        nexa_core::skills::get_available_skills_for_query_with_pinned(db, message, pinned_skill_ids)
-    }
+    let (selected_skills, auto_loaded_skills) = nexa_core::skills::get_turn_skills(
+        db,
+        message,
+        3usize.max(pinned_skill_ids.len()),
+        pinned_skill_ids,
+    )
     .unwrap_or_else(|err| {
         warn!("Failed to select skills for task run {task_run_id}: {err}");
-        Vec::new()
-    });
-
-    let max_loaded_skills = 3usize.max(pinned_skill_ids.len());
-    let auto_loaded_skills = if pinned_skill_ids.is_empty() {
-        nexa_core::skills::get_active_skills_for_query(db, message, max_loaded_skills)
-    } else {
-        nexa_core::skills::get_active_skills_for_query_with_pinned(
-            db,
-            message,
-            max_loaded_skills,
-            pinned_skill_ids,
-        )
-    }
-    .unwrap_or_else(|err| {
-        warn!("Failed to auto-load skills for task run {task_run_id}: {err}");
-        Vec::new()
+        Default::default()
     });
     let skill_select_ms = elapsed_ms(skill_select_started);
 
@@ -214,7 +193,8 @@ pub async fn build_desktop_agent_session_dependencies(
         AgentRunEventVisibility::Internal,
         AgentRunDisplayKind::Status,
         AgentRunEventImportance::Low,
-    );
+    )
+    .await;
     let enabled_servers = db.get_enabled_mcp_servers().map_err(|error| {
         warn!("Failed to load enabled MCP servers: {error}");
         error
@@ -362,7 +342,7 @@ pub async fn build_desktop_agent_session_dependencies(
                     content: format!("These tools are unavailable because their capability declarations are missing: {unavailable}. Other authorized tools remain available."),
                     tone: Some("warning".to_string()),
                 },
-            );
+            ).await;
         }
     }
     let package_snapshot_cache =
@@ -423,7 +403,7 @@ pub async fn build_desktop_agent_session_dependencies(
                     .to_string(),
                 tone: Some("info".to_string()),
             },
-        );
+        ).await;
     }
 
     if let Some(root_allowed_tools) = root_allowed_tools.as_deref() {

@@ -775,6 +775,21 @@ fn decode_sse_line(line_bytes: &[u8]) -> String {
 
 /// Decode complete LF/CRLF lines and leave the unfinished line in raw bytes.
 pub(super) fn push_sse_chunk(pending: &mut Vec<u8>, chunk: &[u8]) -> Vec<String> {
+    frame_sse_lines(pending, chunk, decode_sse_line)
+}
+
+pub(super) fn strict_sse_lines(
+    pending: &mut Vec<u8>,
+    chunk: &[u8],
+) -> Vec<Result<String, CoreError>> {
+    frame_sse_lines(pending, chunk, |line| {
+        std::str::from_utf8(line)
+            .map(str::to_owned)
+            .map_err(|e| CoreError::Llm(format!("Invalid UTF-8 in stream: {e}")))
+    })
+}
+
+fn frame_sse_lines<T>(pending: &mut Vec<u8>, chunk: &[u8], decode: impl Fn(&[u8]) -> T) -> Vec<T> {
     let mut lines = Vec::new();
     // Split only the new bytes. A large JSON event can span thousands of small
     // chunks, and rescanning the accumulated prefix on each read is quadratic.
@@ -789,7 +804,7 @@ pub(super) fn push_sse_chunk(pending: &mut Vec<u8>, chunk: &[u8]) -> Vec<String>
             pending.extend_from_slice(line);
             pending.as_slice()
         };
-        lines.push(decode_sse_line(bytes.strip_suffix(b"\r").unwrap_or(bytes)));
+        lines.push(decode(bytes.strip_suffix(b"\r").unwrap_or(bytes)));
         pending.clear();
     }
     lines

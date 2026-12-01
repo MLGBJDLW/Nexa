@@ -465,12 +465,16 @@ fn has_explicit_office_artifact_signal(skill: &Skill, query: &str) -> bool {
 }
 
 pub fn select_skills_from_pool(skills: Vec<Skill>, query: &str, max_skills: usize) -> Vec<Skill> {
+    select_active_skills(&skills, query, max_skills)
+}
+
+fn select_active_skills(skills: &[Skill], query: &str, max_skills: usize) -> Vec<Skill> {
     if skills.is_empty() || max_skills == 0 {
         return Vec::new();
     }
 
     let skills = skills
-        .into_iter()
+        .iter()
         .filter(|skill| {
             skill.enabled
                 && (skill.policy.allow_implicit_invocation
@@ -484,11 +488,11 @@ pub fn select_skills_from_pool(skills: Vec<Skill>, query: &str, max_skills: usiz
     let query_normalized = normalize_text(query);
     let query_tokens = enrich_tokens(&tokenize(&query_normalized));
 
-    let mut scored: Vec<(f32, Skill)> = skills
+    let mut scored: Vec<(f32, &Skill)> = skills
         .into_iter()
         .map(|skill| {
-            let explicit = is_skill_explicitly_requested(&skill, query)
-                || has_explicit_office_artifact_signal(&skill, query)
+            let explicit = is_skill_explicitly_requested(skill, query)
+                || has_explicit_office_artifact_signal(skill, query)
                 || (skill.id == "builtin-visual-explanations"
                     && [
                         "interactive chart",
@@ -513,7 +517,7 @@ pub fn select_skills_from_pool(skills: Vec<Skill>, query: &str, max_skills: usiz
             let score = if explicit {
                 f32::MAX
             } else if query_tokens.len() >= 2 {
-                score_skill(&skill, &query_tokens, &query_normalized)
+                score_skill(skill, &query_tokens, &query_normalized)
             } else {
                 0.0
             };
@@ -543,7 +547,7 @@ pub fn select_skills_from_pool(skills: Vec<Skill>, query: &str, max_skills: usiz
         .into_iter()
         .filter(|(score, _)| *score == f32::MAX || *score >= cutoff)
         .take(max_skills)
-        .map(|(_, skill)| skill)
+        .map(|(_, skill)| skill.clone())
         .collect()
 }
 
@@ -553,13 +557,24 @@ pub fn select_skills_from_pool_with_pinned(
     max_skills: usize,
     pinned_skill_ids: &[String],
 ) -> Vec<Skill> {
+    select_active_skills_with_pinned(&skills, query, max_skills, pinned_skill_ids)
+}
+fn select_active_skills_with_pinned(
+    skills: &[Skill],
+    query: &str,
+    max_skills: usize,
+    pinned_skill_ids: &[String],
+) -> Vec<Skill> {
+    if pinned_skill_ids.is_empty() {
+        return select_active_skills(skills, query, max_skills);
+    }
     if skills.is_empty() || max_skills == 0 {
         return Vec::new();
     }
 
     let mut by_id = BTreeMap::new();
     for skill in skills.iter().filter(|skill| skill.enabled) {
-        by_id.insert(skill.id.clone(), skill.clone());
+        by_id.insert(skill.id.as_str(), skill);
     }
 
     let mut seen = BTreeSet::new();
@@ -577,12 +592,12 @@ pub fn select_skills_from_pool_with_pinned(
             None
         } else {
             builtin_alias = format!("builtin-{id}");
-            by_id.get(&builtin_alias)
+            by_id.get(builtin_alias.as_str())
         };
 
         if let Some(skill) = skill {
             if seen.insert(skill.id.clone()) {
-                out.push(skill.clone());
+                out.push((*skill).clone());
                 if out.len() >= max_skills {
                     return out;
                 }
@@ -590,7 +605,7 @@ pub fn select_skills_from_pool_with_pinned(
         }
     }
 
-    let ranked = select_skills_from_pool(skills, query, max_skills);
+    let ranked = select_active_skills(skills, query, max_skills);
     for skill in ranked {
         if seen.insert(skill.id.clone()) {
             out.push(skill);
@@ -665,6 +680,19 @@ pub fn select_available_skills_from_pool_with_pinned(
 
 pub fn select_available_skills_from_pool(skills: Vec<Skill>, query: &str) -> Vec<Skill> {
     select_available_skills_from_pool_with_pinned(skills, query, &[])
+}
+
+/// Select prompt metadata and automatically loaded bodies from one catalog generation.
+pub fn get_turn_skills(
+    db: &Database,
+    query: &str,
+    max_loaded: usize,
+    pinned: &[String],
+) -> Result<(Vec<Skill>, Vec<Skill>), CoreError> {
+    let skills = db.get_runtime_skills()?;
+    let loaded = select_active_skills_with_pinned(&skills, query, max_loaded, pinned);
+    let available = select_available_skills_from_pool_with_pinned(skills, query, pinned);
+    Ok((available, loaded))
 }
 
 /// Return the skills active for a given user query.

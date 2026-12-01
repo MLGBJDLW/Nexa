@@ -1,4 +1,9 @@
 {
+  "exportTitle": "Share knowledge via MCP",
+  "exportDescription": "Select the indexed sources an external client may read while Nexa is running.",
+  "exportApprove": "Approve selected sources",
+  "exportConfig": "Copy this private configuration into your MCP client. It is shown once.",
+  "exportRevoke": "Revoke access",
   "compilePartial": "Partial compilation saved. Run again to continue.",
   "compileBudget": "Each run uses at most 8 model requests. Completed sections are saved; run again to continue long documents.",
   "sectionCoverage": "Sections {current}/{total}",

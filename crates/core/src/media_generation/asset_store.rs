@@ -339,7 +339,7 @@ fn normalize_sha256(value: &str) -> Result<String, CoreError> {
     Ok(normalized)
 }
 
-fn validate_media_signature(bytes: &[u8], media_type: &str) -> Result<(), CoreError> {
+pub(super) fn validate_media_signature(bytes: &[u8], media_type: &str) -> Result<(), CoreError> {
     let matches = match media_type {
         "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
         "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),

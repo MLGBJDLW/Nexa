@@ -12,13 +12,19 @@ interface HistoryMessage {
   toolCalls?: readonly unknown[];
 }
 
+/** Match Rust chars().count() without allocating an array per message. */
+export function remoteCharacterCount(text: string): number {
+  if (!/[\uD800-\uDBFF]/.test(text)) return text.length;
+  let count = 0;
+  for (const _ of text) count++;
+  return count;
+}
+
 /** Wire page lengths count Unicode code points. A matching complete replay
  * can supply the remainder without fetching the same text page by page. */
 export function completeReplayText(prefix: string, totalChars: number, replay?: string): string | undefined {
   if (!replay || replay.length <= prefix.length || replay.length < totalChars || !replay.startsWith(prefix)) return;
-  let count = 0;
-  for (const _ of replay) count++;
-  return count === totalChars ? replay : undefined;
+  return remoteCharacterCount(replay) === totalChars ? replay : undefined;
 }
 
 function sameRecord(left: object, right: object): boolean {

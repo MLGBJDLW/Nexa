@@ -108,11 +108,6 @@ impl AgentRunEventOutboxFailure {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AgentRunEventOutboxFailureRequest {
-    QueueFull,
-}
-
 enum AgentRunEventOutboxCommand {
     Event(AgentRunEvent),
     PauseCheckpoint {
@@ -140,7 +135,7 @@ pub enum AgentRunEventSubmitError {
     EphemeralEvent,
     #[error("Run Event contract is invalid: {message}")]
     InvalidEvent { message: String },
-    #[error("Run Event outbox queue is full; the run was failed closed")]
+    #[error("Run Event outbox queue is full; retry when capacity is available")]
     QueueFull,
     #[error("Run Event outbox actor is unavailable")]
     ActorUnavailable,
@@ -155,7 +150,7 @@ enum AgentRunEventOutboxOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AgentRunEventOutboxDurability {
-    Committed(u64),
+    Processed { through: u64, durable_head: u64 },
     Failed(AgentRunEventOutboxFailure),
 }
 
@@ -249,8 +244,10 @@ impl AgentRunEventOutboxes {
         };
         let (completion_sender, completion) = tokio::sync::watch::channel(initial_outcome);
         let (durability_sender, durability) =
-            tokio::sync::watch::channel(AgentRunEventOutboxDurability::Committed(initial_sequence));
-        let (failure_request, failure_requests) = tokio::sync::watch::channel(None);
+            tokio::sync::watch::channel(AgentRunEventOutboxDurability::Processed {
+                through: initial_sequence,
+                durable_head: initial_sequence,
+            });
         let outbox = Arc::new(AgentRunEventOutbox {
             run_id: run_id.to_string(),
             conversation_id: conversation_id.to_string(),
@@ -261,13 +258,11 @@ impl AgentRunEventOutboxes {
             completion,
             accepted_high_water: Arc::new(AtomicU64::new(initial_sequence)),
             durability,
-            failure_request,
         });
         if already_closed {
             drop(receiver);
             drop(completion_sender);
             drop(durability_sender);
-            drop(failure_requests);
         } else {
             let lease_cancellation = cancellation.clone();
             let privacy_run_id = run_id.to_string();
@@ -309,7 +304,6 @@ impl AgentRunEventOutboxes {
                 },
                 initial_sequence,
                 receiver,
-                failure_requests,
             );
         }
         active.insert(run_id.to_string(), Arc::downgrade(&outbox));
@@ -378,16 +372,19 @@ impl AgentRunEventOutboxes {
                     continue;
                 }
             }
-            let submitted = match outbox.submit(AgentRunEvent::terminal_status(
-                &interrupted.run_id,
-                Some(&interrupted.turn_id),
-                0,
-                "Agent execution cancelled after app restart",
-                "cancelled",
-                Some(&serde_json::json!({
-                    "reason": "app_restart_interrupted",
-                })),
-            )) {
+            let submitted = match outbox
+                .submit_wait(AgentRunEvent::terminal_status(
+                    &interrupted.run_id,
+                    Some(&interrupted.turn_id),
+                    0,
+                    "Agent execution cancelled after app restart",
+                    "cancelled",
+                    Some(&serde_json::json!({
+                        "reason": "app_restart_interrupted",
+                    })),
+                ))
+                .await
+            {
                 Ok(()) => true,
                 Err(AgentRunEventSubmitError::AlreadyClosed) => false,
                 Err(error) => {
@@ -854,7 +851,7 @@ fn require_materialized_rows(
     Ok(())
 }
 
-/// Non-blocking producer interface for one Agent Run's ordered publication
+/// Bounded producer interface for one Agent Run's ordered publication
 /// stream and durable ledger.
 #[derive(Clone)]
 pub struct AgentRunEventOutbox {
@@ -867,7 +864,6 @@ pub struct AgentRunEventOutbox {
     completion: tokio::sync::watch::Receiver<AgentRunEventOutboxOutcome>,
     accepted_high_water: Arc<AtomicU64>,
     durability: tokio::sync::watch::Receiver<AgentRunEventOutboxDurability>,
-    failure_request: tokio::sync::watch::Sender<Option<AgentRunEventOutboxFailureRequest>>,
 }
 
 struct AgentRunEventOutboxActorContext {
@@ -882,20 +878,59 @@ struct AgentRunEventOutboxActorContext {
     durability: tokio::sync::watch::Sender<AgentRunEventOutboxDurability>,
 }
 
+impl Drop for AgentRunEventOutboxActorContext {
+    fn drop(&mut self) {
+        let unsettled = matches!(*self.completion.borrow(), AgentRunEventOutboxOutcome::Open);
+        if unsettled {
+            // A runtime shutdown or actor unwind can skip the commit path.
+            // Wake producers and settlement waiters even if a terminal was queued.
+            *self
+                .terminal_submitted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = true;
+            self.cancellation.cancel();
+            let failure = AgentRunEventOutboxFailure::ActorUnavailable;
+            self.durability
+                .send_replace(AgentRunEventOutboxDurability::Failed(failure.clone()));
+            self.completion
+                .send_replace(AgentRunEventOutboxOutcome::Failed(failure));
+        }
+    }
+}
+
 impl AgentRunEventOutbox {
     /// Highest sequence whose durable ledger commit is already visible to readers.
     pub fn durable_high_water(&self) -> Option<u64> {
         match &*self.durability.borrow() {
-            AgentRunEventOutboxDurability::Committed(sequence) => Some(*sequence),
+            AgentRunEventOutboxDurability::Processed { durable_head, .. } => Some(*durable_head),
             AgentRunEventOutboxDurability::Failed(_) => None,
         }
     }
 
+    /// Try immediate admission. A full queue leaves the run open for retry.
     pub fn submit(&self, event: AgentRunEvent) -> Result<(), AgentRunEventSubmitError> {
         if !event.is_durable() {
             return Err(AgentRunEventSubmitError::EphemeralEvent);
         }
-        self.enqueue_validated(event)
+        let event = self.validate_event(event)?;
+        self.enqueue_validated(event, None)
+    }
+
+    /// Suspend the producer while the ledger is busy. No admission state changes
+    /// until the event has a slot, so dropping a waiting future is safe.
+    pub async fn submit_wait(&self, event: AgentRunEvent) -> Result<(), AgentRunEventSubmitError> {
+        if !event.is_durable() {
+            return Err(AgentRunEventSubmitError::EphemeralEvent);
+        }
+        let event = self.validate_event(event)?;
+        let permit = self.sender.reserve().await.map_err(|_| {
+            if self.is_closed_for_submission() {
+                AgentRunEventSubmitError::AlreadyClosed
+            } else {
+                AgentRunEventSubmitError::ActorUnavailable
+            }
+        })?;
+        self.enqueue_validated(event, Some(permit))
     }
 
     /// Publish a replaceable live snapshot through the same ordered seam as
@@ -912,10 +947,14 @@ impl AgentRunEventOutbox {
                 message: "terminal Run Events must be durable".to_string(),
             });
         }
-        self.enqueue_validated(event)
+        let event = self.validate_event(event)?;
+        self.enqueue_validated(event, None)
     }
 
-    fn enqueue_validated(&self, event: AgentRunEvent) -> Result<(), AgentRunEventSubmitError> {
+    fn validate_event(
+        &self,
+        mut event: AgentRunEvent,
+    ) -> Result<AgentRunEvent, AgentRunEventSubmitError> {
         if event.event_seq != 0 {
             return Err(AgentRunEventSubmitError::SequencedEvent {
                 event_seq: event.event_seq,
@@ -932,13 +971,23 @@ impl AgentRunEventOutbox {
                 message: message.to_string(),
             }
         })?;
-        let mut validated = event.clone();
-        validated.event_seq = 1;
-        validated.validate_durable_contract().map_err(|error| {
+        // Validate the owned payload without copying cumulative previews or tool output.
+        // The actor assigns the real sequence after admission.
+        event.event_seq = 1;
+        event.validate_durable_contract().map_err(|error| {
             AgentRunEventSubmitError::InvalidEvent {
                 message: error.to_string(),
             }
         })?;
+        event.event_seq = 0;
+        Ok(event)
+    }
+
+    fn enqueue_validated(
+        &self,
+        event: AgentRunEvent,
+        permit: Option<tokio::sync::mpsc::Permit<'_, AgentRunEventOutboxCommand>>,
+    ) -> Result<(), AgentRunEventSubmitError> {
         let mut terminal_submitted = self
             .terminal_submitted
             .lock()
@@ -951,32 +1000,25 @@ impl AgentRunEventOutbox {
         }
         let terminal = event.closes_run();
         let ephemeral = !event.is_durable();
-        if let Err(error) = self
-            .sender
-            .try_send(AgentRunEventOutboxCommand::Event(event))
+        // All producers hold the same admission lock. Leave room for a batch of
+        // authoritative events, including a pause or terminal, during a slow write.
+        if ephemeral && !self.sender.is_closed() && self.sender.capacity() <= LIVE_JOURNAL_MAX_BATCH
         {
-            if ephemeral {
-                return match error {
-                    // Replaceable previews are observational. Saturation must
-                    // drop them without poisoning the authoritative run.
-                    tokio::sync::mpsc::error::TrySendError::Full(_) => Ok(()),
-                    tokio::sync::mpsc::error::TrySendError::Closed(_) => {
-                        Err(AgentRunEventSubmitError::ActorUnavailable)
-                    }
-                };
-            }
-            *terminal_submitted = true;
-            self.cancellation.cancel();
-            return Err(match error {
+            return Ok(());
+        }
+        let command = AgentRunEventOutboxCommand::Event(event);
+        if let Some(permit) = permit {
+            permit.send(command);
+        } else if let Err(error) = self.sender.try_send(command) {
+            return match error {
+                tokio::sync::mpsc::error::TrySendError::Full(_) if ephemeral => Ok(()),
                 tokio::sync::mpsc::error::TrySendError::Full(_) => {
-                    self.failure_request
-                        .send_replace(Some(AgentRunEventOutboxFailureRequest::QueueFull));
-                    AgentRunEventSubmitError::QueueFull
+                    Err(AgentRunEventSubmitError::QueueFull)
                 }
                 tokio::sync::mpsc::error::TrySendError::Closed(_) => {
-                    AgentRunEventSubmitError::ActorUnavailable
+                    Err(AgentRunEventSubmitError::ActorUnavailable)
                 }
-            });
+            };
         }
         #[allow(
             deprecated,
@@ -999,7 +1041,12 @@ impl AgentRunEventOutbox {
         turn_id: &str,
         reason: &str,
     ) -> Result<TaskResumeCheckpoint, AgentRunEventOutboxFailure> {
-        let result = self.enqueue_pause_checkpoint(turn_id, reason)?;
+        let permit = self
+            .sender
+            .reserve()
+            .await
+            .map_err(|_| AgentRunEventOutboxFailure::ActorUnavailable)?;
+        let result = self.enqueue_pause_checkpoint(turn_id, reason, permit)?;
         result
             .await
             .map_err(|_| AgentRunEventOutboxFailure::ActorUnavailable)?
@@ -1009,12 +1056,13 @@ impl AgentRunEventOutbox {
         &self,
         turn_id: &str,
         reason: &str,
+        permit: tokio::sync::mpsc::Permit<'_, AgentRunEventOutboxCommand>,
     ) -> Result<
         tokio::sync::oneshot::Receiver<Result<TaskResumeCheckpoint, AgentRunEventOutboxFailure>>,
         AgentRunEventOutboxFailure,
     > {
         let (response, result) = tokio::sync::oneshot::channel();
-        let mut terminal_submitted = self
+        let terminal_submitted = self
             .terminal_submitted
             .lock()
             .map_err(|_| AgentRunEventOutboxFailure::ActorUnavailable)?;
@@ -1024,27 +1072,11 @@ impl AgentRunEventOutbox {
         if self.submissions_paused.swap(true, Ordering::AcqRel) {
             return Err(AgentRunEventOutboxFailure::ActorUnavailable);
         }
-        if let Err(error) = self
-            .sender
-            .try_send(AgentRunEventOutboxCommand::PauseCheckpoint {
-                turn_id: turn_id.to_string(),
-                reason: reason.to_string(),
-                response,
-            })
-        {
-            *terminal_submitted = true;
-            self.cancellation.cancel();
-            return Err(match error {
-                tokio::sync::mpsc::error::TrySendError::Full(_) => {
-                    self.failure_request
-                        .send_replace(Some(AgentRunEventOutboxFailureRequest::QueueFull));
-                    AgentRunEventOutboxFailure::QueueFull
-                }
-                tokio::sync::mpsc::error::TrySendError::Closed(_) => {
-                    AgentRunEventOutboxFailure::ActorUnavailable
-                }
-            });
-        }
+        permit.send(AgentRunEventOutboxCommand::PauseCheckpoint {
+            turn_id: turn_id.to_string(),
+            reason: reason.to_string(),
+            response,
+        });
         #[allow(
             deprecated,
             reason = "Keep Rust 1.94 support; Atomic::try_update stabilized in Rust 1.95"
@@ -1089,10 +1121,10 @@ impl AgentRunEventOutbox {
         loop {
             let progress = durability.borrow().clone();
             match progress {
-                AgentRunEventOutboxDurability::Committed(sequence) if sequence >= target => {
-                    return Ok(sequence);
+                AgentRunEventOutboxDurability::Processed { through, .. } if through >= target => {
+                    return Ok(through);
                 }
-                AgentRunEventOutboxDurability::Committed(_) => durability
+                AgentRunEventOutboxDurability::Processed { .. } => durability
                     .changed()
                     .await
                     .map_err(|_| AgentRunEventOutboxFailure::ActorUnavailable)?,
@@ -1125,7 +1157,6 @@ fn spawn_outbox_actor(
     actor: AgentRunEventOutboxActorContext,
     initial_sequence: u64,
     mut receiver: tokio::sync::mpsc::Receiver<AgentRunEventOutboxCommand>,
-    mut failure_requests: tokio::sync::watch::Receiver<Option<AgentRunEventOutboxFailureRequest>>,
 ) {
     tokio::spawn(async move {
         // The registry holds only a Weak reference. The actor keeps the outbox
@@ -1142,97 +1173,6 @@ fn spawn_outbox_actor(
         loop {
             tokio::select! {
                 biased;
-                failure_changed = failure_requests.changed() => {
-                    if failure_changed.is_err() {
-                        break;
-                    }
-                    let failure_request = *failure_requests.borrow_and_update();
-                    let Some(AgentRunEventOutboxFailureRequest::QueueFull) = failure_request else {
-                        continue;
-                    };
-                    receiver.close();
-                    let mut drain_failure = None;
-                    let mut rejected_pause_responses = Vec::new();
-                    while let Some(command) = receiver.recv().await {
-                        match command {
-                            AgentRunEventOutboxCommand::Event(mut event) => {
-                                sequence = sequence.saturating_add(1);
-                                event.event_seq = sequence;
-                                last_turn_id = event.turn_id.clone();
-                                if let Err(error) = event.validate_durable_contract() {
-                                    drain_failure = Some(CoreError::InvalidInput(format!(
-                                        "invalid agent run event: {error}"
-                                    )));
-                                    break;
-                                }
-                                if !event.is_durable() {
-                                    // Saturation already commits the run to a
-                                    // fail-closed terminal. Replaceable live
-                                    // snapshots may be dropped here; they must
-                                    // never become durable merely while draining.
-                                    continue;
-                                }
-                                pending.push(event);
-                                if pending.len() >= LIVE_JOURNAL_MAX_BATCH {
-                                    if let Err(error) = commit_and_deliver(
-                                        &actor.database,
-                                        actor.delivery.as_ref(),
-                                        &actor.conversation_id,
-                                        &actor.run_id,
-                                        &mut pending,
-                                        &mut durable_sequence,
-                                    ).await {
-                                        drain_failure = Some(error);
-                                        break;
-                                    }
-                                    actor.durability.send_replace(
-                                        AgentRunEventOutboxDurability::Committed(sequence),
-                                    );
-                                }
-                            }
-                            AgentRunEventOutboxCommand::PauseCheckpoint {
-                                turn_id, response, ..
-                            } => {
-                                last_turn_id = turn_id;
-                                // Once saturation is known, the run is doomed
-                                // to fail closed. Do not create a checkpoint
-                                // that could be mistaken for a resumable pause.
-                                rejected_pause_responses.push(response);
-                            }
-                        }
-                    }
-                    if drain_failure.is_none() && !pending.is_empty() {
-                        if let Err(error) = commit_and_deliver(
-                            &actor.database,
-                            actor.delivery.as_ref(),
-                            &actor.conversation_id,
-                            &actor.run_id,
-                            &mut pending,
-                            &mut durable_sequence,
-                        ).await {
-                            drain_failure = Some(error);
-                        } else {
-                            actor.durability.send_replace(
-                                AgentRunEventOutboxDurability::Committed(sequence),
-                            );
-                        }
-                    }
-                    let failure = match drain_failure {
-                        Some(error) => AgentRunEventOutboxFailure::Persistence {
-                            message: error.to_string(),
-                        },
-                        None => AgentRunEventOutboxFailure::QueueFull,
-                    };
-                    actor.fail_closed(
-                        &last_turn_id,
-                        sequence,
-                        failure.clone(),
-                    ).await;
-                    for response in rejected_pause_responses {
-                        let _ = response.send(Err(failure.clone()));
-                    }
-                    break;
-                }
                 maybe_command = receiver.recv() => {
                     let Some(command) = maybe_command else {
                         let _ = commit_and_deliver(
@@ -1253,35 +1193,7 @@ fn spawn_outbox_actor(
                             if event.validate_durable_contract().is_err() {
                                 break;
                             }
-                            if !event.is_durable() {
-                                if !pending.is_empty() {
-                                    let durable_high_water = pending
-                                        .last()
-                                        .map(|pending_event| pending_event.event_seq)
-                                        .unwrap_or(sequence.saturating_sub(1));
-                                    if let Err(error) = commit_and_deliver(
-                                        &actor.database,
-                                        actor.delivery.as_ref(),
-                                        &actor.conversation_id,
-                                        &actor.run_id,
-                                        &mut pending,
-                                        &mut durable_sequence,
-                                    ).await {
-                                        actor.fail_closed(
-                                            &last_turn_id,
-                                            sequence,
-                                            AgentRunEventOutboxFailure::Persistence {
-                                                message: error.to_string(),
-                                            },
-                                        ).await;
-                                        break;
-                                    }
-                                    actor.durability.send_replace(
-                                        AgentRunEventOutboxDurability::Committed(
-                                            durable_high_water,
-                                        ),
-                                    );
-                                }
+                            if !event.is_durable() && pending.is_empty() {
                                 let event = approval_event_for_delivery(event);
                                 actor.delivery.deliver_run_event(
                                     &actor.conversation_id,
@@ -1289,15 +1201,15 @@ fn spawn_outbox_actor(
                                 );
                                 // `flush` waits for every accepted command to
                                 // be processed, not for an ephemeral preview to
-                                // materialize in SQLite. All earlier durable
-                                // events were committed above, so this sequence
+                                // materialize in SQLite. With no pending durable
+                                // events, this sequence
                                 // is a safe processed-through high-water mark.
-                                actor.durability.send_replace(
-                                    AgentRunEventOutboxDurability::Committed(sequence),
-                                );
+                                actor.mark_processed(sequence, durable_sequence);
                                 continue;
                             }
-                            let deferred = is_deferred_event(&event);
+                            // Previews following pending deltas share their commit barrier.
+                            // Keep FIFO delivery without forcing a partial SQLite transaction.
+                            let deferred = !event.is_durable() || is_deferred_event(&event);
                             let terminal = event.closes_run();
                             pending.push(event);
                             if !deferred || pending.len() >= LIVE_JOURNAL_MAX_BATCH {
@@ -1318,9 +1230,7 @@ fn spawn_outbox_actor(
                                     ).await;
                                     break;
                                 }
-                                actor.durability.send_replace(
-                                    AgentRunEventOutboxDurability::Committed(sequence),
-                                );
+                                actor.mark_processed(sequence, durable_sequence);
                             }
                             if terminal {
                                 actor.completion.send_replace(
@@ -1357,9 +1267,7 @@ fn spawn_outbox_actor(
                                     let _ = response.send(Err(failure));
                                     break;
                                 }
-                                actor.durability.send_replace(
-                                    AgentRunEventOutboxDurability::Committed(sequence),
-                                );
+                                actor.mark_processed(sequence, durable_sequence);
                             }
                             sequence = sequence.saturating_add(1);
                             match commit_pause_checkpoint_and_deliver(
@@ -1374,9 +1282,7 @@ fn spawn_outbox_actor(
                             ).await {
                                 Ok(checkpoint) => {
                                     durable_sequence = sequence;
-                                    actor.durability.send_replace(
-                                        AgentRunEventOutboxDurability::Committed(sequence),
-                                    );
+                                    actor.mark_processed(sequence, durable_sequence);
                                     let _ = response.send(Ok(checkpoint));
                                 }
                                 Err(error) => {
@@ -1413,8 +1319,7 @@ fn spawn_outbox_actor(
                         ).await;
                         break;
                     }
-                    actor.durability
-                        .send_replace(AgentRunEventOutboxDurability::Committed(sequence));
+                    actor.mark_processed(sequence, durable_sequence);
                 }
             }
         }
@@ -1422,6 +1327,14 @@ fn spawn_outbox_actor(
 }
 
 impl AgentRunEventOutboxActorContext {
+    fn mark_processed(&self, through: u64, durable_head: u64) {
+        self.durability
+            .send_replace(AgentRunEventOutboxDurability::Processed {
+                through,
+                durable_head,
+            });
+    }
+
     async fn fail_closed(
         &self,
         turn_id: &str,
@@ -1452,8 +1365,7 @@ impl AgentRunEventOutboxActorContext {
                     // Another actor won the database transaction. Its durable
                     // terminal (or fail-closed task projection) is authoritative;
                     // this stale actor must not publish a second live terminal.
-                    self.durability
-                        .send_replace(AgentRunEventOutboxDurability::Committed(event_seq));
+                    self.mark_processed(event_seq, event_seq);
                     self.completion
                         .send_replace(AgentRunEventOutboxOutcome::TerminalCommitted(
                             AgentRunEventOutboxCompletion { event_seq },
@@ -1509,24 +1421,29 @@ async fn commit_and_deliver(
         return Ok(());
     }
     let events = std::mem::take(pending);
-    let durable_high_water = events.last().expect("nonempty batch").event_seq;
     let durable_events = coalesce_stream_deltas(
         events
             .iter()
+            .filter(|event| event.is_durable())
             .cloned()
             .map(approval_event_for_persistence)
             .collect(),
     );
-    let durable_run_id = run_id.to_string();
-    let snapshots = database
-        .write_control(move |database| {
-            let runtime = AgentTaskRuntime::new(database);
-            runtime.commit_run_event_batch(&durable_run_id, &durable_events)
-        })
-        .await?
-        .value;
-
-    *durable_sequence = durable_high_water;
+    let snapshots = if let Some(last) = durable_events.last() {
+        let durable_high_water = last.event_seq;
+        let durable_run_id = run_id.to_string();
+        let snapshots = database
+            .write_control(move |database| {
+                AgentTaskRuntime::new(database)
+                    .commit_run_event_batch(&durable_run_id, &durable_events)
+            })
+            .await?
+            .value;
+        *durable_sequence = durable_high_water;
+        snapshots
+    } else {
+        Vec::new()
+    };
 
     for event in events.into_iter().map(approval_event_for_delivery) {
         delivery.deliver_run_event(conversation_id, &event);
@@ -1712,6 +1629,31 @@ mod tests {
     #[derive(Default)]
     struct CaptureDelivery {
         events: Mutex<Vec<AgentRunEvent>>,
+    }
+
+    fn ephemeral_tool_preview(run_id: &str, turn_id: &str) -> AgentRunEvent {
+        AgentRunEvent {
+            version: AGENT_RUN_EVENT_VERSION,
+            run_id: run_id.into(),
+            turn_id: turn_id.into(),
+            event_seq: 0,
+            kind: AgentRunEventKind::ToolProgress,
+            phase: AgentRunPhase::Tooling,
+            visibility: AgentRunEventVisibility::User,
+            persistence: AgentRunEventPersistence::Ephemeral,
+            display_kind: AgentRunDisplayKind::Tool,
+            importance: AgentRunEventImportance::Normal,
+            label: "create_file".to_string(),
+            status: Some("preparing".to_string()),
+            payload: serde_json::json!({
+                "run": {
+                    "callId": "call-preview",
+                    "toolName": "create_file",
+                    "status": "preparing"
+                }
+            }),
+            created_at: None,
+        }
     }
 
     #[test]
@@ -1996,28 +1938,7 @@ mod tests {
             .expect("run outbox");
 
         outbox
-            .publish_ephemeral(AgentRunEvent {
-                version: AGENT_RUN_EVENT_VERSION,
-                run_id: run_id.clone(),
-                turn_id: turn_id.clone(),
-                event_seq: 0,
-                kind: AgentRunEventKind::ToolProgress,
-                phase: AgentRunPhase::Tooling,
-                visibility: AgentRunEventVisibility::User,
-                persistence: AgentRunEventPersistence::Ephemeral,
-                display_kind: AgentRunDisplayKind::Tool,
-                importance: AgentRunEventImportance::Normal,
-                label: "create_file".to_string(),
-                status: Some("preparing".to_string()),
-                payload: serde_json::json!({
-                    "run": {
-                        "callId": "call-preview",
-                        "toolName": "create_file",
-                        "status": "preparing"
-                    }
-                }),
-                created_at: None,
-            })
+            .publish_ephemeral(ephemeral_tool_preview(&run_id, &turn_id))
             .expect("ephemeral preview submission");
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(1), outbox.flush())
@@ -2025,6 +1946,11 @@ mod tests {
                 .expect("ephemeral publication must not strand flush")
                 .expect("ephemeral publication processed"),
             1
+        );
+        assert_eq!(
+            outbox.durable_high_water(),
+            Some(0),
+            "live previews cannot be replayed from SQLite"
         );
         outbox
             .submit(AgentRunEvent::terminal_status(
@@ -2067,37 +1993,15 @@ mod tests {
     fn saturated_ephemeral_preview_is_dropped_without_closing_the_run() {
         let run_id = "run-preview-pressure".to_string();
         let turn_id = "turn-preview-pressure".to_string();
-        let preview = AgentRunEvent {
-            version: AGENT_RUN_EVENT_VERSION,
-            run_id: run_id.clone(),
-            turn_id,
-            event_seq: 0,
-            kind: AgentRunEventKind::ToolProgress,
-            phase: AgentRunPhase::Tooling,
-            visibility: AgentRunEventVisibility::User,
-            persistence: AgentRunEventPersistence::Ephemeral,
-            display_kind: AgentRunDisplayKind::Tool,
-            importance: AgentRunEventImportance::Normal,
-            label: "create_file".to_string(),
-            status: Some("preparing".to_string()),
-            payload: serde_json::json!({
-                "run": {
-                    "callId": "call-preview",
-                    "toolName": "create_file",
-                    "status": "preparing"
-                }
-            }),
-            created_at: None,
-        };
-        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
-        sender
-            .try_send(AgentRunEventOutboxCommand::Event(preview.clone()))
-            .expect("fill the synthetic queue");
+        let preview = ephemeral_tool_preview(&run_id, &turn_id);
+        let (sender, _receiver) = tokio::sync::mpsc::channel(LIVE_JOURNAL_MAX_BATCH + 1);
         let (_completion_tx, completion) =
             tokio::sync::watch::channel(AgentRunEventOutboxOutcome::Open);
         let (_durability_tx, durability) =
-            tokio::sync::watch::channel(AgentRunEventOutboxDurability::Committed(0));
-        let (failure_request, _failure_requests) = tokio::sync::watch::channel(None);
+            tokio::sync::watch::channel(AgentRunEventOutboxDurability::Processed {
+                through: 0,
+                durable_head: 0,
+            });
         let terminal_submitted = Arc::new(Mutex::new(false));
         let cancellation = CancellationToken::new();
         let outbox = AgentRunEventOutbox {
@@ -2110,13 +2014,26 @@ mod tests {
             completion,
             accepted_high_water: Arc::new(AtomicU64::new(0)),
             durability,
-            failure_request,
         };
 
-        assert_eq!(outbox.publish_ephemeral(preview), Ok(()));
+        for _ in 0..RUN_EVENT_OUTBOX_CAPACITY {
+            outbox.publish_ephemeral(preview.clone()).unwrap();
+        }
+        assert_eq!(outbox.sender.capacity(), LIVE_JOURNAL_MAX_BATCH);
+        assert_eq!(outbox.accepted_high_water.load(Ordering::Acquire), 1);
+        outbox
+            .submit(AgentRunEvent::terminal_status(
+                &outbox.run_id,
+                Some(&turn_id),
+                0,
+                "completed",
+                "completed",
+                None,
+            ))
+            .unwrap();
+        assert_eq!(outbox.accepted_high_water.load(Ordering::Acquire), 2);
         assert!(!cancellation.is_cancelled());
-        assert!(!*terminal_submitted.lock().expect("terminal lock"));
-        assert_eq!(outbox.accepted_high_water.load(Ordering::Acquire), 0);
+        assert!(*terminal_submitted.lock().expect("terminal lock"));
     }
 
     #[tokio::test]
@@ -2416,6 +2333,20 @@ mod tests {
         let cancellation = outbox.turn_cancellation_token();
 
         outbox
+            .submit(AgentRunEvent::output_delta(
+                &run_id,
+                Some(&turn_id),
+                0,
+                "answer",
+                crate::agent::StreamBlockChannel::Answer,
+                4,
+                " more",
+            ))
+            .unwrap();
+        outbox
+            .publish_ephemeral(ephemeral_tool_preview(&run_id, &turn_id))
+            .unwrap();
+        outbox
             .submit(AgentRunEvent::status_update(
                 &run_id,
                 Some(&turn_id),
@@ -2443,7 +2374,7 @@ mod tests {
         let events = delivery.events.lock().expect("capture lock").clone();
         assert_eq!(events.len(), 1);
         assert!(events[0].is_terminal());
-        assert_eq!(events[0].event_seq, 2);
+        assert_eq!(events[0].event_seq, 4);
         assert_eq!(events[0].persistence, AgentRunEventPersistence::Ephemeral);
         assert_eq!(events[0].payload["reason"], "run_event_persistence_failed");
 
@@ -2465,17 +2396,22 @@ mod tests {
         let delivery = Arc::new(CaptureDelivery::default());
         let outboxes = AgentRunEventOutboxes::new(executor, delivery.clone());
         let outbox = outboxes.open(&conversation_id, &run_id).await.unwrap();
-        outbox.publish_ephemeral(AgentRunEvent {
-            version: AGENT_RUN_EVENT_VERSION, run_id: run_id.clone(), turn_id: turn_id.clone(), event_seq: 0,
-            kind: AgentRunEventKind::ToolProgress, phase: AgentRunPhase::Tooling,
-            visibility: AgentRunEventVisibility::User, persistence: AgentRunEventPersistence::Ephemeral,
-            display_kind: AgentRunDisplayKind::Tool, importance: AgentRunEventImportance::Normal,
-            label: "run_shell".into(), status: Some("preparing".into()),
-            payload: serde_json::json!({"run": {"callId":"tool-1", "toolName":"run_shell", "status":"preparing"}}),
-            created_at: None,
-        }).unwrap();
-        assert_eq!(outbox.flush().await.unwrap(), 1);
-        assert!(database.list_agent_run_events(&run_id).unwrap().is_empty());
+        for (offset, text) in [(0, "one"), (3, "two")] {
+            outbox
+                .submit(AgentRunEvent::output_delta(
+                    &run_id,
+                    Some(&turn_id),
+                    0,
+                    "answer",
+                    crate::agent::StreamBlockChannel::Answer,
+                    offset,
+                    text,
+                ))
+                .unwrap();
+        }
+        outbox
+            .publish_ephemeral(ephemeral_tool_preview(&run_id, &turn_id))
+            .unwrap();
         let paused = outbox.pause_with_checkpoint(&turn_id, "user_stop").await;
         assert!(
             paused.is_ok(),
@@ -2485,9 +2421,21 @@ mod tests {
             database.get_agent_task_run(&run_id).unwrap().status,
             "paused"
         );
+        let persisted = database.list_agent_run_events(&run_id).unwrap();
         assert_eq!(
-            database.list_agent_run_events(&run_id).unwrap()[0].event_seq,
-            2
+            persisted
+                .iter()
+                .map(|event| event.event_seq)
+                .collect::<Vec<_>>(),
+            [1, 2, 4]
+        );
+        let delivered = delivery.events.lock().unwrap();
+        assert_eq!(
+            delivered
+                .iter()
+                .map(|event| event.event_seq)
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 4]
         );
     }
 

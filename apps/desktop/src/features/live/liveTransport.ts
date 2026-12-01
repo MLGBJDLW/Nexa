@@ -10,7 +10,7 @@ export interface LiveSnapshot {
   metrics: LiveMetrics; error: string | null;
 }
 export interface LiveRecord { snapshot: LiveSnapshot; summary: string | null }
-export interface LiveConnection { id: string; name: string; model: string; isDefault: boolean; nativeProtocols: LiveProtocol[]; voiceConversation?: boolean; vision: 'supported' | 'unsupported' | 'unknown' }
+export interface LiveConnection { id: string; name: string; model: string; isDefault: boolean; nativeProtocols: LiveProtocol[]; duplexModels?: Partial<Record<LiveProtocol, string[]>>; audioOnlyModels?: string[]; voiceConversation?: boolean; vision: 'supported' | 'unsupported' | 'unknown' }
 export interface StartLiveRequest {
   voiceConversation?: boolean;
   modelSelection?: TurnModelSelection | null;
@@ -48,9 +48,14 @@ export interface LiveTransport {
 export interface PlaybackPosition { itemId: string; contentIndex: number; audioEndMs: number; playbackOverrun?: boolean }
 export const liveEnded = (phase: LivePhase) => phase === 'stopped' || phase === 'error';
 export function encodeLiveAudio(data: Uint8Array): string {
-  let binary = '';
-  for (const byte of data) binary += String.fromCharCode(byte);
-  return btoa(binary);
+  // Paired peers use JSON. Prefer native Base64 where the WebView has it.
+  const native = (data as Uint8Array & { toBase64?: () => string }).toBase64;
+  if (native) return native.call(data);
+  const chunks: string[] = [];
+  for (let offset = 0; offset < data.length; offset += 8192) {
+    chunks.push(String.fromCharCode(...data.subarray(offset, offset + 8192)));
+  }
+  return btoa(chunks.join(''));
 }
 export function applyLiveEvent(snapshot: LiveSnapshot, event: LiveEvent): LiveSnapshot {
   if (snapshot.id !== event.sessionId || event.sequence <= snapshot.sequence) return snapshot;

@@ -8,6 +8,7 @@ let endpoint = null;
 let bridgeToken = null;
 let sessionId = null;
 let polling = false;
+let pollTimer = null;
 
 function status(message) {
   statusElement.textContent = message;
@@ -374,11 +375,14 @@ async function pairAndRegister() {
   }, bridgeToken);
   sessionId = registered.session.sessionId;
   status(`Connected to ${officeHost}. Session ${sessionId}. Keep this pane open.`);
-  window.setInterval(poll, 700);
+  if (pollTimer === null) pollTimer = window.setInterval(poll, 700);
 }
 
 connectButton.addEventListener('click', () => {
-  pairAndRegister().catch((error) => status(error instanceof Error ? error.message : String(error)));
+  if (connectButton.disabled) return;
+  connectButton.disabled = true;
+  pairAndRegister().catch((error) => status(error instanceof Error ? error.message : String(error)))
+    .finally(() => { connectButton.disabled = false; });
 });
 
 Office.onReady((info) => {

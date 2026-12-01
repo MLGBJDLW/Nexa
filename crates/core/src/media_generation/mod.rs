@@ -9,6 +9,7 @@ pub mod adapters;
 mod asset_store;
 mod model;
 mod runtime;
+pub mod settings;
 mod store;
 
 pub use asset_store::{ImportMediaAssetRequest, MediaGenerationAssetStore};

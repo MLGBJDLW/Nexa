@@ -12,6 +12,8 @@ use super::model::{
     SearchEngine, SearchProviderFailure, SearchRequest, SearchResultItem, TimeRange,
 };
 
+mod api;
+pub(crate) use api::account_redirect_policy;
 pub mod baidu;
 pub mod bing;
 pub mod deepseek;
@@ -39,21 +41,27 @@ pub trait SearchProvider: Send + Sync {
 }
 
 pub fn provider_for_engine(engine: SearchEngine) -> Box<dyn SearchProvider> {
-    match engine {
-        SearchEngine::Baidu => Box::new(baidu::BaiduProvider),
-        SearchEngine::Sogou => Box::new(sogou::SogouProvider),
-        SearchEngine::Google => Box::new(google::GoogleProvider),
-        SearchEngine::Bing => Box::new(bing::BingProvider),
-        SearchEngine::DuckDuckGo => Box::new(duckduckgo::DuckDuckGoProvider),
-        SearchEngine::Brave
-        | SearchEngine::Deepseek
-        | SearchEngine::Tavily
-        | SearchEngine::AnySearch
-        | SearchEngine::SerpApiGoogle
-        | SearchEngine::Searxng => {
-            unreachable!("custom search API providers are dispatched by web_search_tool")
-        }
-    }
+    use crate::app_settings::WebSearchCustomProviderPreset as Preset;
+    let preset = match engine {
+        SearchEngine::Baidu => return Box::new(baidu::BaiduProvider),
+        SearchEngine::Sogou => return Box::new(sogou::SogouProvider),
+        SearchEngine::Google => return Box::new(google::GoogleProvider),
+        SearchEngine::Bing => return Box::new(bing::BingProvider),
+        SearchEngine::DuckDuckGo => return Box::new(duckduckgo::DuckDuckGoProvider),
+        SearchEngine::Brave => Preset::Brave,
+        SearchEngine::Deepseek => Preset::Deepseek,
+        SearchEngine::Tavily => Preset::Tavily,
+        SearchEngine::AnySearch => Preset::AnySearch,
+        SearchEngine::SerpApiGoogle => Preset::SerpApiGoogle,
+        SearchEngine::Searxng => Preset::Searxng,
+    };
+    Box::new(api::ApiProvider::unconfigured(preset))
+}
+
+pub(crate) fn configured_provider(
+    account: &crate::app_settings::WebSearchCustomProviderConfig,
+) -> Box<dyn SearchProvider + '_> {
+    Box::new(api::ApiProvider::configured(account))
 }
 
 #[derive(Clone, Copy)]

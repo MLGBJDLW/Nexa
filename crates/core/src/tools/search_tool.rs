@@ -62,11 +62,21 @@ fn multi_query_rrf_merge(ranked_lists: &[Vec<(String, f32)>], k: f32) -> Vec<(St
     merged
 }
 
+type SearchBackend = fn(&Database, &SearchQuery) -> Result<search::SearchResult, CoreError>;
+
+fn hybrid_with_fallback(
+    db: &Database,
+    query: &SearchQuery,
+) -> Result<search::SearchResult, CoreError> {
+    search::hybrid_search(db, query).or_else(|_| search::search(db, query))
+}
+
 fn run_search_query(
     db: &Database,
     filters: SearchFilters,
     query_text: String,
     limit: u32,
+    backend: SearchBackend,
 ) -> Result<search::SearchResult, CoreError> {
     let sq = SearchQuery {
         text: query_text,
@@ -75,10 +85,7 @@ fn run_search_query(
         offset: 0,
     };
 
-    match search::hybrid_search(db, &sq) {
-        Ok(r) => Ok(r),
-        Err(_) => search::search(db, &sq),
-    }
+    backend(db, &sq)
 }
 
 fn run_multi_query_search(
@@ -86,6 +93,7 @@ fn run_multi_query_search(
     filters: &SearchFilters,
     queries: &[String],
     limit: u32,
+    backend: SearchBackend,
 ) -> Result<search::SearchResult, CoreError> {
     let mut all_ranked: Vec<Vec<(String, f32)>> = Vec::new();
     let mut card_map: HashMap<String, EvidenceCard> = HashMap::new();
@@ -96,7 +104,7 @@ fn run_multi_query_search(
     let per_query_limit = std::cmp::min(limit * 2, 20);
 
     for q in queries {
-        let result = run_search_query(db, filters.clone(), q.clone(), per_query_limit)?;
+        let result = run_search_query(db, filters.clone(), q.clone(), per_query_limit, backend)?;
         total_time_ms += result.search_time_ms;
         candidate_limit_reached |= result.candidate_limit_reached;
         if let Some(report) = result.graph_retrieval.clone() {
@@ -125,6 +133,7 @@ fn run_multi_query_search(
         }
     }
 
+    search::normalize_candidate_scores(&mut cards);
     rag::rerank_evidence_cards(&mut cards, &queries.join(" "));
     let ranking = Some(crate::knowledge_services::rerank(
         db,
@@ -412,6 +421,23 @@ impl Tool for SearchTool {
         &self,
         context: crate::tools::ToolExecutionContext<'_>,
     ) -> Result<ToolResult, CoreError> {
+        self.search_with(context, hybrid_with_fallback).await
+    }
+}
+
+impl SearchTool {
+    pub(crate) async fn search_indexed(
+        &self,
+        context: crate::tools::ToolExecutionContext<'_>,
+    ) -> Result<ToolResult, CoreError> {
+        self.search_with(context, search::search).await
+    }
+
+    async fn search_with(
+        &self,
+        context: crate::tools::ToolExecutionContext<'_>,
+        backend: SearchBackend,
+    ) -> Result<ToolResult, CoreError> {
         let crate::tools::ToolExecutionContext {
             call_id,
             arguments,
@@ -535,9 +561,10 @@ impl Tool for SearchTool {
         let source_scope_for_artifacts = source_scope.to_vec();
 
         tokio::task::spawn_blocking(move || {
+            let db = db.read_only_lane()?;
             if queries.len() == 1 {
                 let initial_result =
-                    run_search_query(&db, filters.clone(), queries[0].clone(), limit)?;
+                    run_search_query(&db, filters.clone(), queries[0].clone(), limit, backend)?;
                 let initial_confidence =
                     rag::assess_retrieval_confidence(&initial_result.evidence_cards, &queries[0]);
                 let initial_strategy =
@@ -551,6 +578,7 @@ impl Tool for SearchTool {
                         &filters,
                         &initial_strategy.query_variants,
                         limit,
+                        backend,
                     )?;
                     let confidence =
                         rag::assess_retrieval_confidence(&result.evidence_cards, &result.query);
@@ -575,7 +603,8 @@ impl Tool for SearchTool {
                 ))
             } else {
                 let query_count = queries.len();
-                let merged_result = run_multi_query_search(&db, &filters, &queries, limit)?;
+                let merged_result =
+                    run_multi_query_search(&db, &filters, &queries, limit, backend)?;
                 let confidence = rag::assess_retrieval_confidence(
                     &merged_result.evidence_cards,
                     &merged_result.query,

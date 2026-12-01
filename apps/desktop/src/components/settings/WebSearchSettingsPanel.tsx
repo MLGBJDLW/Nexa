@@ -421,6 +421,7 @@ export function WebSearchSettingsPanel({
   return (
     <Section
       icon={<SearchCheck size={20} />}
+      surface="web-search"
       title={t('settings.webSearchTitle')}
       description={t('settings.webSearchDesc')}
       collapsible={!mobile}

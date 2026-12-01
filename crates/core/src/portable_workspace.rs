@@ -41,7 +41,7 @@ pub fn pins(
 #[cfg(windows)]
 mod windows_publish;
 
-fn open_workspace_root(root: &std::path::Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_workspace_root(root: &std::path::Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -80,7 +80,7 @@ fn open_workspace_root(root: &std::path::Path) -> std::io::Result<std::fs::File>
 
 // Walk each relative component without following links, including aliases to
 // another file within the same source.
-fn open_registered_file(
+pub(crate) fn open_registered_file(
     root: &std::path::Path,
     relative: &std::path::Path,
 ) -> std::io::Result<std::fs::File> {
@@ -598,7 +598,7 @@ fn export_chat(db: &Database, id: &str, writer: &mut impl std::io::Write) -> Res
     serde_json::to_writer(&mut *writer, &TranscriptHeader { version: 1, title })?;
     writer.write_all(b"\n")?;
     {
-        let mut stmt=tx.prepare("SELECT role,content,COALESCE(image_attachments_json,'[]') FROM messages WHERE conversation_id=?1 AND role IN ('user','assistant') AND COALESCE(display_artifact_kind,'') NOT IN ('checkpointContinuation','replayableRuntimeContext') AND (content<>'' OR image_attachments_json IS NOT NULL) ORDER BY sort_order,id")?;
+        let mut stmt=tx.prepare("SELECT role,content,COALESCE((SELECT payload FROM chat_message_images WHERE message_id=messages.id),'[]') FROM messages WHERE conversation_id=?1 AND role IN ('user','assistant') AND COALESCE(display_artifact_kind,'') NOT IN ('checkpointContinuation','replayableRuntimeContext') AND (content<>'' OR image_attachments_json IS NOT NULL) ORDER BY sort_order,id")?;
         let mut rows = stmt.query([id])?;
         while let Some(row) = rows.next()? {
             let raw: String = row.get(2)?;
@@ -715,7 +715,7 @@ pub fn import_chat_file(
         let files = (!turn.attachments.is_empty())
             .then(|| serde_json::to_string(&turn.attachments))
             .transpose()?;
-        tx.execute("INSERT INTO messages(id,conversation_id,role,content,sort_order,image_attachments_json) VALUES(?1,?2,?3,?4,?5,?6)",params![Uuid::new_v4().to_string(),id,turn.role,turn.content,order as i64,files])?;
+        tx.execute("INSERT INTO messages(id,conversation_id,role,content,sort_order,image_attachments_json) VALUES(?1,?2,?3,?4,?5,?6)",params![Uuid::new_v4().to_string(),id,turn.role,turn.content,order as i64,crate::conversation::image_store::PreparedImages::new(files)?.store(&tx)?])?;
     }
     tx.execute(
         "INSERT INTO workspace_handoffs VALUES(?1,?2,?3)",

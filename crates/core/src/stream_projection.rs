@@ -14,7 +14,7 @@ impl StreamBlockProjector {
         self.answer = None;
         self.thinking = None;
     }
-    pub fn submit(
+    pub async fn submit(
         &mut self,
         outbox: &AgentRunEventOutbox,
         run_id: &str,
@@ -28,9 +28,11 @@ impl StreamBlockProjector {
         };
         let (id, offset) = block.get_or_insert_with(|| (format!("stream-{}", Uuid::new_v4()), 0));
         for chunk in split_text_by_utf8_bytes(text, 8 * 1024) {
-            outbox.submit(AgentRunEvent::output_delta(
-                run_id, turn_id, 0, id, channel, *offset, chunk,
-            ))?;
+            outbox
+                .submit_wait(AgentRunEvent::output_delta(
+                    run_id, turn_id, 0, id, channel, *offset, chunk,
+                ))
+                .await?;
             *offset += chunk.len();
         }
         Ok(())

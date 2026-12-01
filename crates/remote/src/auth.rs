@@ -30,6 +30,7 @@ struct StoredAuth {
 }
 struct PairChallenge {
     workspace_allowed: bool,
+    link_hash: blake3::Hash,
     code_hash: blake3::Hash,
     expires: Instant,
     attempts: u8,
@@ -45,6 +46,8 @@ pub struct PairedDevice {
 #[serde(rename_all = "camelCase")]
 pub struct PairingCode {
     pub code: String,
+    #[serde(skip)]
+    pub link_key: String,
     pub expires_at: String,
 }
 
@@ -58,17 +61,30 @@ impl AuthStore {
         std::fs::create_dir_all(directory)
             .map_err(|_| "Unable to create remote settings directory")?;
         let path = directory.join("devices.json");
-        let stored = match std::fs::read(&path) {
+        let (stored, needs_persist) = match std::fs::read_to_string(&path) {
             Ok(data) => {
                 if data.len() > 128 * 1024 {
                     return Err("Remote device registry is too large".into());
                 }
-                serde_json::from_slice(&data).map_err(|_| "Remote device registry is invalid")?
+                #[cfg(windows)]
+                let (data, migrate) = match data.strip_prefix("dpapi:v1:") {
+                    Some(encoded) => (crate::windows_secret::decode(encoded)?, false),
+                    None => (data, true),
+                };
+                #[cfg(not(windows))]
+                let migrate = false;
+                (
+                    serde_json::from_str(&data).map_err(|_| "Remote device registry is invalid")?,
+                    migrate,
+                )
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => StoredAuth {
-                server_id: uuid::Uuid::new_v4().to_string(),
-                devices: vec![],
-            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (
+                StoredAuth {
+                    server_id: uuid::Uuid::new_v4().to_string(),
+                    devices: vec![],
+                },
+                true,
+            ),
             Err(_) => return Err("Unable to read remote device registry".into()),
         };
         let store = Self {
@@ -76,7 +92,9 @@ impl AuthStore {
             stored,
             challenge: None,
         };
-        store.persist()?;
+        if needs_persist {
+            store.persist()?;
+        }
         Ok(store)
     }
     pub fn server_id(&self) -> &str {
@@ -96,26 +114,21 @@ impl AuthStore {
             .map(|(_, paired)| paired.device.id.clone())
     }
     fn persist(&self) -> Result<(), String> {
-        let bytes = serde_json::to_vec(&self.stored)
+        let data = serde_json::to_string(&self.stored)
             .map_err(|_| "Unable to encode remote device registry")?;
-        let temp = self.path.with_extension("tmp");
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+        #[cfg(windows)]
+        let data = crate::windows_secret::encode(&data)?;
+        let temp = self
+            .path
+            .with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let result = crate::tls::write_private(&temp, data.as_bytes()).and_then(|()| {
+            std::fs::rename(&temp, &self.path)
+                .map_err(|_| "Unable to replace remote device registry".into())
+        });
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
         }
-        let mut file = options
-            .open(&temp)
-            .map_err(|_| "Unable to write remote device registry")?;
-        use std::io::Write;
-        file.write_all(&bytes)
-            .and_then(|_| file.sync_all())
-            .map_err(|_| "Unable to save remote device registry")?;
-        drop(file);
-        std::fs::rename(temp, &self.path)
-            .map_err(|_| "Unable to replace remote device registry".to_string())
+        result
     }
     pub fn rotate_pairing(&mut self) -> PairingCode {
         self.rotate_pairing_with_workspace(false)
@@ -124,8 +137,10 @@ impl AuthStore {
         let random = uuid::Uuid::new_v4();
         let number = u32::from_le_bytes(random.as_bytes()[..4].try_into().unwrap()) % 1_000_000;
         let code = format!("{number:06}");
+        let link_key = uuid::Uuid::new_v4().simple().to_string();
         self.challenge = Some(PairChallenge {
             workspace_allowed,
+            link_hash: blake3::hash(link_key.as_bytes()),
             code_hash: blake3::hash(code.as_bytes()),
             expires: Instant::now() + PAIR_LIFETIME,
             attempts: 0,
@@ -133,6 +148,7 @@ impl AuthStore {
         });
         PairingCode {
             code,
+            link_key,
             expires_at: (chrono::Utc::now() + chrono::Duration::seconds(180)).to_rfc3339(),
         }
     }
@@ -145,6 +161,16 @@ impl AuthStore {
         name: &str,
         nonce: &str,
         capabilities: &[String],
+    ) -> Result<PairedDevice, String> {
+        self.pair_from_link(code, name, nonce, capabilities, None)
+    }
+    pub(crate) fn pair_from_link(
+        &mut self,
+        code: &str,
+        name: &str,
+        nonce: &str,
+        capabilities: &[String],
+        link_key: Option<&str>,
     ) -> Result<PairedDevice, String> {
         if capabilities.len() > 2
             || capabilities.iter().any(|capability| {
@@ -166,12 +192,28 @@ impl AuthStore {
             .challenge
             .as_mut()
             .ok_or("Generate a new pairing code on the desktop")?;
-        if Instant::now() > challenge.expires || challenge.attempts >= MAX_PAIR_ATTEMPTS {
+        let from_link = match link_key {
+            None => false,
+            Some(key)
+                if key.len() == 32
+                    && bool::from(
+                        challenge
+                            .link_hash
+                            .as_bytes()
+                            .ct_eq(blake3::hash(key.as_bytes()).as_bytes()),
+                    ) =>
+            {
+                true
+            }
+            Some(_) => return Err("Invalid pairing link".into()),
+        };
+        if Instant::now() > challenge.expires
+            || (!from_link && challenge.attempts >= MAX_PAIR_ATTEMPTS)
+        {
             return Err(
                 "Pairing code expired or locked; generate a new code on the desktop".into(),
             );
         }
-        challenge.attempts += 1;
         if code.len() != 6
             || !bool::from(
                 challenge
@@ -180,6 +222,9 @@ impl AuthStore {
                     .ct_eq(blake3::hash(code.as_bytes()).as_bytes()),
             )
         {
+            if !from_link {
+                challenge.attempts += 1;
+            }
             return Err("Incorrect pairing code".into());
         }
         if let Some((previous_nonce, paired)) = &challenge.issued {
@@ -346,13 +391,17 @@ mod tests {
     fn incorrect_codes_lock_and_expired_codes_cannot_pair() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = AuthStore::open(dir.path()).unwrap();
-        let code = store.rotate_pairing().code;
+        let link = store.rotate_pairing();
+        let code = link.code;
         let nonce = uuid::Uuid::new_v4().to_string();
         let incorrect = if code == "000000" { "000001" } else { "000000" };
         for _ in 0..5 {
             assert!(store.pair(incorrect, "Phone", &nonce).is_err());
         }
         assert!(store.pair(&code, "Phone", &nonce).is_err());
+        assert!(store
+            .pair_from_link(&code, "Phone", &nonce, &[], Some(&link.link_key))
+            .is_ok());
         let code = store.rotate_pairing().code;
         store.challenge.as_mut().unwrap().expires = Instant::now() - Duration::from_secs(1);
         assert!(store.pair(&code, "Phone", &nonce).is_err());

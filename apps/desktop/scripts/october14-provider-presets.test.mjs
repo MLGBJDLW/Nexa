@@ -141,7 +141,9 @@ test('October 23 shutdowns retire only the verified endpoints without paid repla
   }
   const images = read('image-provider-presets').find(row => row.id === 'openai').models;
   assert.equal(images.find(row => row.id === 'gpt-image-1').status, 'removed');
-  assert.equal(images.find(row => row.id === 'gpt-image-1-mini').status, 'deprecated');
+  for (const id of ['gpt-image-1-mini', 'gpt-image-1.5', 'gpt-image-1.5-2025-12-16', 'chatgpt-image-latest']) {
+    assert.equal(images.find(row => row.id === id).status, 'removed');
+  }
   for (const id of ['arcee-ai/trinity-large-thinking', 'ibm-granite/granite-4.0-h-micro', 'nvidia/nemotron-3-super-120b-a12b:free']) {
     assert.equal(model('openrouter', id).status, 'removed');
     assert.equal(model('openrouter', id).replacementModelId, undefined);

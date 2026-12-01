@@ -1,4 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { SettingsSurfaceContext } from '../../features/settings/packageSettingsSurfaces';
+import { useNavigate, useSearchParams } from 'react-router';
+import { DuplexModelSetup, duplexProviders } from '../../features/live/DuplexModelSetup';
+import { desktopLiveTransport } from '../../features/live/desktopLiveTransport';
+import type { LiveConnection, LiveProtocol } from '../../features/live/liveTransport';
 import {
   AudioLines,
   Bot,
@@ -29,6 +34,7 @@ import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { AgentConfigForm } from './AgentConfigForm';
 import { ImageGenerationSettingsPanel } from './ImageGenerationSettingsPanel';
+import { VideoGenerationSettingsPanel } from './VideoGenerationSettingsPanel';
 import { TextToSpeechSettingsPanel } from './TextToSpeechSettingsPanel';
 import { SpeechToTextSettingsPanel } from './SpeechToTextSettingsPanel';
 import { SystemOneSettingsPanel } from './SystemOneSettingsPanel';
@@ -104,9 +110,22 @@ export function ProvidersSettingsTab({
   localSpeechRuntimeReady,
 }: ProvidersSettingsTabProps) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const requestedDuplex = params.get('duplex');
+  const openedPreset = useRef<string | null>(null);
+  const [liveConnections, setLiveConnections] = useState<LiveConnection[]>([]);
+  const [liveLookup, setLiveLookup] = useState({ loading: true, error: '' });
   const agentRegistry = useExternalAgentRegistry();
   const [providerQuery, setProviderQuery] = useState('');
   const [connectionKind, setConnectionKind] = useState<'api' | 'agents'>('api');
+  const surface = useContext(SettingsSurfaceContext);
+  useEffect(() => {
+    if (surface && ['image-generation', 'text-to-speech', 'structured-decisions'].includes(surface.id)) {
+      setConnectionKind('api');
+      onProviderViewChange('list');
+    }
+  }, [surface, onProviderViewChange]);
   useEffect(() => { if (connectionKind === 'agents') void checkExternalAgentUpdates(false); }, [connectionKind]);
   const displayConfigs = agentConfigs.filter(config => Boolean(findProviderPreset(config)?.runtime) === (connectionKind === 'agents'));
   const [registrySummary, setRegistrySummary] = useState<RegistrySummaryState>({
@@ -145,6 +164,28 @@ export function ProvidersSettingsTab({
   const registryRefreshToken = agentConfigs
     .map((config) => `${config.id}:${config.updatedAt ?? ''}:${config.isDefault}`)
     .join('|');
+  function configureDuplex(protocol: LiveProtocol) {
+    const preset = PROVIDER_PRESETS.find(item => item.id === duplexProviders[protocol].preset);
+    if (!preset) return;
+    onEditingConfigChange(undefined);
+    onSelectedPresetChange(preset);
+    onProviderViewChange('form');
+  }
+  useEffect(() => {
+    if (requestedDuplex && Object.prototype.hasOwnProperty.call(duplexProviders, requestedDuplex) && openedPreset.current !== requestedDuplex) {
+      openedPreset.current = requestedDuplex;
+      configureDuplex(requestedDuplex as LiveProtocol);
+    }
+  }, [requestedDuplex]);
+  useEffect(() => {
+    if (providerView !== 'list' || connectionKind !== 'api') return;
+    let active = true;
+    setLiveLookup({ loading: true, error: '' });
+    void desktopLiveTransport.connections().then(items => {
+      if (active) { setLiveConnections(items ?? []); setLiveLookup({ loading: false, error: '' }); }
+    }).catch(error => { if (active) setLiveLookup({ loading: false, error: String(error) }); });
+    return () => { active = false; };
+  }, [providerView, connectionKind, registryRefreshToken]);
   const configuredPresetIds = useMemo(() => new Set(
     agentConfigs
       .map((config) => findProviderPreset({
@@ -442,6 +483,11 @@ export function ProvidersSettingsTab({
             </div>
           )}
 
+          {connectionKind === 'api' && <div data-provider-category="duplex">
+            {liveLookup.error && <p role="alert" className="text-sm text-danger">{liveLookup.error}</p>}
+            <DuplexModelSetup connections={liveConnections} disabled={liveLookup.loading} onConfigure={configureDuplex}
+              onUse={duplex => navigate('/live', { state: { duplex } })} />
+          </div>}
           {appConfig && connectionKind === 'api' && (
             <>
               <SystemOneSettingsPanel appConfig={appConfig} agentConfigs={agentConfigs} loading={appConfigLoading} onChange={onAppConfigChange} onMarkDirty={onMarkAppConfigDirty} onSave={onAppConfigSave} />
@@ -459,6 +505,7 @@ export function ProvidersSettingsTab({
                   onSave={onAppConfigSave}
                 />
               </div>
+              <VideoGenerationSettingsPanel />
               <div className="space-y-3" data-provider-category="speech">
                 <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wide text-text-tertiary">
                   <AudioLines size={14} />

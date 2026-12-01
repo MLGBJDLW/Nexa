@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::ipc::Invoke;
+use tauri::Manager;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Wry/WebView2 injects initialization scripts into subframes even when Tauri
@@ -104,8 +105,55 @@ impl DispatchCapacity {
     }
 }
 
+#[cfg(all(test, windows))]
 pub fn off_main_thread(
     handler: impl Fn(Invoke) -> bool + Send + Sync + 'static,
+) -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
+    route_commands(handler, |_| false, |_, _| false)
+}
+
+pub(crate) struct AsyncDispatchLease {
+    _permit: OwnedSemaphorePermit,
+    command: String,
+    started: Instant,
+}
+
+impl Drop for AsyncDispatchLease {
+    fn drop(&mut self) {
+        if self.started.elapsed() >= Duration::from_millis(250) {
+            log::warn!(
+                "Slow async command {} completed in {:?}",
+                self.command,
+                self.started.elapsed()
+            );
+        }
+    }
+}
+
+impl AsyncDispatchLease {
+    pub(crate) async fn respond(
+        self,
+        response: impl std::future::Future<
+            Output = Result<tauri::ipc::InvokeResponseBody, tauri::ipc::InvokeError>,
+        >,
+    ) -> Result<tauri::ipc::InvokeResponseBody, tauri::ipc::InvokeError> {
+        use futures::FutureExt;
+        std::panic::AssertUnwindSafe(response)
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| {
+                Err(tauri::ipc::InvokeError::from(format!(
+                    "Command {} failed unexpectedly",
+                    self.command
+                )))
+            })
+    }
+}
+
+pub(crate) fn route_commands(
+    handler: impl Fn(Invoke) -> bool + Send + Sync + 'static,
+    is_async: impl Fn(&str) -> bool + Send + Sync + 'static,
+    asynchronous: impl Fn(Invoke, AsyncDispatchLease) -> bool + Send + Sync + 'static,
 ) -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
     let handler = Arc::new(handler);
     let capacity = DispatchCapacity::default();
@@ -113,8 +161,26 @@ pub fn off_main_thread(
     move |invoke| {
         let handler = handler.clone();
         let command = invoke.message.command().to_string();
-        let key = command_resource_key(&command, invoke.message.payload());
         let resolver = invoke.resolver.clone();
+        if command != "wait_for_desktop_startup" {
+            if let Some(startup) = invoke
+                .message
+                .webview_ref()
+                .try_state::<crate::DesktopStartup>()
+            {
+                match startup.0.borrow().as_ref() {
+                    Some(Ok(())) => {}
+                    Some(Err(error)) => {
+                        resolver.reject(error.clone());
+                        return true;
+                    }
+                    None => {
+                        resolver.reject("Desktop services are still starting");
+                        return true;
+                    }
+                }
+            }
+        }
         let permit = match capacity.admit(&command) {
             Ok(permit) => permit,
             Err(error) => {
@@ -123,6 +189,17 @@ pub fn off_main_thread(
             }
         };
         let queued_at = Instant::now();
+        if is_async(&command) {
+            return asynchronous(
+                invoke,
+                AsyncDispatchLease {
+                    _permit: permit,
+                    command,
+                    started: queued_at,
+                },
+            );
+        }
+        let key = command_resource_key(&command, invoke.message.payload());
         ordered.submit(
             key,
             Box::new(move || {
@@ -156,11 +233,14 @@ fn command_resource_key(command: &str, body: &tauri::ipc::InvokeBody) -> String 
     // without putting another session or Stop behind a blocked read. Async
     // command implementations retain their own transaction/revision fences.
     let resource = match body {
-        tauri::ipc::InvokeBody::Json(value) => {
-            ["sessionId", "conversationId", "runId", "id", "windowLabel"]
-                .iter()
-                .find_map(|key| value.get(key).and_then(serde_json::Value::as_str))
-        }
+        tauri::ipc::InvokeBody::Json(value) => std::iter::once(value)
+            .chain(value.get("request"))
+            .chain(value.get("input"))
+            .find_map(|params| {
+                ["sessionId", "conversationId", "runId", "id", "windowLabel"]
+                    .iter()
+                    .find_map(|key| params.get(key).and_then(serde_json::Value::as_str))
+            }),
         _ => None,
     };
     format!("{command}:{}", resource.unwrap_or_default())

@@ -60,12 +60,15 @@ function subscribe(listener: () => void) {
       })
       .catch(() => {});
     void refreshRemoteStatus();
+    const onVisible = () => { if (!document.hidden) void refreshRemoteStatus(); };
+    document.addEventListener('visibilitychange', onVisible);
     const timer = setInterval(() => {
-      if (snapshot.status?.enabled || snapshot.status?.preparing) void refreshRemoteStatus();
+      if (snapshot.status?.enabled || snapshot.status?.preparing) onVisible();
     }, 15_000);
     cleanup = () => {
       disposed = true;
       unlisten?.();
+      document.removeEventListener('visibilitychange', onVisible);
       clearInterval(timer);
     };
   }

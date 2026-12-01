@@ -134,25 +134,16 @@ pub fn build_plan(
     }
 
     let conn = db.conn();
-    let mut where_parts = Vec::new();
-    let mut params: Vec<Value> = Vec::new();
-    let mut match_parts = Vec::new();
-
-    for term in &query_terms {
-        let pattern = format!("%{}%", escape_like(term));
-        match_parts.push(
-            "(LOWER(e.name) LIKE ? ESCAPE '\\' \
-              OR LOWER(e.description) LIKE ? ESCAPE '\\' \
-              OR LOWER(de.context_snippet) LIKE ? ESCAPE '\\' \
-              OR LOWER(COALESCE(d.title, '')) LIKE ? ESCAPE '\\' \
-              OR LOWER(d.path) LIKE ? ESCAPE '\\')"
-                .to_string(),
-        );
-        for _ in 0..5 {
-            params.push(Value::Text(pattern.clone()));
-        }
-    }
-    where_parts.push(format!("({})", match_parts.join(" OR ")));
+    let mut where_parts = vec![
+        "nexa_graph_match(?, e.name, e.description, de.context_snippet, d.title, d.path)"
+            .to_string(),
+    ];
+    let alternatives = query_terms
+        .iter()
+        .map(|term| regex::escape(term))
+        .collect::<Vec<_>>()
+        .join("|");
+    let mut params = vec![Value::Text(alternatives)];
 
     if !filters.source_ids.is_empty() {
         where_parts.push(format!(
@@ -482,13 +473,6 @@ fn is_query_separator(ch: char) -> bool {
                 | '‘'
                 | '’'
         )
-}
-
-fn escape_like(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
 }
 
 fn repeat_placeholders(count: usize) -> String {

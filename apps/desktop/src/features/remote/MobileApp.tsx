@@ -66,7 +66,8 @@ export function MobileApp() {
         const response = await fetch('/api/pair', {
           method: 'POST',
           headers: { ...remoteRouteHeaders(location.origin), 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: pairCode, name: deviceName.trim() || 'Phone', clientNonce }),
+          body: JSON.stringify({ code: pairCode, name: deviceName.trim() || 'Phone', clientNonce,
+            ...(pairCode === initialCode && pairing.has('key') ? { linkKey: pairing.get('key') } : {}) }),
           signal: AbortSignal.timeout(15_000),
         });
         const result = await response.json();
@@ -200,12 +201,12 @@ export function MobileApp() {
           )}
         </section>
       )}
-      {client && connection.phase !== 'connected' && (
+      {client && (connection.phase !== 'connected' || connection.routePolicyBlocked) && (
         <div
           role="status"
           className="mx-auto w-full max-w-3xl border-b border-amber-500/20 bg-amber-500/5 p-3 text-sm leading-6"
         >
-          {connection.phase === 'revoked' ? t('remote.revokedHint') : t('remote.reconnectHint')}
+          {connection.phase === 'revoked' ? t('remote.revokedHint') : connection.routePolicyBlocked ? t('remote.routePolicyHint') : t('remote.reconnectHint')}
         </div>
       )}
       {error && (!client || settings) && (

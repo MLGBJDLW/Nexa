@@ -1,4 +1,30 @@
 use super::*;
+use nexa_core::media_generation::settings::{SaveVideoSettings, VideoSettingsView};
+
+#[tauri::command]
+pub async fn get_video_generation_settings_cmd(
+    state: tauri::State<'_, AppState>,
+) -> Result<VideoSettingsView, String> {
+    state
+        .db_executor
+        .read(|db| db.video_generation_settings())
+        .await
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_video_generation_settings_cmd(
+    state: tauri::State<'_, AppState>,
+    input: SaveVideoSettings,
+) -> Result<VideoSettingsView, String> {
+    state
+        .db_executor
+        .write(move |db| db.save_video_generation_settings(input))
+        .await
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())
+}
 
 /// Returns the shared evidence-backed manifest that the renderer must use for
 /// model availability and validation controls. It includes non-selectable

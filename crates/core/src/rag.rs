@@ -170,7 +170,7 @@ pub fn rerank_evidence_cards(cards: &mut [EvidenceCard], query: &str) {
 
         let coverage = term_coverage(&contextual_text, &terms);
         if coverage <= f64::EPSILON {
-            card.score *= 0.62;
+            // A dense or cross-language match can have no literal overlap.
             if is_supporting_summary_card(card) {
                 card.score *= 0.82;
             }
@@ -188,10 +188,7 @@ pub fn rerank_evidence_cards(cards: &mut [EvidenceCard], query: &str) {
             0.0
         };
 
-        card.score = (card.score * (0.86 + coverage * 0.14))
-            + (coverage * 0.08)
-            + phrase_bonus
-            + metadata_bonus;
+        card.score += coverage * 0.08 + phrase_bonus + metadata_bonus;
 
         if is_supporting_summary_card(card) {
             card.score *= 0.82;

@@ -67,17 +67,18 @@ impl AgentStreamForwarder {
         loop {
             if matches!(&pending_delta, Some(PendingStreamDelta::Text(text) | PendingStreamDelta::Thinking(text)) if text.len() >= 32 * 1024)
             {
-                self.flush_pending(&mut stream_emitter, &mut pending_delta);
+                self.flush_pending(&mut stream_emitter, &mut pending_delta)
+                    .await;
             }
             tokio::select! {
                 biased;
                 _ = tick.tick() => {
                     if !self.event_outbox.is_closed_for_submission() {
-                        self.flush_pending(&mut stream_emitter, &mut pending_delta);
+                        self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
                         self.flush_tool_preview_events(
                             &stream_emitter,
                             pending_tool_updates.drain_due(Instant::now()),
-                        );
+                        ).await;
                     }
                 }
                 maybe_event = rx.recv() => {
@@ -89,13 +90,13 @@ impl AgentStreamForwarder {
                                     if code == "provider_connected"
                             ) && !provider_connected_recorded {
                                 provider_connected_recorded = true;
-                                self.record_launch_metric(TurnLaunchStage::ProviderConnectMs);
+                                self.record_launch_metric(TurnLaunchStage::ProviderConnectMs).await;
                             } else if provider_connected_recorded
                                 && !first_sse_byte_recorded
                                 && event_marks_provider_response_byte(&event)
                             {
                                 first_sse_byte_recorded = true;
-                                self.record_launch_metric(TurnLaunchStage::FirstSseByteMs);
+                                self.record_launch_metric(TurnLaunchStage::FirstSseByteMs).await;
                             }
 
                             if provider_connected_recorded
@@ -103,7 +104,7 @@ impl AgentStreamForwarder {
                                 && event_has_visible_token(&event)
                             {
                                 first_visible_token_recorded = true;
-                                self.record_launch_metric(TurnLaunchStage::FirstVisibleTokenMs);
+                                self.record_launch_metric(TurnLaunchStage::FirstVisibleTokenMs).await;
                             }
 
                             match event {
@@ -114,18 +115,18 @@ impl AgentStreamForwarder {
                                     let first_text = !generating_phase_recorded;
                                     if first_text {
                                         generating_phase_recorded = true;
-                                        self.record_progress_phase("generating", "Generating answer");
+                                        self.record_progress_phase("generating", "Generating answer").await;
                                     }
                                     match &mut pending_delta {
                                         Some(PendingStreamDelta::Text(text)) => text.push_str(&delta),
                                         Some(PendingStreamDelta::Thinking(_)) => {
-                                            self.flush_pending(&mut stream_emitter, &mut pending_delta);
+                                            self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
                                             pending_delta = Some(PendingStreamDelta::Text(delta));
                                         }
                                         None => pending_delta = Some(PendingStreamDelta::Text(delta)),
                                     }
                                     if first_text {
-                                        self.flush_pending(&mut stream_emitter, &mut pending_delta);
+                                        self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
                                     }
                                 }
                                 AgentEvent::Thinking { content } => {
@@ -135,20 +136,20 @@ impl AgentStreamForwarder {
                                     let first_thinking = !reasoning_phase_recorded;
                                     if first_thinking {
                                         reasoning_phase_recorded = true;
-                                        self.record_progress_phase("reasoning", "Reasoning");
+                                        self.record_progress_phase("reasoning", "Reasoning").await;
                                     }
                                     match &mut pending_delta {
                                         Some(PendingStreamDelta::Thinking(thinking)) => {
                                             thinking.push_str(&content)
                                         }
                                         Some(PendingStreamDelta::Text(_)) => {
-                                            self.flush_pending(&mut stream_emitter, &mut pending_delta);
+                                            self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
                                             pending_delta = Some(PendingStreamDelta::Thinking(content));
                                         }
                                         None => pending_delta = Some(PendingStreamDelta::Thinking(content)),
                                     }
                                     if first_thinking {
-                                        self.flush_pending(&mut stream_emitter, &mut pending_delta);
+                                        self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
                                     }
                                 }
                                 AgentEvent::ToolCallPreparing { .. }
@@ -164,7 +165,7 @@ impl AgentStreamForwarder {
                                     if self.event_outbox.is_closed_for_submission() {
                                         continue;
                                     }
-                                    self.flush_pending(&mut stream_emitter, &mut pending_delta);
+                                    self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
                                     pending_tool_updates.queue(
                                         AgentEvent::ToolRunUpdated { run },
                                         Instant::now(),
@@ -176,7 +177,7 @@ impl AgentStreamForwarder {
                                     if self.event_outbox.is_closed_for_submission() {
                                         continue;
                                     }
-                                    self.flush_pending(&mut stream_emitter, &mut pending_delta);
+                                    self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
                                     let event = AgentEvent::ToolRunUpdated { run };
                                     let mut run_event = AgentRunEvent::from_agent_event(&event)
                                         .with_context(
@@ -185,10 +186,10 @@ impl AgentStreamForwarder {
                                             Some(0),
                                         );
                                     run_event.persistence = AgentRunEventPersistence::Ephemeral;
-                                    stream_emitter.emit_event(&self.conversation_id, run_event);
+                                    stream_emitter.emit_event(&self.conversation_id, run_event).await;
                                 }
                                 other => {
-                                    self.flush_pending(&mut stream_emitter, &mut pending_delta);
+                                    self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
                                     match &other {
                                         AgentEvent::StreamReset { .. } => {
                                             pending_tool_updates.reset();
@@ -203,7 +204,7 @@ impl AgentStreamForwarder {
                                         _ => self.flush_tool_preview_events(
                                             &stream_emitter,
                                             pending_tool_updates.drain_due(Instant::now()),
-                                        ),
+                                        ).await,
                                     }
                                     let (frontend_event, run_event) =
                                         prepare_agent_run_event_for_frontend(
@@ -220,7 +221,7 @@ impl AgentStreamForwarder {
                                     stream_emitter.emit_event(
                                         &self.conversation_id,
                                         run_event,
-                                    );
+                                    ).await;
                                     if rotates_blocks {
                                         stream_emitter.rotate_blocks();
                                     }
@@ -229,11 +230,11 @@ impl AgentStreamForwarder {
                         }
                         None => {
                             if !self.event_outbox.is_closed_for_submission() {
-                                self.flush_pending(&mut stream_emitter, &mut pending_delta);
+                                self.flush_pending(&mut stream_emitter, &mut pending_delta).await;
                                 self.flush_tool_preview_events(
                                     &stream_emitter,
                                     pending_tool_updates.drain_all(),
-                                );
+                                ).await;
                             }
                             break;
                         }
@@ -244,7 +245,7 @@ impl AgentStreamForwarder {
         }
     }
 
-    fn record_progress_phase(&self, phase: &str, label: &str) {
+    async fn record_progress_phase(&self, phase: &str, label: &str) {
         let payload = serde_json::json!({ "phase": phase });
         record_internal_agent_run_status_event(
             &self.conversation_id,
@@ -255,10 +256,11 @@ impl AgentStreamForwarder {
             label,
             Some("running"),
             Some(&payload),
-        );
+        )
+        .await;
     }
 
-    fn record_launch_metric(&self, stage: TurnLaunchStage) {
+    async fn record_launch_metric(&self, stage: TurnLaunchStage) {
         let elapsed_ms = self
             .launch_started
             .elapsed()
@@ -278,23 +280,26 @@ impl AgentStreamForwarder {
             stage.as_str(),
             None,
             Some(&payload),
-        );
+        )
+        .await;
     }
 
-    fn flush_pending(
+    async fn flush_pending(
         &self,
         stream_emitter: &mut StreamBlockEmitter,
         pending_delta: &mut Option<PendingStreamDelta>,
     ) {
-        stream_emitter.flush_pending(
-            pending_delta,
-            &self.conversation_id,
-            &self.task_run_id,
-            Some(&self.turn_id),
-        );
+        stream_emitter
+            .flush_pending(
+                pending_delta,
+                &self.conversation_id,
+                &self.task_run_id,
+                Some(&self.turn_id),
+            )
+            .await;
     }
 
-    fn flush_tool_preview_events(
+    async fn flush_tool_preview_events(
         &self,
         stream_emitter: &StreamBlockEmitter,
         events: Vec<AgentEvent>,
@@ -303,7 +308,9 @@ impl AgentStreamForwarder {
             let (_, mut run_event) =
                 prepare_agent_run_event_for_frontend(&self.task_run_id, Some(&self.turn_id), event);
             run_event.persistence = AgentRunEventPersistence::Ephemeral;
-            stream_emitter.emit_event(&self.conversation_id, run_event);
+            stream_emitter
+                .emit_event(&self.conversation_id, run_event)
+                .await;
         }
     }
 }

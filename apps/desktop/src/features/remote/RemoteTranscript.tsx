@@ -1,3 +1,4 @@
+import { WindowedRows } from '../../components/WindowedRows';
 import { UserMarkdown } from '../../components/chat/UserMessageText';
 import { memo, useMemo, useState } from 'react';
 import { ArrowDown, CornerDownRight, CircleStop, Volume2, Copy, Check, Pencil, RotateCcw } from 'lucide-react';
@@ -6,7 +7,7 @@ import { useTranslation } from '../../i18n';
 import { stripFollowupBlocks } from '../../lib/followupSuggestions';
 import { remoteButton } from './remoteUi';
 import { RemoteRunTimeline, type RemoteTimelineItem } from './RemoteRunTimeline';
-import { completeReplayText } from './remoteHistory';
+import { completeReplayText, remoteCharacterCount } from './remoteHistory';
 import { MessageImage, type MessageAttachmentSummary, type LoadMessageAttachment } from '../../components/chat/MessageImage';
 
 export interface ChatMessage {
@@ -33,7 +34,7 @@ function RemoteChatMessage({ readWhole, onRetry, onReuse, message, onMore, onSpe
         ? <MessageImage key={attachment.index} messageId={message.id} attachment={attachment} load={loadAttachment} />
         : <span key={attachment.index} className="rounded border border-border p-2 text-xs">{attachment.originalName}</span>,
     )}</div>;
-  const partial = Array.from(message.content).length < message.totalChars;
+  const partial = remoteCharacterCount(message.content) < message.totalChars;
   if (message.steering) return <article data-message-id={message.id} className="remote-steering flex items-start gap-2 rounded-lg border-l-2 border-accent bg-surface-1 px-3 py-2" aria-label={t('chat.steeringMessage')}>
     <CornerDownRight size={16} className="mt-0.5 shrink-0 text-accent" aria-hidden="true"/>
     <div className="min-w-0"><small className="text-accent">{t('chat.steeringLabel')}</small><UserMarkdown text={message.content} />{attachments}
@@ -91,7 +92,7 @@ const RemoteTranscriptTurn = memo(function RemoteTranscriptTurn({ readWhole, onR
     const displayed = replay ? { ...message, content: replay } : message;
     const prompt = onRetry && message.role === 'assistant' && message === turn.visible[turn.visible.length - 1]
       ? turn.visible.find(item => item.id === turn.promptId && item.role === 'user') : undefined;
-    const retry = onRetry && prompt && !prompt.attachments?.length && Array.from(prompt.content).length === prompt.totalChars
+    const retry = onRetry && prompt && !prompt.attachments?.length && remoteCharacterCount(prompt.content) === prompt.totalChars
       ? () => onRetry(prompt.content) : undefined;
     return <RemoteChatMessage readWhole={readWhole} onRetry={retry} onReuse={onReuse} key={message.id} message={displayed} onMore={() => more(message)}
       loadAttachment={loadAttachment}
@@ -134,7 +135,7 @@ export const RemoteTranscript = memo(function RemoteTranscript({ readWhole, onRe
         const length = channel === 'thinking' ? message.thinkingTotalChars : message.totalChars;
         turn.activity.push({ id: message.id + ':' + channel, sequence: message.sortOrder,
           kind: channel === 'thinking' ? 'thinking' : 'answer', text, totalChars: length,
-          onMore: length && [...text].length < length ? () => more(message, channel) : undefined });
+          onMore: length && remoteCharacterCount(text) < length ? () => more(message, channel) : undefined });
       }
       for (const call of message.toolCalls ?? []) {
         turn.activity.push({ id: 'tool:' + call.id, sequence: message.sortOrder, kind: 'tool',
@@ -154,10 +155,12 @@ export const RemoteTranscript = memo(function RemoteTranscript({ readWhole, onRe
   if (!liveTurn && !runUserId && !lastTurn?.visible.some(message => message.role === 'assistant')) liveTurn = lastTurn;
   if (!liveTurn && timeline.length) liveTurn = LIVE_TURN;
   const displayedTurns = liveTurn === LIVE_TURN ? [...turns, LIVE_TURN] : turns;
-  return <>{displayedTurns.map(item => {
+  const anchorIndex = focusMessageId ? displayedTurns.findIndex(turn => turn.visible.some(message => message.id === focusMessageId))
+    : liveTurn ? displayedTurns.indexOf(liveTurn) : undefined;
+  return <WindowedRows rows={displayedTurns} rowKey={item => item.key} estimate={240} gap={16} pinnedIndex={anchorIndex}>{item => {
     const live = item === liveTurn;
     return <RemoteTranscriptTurn readWhole={readWhole} onRetry={item === lastTurn && !running ? onRetry : undefined} onReuse={onReuse} key={item.key} turn={item} timeline={live ? timeline : EMPTY_TIMELINE}
       runId={live ? runId : null} running={live && running} finalMessageId={finalMessageId}
       more={more} speak={speak} speakingId={speakingId} answerRef={answerRef} loadAttachment={loadAttachment}/>;
-  })}</>;
+  }}</WindowedRows>;
 });

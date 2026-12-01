@@ -269,7 +269,9 @@ jobs:
       - name: Build pinned Open XML SDK validator
         run: |
           dotnet restore tools/openxml-validator/Nexa.OpenXml.Validator.csproj --locked-mode
-          dotnet publish tools/openxml-validator/Nexa.OpenXml.Validator.csproj -c Release --no-restore
+          dotnet publish tools/openxml-validator/Nexa.OpenXml.Validator.csproj \
+            -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true \
+            -o "$RUNNER_TEMP/nexa-openxml-validator"
 
       - name: Install Office smoke dependencies
         uses: ./.github/actions/install-ubuntu-packages
@@ -283,7 +285,7 @@ jobs:
 
       - name: Office artifact runtime smoke
         env:
-          NEXA_OPENXML_VALIDATOR: ${{ github.workspace }}/tools/openxml-validator/bin/Release/net8.0/publish/Nexa.OpenXml.Validator.dll
+          NEXA_OPENXML_VALIDATOR: ${{ runner.temp }}/nexa-openxml-validator/Nexa.OpenXml.Validator
         run: |
           command -v soffice
           command -v pdftoppm

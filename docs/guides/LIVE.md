@@ -49,6 +49,12 @@ existing segmented-file path; their final-only delivery is shown in Settings.
 
 ## Start a Live session
 
+For a voice call, open **Settings → Providers → Duplex voice models** on the desktop,
+or **Duplex voice models** on the Live page of a paired phone. Choose the provider,
+saved connection, and model. **Use saved API key** prepares the call on that connection.
+If a connection is missing, **Add an API key** opens the provider form on the desktop.
+Choose **Start Live** when you are ready to speak. You can interrupt a spoken reply.
+
 1. Open Live on the desktop or a [paired phone](remote-access.md).
 2. Select an available connection and input mode. Enable only the inputs needed
    for the observation.
@@ -70,15 +76,25 @@ enable microphone capture.
 
 | Mode | Execution and requirements |
 | --- | --- |
-| Native realtime | Nexa adapters for OpenAI Realtime, Gemini Live, and Qwen Omni Realtime; the exact endpoint must support the protocol |
+| Native realtime | OpenAI Live and Realtime, Gemini Live, and Qwen Omni or Qwen Audio Realtime on a supported provider endpoint |
 | Vision plus transcription | A configured API vision model observes selected frames and streaming transcription supplies speech text |
 | Summary/handoff | The observation and final summary models can be selected separately; a subscription agent can receive the record through Continue in Chat |
 
-Qwen native realtime requires the workspace's supported realtime WebSocket
-endpoint. Private compatible URLs are not assigned a public protocol solely
-because their model names resemble a known family. Subscription login remains
-on its [subscription execution path](SUBSCRIPTION_AGENTS.md); it is not a native
-Live API credential.
+The voice model picker uses the saved connection's API key and endpoint to
+identify compatible models. Account access is checked by the provider when
+the session opens. Desktop and paired phones use the same server-side connection.
+Subscription-agent logins use their own [execution path](SUBSCRIPTION_AGENTS.md).
+
+GPT-Live-1.1 and GPT-Live-1 listen while speaking over an audio-only primary
+WebSocket. The microphone keeps sending PCM during playback. OpenAI Realtime
+and Gemini Live also accept visual context. [OpenAI Live WebSocket](https://developers.openai.com/api/reference/resources/live/primary-websocket)
+and [Gemini Live API](https://ai.google.dev/gemini-api/docs/live).
+
+Qwen Audio 3.1 and 3.0 support voice conversation. Qwen Omni also accepts
+camera or screen frames. Qwen3.8 Omni requires a Beijing or Singapore
+workspace-specific connection. Earlier Omni models and Qwen Audio can also
+use the corresponding regional DashScope endpoint. [Qwen Omni WebSocket](https://www.alibabacloud.com/help/en/model-studio/omni-realtime-websocket-access)
+and [Qwen Audio WebSocket](https://www.alibabacloud.com/help/en/model-studio/audio-realtime-websocket-access).
 
 ## Runtime contract
 

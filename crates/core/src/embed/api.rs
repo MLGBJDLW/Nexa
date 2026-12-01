@@ -11,6 +11,35 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
+fn shared_http_client() -> Result<reqwest::blocking::Client, CoreError> {
+    // Authorization belongs to each request. The uncredentialed transport can
+    // reuse TCP/TLS connections across model changes and simultaneous queries.
+    static CLIENT: std::sync::Mutex<Option<(u64, reqwest::blocking::Client)>> =
+        std::sync::Mutex::new(None);
+    let mut cached = CLIENT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let proxy = crate::llm::transport::proxy_settings_fingerprint();
+    if let Some((_, client)) = cached
+        .as_ref()
+        .filter(|(fingerprint, _)| *fingerprint == proxy)
+    {
+        return Ok(client.clone());
+    }
+    let client = std::thread::Builder::new()
+        .name("nexa-embedding-http".into())
+        .spawn(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(60))
+                .build()
+        })?
+        .join()
+        .map_err(|_| CoreError::Embedding("HTTP client initialization stopped".into()))?
+        .map_err(|error| CoreError::Embedding(format!("HTTP client init: {error}")))?;
+    *cached = Some((proxy, client.clone()));
+    Ok(client)
+}
+
 fn retrieval_task_profile(base_url: &str, model: &str) -> &'static str {
     if base_url.trim_end_matches('/') == "http://localhost:11434/v1"
         && matches!(model, "embeddinggemma" | "embeddinggemma:latest")
@@ -47,7 +76,6 @@ fn retrieval_task_profile(base_url: &str, model: &str) -> &'static str {
 }
 
 pub struct ApiEmbedder {
-    client: reqwest::blocking::Client,
     api_key: String,
     base_url: String,
     model: String,
@@ -205,12 +233,7 @@ impl ApiEmbedder {
         // Query/document task semantics are versioned together. Credentials are
         // excluded; endpoints and dimensions are not interchangeable vector spaces.
         let space_id = Self::space_identity(&base_url, &model, dimensions, style);
-        let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(60))
-            .build()
-            .map_err(|error| CoreError::Embedding(format!("HTTP client init: {error}")))?;
         Ok(Self {
-            client,
             api_key,
             base_url,
             model,
@@ -388,7 +411,7 @@ impl ApiEmbedder {
 
     fn call_api(&self, texts: &[&str], query: bool) -> Result<Vec<Vec<f32>>, ApiFailure> {
         let (url, body) = self.request(texts, query);
-        let mut request = self.client.post(url).json(&body);
+        let mut request = shared_http_client()?.post(url).json(&body);
         if !self.api_key.trim().is_empty() {
             request = if self.style == EmbeddingApiStyle::Gemini {
                 request.header("x-goog-api-key", &self.api_key)
@@ -516,6 +539,48 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
+
+    #[test]
+    fn running_embedder_tracks_proxy_replacement() {
+        // Isolate the process environment from simultaneous provider tests.
+        const FIXTURE: &str = "NEXA_EMBEDDING_PROXY_TEST";
+        if std::env::var_os(FIXTURE).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "embed::api::tests::running_embedder_tracks_proxy_replacement",
+                ])
+                .env(FIXTURE, "1")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+            return;
+        }
+        for key in [
+            "REQUEST_METHOD",
+            "NO_PROXY",
+            "no_proxy",
+            "all_proxy",
+            "ALL_PROXY",
+        ] {
+            std::env::remove_var(key);
+        }
+        let embedder = client("http://nexa-proxy-test.invalid/v1", "fixture", 1);
+        for value in [1, 2] {
+            let (proxy, peer) = server(vec![json!({"data":[{"index":0,"embedding":[value]}]})]);
+            std::env::set_var("http_proxy", &proxy);
+            std::env::set_var("HTTP_PROXY", &proxy);
+            assert_eq!(embedder.embed_query("sample").unwrap(), [value as f32]);
+            let requests = peer.join().unwrap();
+            assert!(requests[0]
+                .0
+                .contains("http://nexa-proxy-test.invalid/v1/embeddings"));
+        }
+    }
 
     #[test]
     fn router_retrieval_semantics_and_numeric_transport_are_endpoint_scoped() {

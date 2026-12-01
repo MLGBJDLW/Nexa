@@ -146,15 +146,20 @@ impl Database {
             }
             write_app_config(&transaction, &app)?;
         }
-        if let Some(config) = patch.embedding {
+        if let Some(config) = &patch.embedding {
             valid(
                 config.connection_id.as_deref(),
                 &config.api_key,
-                matches_embedding(&source, &config),
+                matches_embedding(&source, config),
             )?;
-            write_embedder_config(&transaction, &config)?;
+            write_embedder_config(&transaction, config)?;
         }
         transaction.commit()?;
+        drop(conn);
+        #[cfg(feature = "local-embeddings")]
+        if let Some(config) = &patch.embedding {
+            crate::embed::release_unused_local_runtime(config);
+        }
         Ok(())
     }
 }

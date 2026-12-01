@@ -987,6 +987,8 @@ pub struct BrowserChildWebview {
     pub approved_agent_urls: Arc<Mutex<HashSet<String>>>,
     pub trusted_input_guard: BrowserTrustedInputGuard,
     pub(super) dialogs: Arc<super::dialogs::DialogPolicy>,
+    #[cfg(windows)]
+    pub(super) dialog_registration: super::dialogs::DialogRegistration,
     pub(super) downloads: Arc<super::downloads::DownloadGate>,
 }
 
@@ -1119,17 +1121,17 @@ pub async fn create_child_webview(
     let dialogs = Arc::new(super::dialogs::DialogPolicy::default());
     let downloads = Arc::new(super::downloads::DownloadGate::default());
     #[cfg(windows)]
-    {
+    let dialog_registration = {
         let state = state.clone();
         let session_id = session_id.to_string();
         let tab_id = tab_id.to_string();
-        if let Err(error) = super::dialogs::install(&webview, dialogs.clone(), agent_restricted.clone(), move |dialog| {
+        match super::dialogs::install(&webview, dialogs.clone(), agent_restricted.clone(), move |dialog| {
             state.emit("scriptDialog", serde_json::json!({ "sessionId": session_id, "tabId": tab_id, "dialog": dialog }));
         }).await {
-            let _ = webview.close();
-            return Err(error);
+            Ok(registration) => registration,
+            Err(error) => { let _ = webview.close(); return Err(error); }
         }
-    }
+    };
     #[cfg(windows)]
     {
         let state = state.clone();
@@ -1154,6 +1156,8 @@ pub async fn create_child_webview(
         webview,
         approved_agent_urls,
         trusted_input_guard,
+        #[cfg(windows)]
+        dialog_registration,
         dialogs,
         downloads,
     })

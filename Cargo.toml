@@ -3,7 +3,9 @@ resolver = "2"
 members = [
     "crates/core",
     "crates/model-catalog",
+    "crates/desktop-command",
     "crates/agent-eval",
+    "crates/agent-runtime",
     "crates/remote",
     "apps/desktop/src-tauri",
 ]

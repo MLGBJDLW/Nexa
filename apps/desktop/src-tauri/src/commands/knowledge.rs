@@ -1,18 +1,24 @@
 use super::*;
 
 #[tauri::command]
-pub fn export_agent_task_trajectory_cmd(
+pub async fn export_agent_task_trajectory_cmd(
     state: tauri::State<'_, AppState>,
     run_id: String,
     redaction_profile: Option<nexa_core::trajectory::TrajectoryRedactionProfile>,
 ) -> Result<nexa_core::trajectory::Trajectory, String> {
-    nexa_core::trajectory::export_agent_task_run_trajectory(
-        state.db.as_ref(),
-        &run_id,
-        redaction_profile
-            .unwrap_or(nexa_core::trajectory::TrajectoryRedactionProfile::FullLocalPrivate),
-    )
-    .map_err(|e| e.to_string())
+    state
+        .db_executor
+        .read(move |db| {
+            nexa_core::trajectory::export_agent_task_run_trajectory(
+                db,
+                &run_id,
+                redaction_profile
+                    .unwrap_or(nexa_core::trajectory::TrajectoryRedactionProfile::FullLocalPrivate),
+            )
+        })
+        .await
+        .map(|result| result.value)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -212,27 +218,34 @@ pub async fn compile_pending_documents_cmd(
 }
 
 #[tauri::command]
-pub fn get_compile_stats_cmd(
+pub async fn get_compile_stats_cmd(
     state: tauri::State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
-    let stats = state.db.get_compile_stats().map_err(|e| e.to_string())?;
+    let stats = state
+        .db_executor
+        .read(|db| db.get_compile_stats())
+        .await
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())?;
     serde_json::to_value(&stats).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn get_knowledge_map_cmd(
+pub async fn get_knowledge_map_cmd(
     state: tauri::State<'_, AppState>,
     limit: Option<usize>,
 ) -> Result<serde_json::Value, String> {
     let map = state
-        .db
-        .get_knowledge_map(limit.unwrap_or(50))
+        .db_executor
+        .read(move |db| db.get_knowledge_map(limit.unwrap_or(50)))
+        .await
+        .map(|r| r.value)
         .map_err(|e| e.to_string())?;
     serde_json::to_value(&map).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn get_knowledge_graph_cmd(
+pub async fn get_knowledge_graph_cmd(
     state: tauri::State<'_, AppState>,
     limit: Option<usize>,
     source_id: Option<String>,
@@ -242,16 +255,20 @@ pub fn get_knowledge_graph_cmd(
     min_strength: Option<f64>,
 ) -> Result<serde_json::Value, String> {
     let graph = state
-        .db
-        .get_knowledge_graph(nexa_core::knowledge_graph::KnowledgeGraphQuery {
-            limit: limit.unwrap_or(80),
-            source_id: source_id.filter(|value| !value.trim().is_empty()),
-            source_ids: Vec::new(),
-            path_prefix: path_prefix.filter(|value| !value.trim().is_empty()),
-            entity_types: entity_types.unwrap_or_default(),
-            relation_types: relation_types.unwrap_or_default(),
-            min_strength,
+        .db_executor
+        .read(move |db| {
+            db.get_knowledge_graph(nexa_core::knowledge_graph::KnowledgeGraphQuery {
+                limit: limit.unwrap_or(80),
+                source_id: source_id.filter(|value| !value.trim().is_empty()),
+                source_ids: Vec::new(),
+                path_prefix: path_prefix.filter(|value| !value.trim().is_empty()),
+                entity_types: entity_types.unwrap_or_default(),
+                relation_types: relation_types.unwrap_or_default(),
+                min_strength,
+            })
         })
+        .await
+        .map(|r| r.value)
         .map_err(|e| e.to_string())?;
     serde_json::to_value(&graph).map_err(|e| e.to_string())
 }

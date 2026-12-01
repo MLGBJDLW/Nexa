@@ -3,14 +3,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useVoiceRecorder } from '../voice/useVoiceRecorder';
 import { LiveAudioQueue } from './liveAudioQueue';
 import { LivePlayback } from './livePlayback';
-import { openScreenCapture, type ScreenCapture } from '../../lib/screenCapture';
+import { captureNativeJpeg, openScreenCapture, type ScreenCapture } from '../../lib/screenCapture';
 import { applyLiveEvent, liveEnded, type LiveSnapshot, type LiveTransport, type PlaybackPosition, type StartLiveRequest } from './liveTransport';
 
 export type LiveVideoSource = 'none' | 'camera' | 'screen' | `monitor:${string}` | `window:${string}`;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+const frameByteLimit = 190 * 1024;
+const nativeFrameEdgeLimit = 1280;
 
-async function captureFrame(video: HTMLVideoElement): Promise<string | null> {
-  const blob = await captureVideoFrame(video, 960, 190 * 1024, [0.65, 0.4, 0.2]);
+async function captureFrame(video: HTMLVideoElement | HTMLImageElement): Promise<string | null> {
+  const blob = await captureVideoFrame(video, 960, frameByteLimit, [0.65, 0.4, 0.2]);
   if (!blob) return null;
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -25,6 +27,7 @@ export function useLiveSession(transport: LiveTransport) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<MediaStream | null>(null);
+  const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [playbackOverrun, setPlaybackOverrun] = useState(false);
@@ -56,7 +59,7 @@ export function useLiveSession(transport: LiveTransport) {
     media.current?.getTracks().forEach(track => { track.onended = null; track.stop(); }); media.current = null;
     screenCapture.current?.stop(); screenCapture.current = null;
     if (video.current) { video.current.srcObject = null; video.current = null; }
-    if (mounted.current) setPreview(null);
+    if (mounted.current) { setPreview(null); setPreviewImage(null); }
   }, []);
   const stop = useCallback(async () => {
     generation.current++; clearCapture();
@@ -148,6 +151,21 @@ export function useLiveSession(transport: LiveTransport) {
     starting.current = true;
     const mine = ++generation.current;
     setBusy(true); setError(''); setSnapshot(null); setPlaybackOverrun(false);
+    const nativeSource = source !== 'none' && source !== 'camera' && source !== 'screen' ? source : null;
+    const readNative = async () => {
+      if (!nativeSource) return null;
+      const jpeg = await captureNativeJpeg(nativeSource);
+      if (mine !== generation.current) return null;
+      const url = `data:image/jpeg;base64,${jpeg}`;
+      setPreviewImage(url);
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      if (mine !== generation.current) return null;
+      if (Math.max(image.naturalWidth, image.naturalHeight) <= nativeFrameEdgeLimit &&
+          jpeg.length <= Math.floor(frameByteLimit / 3) * 4) return jpeg;
+      return captureFrame(image);
+    };
     let pendingMedia: MediaStream | null = null;
     let pendingScreen: ScreenCapture | null = null;
     try {
@@ -163,8 +181,11 @@ export function useLiveSession(transport: LiveTransport) {
         void outputReady.catch(() => {});
       }
       // Display capture must be requested within the original click's activation.
-      if (source === 'screen' || source.startsWith('monitor:') || source.startsWith('window:')) {
-        pendingScreen = await openScreenCapture(source.startsWith('monitor:') ? source.slice(8) : undefined, source.startsWith('window:') ? source.slice(7) : undefined);
+      if (nativeSource) {
+        const jpeg = await captureNativeJpeg(nativeSource);
+        if (generation.current === mine) setPreviewImage(`data:image/jpeg;base64,${jpeg}`);
+      } else if (source === 'screen') {
+        pendingScreen = await openScreenCapture();
         pendingMedia = pendingScreen.stream;
       } else if (source === 'camera') {
         pendingMedia = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 960 }, facingMode: { ideal: 'environment' } }, audio: false });
@@ -198,16 +219,22 @@ export function useLiveSession(transport: LiveTransport) {
         });
       }
       if (generation.current !== mine) return;
-      if (pendingMedia) {
+      let sample: (() => Promise<string | null>) | undefined;
+      if (nativeSource) {
+        sample = readNative;
+      } else if (pendingMedia) {
         const element = document.createElement('video'); element.muted = true; element.playsInline = true; element.srcObject = pendingMedia;
         video.current = element; await element.play();
         if (generation.current !== mine) return;
         for (const track of pendingMedia.getTracks()) track.onended = () => { void stop(); };
+        sample = () => captureFrame(element);
+      }
+      if (sample) {
         let sending = false;
         timer.current = setInterval(() => {
-          if (sending || generation.current !== mine || !connected.current) return;
+          if (!sample || sending || generation.current !== mine || !connected.current) return;
           sending = true;
-          void captureFrame(element).then(data => {
+          void sample().then(data => {
             if (data && generation.current === mine) return transport.frame(opened.id, 'image/jpeg', data);
           }).catch(err => { if (generation.current === mine) fail(err); }).finally(() => { sending = false; });
         }, Math.max(1, request.intervalSeconds) * 1000);
@@ -217,5 +244,5 @@ export function useLiveSession(transport: LiveTransport) {
       if (mounted.current) setBusy(false);
     } catch (err) { pendingScreen?.stop(); pendingMedia?.getTracks().forEach(track => track.stop()); if (generation.current === mine) fail(err); }
   }, [transport, fail, stop]);
-  return { snapshot, setSnapshot, busy, error, setError, preview, start, stop, reconnecting, speaking, playbackOverrun, active: busy || Boolean(snapshot && !liveEnded(snapshot.phase)) };
+  return { snapshot, setSnapshot, busy, error, setError, preview, previewImage, start, stop, reconnecting, speaking, playbackOverrun, active: busy || Boolean(snapshot && !liveEnded(snapshot.phase)) };
 }

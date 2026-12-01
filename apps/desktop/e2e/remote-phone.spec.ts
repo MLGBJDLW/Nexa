@@ -1,4 +1,5 @@
 import { expectDraft } from './draft-editor';
+import { draftFileBytes } from './draft-attachment-files';
 import { selectControl } from './select-control';
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 import { readFileSync } from 'node:fs';
@@ -19,6 +20,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
   let away = true;
   let socket: WebSocketRoute | null = null;
   let pairCount = 0;
+  const ticketOrigins: string[] = [];
   let audio = 0;
   let frames = 0;
   let starts = 0;
@@ -65,6 +67,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
     ],
     reconnectGraceSeconds: 30,
   };
+  let nextReadyRoutes: typeof manifest.endpoints | undefined;
   let screenSession: string | null = null;
   const live = {
     id: "live-1",
@@ -123,6 +126,10 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       if (url.hostname === "nexa-away.test" && publicProbeDelayMs)
         await new Promise((resolve) => setTimeout(resolve, publicProbeDelayMs));
       result = { serverId: "desktop-1" };
+    } else if (url.pathname === '/api/socket-ticket') {
+      expect(request.headers().authorization).toBe(`Bearer ${'a'.repeat(64)}`);
+      ticketOrigins.push(url.origin);
+      result = {ticket:'b'.repeat(32)};
     } else if (url.pathname === "/api/pair") {
       pairCount++;
       result = {
@@ -378,14 +385,18 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
         return;
       }
       const input = JSON.parse(String(message));
-      if (input.token)
+      if (input.token) {
+        if (nextReadyRoutes) {
+          manifest.endpoints = nextReadyRoutes;
+          nextReadyRoutes = undefined;
+        }
         ws.send(
           JSON.stringify({
             event: "connection:ready",
             payload: { device: { id: "phone-1" }, manifest },
           }),
         );
-      else if (input.method === "live.audio" || input.method === 'voice.audio') {
+      } else if (input.method === "live.audio" || input.method === 'voice.audio') {
         audio++;
         const bytes = Buffer.from(input.params.data, "base64").length;
         // Dictation flushes a final partial PCM packet before voice.finish.
@@ -428,6 +439,12 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
     pendingConnections: () => connectionReplies.length,
     releaseConnections: () => { deferConnections = false; connectionReplies.splice(0).forEach(resolve => resolve()); },
     backupRoute: () => { manifest.endpoints.push({url:'https://nexa-backup.test',kind:'tunnel'}); },
+    routes: (endpoints: typeof manifest.endpoints) => {
+      manifest.endpoints = endpoints;
+      socket?.send(JSON.stringify({event:'connection:manifest', payload:manifest}));
+    },
+    rotateDuringHandshake: (endpoints: typeof manifest.endpoints) => { nextReadyRoutes = endpoints; },
+    enableTickets: () => { manifest.capabilities.push('socket-ticket-v1'); return ticketOrigins; },
     audioDelay: (delay: number) => { audioAckDelayMs = delay; },
     skipEphemeral: () => { eventSequence++; },
     finishRun: (text: string, deliver = false) => {
@@ -666,6 +683,82 @@ test('automatic route selection reaches a fast backup without waiting for a stal
   await expect(page.getByRole('button',{name:'Public connection',exact:true})).toBeVisible();
 });
 
+test('a paired phone refreshes its document policy once when the public route rotates', async ({ page, baseURL }) => {
+  const app = await fixture(page);
+  const home = new URL(baseURL!).origin;
+  const tickets = app.enableTickets();
+  const original = 'https://nexa-away.test';
+  const initialLan = 'https://nexa-lan.test';
+  const replacement = 'https://nexa-backup.test';
+  const routes = (url: string) => [{url, kind:'tunnel'}, {url:home, kind:'ssh'}];
+  const policy = (url: string) => `connect-src 'self' ${url} ${url.replace(/^http/, 'ws')} ${home.replace(/^http/, 'ws')}`;
+  let routeOrigin = original;
+  let staleDocument: string | null = null;
+  let documents = 0;
+  let currentHostAvailable = true;
+  let healthIdentity = 'desktop-1';
+  let checks = 0;
+  const violations: string[] = [];
+  await page.exposeFunction('recordRoutePolicyViolation', (uri: string) => violations.push(uri));
+  await page.addInitScript(() => document.addEventListener('securitypolicyviolation', event => {
+    if (event.effectiveDirective === 'connect-src') void (window as any).recordRoutePolicyViolation(event.blockedURI);
+  }));
+  await page.route('**/phone.html', async route => {
+    documents++;
+    const response = await route.fetch();
+    const documentPolicy = policy(staleDocument ?? routeOrigin) + (documents === 1 ? ` ${initialLan} ${initialLan.replace(/^http/, 'ws')}` : '');
+    await route.fulfill({response, headers: {...response.headers(), 'content-security-policy':documentPolicy}});
+  });
+  await page.route(`${home}/api/health`, route => {
+    checks++;
+    return currentHostAvailable
+      ? route.fulfill({json:{serverId:healthIdentity}, headers:{'content-security-policy':policy(routeOrigin)}})
+      : route.abort('internetdisconnected');
+  });
+  app.routes([{url:initialLan, kind:'lan'}]);
+  app.rotateDuringHandshake(routes(original));
+  await page.goto('/phone.html#pair=123456&server=desktop-1');
+  await expect.poll(() => app.connectedUrl()).toBe(`${original.replace(/^http/, 'ws')}/api/events`);
+  expect(tickets).toContain(initialLan);
+  currentHostAvailable = false;
+  routeOrigin = replacement;
+  app.routes(routes(replacement));
+  await expect.poll(() => violations.some(uri => uri.startsWith(replacement))).toBe(true);
+  await expect(page.getByText(/scan the current QR code/i)).toBeVisible();
+  expect(documents).toBe(1);
+  currentHostAvailable = true;
+  healthIdentity = 'different-desktop';
+  const before = checks;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(() => checks).toBeGreaterThan(before);
+  expect(documents).toBe(1);
+  healthIdentity = 'desktop-1';
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(() => app.connectedUrl()).toBe(`${replacement.replace(/^http/, 'ws')}/api/events`);
+  expect(documents).toBe(2);
+  expect(app.counts().pairCount).toBe(1);
+  expect(tickets).toContain(replacement);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('nexa.remote.paired')!).device.id)).toBe('phone-1');
+  await page.evaluate(url => fetch(url + '/api/health').catch(() => {}), original);
+  await expect.poll(() => violations.some(uri => uri.startsWith(original))).toBe(true);
+  const foreign = 'https://unregistered.test';
+  await page.evaluate(url => fetch(url + '/api/health').catch(() => {}), foreign);
+  await expect.poll(() => violations.some(uri => uri.startsWith(foreign))).toBe(true);
+
+  // A stale HTML cache can keep serving its old policy after the health response updates.
+  // Allow one navigation for this new manifest and keep the page usable for recovery.
+  staleDocument = replacement;
+  routeOrigin = 'https://nexa-next.test';
+  app.routes(routes(routeOrigin));
+  await expect.poll(() => documents).toBe(3);
+  await expect.poll(() => violations.filter(uri => uri.startsWith(routeOrigin)).length).toBeGreaterThan(1);
+  const attempts = violations.length;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(() => violations.length).toBeGreaterThan(attempts);
+  expect(documents).toBe(3);
+  expect(app.counts().pairCount).toBe(1);
+});
+
 test('phone catches a missed completion without sending another message', async ({ page }) => {
   const app = await fixture(page);
   await page.goto('/phone.html#pair=123456&server=desktop-1');
@@ -839,6 +932,7 @@ test('phone sends attachments and execution choices with an idempotent retry', a
   await page.goto('/phone.html#pair=123456&server=desktop-1');
   await page.getByLabel('Attach files', {exact:true}).setInputFiles({ name:'brief.txt', mimeType:'text/plain', buffer:Buffer.from('Review the product brief') });
   await expect(page.getByText('brief.txt', {exact:true})).toBeVisible();
+  await expect.poll(async () => (await draftFileBytes(page))[0]?.size).toBe(Buffer.byteLength('Review the product brief') + 28);
   await selectControl(page.getByLabel('Execution mode', {exact:true}), 'plan');
   await page.getByLabel('Nexus', {exact:true}).check();
   app.uncertain();
@@ -848,6 +942,7 @@ test('phone sends attachments and execution choices with an idempotent retry', a
   expect(requests[0]).toEqual(requests[1]);
   expect(requests[0]).toMatchObject({ executionMode:'plan', powerMode:'nexus', attachments:[{originalName:'brief.txt',base64Data:Buffer.from('Review the product brief').toString('base64')}] });
   await expect(page.getByText('brief.txt', {exact:true})).toHaveCount(0);
+  await expect.poll(() => draftFileBytes(page)).toHaveLength(0);
 });
 
 test('native phone policy permits data media and file reads without allowing remote scripts', async ({ page }) => {

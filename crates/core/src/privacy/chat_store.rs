@@ -3,7 +3,7 @@
 use crate::error::CoreError;
 use rusqlite::Connection;
 
-const POLICY: &str = "(SELECT nexa_chat_privacy_policy_v1(p.value,s.revision) FROM privacy_config p CROSS JOIN privacy_chat_state s WHERE p.key='privacy_config' AND s.id=1)";
+pub(super) const POLICY: &str = "(SELECT nexa_chat_privacy_policy_v1(p.value,s.revision) FROM privacy_config p CROSS JOIN privacy_chat_state s WHERE p.key='privacy_config' AND s.id=1)";
 
 struct Projection {
     name: &'static str,
@@ -67,19 +67,20 @@ fn assignments(projection: &Projection, row: &str, update: bool, snapshots: bool
             let retained = if update && packed { format!("OLD.{column}") } else { format!("{row}{column}") };
             let preview = if snapshots {
                 match (projection.table, *column) {
-                    ("agent_task_runs", "artifacts_json") => Some(("artifacts_preview_json", "nexa_task_artifacts_preview_v1")),
-                    ("agent_subtask_runs", "output_json") => Some(("output_preview_json", "nexa_subtask_output_preview_v1")),
+                    ("conversation_turns", "trace_json") => Some(("display_trace_flags", include_str!("turn_trace_flags.sql"))),
+                    ("agent_task_runs", "artifacts_json") => Some(("artifacts_preview_json", "nexa_task_artifacts_preview_v1(snapshot.json)")),
+                    ("agent_subtask_runs", "output_json") => Some(("output_preview_json", "nexa_subtask_output_preview_v1(snapshot.json)")),
                     _ => None,
                 }
             } else { None };
-            if let Some((preview_column, preview_function)) = preview {
+            if let Some((preview_column, preview_expression)) = preview {
                 // Materialize the privacy projection once. Non-idempotent rules
                 // must not be applied again to derive the presentation copy.
                 // An unrelated status update preserves both snapshot and preview
                 // without inflating, parsing, or recompressing the old payload.
                 let stored = if packed { "nexa_snapshot_pack_v1(snapshot.json)" } else { "snapshot.json" };
                 let retained_preview = if update && packed { format!("OLD.{preview_column}") } else { format!("{row}{preview_column}") };
-                format!("({column},{preview_column})=(WITH snapshot AS MATERIALIZED (SELECT CASE WHEN {unchanged} THEN NULL ELSE {safe} END AS json) SELECT CASE WHEN {unchanged} THEN {retained} ELSE {stored} END, CASE WHEN {unchanged} THEN {retained_preview} ELSE {preview_function}(snapshot.json) END FROM snapshot)")
+                format!("({column},{preview_column})=(WITH snapshot AS MATERIALIZED (SELECT CASE WHEN {unchanged} THEN NULL ELSE {safe} END AS json) SELECT CASE WHEN {unchanged} THEN {retained} ELSE {stored} END, CASE WHEN {unchanged} THEN {retained_preview} ELSE {preview_expression} END FROM snapshot)")
             } else {
                 let stored = if packed { format!("nexa_snapshot_pack_v1({safe})") } else { safe };
                 format!("{column}=CASE WHEN {unchanged} THEN {retained} ELSE {stored} END")
@@ -129,7 +130,7 @@ fn ledger_assignments(row: &str) -> String {
         fields.collect::<Vec<_>>().join(",")
     );
     let safe = format!("nexa_chat_privacy_v1({POLICY},'json',{envelope},NULL)");
-    [
+    let projected_fields = [
         ("visible_content", "visibleContent"),
         ("provider_items_json", "providerItems"),
         ("replay_payload_json", "replayPayload"),
@@ -137,11 +138,14 @@ fn ledger_assignments(row: &str) -> String {
         ("capture_status", "captureStatus"),
         ("raw_response_digest", "rawResponseDigest"),
         ("privacy_fingerprint", "privacyFingerprint"),
-    ]
-    .iter()
-    .map(|(column, key)| format!("{column}=json_extract({safe},'$.{key}')"))
-    .collect::<Vec<_>>()
-    .join(",")
+    ];
+    let columns = projected_fields.map(|(column, _)| column).join(",");
+    let values = projected_fields
+        .map(|(_, key)| format!("json_extract(envelope.json,'$.{key}')"))
+        .join(",");
+    // Project the entire provider envelope once so each derived field observes
+    // the same privacy pass, even when it contains large native tool payloads.
+    format!("({columns})=(WITH envelope AS MATERIALIZED (SELECT {safe} AS json) SELECT {values} FROM envelope)")
 }
 
 fn install_trigger(
@@ -250,16 +254,11 @@ pub(crate) fn install_turn_trace_projection(
     Ok(())
 }
 
-pub(crate) fn install(conn: &Connection, is_upgrade: bool) -> Result<(), CoreError> {
-    // The UI/runtime treats an absent row as enabled defaults. Persist that
-    // same default before installing SQL guards; NULL must not disable them.
-    conn.execute(
-        "INSERT OR IGNORE INTO privacy_config(key,value) VALUES ('privacy_config',?1)",
-        [serde_json::to_string(&super::PrivacyConfig::default())?],
+pub(crate) fn install_ledger_projection(conn: &Connection) -> Result<(), CoreError> {
+    conn.execute_batch(
+        "DROP TRIGGER IF EXISTS privacy_chat_provider_ledger_INSERT;
+        DROP TRIGGER IF EXISTS privacy_chat_provider_ledger_UPDATE;",
     )?;
-    for projection in PROJECTIONS {
-        install_projection(conn, projection)?;
-    }
     for event in ["INSERT", "UPDATE"] {
         install_trigger(
             conn,
@@ -271,6 +270,20 @@ pub(crate) fn install(conn: &Connection, is_upgrade: bool) -> Result<(), CoreErr
             &ledger_assignments("NEW."),
         )?;
     }
+    Ok(())
+}
+
+pub(crate) fn install(conn: &Connection, is_upgrade: bool) -> Result<(), CoreError> {
+    // The UI/runtime treats an absent row as enabled defaults. Persist that
+    // same default before installing SQL guards; NULL must not disable them.
+    conn.execute(
+        "INSERT OR IGNORE INTO privacy_config(key,value) VALUES ('privacy_config',?1)",
+        [serde_json::to_string(&super::PrivacyConfig::default())?],
+    )?;
+    for projection in PROJECTIONS {
+        install_projection(conn, projection)?;
+    }
+    install_ledger_projection(conn)?;
     // Upgrade users whose policy is already enabled need the same backfill even
     // when they never open Settings or save that identical policy again.
     if is_upgrade && super::load_config_on(conn)?.enabled {

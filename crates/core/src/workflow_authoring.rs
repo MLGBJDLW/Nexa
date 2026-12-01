@@ -200,6 +200,102 @@ impl WorkflowRecipe {
     }
 }
 
+/// A portable recipe contains authoring inputs only. The host supplies its
+/// workspace, approval policy and manual trigger when the user saves a copy.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowPackage {
+    pub name: String,
+    pub recipe: WorkflowRecipe,
+    /// Set by the host after resolving the registered workspace.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
+impl WorkflowPackage {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, CoreError> {
+        let package: Self = serde_yaml::from_slice(bytes)
+            .map_err(|error| CoreError::InvalidInput(error.to_string()))?;
+        if package.name.trim().is_empty() {
+            return Err(CoreError::InvalidInput(
+                "Workflow package name is required".into(),
+            ));
+        }
+        package
+            .recipe
+            .validate(&package.recipe.template_snapshot.id)?;
+        Ok(package)
+    }
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowPackageCatalog {
+    pub packages: Vec<WorkflowPackage>,
+    pub errors: Vec<String>,
+}
+
+pub fn list_workflow_packages(
+    root: &std::path::Path,
+    visible_templates: &std::collections::HashSet<String>,
+) -> Result<WorkflowPackageCatalog, CoreError> {
+    use std::io::Read;
+
+    let mut catalog = WorkflowPackageCatalog::default();
+    match std::fs::symlink_metadata(root) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Ok(_) => {
+            return Err(CoreError::InvalidInput(
+                "Expected a workflow package directory".into(),
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(catalog),
+        Err(error) => return Err(error.into()),
+    }
+    let manifests = walkdir::WalkDir::new(root)
+        .min_depth(2)
+        .max_depth(2)
+        .follow_root_links(false)
+        .sort_by_file_name();
+    for entry in manifests {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                catalog.errors.push(error.to_string());
+                continue;
+            }
+        };
+        if entry.file_name() != crate::skills::package::WORKFLOW_ENTRY_FILE
+            || !entry.file_type().is_file()
+        {
+            continue;
+        }
+        let read = || -> Result<WorkflowPackage, CoreError> {
+            const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+            let mut bytes = Vec::new();
+            std::fs::File::open(entry.path())?
+                .take(MAX_MANIFEST_BYTES + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+                return Err(CoreError::InvalidInput(
+                    "Workflow manifest exceeds 1 MiB".into(),
+                ));
+            }
+            WorkflowPackage::parse(&bytes)
+        };
+        match read() {
+            Ok(package) if visible_templates.contains(&package.recipe.template_snapshot.id) => {
+                catalog.packages.push(package)
+            }
+            Ok(_) => {}
+            Err(error) => catalog
+                .errors
+                .push(format!("{}: {error}", entry.path().display())),
+        }
+    }
+    Ok(catalog)
+}
+
 /// No display-summary or arbitrary character clamp is applied to authored data.
 /// The chosen model's actual context budget remains an execution preflight.
 pub fn compile_workflow_recipe(
@@ -264,6 +360,131 @@ mod tests {
             custom_instructions: String::new(),
             recording: None,
         }
+    }
+
+    #[test]
+    fn workflow_packages_share_recipe_validation_and_package_visibility() {
+        let root = tempfile::tempdir().unwrap();
+        let template = crate::workflow_catalog::workflow_catalog().remove(0);
+        let visible = std::collections::HashSet::from([template.id.clone()]);
+        let package = WorkflowPackage {
+            name: "Weekly review".into(),
+            recipe: recipe(template),
+            project_id: None,
+        };
+        let good = root.path().join("weekly");
+        let bad = root.path().join("broken");
+        for dir in [&good, &bad] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::fs::write(
+            good.join("workflow.yaml"),
+            serde_yaml::to_string(&package).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(bad.join("workflow.yaml"), "trigger: scheduled").unwrap();
+        let catalog = list_workflow_packages(root.path(), &visible).unwrap();
+        assert_eq!(catalog.packages.len(), 1);
+        assert_eq!(catalog.packages[0].name, package.name);
+        assert_eq!(catalog.errors.len(), 1);
+        let disabled = list_workflow_packages(root.path(), &Default::default()).unwrap();
+        assert!(disabled.packages.is_empty());
+    }
+
+    #[test]
+    fn capability_workflows_require_the_same_content_and_project_approval() {
+        use crate::package_host::{scoped_package_catalog, PackageLifecycleState};
+        let db = crate::db::Database::open_memory().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let project = db
+            .create_project(
+                &serde_json::from_value(serde_json::json!({
+                    "name":"Scope", "workspaceRoots":[workspace.path()]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let template = crate::workflow_catalog::workflow_catalog().remove(0);
+        let manifest = "id: weekly\nname: Weekly reports\ndescription: Manual reports\nversion: 1\nsurface: capability_package\nsettingsSurfaces: [office-runtime, appearance]\nworkflows: [review]\n";
+        let package = WorkflowPackage {
+            name: "Weekly review".into(),
+            recipe: recipe(template),
+            project_id: None,
+        };
+        let yaml = serde_yaml::to_string(&package).unwrap();
+        let global = home.path().join("capabilities/weekly");
+        let local = workspace.path().join(".nexa/capabilities/weekly");
+        for dir in [&global, &local] {
+            std::fs::create_dir_all(dir.join("workflows/review")).unwrap();
+            std::fs::write(dir.join("capability.yaml"), manifest).unwrap();
+            std::fs::write(dir.join("workflows/review/workflow.yaml"), &yaml).unwrap();
+        }
+        let snapshot = |scope| scoped_package_catalog(&db, home.path(), scope).unwrap();
+        let global_only = snapshot(None);
+        assert!(global_only.workflows.is_empty());
+        assert_eq!(
+            global_only
+                .snapshot
+                .records
+                .iter()
+                .filter(|r| r.id.starts_with("cap:"))
+                .count(),
+            1
+        );
+        let scoped = snapshot(Some(&project.id));
+        let declaration = scoped
+            .snapshot
+            .records
+            .iter()
+            .find(|r| r.id.starts_with("cap:project-"))
+            .unwrap();
+        assert_eq!(declaration.state, PackageLifecycleState::Validated);
+        assert_eq!(
+            declaration.settings_surfaces,
+            ["office-runtime", "appearance"]
+        );
+        assert!(!global_only
+            .snapshot
+            .records
+            .iter()
+            .any(|r| r.id == declaration.id));
+        std::fs::write(
+            global.join("capability.yaml"),
+            manifest.replace("appearance]", "https://example.invalid/]"),
+        )
+        .unwrap();
+        let unknown = snapshot(None);
+        assert!(unknown
+            .snapshot
+            .records
+            .iter()
+            .any(|r| r.id.starts_with("cap:") && r.state == PackageLifecycleState::Blocked));
+        let id = declaration.id.clone();
+        db.set_package_host_package_enabled(&id, true).unwrap();
+        assert_eq!(snapshot(Some(&project.id)).workflows.len(), 1);
+        assert!(snapshot(None).workflows.is_empty());
+        std::fs::write(
+            local.join("workflows/review/workflow.yaml"),
+            format!("{yaml}\n# changed\n"),
+        )
+        .unwrap();
+        assert!(snapshot(Some(&project.id)).workflows.is_empty());
+        std::fs::write(
+            local.join("capability.yaml"),
+            format!("{manifest}tools: [search_knowledge_base]\n"),
+        )
+        .unwrap();
+        let changed = snapshot(Some(&project.id));
+        assert!(
+            changed
+                .snapshot
+                .records
+                .iter()
+                .any(|r| r.id.starts_with("cap:project-")
+                    && r.state == PackageLifecycleState::Blocked)
+        );
+        changed.snapshot.validate().unwrap();
     }
 
     #[test]

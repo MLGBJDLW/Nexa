@@ -79,6 +79,15 @@ impl BackgroundWorkGovernor {
         )
     }
 
+    pub fn shutdown(&self) {
+        let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.stopped = true;
+        if let Some(job) = &state.running {
+            job.cancelled.store(true, Ordering::Release);
+        }
+        self.inner.changed.notify_all();
+    }
+
     /// Merge a watcher generation into the pending source job. The newest
     /// generation wins for each path, and a newer generation cancels active
     /// embedding work for the same source.

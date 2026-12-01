@@ -1,0 +1,17 @@
+{
+  "agent-quality": { "route": "/settings?tab=agent_quality", "label": "settings.tabAgentQuality" },
+  "tool-approvals": { "route": "/settings?tab=appearance", "label": "settings.packageHost.permissions" },
+  "appearance": { "route": "/settings?tab=appearance", "label": "settings.appearance" },
+  "sources": { "route": "/sources", "label": "nav.sources" },
+  "data-privacy": { "route": "/settings?tab=data_privacy", "label": "settings.tabDataPrivacy" },
+  "office-runtime": { "route": "/settings?tab=models_embedding", "label": "settings.documentTools" },
+  "image-generation": { "route": "/settings?tab=providers", "label": "settings.providerCategoryImage" },
+  "text-to-speech": { "route": "/settings?tab=providers", "label": "settings.textToSpeech" },
+  "structured-decisions": { "route": "/settings?tab=providers", "label": "settings.systemOneTitle" },
+  "network": { "route": "/settings?tab=models_embedding", "label": "settings.networkMirrors" },
+  "web-search": { "route": "/settings?tab=extensions", "label": "settings.webSearchTitle" },
+  "project-tools": { "route": "/settings?tab=extensions", "label": "settings.projectTools.title" },
+  "extensions": { "route": "/settings?tab=extensions", "label": "settings.extensionsTab" },
+  "mcp": { "route": "/settings?tab=extensions", "label": "settings.mcpServers" },
+  "workflows": { "route": "/workflows", "label": "nav.workflows" }
+}

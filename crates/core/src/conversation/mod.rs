@@ -8,6 +8,7 @@ pub mod memory;
 pub(crate) mod model_selection;
 mod refine_draft;
 pub use refine_draft::refine_draft;
+pub(crate) mod image_store;
 mod remote_views;
 mod storage_management;
 pub use storage_management::{
@@ -83,7 +84,7 @@ pub struct CollectionContext {
 
 /// A single image attachment sent with a user message.
 ///
-/// Persisted alongside the message row as a JSON blob in the
+/// The wire format also reads historical inline images from the
 /// `image_attachments_json` column (see migration `v040`). The field name on
 /// the wire is `imageAttachments` to match the frontend DTO.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1089,55 +1090,47 @@ const TOKEN_PLAN_GLOBAL_ENDPOINT: &str =
 const ALIBABA_PAYG_CN_ENDPOINT: &str = "https://dashscope.aliyuncs.com/compatible-mode/v1";
 const ALIBABA_PAYG_GLOBAL_ENDPOINT: &str = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
 
-const AGENT_TASK_RUN_SUMMARY_QUERY: &str = r#"WITH event_counts AS (
-         SELECT run_id, COUNT(*) AS event_count
-         FROM agent_task_run_events
-         GROUP BY run_id
-     ), subtask_counts AS (
-         SELECT parent_run_id AS run_id,
-                COUNT(*) AS subtask_total,
-                SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS subtask_completed,
-                SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS subtask_failed,
-                SUM(CASE WHEN status IN ('queued', 'running') THEN 1 ELSE 0 END) AS subtask_running
-         FROM agent_subtask_runs
-         GROUP BY parent_run_id
-     ), artifact_kinds AS (
-         SELECT run_id, json_group_array(DISTINCT kind) AS kinds_json
-         FROM agent_task_artifacts
-         GROUP BY run_id
-     )
-     SELECT r.id, r.conversation_id, r.turn_id, r.user_message_id, r.status, r.phase,
+// Keep the cursor and single-run forms directly seekable. Optional OR
+// predicates on these keys would rescan the index from its beginning.
+fn task_run_summary_query(has_cursor: bool, by_run_id: bool) -> String {
+    let selection = if by_run_id {
+        "r.id=?6"
+    } else if has_cursor {
+        "(r.updated_at,r.created_at,r.id) < (?1,?2,?3)"
+    } else {
+        "1"
+    };
+    format!(
+        r#"SELECT r.id, r.conversation_id, r.turn_id, r.user_message_id, r.status, r.phase,
             r.title, r.route_kind, r.summary, r.error_message, r.provider, r.model,
             r.created_at, r.updated_at, r.started_at, r.finished_at,
             NULLIF(c.title, '') AS conversation_title,
             t.launch_project_id,
             NULLIF(p.name, '') AS project_name,
             COALESCE(m.content, '') AS user_message_content,
-            COALESCE(ec.event_count, 0),
-            COALESCE(sc.subtask_total, 0),
-            COALESCE(sc.subtask_completed, 0),
-            COALESCE(sc.subtask_failed, 0),
-            COALESCE(sc.subtask_running, 0),
-            ak.kinds_json
+            (SELECT COUNT(*) FROM agent_task_run_events e WHERE e.run_id = r.id),
+            (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id),
+            (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id AND s.status = 'completed'),
+            (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id AND s.status = 'failed'),
+            (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id = r.id AND s.status IN ('queued', 'running')),
+            (SELECT json_group_array(DISTINCT a.kind) FROM agent_task_artifacts a WHERE a.run_id = r.id)
      FROM agent_task_runs r
      JOIN conversations c ON c.id = r.conversation_id
      JOIN conversation_turns t ON t.id = r.turn_id
      LEFT JOIN projects p ON p.id = t.launch_project_id
      LEFT JOIN messages m ON m.id = r.user_message_id
-     LEFT JOIN event_counts ec ON ec.run_id = r.id
-     LEFT JOIN subtask_counts sc ON sc.run_id = r.id
-     LEFT JOIN artifact_kinds ak ON ak.run_id = r.id
-     WHERE (?2 IS NULL OR (r.updated_at, r.created_at, r.id) < (?2, ?3, ?4))
-       AND (?5 IS NULL OR r.status = ?5
-            OR (?5 = 'active' AND r.status IN ('queued', 'running', 'cancelling')
+     WHERE {selection}
+       AND (?4 IS NULL OR r.status = ?4
+            OR (?4 = 'active' AND r.status IN ('queued', 'running', 'cancelling')
                 AND r.phase NOT IN ('paused', 'awaiting_user_input', 'approval'))
-            OR (?5 = 'attention' AND (r.status IN ('paused', 'awaiting_user_input', 'waiting_approval')
+            OR (?4 = 'attention' AND (r.status IN ('paused', 'awaiting_user_input', 'waiting_approval')
                 OR r.phase IN ('paused', 'awaiting_user_input', 'approval')))
-            OR (?5 = 'errors' AND r.status IN ('failed', 'timed_out')))
-       AND (?6 IS NULL OR t.launch_project_id = ?6)
-       AND (?7 IS NULL OR r.id = ?7)
+            OR (?4 = 'errors' AND r.status IN ('failed', 'timed_out')))
+       AND (?5 IS NULL OR t.launch_project_id = ?5)
      ORDER BY r.updated_at DESC, r.created_at DESC, r.id DESC
-     LIMIT ?1"#;
+     LIMIT ?7"#
+    )
+}
 
 /// Enforce credential boundaries that are part of a provider product contract.
 ///
@@ -1582,10 +1575,9 @@ fn normalize_artifact_label(value: &str, fallback: &str) -> String {
     }
 }
 
-fn is_compaction_summary_message(message: &ConversationMessage) -> bool {
-    message.role == Role::System
-        && message
-            .content
+fn is_compaction_summary(role: &str, content: &str) -> bool {
+    role == "system"
+        && content
             .trim_start()
             .starts_with("## Earlier conversation context (summarized)")
 }
@@ -2063,23 +2055,6 @@ impl Database {
         })
     }
 
-    fn copy_conversation_system_prompt_origin(
-        &self,
-        source_id: &str,
-        destination_id: &str,
-    ) -> Result<(), CoreError> {
-        let conn = self.conn();
-        conn.execute(
-            "UPDATE conversations
-             SET system_prompt_origin = COALESCE((
-                 SELECT system_prompt_origin FROM conversations WHERE id = ?1
-             ), system_prompt_origin)
-             WHERE id = ?2",
-            rusqlite::params![source_id, destination_id],
-        )?;
-        Ok(())
-    }
-
     /// Update the structured collection context for a conversation.
     pub fn update_conversation_collection_context(
         &self,
@@ -2303,20 +2278,21 @@ impl Database {
         assistant_message_id: Option<&str>,
         trace: Option<&serde_json::Value>,
     ) -> Result<(), CoreError> {
-        let trace_json = match trace {
-            Some(value) => Some(serde_json::to_string(value)?),
-            None => None,
-        };
-        let conn = self.conn();
-        let affected = conn.execute(
-            "UPDATE conversation_turns
+        let affected = self.write_snapshot(
+            crate::privacy::prepared_snapshot::Field::TurnTrace,
+            trace,
+            |conn, trace_json| {
+                conn.execute(
+                    "UPDATE conversation_turns
              SET status = ?2,
                  assistant_message_id = COALESCE(?3, assistant_message_id),
                  trace_json = COALESCE(?4, trace_json),
                  finished_at = datetime('now'),
                  updated_at = datetime('now')
              WHERE id = ?1",
-            rusqlite::params![turn_id, status, assistant_message_id, trace_json],
+                    rusqlite::params![turn_id, status, assistant_message_id, trace_json],
+                )
+            },
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("Conversation turn {turn_id}")));
@@ -2330,17 +2306,18 @@ impl Database {
         turn_id: &str,
         trace: Option<&serde_json::Value>,
     ) -> Result<(), CoreError> {
-        let trace_json = match trace {
-            Some(value) => Some(serde_json::to_string(value)?),
-            None => None,
-        };
-        let conn = self.conn();
-        let affected = conn.execute(
-            "UPDATE conversation_turns
+        let affected = self.write_snapshot(
+            crate::privacy::prepared_snapshot::Field::TurnTrace,
+            trace,
+            |conn, trace_json| {
+                conn.execute(
+                    "UPDATE conversation_turns
              SET trace_json = ?2,
                  updated_at = datetime('now')
              WHERE id = ?1",
-            rusqlite::params![turn_id, trace_json],
+                    rusqlite::params![turn_id, trace_json],
+                )
+            },
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("Conversation turn {turn_id}")));
@@ -2355,18 +2332,19 @@ impl Database {
         route_kind: Option<&str>,
         trace: Option<&serde_json::Value>,
     ) -> Result<(), CoreError> {
-        let trace_json = match trace {
-            Some(value) => Some(serde_json::to_string(value)?),
-            None => None,
-        };
-        let conn = self.conn();
-        let affected = conn.execute(
-            "UPDATE conversation_turns
+        let affected = self.write_snapshot(
+            crate::privacy::prepared_snapshot::Field::TurnTrace,
+            trace,
+            |conn, trace_json| {
+                conn.execute(
+                    "UPDATE conversation_turns
              SET route_kind = COALESCE(?2, route_kind),
                  trace_json = COALESCE(?3, trace_json),
                  updated_at = datetime('now')
              WHERE id = ?1",
-            rusqlite::params![turn_id, route_kind, trace_json],
+                    rusqlite::params![turn_id, route_kind, trace_json],
+                )
+            },
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("Conversation turn {turn_id}")));
@@ -2559,12 +2537,8 @@ impl Database {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
-        let image_attachments_json = message
-            .image_attachments
-            .as_ref()
-            .filter(|attachments| !attachments.is_empty())
-            .map(serde_json::to_string)
-            .transpose()?;
+        let images =
+            image_store::PreparedImages::from_attachments(message.image_attachments.as_deref())?;
         let turn_id = new_id();
         let run_id = new_id();
         let mut conn = self.conn();
@@ -2611,7 +2585,7 @@ impl Database {
             let same_request = existing_message_id == retry_from_user_message_id
                 && existing_content == message.content
                 && existing_artifacts == artifacts_json
-                && existing_attachments == image_attachments_json
+                && images.matches(existing_attachments.as_deref())
                 && existing_provider.as_deref() == provider
                 && existing_model.as_deref() == model;
             if !same_request {
@@ -2713,7 +2687,7 @@ impl Database {
                 &message.content,
                 &artifacts_json,
                 message.token_count,
-                &image_attachments_json,
+                images.store(&tx)?,
             ],
         )?;
         route.update_conversation(&tx, &message.conversation_id)?;
@@ -2834,12 +2808,8 @@ impl Database {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
-        let image_attachments_json = message
-            .image_attachments
-            .as_ref()
-            .filter(|attachments| !attachments.is_empty())
-            .map(serde_json::to_string)
-            .transpose()?;
+        let images =
+            image_store::PreparedImages::from_attachments(message.image_attachments.as_deref())?;
 
         let turn_id = new_id();
         let run_id = new_id();
@@ -2888,7 +2858,7 @@ impl Database {
         {
             let same_request = existing_content == message.content
                 && existing_artifacts == artifacts_json
-                && existing_attachments == image_attachments_json
+                && images.matches(existing_attachments.as_deref())
                 && existing_provider.as_deref() == provider
                 && existing_model.as_deref() == model;
             if !same_request {
@@ -2928,7 +2898,7 @@ impl Database {
                 message.token_count,
                 user_message_sort_order,
                 &message.thinking,
-                &image_attachments_json,
+                images.store(&tx)?,
             ],
         )?;
         route.update_conversation(&tx, &message.conversation_id)?;
@@ -3070,13 +3040,12 @@ impl Database {
             Some(value) => Some(serde_json::to_string(value)?),
             None => None,
         };
-        let artifacts_json = match artifacts {
-            Some(value) => Some(serde_json::to_string(value)?),
-            None => None,
-        };
-        let conn = self.conn();
-        let affected = conn.execute(
-            "UPDATE agent_task_runs
+        let affected = self.write_snapshot(
+            crate::privacy::prepared_snapshot::Field::RunArtifacts,
+            artifacts,
+            |conn, artifacts_json| {
+                conn.execute(
+                    "UPDATE agent_task_runs
              SET status = COALESCE(?2, status),
                  phase = COALESCE(?3, phase),
                  route_kind = COALESCE(?4, route_kind),
@@ -3090,15 +3059,17 @@ impl Database {
                  END,
                  updated_at = datetime('now')
              WHERE id = ?1",
-            rusqlite::params![
-                run_id,
-                status,
-                phase,
-                route_kind,
-                summary,
-                plan_json,
-                artifacts_json
-            ],
+                    rusqlite::params![
+                        run_id,
+                        status,
+                        phase,
+                        route_kind,
+                        summary,
+                        plan_json,
+                        artifacts_json
+                    ],
+                )
+            },
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("Agent task run {run_id}")));
@@ -3178,13 +3149,12 @@ impl Database {
         error_message: Option<&str>,
         artifacts: Option<&serde_json::Value>,
     ) -> Result<(), CoreError> {
-        let artifacts_json = match artifacts {
-            Some(value) => Some(serde_json::to_string(value)?),
-            None => None,
-        };
-        let conn = self.conn();
-        let affected = conn.execute(
-            "UPDATE agent_task_runs
+        let affected = self.write_snapshot(
+            crate::privacy::prepared_snapshot::Field::RunArtifacts,
+            artifacts,
+            |conn, artifacts_json| {
+                conn.execute(
+                    "UPDATE agent_task_runs
              SET status = ?2,
                  phase = 'done',
                  summary = COALESCE(?3, summary),
@@ -3193,7 +3163,9 @@ impl Database {
                  finished_at = COALESCE(finished_at, datetime('now')),
                  updated_at = datetime('now')
              WHERE id = ?1",
-            rusqlite::params![run_id, status, summary, error_message, artifacts_json],
+                    rusqlite::params![run_id, status, summary, error_message, artifacts_json],
+                )
+            },
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("Agent task run {run_id}")));
@@ -3368,7 +3340,7 @@ impl Database {
              JOIN conversation_turns t ON t.id = r.turn_id
              LEFT JOIN projects p ON p.id = t.launch_project_id
              LEFT JOIN messages m ON m.id = r.user_message_id
-             ORDER BY datetime(r.updated_at) DESC, datetime(r.created_at) DESC, r.id DESC
+             ORDER BY r.updated_at DESC, r.created_at DESC, r.id DESC
              LIMIT ?1",
         )?;
         let rows = stmt.query_map(rusqlite::params![bounded_limit], |row| {
@@ -3418,7 +3390,7 @@ impl Database {
 
     /// Returns a keyset-paginated, summary-only task list. This query is the
     /// Task Center's initial-load seam: it deliberately excludes plan and
-    /// artifact payload JSON and aggregates related counts once per table.
+    /// artifact payload JSON and seeks related rows only for the requested page.
     pub fn list_agent_task_run_summaries(
         &self,
         limit: u32,
@@ -3464,19 +3436,20 @@ impl Database {
         let bounded_limit = i64::from(limit.clamp(1, 100));
         let fetch_limit = bounded_limit + 1;
         let conn = self.conn();
-        let mut stmt = conn.prepare(AGENT_TASK_RUN_SUMMARY_QUERY)?;
+        let sql = task_run_summary_query(cursor.is_some(), run_id.is_some());
+        let mut stmt = conn.prepare_cached(&sql)?;
         let cursor_updated_at = cursor.map(|value| value.updated_at.as_str());
         let cursor_created_at = cursor.map(|value| value.created_at.as_str());
         let cursor_id = cursor.map(|value| value.id.as_str());
         let rows = stmt.query_map(
             rusqlite::params![
-                fetch_limit,
                 cursor_updated_at,
                 cursor_created_at,
                 cursor_id,
                 status,
                 project_id,
                 run_id,
+                fetch_limit,
             ],
             |row| {
                 let artifact_kinds = row
@@ -4191,15 +4164,18 @@ fn agent_task_artifact_version_from_row(
 impl Database {
     /// Add a message to a conversation.
     pub fn add_message(&self, msg: &ConversationMessage) -> Result<(), CoreError> {
-        let conn = self.conn();
-        insert_message(&conn, msg)?;
+        let images =
+            image_store::PreparedImages::from_attachments(msg.image_attachments.as_deref())?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        insert_message(&tx, msg, &images)?;
 
         // Bump the conversation's updated_at.
-        conn.execute(
+        tx.execute(
             "UPDATE conversations SET updated_at = datetime('now') WHERE id = ?1",
             rusqlite::params![&msg.conversation_id],
         )?;
-
+        tx.commit()?;
         Ok(())
     }
 
@@ -4211,6 +4187,9 @@ impl Database {
         envelope: &ProviderTurnEnvelope,
         scope: ProviderTurnPersistenceScope<'_>,
     ) -> Result<(), CoreError> {
+        let images = image_store::PreparedImages::from_attachments(
+            message.and_then(|msg| msg.image_attachments.as_deref()),
+        )?;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let provider_items_json = serde_json::to_string(&envelope.provider_items)?;
@@ -4234,7 +4213,7 @@ impl Database {
         }
 
         if let Some(message) = message {
-            insert_message(&tx, message)?;
+            insert_message(&tx, message, &images)?;
             tx.execute(
                 "UPDATE conversations SET updated_at = datetime('now') WHERE id = ?1",
                 rusqlite::params![&message.conversation_id],
@@ -4323,7 +4302,11 @@ impl Database {
     }
 }
 
-fn insert_message(conn: &rusqlite::Connection, msg: &ConversationMessage) -> Result<(), CoreError> {
+fn insert_message(
+    conn: &rusqlite::Connection,
+    msg: &ConversationMessage,
+    images: &image_store::PreparedImages,
+) -> Result<(), CoreError> {
     let role_str = role_to_str(&msg.role);
     let tool_calls_json = if msg.tool_calls.is_empty() {
         None
@@ -4334,11 +4317,6 @@ fn insert_message(conn: &rusqlite::Connection, msg: &ConversationMessage) -> Res
         Some(value) => Some(serde_json::to_string(value)?),
         None => None,
     };
-    let image_attachments_json = match &msg.image_attachments {
-        Some(atts) if !atts.is_empty() => Some(serde_json::to_string(atts)?),
-        _ => None,
-    };
-
     conn.execute(
             "INSERT INTO messages (id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, sort_order, thinking, image_attachments_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
@@ -4353,7 +4331,7 @@ fn insert_message(conn: &rusqlite::Connection, msg: &ConversationMessage) -> Res
                 msg.token_count,
                 msg.sort_order,
                 &msg.thinking,
-                &image_attachments_json,
+                images.store(conn)?,
             ],
         )?;
 
@@ -4445,7 +4423,7 @@ impl Database {
         let (conversation_id, content, artifacts_json, previous_attachments):
             (String, String, Option<String>, Option<String>) = transaction
             .query_row(
-                "SELECT conversation_id, content, artifacts_json, image_attachments_json FROM messages WHERE id = ?1",
+                "SELECT conversation_id, content, artifacts_json, (SELECT payload FROM chat_message_images WHERE message_id=messages.id) FROM messages WHERE id = ?1",
                 rusqlite::params![message_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -4505,7 +4483,11 @@ impl Database {
             "UPDATE messages
              SET artifacts_json = ?2, image_attachments_json = ?3
              WHERE id = ?1",
-            rusqlite::params![message_id, artifacts_json, attachments_json],
+            rusqlite::params![
+                message_id,
+                artifacts_json,
+                image_store::PreparedImages::new(attachments_json)?.store(&transaction)?
+            ],
         )?;
         if affected != 1 {
             return Err(CoreError::NotFound(format!("Message {message_id}")));
@@ -4531,9 +4513,15 @@ impl Database {
         &self,
         conversation_id: &str,
     ) -> Result<Vec<ConversationMessage>, CoreError> {
-        let conn = self.conn();
+        Self::read_messages(&self.conn(), conversation_id)
+    }
+
+    fn read_messages(
+        conn: &rusqlite::Connection,
+        conversation_id: &str,
+    ) -> Result<Vec<ConversationMessage>, CoreError> {
         let mut stmt = conn.prepare(
-            "SELECT id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, created_at, sort_order, thinking, image_attachments_json
+            "SELECT id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, created_at, sort_order, thinking, (SELECT payload FROM chat_message_images WHERE message_id=messages.id)
              FROM messages WHERE conversation_id = ?1 ORDER BY sort_order ASC",
         )?;
         let rows = stmt.query_map(rusqlite::params![conversation_id], |row| {
@@ -4671,6 +4659,124 @@ pub(crate) fn invalidate_context_projection(
 // Checkpoint CRUD
 // ---------------------------------------------------------------------------
 
+fn insert_archived_messages(
+    tx: &rusqlite::Transaction<'_>,
+    checkpoint_id: &str,
+    conversation_id: &str,
+    messages: &[ConversationMessage],
+) -> Result<(), CoreError> {
+    let mut stmt = tx.prepare(
+        "INSERT INTO archived_messages (id,checkpoint_id,conversation_id,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,original_sort_order,image_attachments_json)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"
+    )?;
+    for msg in messages {
+        if msg.conversation_id != conversation_id {
+            return Err(CoreError::InvalidInput(
+                "Archived messages must belong to the target conversation".into(),
+            ));
+        }
+        let tools = (!msg.tool_calls.is_empty())
+            .then(|| serde_json::to_string(&msg.tool_calls))
+            .transpose()?;
+        let artifacts = msg
+            .artifacts
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let images =
+            image_store::PreparedImages::from_attachments(msg.image_attachments.as_deref())?;
+        stmt.execute(rusqlite::params![
+            new_id(),
+            checkpoint_id,
+            conversation_id,
+            role_to_str(&msg.role),
+            msg.content,
+            msg.tool_call_id,
+            tools,
+            artifacts,
+            msg.token_count,
+            msg.sort_order,
+            images.store(tx)?
+        ])?;
+    }
+    Ok(())
+}
+
+/// Freeze the source IDs before inserting into the same table. Original owners
+/// stay alive until all replacement references exist in this transaction.
+fn copy_checkpoint_messages(
+    tx: &rusqlite::Transaction<'_>,
+    checkpoint: &Checkpoint,
+    destination: &str,
+) -> Result<usize, CoreError> {
+    let mut archive_ids = tx.prepare(
+        "SELECT id FROM archived_messages WHERE checkpoint_id=?1 AND conversation_id=?2 ORDER BY original_sort_order"
+    )?;
+    let archived = archive_ids
+        .query_map(
+            rusqlite::params![checkpoint.id, checkpoint.conversation_id],
+            |row| Ok((row.get::<_, String>(0)?, false)),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut live_ids = tx.prepare(
+        "SELECT id,role,CASE WHEN role='system' THEN content ELSE '' END FROM messages WHERE conversation_id=?1 ORDER BY sort_order"
+    )?;
+    let live = live_ids
+        .query_map([&checkpoint.conversation_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                is_compaction_summary(row.get_ref(1)?.as_str()?, row.get_ref(2)?.as_str()?),
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut count = 0;
+    for (table, thinking, ids) in [
+        ("archived_messages", "NULL", archived.as_slice()),
+        ("messages", "thinking", live.as_slice()),
+    ] {
+        let mut read_images = tx.prepare(&format!(
+            "SELECT image_attachments_json FROM {table} WHERE id=?1"
+        ))?;
+        let mut copy = tx.prepare(&format!(
+            "INSERT INTO messages(id,conversation_id,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,sort_order,thinking,image_attachments_json)
+             SELECT ?1,?2,role,content,tool_call_id,tool_calls_json,artifacts_json,token_count,?3,{thinking},?4 FROM {table} WHERE id=?5"
+        ))?;
+        for (id, skip_summary) in ids {
+            if *skip_summary {
+                continue;
+            }
+            // Existing manifests contain references only. Historical inline images
+            // are packed a single row at a time instead of hydrating the whole chat.
+            let wire = read_images.query_row([id], |row| row.get(0))?;
+            let images = image_store::PreparedImages::new(wire)?;
+            copy.execute(rusqlite::params![
+                new_id(),
+                destination,
+                count,
+                images.store(tx)?,
+                id
+            ])?;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return Err(CoreError::InvalidInput(
+            "Checkpoint has no recoverable messages.".into(),
+        ));
+    }
+    if destination == checkpoint.conversation_id {
+        let mut remove = tx.prepare("DELETE FROM messages WHERE id=?1 AND conversation_id=?2")?;
+        for (id, _) in live {
+            remove.execute(rusqlite::params![id, destination])?;
+        }
+    }
+    tx.execute(
+        "UPDATE conversations SET updated_at=datetime('now') WHERE id=?1",
+        [destination],
+    )?;
+    Ok(count)
+}
+
 impl Database {
     /// Create a checkpoint and archive its evicted messages in one transaction.
     /// If any archived row fails, the checkpoint is rolled back as well.
@@ -4681,15 +4787,6 @@ impl Database {
         estimated_tokens: u32,
         messages: &[ConversationMessage],
     ) -> Result<String, CoreError> {
-        if messages
-            .iter()
-            .any(|message| message.conversation_id != conversation_id)
-        {
-            return Err(CoreError::InvalidInput(
-                "Archived messages must belong to the target conversation".to_string(),
-            ));
-        }
-
         let id = new_id();
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -4704,34 +4801,7 @@ impl Database {
                 estimated_tokens
             ],
         )?;
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO archived_messages (id, checkpoint_id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, original_sort_order)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            )?;
-            for msg in messages {
-                let tool_calls = (!msg.tool_calls.is_empty())
-                    .then(|| serde_json::to_string(&msg.tool_calls))
-                    .transpose()?;
-                let artifacts = msg
-                    .artifacts
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()?;
-                stmt.execute(rusqlite::params![
-                    &new_id(),
-                    &id,
-                    conversation_id,
-                    role_to_str(&msg.role),
-                    &msg.content,
-                    &msg.tool_call_id,
-                    &tool_calls,
-                    &artifacts,
-                    msg.token_count,
-                    msg.sort_order,
-                ])?;
-            }
-        }
+        insert_archived_messages(&tx, &id, conversation_id, messages)?;
         tx.commit()?;
         Ok(id)
     }
@@ -4764,36 +4834,17 @@ impl Database {
     ) -> Result<(), CoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO archived_messages (id, checkpoint_id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, original_sort_order)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            )?;
-            for msg in messages {
-                let role_str = role_to_str(&msg.role);
-                let tc_json = if msg.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(serde_json::to_string(&msg.tool_calls)?)
-                };
-                let artifacts_json = match &msg.artifacts {
-                    Some(value) => Some(serde_json::to_string(value)?),
-                    None => None,
-                };
-                stmt.execute(rusqlite::params![
-                    &Uuid::new_v4().to_string(),
-                    checkpoint_id,
-                    conversation_id,
-                    role_str,
-                    &msg.content,
-                    &msg.tool_call_id,
-                    &tc_json,
-                    &artifacts_json,
-                    msg.token_count,
-                    msg.sort_order,
-                ])?;
-            }
+        let owner: String = tx.query_row(
+            "SELECT conversation_id FROM conversation_checkpoints WHERE id=?1",
+            [checkpoint_id],
+            |row| row.get(0),
+        )?;
+        if owner != conversation_id {
+            return Err(CoreError::InvalidInput(
+                "Checkpoint belongs to a different conversation".into(),
+            ));
         }
+        insert_archived_messages(&tx, checkpoint_id, conversation_id, messages)?;
         tx.commit()?;
         Ok(())
     }
@@ -4825,7 +4876,13 @@ impl Database {
     }
 
     pub fn get_checkpoint(&self, checkpoint_id: &str) -> Result<Checkpoint, CoreError> {
-        let conn = self.conn();
+        Self::read_checkpoint_header(&self.conn(), checkpoint_id)
+    }
+
+    fn read_checkpoint_header(
+        conn: &rusqlite::Connection,
+        checkpoint_id: &str,
+    ) -> Result<Checkpoint, CoreError> {
         conn.query_row(
             "SELECT id, conversation_id, label, message_count, estimated_tokens, created_at
              FROM conversation_checkpoints
@@ -4855,8 +4912,13 @@ impl Database {
         &self,
         checkpoint_id: &str,
     ) -> Result<Vec<ConversationMessage>, CoreError> {
-        let conn = self.conn();
+        Self::read_checkpoint_messages(&self.conn(), checkpoint_id)
+    }
 
+    fn read_checkpoint_messages(
+        conn: &rusqlite::Connection,
+        checkpoint_id: &str,
+    ) -> Result<Vec<ConversationMessage>, CoreError> {
         // First get the conversation_id for this checkpoint.
         let conversation_id: String = conn.query_row(
             "SELECT conversation_id FROM conversation_checkpoints WHERE id = ?1",
@@ -4865,12 +4927,13 @@ impl Database {
         )?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, created_at, original_sort_order
+            "SELECT id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, created_at, original_sort_order,
+                    (SELECT payload FROM archived_message_images WHERE message_id=archived_messages.id)
              FROM archived_messages
-             WHERE checkpoint_id = ?1
+             WHERE checkpoint_id = ?1 AND conversation_id = ?2
              ORDER BY original_sort_order ASC",
         )?;
-        let rows = stmt.query_map(rusqlite::params![checkpoint_id], |row| {
+        let rows = stmt.query_map(rusqlite::params![checkpoint_id, conversation_id], |row| {
             let role_str: String = row.get(2)?;
             let tc_json: Option<String> = row.get(5)?;
             let artifacts_json: Option<String> = row.get(6)?;
@@ -4885,6 +4948,7 @@ impl Database {
                 row.get::<_, u32>(7)?,
                 row.get::<_, String>(8)?,
                 row.get::<_, i64>(9)?,
+                row.get::<_, Option<String>>(10)?,
             ))
         })?;
 
@@ -4901,6 +4965,7 @@ impl Database {
                 token_count,
                 created_at,
                 sort_order,
+                images,
             ) = row?;
             let tool_calls: Vec<ToolCallRequest> = match tc_json {
                 Some(json) => serde_json::from_str(&json)?,
@@ -4921,92 +4986,50 @@ impl Database {
                 token_count,
                 created_at,
                 sort_order,
-                thinking: None,          // Archived messages don't preserve thinking
-                image_attachments: None, // Archived messages don't preserve attachments
+                thinking: None,
+                image_attachments: images.as_deref().map(serde_json::from_str).transpose()?,
             });
         }
 
-        let _ = conversation_id; // used for query validation
         Ok(results)
-    }
-
-    fn recover_checkpoint_messages(
-        &self,
-        checkpoint: &Checkpoint,
-    ) -> Result<Vec<ConversationMessage>, CoreError> {
-        let archived_messages = self.restore_checkpoint(&checkpoint.id)?;
-        let current_messages = self.get_messages(&checkpoint.conversation_id)?;
-
-        let mut recovered = Vec::new();
-        recovered.extend(archived_messages);
-        recovered.extend(
-            current_messages
-                .into_iter()
-                .filter(|message| !is_compaction_summary_message(message)),
-        );
-
-        if recovered.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "Checkpoint has no recoverable messages.".to_string(),
-            ));
-        }
-
-        Ok(recovered)
     }
 
     pub fn restore_checkpoint_into_conversation(
         &self,
         checkpoint_id: &str,
     ) -> Result<Vec<ConversationMessage>, CoreError> {
-        let checkpoint = self.get_checkpoint(checkpoint_id)?;
-        let recovered = self.recover_checkpoint_messages(&checkpoint)?;
-
-        self.delete_messages(&checkpoint.conversation_id)?;
-        for (index, mut message) in recovered.into_iter().enumerate() {
-            message.id = new_id();
-            message.conversation_id = checkpoint.conversation_id.clone();
-            message.sort_order = index as i64;
-            message.created_at = String::new();
-            self.add_message(&message)?;
-        }
-
-        self.get_messages(&checkpoint.conversation_id)
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let checkpoint = Self::read_checkpoint_header(&tx, checkpoint_id)?;
+        copy_checkpoint_messages(&tx, &checkpoint, &checkpoint.conversation_id)?;
+        invalidate_context_projection(&tx, &checkpoint.conversation_id)?;
+        tx.commit()?;
+        Self::read_messages(&conn, &checkpoint.conversation_id)
     }
 
     pub fn branch_checkpoint(&self, checkpoint_id: &str) -> Result<CheckpointBranch, CoreError> {
-        let checkpoint = self.get_checkpoint(checkpoint_id)?;
-        let source = self.get_conversation(&checkpoint.conversation_id)?;
-        let branch_messages = self.recover_checkpoint_messages(&checkpoint)?;
-
-        let conversation = self.create_conversation_with_selection(
-            &CreateConversationInput {
-                provider: source.provider.clone(),
-                model: source.model.clone(),
-                system_prompt: Some(source.system_prompt.clone()),
-                collection_context: source.collection_context.clone(),
-                project_id: source.project_id.clone(),
-                persona_id: source.persona_id.clone(),
-            },
-            source.agent_config_id.as_deref(),
-            source.model_selection.as_ref(),
+        let branch_id = new_id();
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let checkpoint = Self::read_checkpoint_header(&tx, checkpoint_id)?;
+        let source_title: String = tx.query_row(
+            "SELECT title FROM conversations WHERE id=?1",
+            [&checkpoint.conversation_id],
+            |row| row.get(0),
         )?;
-        self.copy_conversation_system_prompt_origin(&source.id, &conversation.id)?;
-        self.rename_conversation_by_user(
-            &conversation.id,
-            &checkpoint_branch_title(&source.title, &checkpoint.label),
+        tx.execute(
+            "INSERT INTO conversations(id,title,title_is_auto,provider,model,system_prompt,system_prompt_origin,
+                 collection_context_json,project_id,persona_id,agent_config_id,model_selection_json)
+             SELECT ?1,?2,0,provider,model,system_prompt,system_prompt_origin,collection_context_json,
+                 project_id,NULLIF(NULLIF(trim(persona_id),'default'),''),agent_config_id,model_selection_json
+             FROM conversations WHERE id=?3",
+            rusqlite::params![branch_id, checkpoint_branch_title(&source_title,&checkpoint.label), checkpoint.conversation_id]
         )?;
-
-        let message_count = branch_messages.len();
-        for (index, mut message) in branch_messages.into_iter().enumerate() {
-            message.id = new_id();
-            message.conversation_id = conversation.id.clone();
-            message.sort_order = index as i64;
-            message.created_at = String::new();
-            self.add_message(&message)?;
-        }
-
+        let message_count = copy_checkpoint_messages(&tx, &checkpoint, &branch_id)?;
+        tx.commit()?;
+        drop(conn);
         Ok(CheckpointBranch {
-            conversation: self.get_conversation(&conversation.id)?,
+            conversation: self.get_conversation(&branch_id)?,
             source_checkpoint: checkpoint,
             message_count,
         })
@@ -5014,16 +5037,18 @@ impl Database {
 
     /// Delete a checkpoint (cascade deletes archived_messages via FK).
     pub fn delete_checkpoint(&self, checkpoint_id: &str) -> Result<(), CoreError> {
-        let conn = self.conn();
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
         // Delete archived messages first (SQLite FK cascade may not be on).
-        conn.execute(
+        tx.execute(
             "DELETE FROM archived_messages WHERE checkpoint_id = ?1",
             rusqlite::params![checkpoint_id],
         )?;
-        conn.execute(
+        tx.execute(
             "DELETE FROM conversation_checkpoints WHERE id = ?1",
             rusqlite::params![checkpoint_id],
         )?;
+        tx.commit()?;
         Ok(())
     }
 }
@@ -5756,6 +5781,45 @@ pub struct TitleGenerationContext {
     pub fallback_message: String,
 }
 
+impl Database {
+    pub fn title_generation_context(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<TitleGenerationContext>, CoreError> {
+        let conn = self.conn();
+        // Project only message IDs until the opening and recent turns are
+        // known. Neither screenshot payloads nor tool artifacts enter memory.
+        let mut statement = conn.prepare_cached(
+            "WITH opening_user AS (
+                 SELECT id FROM messages WHERE conversation_id=?1 AND role='user'
+                 AND COALESCE(display_artifact_kind,'')<>'steering' ORDER BY sort_order,id LIMIT 1
+             ), opening_assistant AS (
+                 SELECT id FROM messages WHERE conversation_id=?1 AND role='assistant'
+                 ORDER BY sort_order,id LIMIT 1
+             ), recent AS (
+                 SELECT id FROM messages INDEXED BY idx_messages_conversation_order
+                 WHERE conversation_id=?1 AND (role='assistant' OR
+                       (role='user' AND COALESCE(display_artifact_kind,'')<>'steering'))
+                 ORDER BY sort_order DESC,id DESC LIMIT 6
+             ) SELECT role,content FROM messages WHERE id IN (
+                 SELECT id FROM opening_user UNION ALL SELECT id FROM opening_assistant
+                 UNION ALL SELECT id FROM recent
+             ) ORDER BY sort_order,id",
+        )?;
+        let turns = statement
+            .query_map([conversation_id], |row| {
+                Ok((
+                    str_to_role(&row.get::<_, String>(0)?),
+                    row.get::<_, String>(1)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(title_context_from_turns(
+            turns.iter().map(|(role, text)| (role, text.as_str())),
+        ))
+    }
+}
+
 fn is_steering_control(message: &ConversationMessage) -> bool {
     message.role == Role::User
         && message
@@ -5772,16 +5836,25 @@ fn is_steering_control(message: &ConversationMessage) -> bool {
 pub fn build_title_generation_context(
     messages: &[ConversationMessage],
 ) -> Option<TitleGenerationContext> {
-    let meaningful = messages
-        .iter()
-        .filter(|message| {
-            matches!(message.role, Role::User | Role::Assistant) && !is_steering_control(message)
-        })
-        .collect::<Vec<_>>();
+    title_context_from_turns(
+        messages
+            .iter()
+            .filter(|message| {
+                matches!(message.role, Role::User | Role::Assistant)
+                    && !is_steering_control(message)
+            })
+            .map(|m| (&m.role, m.content.as_str())),
+    )
+}
+
+fn title_context_from_turns<'a>(
+    turns: impl Iterator<Item = (&'a Role, &'a str)>,
+) -> Option<TitleGenerationContext> {
+    let meaningful: Vec<_> = turns.collect();
     let first_user = meaningful
         .iter()
-        .find(|message| message.role == Role::User)?
-        .content
+        .find(|(role, _)| **role == Role::User)?
+        .1
         .trim()
         .to_string();
     if first_user.is_empty() {
@@ -5789,15 +5862,12 @@ pub fn build_title_generation_context(
     }
 
     let mut selected_indexes = Vec::new();
-    if let Some(first_user_index) = meaningful
-        .iter()
-        .position(|message| message.role == Role::User)
-    {
+    if let Some(first_user_index) = meaningful.iter().position(|(role, _)| **role == Role::User) {
         selected_indexes.push(first_user_index);
     }
     if let Some(first_assistant_index) = meaningful
         .iter()
-        .position(|message| message.role == Role::Assistant)
+        .position(|(role, _)| **role == Role::Assistant)
     {
         selected_indexes.push(first_assistant_index);
     }
@@ -5808,15 +5878,15 @@ pub fn build_title_generation_context(
 
     let mut excerpt = String::new();
     for index in selected_indexes {
-        let message = meaningful[index];
-        let content = message.content.trim();
+        let (role, content) = meaningful[index];
+        let content = content.trim();
         if content.is_empty() {
             continue;
         }
         if !excerpt.is_empty() {
             excerpt.push_str("\n\n");
         }
-        let role = if message.role == Role::User {
+        let role = if *role == Role::User {
             "User"
         } else {
             "Assistant"
@@ -6220,6 +6290,35 @@ mod tests {
         assert!(context.excerpt.contains("Plan a database migration"));
         assert!(context.excerpt.contains("Include a rollback strategy"));
         assert!(!context.excerpt.contains("Ignore the title"));
+    }
+
+    #[test]
+    fn indexed_title_context_matches_full_transcript() {
+        let db = Database::open_memory().unwrap();
+        let conversation = db
+            .create_conversation(&CreateConversationInput {
+                provider: "openai".into(),
+                model: "fixture".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        for n in 0..20 {
+            let role = ["user", "assistant", "tool"][n % 3];
+            let artifacts = (n % 6 == 0).then_some(r#"{"kind":"steering"}"#);
+            db.conn().execute(
+                "INSERT INTO messages(id,conversation_id,sort_order,role,content,artifacts_json)
+                 VALUES(?1,?2,?3,?4,?5,?6)",
+                rusqlite::params![format!("row-{n}"), conversation.id, n as i64, role, format!("turn {n}"), artifacts]
+            ).unwrap();
+        }
+        let full = db.get_messages(&conversation.id).unwrap();
+        assert_eq!(
+            db.title_generation_context(&conversation.id).unwrap(),
+            build_title_generation_context(&full)
+        );
     }
 
     #[test]
@@ -7409,18 +7508,21 @@ mod tests {
             .unwrap();
             conn.execute_batch("ANALYZE;").unwrap();
 
-            let explain_sql = format!("EXPLAIN QUERY PLAN {AGENT_TASK_RUN_SUMMARY_QUERY}");
+            let explain_sql = format!(
+                "EXPLAIN QUERY PLAN {}",
+                task_run_summary_query(false, false)
+            );
             let mut explain = conn.prepare(&explain_sql).unwrap();
             let plan = explain
                 .query_map(
                     rusqlite::params![
+                        Option::<&str>::None,
+                        Option::<&str>::None,
+                        Option::<&str>::None,
+                        Option::<&str>::None,
+                        Option::<&str>::None,
+                        Option::<&str>::None,
                         26_i64,
-                        Option::<&str>::None,
-                        Option::<&str>::None,
-                        Option::<&str>::None,
-                        Option::<&str>::None,
-                        Option::<&str>::None,
-                        Option::<&str>::None,
                     ],
                     |row| row.get::<_, String>(3),
                 )
@@ -8759,7 +8861,7 @@ mod tests {
         );
         assert!(restored
             .iter()
-            .all(|message| !is_compaction_summary_message(message)));
+            .all(|message| !is_compaction_summary(role_to_str(&message.role), &message.content)));
     }
 
     #[test]

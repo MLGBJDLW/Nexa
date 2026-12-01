@@ -44,10 +44,23 @@ fn prepare(directory: &Path, addresses: &[IpAddr]) -> Result<(String, String, Pa
     let certificate_path = directory.join("Nexa-LAN-CA.crt");
     let key_path = directory.join("lan-ca-key.pem");
     let authority_path = directory.join("lan-ca-identity.json");
-    let (ca_pem, key) = if authority_path.exists() {
+    let persist = !authority_path.exists();
+    #[cfg(windows)]
+    let mut persist = persist;
+    let (ca_pem, key) = if !persist {
         let stored: StoredAuthority =
             serde_json::from_slice(&std::fs::read(&authority_path).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let stored = {
+            let mut stored = stored;
+            if let Some(encoded) = stored.key_pem.strip_prefix("dpapi:v1:") {
+                stored.key_pem = crate::windows_secret::decode(encoded)?;
+            } else {
+                persist = true;
+            }
+            stored
+        };
         (
             stored.certificate_pem,
             KeyPair::from_pem(&stored.key_pem).map_err(|e| e.to_string())?,
@@ -62,6 +75,28 @@ fn prepare(directory: &Path, addresses: &[IpAddr]) -> Result<(String, String, Pa
         let key = KeyPair::generate().map_err(|e| e.to_string())?;
         let mut params = CertificateParams::default();
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        params.name_constraints = Some(rcgen::NameConstraints {
+            permitted_subtrees: vec![
+                rcgen::GeneralSubtree::DnsName("localhost".into()),
+                rcgen::GeneralSubtree::IpAddress(rcgen::CidrSubnet::from_v4_prefix(
+                    [127, 0, 0, 0],
+                    8,
+                )),
+                rcgen::GeneralSubtree::IpAddress(rcgen::CidrSubnet::from_v4_prefix(
+                    [10, 0, 0, 0],
+                    8,
+                )),
+                rcgen::GeneralSubtree::IpAddress(rcgen::CidrSubnet::from_v4_prefix(
+                    [172, 16, 0, 0],
+                    12,
+                )),
+                rcgen::GeneralSubtree::IpAddress(rcgen::CidrSubnet::from_v4_prefix(
+                    [192, 168, 0, 0],
+                    16,
+                )),
+            ],
+            excluded_subtrees: vec![],
+        });
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         params
             .distinguished_name
@@ -71,10 +106,13 @@ fn prepare(directory: &Path, addresses: &[IpAddr]) -> Result<(String, String, Pa
         let pem = params.self_signed(&key).map_err(|e| e.to_string())?.pem();
         (pem, key)
     };
-    if !authority_path.exists() {
+    if persist {
+        let key_pem = key.serialize_pem();
+        #[cfg(windows)]
+        let key_pem = crate::windows_secret::encode(&key_pem)?;
         let encoded = serde_json::to_vec(&StoredAuthority {
             certificate_pem: ca_pem.clone(),
-            key_pem: key.serialize_pem(),
+            key_pem,
         })
         .map_err(|e| e.to_string())?;
         let temporary = directory.join(format!(".lan-ca-{}.tmp", uuid::Uuid::new_v4()));
@@ -84,6 +122,9 @@ fn prepare(directory: &Path, addresses: &[IpAddr]) -> Result<(String, String, Pa
             let _ = std::fs::remove_file(&temporary);
         }
         result?;
+    }
+    if key_path.exists() {
+        std::fs::remove_file(&key_path).map_err(|e| e.to_string())?;
     }
     // The exported certificate is recoverable; the complete private pair is published atomically.
     std::fs::write(&certificate_path, &ca_pem).map_err(|e| e.to_string())?;
@@ -110,6 +151,7 @@ fn prepare(directory: &Path, addresses: &[IpAddr]) -> Result<(String, String, Pa
         certificate_path,
     ))
 }
+
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
@@ -122,4 +164,41 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut file = options.open(path).map_err(|e| e.to_string())?;
     file.write_all(bytes).map_err(|e| e.to_string())?;
     file.sync_all().map_err(|e| e.to_string())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protects_existing_ca_without_changing_phone_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        let certificate = params.self_signed(&key).unwrap().pem();
+        let identity = dir.path().join("lan-ca-identity.json");
+        let plaintext = key.serialize_pem();
+        std::fs::write(
+            &identity,
+            serde_json::to_vec(&StoredAuthority {
+                certificate_pem: certificate.clone(),
+                key_pem: plaintext.clone(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("lan-ca-key.pem"), &plaintext).unwrap();
+        for _ in 0..2 {
+            prepare(dir.path(), &["127.0.0.1".parse().unwrap()]).unwrap();
+            let stored: StoredAuthority =
+                serde_json::from_slice(&std::fs::read(&identity).unwrap()).unwrap();
+            assert!(stored.key_pem.starts_with("dpapi:v1:"));
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("Nexa-LAN-CA.crt")).unwrap(),
+                certificate
+            );
+            assert!(!dir.path().join("lan-ca-key.pem").exists());
+        }
+    }
 }

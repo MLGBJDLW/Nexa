@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef } from 'react';
 import type { Element, Root, RootContent } from 'hast';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown from './MathMarkdown';
 import { useStreamingPresentation } from '../../lib/useStreamingPresentation';
 import { markdownProse } from '../../lib/markdownCodeProtection';
 import { useFilePreview } from '../../features/preview/filePreviewContext';
@@ -8,7 +8,7 @@ import { useFilePreview } from '../../features/preview/filePreviewContext';
 import { useTranslation } from '../../i18n';
 import type { CitationCardData } from '../../lib/citationParser';
 import { buildEvidenceItemsFromContent } from '../../lib/evidenceItems';
-import { MAX_HIGHLIGHT_DOCUMENT_CHARS } from '../../lib/streaming/markdownPresentation';
+import { MAX_HIGHLIGHT_DOCUMENT_CHARS, StreamingMarkdownChunks } from '../../lib/streaming/markdownPresentation';
 import { CitationChip } from './EvidenceCard';
 import {
   CitationContext,
@@ -74,6 +74,20 @@ const livePlugins = [...rehypePlugins, rehypeStreamingTail];
 const livePocketPlugins = [...pocketRehypePlugins, rehypeStreamingTail];
 const liveComponents: typeof markdownComponents = { ...markdownComponents, 'nexa-stream-tail': StreamingTail };
 
+const MarkdownChunk = memo(function MarkdownChunk({ content, pocket, revealTail }: {
+  content: string; pocket: boolean; revealTail: boolean;
+}) {
+  const processed = useMemo(() => preprocessChatContent(content), [content]);
+  const plugins = pocket ? pocketRehypePlugins : rehypePlugins;
+  const streamingPlugins = pocket ? livePocketPlugins : livePlugins;
+  return (
+    <ReactMarkdown remarkPlugins={markdownRemarkPlugins} rehypePlugins={revealTail ? streamingPlugins : plugins}
+      components={revealTail ? liveComponents : markdownComponents} urlTransform={url => url}>
+      {processed}
+    </ReactMarkdown>
+  );
+});
+
 const MarkdownDocument = memo(function MarkdownDocument({
   content,
   citationLookup,
@@ -82,14 +96,17 @@ const MarkdownDocument = memo(function MarkdownDocument({
 }: MarkdownDocumentProps) {
   const { t } = useTranslation();
   const { pocketOriginals } = useFilePreview();
-  const plugins = pocketOriginals ? pocketRehypePlugins : rehypePlugins;
-  const streamingPlugins = pocketOriginals ? livePocketPlugins : livePlugins;
-  const processed = useMemo(
-    () => preprocessChatContent(content),
-    [content],
-  );
+  const parser = useRef<StreamingMarkdownChunks | null>(null);
+  const chunks = useMemo(() => {
+    if (!isStreaming) {
+      parser.current = null;
+      return [content];
+    }
+    parser.current ??= new StreamingMarkdownChunks();
+    return parser.current.update(content);
+  }, [content, isStreaming]);
   const evidenceItems = useMemo(
-    () => buildEvidenceItemsFromContent(
+    () => !content.includes('[cite:') ? [] : buildEvidenceItemsFromContent(
       markdownProse(content),
       citationLookup,
       (index) => t('chat.evidenceSourceLabel', { index: String(index) }),
@@ -128,14 +145,10 @@ const MarkdownDocument = memo(function MarkdownDocument({
             data-testid="chat-markdown-document"
             data-markdown-source-chars={content.length}
           >
-            <ReactMarkdown
-              remarkPlugins={markdownRemarkPlugins}
-              rehypePlugins={revealTail ? streamingPlugins : plugins}
-              components={revealTail ? liveComponents : markdownComponents}
-              urlTransform={(url) => url}
-            >
-              {processed}
-            </ReactMarkdown>
+            {chunks.map((chunk, index) => (
+              <MarkdownChunk key={index} content={chunk} pocket={Boolean(pocketOriginals)}
+                revealTail={revealTail && index === chunks.length - 1} />
+            ))}
           </div>
         </MarkdownRenderStateProvider>
       </CitationContext.Provider>

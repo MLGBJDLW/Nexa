@@ -10,7 +10,11 @@ use tauri::{AppHandle, State};
 use uuid::Uuid;
 
 use super::terminal_presentation::{TerminalAppearance, TerminalTextDecoder};
-use crate::app_events::emit_app_event;
+use crate::app_events::emit_main_window_event;
+use tokio::sync::{mpsc, oneshot};
+
+#[path = "terminal_output.rs"]
+mod terminal_output;
 
 #[tauri::command]
 pub fn terminal_appearance_cmd(shell: Option<String>, light: Option<bool>) -> TerminalAppearance {
@@ -31,6 +35,7 @@ mod native_smoke;
 pub struct TerminalState {
     sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
     active_by_conversation: Arc<Mutex<HashMap<String, String>>>,
+    pub(crate) active_activities: Arc<Mutex<HashMap<String, String>>>,
 }
 
 struct TerminalSession {
@@ -51,6 +56,7 @@ struct TerminalSession {
 #[derive(Default)]
 struct TerminalOutputBuffer {
     text: String,
+    chars: usize,
     start_cursor: u64,
 }
 
@@ -91,6 +97,10 @@ pub struct TerminalSessionSnapshot {
 pub struct TerminalEvent {
     session_id: String,
     kind: TerminalEventKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_start: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_end: Option<u64>,
     data: Option<String>,
     exit_code: Option<u32>,
     signal: Option<String>,
@@ -326,15 +336,15 @@ fn start_terminal_process(
                 .insert(conversation_id.clone(), session_id.clone());
         }
 
-        spawn_terminal_reader(
-            app_handle.clone(),
+        let exit = spawn_terminal_reader(
+            app_handle,
             state.sessions.clone(),
             session_id.clone(),
             reader,
             output,
         );
         spawn_terminal_waiter(
-            app_handle,
+            exit,
             state.sessions.clone(),
             state.active_by_conversation.clone(),
             session_id.clone(),
@@ -438,74 +448,68 @@ fn spawn_terminal_reader(
     app_handle: AppHandle,
     sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
     session_id: String,
-    mut reader: Box<dyn Read + Send>,
+    reader: Box<dyn Read + Send>,
     output: Arc<Mutex<TerminalOutputBuffer>>,
-) {
+) -> oneshot::Sender<TerminalEvent> {
+    // Bound the decoded text in flight if a busy WebView cannot keep up.
+    let (chunks, receiver) = mpsc::channel(8);
+    let (exit, exit_status) = oneshot::channel();
+    let reader_id = session_id.clone();
     thread::spawn(move || {
-        let mut buffer = [0u8; 8192];
-        let mut decoder = TerminalTextDecoder::default();
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(n) => {
-                    let data = decoder.decode(&buffer[..n], n == 0);
-                    if data.is_empty() {
-                        if n == 0 {
-                            break;
-                        } else {
-                            continue;
-                        }
-                    }
-                    if let Ok(mut output) = output.lock() {
-                        append_terminal_output(&mut output, &data);
-                    }
-                    emit_app_event(
-                        &app_handle,
-                        TERMINAL_EVENT,
-                        &TerminalEvent {
-                            session_id: session_id.clone(),
-                            kind: TerminalEventKind::Data,
-                            data: Some(data),
-                            exit_code: None,
-                            signal: None,
-                        },
-                    );
-                    if n == 0 {
-                        break;
-                    }
-                }
-                Err(err) => {
-                    let still_running = sessions
-                        .lock()
-                        .ok()
-                        .is_some_and(|sessions| sessions.contains_key(&session_id));
-                    if still_running {
-                        emit_app_event(
-                            &app_handle,
-                            TERMINAL_EVENT,
-                            &TerminalEvent {
-                                session_id: session_id.clone(),
-                                kind: TerminalEventKind::Error,
-                                data: Some(format!("terminal read failed: {err}")),
-                                exit_code: None,
-                                signal: None,
-                            },
-                        );
-                    }
-                    break;
-                }
+        if let Err(error) = terminal_output::read(reader, &output, &chunks) {
+            let still_running = sessions
+                .lock()
+                .ok()
+                .is_some_and(|sessions| sessions.contains_key(&reader_id));
+            if still_running {
+                let _ = chunks.blocking_send(Err(format!("terminal read failed: {error}")));
             }
         }
     });
+    tauri::async_runtime::spawn(async move {
+        terminal_output::emit(receiver, |result, start, end| {
+            let (kind, data, output_start, output_end) = match result {
+                Ok(data) => (TerminalEventKind::Data, data, Some(start), Some(end)),
+                Err(error) => (TerminalEventKind::Error, error, None, None),
+            };
+            emit_main_window_event(
+                &app_handle,
+                TERMINAL_EVENT,
+                &TerminalEvent {
+                    session_id: session_id.clone(),
+                    kind,
+                    output_start,
+                    output_end,
+                    data: Some(data),
+                    exit_code: None,
+                    signal: None,
+                },
+            );
+        })
+        .await;
+        // Child::wait can finish before the last read. The waiter can drop the
+        // ConPTY master independently while this task drains the output pipe.
+        if let Ok(event) = exit_status.await {
+            emit_main_window_event(&app_handle, TERMINAL_EVENT, &event);
+        }
+    });
+    exit
 }
 
 impl TerminalState {
-    pub async fn write_session_async(&self, session_id: &str, data: &str) -> Result<(), String> {
+    pub fn write_session_async(
+        &self,
+        session_id: &str,
+        data: &str,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
         let state = self.clone();
         let session_id = session_id.to_string();
         let data = data.to_string();
-        tauri::async_runtime::spawn_blocking(move || state.write_session(&session_id, &data))
-            .await
-            .map_err(|error| error.to_string())?
+        async move {
+            tauri::async_runtime::spawn_blocking(move || state.write_session(&session_id, &data))
+                .await
+                .map_err(|error| error.to_string())?
+        }
     }
 
     pub async fn close_session_async(&self, session_id: &str) -> Result<(), String> {
@@ -661,6 +665,15 @@ impl TerminalState {
         session_id: &str,
         max_chars: usize,
     ) -> Result<TerminalSessionSnapshot, String> {
+        self.snapshot_session_since(session_id, max_chars, 0)
+    }
+
+    pub(crate) fn snapshot_session_since(
+        &self,
+        session_id: &str,
+        max_chars: usize,
+        cursor: u64,
+    ) -> Result<TerminalSessionSnapshot, String> {
         let (info, output) = {
             let sessions = self
                 .sessions
@@ -675,7 +688,11 @@ impl TerminalState {
             .lock()
             .map_err(|_| "terminal output buffer is unavailable".to_string())?;
         let max_chars = max_chars.clamp(1, MAX_TERMINAL_OUTPUT_CHARS);
-        let tail_start = terminal_output_tail_start(&output.text, max_chars);
+        let after = usize::try_from(cursor.saturating_sub(output.start_cursor))
+            .unwrap_or(usize::MAX)
+            .min(output.text.len());
+        let after = output.text.ceil_char_boundary(after);
+        let tail_start = after + terminal_output_tail_start(&output.text[after..], max_chars);
         Ok(TerminalSessionSnapshot {
             session: info,
             output: output.text[tail_start..].to_string(),
@@ -740,13 +757,19 @@ fn normalize_conversation_id(value: Option<String>) -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
+const TERMINAL_COMPACTION_SLACK: usize = 32 * 1024;
+
 fn append_terminal_output(output: &mut TerminalOutputBuffer, data: &str) {
     output.text.push_str(data);
-    if output.text.len() <= MAX_TERMINAL_OUTPUT_CHARS {
+    output.chars += data.chars().count();
+    // Snapshots always expose at most the configured tail. Amortize the
+    // backing string compaction across several PTY reads.
+    if output.chars <= MAX_TERMINAL_OUTPUT_CHARS + TERMINAL_COMPACTION_SLACK {
         return;
     }
     let start = terminal_output_tail_start(&output.text, MAX_TERMINAL_OUTPUT_CHARS);
     output.text.drain(..start);
+    output.chars = MAX_TERMINAL_OUTPUT_CHARS;
     output.start_cursor = output.start_cursor.saturating_add(start as u64);
 }
 
@@ -756,11 +779,17 @@ fn terminal_output_tail(output: &str, max_chars: usize) -> String {
 }
 
 fn terminal_output_tail_start(output: &str, max_chars: usize) -> usize {
-    let mut start = output.len().saturating_sub(max_chars);
-    while start < output.len() && !output.is_char_boundary(start) {
-        start += 1;
+    if output.len() <= max_chars {
+        return 0;
     }
-    start
+    if max_chars == 0 {
+        return output.len();
+    }
+    output
+        .char_indices()
+        .rev()
+        .nth(max_chars - 1)
+        .map_or(0, |(index, _)| index)
 }
 
 fn terminal_stop_succeeded(error: &std::io::Error) -> bool {
@@ -784,7 +813,7 @@ fn terminal_stop_succeeded(error: &std::io::Error) -> bool {
 }
 
 fn spawn_terminal_waiter(
-    app_handle: AppHandle,
+    exit: oneshot::Sender<TerminalEvent>,
     sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
     active_by_conversation: Arc<Mutex<HashMap<String, String>>>,
     session_id: String,
@@ -824,21 +853,19 @@ fn spawn_terminal_waiter(
             Err(err) => (None, None, Some(format!("terminal wait failed: {err}"))),
         };
         let data = cleanup_error.or(data);
-        emit_app_event(
-            &app_handle,
-            TERMINAL_EVENT,
-            &TerminalEvent {
-                session_id,
-                kind: if data.is_some() {
-                    TerminalEventKind::Error
-                } else {
-                    TerminalEventKind::Exit
-                },
-                data,
-                exit_code,
-                signal,
+        let _ = exit.send(TerminalEvent {
+            session_id,
+            kind: if data.is_some() {
+                TerminalEventKind::Error
+            } else {
+                TerminalEventKind::Exit
             },
-        );
+            output_start: None,
+            output_end: None,
+            data,
+            exit_code,
+            signal,
+        });
     });
 }
 
@@ -969,21 +996,22 @@ mod tests {
 
     #[test]
     fn terminal_output_tail_preserves_utf8_boundaries() {
-        assert_eq!(terminal_output_tail("abc终端", 4), "端");
+        assert_eq!(terminal_output_tail("abc终端", 4), "bc终端");
         assert_eq!(terminal_output_tail("abc", 20), "abc");
     }
 
     #[test]
     fn terminal_output_cursor_advances_when_the_ring_buffer_trims() {
         let mut output = TerminalOutputBuffer::default();
-        append_terminal_output(&mut output, &"a".repeat(MAX_TERMINAL_OUTPUT_CHARS));
+        let initial_bytes = MAX_TERMINAL_OUTPUT_CHARS + TERMINAL_COMPACTION_SLACK;
+        append_terminal_output(&mut output, &"a".repeat(initial_bytes));
         append_terminal_output(&mut output, "终端");
 
         assert!(output.start_cursor > 0);
         assert!(output.text.is_char_boundary(0));
         assert_eq!(
             output.start_cursor + output.text.len() as u64,
-            (MAX_TERMINAL_OUTPUT_CHARS + "终端".len()) as u64
+            (initial_bytes + "终端".len()) as u64
         );
     }
 

@@ -1,4 +1,4 @@
-import { expectDraft } from './draft-editor';
+import { delayDraftEditor, expectDraft } from './draft-editor';
 import { expect, test, type Locator } from './timeline-test';
 
 test('user Markdown folds by rendered height, preserves source, and does not load remote images', async ({ page }) => {
@@ -22,8 +22,22 @@ test('user Markdown folds by rendered height, preserves source, and does not loa
 });
 
 test('live Markdown and local slash commands keep original text and never send a command to the model', async ({ page }) => {
+  const loadEditor = await delayDraftEditor(page);
   await page.goto('/chat/conv-slash');
   const input = page.getByTestId('chat-input-textarea');
+  const initial = '先选中文，再继续';
+  await input.fill(initial);
+  await input.evaluate(element => (element as HTMLTextAreaElement).setSelectionRange(2, 4, 'backward'));
+  await loadEditor();
+  await expect(input).toHaveAttribute('contenteditable', 'true');
+  await expect(input).toBeFocused();
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('中文');
+  await page.keyboard.insertText('稿');
+  await expectDraft(input, '先选稿，再继续');
+  await page.keyboard.press('Control+z');
+  await expectDraft(input, initial);
+  await page.keyboard.press('Control+z');
+  await expectDraft(input, '');
   const source = '# Draft\n\n**中文输入**\n\n- keep raw text';
   await input.focus();
   await input.evaluate((element, text) => {

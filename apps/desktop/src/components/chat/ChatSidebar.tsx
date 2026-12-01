@@ -1,3 +1,4 @@
+import { WindowedRows } from '../WindowedRows';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ConversationHistorySearch, type HistoryHit, type HistoryPage } from './ConversationHistorySearch';
@@ -5,7 +6,7 @@ import type { WorkflowAutomation } from "../../types/workflows";
 import { ConversationScheduleBadge } from "./ConversationSchedules";
 import { memo, useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import {
   Archive,
   ArchiveRestore,
@@ -957,8 +958,8 @@ function ChatSidebarComponent({
                     {t(group.label)}
                   </span>
                 </div>
-                <AnimatePresence initial={false}>
-                  {groupItems.map((conv, idx) => (
+                <WindowedRows rows={groupItems} estimate={40} rowKey={conv => conv.id}>
+                  {(conv, idx) => (
                     <div key={conv.id} onContextMenu={(e) => handleConvContextMenu(e, conv.id)}>
                       <ConversationItem
                         conv={conv}
@@ -983,8 +984,8 @@ function ChatSidebarComponent({
                         t={t}
                       />
                     </div>
-                  ))}
-                </AnimatePresence>
+                  )}
+                </WindowedRows>
               </div>
             );
           })

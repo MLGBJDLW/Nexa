@@ -1,7 +1,9 @@
+import { WindowedRows } from '../../components/WindowedRows';
 import { FlipStatusText } from '../../components/ui/FlipNumber';
 import { WorkspaceErrorRecovery } from '../../components/chat/WorkspaceErrorRecovery';
 import {
   Fragment,
+  memo,
   type ReactNode,
   type KeyboardEvent as ReactKeyboardEvent,
   useRef,
@@ -540,12 +542,49 @@ function TurnSkillStrip({
 type MessageTraceGroup =
   | {
       type: "anchor";
-      nodes: ReactNode[];
+      traceKey: string;
+      sections: TimelineSection[];
+      rootMessageId: string;
+      missingAnswer: boolean;
       skills?: TurnSkillDisplayRef[];
       hideMessageBubble?: boolean;
       memberIndexes?: number[];
     }
   | { type: "member" };
+
+const PersistedTrace = memo(function PersistedTrace({ group, expanded, renderTrace, onRetry }: {
+  group: Extract<MessageTraceGroup, { type: "anchor" }>;
+  expanded: boolean;
+  renderTrace: (key: string, sections: TimelineSection[], streaming: boolean, active: boolean, expanded: boolean) => ReactNode;
+  onRetry: ChatMessagesProps["onRetry"];
+}) {
+  const { t } = useTranslation();
+  return <>
+    {group.sections.length > 0 && renderTrace(group.traceKey, group.sections, false, false, expanded)}
+    {group.missingAnswer && (
+      <div
+        className="mb-3 flex justify-start"
+        role="status"
+      >
+        <div className="flex max-w-[80%] items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200/90">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+          <div className="min-w-0 flex-1">
+            <p>{t("chat.finalAnswerMissing")}</p>
+            {onRetry && (
+              <button
+                type="button"
+                onClick={() => onRetry()}
+                className="mt-2 rounded-md border border-amber-400/30 px-2 py-1 text-amber-100 transition-colors hover:bg-amber-400/10"
+              >
+                {t("chat.retryFinalAnswer")}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    )}
+  </>;
+});
 
 interface GeneratedImagePreviewItem {
   id: string;
@@ -1367,7 +1406,6 @@ export function ChatMessages(props: ChatMessagesProps) {
 
       const statusSections =
         statusSectionsByAssistant.get(anchorIdx) ?? persistedTraceSections;
-      const nodes: ReactNode[] = [];
       const hiddenMembers = new Set<number>();
       const traceSections: TimelineSection[] = [...statusSections];
       let renderedTraceActivity = false;
@@ -1436,66 +1474,17 @@ export function ChatMessages(props: ChatMessagesProps) {
         traceSections.push(...fallbackSectionsForAnchor);
       }
 
-      if (hasRenderableTimelineSections(traceSections)) {
-        nodes.push(
-          renderTimelineTraceNode(
-            `turn-working-trace-${messages[anchorIdx].id}`,
-            traceSections,
-            false,
-            false,
-            expandedDetailAnchors.has(currentGroupRoot ?? ''),
-          ),
-        );
-      }
-
-      if (nodes.length === 0) {
-        const fallbackSections = [
-          ...statusSections,
-          ...fallbackSectionsForAnchor,
-        ];
-        if (hasRenderableTimelineSections(fallbackSections)) {
-          nodes.push(
-            renderTimelineTraceNode(
-              `trace-fallback-${messages[anchorIdx].id}`,
-              fallbackSections,
-                false,
-                false,
-                expandedDetailAnchors.has(currentGroupRoot ?? ''),
-            ),
-          );
-        }
-      }
-
-      if (reasoningOnlyAssistantIndexes.has(anchorIdx)) {
-        nodes.push(
-          <div
-            key={`missing-final-answer-${messages[anchorIdx].id}`}
-            className="mb-3 flex justify-start"
-            role="status"
-          >
-            <div className="flex max-w-[80%] items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200/90">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-              <div className="min-w-0 flex-1">
-                <p>{t("chat.finalAnswerMissing")}</p>
-                {onRetry && (
-                  <button
-                    type="button"
-                    onClick={() => onRetry()}
-                    className="mt-2 rounded-md border border-amber-400/30 px-2 py-1 text-amber-100 transition-colors hover:bg-amber-400/10"
-                  >
-                    {t("chat.retryFinalAnswer")}
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>,
-        );
-      }
-
-      if (nodes.length > 0 || traceSkills.length > 0) {
+      const hasTrace = hasRenderableTimelineSections(traceSections);
+      const fallback = hasTrace ? [] : [...statusSections, ...fallbackSectionsForAnchor];
+      const sections = hasTrace ? traceSections : hasRenderableTimelineSections(fallback) ? fallback : [];
+      const missingAnswer = reasoningOnlyAssistantIndexes.has(anchorIdx);
+      if (sections.length > 0 || missingAnswer || traceSkills.length > 0) {
         map.set(anchorIdx, {
           type: "anchor",
-          nodes,
+          traceKey: `${hasTrace ? 'turn-working-trace' : 'trace-fallback'}-${messages[anchorIdx].id}`,
+          sections,
+          rootMessageId: currentGroupRoot ?? '',
+          missingAnswer,
           skills: traceSkills,
           hideMessageBubble:
             messages[anchorIdx].toolCalls.length > 0
@@ -1527,18 +1516,13 @@ export function ChatMessages(props: ChatMessagesProps) {
     return map;
   }, [
     developerMode,
-    messageCitationLookups,
     messageIndexById,
     messageThinkingText,
     messageToolCalls,
     messages,
-    onRetry,
     reasoningOnlyAssistantIndexes,
-    renderTimelineTraceNode,
-    renderTraceReplyNode,
     t,
     turns,
-    expandedDetailAnchors,
   ]);
 
   const renderableMessageIndexes = useMemo(() => messages.flatMap((message, index) => {
@@ -2341,7 +2325,7 @@ export function ChatMessages(props: ChatMessagesProps) {
                 )}
 
                 {traceGroup?.type === "anchor" && (
-                  <>{traceGroup.nodes}</>
+                  <PersistedTrace group={traceGroup} expanded={expandedDetailAnchors.has(traceGroup.rootMessageId)} renderTrace={renderTimelineTraceNode} onRetry={onRetry} />
                 )}
 
                 {renderGeneratedImagePreviews(assistantImagePreviews)}
@@ -2451,7 +2435,7 @@ export function ChatMessages(props: ChatMessagesProps) {
               )}
 
               {traceGroup?.type === "anchor" && (
-                <>{traceGroup.nodes}</>
+                <PersistedTrace group={traceGroup} expanded={expandedDetailAnchors.has(traceGroup.rootMessageId)} renderTrace={renderTimelineTraceNode} onRetry={onRetry} />
               )}
 
               {renderGeneratedImagePreviews(assistantImagePreviews)}
@@ -2546,7 +2530,7 @@ export function ChatMessages(props: ChatMessagesProps) {
 
       {shouldRenderLiveTraceTimeline &&
         !collapsedLiveTrace &&
-        liveTraceTimeline.map((item) => (
+        <WindowedRows rows={liveTraceTimeline} estimate={120} rowKey={item => item.id}>{item => (
           <motion.div
             key={item.id}
             initial={shouldReduceMotion || isStreaming ? false : { opacity: 0 }}
@@ -2570,11 +2554,11 @@ export function ChatMessages(props: ChatMessagesProps) {
                   streamingCitationLookup,
                 )}
           </motion.div>
-        ))}
+        )}</WindowedRows>}
 
       {!shouldRenderLiveTraceTimeline &&
         shouldRenderStreamRounds &&
-        streamRounds.map((round) => {
+        <WindowedRows rows={streamRounds} estimate={180} rowKey={round => round.id}>{round => {
           const roundSections = buildRoundTimelineSections(round);
           const hasThinking = roundSections.length > 0;
           const hasReply = round.reply.trim().length > 0;
@@ -2599,7 +2583,7 @@ export function ChatMessages(props: ChatMessagesProps) {
                 )}
             </Fragment>
           );
-        })}
+        }}</WindowedRows>}
 
       {/* ── Current in-progress thinking (not yet in a round) ──────── */}
       {!shouldRenderLiveTraceTimeline && currentTimelineSections.length > 0 && (

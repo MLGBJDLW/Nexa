@@ -27,7 +27,19 @@ test('October additions retain native endpoint identity and exact reasoning poli
   assert.equal(router.capabilities.reasoning.defaultEffort, 'medium');
   const step = find({ provider: 'openrouter', model: 'stepfun/step-5-preview' });
   assert.deepEqual(step.capabilities.reasoning.effortLevels, ['low', 'medium', 'high']);
-  assert.equal(step.descriptor.limits.maxOutputTokens, 64000);
+  assert.equal(step.descriptor.limits.contextTokens, 262144);
+  assert.equal(step.descriptor.limits.maxOutputTokens, 32768);
+  for (const [family, output, highestEffort] of [
+    ['carbon', 943718, 'high'], ['hydrogen', 943718, 'xhigh'], ['neon', 65536, 'xhigh'],
+  ]) {
+    const id = `~google/gemini-${family}-latest`;
+    const alias = find({ provider: 'openrouter', model: id });
+    assert.equal(alias.id, id);
+    assert.equal(alias.recommended, false);
+    assert.equal(alias.descriptor.limits.maxOutputTokens, output);
+    assert.equal(alias.capabilities.reasoning.effortLevels.at(-1), highestEffort);
+    assert.equal(find({ provider: 'google', model: id }), null);
+  }
   assert.equal(isRemovedProviderModel('openrouter', 'inclusionai/ling-3.0-flash-sante'), true);
   assert.equal(isRemovedProviderModel('openrouter', 'inclusionai/ling-3.0-flash-sante:free'), true);
   assert.equal(isRemovedProviderModel('openrouter', 'google/gemini-2.5-pro-preview-05-06'), true);

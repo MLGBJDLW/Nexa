@@ -8,6 +8,75 @@ const imageProviderPresets = JSON.parse(
   readFileSync(new URL("../../../shared/image-provider-presets.json", import.meta.url), "utf8"),
 ) as unknown[];
 
+test('knowledge export settings issue and revoke a selected source grant', async ({ page }) => {
+  await page.goto('/settings', { waitUntil: 'domcontentloaded' });
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const original = host.invoke;
+    host.invoke = async (command: string, args: any) => {
+      if (command === 'list_sources') return [
+        { id: '10000000-0000-4000-8000-000000000001', rootPath: '/notes/shared' },
+        { id: '10000000-0000-4000-8000-000000000002', rootPath: '/notes/private' },
+      ];
+      if (command === 'list_knowledge_exports') return [];
+      if (command === 'approve_knowledge_export') {
+        (window as any).__knowledgeSources = args.sourceIds;
+        return { grant: { id: 'grant', sourceIds: args.sourceIds, rootPaths: ['/notes/shared'] }, configuration: { demo: 'local-client-config' } };
+      }
+      if (command === 'revoke_knowledge_export') {
+        (window as any).__revokedKnowledge = args.id;
+        return;
+      }
+      return original(command, args);
+    };
+  });
+  await page.getByRole('tab', { name: 'Models & Embedding', exact: true }).click();
+  await page.getByRole('button', { name: /Share knowledge via MCP/ }).click();
+  const approve = page.getByRole('button', { name: 'Approve selected sources' });
+  await expect(approve).toBeDisabled();
+  await page.getByRole('checkbox', { name: '/notes/shared' }).check();
+  await approve.click();
+  await expect(page.getByRole('textbox', { name: /private configuration/ })).toHaveValue(/local-client-config/);
+  expect(await page.evaluate(() => (window as any).__knowledgeSources)).toEqual(['10000000-0000-4000-8000-000000000001']);
+  await page.getByRole('button', { name: 'Revoke access' }).click();
+  await expect(page.getByRole('textbox', { name: /private configuration/ })).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__revokedKnowledge)).toBe('grant');
+});
+
+test('video settings bind a model to an account of the same provider', async ({ page }) => {
+  await page.goto('/settings');
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const original = host.invoke;
+    const view = {
+      providerId: 'openrouter', models: {}, accounts: {},
+      connections: [{ id: 'runway-account', name: 'Runway team', providerId: 'runway' }],
+      presets: [
+        { providerId: 'openrouter', models: [{ modelId: 'google/veo-3.1', displayName: 'Veo' }] },
+        { providerId: 'runway', models: [{ modelId: 'gen4.5', displayName: 'Gen-4.5' }] },
+      ],
+    };
+    host.invoke = async (command: string, args: any) => {
+      if (command === 'get_video_generation_settings_cmd') return view;
+      if (command === 'save_video_generation_settings_cmd') {
+        (window as any).__savedVideoRoute = args.input;
+        return { ...view, providerId: 'runway', accounts: { runway: { connectionId: 'runway-account', hasKey: false } } };
+      }
+      return original(command, args);
+    };
+  });
+  await page.getByRole('tab', { name: 'AI Providers', exact: true }).click();
+  const panel = page.locator('[data-provider-category="video-generation"]');
+  await selectControl(panel.getByRole('combobox').nth(0), 'runway');
+  await selectControl(panel.getByRole('combobox').nth(2), 'runway-account');
+  await expect(panel.locator('input[type=password]')).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(panel.getByRole('status')).toHaveText('Video settings saved');
+  expect(await page.evaluate(() => (window as any).__savedVideoRoute)).toEqual({
+    providerId: 'runway', modelId: 'gen4.5', connectionId: 'runway-account', apiKey: null,
+  });
+});
+
 test('Strata discovers a served model and saves the instance credential', async ({ page }) => {
   await page.goto('/settings');
   await page.evaluate(() => {
@@ -291,7 +360,9 @@ test('image settings select GPT Image and Grok Image 2 with model-specific optio
   await selects.nth(1).click();
   const sunburst = page.locator('[role="option"][data-value="gpt-image-2.5-sunburst"]');
   await expect(sunburst).toBeVisible();
-  await expect(page.locator('[role="option"][data-value="gpt-image-1"]')).toHaveCount(0);
+  for (const id of ['gpt-image-1', 'gpt-image-1-mini', 'gpt-image-1.5', 'gpt-image-1.5-2025-12-16', 'chatgpt-image-latest']) {
+    await expect(page.locator(`[role="option"][data-value="${id}"]`)).toHaveCount(0);
+  }
   await sunburst.click();
   await expectNexaValue(quality, 'max');
   await panel.getByRole('button', { name: 'Save', exact: true }).click();
@@ -303,14 +374,12 @@ test('image settings select GPT Image and Grok Image 2 with model-specific optio
   await page.keyboard.press('Escape');
   await selectControl(selects.nth(1), 'gpt-image-2.5-flare');
   await selectControl(selects.nth(2), '3840x2160');
-  await selectControl(selects.nth(1), 'gpt-image-1-mini');
-  await expectNexaValue(selects.nth(2), 'auto');
+  await panel.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __savedAppConfig?: { imageGeneration: unknown } }).__savedAppConfig?.imageGeneration)).toMatchObject({ model: 'gpt-image-2.5-flare', size: '3840x2160' });
+  await selectControl(selects.nth(0), 'xai');
   await selects.nth(2).click();
   await expect(page.locator('[role="option"][data-value="3840x2160"]')).toHaveCount(0);
   await page.keyboard.press('Escape');
-  await panel.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __savedAppConfig?: { imageGeneration: unknown } }).__savedAppConfig?.imageGeneration)).toMatchObject({ model: 'gpt-image-1-mini', size: 'auto' });
-  await selectControl(selects.nth(0), 'xai');
   await expect(panel.locator('input[type="password"]')).toHaveValue('');
   await panel.locator('input[type="password"]').fill('xai-image-test-key');
   await expectNexaValue(selects.nth(1), 'grok-imagine-image-2.0');
@@ -3491,8 +3560,8 @@ test('bottom-edge model and provider menus stay inside the viewport and reach th
   }).toBe(true);
   const list = content.locator('.nexa-combobox-list');
   await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
-  await content.getByRole('option', { name: /GPT Image 1 Mini/ }).click();
-  await expectNexaValue(triggers.nth(1), 'gpt-image-1-mini');
+  await content.locator('[role="option"][data-value="gpt-image-2-2026-04-21"]').click();
+  await expectNexaValue(triggers.nth(1), 'gpt-image-2-2026-04-21');
   await triggers.first().evaluate(el => el.scrollIntoView({ block: 'end' }));
   await triggers.first().click();
   const select = page.locator('.nexa-select-content:visible');
@@ -3762,4 +3831,55 @@ test('Cursor API key is forwarded to Cursor discovery without becoming an xAI ke
   await expect.poll(() => page.evaluate(() => (window as any).cursorProbe?.launch.env.CURSOR_API_KEY)).toBe('cursor-fixture-key');
   await expect(form.getByText(/select an included Grok or Composer model/i)).toBeVisible();
   expect(await page.evaluate(() => (window as any).cursorProbe?.launch.env.XAI_API_KEY)).toBeUndefined();
+});
+test('enabled package settings open the declared host panel in the selected project', async ({ page }) => {
+  await page.goto('/settings');
+  await page.evaluate(() => {
+    const host = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const invoke = host.invoke;
+    host.invoke = async (cmd, args) => {
+      if (cmd === 'list_projects_cmd') return [{ id: 'project-a', name: 'Project A' }];
+      if (cmd === 'get_package_host_snapshot_cmd') {
+        const record = (id: string, state: string, settingsSurfaces: string[]) => ({
+          id, state, health: 'healthy', dependencies: [], permissions: [], components: [], settingsSurfaces,
+        });
+        return { version: 1, records: [
+          record('active-global', 'enabled', ['web-search', 'https://example.invalid/', 'appearance', 'web-search', 'constructor']),
+          record('pending', 'validated', ['image-generation']),
+          ...(args?.projectId === 'project-a' ? [record('scoped-office', 'enabled', ['office-runtime'])] : []),
+        ] };
+      }
+      if (cmd === 'list_capability_packages_cmd' && args?.includeRuntimeChecks) return [{
+        id: 'office-documents', runtimeChecks: [], settingsSchema: { configKey: 'officeRuntime', fields: [
+          { key: 'requirements', label: 'Bundled requirements', kind: 'readOnlyPath' },
+          { key: 'managedEnvironment', label: 'Managed Python environment', kind: 'readOnlyPath' },
+          { key: 'pythonPath', label: 'Hidden secret', kind: 'readOnlyPath', secret: true },
+        ] },
+      }];
+      if (cmd === 'check_office_runtime_cmd') return {
+        status: 'ready', summary: 'Runtime ready', appManagedEnvPath: '/runtime/office', pythonPath: '/runtime/python',
+        requirementsPath: '/runtime/requirements.txt', deps: [], dependencies: [], needsPythonInstall: false,
+      };
+      return invoke(cmd, args);
+    };
+  });
+  await page.getByRole('tab', { name: 'Extensions', exact: true }).click();
+  const host = page.getByRole('button', { name: /Package Host/ });
+  await host.click();
+  const row = page.getByTestId('package-host-record');
+  await expect(row.filter({ hasText: 'Active Global' }).getByRole('link')).toHaveText(['Web search', 'Appearance']);
+  await expect(row.filter({ hasText: 'Pending' }).getByRole('link')).toHaveCount(0);
+  await expect(row.filter({ hasText: 'Scoped Office' })).toHaveCount(0);
+  await row.filter({ hasText: 'Active Global' }).getByRole('link', { name: 'Web search' }).click();
+  await expect(page.getByTestId('web-search-settings')).toBeVisible();
+  await expect(page).toHaveURL(/tab=extensions&surface=web-search/);
+  const region = page.getByRole('region', { name: /Package Host/ });
+  await region.getByRole('combobox').first().click();
+  await page.getByRole('option', { name: 'Project A', exact: true }).click();
+  await row.filter({ hasText: 'Scoped Office' }).getByRole('link', { name: 'Document tools' }).click();
+  await expect(page).toHaveURL(/tab=models_embedding&surface=office-runtime/);
+  await expect(page.getByText('Bundled requirements')).toBeVisible();
+  await expect(page.getByText('/runtime/requirements.txt', { exact: true })).toBeVisible();
+  await expect(page.getByText('/runtime/office', { exact: true })).toBeVisible();
+  await expect(page.getByText('Hidden secret')).toHaveCount(0);
 });

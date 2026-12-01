@@ -168,6 +168,7 @@ export function ModelDownloadsSection({
   return (
     <Section
       icon={<HardDrive size={20} />}
+      openFor={['office-runtime', 'network']}
       title={t('settings.models')}
       delay={0.03}
       description={t('settings.modelsDesc')}

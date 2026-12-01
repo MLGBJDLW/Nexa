@@ -127,6 +127,8 @@ pub use chat_worktrees::*;
 mod image_catalog;
 pub use file_changes::*;
 mod knowledge;
+mod knowledge_export;
+pub use knowledge_export::*;
 pub(crate) mod live;
 pub use live::*;
 mod monitor_capture;
@@ -217,7 +219,7 @@ struct TerminalAgentError<'a> {
     payload: Option<&'a serde_json::Value>,
 }
 
-fn submit_terminal_agent_error(
+async fn submit_terminal_agent_error(
     stream_event_seq: &AgentRunEventOutbox,
     error: TerminalAgentError<'_>,
 ) {
@@ -229,7 +231,7 @@ fn submit_terminal_agent_error(
         error.status,
         error.payload,
     );
-    if let Err(submit_error) = stream_event_seq.submit(run_event) {
+    if let Err(submit_error) = stream_event_seq.submit_wait(run_event).await {
         warn!(
             "Failed to submit terminal RunEvent for {}: {submit_error}",
             error.conversation_id
@@ -526,16 +528,15 @@ fn process_source_change_job(app_handle: &tauri::AppHandle, permit: BackgroundWo
         None => return,
     };
     let job = permit.job().clone();
-    let _scan_guard = app_state
-        .scan_lock
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-
     for removed in &job.removed_paths {
         if let Err(error) = permit.wait_for_foreground() {
             warn!("Background source cleanup stopped: {error}");
             return;
         }
+        let _scan_guard = app_state
+            .scan_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let path_str = removed.to_string_lossy();
         match app_state
             .db
@@ -554,6 +555,10 @@ fn process_source_change_job(app_handle: &tauri::AppHandle, permit: BackgroundWo
             warn!("Background source ingestion stopped: {error}");
             return;
         }
+        let _scan_guard = app_state
+            .scan_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         match ingest::ingest_single_file(&app_state.db, &job.source_id, path) {
             Ok(ingest::IngestFileResult::Added) => files_added += 1,
             Ok(ingest::IngestFileResult::Updated) => files_updated += 1,

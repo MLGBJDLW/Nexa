@@ -71,6 +71,33 @@ impl DesiredConnector {
     }
 }
 
+enum AdmittedToolCall {
+    Stdio(super::client::StdioToolCall),
+    Network(super::client::NetworkToolCall),
+}
+
+impl AdmittedToolCall {
+    fn new(client: &McpClient) -> Self {
+        match client.concurrent_stdio_call() {
+            Some(call) => Self::Stdio(call),
+            None => Self::Network(client.network_tool_request()),
+        }
+    }
+
+    async fn execute(&mut self, name: &str, arguments: Value) -> Result<McpCallOutcome, CoreError> {
+        match self {
+            Self::Stdio(call) => call.call(name, arguments).await,
+            Self::Network(call) => call.execute(name, arguments).await,
+        }
+    }
+
+    async fn cancel(&mut self) {
+        if let Self::Network(call) = self {
+            call.cancel().await;
+        }
+    }
+}
+
 struct McpConnection {
     epoch: u64,
     client: Arc<Mutex<McpClient>>,
@@ -683,7 +710,7 @@ impl McpConnectorSlot {
                 "MCP connector was disabled before execution".into(),
             ));
         }
-        let mut client = tokio::select! {
+        let client = tokio::select! {
             biased;
             _ = desired.cancelled.cancelled() => return Err(CoreError::Mcp("MCP connector was disabled before execution".into())),
             _ = caller_cancelled.cancelled() => return Err(CoreError::Mcp("MCP tool cancelled before execution".into())),
@@ -696,13 +723,27 @@ impl McpConnectorSlot {
                 "MCP connector changed before execution; no call was sent".into(),
             ));
         }
+        let mut call = AdmittedToolCall::new(&client);
+        drop(client);
         let mut result = tokio::select! {
             biased;
             _ = desired.cancelled.cancelled() => Err(CoreError::McpTransport("MCP connector disabled during execution; effects may have occurred and the call was not replayed".into())),
             _ = caller_cancelled.cancelled() => Err(CoreError::McpTransport("MCP call cancelled; effects may have occurred and the call was not replayed".into())),
-            result = client.call_tool(&identity.id.tool_name, arguments) => result,
+            result = call.execute(&identity.id.tool_name, arguments) => result,
         };
-        drop(client);
+        if desired.cancelled.is_cancelled() || caller_cancelled.is_cancelled() {
+            call.cancel().await;
+            if !desired.cancelled.is_cancelled() {
+                // Each transport cancels just this ID. Siblings retain their session.
+                return result;
+            }
+        }
+        if matches!(&call, AdmittedToolCall::Network(request) if request.session_ended()) {
+            // Discovery may already have replaced an expired session on this
+            // same connection. A late old call cannot invalidate its successor.
+            return result;
+        }
+        drop(call);
         if matches!(result, Err(CoreError::McpTransport(_))) {
             let recover = {
                 let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());

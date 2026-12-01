@@ -14,6 +14,7 @@ use crate::error::CoreError;
 pub(crate) mod chat;
 pub(crate) mod chat_store;
 pub mod disclosure;
+pub(crate) mod prepared_snapshot;
 pub(crate) mod runtime;
 pub use chat::ChatPrivacyPolicy;
 pub use runtime::PrivacyLease;
@@ -38,7 +39,7 @@ pub struct PrivacyConfig {
 }
 
 /// A single content-redaction rule backed by a regex.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RedactRule {
     /// Human-readable name shown in UI / logs.
@@ -112,29 +113,52 @@ impl Default for PrivacyConfig {
 /// Both the built-in rules and any custom rules in `extra_rules` are applied.
 /// Built-in rules run first, then custom rules in order.
 pub fn redact_content(content: &str, extra_rules: &[RedactRule]) -> String {
-    let mut result = content.to_string();
-
-    // Apply built-in rules first.
-    for rule in &builtin_redact_rules() {
-        result = apply_redact_rule(&result, rule);
-    }
-
-    // Then user-supplied rules.
-    for rule in extra_rules {
-        result = apply_redact_rule(&result, rule);
-    }
-
-    result
+    ContentRedactor::new(extra_rules).redact(content)
 }
 
-/// Compile and apply a single [`RedactRule`] to `text`.
-fn apply_redact_rule(text: &str, rule: &RedactRule) -> String {
-    match Regex::new(&rule.pattern) {
-        Ok(re) => re.replace_all(text, rule.replacement.as_str()).into_owned(),
-        Err(e) => {
-            debug!("Skipping invalid redaction rule '{}': {}", rule.name, e);
-            text.to_string()
+type CompiledRule = (Regex, String);
+
+static BUILTIN_REDACTORS: std::sync::LazyLock<Vec<CompiledRule>> = std::sync::LazyLock::new(|| {
+    builtin_redact_rules()
+        .into_iter()
+        .map(|rule| {
+            (
+                Regex::new(&rule.pattern).expect("valid built-in redaction rule"),
+                rule.replacement,
+            )
+        })
+        .collect()
+});
+
+pub(crate) struct ContentRedactor {
+    custom: Vec<CompiledRule>,
+}
+
+impl ContentRedactor {
+    pub(crate) fn new(rules: &[RedactRule]) -> Self {
+        let custom = rules
+            .iter()
+            .filter_map(|rule| match Regex::new(&rule.pattern) {
+                Ok(regex) => Some((regex, rule.replacement.clone())),
+                Err(error) => {
+                    debug!("Skipping invalid redaction rule '{}': {}", rule.name, error);
+                    None
+                }
+            })
+            .collect();
+        Self { custom }
+    }
+
+    pub(crate) fn redact(&self, content: &str) -> String {
+        use std::borrow::Cow;
+
+        let mut result = Cow::Borrowed(content);
+        for (regex, replacement) in BUILTIN_REDACTORS.iter().chain(&self.custom) {
+            if let Cow::Owned(replaced) = regex.replace_all(result.as_ref(), replacement.as_str()) {
+                result = Cow::Owned(replaced);
+            }
         }
+        result.into_owned()
     }
 }
 
@@ -189,12 +213,15 @@ pub(crate) fn validate_config(config: &PrivacyConfig) -> Result<(), CoreError> {
     Ok(())
 }
 
-pub(crate) fn redact_locator(locator: &mut crate::evidence::EvidenceLocator, rules: &[RedactRule]) {
+pub(crate) fn redact_locator(
+    locator: &mut crate::evidence::EvidenceLocator,
+    redactor: &ContentRedactor,
+) {
     use crate::evidence::EvidenceLocator;
     match locator {
-        EvidenceLocator::Extracted { section } => *section = redact_content(section, rules),
+        EvidenceLocator::Extracted { section } => *section = redactor.redact(section),
         EvidenceLocator::Sheet { sheet, .. } => {
-            let safe = redact_content(sheet, rules);
+            let safe = redactor.redact(sheet);
             if safe != *sheet {
                 // A masked worksheet name is no longer an exact navigation key.
                 *locator = EvidenceLocator::Extracted { section: safe };
@@ -776,7 +803,7 @@ mod tests {
             range: "B3:C4".into(),
             context_range: None,
         };
-        redact_locator(&mut sheet, &[]);
+        redact_locator(&mut sheet, &ContentRedactor::new(&[]));
         assert_eq!(
             sheet,
             EvidenceLocator::Extracted {
@@ -789,7 +816,7 @@ mod tests {
             extracted_lines: None,
         };
         let original = pdf.clone();
-        redact_locator(&mut pdf, &[]);
+        redact_locator(&mut pdf, &ContentRedactor::new(&[]));
         assert_eq!(pdf, original);
         let mut artifacts = vec![crate::visual_document::ParsedVisualArtifact {
             artifact_index: 0,

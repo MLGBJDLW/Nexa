@@ -8,6 +8,8 @@ pub mod public_access;
 mod server;
 pub mod tls;
 pub mod tunnel;
+#[cfg(windows)]
+pub mod windows_secret;
 pub use auth::{AuthStore, Device, PairedDevice, PairingCode};
 pub use protocol::*;
 pub use server::{RemoteServer, RunningListener};

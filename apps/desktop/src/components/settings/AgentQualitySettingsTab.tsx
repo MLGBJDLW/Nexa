@@ -197,6 +197,7 @@ export function AgentQualitySettingsTab({
   return (
     <Section
       icon={<ClipboardCheck size={20} />}
+      surface="agent-quality"
       title={t('settings.agentQualityTitle')}
       description={t('settings.agentQualityDescription')}
       delay={0.02}

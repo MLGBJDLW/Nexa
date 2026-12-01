@@ -1,4 +1,10 @@
 {
+  "duplexModels": "双方向音声モデル",
+  "duplexProvider": "音声プロバイダー",
+  "savedConnection": "保存済みの API 接続",
+  "useSavedKey": "保存済みの API キーを使用",
+  "configureKey": "API キーを追加",
+  "duplexNeedsKey": "デスクトップ版の「設定 → プロバイダー」で、このプロバイダーの API キーを追加してください。",
   "playbackOverrun": "音声の到着に再生が追いつかず、返答の再生が途中で止まりました。そのまま話を続けられます。文字起こしには聞こえなかった内容が含まれる場合があります。",
   "replies": "モデルの返答",
   "voiceConversation": "音声会話",

@@ -84,7 +84,7 @@
 .mobile-app .native-composer { flex: none; position: relative; margin: 0 12px; padding: 10px 10px 8px; border: 1px solid var(--color-border); border-radius: 24px; background: var(--color-surface-0); box-shadow: none !important; outline: none !important; background-image: none; }
 .mobile-app .native-composer-input { display: block; width: 100%; min-height: 36px; max-height: 160px; resize: none; overflow-y: auto; background: transparent; border: none; outline: none; box-shadow: none; min-width: 0; flex: 1; padding: 0; font-size: 16px; line-height: 24px; color: var(--color-text-primary); }
 .native-composer-input .cm-scroller { max-height: 144px; }
-.native-composer-input .cm-content { position: relative; min-height: 44px; padding: 6px 8px 9px; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
+.native-composer-input :is(.cm-content, textarea) { position: relative; min-height: 44px; padding: 6px 8px 9px; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
 .native-composer-input[data-empty=true] .cm-content::before { inset-inline: 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .native-plus svg { transition: transform 180ms ease; }
 .native-plus[aria-expanded=true] svg { transform: rotate(45deg); }

@@ -96,6 +96,7 @@ export function ProjectToolsPanel() {
   return (
     <Section
       icon={<Wrench size={20} />}
+      surface="project-tools"
       title={t('settings.projectTools.title')}
       delay={0.05}
       description={t('settings.projectTools.description')}

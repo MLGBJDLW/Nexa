@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::Request};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NativeLiveProtocol {
     OpenAiRealtime,
@@ -19,7 +19,75 @@ pub struct NativeLiveConfig {
     pub base_url: Option<String>,
 }
 
+const OPENAI_LIVE_MODELS: &[&str] = &["gpt-live-1.1", "gpt-live-1"];
+const QWEN_AUDIO_MODELS: &[&str] = &[
+    "qwen-audio-3.1-realtime-plus",
+    "qwen-audio-3.1-realtime-flash",
+    "qwen-audio-3.0-realtime-plus",
+    "qwen-audio-3.0-realtime-flash",
+];
+
 impl NativeLiveProtocol {
+    pub fn duplex_catalog(
+        provider: crate::llm::ProviderType,
+        base_url: Option<&str>,
+        has_api_key: bool,
+    ) -> std::collections::BTreeMap<Self, Vec<&'static str>> {
+        if !has_api_key {
+            return Default::default();
+        }
+        Self::for_connection(provider, base_url)
+            .into_iter()
+            .map(|protocol| {
+                let models = match protocol {
+                    Self::OpenAiRealtime => {
+                        let mut models = OPENAI_LIVE_MODELS.to_vec();
+                        models.extend([
+                            "gpt-realtime-2.1",
+                            "gpt-realtime-2.1-mini",
+                            "gpt-realtime-2",
+                            "gpt-realtime-1.5",
+                            "gpt-realtime",
+                            "gpt-realtime-2025-08-28",
+                            "gpt-realtime-mini",
+                            "gpt-realtime-mini-2025-12-15",
+                        ]);
+                        models
+                    }
+                    Self::GeminiLive => {
+                        vec!["gemini-3.8-live", "gemini-3.8-live-extended-thinking"]
+                    }
+                    Self::QwenRealtime => {
+                        let mut models = vec![
+                            "qwen3.5-omni-flash-realtime",
+                            "qwen3.5-omni-plus-realtime",
+                            "qwen3.5-omni-plus-realtime-2026-03-15",
+                            "qwen3.5-omni-flash-realtime-2026-03-15",
+                            "qwen3-omni-flash-realtime-2025-09-15",
+                        ];
+                        models.extend_from_slice(QWEN_AUDIO_MODELS);
+                        if base_url
+                            .and_then(crate::provider_catalog::alibaba_workspace_region)
+                            .is_some()
+                        {
+                            models.insert(0, "qwen3.8-omni-flash-realtime");
+                        }
+                        models
+                    }
+                };
+                (protocol, models)
+            })
+            .collect()
+    }
+
+    pub fn is_voice_only(self, model: &str) -> bool {
+        match self {
+            Self::OpenAiRealtime => OPENAI_LIVE_MODELS.contains(&model),
+            Self::QwenRealtime => QWEN_AUDIO_MODELS.contains(&model),
+            Self::GeminiLive => false,
+        }
+    }
+
     pub fn for_connection(provider: crate::llm::ProviderType, base_url: Option<&str>) -> Vec<Self> {
         use crate::llm::provider_boundary::*;
         let mut result = Vec::new();
@@ -86,7 +154,12 @@ impl NativeLiveConfig {
                 ) {
                     return Err("Native OpenAI Live requires a verified OpenAI endpoint; use incremental mode for other endpoints".into());
                 }
-                url::Url::parse("wss://api.openai.com/v1/realtime").unwrap()
+                url::Url::parse(if self.protocol.is_voice_only(&self.model) {
+                    "wss://api.openai.com/v1/live/sessions"
+                } else {
+                    "wss://api.openai.com/v1/realtime"
+                })
+                .unwrap()
             }
             NativeLiveProtocol::GeminiLive => {
                 if !crate::llm::provider_boundary::is_google_public_endpoint(
@@ -99,6 +172,7 @@ impl NativeLiveConfig {
             }
         };
         match self.protocol {
+            NativeLiveProtocol::OpenAiRealtime if self.protocol.is_voice_only(&self.model) => {}
             NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenRealtime => {
                 url.query_pairs_mut().append_pair("model", &self.model);
             }
@@ -126,13 +200,26 @@ impl NativeLiveConfig {
         match self.protocol {
             NativeLiveProtocol::QwenRealtime => {
                 let mut session = json!({
-                    "modalities":["text"], "instructions":instructions, "turn_detection":null,
-                    "input_audio_format":"pcm16", "input_audio_transcription":{"model":"gummy-realtime-v1"}
+                    "modalities":["text"], "instructions":instructions, "turn_detection":null
                 });
+                if !self.protocol.is_voice_only(&self.model) {
+                    session["input_audio_transcription"] =
+                        json!({"model":"qwen3-asr-flash-realtime"});
+                }
+                if self.model.starts_with("qwen3.5-omni-")
+                    || self.model.starts_with("qwen3.8-omni-")
+                {
+                    session["audio"] = json!({
+                        "input":{"format":{"type":"pcm","sample_rate":16000}},
+                        "output":{"format":{"type":"pcm","sample_rate":24000}}
+                    });
+                } else {
+                    session["input_audio_format"] = json!("pcm");
+                    session["output_audio_format"] = json!("pcm");
+                }
                 if voice {
                     session["modalities"] = json!(["text", "audio"]);
                     session["turn_detection"] = json!({"type":"server_vad"});
-                    session["output_audio_format"] = json!("pcm16");
                 }
                 json!({"type":"session.update","session":session})
             }

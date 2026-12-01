@@ -1,4 +1,9 @@
 {
+  "videoGeneration": "影片生成",
+  "videoAccount": "影片服務帳戶",
+  "videoIndependentKey": "專用金鑰或自動比對連線",
+  "videoRemoveKey": "移除已儲存的金鑰",
+  "videoSettingsSaved": "影片設定已儲存",
   "codeMode": "程式碼模式（實驗性）",
   "codeModeDesc": "允許助理用 Luau 指令碼呼叫本機檔案和知識庫工具，合併結果後只把所需內容傳給模型。從下一輪生效。",
   "storageCleanupChats": "透過「管理對話」刪除不需要的記錄。",

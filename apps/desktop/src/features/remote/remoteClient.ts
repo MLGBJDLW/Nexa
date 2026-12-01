@@ -24,6 +24,7 @@ export interface RemoteConnection {
   phase: "connecting" | "connected" | "reconnecting" | "revoked" | "closed";
   endpoint: RemoteEndpoint | null;
   latencyMs?: number;
+  routePolicyBlocked?: boolean;
 }
 /** Chat depends on the transport contract, shared by browser and native hosts. */
 export interface NativeSpeechProgress { level?: number; text?: string; captured?: boolean }
@@ -43,6 +44,7 @@ export function remoteRouteHeaders(origin: string): Record<string, string> {
 }
 export class RemoteNetworkError extends Error {}
 const timeoutSignal = (ms: number) => AbortSignal.timeout(ms);
+const routeSignature = (manifest: RemoteManifest) => JSON.stringify(manifest.endpoints.map(endpoint => endpoint.url).sort());
 
 /** A page stays on its trusted origin while the transport chooses a reachable route. */
 export class RemoteClient {
@@ -60,6 +62,8 @@ export class RemoteClient {
   private sequence = 0;
   private probeLatencies = new Map<string, number>();
   private lastSwitch = 0;
+  private blockedRoute: string | null = null;
+  private checkingPolicy = false;
   private listeners = new Set<(event: RemoteEnvelope) => void>();
   private connectionListeners = new Set<(state: RemoteConnection) => void>();
   private audioPending = new Map<
@@ -92,7 +96,7 @@ export class RemoteClient {
     phase: RemoteConnection["phase"],
     endpoint = this.state.endpoint,
   ) {
-    this.state = { phase, endpoint, latencyMs:endpoint ? this.probeLatencies.get(endpoint.url) : undefined };
+    this.state = { phase, endpoint, latencyMs:endpoint ? this.probeLatencies.get(endpoint.url) : undefined, routePolicyBlocked: Boolean(this.blockedRoute) };
     for (const listener of this.connectionListeners) listener(this.state);
   }
   async start() {
@@ -118,13 +122,66 @@ export class RemoteClient {
       window.addEventListener('offline', this.offline);
       window.addEventListener('pageshow', this.foreground);
       document.addEventListener('visibilitychange', this.foreground);
+      document.addEventListener('securitypolicyviolation', this.policyViolation);
     }
     return this.connect();
   }
   private online = () => {
     this.failures = 0;
+    void this.refreshRoutePolicy();
     void this.connect(true).catch(() => {});
   };
+  private hasRoute(origin: string) {
+    return this.paired.manifest.endpoints.some(endpoint => endpoint.url === origin);
+  }
+  private updateManifest(manifest: RemoteManifest) {
+    this.paired.manifest = manifest;
+    this.changed(this.paired);
+    if (this.blockedRoute && !this.hasRoute(this.blockedRoute)) this.blockedRoute = null;
+    if (this.socket && this.state.endpoint && !this.hasRoute(this.state.endpoint.url)) {
+      const retired = this.socket;
+      this.socket = null;
+      retired.close();
+      this.lost(null);
+    }
+  }
+  private policyViolation = (event: SecurityPolicyViolationEvent) => {
+    if (!event.isTrusted || event.disposition !== 'enforce' || event.effectiveDirective !== 'connect-src') return;
+    let origin: string;
+    try { origin = new URL(event.blockedURI.replace(/^ws(s?):/, 'http$1:')).origin; }
+    catch { return; }
+    if (!this.hasRoute(origin) || this.disposed || this.state.phase === 'revoked') return;
+    // A background probe must not interrupt a healthy call on a different route.
+    if (this.socket?.readyState === WebSocket.OPEN && this.state.endpoint && this.hasRoute(this.state.endpoint.url)
+      && this.paired.preferredEndpoint !== origin) return;
+    this.blockedRoute = origin;
+    this.setState(this.state.phase);
+    void this.refreshRoutePolicy();
+  };
+  private async refreshRoutePolicy() {
+    const origin = this.blockedRoute;
+    if (!origin || this.checkingPolicy || !navigator.onLine || !this.hasRoute(location.origin) || !this.hasRoute(origin)) return;
+    this.checkingPolicy = true;
+    try {
+      const manifest = this.paired.manifest;
+      const key = `nexa.remote.policy.${manifest.serverId}`;
+      const signature = routeSignature(manifest);
+      if (sessionStorage.getItem(key) === signature) return;
+      const response = await fetch('/api/health', {
+        signal:timeoutSignal(3_000), cache:'no-store', credentials:'omit', redirect:'error', headers:remoteRouteHeaders(location.origin),
+      });
+      if (!response.ok || (await response.json()).serverId !== manifest.serverId) return;
+      // The server attaches the same no-store policy to its health and HTML responses.
+      const connect = response.headers.get('content-security-policy')?.split(';')
+        .map(directive => directive.trim().split(/\s+/)).find(([name]) => name === 'connect-src');
+      if (!connect?.includes(origin) || !connect.includes(origin.replace(/^http/, 'ws'))) return;
+      if (this.disposed || this.state.phase === 'revoked' || this.blockedRoute !== origin || routeSignature(this.paired.manifest) !== signature) return;
+      sessionStorage.setItem(key, signature);
+      location.reload();
+    } catch {
+      // Keep pairing and the current page available for an online retry or a new QR code.
+    } finally { this.checkingPolicy = false; }
+  }
   private offline = () => {
     this.socket?.close();
     this.socket = null;
@@ -214,6 +271,7 @@ export class RemoteClient {
       return Promise.resolve();
     this.connecting = (async () => {
       for await (const endpoint of this.candidates()) {
+        if (!this.hasRoute(endpoint.url)) continue;
         if (
           probe &&
           endpoint.url === this.state.endpoint?.url &&
@@ -233,7 +291,7 @@ export class RemoteClient {
           this.failures = 0;
           return;
         } catch {
-          if (this.state.phase === "revoked" || this.disposed) break;
+          if (this.state.phase === "revoked" || this.disposed || !this.hasRoute(endpoint.url)) break;
         }
       }
       if (this.socket?.readyState !== WebSocket.OPEN) {
@@ -247,10 +305,23 @@ export class RemoteClient {
     });
     return this.connecting;
   }
-  private openSocket(endpoint: RemoteEndpoint): Promise<void> {
+  private async openSocket(endpoint: RemoteEndpoint): Promise<void> {
+    let protocols: string[] | undefined;
+    if (this.paired.manifest.capabilities?.includes('socket-ticket-v1')) {
+      const response = await fetch(`${endpoint.url}/api/socket-ticket`, {
+        method: 'POST', signal: timeoutSignal(5_000), credentials:'omit', redirect:'error',
+        headers: { ...remoteRouteHeaders(endpoint.url), Authorization: `Bearer ${this.paired.token}` },
+      });
+      if (!response.ok) throw new RemoteNetworkError('Unable to open the paired event channel.');
+      const { ticket } = await response.json();
+      if (typeof ticket !== 'string' || !/^[a-f0-9]{32}$/.test(ticket)) throw new RemoteNetworkError('Invalid socket ticket.');
+      protocols = ['nexa.remote.v1', `nexa-ticket.${ticket}`];
+    }
+    if (this.disposed || !this.hasRoute(endpoint.url)) throw new RemoteNetworkError('The remote route changed.');
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(
         `${endpoint.url.replace(/^http/, "ws")}/api/events`,
+        protocols,
       );
       let accepted = false;
       let expired = false;
@@ -259,8 +330,10 @@ export class RemoteClient {
         socket.close();
         reject(new RemoteNetworkError("Connection timed out."));
       }, 5_000);
-      socket.onopen = () =>
+      socket.onopen = () => {
+        if (this.disposed || !this.hasRoute(endpoint.url)) { socket.close(); return; }
         socket.send(JSON.stringify({ token: this.paired.token }));
+      };
       socket.onmessage = (message) => {
         let event: RemoteEnvelope;
         try {
@@ -270,11 +343,18 @@ export class RemoteClient {
         }
         if (event.event === "connection:ready") {
           if (
-            expired || this.disposed || socket.readyState !== WebSocket.OPEN ||
-            event.payload.manifest.serverId !== this.paired.manifest.serverId
+            expired || this.disposed || socket.readyState !== WebSocket.OPEN || !this.hasRoute(endpoint.url) ||
+            event.payload?.manifest?.serverId !== this.paired.manifest.serverId || !Array.isArray(event.payload.manifest.endpoints)
           ) {
             socket.close();
             reject(new RemoteNetworkError("The remote identity changed."));
+            return;
+          }
+          this.updateManifest(event.payload.manifest);
+          if (!this.hasRoute(endpoint.url)) {
+            clearTimeout(timer);
+            socket.close();
+            reject(new RemoteNetworkError("The remote route changed during connection."));
             return;
           }
           accepted = true;
@@ -287,8 +367,7 @@ export class RemoteClient {
           this.socket = socket;
           this.lastSwitch = Date.now();
           this.lastMessage = Date.now();
-          this.paired.manifest = event.payload.manifest;
-          this.changed(this.paired);
+          if (this.blockedRoute === endpoint.url) this.blockedRoute = null;
           this.setState("connected", endpoint);
           previous?.close();
           resolve();
@@ -299,9 +378,10 @@ export class RemoteClient {
         if (socket !== this.socket) return;
         this.lastMessage = Date.now();
         if (event.event === "connection:manifest") {
-          this.paired.manifest = event.payload;
-          this.changed(this.paired);
-          if (!this.paired.manifest.endpoints.some(endpoint => endpoint.url === this.state.endpoint?.url)) void this.connect(true).catch(() => {});
+          if (event.payload?.serverId !== this.paired.manifest.serverId || !Array.isArray(event.payload.endpoints)) return;
+          this.updateManifest(event.payload);
+          if (!this.socket) void this.connect(true).catch(() => {});
+          else this.setState(this.state.phase);
         }
         if (
           event.event === "connection:ack" ||
@@ -326,7 +406,7 @@ export class RemoteClient {
       };
       socket.onclose = (event) => {
         clearTimeout(timer);
-        if (event.code === 1008) this.revoked();
+        if (event.code === 1008 && this.hasRoute(endpoint.url) && (!accepted || this.socket === socket)) this.revoked();
         if (!accepted)
           reject(new RemoteNetworkError("Device authentication failed."));
         if (this.socket === socket) {
@@ -343,9 +423,9 @@ export class RemoteClient {
     }
     this.audioPending.clear();
   }
-  private lost() {
+  private lost(endpoint = this.state.endpoint) {
     if (this.disposed || this.state.phase === "revoked") return;
-    this.setState("reconnecting");
+    this.setState("reconnecting", endpoint);
     this.clearAudio();
     if (this.reconnectTimer) return;
     this.reconnectTimer = setTimeout(
@@ -368,7 +448,11 @@ export class RemoteClient {
       );
     for (let attempt = 0; attempt < (retryable ? 2 : 1); attempt++) {
       await this.connect();
-      const endpoint = this.state.endpoint!;
+      const endpoint = this.state.endpoint;
+      if (!endpoint || !this.hasRoute(endpoint.url) || this.socket?.readyState !== WebSocket.OPEN) {
+        if (retryable && attempt === 0) continue;
+        throw new RemoteNetworkError("The remote route is reconnecting.");
+      }
       const requestSocket = this.socket;
       try {
         const response = await fetch(`${endpoint.url}/api/rpc`, {
@@ -461,6 +545,7 @@ export class RemoteClient {
     window.removeEventListener('offline', this.offline);
     window.removeEventListener('pageshow', this.foreground);
     document.removeEventListener('visibilitychange', this.foreground);
+    document.removeEventListener('securitypolicyviolation', this.policyViolation);
     this.socket?.close();
     this.socket = null;
     this.clearAudio();

@@ -1441,9 +1441,14 @@ test('Trusted drag delivers real held-button pointer events to a canvas', async 
   await page.addScriptTag({ content: runtimeSource });
   await page.addScriptTag({ content: takeoverSource });
   const prepared = await page.evaluate(() => {
-    const fixture = window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge; dragEvents: Array<{ type: string; trusted: boolean; buttons: number }> };
+    const fixture = window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge; dragEvents: Array<{ type: string; trusted: boolean; buttons: number; tip: number[]; point: number[] }> };
     fixture.dragEvents = [];
-    for (const type of ['pointerdown', 'pointermove', 'pointerup']) document.querySelector('canvas')!.addEventListener(type, event => fixture.dragEvents.push({ type, trusted: event.isTrusted, buttons: (event as PointerEvent).buttons }));
+    for (const type of ['pointerdown', 'pointermove', 'pointerup']) document.querySelector('canvas')!.addEventListener(type, event => {
+      const p = event as PointerEvent;
+      const path = document.querySelector<SVGPathElement>('[data-nexa-agent-cursor] path')!;
+      const painted = path.getPointAtLength(0).matrixTransform(path.getScreenCTM()!);
+      fixture.dragEvents.push({ type, trusted: event.isTrusted, buttons: p.buttons, tip: [painted.x, painted.y], point: [p.clientX, p.clientY] });
+    });
     document.querySelector('canvas')!.addEventListener('pointermove', event => {
       if ((event as PointerEvent).buttons !== 1) return;
       const drawing = document.querySelector('canvas')!.getContext('2d')!;
@@ -1455,7 +1460,9 @@ test('Trusted drag delivers real held-button pointer events to a canvas', async 
     const input = { ...observation, action: 'drag', targetRef: '', point: { x: 30, y: 40 }, endPoint: { x: 250, y: 160 }, button: 'left', modifiers: [] };
     const start = bridge.resolvePointerTarget(input, input.point);
     const end = bridge.resolvePointerTarget(input, input.endPoint);
-    return { ...bridge.prepareTrustedDrag({ ...input, targetRef: start.ref, expected: start, endRef: end.ref, expectedEnd: end }), userEpoch: observation.userEpoch, domFingerprint: observation.domFingerprint };
+    const action = { ...input, targetRef: start.ref, expected: start, endRef: end.ref, expectedEnd: end, presentationId: 'canvas-drag', showCursor: true };
+    bridge.previewAction(action);
+    return { ...bridge.prepareTrustedDrag(action), userEpoch: observation.userEpoch, domFingerprint: observation.domFingerprint };
   });
   const beforePixels = await page.screenshot();
   expect(await page.evaluate(prepared => (window as unknown as { __NEXA_TRUSTED_INPUT_GUARD__: TrustedInputGuard }).__NEXA_TRUSTED_INPUT_GUARD__.arm('playwright-takeover-token', 'drag', { pointerDown: 1, keyDown: 0, input: 0 }, { kind: 'drag', x: 30, y: 40, endX: 250, endY: 160, button: 'left', ...prepared }), prepared)).toBe(true);
@@ -1464,7 +1471,10 @@ test('Trusted drag delivers real held-button pointer events to a canvas', async 
   await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 30, y: 40, button: 'left', buttons: 1, clickCount: 1 });
   for (let step = 1; step <= 8; step++) await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 30 + 220 * step / 8, y: 40 + 120 * step / 8, button: 'left', buttons: 1 });
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 250, y: 160, button: 'left', buttons: 0, clickCount: 1 });
-  const events = await page.evaluate(() => (window as unknown as { dragEvents: Array<{ type: string; trusted: boolean; buttons: number }> }).dragEvents);
+  const events = await page.evaluate(() => (window as unknown as { dragEvents: Array<{ type: string; trusted: boolean; buttons: number; tip: number[]; point: number[] }> }).dragEvents);
+  for (const event of events) {
+    expect(Math.hypot(event.tip[0] - event.point[0], event.tip[1] - event.point[1]), JSON.stringify(event)).toBeLessThan(1);
+  }
   expect(events.filter(event => event.type === 'pointermove' && event.buttons === 1)).toHaveLength(8);
   expect(events.every(event => event.trusted)).toBe(true);
   expect(events.at(-1)?.type).toBe('pointerup');
@@ -1473,6 +1483,22 @@ test('Trusted drag delivers real held-button pointer events to a canvas', async 
   expect(finalObservation.userEpoch).toBe(prepared.userEpoch);
   expect(finalObservation.domFingerprint).toBe(prepared.domFingerprint);
   expect((await page.screenshot()).equals(beforePixels)).toBe(false);
+  const portable = await page.evaluate(() => {
+    const fixture = window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge; dragEvents: Array<{ type: string; tip: number[]; point: number[] }> };
+    const bridge = fixture.__NEXA_BROWSER_RUNTIME__;
+    fixture.dragEvents = [];
+    const observation = bridge.observe();
+    const input = { ...observation, action: 'drag', targetRef: '', point: { x: 42, y: 57 }, endPoint: { x: 207, y: 133 }, button: 'left', modifiers: [] };
+    const start = bridge.resolvePointerTarget(input, input.point);
+    const end = bridge.resolvePointerTarget(input, input.endPoint);
+    const action = { ...input, targetRef: start.ref, expected: start, endRef: end.ref, expectedEnd: end, presentationId: 'portable-drag', showCursor: true };
+    bridge.previewAction(action);
+    bridge.act(action);
+    return fixture.dragEvents;
+  });
+  expect(portable.find(event => event.type === 'pointerdown')?.point).toEqual([42, 57]);
+  expect(portable.at(-1)?.point).toEqual([207, 133]);
+  for (const event of portable) expect(event.tip).toEqual(event.point);
 });
 
 interface BrowserBridge {

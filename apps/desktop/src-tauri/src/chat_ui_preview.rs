@@ -20,6 +20,63 @@ mod native_tests {
     }
 
     #[test]
+    #[ignore = "requires the Windows window event loop"]
+    fn native_destroyed_window_releases_only_its_previews() {
+        let context = tauri::test::mock_context(tauri::test::noop_assets());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let app = tauri::Builder::default()
+            .any_thread()
+            .manage(ChatUiPreviewState::default())
+            .on_window_event(on_window_event)
+            .setup(move |app| {
+                let closed = tauri::WindowBuilder::new(app, "closing")
+                    .visible(false)
+                    .build()?;
+                let open = tauri::WindowBuilder::new(app, "remaining")
+                    .visible(false)
+                    .build()?;
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<ChatUiPreviewState>();
+                    let result = async {
+                        let removed = native::create_for_window(&state, &closed, "closed".into())?;
+                        let survivor = native::create_for_window(&state, &open, "open".into())?;
+                        closed.destroy().map_err(|error| error.to_string())?;
+                        for _ in 0..200 {
+                            if state.0.lock().unwrap().read(&removed).is_none() {
+                                if native::create_for_window(&state, &closed, "queued".into())
+                                    .is_ok()
+                                {
+                                    return Err(
+                                        "Queued IPC recreated a destroyed window's preview".into(),
+                                    );
+                                }
+                                if state.0.lock().unwrap().read(&survivor)
+                                    != Some(("remaining", "open"))
+                                {
+                                    return Err(
+                                        "Destroying a window revoked its neighbor's preview".into(),
+                                    );
+                                }
+                                return Ok::<(), String>(());
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                        }
+                        Err("Destroyed event left its preview registered".into())
+                    }
+                    .await;
+                    let _ = sender.send(result);
+                    handle.exit(0);
+                });
+                Ok(())
+            })
+            .build(context)
+            .unwrap();
+        app.run_return(|_, _| {});
+        receiver.recv().unwrap().unwrap();
+    }
+
+    #[test]
     #[ignore = "requires an interactive Windows desktop and WebView2"]
     fn native_chat_ui_sandbox_has_scripts_but_no_parent_storage_or_ipc() {
         let root = tempfile::tempdir().unwrap();

@@ -1,4 +1,6 @@
 import { useImageEditor } from './ImageEditContext';
+import { DraftImage } from './DraftImage';
+import { blobFromBase64, DraftAttachment, encodeDraftAttachments } from '../../lib/draftAttachments';
 import { useState, useRef, useCallback, useEffect, useMemo, type ReactNode } from "react";
 import {
   NexaPopover,
@@ -119,7 +121,7 @@ interface ChatInputProps {
 
 interface ChatDraftState {
   value: string;
-  attachments: ImageAttachment[];
+  attachments: DraftAttachment[];
   activeSlashCommandId: string | null;
 }
 
@@ -141,7 +143,9 @@ const CHAT_NEXUS_ACKNOWLEDGED_STORAGE_KEY = "chat-nexus-mode-acknowledged-v1";
 const CHAT_ORCHESTRATION_STORAGE_PREFIX = "chat-orchestration-policy-v1";
 const MAX_STORED_CHAT_INPUT_DRAFTS = 100;
 const MAX_INPUT_HISTORY_ITEMS = 100;
-const chatInputDrafts: Record<string, ChatDraftState> = {};
+const attachmentsByDraft = new Map<string, DraftAttachment[]>();
+let storedText: Record<string, StoredChatDraftState> | undefined;
+let pendingDraftFlush: ReturnType<typeof setTimeout> | undefined;
 
 function readStoredPowerMode(key: string): AgentPowerMode | null {
   try {
@@ -264,14 +268,6 @@ function commonSlashCommandKey(name: string, field: "title" | "description"): Tr
     : null;
 }
 
-function cloneDraftState(draft: ChatDraftState): ChatDraftState {
-  return {
-    value: draft.value,
-    attachments: draft.attachments.slice(),
-    activeSlashCommandId: draft.activeSlashCommandId,
-  };
-}
-
 function readStoredChatInputDrafts(): Record<string, StoredChatDraftState> {
   try {
     const raw = sessionStorage.getItem(CHAT_INPUT_DRAFT_STORAGE_KEY);
@@ -314,43 +310,44 @@ function writeStoredChatInputDrafts(drafts: Record<string, StoredChatDraftState>
   }
 }
 
-function readChatInputDraft(draftKey: string): ChatDraftState {
-  const cached = chatInputDrafts[draftKey];
-  if (cached) return cloneDraftState(cached);
+function textDrafts() {
+  return storedText ??= readStoredChatInputDrafts();
+}
 
-  const stored = readStoredChatInputDrafts()[draftKey];
-  const draft = {
-    value: stored?.value ?? "",
-    attachments: [],
-    activeSlashCommandId: stored?.activeSlashCommandId ?? null,
-  };
-  chatInputDrafts[draftKey] = cloneDraftState(draft);
-  return draft;
+function flushDrafts() {
+  if (pendingDraftFlush === undefined) return;
+  clearTimeout(pendingDraftFlush);
+  pendingDraftFlush = undefined;
+  writeStoredChatInputDrafts(textDrafts());
+}
+
+function scheduleDraftFlush() {
+  pendingDraftFlush ??= setTimeout(flushDrafts, 300);
+}
+
+function readChatInputDraft(draftKey: string): ChatDraftState {
+  const stored = textDrafts()[draftKey];
+  return { value: stored?.value ?? "", activeSlashCommandId: stored?.activeSlashCommandId ?? null,
+    attachments: attachmentsByDraft.get(draftKey) ?? [] };
 }
 
 function persistChatInputDraft(draftKey: string, draft: ChatDraftState) {
-  chatInputDrafts[draftKey] = cloneDraftState(draft);
-
-  const storedDrafts = readStoredChatInputDrafts();
-  if (draft.value.length > 0 || draft.activeSlashCommandId) {
-    storedDrafts[draftKey] = {
-      value: draft.value,
-      activeSlashCommandId: draft.activeSlashCommandId,
-      updatedAt: Date.now(),
-    };
-  } else {
-    delete storedDrafts[draftKey];
+  const oldAttachments = attachmentsByDraft.get(draftKey);
+  if (oldAttachments && oldAttachments !== draft.attachments) {
+    for (const item of oldAttachments) if (!draft.attachments.includes(item)) item.dispose();
   }
-  writeStoredChatInputDrafts(storedDrafts);
-}
-
-function clearChatInputDraft(draftKey: string) {
-  delete chatInputDrafts[draftKey];
-
-  const storedDrafts = readStoredChatInputDrafts();
-  if (!(draftKey in storedDrafts)) return;
-  delete storedDrafts[draftKey];
-  writeStoredChatInputDrafts(storedDrafts);
+  if (draft.attachments.length) attachmentsByDraft.set(draftKey, draft.attachments);
+  else attachmentsByDraft.delete(draftKey);
+  const drafts = textDrafts();
+  const previous = drafts[draftKey];
+  if (draft.value || draft.activeSlashCommandId) {
+    if (previous?.value === draft.value && previous.activeSlashCommandId === draft.activeSlashCommandId) return;
+    drafts[draftKey] = { value: draft.value, activeSlashCommandId: draft.activeSlashCommandId, updatedAt: Date.now() };
+  } else {
+    if (!previous) return;
+    delete drafts[draftKey];
+  }
+  scheduleDraftFlush();
 }
 
 function normalizeInputHistory(inputHistory: readonly string[]): string[] {
@@ -413,20 +410,17 @@ export function ChatInput({
   const draftKey = conversationId ?? (projectId
     ? `${NEW_CONVERSATION_DRAFT_KEY}:${projectId}`
     : NEW_CONVERSATION_DRAFT_KEY);
-  const initialDraftRef = useRef<ChatDraftState | null>(null);
-  if (initialDraftRef.current === null) {
-    initialDraftRef.current = readChatInputDraft(draftKey);
-  }
-  const [value, setValue] = useState(() => initialDraftRef.current?.value ?? "");
+
+  const [value, setValue] = useState(() => readChatInputDraft(draftKey).value);
   const [dismissedFollowupKey, setDismissedFollowupKey] = useState<string | null>(null);
-  const [attachments, setAttachments] = useState<ImageAttachment[]>(() => (
-    initialDraftRef.current?.attachments ?? []
+  const [attachments, setAttachments] = useState<DraftAttachment[]>(() => (
+    readChatInputDraft(draftKey).attachments
   ));
   const [activeSlashCommandId, setActiveSlashCommandId] = useState<string | null>(
-    () => initialDraftRef.current?.activeSlashCommandId ?? null,
+    () => readChatInputDraft(draftKey).activeSlashCommandId,
   );
   const editImage = useImageEditor();
-  const [previewAttachment, setPreviewAttachment] = useState<ImageAttachment | null>(null);
+  const [previewAttachment, setPreviewAttachment] = useState<DraftAttachment | null>(null);
   const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
   const [mcpContentOpen, setMcpContentOpen] = useState(false);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
@@ -476,12 +470,18 @@ export function ChatInput({
   const slashOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const slashListRef = useRef<HTMLDivElement>(null);
   const dragCounterRef = useRef(0);
-  const draftsRef = useRef<Record<string, ChatDraftState>>(
-    initialDraftRef.current ? { [draftKey]: cloneDraftState(initialDraftRef.current) } : {},
-  );
+  useEffect(() => {
+    const onHidden = () => { if (document.hidden) flushDrafts(); };
+    window.addEventListener('pagehide', flushDrafts);
+    document.addEventListener('visibilitychange', onHidden);
+    return () => {
+      window.removeEventListener('pagehide', flushDrafts);
+      document.removeEventListener('visibilitychange', onHidden);
+      flushDrafts();
+    };
+  }, []);
   const historyDraftRef = useRef<{ value: string; cursor: number } | null>(null);
   const previousPowerModeKeyRef = useRef(draftKey);
-  const previousDraftKeyRef = useRef(draftKey);
   const currentDraftKeyRef = useRef(draftKey);
   currentDraftKeyRef.current = draftKey;
   const sendInFlightRef = useRef(false);
@@ -627,22 +627,20 @@ export function ChatInput({
 
   const persistDraft = useCallback((
     nextValue: string,
-    nextAttachments: ImageAttachment[] = attachments,
     nextSlashCommandId: string | null = activeSlashCommandId,
   ) => {
     const draft = {
       value: nextValue,
-      attachments: nextAttachments,
+      attachments: readChatInputDraft(draftKey).attachments,
       activeSlashCommandId: nextSlashCommandId,
     };
-    draftsRef.current[draftKey] = cloneDraftState(draft);
     persistChatInputDraft(draftKey, draft);
-  }, [activeSlashCommandId, attachments, draftKey]);
+  }, [activeSlashCommandId, draftKey]);
 
   const handleVoiceDictationEvent = useCallback((event: Parameters<typeof applyVoiceDictationEvent>[2]) => {
     if (event.kind === 'start') voiceDraftOwnerKeyRef.current = draftKey;
     const ownerKey = voiceDraftOwnerKeyRef.current ?? draftKey;
-    const ownerDraft = draftsRef.current[ownerKey] ?? readChatInputDraft(ownerKey);
+    const ownerDraft = readChatInputDraft(ownerKey);
     const projected = applyVoiceDictationEvent(
       ownerDraft.value,
       voiceDraftSessionRef.current,
@@ -656,53 +654,32 @@ export function ChatInput({
     // Strict Mode may invoke an updater twice; mutating the session ref there
     // can incorrectly transfer ownership after an empty replacement snapshot.
     const nextOwnerDraft = { ...ownerDraft, value: projected.draft };
-    draftsRef.current[ownerKey] = cloneDraftState(nextOwnerDraft);
     persistChatInputDraft(ownerKey, nextOwnerDraft);
     // A final transcript can outlive the render that started the recording.
     if (ownerKey === currentDraftKeyRef.current) setValue(projected.draft);
   }, [draftKey]);
 
   useEffect(() => {
-    const previousKey = previousDraftKeyRef.current;
-    if (
-      sendInFlightRef.current
-      && isNewConversationDraftKey(previousKey)
-      && !isNewConversationDraftKey(draftKey)
-    ) {
-      // First-send persistence changes the route before the async launch has
-      // settled. Carry the draft to the durable conversation key so a later
-      // launch failure can restore it instead of loading an empty draft.
-      const draft = draftsRef.current[previousKey] ?? readChatInputDraft(previousKey);
-      draftsRef.current[draftKey] = cloneDraftState(draft);
-      persistChatInputDraft(draftKey, draft);
-      if (voiceDraftOwnerKeyRef.current === previousKey) {
-        voiceDraftOwnerKeyRef.current = draftKey;
-      }
-      resetInputHistoryNavigation();
-      setLoadedDraftKey(draftKey);
-      previousDraftKeyRef.current = draftKey;
-      return;
-    }
-    const draft = draftsRef.current[draftKey] ?? readChatInputDraft(draftKey);
-    draftsRef.current[draftKey] = cloneDraftState(draft);
+    // useChatSession publishes a new conversation only after its first turn
+    // is accepted. A different route always owns its own unsent attachments.
+    const draft = readChatInputDraft(draftKey);
     resetInputHistoryNavigation();
     setLoadedDraftKey(draftKey);
     setValue(draft.value);
     setAttachments(draft.attachments);
     setActiveSlashCommandId(draft.activeSlashCommandId);
     setPreviewAttachment(null);
-    previousDraftKeyRef.current = draftKey;
   }, [draftKey, resetInputHistoryNavigation]);
 
   useEffect(() => {
     if (loadedDraftKey !== draftKey) return;
-    // Text edits and voice projection synchronously update draftsRef. A child
+    // Text edits and voice projection synchronously update the draft. A child
     // dictation effect can publish a newer snapshot before this parent effect
     // runs with the previous render's value. Never roll that authoritative text
     // back: the next snapshot would mistake the rollback for a manual edit.
-    const currentDraft = draftsRef.current[draftKey];
-    persistDraft(currentDraft?.value ?? value, attachments, activeSlashCommandId);
-  }, [activeSlashCommandId, attachments, draftKey, loadedDraftKey, persistDraft, value]);
+    const currentDraft = readChatInputDraft(draftKey);
+    persistDraft(currentDraft.value, activeSlashCommandId);
+  }, [activeSlashCommandId, draftKey, loadedDraftKey, persistDraft, value]);
 
   // Accept prefilled text from outside (e.g. suggestion cards)
   useEffect(() => {
@@ -962,7 +939,7 @@ export function ChatInput({
       const nextValue = `${before}${parsed.message}`.trimStart();
       setValue(nextValue);
       setActiveSlashCommandId(null);
-      persistDraft(nextValue, attachments, null);
+      persistDraft(nextValue, null);
       setCaretPosition(Math.min(slashTrigger.start, nextValue.length));
       requestAnimationFrame(() => {
         runComposerAction(option.name, parsed.argument, option.appCommandId);
@@ -974,7 +951,7 @@ export function ChatInput({
       const nextValue = `${value.slice(0, slashTrigger.start)}${value.slice(slashTrigger.end)}`.trimStart();
       setValue(nextValue);
       setActiveSlashCommandId(null);
-      persistDraft(nextValue, attachments, null);
+      persistDraft(nextValue, null);
       setWorkflowCatalogOpen(true);
       setMoreOptionsOpen(true);
       requestAnimationFrame(() => {
@@ -987,7 +964,7 @@ export function ChatInput({
       const nextValue = `${value.slice(0, slashTrigger.start)}${value.slice(slashTrigger.end)}`.trimStart();
       setValue(nextValue);
       setActiveSlashCommandId(null);
-      persistDraft(nextValue, attachments, null);
+      persistDraft(nextValue, null);
       setPlanMode(true);
       requestAnimationFrame(() => {
         editorRef.current?.focus();
@@ -1000,7 +977,7 @@ export function ChatInput({
     const nextCursor = Math.min(slashTrigger.start, nextValue.length);
     setValue(nextValue);
     setActiveSlashCommandId(option.id);
-    persistDraft(nextValue, attachments, option.id);
+    persistDraft(nextValue, option.id);
     requestAnimationFrame(() => {
       const el = editorRef.current;
       if (el) {
@@ -1009,13 +986,13 @@ export function ChatInput({
         setCaretPosition(nextCursor);
       }
     });
-  }, [attachments, persistDraft, setPlanMode, slashTrigger, value, runComposerAction, t]);
+  }, [persistDraft, setPlanMode, slashTrigger, value, runComposerAction, t]);
 
   const removeActiveSlashCommand = useCallback(() => {
     setActiveSlashCommandId(null);
-    persistDraft(value, attachments, null);
+    persistDraft(value, null);
     requestAnimationFrame(() => editorRef.current?.focus());
-  }, [attachments, persistDraft, value]);
+  }, [persistDraft, value]);
 
   const getSlashOptionTitle = useCallback((option: SlashCommandOption) => {
     const key = option.kind === "command" ? commonSlashCommandKey(option.name, "title") : null;
@@ -1045,22 +1022,28 @@ export function ChatInput({
   }, [t]);
 
   const clearDraft = useCallback(() => {
+    const current = readChatInputDraft(draftKey);
+    const next = {
+      value: current.value === value ? "" : current.value,
+      attachments: current.attachments.filter(item => !attachments.includes(item)),
+      activeSlashCommandId: current.activeSlashCommandId === activeSlashCommandId ? null : current.activeSlashCommandId,
+    };
+    persistChatInputDraft(draftKey, next);
+    if (currentDraftKeyRef.current !== draftKey) return;
     // A sent or locally consumed draft is a terminal boundary for dictation.
     // Stop the capture before clearing composer ownership so late provider
     // events cannot repopulate the next draft.
     voiceInputRef.current?.cancelCapture();
     voiceDraftSessionRef.current = null;
     voiceDraftOwnerKeyRef.current = null;
-    clearChatInputDraft(draftKey);
-    draftsRef.current[draftKey] = { value: "", attachments: [], activeSlashCommandId: null };
     resetInputHistoryNavigation();
-    setValue("");
-    setAttachments([]);
-    setActiveSlashCommandId(null);
+    setValue(next.value);
+    setAttachments(next.attachments);
+    setActiveSlashCommandId(next.activeSlashCommandId);
     setPreviewAttachment(null);
     setDismissedSlashToken(null);
     setCaretPosition(0);
-  }, [draftKey, resetInputHistoryNavigation]);
+  }, [activeSlashCommandId, attachments, draftKey, resetInputHistoryNavigation, value]);
 
   const handleSend = useCallback(async (suggestion?: string) => {
     if (suggestion && (value.length > 0 || attachments.length > 0 || isStreaming)) return;
@@ -1082,7 +1065,7 @@ export function ChatInput({
       }
       setValue(parsed.message);
       setActiveSlashCommandId(null);
-      persistDraft(parsed.message, attachments, null);
+      persistDraft(parsed.message, null);
       requestAnimationFrame(() => { runComposerAction(slashResolution.command.name, parsed.argument, slashResolution.command.appCommandId); });
       return;
     }
@@ -1187,9 +1170,11 @@ export function ChatInput({
     sendInFlightRef.current = true;
     setSendPending(true);
     try {
+      const uploads = attachments.length ? await encodeDraftAttachments(attachments) : undefined;
+      if (currentDraftKeyRef.current !== draftKey) return;
       const accepted = await onSend(
         outgoingMessage,
-        attachments.length > 0 ? attachments : undefined,
+        uploads,
         sendOptions,
       );
       if (accepted) {
@@ -1203,7 +1188,7 @@ export function ChatInput({
       sendInFlightRef.current = false;
       setSendPending(false);
     }
-  }, [activeGoalContext, activeSlashCommand, agentRuntime, allSlashOptions, attachments, clearDraft, reviewDisclosure, collaborationMode, customOrchestration, effectivePlanModeEnabled, followupSuggestions, historyFork, inputLocked, isStreaming, moaPreset, nativeAgent, onCompact, onResume, onSend, orchestrationProfile, persistDraft, powerMode, resumeTask, runComposerAction, sendLocked, setPlanMode, slashOptions, t, value, visionTurnOverride]);
+  }, [draftKey, activeGoalContext, activeSlashCommand, agentRuntime, allSlashOptions, attachments, clearDraft, reviewDisclosure, collaborationMode, customOrchestration, effectivePlanModeEnabled, followupSuggestions, historyFork, inputLocked, isStreaming, moaPreset, nativeAgent, onCompact, onResume, onSend, orchestrationProfile, persistDraft, powerMode, resumeTask, runComposerAction, sendLocked, setPlanMode, slashOptions, t, value, visionTurnOverride]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -1290,40 +1275,23 @@ export function ChatInput({
     ],
   );
 
-  const addAttachmentFromDataUrl = useCallback(
-    (dataUrl: string, name: string): boolean => {
-      const match = dataUrl.match(/^data:([^;]+);base64,(.*)$/);
-      if (!match) return false;
-      const [, mediaType, base64Data] = match;
-      const allowedMediaType = getAllowedAttachmentMediaType(mediaType, name);
-      if (!allowedMediaType) return false;
-      // FileReader can finish after a draft switch or a text edit. Append to
-      // its original draft's latest snapshot, never to a stale render's text.
-      const ownerDraft = draftsRef.current[draftKey] ?? readChatInputDraft(draftKey);
-      const next = {
-        ...ownerDraft,
-        attachments: [...ownerDraft.attachments, { base64Data, mediaType: allowedMediaType, originalName: name }],
-      };
-      draftsRef.current[draftKey] = cloneDraftState(next);
-      persistChatInputDraft(draftKey, next);
-      if (currentDraftKeyRef.current === draftKey) setAttachments(next.attachments);
-      return true;
-    },
-    [draftKey],
-  );
+  const addAttachment = useCallback((blob: Blob, name: string): boolean => {
+    const mediaType = getAllowedAttachmentMediaType(blob.type, name);
+    if (!mediaType) return false;
+    const ownerDraft = readChatInputDraft(draftKey);
+    const next = { ...ownerDraft, attachments: [...ownerDraft.attachments, new DraftAttachment(blob, name, mediaType)] };
+    persistChatInputDraft(draftKey, next);
+    if (currentDraftKeyRef.current === draftKey) setAttachments(next.attachments);
+    return true;
+  }, [draftKey]);
 
-  const addAttachment = useCallback(
-    async (blob: Blob, name: string): Promise<boolean> => {
-      const reader = new FileReader();
-      const result = await new Promise<string>((resolve, reject) => {
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-      });
-      return addAttachmentFromDataUrl(result, name);
-    },
-    [addAttachmentFromDataUrl],
-  );
+  const addAttachmentFromDataUrl = useCallback((url: string, name: string): boolean => {
+    const header = /^data:([^;]+);base64,/.exec(url);
+    if (!header || !getAllowedAttachmentMediaType(header[1], name)) return false;
+    try {
+      return addAttachment(blobFromBase64(url.slice(header[0].length), header[1]), name);
+    } catch { return false; }
+  }, [addAttachment]);
 
   const handleFileSelect = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1342,17 +1310,13 @@ export function ChatInput({
     [addAttachment, attachmentLocked],
   );
 
-  const removeAttachment = useCallback((index: number) => {
-    setAttachments((prev) => {
-      const removed = prev[index];
-      const next = prev.filter((_, i) => i !== index);
-      if (removed && previewAttachment === removed) {
-        setPreviewAttachment(null);
-      }
-      persistDraft(value, next);
-      return next;
-    });
-  }, [persistDraft, previewAttachment, value]);
+  const removeAttachment = useCallback((removed: DraftAttachment) => {
+    const current = readChatInputDraft(draftKey);
+    const remaining = current.attachments.filter(item => item !== removed);
+    persistChatInputDraft(draftKey, { ...current, attachments: remaining });
+    setAttachments(remaining);
+    if (previewAttachment === removed) setPreviewAttachment(null);
+  }, [draftKey, previewAttachment]);
 
   useEffect(() => {
     // File drops outside the composer must not navigate the WebView away from Nexa.
@@ -1807,7 +1771,7 @@ export function ChatInput({
       onDragOver={handleDragOver}
       onDragEnter={handleDragEnter}
       onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
+      onDropCapture={handleDrop}
     >
       {isDragging && (
         <div className="absolute inset-0 z-10 flex items-center justify-center rounded-lg border-2 border-dashed border-accent bg-accent-subtle/50 pointer-events-none">
@@ -1990,7 +1954,7 @@ export function ChatInput({
           data-testid="chat-composer-surface"
           data-theme-surface="panel"
           data-theme-readable="true"
-          style={{ boxShadow: 'none', outline: 'none', backgroundImage: 'none' }}
+          style={{ boxShadow: 'none', outline: 'none' }}
           className={`chat-composer-surface overflow-visible rounded-xl border bg-surface-0 transition-colors duration-fast ${
             effectivePlanModeEnabled ? "border-accent/35" : "border-border/80"
           }`}
@@ -2056,8 +2020,8 @@ export function ChatInput({
                     aria-label={att.originalName}
                     title={att.originalName}
                   >
-                    <img
-                      src={`data:${att.mediaType};base64,${att.base64Data}`}
+                    <DraftImage
+                      attachment={att}
                       alt=""
                       className="h-full w-full object-cover"
                     />
@@ -2069,7 +2033,7 @@ export function ChatInput({
                 )}
                 <button
                   type="button"
-                  onClick={() => removeAttachment(i)}
+                  onClick={() => removeAttachment(att)}
                   className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-danger text-[10px] leading-none text-white opacity-0 transition-opacity cursor-pointer group-hover:opacity-100"
                   aria-label={t("chat.removeAttachment")}
                 >
@@ -2378,12 +2342,12 @@ export function ChatInput({
         {previewAttachment && editImage && <button type="button" className="mb-3 rounded-lg bg-accent/10 px-3 py-2 text-sm text-accent" onClick={() => {
           const selected = previewAttachment;
           setPreviewAttachment(null);
-          editImage({ src: `data:${selected.mediaType};base64,${selected.base64Data}`, name: selected.originalName });
+          void selected.dataUrl().then(src => editImage({ src, name: selected.originalName })).catch(error => toast.error(String(error)));
         }}>{t('chat.imageEditTitle')}</button>}
         {previewAttachment && (
-          <img
+          <DraftImage
             data-testid="chat-attachment-preview"
-            src={`data:${previewAttachment.mediaType};base64,${previewAttachment.base64Data}`}
+            attachment={previewAttachment}
             alt={previewAttachment.originalName}
             className="mx-auto max-h-[68vh] max-w-full rounded-lg object-contain"
           />
@@ -2455,7 +2419,7 @@ export function ChatInput({
       </Modal>
       <Modal open={mcpContentOpen} onClose={() => setMcpContentOpen(false)} title={t('chat.mcpContentTitle')}>
         {mcpContentOpen && <McpContentPanel onInsert={text => {
-          const current = draftsRef.current[draftKey]?.value ?? value;
+          const current = readChatInputDraft(draftKey).value;
           const next = current ? `${current}\n\n${text}` : text;
           resetInputHistoryNavigation(); setValue(next); persistDraft(next); setMcpContentOpen(false);
           requestAnimationFrame(() => editorRef.current?.focus());
@@ -2466,7 +2430,7 @@ export function ChatInput({
       </Modal>
       <Modal open={reviewOpen} onClose={() => setReviewOpen(false)} title={t('chat.reviewTitle')} surfaceClassName="bg-surface-2 !w-[min(94vw,64rem)]">
         {reviewOpen && conversationId && <CodeReviewPanel key={conversationId} conversationId={conversationId} onInsert={packet => {
-          const current = draftsRef.current[draftKey]?.value ?? value;
+          const current = readChatInputDraft(draftKey).value;
           const next = current.includes(packet.marker) ? current : current ? `${current}\n\n${packet.text}` : packet.text;
           resetInputHistoryNavigation(); setValue(next); persistDraft(next); setReviewOpen(false);
           requestAnimationFrame(() => editorRef.current?.focus());

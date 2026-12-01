@@ -1,4 +1,4 @@
-import { expectDraft } from './draft-editor';
+import { delayDraftEditor, expectDraft } from './draft-editor';
 import { devices, test, expect, type Page } from '@playwright/test';
 
 test.describe('Android keyboard', () => {
@@ -6,6 +6,7 @@ test.describe('Android keyboard', () => {
   test.use({ userAgent, viewport, hasTouch, isMobile });
 
   test('the first composition reaches the draft after a reply and in a new conversation', async ({ page }) => {
+    const loadEditor = await delayDraftEditor(page);
     await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&composer=1');
     const message = page.getByRole('textbox', { name: 'Message', exact: true });
     const send = page.getByRole('button', { name: 'Send', exact: true });
@@ -18,7 +19,13 @@ test.describe('Android keyboard', () => {
     };
 
     await message.tap();
-    await compose('nihao', '你好');
+    await keyboard.send('Input.imeSetComposition', { text: 'nihao', selectionStart: 5, selectionEnd: 5 });
+    await loadEditor();
+    await expect(message).toHaveValue('nihao');
+    await keyboard.send('Input.insertText', { text: '你好' });
+    await expect(message).toHaveAttribute('contenteditable', 'true');
+    await expect(message).toBeFocused();
+    await expectDraft(message, '你好');
     await send.tap();
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
     await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.finish());
@@ -47,15 +54,16 @@ test.describe('Android keyboard', () => {
 
 test('phone steers its active run and accepts a follow-up into an editable draft', async ({page}) => {
   await page.setViewportSize({width:360,height:780});
+  const loadEditor = await delayDraftEditor(page);
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat');
   const input = page.getByRole('textbox', {name:'Message', exact:true});
   const source = '**Review** this report';
+  await page.context().grantPermissions(['clipboard-write'], { origin: new URL(page.url()).origin });
   await input.focus();
-  await input.evaluate((element, text) => {
-    const clipboardData = new DataTransfer();
-    clipboardData.setData('text/plain', text);
-    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
-  }, source);
+  await page.evaluate(text => navigator.clipboard.writeText(text), source);
+  await input.press('ControlOrMeta+v');
+  await expect(input).toHaveValue(source);
+  await loadEditor();
   await expectDraft(input, source);
   await expect(input.locator('.draft-strong').filter({hasText: 'Review'})).toBeVisible();
   await page.getByRole('button', {name:'Send', exact:true}).click();
@@ -77,6 +85,10 @@ test('phone steers its active run and accepts a follow-up into an editable draft
   await expect(input).toHaveAttribute('aria-placeholder', next);
   await page.getByRole('button', {name:'Edit draft',exact:true}).click();
   await expectDraft(input, next);
+  await expect(input).toBeFocused();
+  await input.press('End');
+  await page.keyboard.insertText(' Include totals.');
+  await expectDraft(input, next + ' Include totals.');
   expect(await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions.filter((call:any) => call.method === 'chat.start').length)).toBe(1);
 });
 
@@ -304,7 +316,8 @@ test('field note brings phone photo bytes into a computer draft for editing and 
   await message.fill('My introduction');
   await page.getByRole('button',{name:'Attach files',exact:true}).click();
   await page.locator('.composer-options input[type=file]').first().setInputFiles({
-    name:'earlier.png', mimeType:'image/png', buffer:Buffer.from(pngData,'base64'),
+    name:'earlier.png', mimeType:'image/png',
+    buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8Dwn4EBAAj+Af9IxWaQAAAAAElFTkSuQmCC','base64'),
   });
   const remove = page.getByRole('button', {name:'Remove attachment', exact:true});
   await expect(remove).toHaveCount(1);
@@ -315,7 +328,14 @@ test('field note brings phone photo bytes into a computer draft for editing and 
   await expectDraft(message, /!\[external\]\(https:\/\/example.org\/Photo-1.png\) and `!\[example\]\(Photo-2.jpg\)`/);
   await expect(remove).toHaveCount(2);
   const fieldAttachment = page.locator('.composer-options span.flex').filter({hasText:fieldPhoto});
-  expect(await fieldAttachment.locator('img').getAttribute('src')).toBe('data:image/png;base64,'+pngData);
+  const preview = fieldAttachment.locator('img');
+  await expect(preview).toBeVisible();
+  await expect.poll(() => preview.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight])).toEqual([1, 1]);
+  const previewBytes = await preview.evaluate(async (image: HTMLImageElement) => {
+    const response = await fetch(image.currentSrc);
+    return Array.from(new Uint8Array(await response.arrayBuffer()));
+  });
+  expect(Buffer.from(previewBytes).toString('base64')).toBe(pngData);
   expect(await page.evaluate(() => (window as any).__FIELD_NOTES__.reads)).toEqual([{path:'Inbox/'+fieldHash+'-'+fieldPhoto, expectedHash:fieldHash}]);
   expect(await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions.filter((a:any) => a.method === 'chat.start' || a.method.startsWith('files.')))).toEqual([]);
   await remove.first().click();
@@ -353,4 +373,15 @@ test('field note keeps its source on read failure and discards a late photo afte
   await expect(page.getByRole('button',{name:'Remove attachment'})).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem('nexa.meeting.'+JSON.stringify(['mobile-fixture',''])))).toBe(originalLink);
   expect(await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions.some((a:any) => a.method === 'chat.start' || a.method.startsWith('files.')))).toBe(false);
+});
+
+test('long phone history keeps offscreen turns out of the DOM and scrolls to the final answer', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.goto('/e2e/fixtures/mobile-rendering.html?long=1');
+  await expect(page.locator('[data-message-id="history-0"]')).toBeVisible();
+  expect(await page.locator('[data-message-id]').count()).toBeLessThan(32);
+  const scroll = page.locator('.native-chat-content');
+  await scroll.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await expect(page.locator('[data-message-id="final"]')).toBeVisible();
+  await expect(page.locator('[data-message-id="history-0"]')).toHaveCount(0);
 });

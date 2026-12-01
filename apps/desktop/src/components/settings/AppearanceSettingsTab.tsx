@@ -116,7 +116,7 @@ export function AppearanceSettingsTab({
     ?? (isLightTheme(theme) ? 'light' : 'dark');
 
   return (
-    <Section icon={<Star size={20} />} title={t('settings.appearance')} delay={0.03}>
+    <Section surface="appearance" icon={<Star size={20} />} title={t('settings.appearance')} delay={0.03}>
       <div className="space-y-3">
         {/* Theme section */}
         <div data-testid="theme-summary-card">
@@ -380,7 +380,7 @@ export function AppearanceSettingsTab({
               </CollapsiblePanel>
             </div>
           </CollapsiblePanel>
-          <CollapsiblePanel title={t('settings.packageHost.permissions')} testId="permissions-preferences">
+          <CollapsiblePanel surface="tool-approvals" title={t('settings.packageHost.permissions')} testId="permissions-preferences">
             <SettingsRow label={t('settings.confirmDestructive')} description={t('settings.confirmDestructiveDesc')} htmlFor="settings-confirm-destructive">
               <SettingsToggle id="settings-confirm-destructive" label={t('settings.confirmDestructive')} checked={appConfig.confirmDestructive ?? false} onChange={confirmDestructive => onAppConfigChange({ ...appConfig, confirmDestructive })} />
             </SettingsRow>

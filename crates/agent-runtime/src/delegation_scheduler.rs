@@ -14,7 +14,7 @@ const LONG_REASONER_CONNECT_DEADLINE_MS: u64 = 90_000;
 const LONG_REASONER_FIRST_TOKEN_DEADLINE_MS: u64 = 150_000;
 
 /// Task deadlines are optional; absence never becomes an arbitrary duration.
-pub(crate) async fn with_optional_timeout<F: std::future::Future>(
+pub async fn with_optional_timeout<F: std::future::Future>(
     deadline_ms: Option<u64>,
     future: F,
 ) -> Result<F::Output, tokio::time::error::Elapsed> {
@@ -26,14 +26,14 @@ pub(crate) async fn with_optional_timeout<F: std::future::Future>(
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum DelegationLimitPolicy {
+pub enum DelegationLimitPolicy {
     Auto,
     Explicit(u64),
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DelegationLimitsV2 {
+pub struct DelegationLimitsV2 {
     pub input_context_policy: DelegationLimitPolicy,
     pub handoff_context_tokens_per_worker: Option<u64>,
     pub max_output_tokens_per_worker: DelegationLimitPolicy,
@@ -53,7 +53,7 @@ pub(crate) struct DelegationLimitsV2 {
 }
 
 impl DelegationLimitsV2 {
-    pub(crate) fn resolve(config: &AgentConfig) -> Self {
+    pub fn resolve(config: &AgentConfig) -> Self {
         let configured = config.delegation_limits_v2.as_ref();
         let catalog_limits = config.provider_type.and_then(|provider| {
             config.model.as_deref().and_then(|model| {
@@ -188,7 +188,7 @@ impl DelegationLimitsV2 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DelegationLane {
+pub enum DelegationLane {
     Exploration,
     Verification,
     Judge,
@@ -196,7 +196,7 @@ pub(crate) enum DelegationLane {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct BudgetSnapshot {
+pub struct BudgetSnapshot {
     pub max_parallel: u32,
     pub max_calls_per_turn: Option<u32>,
     pub calls_started: u32,
@@ -228,7 +228,7 @@ struct DelegationBudgetState {
 }
 
 #[derive(Clone)]
-pub(crate) struct DelegationScheduler {
+pub struct DelegationScheduler {
     resume: Arc<Mutex<Option<ResumeAccounting>>>,
     shared_lane: Option<Arc<Semaphore>>,
     exploration_lane: Arc<Semaphore>,
@@ -252,7 +252,7 @@ struct ResumeAccounting {
 /// A started provider call keeps its call credit; preflight/setup failures
 /// refund it. All paths release the estimate, including unwind/early return.
 #[derive(Debug)]
-pub(crate) struct WorkerBudgetReservation {
+pub struct WorkerBudgetReservation {
     state: Arc<Mutex<DelegationBudgetState>>,
     reserved_tokens: u32,
     lane: DelegationLane,
@@ -261,11 +261,11 @@ pub(crate) struct WorkerBudgetReservation {
 }
 
 impl WorkerBudgetReservation {
-    pub(crate) fn mark_started(&mut self) {
+    pub fn mark_started(&mut self) {
         self.started = true;
     }
 
-    pub(crate) fn settle(&mut self, usage: &Usage, cost_micros: Option<u64>) {
+    pub fn settle(&mut self, usage: &Usage, cost_micros: Option<u64>) {
         if self.settled {
             return;
         }
@@ -299,7 +299,7 @@ impl Drop for WorkerBudgetReservation {
 }
 
 impl DelegationScheduler {
-    pub(crate) fn bind_resume_accounting(
+    pub fn bind_resume_accounting(
         &self,
         db: nexa_core::db::Database,
         run_id: &str,
@@ -385,7 +385,7 @@ impl DelegationScheduler {
         self.refresh_resume_accounting()
     }
 
-    pub(crate) fn block_accounting(&self, detail: String) {
+    pub fn block_accounting(&self, detail: String) {
         self.state
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -488,7 +488,7 @@ impl DelegationScheduler {
         }
     }
 
-    pub(crate) fn new(config: &AgentConfig) -> Self {
+    pub fn new(config: &AgentConfig) -> Self {
         Self::with_limits(DelegationLimitsV2::resolve(config))
     }
 
@@ -517,8 +517,8 @@ impl DelegationScheduler {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn new_with_queue_deadline(config: &AgentConfig, queue_deadline: Duration) -> Self {
+    /// Construct a scheduler with an explicit host-supplied queue deadline.
+    pub fn new_with_queue_deadline(config: &AgentConfig, queue_deadline: Duration) -> Self {
         let mut limits = DelegationLimitsV2::resolve(config);
         limits.queue_deadline_ms =
             Some(u64::try_from(queue_deadline.as_millis()).unwrap_or(u64::MAX));
@@ -527,7 +527,7 @@ impl DelegationScheduler {
 
     /// Queue before allocating an isolated worker thread/provider. Admission
     /// credit is committed only after that worker's preflight succeeds.
-    pub(crate) async fn commit_lane_call(
+    pub async fn commit_lane_call(
         &self,
         label: &str,
         reserved_tokens: u32,
@@ -545,7 +545,7 @@ impl DelegationScheduler {
         })
     }
 
-    pub(crate) async fn begin_judge_call(
+    pub async fn begin_judge_call(
         &self,
         label: &str,
         reserved_tokens: u32,
@@ -568,7 +568,7 @@ impl DelegationScheduler {
         Ok(permit)
     }
 
-    pub(crate) async fn acquire_slot(
+    pub async fn acquire_slot(
         &self,
         label: &str,
         lane: DelegationLane,
@@ -724,7 +724,7 @@ impl DelegationScheduler {
         }
     }
 
-    pub(crate) async fn finish_call(
+    pub async fn finish_call(
         &self,
         reserved_tokens: u32,
         usage: &Usage,
@@ -738,14 +738,14 @@ impl DelegationScheduler {
             .saturating_add(estimated_cost_micros.unwrap_or(0));
     }
 
-    pub(crate) async fn rollback_unstarted_judge(&self, reserved_tokens: u32) {
+    pub async fn rollback_unstarted_judge(&self, reserved_tokens: u32) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         state.calls_started = state.calls_started.saturating_sub(1);
         state.judge_calls_started = state.judge_calls_started.saturating_sub(1);
         state.tokens_reserved = state.tokens_reserved.saturating_sub(reserved_tokens);
     }
 
-    pub(crate) async fn snapshot(&self) -> BudgetSnapshot {
+    pub async fn snapshot(&self) -> BudgetSnapshot {
         let _ = self.refresh_resume_accounting();
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let token_budget = state
@@ -779,7 +779,7 @@ impl DelegationScheduler {
         }
     }
 
-    pub(crate) async fn limits(&self) -> DelegationLimitsV2 {
+    pub async fn limits(&self) -> DelegationLimitsV2 {
         self.state
             .lock()
             .unwrap_or_else(|error| error.into_inner())

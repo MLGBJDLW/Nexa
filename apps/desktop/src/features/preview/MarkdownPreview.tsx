@@ -1,4 +1,4 @@
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown from '../../components/chat/MathMarkdown';
 import {
   markdownComponents,
   markdownRemarkPlugins,

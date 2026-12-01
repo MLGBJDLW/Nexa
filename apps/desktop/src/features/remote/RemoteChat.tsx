@@ -1,6 +1,7 @@
 import { MobileTasks } from './MobileTasks';
 import { MobileMeeting } from './MobileMeeting';
 import { remoteAttachmentsFit } from '../../lib/chatAttachments';
+import { blobFromBase64, DraftAttachment, encodeDraftAttachments } from '../../lib/draftAttachments';
 import { findProviderPreset } from '../../lib/providerPresets';
 import { portableCommands } from '../../lib/portableChatCommands';
 import { resolveSlashCommandSelection } from '../../lib/slashCommands';
@@ -39,7 +40,7 @@ import type { AgentRunEvent, ContextUsageBreakdown, ImageAttachment } from '../.
 import { enqueueStreamRunEvent, takeNextStreamRunEvent, takeAuthoritativeRunEventSuffix, type StreamEventOrderingState } from '../../lib/streaming/ordering';
 import type { RemoteTimelineItem } from './RemoteRunTimeline';
 import { RemoteTranscript, type ChatMessage } from './RemoteTranscript';
-import { completeReplayText, mergeRemoteHistory } from './remoteHistory';
+import { completeReplayText, mergeRemoteHistory, remoteCharacterCount } from './remoteHistory';
 import { useMobileChatProjects } from './useMobileChatProjects';
 import { recoveredDeltaSuffix, utf8ByteLength } from '../../lib/streaming/blockTrace';
 
@@ -200,7 +201,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     client.rpc<HistoryPage>('chat.search', { query, before, archived: true }), [client]);
   // Archive previews own the transcript only. The underlying composer keeps receiving its files.
   const draftOwner = useRef(activeConversationId);
-  const storedDrafts = useRef(new Map<string, {text: string; attachments: ImageAttachment[]}>());
+  const storedDrafts = useRef(new Map<string, {text: string; attachments: DraftAttachment[]}>());
   const selectConversation = (id: string, hit?: HistoryHit, transferDraft = false) => {
     const previous = draftOwner.current;
     if (id !== previous) {
@@ -212,8 +213,10 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
         if (draftRef.current || attachmentsRef.current.length) storedDrafts.current.set(previous, {text:draftRef.current, attachments:attachmentsRef.current});
         else storedDrafts.current.delete(previous);
         const saved = storedDrafts.current.get(id);
+        storedDrafts.current.delete(id);
         draftRef.current = saved?.text ?? '';
-        setDraft(draftRef.current); setAttachments(saved?.attachments ?? []);
+        attachmentsRef.current = saved?.attachments ?? [];
+        setDraft(draftRef.current); setAttachments(attachmentsRef.current);
       }
       setOptionsOpen(false); setMeetingOpen(false);
     }
@@ -228,7 +231,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
   const draftRef = useRef(draft); draftRef.current = draft;
   const voiceDraft = useRef<VoiceDraftSession | null>(null);
   const [dictating, setDictating] = useState(false);
-  const [attachments, setAttachments] = useState<ImageAttachment[]>([]);
+  const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [composerSettings, setComposerSettings] = useState<RemoteComposerSettings>(() => {
     const saved = client.approvalModeAvailable ? localStorage.getItem(`nexa.approval.${client.paired.manifest.serverId}`) : null;
     return saved === 'ask' || saved === 'allow_all' || saved === 'deny_all' ? { ...defaultComposerSettings, toolApprovalMode: saved } : defaultComposerSettings;
@@ -236,16 +239,13 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
   useEffect(() => { if (client.approvalModeAvailable) localStorage.setItem(`nexa.approval.${client.paired.manifest.serverId}`, composerSettings.toolApprovalMode ?? 'ask'); }, [client, composerSettings.toolApprovalMode]);
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
-  const [readingFiles, setReadingFiles] = useState<ReadonlySet<string>>(() => new Set());
-  const loadingAttachments = readingFiles.has(conversationId);
-  function onFilesBusy(busy: boolean) {
-    setReadingFiles(previous => {
-      const next = new Set(previous);
-      if (busy) next.add(conversationId); else next.delete(conversationId);
-      return next;
-    });
-  }
-  function updateDraftFiles(items: ImageAttachment[]) {
+  useEffect(() => () => {
+    for (const item of attachmentsRef.current) item.dispose();
+    for (const draft of storedDrafts.current.values()) for (const item of draft.attachments) item.dispose();
+  }, []);
+  function updateDraftFiles(items: DraftAttachment[]) {
+    const previous = draftOwner.current === conversationId ? attachmentsRef.current : storedDrafts.current.get(conversationId)?.attachments;
+    for (const item of previous ?? []) if (!items.includes(item)) item.dispose();
     if (draftOwner.current === conversationId) {
       attachmentsRef.current = items;
       setAttachments(items);
@@ -387,16 +387,16 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     conversationId: string;
     connectionId: string;
     modelSelection: TurnModelSelection | null;
-    attachments: ImageAttachment[];
+    attachments: DraftAttachment[];
     settings: RemoteComposerSettings;
   } | null>(null);
   const readWhole = useCallback(async (message: ChatMessage, current: () => boolean = () => true) => {
     const parts = [message.content];
-    let offset = Array.from(message.content).length;
+    let offset = remoteCharacterCount(message.content);
     while (offset < message.totalChars) {
       if (!current() || selectedConversation.current !== conversationId) throw new Error('cancelled');
       const page = await client.rpc<{content: string}>('chat.message', {conversationId, messageId: message.id, offset});
-      const count = Array.from(page.content).length;
+      const count = remoteCharacterCount(page.content);
       if (!count) throw new Error('incomplete_message');
       parts.push(page.content);
       offset += count;
@@ -764,7 +764,6 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     // A draft is persisted only on its first send. Repeated New taps reuse it.
     if (!conversationId && !draftRef.current.trim() && !attachments.length) { setDrawerOpen(false); composerInput.current?.focus(); return; }
     selectConversation(""); pendingSend.current = null;
-    setDraft(""); draftRef.current = ""; setAttachments([]);
     localStorage.removeItem(`nexa.remote.chat.${client.paired.manifest.serverId}`);
     setDrawerOpen(false); composerInput.current?.focus();
   }
@@ -839,7 +838,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     finally { setManaging(false); }
   }
   async function send(message = draft) {
-    if (sendLock.current || dictating || loadingAttachments || (!message.trim() && !attachments.length)) return;
+    if (sendLock.current || dictating || (!message.trim() && !attachments.length)) return;
     if (running && (!canSteer || !message.trim() || attachments.length)) return;
     if (!running && !connectionId) return;
     const sourceDraft = message;
@@ -872,6 +871,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
         return;
       }
       let id = conversationId;
+      let owner = conversationId;
       if (!id) {
         const projectId = projectView?.selectedId;
         const conversation = await client.rpc<Conversation>("chat.create", {
@@ -883,8 +883,10 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
         if (
           scope.current === generation &&
           selectedConversation.current === conversationId
-        )
+        ) {
           selectConversation(id, undefined, true);
+          owner = id;
+        }
         rememberCreated(conversation);
       }
       // The chat now has a durable ID. On a failed move, a second send
@@ -921,17 +923,29 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
         message: request.message,
         idempotencyKey: request.id,
         modelSelection: request.modelSelection,
-        attachments: request.attachments,
+        attachments: await encodeDraftAttachments(request.attachments),
         ...request.settings,
       });
       if (modelDraft && id === conversationId && !modelDraft.modelSelection && readChatModelDraft(routeKey)?.connectionId === connectionId) {
         storeRoute(id, { ...modelDraft, submitted: true });
       }
       if (pendingSend.current === request) pendingSend.current = null;
+      const active = draftOwner.current === owner;
+      const parked = storedDrafts.current.get(owner);
+      const currentFiles = active ? attachmentsRef.current : parked?.attachments ?? [];
+      const kept = currentFiles.filter(file => !request.attachments.includes(file));
+      for (const file of currentFiles) if (!kept.includes(file)) file.dispose();
+      if (active) {
+        setDraft(current => current === sourceDraft ? "" : current);
+        attachmentsRef.current = kept;
+        setAttachments(kept);
+      } else if (parked) {
+        const text = parked.text === sourceDraft ? '' : parked.text;
+        if (text || kept.length) storedDrafts.current.set(owner, {text, attachments: kept});
+        else storedDrafts.current.delete(owner);
+      }
       if (selectedConversation.current === id) {
         setSelectedHit(null); followOutput.current = true;
-        setDraft((current) => (current === sourceDraft ? "" : current));
-        setAttachments(current => current === request.attachments ? [] : current);
         setRunning(true);
         refreshRef.current();
       }
@@ -987,7 +1001,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
         {
           conversationId,
           messageId: message.id,
-          offset: [...(message[channel] ?? '')].length,
+          offset: remoteCharacterCount(message[channel] ?? ''),
           ...(channel === 'thinking' ? { channel } : {}),
         },
       );
@@ -1010,7 +1024,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
     const defaults = defaultFollowupSuggestions(t);
     // A page can end inside an example fence. Only its complete Markdown
     // document can authorize model-supplied options; offer local choices now.
-    if ([...lastMessage.content].length < lastMessage.totalChars) {
+    if (remoteCharacterCount(lastMessage.content) < lastMessage.totalChars) {
       // The first history page is bounded, but live/durable replay often
       // already owns the entire final block. Parse it only when both agree.
       const last = timeline[timeline.length - 1];
@@ -1181,14 +1195,16 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
         {(tasksOpen || todayOpen) && <MobileTasks client={client} scheduledToday={todayOpen} onClose={() => {setTasksOpen(false); setTodayOpen(false);}} onOpen={id => {
           setTasksOpen(false); setTodayOpen(false); selectConversation(id); pendingSend.current = null; followOutput.current = true;
         }}/>}
-        {client.nativeSpeech && <MobileMeeting key={conversationId} draftKey={JSON.stringify([client.paired.manifest.serverId,conversationId])} saveCapture={mobile.saveCapture} readCapturePhoto={mobile.readCapturePhoto} open={meetingOpen} speech={client.nativeSpeech} onClose={() => setMeetingOpen(false)} canInsert={!archivePreview && !sending && !loadingAttachments}
+        {client.nativeSpeech && <MobileMeeting key={conversationId} draftKey={JSON.stringify([client.paired.manifest.serverId,conversationId])} saveCapture={mobile.saveCapture} readCapturePhoto={mobile.readCapturePhoto} open={meetingOpen} speech={client.nativeSpeech} onClose={() => setMeetingOpen(false)} canInsert={!archivePreview && !sending}
           onInsert={(text, photos) => {
             if (draftOwner.current !== conversationId || selectedConversation.current !== conversationId) return t('nativeError.refresh');
             if (photos.length) {
               if (client.composerOptionsAvailable === false) return t('remote.attachmentUnsupported', {name: photos[0].originalName});
-              const files = [...attachmentsRef.current, ...photos];
-              if (!remoteAttachmentsFit(files)) return t('remote.attachmentLimit');
-              updateDraftFiles(files); setOptionsOpen(true);
+              if (!remoteAttachmentsFit([...attachmentsRef.current, ...photos])) return t('remote.attachmentLimit');
+              const blobs = photos.map(photo => blobFromBase64(photo.base64Data, photo.mediaType));
+              updateDraftFiles([...attachmentsRef.current, ...photos.map((photo, i) =>
+                new DraftAttachment(blobs[i], photo.originalName, photo.mediaType))]);
+              setOptionsOpen(true);
             }
             setDraft(current => [current, text].filter(Boolean).join('\n\n'));
           }}/>}
@@ -1443,7 +1459,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
           <SquarePen size={16}/>
         </button>}
         </div>
-        {client.composerOptionsAvailable !== false && (!mobile || optionsOpen) && <div id="remote-composer-options" className={mobile ? "mobile-composer-menu" : "mb-3"}>{mobile && !running && <button className="mobile-drawer-new" type="button" onClick={() => { setOptionsOpen(false); setDraft(current => current || '/'); composerInput.current?.focus(); }} disabled={!!draft}><Slash size={16}/>{t('nav.commandPalette')}</button>}<RemoteComposerOptions showExecutionMode={!mobile} attachments={attachments} onAttachments={updateDraftFiles} settings={composerSettings} onSettings={setComposerSettings} disabled={sending || running || loadingAttachments} onBusy={onFilesBusy} extendedModes={client.extendedModesAvailable !== false} imagesOnly={client.imagesOnly} /></div>}
+        {client.composerOptionsAvailable !== false && (!mobile || optionsOpen) && <div id="remote-composer-options" className={mobile ? "mobile-composer-menu" : "mb-3"}>{mobile && !running && <button className="mobile-drawer-new" type="button" onClick={() => { setOptionsOpen(false); setDraft(current => current || '/'); composerInput.current?.focus(); }} disabled={!!draft}><Slash size={16}/>{t('nav.commandPalette')}</button>}<RemoteComposerOptions showExecutionMode={!mobile} attachments={attachments} onAttachments={updateDraftFiles} settings={composerSettings} onSettings={setComposerSettings} disabled={sending || running} extendedModes={client.extendedModesAvailable !== false} imagesOnly={client.imagesOnly} /></div>}
         <div className={mobile ? 'native-composer-actions' : 'flex flex-wrap items-center justify-between gap-2'}>
           {mobile && client.composerOptionsAvailable !== false && <button type="button" className="mobile-plan-chip" aria-label={t('remote.modePlan')} title={t('remote.modePlan')} aria-pressed={composerSettings.executionMode === 'plan'} disabled={sending || running} onClick={() => setComposerSettings(current => ({ ...current, executionMode: current.executionMode === 'plan' ? 'normal' : 'plan' }))}><ListChecks size={16}/></button>}
           {client.approvalModeAvailable && <label className="mobile-approval-chip" data-mode={composerSettings.toolApprovalMode ?? 'ask'} title={t('settings.toolApproval')}>
@@ -1466,7 +1482,7 @@ function RemoteChatSession({ client, initialDraft, onDraftConsumed, emptyState, 
             className={mobile ? `native-send composer-submit ${running && !submittingSteer ? 'is-stopping' : ''}` : `${remoteButton} composer-submit !border-accent !bg-accent text-white`}
             aria-label={t(submittingSteer ? "chat.steeringMessage" : running ? "remote.stop" : "remote.send")}
             onClick={running && !submittingSteer ? () => void act("chat.stop", { conversationId }) : undefined}
-            disabled={submittingSteer ? sending || dictating : !running && (sending || dictating || loadingAttachments || !connectionId || (!draft.trim() && !attachments.length))}
+            disabled={submittingSteer ? sending || dictating : !running && (sending || dictating || !connectionId || (!draft.trim() && !attachments.length))}
           >
             <span className="composer-submit-icon" key={submittingSteer ? 'steer' : running ? 'stop' : sending ? 'sending' : 'send'}>{submittingSteer ? <CornerDownRight size={20}/> : running ? <CircleStop size={20}/> : sending ? <Loader2 size={18} className="animate-spin"/> : mobile ? <ArrowUp size={20}/> : <Send size={16}/>}</span>
             <span className={mobile ? "sr-only" : undefined}>{t(submittingSteer ? "chat.steeringMessage" : running ? "remote.stop" : "remote.send")}</span>

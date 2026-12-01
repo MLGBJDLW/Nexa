@@ -677,13 +677,33 @@ are separate evidence levels. Missing listings never remove a model by themselve
 
 This update adds Ollama Qwen 3.8, pinned Alibaba decision-model choices, four
 current OpenRouter embedding routes, native Gemini TTS/ASR and Meta file ASR.
-The existing Runway task runtime now serves 25 models with 76 explicit operation
+The October Runway adapter catalog covered 25 models with 76 explicit operation
 contracts, including 22 additional models. Per-operation ratios, duration,
 reference media, audio, seed and video field names come from the
 [Runway OpenAPI](https://docs.dev.runwayml.com/openapi.json). Unsupported optional
 features such as automatic duration, multishot and timed Aleph keyframes are not
 advertised. Unknown prices remain unknown instead of inheriting another model's
 tariff. Local fixture tests do not establish paid-generation quality or access.
+
+In **Settings → AI Providers → Video generation**, choose a default provider
+and model, then bind a saved connection for that provider or enter a dedicated
+API key. `generate_video` lists the selected default and the supported
+operations. Approved jobs use the exact model's OpenRouter, Runway, MiniMax H3
+or MiniMax Hailuo adapter. Status checks recover the original provider account
+and API version. Direct adapters verify public HTTPS reference media before
+submission. HEIF images, audio and video references require the media-processing build and
+a working ffprobe installation.
+
+The MiniMax v1 picker follows the three Hailuo models in the current model and
+price lists. Older `T2V-01`, `I2V-01`, Director, live and `S2V-01` identifiers
+still appear in individual legacy API schemas. Their current account availability
+is unconfirmed. `MiniMax-H3-RH` has a price entry but does not appear in the
+v2 create-task model enum. [MiniMax model list](https://platform.minimax.io/docs/guides/models-intro),
+[pricing](https://platform.minimax.io/docs/pricing/overview),
+[legacy text-to-video](https://platform.minimax.io/docs/api-reference/video-generation-t2v),
+[image-to-video](https://platform.minimax.io/docs/api-reference/video-generation-i2v),
+[subject reference](https://platform.minimax.io/docs/api-reference/video-generation-s2v)
+and [v2 create-task contract](https://platform.minimax.io/docs/api-reference/video-generation-v2-create).
 
 OpenRouter Gemini Embedding 2 uses distinct query/document text preparation.
 Changing those semantics changes its vector-space identity and requires reindexing;

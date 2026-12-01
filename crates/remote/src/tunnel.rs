@@ -10,7 +10,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio_util::sync::CancellationToken;
 
 pub struct ManagedTunnel {
@@ -56,6 +56,20 @@ impl Drop for TemporaryDownload {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
+}
+
+async fn helper_digest(path: &Path) -> std::io::Result<String> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).await?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 async fn helper(directory: &Path) -> Result<PathBuf, String> {
@@ -110,25 +124,26 @@ async fn helper(directory: &Path) -> Result<PathBuf, String> {
         .ok_or("Unexpected helper download address")?;
     let binary = directory.join(format!("{}-{asset_name}", &digest[..16]));
     if binary.exists() {
-        let bytes = tokio::fs::read(&binary).await.map_err(|e| e.to_string())?;
-        if format!("{:x}", Sha256::digest(&bytes)) == digest {
+        if helper_digest(&binary).await.map_err(|e| e.to_string())? == digest {
             return Ok(binary);
         }
         return Err("Cached tunnel helper failed verification".into());
     }
-    if let Some(parent) = directory.parent() {
-        let legacy = parent.join(format!("{}-{asset_name}", &digest[..16]));
-        if let Ok(bytes) = tokio::fs::read(&legacy).await {
-            if format!("{:x}", Sha256::digest(&bytes)) == digest {
-                tokio::fs::copy(&legacy, &binary)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                return Ok(binary);
-            }
-        }
-    }
     let temporary = directory.join(format!("{}.download", uuid::Uuid::new_v4()));
     let _temporary_guard = TemporaryDownload(temporary.clone());
+    if let Some(parent) = directory.parent() {
+        let legacy = parent.join(format!("{}-{asset_name}", &digest[..16]));
+        if tokio::fs::copy(&legacy, &temporary).await.is_ok()
+            && helper_digest(&temporary)
+                .await
+                .is_ok_and(|hash| hash == digest)
+        {
+            tokio::fs::rename(&temporary, &binary)
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok(binary);
+        }
+    }
     let result = async {
         let mut response = client
             .get(url)
@@ -230,11 +245,21 @@ pub async fn start(directory: &Path, loopback: &str) -> Result<ManagedTunnel, St
         let mut line = Vec::new();
         let mut ready = Some(ready);
         let mut readiness = TunnelReadiness::default();
+        let mut skipping_line = false;
         loop {
             line.clear();
-            let read = tokio::select! {_=cancelled.cancelled()=>break,result=reader.read_until(b'\n',&mut line)=>result};
-            if !matches!(read,Ok(size) if size>0) || line.len() > 32 * 1024 {
+            let mut bounded = (&mut reader).take(32 * 1024);
+            let read = tokio::select! {_=cancelled.cancelled()=>break,result=bounded.read_until(b'\n',&mut line)=>result};
+            if !matches!(read,Ok(size) if size>0) {
                 break;
+            }
+            if line.len() == 32 * 1024 && !line.ends_with(b"\n") {
+                skipping_line = true;
+                continue;
+            }
+            if skipping_line {
+                skipping_line = false;
+                continue;
             }
             let message = String::from_utf8_lossy(&line);
             if message.contains(" ERR ") || message.contains("failed") {

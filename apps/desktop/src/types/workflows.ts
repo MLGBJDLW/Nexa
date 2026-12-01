@@ -23,6 +23,17 @@ export interface WorkflowCatalogTemplate {
   tasks: WorkflowCatalogTask[];
 }
 
+export interface WorkflowPackage {
+  name: string;
+  recipe: WorkflowRecipe;
+  projectId?: string;
+}
+
+export interface WorkflowPackageCatalog {
+  packages: WorkflowPackage[];
+  errors: string[];
+}
+
 export interface WorkflowInputs {
   goal: string;
   context: string;

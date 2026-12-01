@@ -3,7 +3,7 @@ import { useConversationSchedules } from "../lib/useConversationSchedules";
 import { isTextToSpeechConfigured } from '../lib/autoSpeech';
 import { defaultFollowupSuggestions, latestFollowupSuggestions } from '../lib/followupSuggestions';
 import type { ArtifactPayload } from '../types/conversation';
-import { useCallback, useState, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useState, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type ComponentProps } from 'react';
 import { createPortal } from 'react-dom';
 import { useParams, useNavigate, useLocation } from 'react-router';
 import { Archive, ArchiveRestore, Check, ChevronDown, Globe2, Loader2, Network, Settings, PanelLeftClose, PanelLeftOpen, TerminalSquare, UserRound, Volume2, VolumeX, X } from 'lucide-react';
@@ -23,6 +23,9 @@ import {
   TERMINAL_TOGGLE_EVENT,
   type TerminalAgentSelection,
 } from '../components/chat/TerminalDock';
+import { useStreamTranscript } from '../lib/useAgentStream';
+import { useStreamSelector } from '../lib/useStreamSelector';
+import { streamStore, type StreamState, type TraceEvent } from '../lib/streamStore';
 import { ChatMessages } from '../features/chat';
 import { BrowserDock, type BrowserAgentArtifact, type BrowserDockStatus } from '../features/browser';
 import { SubagentDock } from '../components/chat/SubagentDock';
@@ -51,6 +54,20 @@ import {
   readGraphAgentContext,
   type GraphAgentContext,
 } from '../lib/knowledgeGraphAgent';
+
+const EMPTY_TRACE_EVENTS: TraceEvent[] = [];
+const selectTrace = (state: StreamState | undefined) => state?.traceEvents ?? EMPTY_TRACE_EVENTS;
+
+function LiveChatMessages({ livePreviewId, ...props }: Omit<ComponentProps<typeof ChatMessages>,
+  keyof ReturnType<typeof useStreamTranscript>> & { livePreviewId: string | null }) {
+  const transcript = useStreamTranscript(livePreviewId);
+  return <ChatMessages {...props} {...transcript} />;
+}
+
+function LiveExternalAgentProgress({ livePreviewId, active }: { livePreviewId: string | null; active: boolean }) {
+  const events = useStreamSelector(livePreviewId ?? '', selectTrace);
+  return <ExternalAgentProgress events={events} active={active} />;
+}
 
 type CompactionUiPhase = api.ContextCompactionPhase | 'cancelling';
 
@@ -646,16 +663,17 @@ export function ChatPage() {
         };
         finalSpeechCandidateRef.current = null;
       }
-      if (autoSpeechEnabled && chat.streamText.trim()) {
-        finalSpeechCandidateRef.current = {
-          conversationId: chat.activeId,
-          text: chat.streamText,
-        };
-      }
-      return;
+      if (!autoSpeechEnabled) return;
+      const conversationId = chat.activeId;
+      const capture = () => {
+        const text = streamStore.selectStream(conversationId, state => state?.streamText);
+        if (text?.trim()) finalSpeechCandidateRef.current = { conversationId, text };
+      };
+      capture();
+      return streamStore.subscribe(id => { if (id === conversationId) capture(); });
     }
     if (tracked?.conversationId === chat.activeId) tracked.phase = 'settled';
-  }, [autoSpeechEnabled, chat.activeId, chat.isStreaming, chat.messages, chat.streamText]);
+  }, [autoSpeechEnabled, chat.activeId, chat.isStreaming, chat.messages]);
 
   useEffect(() => {
     if (chat.isStreaming) return;
@@ -1682,8 +1700,7 @@ export function ChatPage() {
   const centerComposer = !isArchivedConversation
     && chat.messages.length === 0
     && chat.toolCalls.length === 0
-    && chat.traceEvents.length === 0
-    && chat.streamRounds.length === 0
+    && !chat.hasLiveTimelineItems
     && !chat.taskRun
     && !chat.error
     && !activeInteraction
@@ -1965,7 +1982,8 @@ export function ChatPage() {
               data-testid="chat-reading-surface"
               data-theme-surface="transparent"
             >
-              <ChatMessages
+              <LiveChatMessages
+              livePreviewId={chat.livePreviewId}
               conversationId={chat.activeId}
               messages={chat.messages}
               turns={chat.turns}
@@ -1982,11 +2000,6 @@ export function ChatPage() {
               onLoadTurnDetails={chat.loadTurnDetails}
               focusMessageId={focusMessageId}
               focusNavigationKey={location.key}
-              streamText={chat.streamText}
-              streamRounds={chat.streamRounds}
-              traceEvents={chat.traceEvents}
-              thinkingText={chat.thinkingText}
-              isThinking={chat.isThinking}
               toolCalls={chat.toolCalls}
               taskRun={chat.taskRun}
               turnTiming={chat.turnTiming}
@@ -2125,7 +2138,8 @@ export function ChatPage() {
                 : { type: 'spring', stiffness: 220, damping: 28, mass: 0.9 }}
             >
               {!chat.activeId && initialProjectId && !routeState?.startConversation && <ProjectConversationStart projectId={initialProjectId} />}
-              <ExternalAgentProgress events={chat.traceEvents} active={chat.isStreaming} /><ChatInput
+              <LiveExternalAgentProgress livePreviewId={chat.livePreviewId} active={chat.isStreaming} />
+              <ChatInput
               agentRuntime={selectedAgentConfig && findProviderPreset(selectedAgentConfig)?.runtime === 'acp' ? 'acp' : manualCompactionAvailable ? 'api' : 'subscription'}
               onSend={handleComposerSend}
               onStop={chat.stop}

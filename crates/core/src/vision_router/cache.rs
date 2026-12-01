@@ -139,7 +139,19 @@ impl Database {
                 [attachment_hash],
             )?,
         };
-        clear_persisted_observation_references(&transaction, Some(attachment_hash), profile_hash)?;
+        clear_persisted_observation_references(&transaction, |attachment| {
+            attachment
+                .attachment_hash
+                .as_deref()
+                .is_some_and(|h| h.eq_ignore_ascii_case(attachment_hash))
+                && profile_hash.is_none_or(|expected| {
+                    attachment
+                        .vision_analysis
+                        .as_ref()
+                        .and_then(|a| a.profile_hash.as_deref())
+                        .is_some_and(|h| h.eq_ignore_ascii_case(expected))
+                })
+        })?;
         transaction.commit()?;
         Ok(removed)
     }
@@ -148,7 +160,7 @@ impl Database {
         let mut conn = self.conn();
         let transaction = conn.transaction()?;
         let removed = transaction.execute("DELETE FROM vision_observation_cache", [])?;
-        clear_persisted_observation_references(&transaction, None, None)?;
+        clear_persisted_observation_references(&transaction, |_| true)?;
         transaction.commit()?;
         Ok(removed)
     }
@@ -166,22 +178,31 @@ impl Database {
             )?;
             let rows = statement
                 .query_map([now_epoch], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    Ok((
+                        row.get::<_, String>(0)?.to_ascii_lowercase(),
+                        row.get::<_, String>(1)?.to_ascii_lowercase(),
+                    ))
                 })?
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<std::collections::HashSet<_>, _>>()?;
             rows
         };
+        if expired.is_empty() {
+            return Ok(0);
+        }
         let removed = transaction.execute(
             "DELETE FROM vision_observation_cache WHERE expires_at_epoch <= ?1",
             [now_epoch],
         )?;
-        for (attachment_hash, profile_hash) in expired {
-            clear_persisted_observation_references(
-                &transaction,
-                Some(&attachment_hash),
-                Some(&profile_hash),
-            )?;
-        }
+        clear_persisted_observation_references(&transaction, |attachment| {
+            let hash = attachment.attachment_hash.as_deref();
+            let profile = attachment
+                .vision_analysis
+                .as_ref()
+                .and_then(|a| a.profile_hash.as_deref());
+            hash.zip(profile).is_some_and(|(h, p)| {
+                expired.contains(&(h.to_ascii_lowercase(), p.to_ascii_lowercase()))
+            })
+        })?;
         transaction.commit()?;
         Ok(removed)
     }
@@ -189,49 +210,60 @@ impl Database {
 
 fn clear_persisted_observation_references(
     conn: &rusqlite::Connection,
-    attachment_hash: Option<&str>,
-    profile_hash: Option<&str>,
+    matches: impl Fn(&ImageAttachment) -> bool,
 ) -> Result<(), CoreError> {
-    let mut statement = conn.prepare(
-        "SELECT id, conversation_id, content, artifacts_json, image_attachments_json
-         FROM messages WHERE image_attachments_json IS NOT NULL",
-    )?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, String>(4)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    drop(statement);
+    for table in ["messages", "archived_messages"] {
+        scrub_observations_in_table(conn, table, &matches)?;
+    }
+    Ok(())
+}
 
-    for (message_id, conversation_id, content, artifacts_json, attachments_json) in rows {
-        let mut attachments = match serde_json::from_str::<Vec<ImageAttachment>>(&attachments_json)
-        {
-            Ok(attachments) => attachments,
-            Err(_) => continue,
+fn scrub_observations_in_table(
+    conn: &rusqlite::Connection,
+    table: &str,
+    matches: &impl Fn(&ImageAttachment) -> bool,
+) -> Result<(), CoreError> {
+    // Only attachment metadata changes. Keep any external image digest in its
+    // original manifest, without expanding or re-hashing the shared BLOB.
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT rowid,id,conversation_id,content,artifacts_json,image_attachments_json
+         FROM {table} WHERE rowid >= ?1 AND image_attachments_json IS NOT NULL ORDER BY rowid LIMIT 1",
+    ))?;
+    let mut update = conn.prepare_cached(&format!(
+        "UPDATE {table} SET artifacts_json=?2,image_attachments_json=?3 WHERE id=?1"
+    ))?;
+    let mut cursor = Some(i64::MIN);
+    while let Some(start) = cursor {
+        let record = statement
+            .query_row([start], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })
+            .optional()?;
+        let Some((rowid, message_id, conversation_id, content, artifacts_json, attachments_json)) =
+            record
+        else {
+            break;
         };
+        cursor = rowid.checked_add(1);
+        let mut attachments =
+            match serde_json::from_str::<Vec<serde_json::Value>>(&attachments_json) {
+                Ok(attachments) => attachments,
+                Err(_) => continue,
+            };
         let mut removed_prompts = Vec::new();
         let mut changed = false;
-        for attachment in &mut attachments {
-            let matches_hash = attachment_hash.is_none_or(|expected| {
-                attachment
-                    .attachment_hash
-                    .as_deref()
-                    .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
-            });
-            let matches_profile = profile_hash.is_none_or(|expected| {
-                attachment
-                    .vision_analysis
-                    .as_ref()
-                    .and_then(|analysis| analysis.profile_hash.as_deref())
-                    .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
-            });
-            if !matches_hash || !matches_profile {
+        for entry in &mut attachments {
+            let Ok(attachment) = ImageAttachment::deserialize(&*entry) else {
+                continue;
+            };
+            if !matches(&attachment) {
                 continue;
             }
             if let Some(observation) = attachment
@@ -244,7 +276,11 @@ fn clear_persisted_observation_references(
                     removed_prompts.push(prompt);
                 }
             }
-            if attachment.vision_analysis.take().is_some() {
+            if entry
+                .as_object_mut()
+                .and_then(|object| object.remove("visionAnalysis"))
+                .is_some()
+            {
                 changed = true;
             }
         }
@@ -285,19 +321,16 @@ fn clear_persisted_observation_references(
                 }),
             );
         }
-        conn.execute(
-            "UPDATE messages SET artifacts_json = ?2, image_attachments_json = ?3 WHERE id = ?1",
-            params![
-                message_id,
-                serde_json::to_string(&artifacts)?,
-                serde_json::to_string(&attachments)?,
-            ],
-        )?;
+        update.execute(params![
+            message_id,
+            serde_json::to_string(&artifacts)?,
+            serde_json::to_string(&attachments)?,
+        ])?;
         let replay = artifacts
             .get(LLM_CONTEXT_CONTENT_ARTIFACT_KEY)
             .and_then(serde_json::Value::as_str)
             .unwrap_or(&content);
-        if replay != previous_replay {
+        if table == "messages" && replay != previous_replay {
             invalidate_context_projection_for_message(conn, &conversation_id, &message_id)?;
         }
     }
@@ -412,7 +445,7 @@ mod tests {
             sort_order: 0,
             thinking: None,
             image_attachments: Some(vec![ImageAttachment {
-                base64_data: "image".to_string(),
+                base64_data: "YWJj".repeat(8192),
                 media_type: "image/png".to_string(),
                 original_name: "scan.png".to_string(),
                 attachment_id: Some(observation.attachment_id.clone()),
@@ -426,6 +459,14 @@ mod tests {
             }]),
         })
         .unwrap();
+        let checkpoint = db
+            .create_checkpoint_with_messages(
+                &conversation.id,
+                "vision",
+                0,
+                &db.get_messages(&conversation.id).unwrap(),
+            )
+            .unwrap();
         db.save_vision_observation_cache(&observation, 10, 20)
             .unwrap();
 
@@ -437,15 +478,22 @@ mod tests {
             )
             .unwrap()
             .is_none());
-        let message = db.get_messages(&conversation.id).unwrap().remove(0);
-        let attachment = &message.image_attachments.unwrap()[0];
-        assert!(attachment.vision_analysis.is_none());
-        let llm_context = message
-            .artifacts
-            .as_ref()
-            .and_then(|value| value.get(LLM_CONTEXT_CONTENT_ARTIFACT_KEY))
-            .and_then(serde_json::Value::as_str)
-            .unwrap();
-        assert_eq!(llm_context, "read this");
+        for message in db
+            .get_messages(&conversation.id)
+            .unwrap()
+            .into_iter()
+            .chain(db.restore_checkpoint(&checkpoint).unwrap())
+        {
+            let attachment = &message.image_attachments.unwrap()[0];
+            assert!(attachment.vision_analysis.is_none());
+            assert_eq!(attachment.base64_data, "YWJj".repeat(8192));
+            let llm_context = message
+                .artifacts
+                .as_ref()
+                .and_then(|value| value.get(LLM_CONTEXT_CONTENT_ARTIFACT_KEY))
+                .and_then(serde_json::Value::as_str)
+                .unwrap();
+            assert_eq!(llm_context, "read this");
+        }
     }
 }

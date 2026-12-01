@@ -371,13 +371,14 @@ pub(crate) async fn resolve_desktop_pending_approvals_for_stopped_run(
     unresolved.sort();
     for request_id in unresolved {
         event_outbox
-            .submit(
+            .submit_wait(
                 AgentRunEvent::from_agent_event(&AgentEvent::ApprovalResolved {
                     request_id,
                     decision: ApprovalDecision::Deny,
                 })
                 .with_context(Some(task_run_id), Some(turn_id), None),
             )
+            .await
             .map_err(submit_error_as_outbox_failure)?;
     }
     Ok(())

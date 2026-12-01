@@ -55,7 +55,7 @@ pub(crate) fn emit_agent_task_run_snapshot(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn record_internal_agent_run_status_event(
+pub(crate) async fn record_internal_agent_run_status_event(
     conversation_id: &str,
     task_run_id: &str,
     turn_id: Option<&str>,
@@ -72,7 +72,7 @@ pub(crate) fn record_internal_agent_run_status_event(
                 AgentRunDisplayKind::Status,
                 AgentRunEventImportance::Low,
             );
-    if let Err(error) = event_outbox.submit(run_event) {
+    if let Err(error) = event_outbox.submit_wait(run_event).await {
         warn!("Failed to submit internal RunEvent for {conversation_id}: {error}");
     }
 }

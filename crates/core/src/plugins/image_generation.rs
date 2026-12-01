@@ -6,8 +6,9 @@ use crate::conversation::AgentConfig;
 use crate::db::Database;
 use crate::error::CoreError;
 use crate::image_provider_catalog::{
-    default_image_base_url, default_image_model as catalog_default_image_model,
-    find_image_provider_preset, load_image_provider_presets,
+    bundled_image_provider_presets, default_image_base_url,
+    default_image_model as catalog_default_image_model, find_image_provider_preset,
+    retired_image_model,
 };
 
 use super::{
@@ -47,7 +48,13 @@ pub(crate) struct ResolvedImageConfig {
 }
 
 impl ResolvedImageConfig {
-    pub(crate) fn endpoint_base_url(&self, fallback: &str) -> String {
+    pub(crate) fn endpoint(&self, provider: ImageProvider) -> String {
+        let fallback = match provider {
+            ImageProvider::OpenAi => "https://api.openai.com/v1",
+            ImageProvider::Xai => "https://api.x.ai/v1",
+            ImageProvider::Google => "https://generativelanguage.googleapis.com/v1beta",
+            ImageProvider::Qwen => return self.qwen_endpoint(),
+        };
         self.base_url
             .clone()
             .filter(|value| !value.trim().is_empty())
@@ -132,6 +139,11 @@ pub(crate) fn resolve_runtime(
         .ok_or_else(|| {
             CoreError::InvalidInput("Set the image model ID for this custom endpoint.".into())
         })?;
+    if retired_image_model(&config.endpoint(provider), &model) {
+        return Err(CoreError::InvalidInput(format!(
+            "Image model {model} was retired on this endpoint. Choose a different model in Settings."
+        )));
+    }
     let output_format =
         normalize_output_format(request.output_format.or(config.output_format.as_deref()));
     let openrouter = config.api_style.as_deref() == Some("openrouter_images");
@@ -547,9 +559,8 @@ fn normalize_output_format(value: Option<&str>) -> &'static str {
 }
 
 fn provider_catalog() -> CapabilityProviderCatalog {
-    let items = load_image_provider_presets()
-        .unwrap_or_default()
-        .into_iter()
+    let items = bundled_image_provider_presets()
+        .iter()
         .filter_map(|preset| serde_json::to_value(preset).ok())
         .collect();
 
@@ -802,6 +813,23 @@ fn model_check(config: &ImageGenerationConfig) -> CapabilityRuntimeCheck {
         );
     }
 
+    let base_url = config
+        .base_url
+        .clone()
+        .filter(|url| !url.trim().is_empty())
+        .or_else(|| default_image_base_url(&config.provider, Some(&config.api_style)));
+    if base_url
+        .as_deref()
+        .is_some_and(|url| retired_image_model(url, model))
+    {
+        return check(
+            "model",
+            "Model",
+            CapabilityRuntimeStatus::Error,
+            CapabilityCheckSeverity::Error,
+            "The configured model was retired on this image endpoint.",
+        );
+    }
     let preset = find_image_provider_preset(
         &config.provider,
         Some(config.api_style.as_str()),
@@ -871,6 +899,43 @@ mod tests {
         assert!(runtime_checks(Some(&config))
             .iter()
             .any(|check| check.id == "api-key" && check.status == CapabilityRuntimeStatus::Error));
+    }
+
+    #[test]
+    fn stale_image_settings_and_request_overrides_obey_the_endpoint_retirement() {
+        let db = Database::open_memory().unwrap();
+        let mut config = AppConfig::default();
+        let retired = "gpt-image-1.5-2025-12-16";
+        config.image_generation.source = ImageGenerationSource::ApiKey;
+        config.image_generation.api_key = "image-test-key".into();
+        config.image_generation.model = retired.into();
+        let mut request = ImageGenerationRequest {
+            provider_config_id: None,
+            provider: None,
+            api_style: None,
+            model: None,
+            output_format: None,
+        };
+        for base in [None, Some("https://api.openai.com/v1/")] {
+            config.image_generation.base_url = base.map(str::to_string);
+            db.save_app_config(&config).unwrap();
+            assert_eq!(
+                model_check(&config.image_generation).status,
+                CapabilityRuntimeStatus::Error
+            );
+            assert!(resolve_runtime(&db, &request)
+                .unwrap_err()
+                .to_string()
+                .contains("retired"));
+        }
+        config.image_generation.model = "gpt-image-2.6-flare".into();
+        db.save_app_config(&config).unwrap();
+        assert!(resolve_runtime(&db, &request).is_ok());
+        request.model = Some(retired);
+        assert!(resolve_runtime(&db, &request).is_err());
+        config.image_generation.base_url = Some("https://tenant.example/v1".into());
+        db.save_app_config(&config).unwrap();
+        assert_eq!(resolve_runtime(&db, &request).unwrap().model, retired);
     }
 
     #[test]
@@ -951,7 +1016,7 @@ mod tests {
         assert_eq!(runtime.model, "grok-imagine-image-2.0");
         assert_eq!(runtime.config.api_key, "xai-image-key");
         assert_eq!(
-            runtime.config.endpoint_base_url("unused"),
+            runtime.config.endpoint(runtime.provider),
             "https://api.x.ai/v1"
         );
         assert_eq!(runtime.output_format, "jpeg");

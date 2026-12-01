@@ -1,6 +1,7 @@
 //! Knowledge graph — entity relationship network with traversal and clustering.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 use crate::compile::{parse_entity_type, Entity};
 use crate::db::Database;
@@ -399,7 +400,7 @@ impl Database {
         params.push(Value::Integer(limit as i64));
 
         let mut stmt = conn.prepare(&sql)?;
-        let nodes_seed: Vec<KnowledgeGraphNode> = stmt
+        let mut nodes: Vec<KnowledgeGraphNode> = stmt
             .query_map(rusqlite::params_from_iter(params.iter()), |row| {
                 Ok(KnowledgeGraphNode {
                     id: row.get(0)?,
@@ -416,18 +417,17 @@ impl Database {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
-        let node_ids: Vec<String> = nodes_seed.iter().map(|node| node.id.clone()).collect();
-        let mut nodes = Vec::with_capacity(nodes_seed.len());
-        for mut node in nodes_seed {
-            node.documents =
-                query_entity_documents(&conn, &node.id, &source_ids, &path_patterns, 5)?;
-            node.aliases = query_entity_aliases(&conn, &node.id, &node.label, 8)?;
-            nodes.push(node);
-        }
-
+        let node_ids: Vec<String> = nodes.iter().map(|node| node.id.clone()).collect();
         let edges = if node_ids.is_empty() {
             Vec::new()
         } else {
+            let mut documents =
+                query_entity_documents(&conn, &node_ids, &source_ids, &path_patterns, 5)?;
+            let mut aliases = query_entity_aliases(&conn, &node_ids, 8)?;
+            for node in &mut nodes {
+                node.documents = documents.remove(&node.id).unwrap_or_default();
+                node.aliases = aliases.remove(&node.id).unwrap_or_default();
+            }
             let mut graph_edges = query_graph_edges(
                 &conn,
                 &node_ids,
@@ -448,11 +448,15 @@ impl Database {
             graph_edges
         };
 
+        let mut degrees = HashMap::new();
+        for edge in &edges {
+            *degrees.entry(&edge.source).or_default() += 1;
+            if edge.source != edge.target {
+                *degrees.entry(&edge.target).or_default() += 1;
+            }
+        }
         for node in &mut nodes {
-            node.link_count = edges
-                .iter()
-                .filter(|edge| edge.source == node.id || edge.target == node.id)
-                .count() as i64;
+            node.link_count = degrees.get(&node.id).copied().unwrap_or_default();
         }
 
         let scope_label = graph_scope_label(&source_ids, query.path_prefix.as_deref());
@@ -499,21 +503,21 @@ fn query_source_roots(
     conn: &rusqlite::Connection,
     source_ids: &[String],
 ) -> Result<Vec<String>, CoreError> {
+    if source_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT ids.value, s.root_path FROM json_each(?1) ids LEFT JOIN sources s ON s.id=ids.value",
+    )?;
+    let mut rows = stmt.query([serde_json::to_string(source_ids)?])?;
     let mut roots = Vec::with_capacity(source_ids.len());
-    for source_id in source_ids {
-        let root = conn
-            .query_row(
-                "SELECT root_path FROM sources WHERE id = ?1",
-                [source_id],
-                |row| row.get::<_, String>(0),
-            )
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => {
-                    CoreError::NotFound(format!("Source not found: {source_id}"))
-                }
-                other => CoreError::Database(other),
-            })?;
-        roots.push(root);
+    while let Some(row) = rows.next()? {
+        if let Some(root) = row.get::<_, Option<String>>(1)? {
+            roots.push(root);
+        } else {
+            let id: String = row.get(0)?;
+            return Err(CoreError::NotFound(format!("Source not found: {id}")));
+        }
     }
     Ok(roots)
 }
@@ -613,15 +617,18 @@ fn relation_filter_allows_cooccurrence(relation_types: &[String]) -> bool {
 
 fn query_entity_documents(
     conn: &rusqlite::Connection,
-    entity_id: &str,
+    entity_ids: &[String],
     source_ids: &[String],
     path_patterns: &[String],
     limit: usize,
-) -> Result<Vec<KnowledgeGraphDocumentRef>, CoreError> {
+) -> Result<HashMap<String, Vec<KnowledgeGraphDocumentRef>>, CoreError> {
     use rusqlite::types::Value;
 
-    let mut where_parts = vec!["edl.entity_id = ?".to_string()];
-    let mut params = vec![Value::Text(entity_id.to_string())];
+    let mut where_parts = vec![format!(
+        "edl.entity_id IN ({})",
+        repeat_placeholders(entity_ids.len())
+    )];
+    let mut params: Vec<_> = entity_ids.iter().cloned().map(Value::Text).collect();
     if !source_ids.is_empty() {
         where_parts.push(format!(
             "d.source_id IN ({})",
@@ -633,49 +640,56 @@ fn query_entity_documents(
     params.push(Value::Integer(limit as i64));
 
     let sql = format!(
-        "{ENTITY_DOCUMENT_LINKS_CTE}
-         SELECT d.id, COALESCE(d.title, d.path), d.path, d.source_id
-         FROM entity_document_links edl
-         JOIN documents d ON d.id = edl.document_id
-         WHERE {}
-         GROUP BY d.id, d.title, d.path, d.source_id, d.modified_at
-         ORDER BY MAX(edl.relevance) DESC, d.modified_at DESC
-         LIMIT ?",
+        "{ENTITY_DOCUMENT_LINKS_CTE}, ranked AS (
+            SELECT edl.entity_id, d.id, COALESCE(d.title, d.path) AS title, d.path, d.source_id,
+                   row_number() OVER (PARTITION BY edl.entity_id
+                       ORDER BY edl.relevance DESC, d.modified_at DESC, d.id) AS rank
+            FROM entity_document_links edl JOIN documents d ON d.id = edl.document_id
+            WHERE {}
+         )
+         SELECT entity_id, id, title, path, source_id FROM ranked WHERE rank <= ? ORDER BY entity_id, rank",
         where_parts.join(" AND "),
     );
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt
-        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
-            Ok(KnowledgeGraphDocumentRef {
-                document_id: row.get(0)?,
-                title: row.get(1)?,
-                path: row.get(2)?,
-                source_id: row.get(3)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+    let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+    let mut documents = HashMap::<_, Vec<_>>::new();
+    while let Some(row) = rows.next()? {
+        documents
+            .entry(row.get(0)?)
+            .or_default()
+            .push(KnowledgeGraphDocumentRef {
+                document_id: row.get(1)?,
+                title: row.get(2)?,
+                path: row.get(3)?,
+                source_id: row.get(4)?,
+            });
+    }
+    Ok(documents)
 }
 
 fn query_entity_aliases(
     conn: &rusqlite::Connection,
-    entity_id: &str,
-    label: &str,
+    entity_ids: &[String],
     limit: usize,
-) -> Result<Vec<String>, CoreError> {
+) -> Result<HashMap<String, Vec<String>>, CoreError> {
     let mut stmt = conn.prepare(
-        "SELECT alias
-         FROM entity_aliases
-         WHERE entity_id = ?1
-           AND lower(trim(alias)) <> lower(trim(?2))
-         ORDER BY alias COLLATE NOCASE
-         LIMIT ?3",
+        "WITH ranked AS (
+            SELECT a.entity_id, a.alias, row_number() OVER (
+                PARTITION BY a.entity_id ORDER BY a.alias COLLATE NOCASE, a.alias) AS rank
+            FROM json_each(?1) ids JOIN entity_aliases a ON a.entity_id = ids.value
+            JOIN entities e ON e.id = a.entity_id
+            WHERE lower(trim(a.alias)) <> lower(trim(e.name))
+         )
+         SELECT entity_id, alias FROM ranked WHERE rank <= ?2 ORDER BY entity_id, rank",
     )?;
-    let aliases = stmt
-        .query_map(rusqlite::params![entity_id, label, limit as i64], |row| {
-            row.get::<_, String>(0)
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut rows = stmt.query(rusqlite::params![
+        serde_json::to_string(entity_ids)?,
+        limit as i64
+    ])?;
+    let mut aliases = HashMap::<_, Vec<_>>::new();
+    while let Some(row) = rows.next()? {
+        aliases.entry(row.get(0)?).or_default().push(row.get(1)?);
+    }
     Ok(aliases)
 }
 

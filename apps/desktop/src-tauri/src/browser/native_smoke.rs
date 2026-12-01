@@ -86,7 +86,16 @@ fn run_html_pointer_fixture(foreground: bool) {
       <input id=editor aria-label=Editor value="select this text" style="position:absolute;left:20px;top:70px">
       <canvas width=300 height=120 style="position:absolute;left:20px;top:150px"></canvas>
       <div id=scrollbox style="position:absolute;left:350px;top:150px;width:200px;height:140px;overflow:auto"><div style="height:1500px">Nested content</div></div>
-      <script>window.dragMoves=0;document.querySelector('canvas').onpointermove=e=>{if(e.isTrusted&&e.buttons===1)window.dragMoves++};</script>"#).unwrap();
+      <script>
+        window.dragMoves=0;window.dragSamples=[];
+        const canvas=document.querySelector('canvas');
+        for(const type of ['pointerdown','pointermove','pointerup'])canvas.addEventListener(type,e=>{
+          if(!e.isTrusted || (type==='pointermove' && e.buttons!==1))return;
+          if(type==='pointermove')window.dragMoves++;
+          const arrow=document.querySelector('[data-nexa-agent-cursor] path');
+          if(arrow){const tip=arrow.getPointAtLength(0).matrixTransform(arrow.getScreenCTM());window.dragSamples.push({type,x:e.clientX,y:e.clientY,tipX:tip.x,tipY:tip.y});}
+        });
+      </script>"#).unwrap();
     let profile = root.path().join("profiles");
     let db = nexa_core::db::Database::new(root.path().join("fixture.sqlite")).unwrap();
     let conversation = db
@@ -272,6 +281,44 @@ fn run_html_pointer_fixture(foreground: bool) {
                         return Err(format!("Native {action} failed its actual page effect: {evidence}"));
                     }
                 }
+                if !foreground {
+                    let samples = state.eval_action(&session.id, tab_id, "window.dragSamples").await?;
+                    let samples = samples.as_array().ok_or("Missing native WebView drag samples")?;
+                    if samples.first().is_none_or(|event| event["type"] != "pointerdown")
+                        || samples.last().is_none_or(|event| event["type"] != "pointerup")
+                        || !samples.iter().any(|event| event["type"] == "pointermove") {
+                        return Err(format!("Incomplete native WebView drag samples: {samples:?}"));
+                    }
+                    for event in samples {
+                        let distance = (event["x"].as_f64().unwrap() - event["tipX"].as_f64().unwrap())
+                            .hypot(event["y"].as_f64().unwrap() - event["tipY"].as_f64().unwrap());
+                        if distance > 1.0 { return Err(format!("Native WebView drag cursor missed by {distance} CSS px: {event}")); }
+                    }
+                    eprintln!("Native drag hotspot matched {} trusted events, from {} to {}.", samples.len(), samples[0], samples[samples.len()-1]);
+                    let view = handle.get_webview(&format!("browser-{}", tab_id.trim_start_matches("tab_"))).ok_or("Missing preview WebView")?;
+                    super::call_devtools_protocol_method(&view, "Emulation.setPageScaleFactor", serde_json::json!({"pageScaleFactor": 2}), std::time::Duration::from_secs(5), None).await?;
+                    let geometry = state.eval_action(&session.id, tab_id, r#"(() => {
+                      const button=document.createElement('button');button.id='pinch-target';button.textContent='Panned target';
+                      button.style.cssText='position:absolute;left:145px;top:280px;width:110px;height:24px';document.body.append(button);
+                      button.onclick=e=>window.pannedClick={x:e.clientX,y:e.clientY,trusted:e.isTrusted};
+                      button.scrollIntoView({block:'nearest',behavior:'instant'});
+                      const r=button.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,offset:visualViewport.offsetTop};
+                    })()"#).await?;
+                    if geometry["offset"].as_f64().unwrap_or_default() < 2.0 { return Err(format!("Pinch fixture did not pan the visual viewport: {geometry}")); }
+                    let observed = state.observe(&session.id, tab_id, "pinch-observe").await?;
+                    let target = observed.elements.iter().find(|el| el.name == "Panned target").ok_or("Missing panned target")?;
+                    public_browser_fixture_call(&registry,&db,&activity,&conversation,"pinch-click",serde_json::json!({
+                        "action":"click","delivery":"background","target":{"kind":"browser","session_id":session.id,"tab_id":tab_id},
+                        "observation_id":observed.observation_id,"target_ref":target.element_ref
+                    })).await?;
+                    let hit=state.eval_action(&session.id,tab_id,"window.pannedClick").await?;
+                    if hit["trusted"] != true || ["x","y"].iter().any(|axis| (hit[*axis].as_f64().unwrap_or_default()-geometry[*axis].as_f64().unwrap_or_default()).abs()>1.0) {
+                        return Err(format!("Panned native click missed its target: {geometry}, {hit}"));
+                    }
+                    eprintln!("WebView2 pinch-pan geometry {geometry}, trusted click {hit}.");
+                    super::call_devtools_protocol_method(&view, "Emulation.setPageScaleFactor", serde_json::json!({"pageScaleFactor": 1}), std::time::Duration::from_secs(5), None).await?;
+                    state.eval_action(&session.id,tab_id,"(() => {document.getElementById('pinch-target').remove();scrollTo(0,0);return true;})()").await?;
+                }
                 if foreground {
                     if state.eval_action(&session.id,tab_id,"window.dragMoves").await?.as_u64().unwrap_or(0)==0 {
                         return Err("The foreground gesture did not drag the canvas.".into());
@@ -342,7 +389,21 @@ fn run_html_pointer_fixture(foreground: bool) {
                 let before_reload = state.eval_action(&session.id, &next.id, "window.fixtureDocumentId = crypto.randomUUID()").await?;
                 nexa_core::agent_pointer::configure([10, 20, 30], true);
                 state.refresh_pointer_appearance();
-                state.reload(&session.id, &next.id)?;
+                let reload = {
+                    let state = state.clone();
+                    let session_id = session.id.clone();
+                    let tab_id = next.id.clone();
+                    tauri::async_runtime::spawn_blocking(move || state.reload(&session_id, &tab_id))
+                };
+                let mut revision = state.session_info(&session.id)?.visibility_revision;
+                for width in [638.0, 639.0, 640.0] {
+                    revision += 1;
+                    state.set_bounds(&session.id, BrowserBounds { x: 0.0, y: 0.0, width, height: 480.0 }, true, revision).await?;
+                }
+                reload.await.map_err(|error| error.to_string())??;
+                if state.session_info(&session.id)?.visibility_revision != revision {
+                    return Err("Concurrent reload replaced the newest workspace bounds revision".into());
+                }
                 for _ in 0..80 {
                     let loaded = state.eval_action(&session.id, &next.id, "({ id: window.fixtureDocumentId ||= crypto.randomUUID(), ready: document.readyState })").await?;
                     if loaded["id"] != before_reload && loaded["ready"] == "complete" { break; }
@@ -443,7 +504,7 @@ fn native_dialog_and_download_complete_the_original_trusted_gesture() {
                 native_shadow_component_competence(&webview).await?;
                 let restricted = Arc::new(AtomicBool::new(true));
                 let dialogs = Arc::new(super::super::dialogs::DialogPolicy::default());
-                super::super::dialogs::install(&webview, dialogs.clone(), restricted.clone(), |_| {}).await?;
+                let _dialog_registration = super::super::dialogs::install(&webview, dialogs.clone(), restricted.clone(), |_| {}).await?;
                 let downloads = Arc::new(super::super::downloads::DownloadGate::default());
                 let blocked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 let blocked_event = blocked.clone();
@@ -695,7 +756,7 @@ async fn fixture_observe(
             serde_json::from_value(confirmed["frameLimitations"].clone())
                 .map_err(|error| error.to_string())?,
         ),
-        accessibility_tree: Vec::new(),
+        accessibility_tree: Default::default(),
         control_owner: BrowserControlOwner::Agent {
             call_id: "fixture".into(),
         },

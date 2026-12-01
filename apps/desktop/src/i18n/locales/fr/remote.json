@@ -1,4 +1,5 @@
 {
+  "routePolicyHint": "L’adresse de l’ordinateur a changé. Reconnectez-vous au réseau d’origine pour actualiser cette page ou scannez le code QR actuel sur l’ordinateur.",
   "pocketRefreshHint": "L’ajout d’un chemin exclu ou la modification d’une règle de masquage active supprime les anciens lots hors ligne. Enregistrez à nouveau la collection depuis l’ordinateur associé pour lire les passages autorisés.",
   "pocketPackProtected": "Les règles de confidentialité de ce téléphone excluent tous les passages de la collection.",
   "pocketOriginalProtected": "Original protégé par les règles de confidentialité",

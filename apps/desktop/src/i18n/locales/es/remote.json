@@ -1,4 +1,5 @@
 {
+  "routePolicyHint": "La dirección del equipo ha cambiado. Vuelve a conectarte a la red original para actualizar esta página o escanea el código QR actual en el equipo.",
   "pocketRefreshHint": "Añadir una exclusión de ruta o modificar una regla de ocultación activa elimina los paquetes sin conexión anteriores. Guarda de nuevo la colección desde el ordenador vinculado para leer los fragmentos permitidos.",
   "pocketPackProtected": "Las reglas de privacidad de este teléfono excluyen todos los fragmentos de la colección.",
   "pocketOriginalProtected": "Original protegido por las reglas de privacidad",

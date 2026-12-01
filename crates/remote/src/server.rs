@@ -34,17 +34,23 @@ pub const RECONNECT_GRACE: Duration = Duration::from_secs(30);
 pub struct RemoteServer {
     auth: Mutex<AuthStore>,
     endpoints: RwLock<Vec<Endpoint>>,
-    page_origins: RwLock<Vec<String>>,
     host: Arc<dyn RemoteHost>,
-    events: broadcast::Sender<RemoteEvent>,
+    events: broadcast::Sender<Arc<SocketEvent>>,
     pub shutdown: CancellationToken,
     devices_changed: tokio::sync::Notify,
     connections: Mutex<HashMap<String, (usize, u64)>>,
     sockets: Arc<Semaphore>,
+    handshakes: Arc<Semaphore>,
+    socket_tickets: Mutex<HashMap<String, (String, std::time::Instant)>>,
     requests: Arc<Semaphore>,
+    public_posts: Arc<Semaphore>,
     uploads: Arc<Semaphore>,
     previews: Mutex<crate::html_preview::HtmlPreviewStore>,
     device_control: Arc<crate::device_control::DeviceControl>,
+}
+struct SocketEvent {
+    owner: Option<String>,
+    text: axum::extract::ws::Utf8Bytes,
 }
 pub struct RunningListener {
     pub address: SocketAddr,
@@ -69,14 +75,18 @@ impl RemoteServer {
         Arc::new(Self {
             auth: Mutex::new(auth),
             endpoints: RwLock::new(vec![]),
-            page_origins: RwLock::new(vec![]),
             host,
             events,
             shutdown: CancellationToken::new(),
             devices_changed: tokio::sync::Notify::new(),
             connections: Mutex::new(HashMap::new()),
             sockets: Arc::new(Semaphore::new(24)),
+            handshakes: Arc::new(Semaphore::new(24)),
+            socket_tickets: Mutex::default(),
             requests: Arc::new(Semaphore::new(32)),
+            // Pairing and health probes accept small JSON objects. Their slow
+            // bodies never reserve one of the paired RPC or health GET slots.
+            public_posts: Arc::new(Semaphore::new(64)),
             uploads: Arc::new(Semaphore::new(8)),
             previews: Mutex::new(crate::html_preview::HtmlPreviewStore::default()),
             device_control: Arc::default(),
@@ -185,14 +195,6 @@ impl RemoteServer {
             .origin()
             .ascii_serialization();
         let mut endpoints = self.endpoints.write().unwrap_or_else(|e| e.into_inner());
-        let mut origins = self.page_origins.write().unwrap_or_else(|e| e.into_inner());
-        if !origins.contains(&endpoint.url) {
-            if origins.len() >= 64 {
-                origins.remove(0);
-            }
-            origins.push(endpoint.url.clone());
-        }
-        drop(origins);
         let changed = !endpoints.iter().any(|entry| entry.url == endpoint.url);
         if changed {
             endpoints.push(endpoint);
@@ -215,8 +217,6 @@ impl RemoteServer {
         endpoints.retain(|endpoint| endpoint.url != url);
         let changed = before != endpoints.len();
         drop(endpoints);
-        // An already loaded phone page remains on its original trusted origin
-        // while authenticated traffic moves to a newly allocated tunnel URL.
         if changed {
             if let Ok(manifest) = serde_json::to_value(self.manifest()) {
                 self.publish(None, "connection:manifest", manifest);
@@ -227,11 +227,20 @@ impl RemoteServer {
         if self.shutdown.is_cancelled() {
             return;
         }
-        let _ = self.events.send(RemoteEvent {
+        if !self.has_subscribers() {
+            return;
+        }
+        let event = RemoteEvent {
             event: event.into(),
             payload,
             owner: owner.map(str::to_owned),
-        });
+        };
+        if let Ok(text) = serde_json::to_string(&event) {
+            let _ = self.events.send(Arc::new(SocketEvent {
+                owner: event.owner,
+                text: text.into(),
+            }));
+        }
     }
     pub fn has_subscribers(&self) -> bool {
         self.events.receiver_count() > 0
@@ -288,6 +297,7 @@ impl RemoteServer {
             .route("/api/manifest", get(manifest))
             .route("/api/rpc", post(rpc))
             .route("/api/events", get(events))
+            .route("/api/socket-ticket", post(socket_ticket))
             .route("/preview/{id}", get(html_preview))
             .route("/preview/{id}/document", get(html_preview_document))
             .fallback(get(asset))
@@ -376,11 +386,11 @@ impl RemoteServer {
         }
     }
     fn allows_origin(&self, origin: &str) -> bool {
-        self.page_origins
+        self.endpoints
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .any(|allowed| allowed == origin)
+            .any(|endpoint| endpoint.url == origin)
     }
     fn allows_host(&self, host: &str) -> bool {
         self.endpoints
@@ -515,9 +525,8 @@ async fn boundary(
         .flat_map(|endpoint| [endpoint.url.clone(), endpoint.url.replacen("http", "ws", 1)])
         .collect::<Vec<_>>()
         .join(" ");
-    let rotating = "https://*.lhr.life wss://*.lhr.life https://*.localhost.run wss://*.localhost.run https://*.free.pinggy.net wss://*.free.pinggy.net https://*.pinggy.link wss://*.pinggy.link https://*.pinggy.online wss://*.pinggy.online https://*.run.pinggy-free.link wss://*.run.pinggy-free.link https://*.trycloudflare.com wss://*.trycloudflare.com";
     if !isolated_preview {
-        let csp = format!("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' data: blob:; frame-src 'self' data: blob: {origins} {rotating}; font-src 'self'; connect-src 'self' {origins} {rotating}; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+        let csp = format!("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' data: blob:; frame-src 'self' data: blob: {origins}; font-src 'self'; connect-src 'self' {origins}; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
         if let Ok(csp) = HeaderValue::from_str(&csp) {
             headers.insert(header::CONTENT_SECURITY_POLICY, csp);
         }
@@ -535,20 +544,31 @@ async fn boundary(
 
 async fn admitted_request(server: &Arc<RemoteServer>, request: Request, next: Next) -> Response {
     let authenticated_rpc = request.method() == Method::POST && request.uri().path() == "/api/rpc";
-    if authenticated_rpc && server.authenticate(request.headers()).is_none() {
+    let authenticated_post = authenticated_rpc
+        || request.method() == Method::POST && request.uri().path() == "/api/socket-ticket";
+    if authenticated_post && server.authenticate(request.headers()).is_none() {
         return unauthorized();
     }
+    let lane = if request.method() == Method::POST && !authenticated_post {
+        &server.public_posts
+    } else {
+        &server.requests
+    };
+    let Ok(_permit) = lane.clone().try_acquire_owned() else {
+        return failure(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Remote request queue is full",
+        );
+    };
+    let _upload = if authenticated_rpc {
+        match server.uploads.clone().try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(_) => return failure(StatusCode::TOO_MANY_REQUESTS, "Remote upload queue is full"),
+        }
+    } else {
+        None
+    };
     let request = if request.method() == Method::POST {
-        let _upload = if authenticated_rpc {
-            match server.uploads.clone().try_acquire_owned() {
-                Ok(permit) => Some(permit),
-                Err(_) => {
-                    return failure(StatusCode::TOO_MANY_REQUESTS, "Remote upload queue is full")
-                }
-            }
-        } else {
-            None
-        };
         let (parts, body) = request.into_parts();
         let bytes = match tokio::time::timeout(
             if authenticated_rpc {
@@ -561,7 +581,7 @@ async fn admitted_request(server: &Arc<RemoteServer>, request: Request, next: Ne
                 if authenticated_rpc {
                     MAX_BODY
                 } else {
-                    768 * 1024
+                    4 * 1024
                 },
             ),
         )
@@ -579,12 +599,6 @@ async fn admitted_request(server: &Arc<RemoteServer>, request: Request, next: Ne
         Request::from_parts(parts, Body::from(bytes))
     } else {
         request
-    };
-    let Ok(_permit) = server.requests.clone().try_acquire_owned() else {
-        return failure(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Remote request queue is full",
-        );
     };
     if request.method() == Method::OPTIONS {
         StatusCode::NO_CONTENT.into_response()
@@ -663,6 +677,7 @@ async fn health_echo(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PairRequest {
     code: String,
+    link_key: Option<String>,
     name: String,
     client_nonce: String,
     #[serde(default)]
@@ -675,11 +690,12 @@ async fn pair(State(server): State<Arc<RemoteServer>>, Json(input): Json<PairReq
             .auth
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .pair_with_capabilities(
+            .pair_from_link(
                 &input.code,
                 &input.name,
                 &input.client_nonce,
                 &input.capabilities,
+                input.link_key.as_deref(),
             )
     })
     .await
@@ -787,6 +803,27 @@ async fn rpc(
         Err(error) => failure(StatusCode::BAD_REQUEST, error),
     }
 }
+async fn socket_ticket(State(server): State<Arc<RemoteServer>>, headers: HeaderMap) -> Response {
+    let Some(device) = server.authenticate(&headers) else {
+        return unauthorized();
+    };
+    let key = uuid::Uuid::new_v4().simple().to_string();
+    let now = std::time::Instant::now();
+    let mut tickets = server
+        .socket_tickets
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    tickets.retain(|_, (_, issued)| now.duration_since(*issued) < Duration::from_secs(15));
+    if tickets.values().filter(|(id, _)| id == &device.id).count() >= 24 {
+        return failure(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many pending socket tickets",
+        );
+    }
+    tickets.insert(key.clone(), (device.id, now));
+    Json(json!({"ticket": key})).into_response()
+}
+
 async fn events(
     State(server): State<Arc<RemoteServer>>,
     headers: HeaderMap,
@@ -795,17 +832,42 @@ async fn events(
     if headers.get(header::ORIGIN).is_none() {
         return failure(StatusCode::FORBIDDEN, "WebSocket origin is required");
     }
-    let Ok(permit) = server.sockets.clone().try_acquire_owned() else {
+    // A one-use ticket admits browser clients to the authenticated lane.
+    // Native clients can send Authorization. Older phones authenticate in their first frame.
+    let ticket = headers
+        .get(header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|protocols| {
+            protocols
+                .split(',')
+                .map(str::trim)
+                .find_map(|p| p.strip_prefix("nexa-ticket."))
+        });
+    let ticket_device = ticket.and_then(|key| {
+        let mut tickets = server
+            .socket_tickets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (id, issued) = tickets.remove(key)?;
+        (issued.elapsed() < Duration::from_secs(15)).then_some(id)
+    });
+    let admitted_device = ticket_device.or_else(|| server.authenticate(&headers).map(|d| d.id));
+    let lane = if admitted_device.is_some() {
+        &server.sockets
+    } else {
+        &server.handshakes
+    };
+    let Ok(permit) = lane.clone().try_acquire_owned() else {
         return failure(StatusCode::TOO_MANY_REQUESTS, "Too many remote connections");
     };
     upgrade
+        .protocols(["nexa.remote.v1"])
         .max_message_size(768 * 1024)
         .max_frame_size(768 * 1024)
         .write_buffer_size(0)
         .max_write_buffer_size(2 * 768 * 1024)
         .on_upgrade(move |socket| async move {
-            let _permit = permit;
-            socket_session(server, socket).await
+            socket_session(server, socket, permit, admitted_device).await
         })
         .into_response()
 }
@@ -821,7 +883,12 @@ struct PhoneControlHello {
     version: u32,
     enabled: bool,
 }
-async fn socket_session(server: Arc<RemoteServer>, mut socket: WebSocket) {
+async fn socket_session(
+    server: Arc<RemoteServer>,
+    mut socket: WebSocket,
+    admission: tokio::sync::OwnedSemaphorePermit,
+    admitted_device: Option<String>,
+) {
     let first = tokio::time::timeout(Duration::from_secs(5), socket.recv()).await;
     let device = match first {
         Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<Authenticate>(&text)
@@ -835,7 +902,8 @@ async fn socket_session(server: Arc<RemoteServer>, mut socket: WebSocket) {
             }),
         _ => None,
     };
-    let Some(device) = device else {
+    let Some(device) = device.filter(|d| admitted_device.as_ref().is_none_or(|id| id == &d.id))
+    else {
         let _ = socket
             .send(Message::Close(Some(CloseFrame {
                 code: close_code::POLICY,
@@ -843,6 +911,15 @@ async fn socket_session(server: Arc<RemoteServer>, mut socket: WebSocket) {
             })))
             .await;
         return;
+    };
+    let _socket = if admitted_device.is_some() {
+        admission
+    } else {
+        drop(admission);
+        let Ok(permit) = server.sockets.clone().try_acquire_owned() else {
+            return;
+        };
+        permit
     };
     let resumed = {
         let mut connections = server.connections.lock().unwrap_or_else(|e| e.into_inner());
@@ -860,50 +937,72 @@ async fn socket_session(server: Arc<RemoteServer>, mut socket: WebSocket) {
     let control_session = uuid::Uuid::new_v4().to_string();
     let mut control_messages = server.device_control.attach(&device.id, &control_session);
     if sink.send(Message::Text(json!({"event":"connection:ready","payload":{"device":device,"manifest":server.manifest(),"controlSessionId":control_session}}).to_string().into())).await.is_ok() {
-        let work=async {
-            let mut heartbeat=tokio::time::interval(Duration::from_secs(5));
-            loop {
-                let outbound:Option<Value>=tokio::select! {
-                    message=source.next()=>match message {
-                        Some(Ok(Message::Text(text)))=>{
-                            if !server.auth.lock().unwrap_or_else(|e|e.into_inner()).has_device(&device.id){break;}
-                            if text=="ping" {Some(json!({"event":"connection:pong","payload":{}}))}
-                            else if let Ok(hello) = serde_json::from_str::<PhoneControlHello>(&text) {
-                                if hello.r#type == "phoneControl" && hello.version == 1 {
-                                    if server.device_control.enable(&device.id,&control_session,hello.enabled) {
-                                        server.host.phone_control_changed(&device.id,hello.enabled);
-                                    }
-                                    Some(json!({"event":"connection:control","payload":{"enabled":server.device_control.enabled(&device.id)}}))
-                                } else {None}
+        let (replies, mut responses) = tokio::sync::mpsc::channel::<Message>(8);
+        let read = async {
+            while let Some(Ok(message)) = source.next().await {
+                let response = match message {
+                    Message::Text(text) => {
+                        if !server.auth.lock().unwrap_or_else(|e| e.into_inner()).has_device(&device.id) { break; }
+                        let value = if text == "ping" {
+                            json!({"event":"connection:pong","payload":{}})
+                        } else if let Ok(hello) = serde_json::from_str::<PhoneControlHello>(&text) {
+                            if hello.r#type != "phoneControl" || hello.version != 1 { continue; }
+                            if server.device_control.enable(&device.id, &control_session, hello.enabled) {
+                                server.host.phone_control_changed(&device.id, hello.enabled);
                             }
-                            else {
-                                match serde_json::from_str::<RpcRequest>(&text) {
-                                    Ok(input) if input.command.is_audio()=>{
-                                        let result=match input.command.validate(){Ok(())=>server.host.execute(&device.id,input.command).await,Err(error)=>Err(error)};
-                                        Some(match result {Err(error)=>json!({"event":"connection:input-error","payload":{"id":input.id,"message":error}}),Ok(_)=>json!({"event":"connection:ack","payload":{"id":input.id}})})
+                            json!({"event":"connection:control","payload":{"enabled":server.device_control.enabled(&device.id)}})
+                        } else {
+                            match serde_json::from_str::<RpcRequest>(&text) {
+                                Ok(input) if input.command.is_audio() => {
+                                    let result = match input.command.validate() {
+                                        Ok(()) => server.host.execute(&device.id, input.command).await,
+                                        Err(error) => Err(error),
+                                    };
+                                    match result {
+                                        Ok(_) => json!({"event":"connection:ack","payload":{"id":input.id}}),
+                                        Err(error) => json!({"event":"connection:input-error","payload":{"id":input.id,"message":error}}),
                                     }
-                                    _=>Some(json!({"event":"connection:input-error","payload":{"message":"Only bounded Live audio is accepted on the event channel"}})),
                                 }
+                                _ => json!({"event":"connection:input-error","payload":{"message":"Only bounded Live audio is accepted on the event channel"}}),
                             }
-                        }
-                        Some(Ok(Message::Ping(bytes)))=>{if sink.send(Message::Pong(bytes)).await.is_err(){break;}None},
-                        Some(Ok(Message::Pong(_)))=>None,
-                        _=>break,
-                    },
-                    event=events.recv()=>match event {
-                        Ok(event) if event.owner.as_deref().is_none_or(|owner|owner==device.id)=>Some(serde_json::to_value(event).unwrap_or(Value::Null)),
-                        Ok(_)=>None,
-                        Err(broadcast::error::RecvError::Lagged(_))=>Some(json!({"event":"connection:resync","payload":{}})),
-                        Err(_)=>break,
-                    },
-                    control=control_messages.recv()=>match control { Some(message)=>Some(message),None=>break },
-                    _=server.devices_changed.notified()=>{if !server.auth.lock().unwrap_or_else(|e|e.into_inner()).has_device(&device.id){break;}None},
-                    _=heartbeat.tick()=>{if !server.auth.lock().unwrap_or_else(|e|e.into_inner()).has_device(&device.id){break;}Some(json!({"event":"connection:heartbeat","payload":{}}))},
+                        };
+                        Message::Text(value.to_string().into())
+                    }
+                    Message::Ping(bytes) => Message::Pong(bytes),
+                    Message::Pong(_) => continue,
+                    _ => break,
                 };
-                if let Some(value)=outbound {if !matches!(tokio::time::timeout(Duration::from_secs(5),sink.send(Message::Text(value.to_string().into()))).await,Ok(Ok(()))){break;}}
+                if replies.send(response).await.is_err() { break; }
             }
         };
-        tokio::select!{biased;_=server.shutdown.cancelled()=>{},_=server.revoked(&device.id)=>{},_=work=>{}}
+        let write = async {
+            let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                let next = tokio::select! {
+                    response = responses.recv() => match response { Some(message) => message, None => break },
+                    event = events.recv() => match event {
+                        Ok(event) if event.owner.as_deref().is_none_or(|owner| owner == device.id) => Message::Text(event.text.clone()),
+                        Ok(_) => continue,
+                        Err(broadcast::error::RecvError::Lagged(_)) => Message::Text(r#"{"event":"connection:resync","payload":{}}"#.into()),
+                        Err(_) => break,
+                    },
+                    control = control_messages.recv() => match control {
+                        Some(message) => Message::Text(message.to_string().into()), None => break,
+                    },
+                    _ = heartbeat.tick() => Message::Text(r#"{"event":"connection:heartbeat","payload":{}}"#.into()),
+                };
+                if !matches!(tokio::time::timeout(Duration::from_secs(5), sink.send(next)).await, Ok(Ok(()))) { break; }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = server.shutdown.cancelled() => {},
+            _ = server.revoked(&device.id) => {},
+            _ = read => {},
+            _ = write => {},
+        }
+
     }
     server.device_control.detach(&device.id, &control_session);
     if !server

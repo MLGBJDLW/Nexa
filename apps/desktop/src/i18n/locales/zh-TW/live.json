@@ -1,4 +1,10 @@
 {
+  "duplexModels": "雙工語音模型",
+  "duplexProvider": "語音供應商",
+  "savedConnection": "已儲存的 API 連線",
+  "useSavedKey": "使用已儲存的 API 金鑰",
+  "configureKey": "新增 API 金鑰",
+  "duplexNeedsKey": "請在桌面版的「設定 → 供應商」中新增此供應商的 API 金鑰。",
   "playbackOverrun": "音訊傳入速度超過播放速度，一則回覆只播放了一部分。你可以繼續說話，文字記錄可能包含尚未聽到的內容。",
   "replies": "模型回覆",
   "voiceConversation": "語音對話",

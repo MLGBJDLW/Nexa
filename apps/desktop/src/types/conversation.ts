@@ -1061,6 +1061,7 @@ export interface PackageHostRecord {
   state: PackageLifecycleState;
   health: PackageHealthState;
   dependencies: string[];
+  settingsSurfaces?: string[];
   permissions: PackagePermission[];
   components: PackageComponent[];
 }
@@ -1068,6 +1069,15 @@ export interface PackageHostRecord {
 export interface PackageHostSnapshot {
   version: number;
   records: PackageHostRecord[];
+  descriptions?: Record<string, PackageDescription>;
+  errors?: string[];
+}
+
+export interface PackageDescription {
+  name: string;
+  description: string;
+  origin: string;
+  diagnostics: string[];
 }
 
 export interface ToolAccessInfo {

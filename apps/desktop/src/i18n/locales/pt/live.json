@@ -1,4 +1,10 @@
 {
+  "duplexModels": "Modelos de voz duplex",
+  "duplexProvider": "Provedor de voz",
+  "savedConnection": "Conexão de API salva",
+  "useSavedKey": "Usar a chave de API salva",
+  "configureKey": "Adicionar chave de API",
+  "duplexNeedsKey": "Adicione uma chave de API para este provedor em Configurações → Provedores no computador.",
   "playbackOverrun": "O áudio chegou mais rápido do que pôde ser reproduzido e uma resposta foi ouvida apenas em parte. Você pode continuar falando. A transcrição pode incluir palavras que você não ouviu.",
   "replies": "Respostas",
   "voiceConversation": "Conversa por voz",

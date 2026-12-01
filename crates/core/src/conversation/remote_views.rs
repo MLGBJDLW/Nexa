@@ -234,10 +234,10 @@ impl Database {
     ) -> Result<Value, CoreError> {
         self.require_remote_conversation(conversation_id)?;
         let raw: Option<String> = self.conn().query_row(
-            "SELECT CASE WHEN json_valid(image_attachments_json) THEN json_extract(image_attachments_json,?3) END
+            "SELECT (SELECT entry FROM chat_image_parts WHERE message_id=messages.id AND ordinal=?3)
              FROM messages WHERE conversation_id=?1 AND id=?2 AND role='user'
              AND COALESCE(display_artifact_kind,'') NOT IN ('checkpointContinuation','replayableRuntimeContext')",
-            params![conversation_id, message_id, format!("$[{index}]")], |row| row.get(0),
+            params![conversation_id, message_id, index], |row| row.get(0),
         ).optional()?.flatten();
         let raw = raw.ok_or_else(|| CoreError::NotFound("Message attachment not found".into()))?;
         let attachment: Value = serde_json::from_str(&raw)?;

@@ -996,7 +996,8 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         "Task queued",
         Some("queued"),
         None,
-    );
+    )
+    .await;
 
     let cancel_token = stream_event_seq.turn_cancellation_token();
     let cancel_token_clone = cancel_token.clone();
@@ -1031,7 +1032,8 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         &stream_event_seq,
         TurnLaunchStage::LaunchAckMs,
         launch_ack_ms,
-    );
+    )
+    .await;
 
     let stream_event_seq_for_task = Arc::clone(&stream_event_seq);
     let disclosure_review = review_requested.then(|| {
@@ -1069,7 +1071,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             // it is not a chat message or a user-actionable progress notice.
             started_event.visibility = nexa_core::agent_run::AgentRunEventVisibility::Internal;
             stream_event_seq_for_task
-                .submit(started_event)
+                .submit_wait(started_event).await
                 .map_err(|error| error.to_string())?;
             stream_event_seq_for_task
                 .flush()
@@ -1304,7 +1306,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                 &stream_event_seq_for_task,
                 TurnLaunchStage::HistoryLoadMs,
                 elapsed_millis(history_started),
-            );
+            ).await;
 
             let context_started = Instant::now();
             let scheduled_source_scope = if agent_config_override_is_authoritative && task_orchestrator_run_id_for_task.is_some() {
@@ -1317,7 +1319,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             let mut desktop_turn_config =
                 build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
                     source_scope_override: scheduled_source_scope.as_deref(),
-                    db: &db,
+                    db: &db_executor.read_handle(),
                     conversation: &conv,
                     turn_id: &turn_id,
                     message: &message,
@@ -1351,7 +1353,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                 &stream_event_seq_for_task,
                 TurnLaunchStage::ContextBuildMs,
                 elapsed_millis(context_started),
-            );
+            ).await;
             let context_resolution_payload = serde_json::json!({
                 "contextCapacity": desktop_turn_config.context_window_resolution.capacity_tokens,
                 "contextAuthority": desktop_turn_config.context_window_resolution.authority,
@@ -1400,6 +1402,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
 
             let session_dependencies =
                 build_desktop_agent_session_dependencies(DesktopAgentSessionDependencyRequest {
+                    app_cfg: &app_cfg,
                     phone_host: Arc::new(crate::phone_control::PairedPhoneHost(handle.clone())),
                     media_generation,
                     workspace: workspace.clone(),
@@ -1451,7 +1454,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                     &stream_event_seq_for_task,
                     stage,
                     elapsed_ms,
-                );
+                ).await;
             }
 
             if cancel_token_clone.is_cancelled() {
@@ -1501,7 +1504,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                 &stream_event_seq_for_task,
                 TurnLaunchStage::RequestBuildMs,
                 elapsed_millis(request_build_started),
-            );
+            ).await;
 
             let attachment_started = Instant::now();
             let vision_content =
@@ -1552,7 +1555,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                 &stream_event_seq_for_task,
                 TurnLaunchStage::AttachmentPrepareMs,
                 elapsed_millis(attachment_started),
-            );
+            ).await;
 
             let approval_runtime = DesktopAgentApprovalRuntime {
                 pending: approval_pending,
@@ -1668,7 +1671,8 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                         status: "cancelled",
                         payload: Some(&payload),
                     },
-                );
+                )
+                .await;
             }
             Some(Err(e)) => {
                 warn!("Agent execution failed for conversation {conv_id}: {e}");
@@ -1682,7 +1686,8 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                         status: "failed",
                         payload: None,
                     },
-                );
+                )
+                .await;
             }
             None => {
                 warn!("Agent execution timed out for conversation {conv_id}");
@@ -1697,7 +1702,8 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                         status: "timed_out",
                         payload: Some(&payload),
                     },
-                );
+                )
+                .await;
             }
         }
 
@@ -1762,7 +1768,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn record_turn_launch_metric(
+async fn record_turn_launch_metric(
     _db: &Database,
     _app_handle: &AppHandle,
     conversation_id: &str,
@@ -1786,7 +1792,8 @@ fn record_turn_launch_metric(
         stage.as_str(),
         None,
         Some(&payload),
-    );
+    )
+    .await;
 }
 
 fn elapsed_millis(started: Instant) -> u64 {
@@ -2310,7 +2317,10 @@ async fn finalize_desktop_agent_initialization_failure(
         status,
         Some(&payload),
     );
-    let initialization_candidate_submitted = match event_seq.submit(initialization_candidate) {
+    let initialization_candidate_submitted = match event_seq
+        .submit_wait(initialization_candidate)
+        .await
+    {
         Ok(()) => true,
         Err(AgentRunEventSubmitError::AlreadyClosed) => false,
         Err(submit_error) => {
@@ -2657,7 +2667,7 @@ pub async fn agent_stop_cmd(
                     "reason": "cancelled_while_awaiting_user_input"
                 })),
             );
-            match event_outbox.submit(cancelling) {
+            match event_outbox.submit_wait(cancelling).await {
                 Ok(()) | Err(AgentRunEventSubmitError::AlreadyClosed) => {}
                 Err(error) => return Err(error.to_string()),
             }

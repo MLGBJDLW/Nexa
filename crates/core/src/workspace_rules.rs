@@ -63,6 +63,18 @@ fn canonical_target(path: &Path) -> Result<PathBuf, CoreError> {
     crate::file_mutation::canonical_file_identity(path)
 }
 
+/// Rule discovery can touch network-mounted workspaces. Keep the fresh
+/// permission check off the async scheduler even when a directory is slow.
+pub async fn load_async(
+    workspace: &Workspace,
+    targets: Vec<PathBuf>,
+) -> Result<WorkspaceRules, CoreError> {
+    let workspace = workspace.clone();
+    tokio::task::spawn_blocking(move || load(&workspace, &targets))
+        .await
+        .map_err(|e| CoreError::Io(std::io::Error::other(e)))
+}
+
 /// Load root rules and only the ancestor chains of the requested paths. Child
 /// trees are not scanned. The file budget is shared across every selected root.
 pub fn load(workspace: &Workspace, targets: &[PathBuf]) -> WorkspaceRules {

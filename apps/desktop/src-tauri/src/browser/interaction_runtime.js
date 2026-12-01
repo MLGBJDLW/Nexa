@@ -270,8 +270,7 @@
     if (strict && (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) || scaleX <= 0 || scaleY <= 0)) throw new Error('Browser iframe has no usable coordinate transform');
     return { x: rect.x + (borderLeft + paddingLeft) * scaleX, y: rect.y + (borderTop + paddingTop) * scaleY, scaleX, scaleY };
   };
-  const viewportBoundsOf = (el, strict = false) => {
-    const rect = el.getBoundingClientRect();
+  const viewportBoundsOf = (el, strict = false, rect = el.getBoundingClientRect()) => {
     let { x, y, width, height } = rect;
     let ownerWindow = el.ownerDocument?.defaultView;
     while (ownerWindow && ownerWindow !== window.top) {
@@ -710,6 +709,7 @@
     if (!presentation || presentation.id !== id) return false;
     presentation.status = 'cancelled';
     presentation.animation?.cancel();
+    presentation.dragEvents?.abort();
     if (presentation.cursor) {
       presentation.cursor.remove();
       feedbackNodes.delete(presentation.cursor);
@@ -825,8 +825,9 @@
   };
   const dragBetween = (source, destination, input) => {
     const realm = source.ownerDocument?.defaultView || window;
-    const from = centerOf(source);
-    const to = centerOf(destination);
+    const prepared = dragGeometry(source, destination, input);
+    const from = pointInOwnerDocument(source, { x: prepared.bounds.x, y: prepared.bounds.y });
+    const to = pointInOwnerDocument(destination, { x: prepared.endBounds.x, y: prepared.endBounds.y });
     let transfer = null;
     try { transfer = realm.DataTransfer ? new realm.DataTransfer() : null; } catch (_) {}
     const dragEvent = (target, type, point) => {
@@ -863,16 +864,15 @@
     runtime.refs = new Map();
   };
   runtime.previewAction = (input) => {
-    const { el, end } = validateAction(input);
+    const { el } = validateAction(input);
     if (input.pointerAppearance) runtime.setPointerAppearance(input.pointerAppearance);
     if (presentation) cancelPresentation(presentation.id);
     const current = presentation = { id: String(input.presentationId || ''), status: 'arrived' };
     let durationMs = 0;
     if (input.showCursor && ['move','hover','click','double_click','drag','scroll','set_checked','select','type','press'].includes(input.action)) {
-      const dragging = input.action === 'drag';
-      const element = dragging ? end : el;
+      const element = el;
       const bounds = element && viewportBoundsOf(element);
-      const point = (dragging ? input.endPoint : input.point) || (bounds && {
+      const point = input.point || (bounds && {
         x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2,
       });
       if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) {
@@ -895,6 +895,23 @@
         current.cursor = trackFeedback(cursor);
         feedbackParent(element?.ownerDocument === document ? element : null, document).appendChild(cursor);
         const at = positionFeedback(cursor, svg, point, 1, 1.5);
+        if (input.action === 'drag' && element) {
+          const events = current.dragEvents = new AbortController();
+          const owner = element.ownerDocument.defaultView;
+          let pointerId = null;
+          const follow = event => {
+            if ((!event.isTrusted && !runtime.synthetic) || presentation !== current) return;
+            if (event.type === 'pointerdown' && event.button === 0) pointerId = event.pointerId;
+            if (pointerId === null || event.pointerId !== pointerId) return;
+            const point = viewportBoundsOf(element, false, { x: event.clientX, y: event.clientY, width: 0, height: 0 });
+            positionFeedback(cursor, svg, point, 1, 1.5);
+            lastCursorPoint = point;
+            if (event.type === 'pointerup' || event.type === 'pointercancel') events.abort();
+          };
+          for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
+            owner.addEventListener(type, follow, { capture: true, signal: events.signal });
+          }
+        }
         const from = lastCursorPoint || { x: Math.max(0, point.x - 48), y: Math.max(0, point.y - 32) };
         const dx = from.x - point.x, dy = from.y - point.y;
         const reduced = pointerAppearance.reducedMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -942,7 +959,7 @@
     runtime.refs.set(ref, target);
     return describe(target, ref);
   };
-  const pointerTargetGeometry = (el, input, prepared = null) => {
+  const pointerTargetGeometry = (el, input, prepared = null, positionCursor = true) => {
     const targetContext = targetContextFingerprint(el);
     const ownerDocument = el.ownerDocument || document;
     const ownerWindow = ownerDocument.defaultView || window;
@@ -969,7 +986,7 @@
       throw new Error('Browser pointer target is covered by another element');
     }
     if (targetContext !== targetContextFingerprint(el)) throw new Error('stale observation: target context changed during preparation');
-    if (presentation?.cursor?.isConnected && presentation.id === input.presentationId) {
+    if (positionCursor && presentation?.cursor?.isConnected && presentation.id === input.presentationId) {
       const visiblePoint = requestedPoint || { x: viewportBounds.x + viewportBounds.width / 2, y: viewportBounds.y + viewportBounds.height / 2 };
       if (presentation.status === 'pending') {
         presentation.animation?.cancel();
@@ -1005,16 +1022,20 @@
       verificationBaseline: actionVerificationBaseline(),
     };
   };
-  runtime.prepareTrustedDrag = (input) => {
-    const { el, end } = validateAction(input);
+  const dragGeometry = (el, end, input) => {
     if (!el || !end) throw new Error('Browser drag requires both source and destination');
     if (el.ownerDocument !== end.ownerDocument) throw new Error('Browser drag endpoints must belong to the same document');
     // Both points must remain visible together; scrolling one endpoint into
     // view can invalidate the other. Never silently drag to shifted pixels.
     const viewportCenter = (element) => { const bounds = viewportBoundsOf(element); return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }; };
-    const start = runtime.prepareNativePointer({ ...input, point: input.point || viewportCenter(el) });
-    const finish = runtime.prepareNativePointer({ ...input, targetRef: input.endRef, expected: input.expectedEnd, point: input.endPoint || viewportCenter(end) });
+    const start = pointerTargetGeometry(el, { ...input, point: input.point || viewportCenter(el) });
+    // Checking the endpoint must not move the painted cursor before pointerdown.
+    const finish = pointerTargetGeometry(end, { ...input, targetRef: input.endRef, point: input.endPoint || viewportCenter(end) }, null, false);
     return { ...start, endBounds: finish.bounds, endRef: finish.targetRef, endContext: finish.targetContext };
+  };
+  runtime.prepareTrustedDrag = input => {
+    const { el, end } = validateAction(input);
+    return { ...dragGeometry(el, end, input), systemViewport: viewportGeometry(), verificationBaseline: actionVerificationBaseline() };
   };
   runtime.prepareTrustedText = (input) => {
     const { el } = validateAction(input);
@@ -1180,7 +1201,7 @@
     let inputSent = true;
     runtime.synthetic = true;
     try {
-      if (input.action === 'move' || input.action === 'hover') hoverAt(el, input, input.point || centerOf(el));
+      if (input.action === 'move' || input.action === 'hover') hoverAt(el, input, input.point ? pointInOwnerDocument(el, input.point) : centerOf(el));
       else if (input.action === 'click') clickAt(el, input);
       else if (input.action === 'set_checked') {
         if (!checkedStateMatches(el, input)) clickAt(el, input);

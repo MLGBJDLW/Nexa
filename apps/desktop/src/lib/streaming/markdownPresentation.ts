@@ -16,3 +16,57 @@ export function markdownPresentationInterval(contentLength: number): number {
 // Bound syntax-highlight DOM across both live and persisted documents.
 export const MAX_HIGHLIGHT_DOCUMENT_CHARS = 16 * 1024;
 export const MAX_HIGHLIGHT_CODE_CHARS = 8 * 1024;
+
+// Only isolate closed root prose. Reference links and footnotes can be
+// resolved by later definitions, and a blank line can occur inside fenced
+// code, HTML, lists, quotes or display math. Keep such tails in one document.
+const MIN_PROSE_CHUNK_CHARS = 2048;
+function independentProse(block: string): boolean {
+  // A direct web link with a simple label cannot be retargeted by a later
+  // reference definition. Leave nested labels, escapes and custom citations
+  // intact for the document parser. Single currency markers are inline text.
+  const prose = block
+    .replace(/\[(?!\^|(?:cite|doc|file|url|source):)[^\[\]\\`\r\n]*\]\(https?:\/\/[^\s()\[\]<>\\]+\)/gi, 'link')
+    .replace(/\$(?=[0-9])/g, 'USD');
+  if (/[<\[\\`~$\r]/.test(prose)) return false;
+  return prose.split('\n').every(line => /^[ \t]*$/.test(line) || (
+    /^(?:[\p{L}\p{N}]|#{1,6} |[*_]{1,2}\p{L})/u.test(line)
+    && !/^\d{1,9}[.)](?:[ \t]|$)/.test(line)
+  ));
+}
+
+export class StreamingMarkdownChunks {
+  private content = '';
+  private closed: string[] = [];
+  private chunkStart = 0;
+  private paragraphStart = 0;
+  private scanFrom = 0;
+  private blocked = false;
+
+  update(content: string): string[] {
+    if (!content.startsWith(this.content)) {
+      this.closed = [];
+      this.chunkStart = this.paragraphStart = this.scanFrom = 0;
+      this.blocked = false;
+    }
+    this.content = content;
+    while (!this.blocked && content.length - this.chunkStart >= MIN_PROSE_CHUNK_CHARS) {
+      const boundary = content.indexOf('\n\n', this.scanFrom);
+      if (boundary < 0) {
+        // The next delta may complete a delimiter started by the last byte.
+        this.scanFrom = Math.max(this.paragraphStart, content.length - 1);
+        break;
+      }
+      if (!independentProse(content.slice(this.paragraphStart, boundary))) {
+        this.blocked = true;
+        break;
+      }
+      this.paragraphStart = this.scanFrom = boundary + 2;
+      if (this.paragraphStart - this.chunkStart >= MIN_PROSE_CHUNK_CHARS) {
+        this.closed.push(content.slice(this.chunkStart, this.paragraphStart));
+        this.chunkStart = this.paragraphStart;
+      }
+    }
+    return [...this.closed, content.slice(this.chunkStart)];
+  }
+}

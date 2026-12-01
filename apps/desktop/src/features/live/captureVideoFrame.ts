@@ -1,13 +1,15 @@
 export async function captureVideoFrame(
-  video: HTMLVideoElement,
+  video: HTMLVideoElement | HTMLImageElement,
   longEdge: number,
   maxBytes: number,
   qualities: number[],
 ): Promise<Blob | null> {
-  if (!video.videoWidth || video.readyState < 2) return null;
+  const width = 'videoWidth' in video ? video.videoWidth : video.naturalWidth;
+  const height = 'videoHeight' in video ? video.videoHeight : video.naturalHeight;
+  if (!width || !height || ('readyState' in video && video.readyState < 2)) return null;
   const canvas = document.createElement('canvas');
-  const scale = Math.min(1, longEdge / Math.max(video.videoWidth, video.videoHeight));
-  canvas.width = Math.round(video.videoWidth * scale); canvas.height = Math.round(video.videoHeight * scale);
+  const scale = Math.min(1, longEdge / Math.max(width, height));
+  canvas.width = Math.round(width * scale); canvas.height = Math.round(height * scale);
   const context = canvas.getContext('2d');
   if (!context) return null;
   context.drawImage(video, 0, 0, canvas.width, canvas.height);

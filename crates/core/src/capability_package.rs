@@ -53,7 +53,7 @@ pub struct CapabilityPackageLayout {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CapabilityPackagePermissions {
     #[serde(default)]
     pub read: bool,
@@ -68,7 +68,7 @@ pub struct CapabilityPackagePermissions {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CapabilityPackageManifest {
     pub id: String,
     pub name: String,

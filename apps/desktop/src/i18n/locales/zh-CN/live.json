@@ -1,4 +1,10 @@
 {
+  "duplexModels": "双工语音模型",
+  "duplexProvider": "语音供应商",
+  "savedConnection": "已保存的 API 连接",
+  "useSavedKey": "使用已保存的 API 密钥",
+  "configureKey": "添加 API 密钥",
+  "duplexNeedsKey": "请在桌面端的「设置 → 供应商」中添加该供应商的 API 密钥。",
   "playbackOverrun": "音频到达得太快，一条回复只播放了一部分。你可以继续说话，文字记录可能包含尚未听到的内容。",
   "replies": "模型回复",
   "voiceConversation": "语音对话",

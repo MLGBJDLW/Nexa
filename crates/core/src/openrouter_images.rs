@@ -100,11 +100,10 @@ pub async fn discover_models() -> Result<Vec<ImageModelPreset>, CoreError> {
 }
 
 pub fn catalog_fallback() -> Vec<ImageModelPreset> {
-    crate::image_provider_catalog::load_image_provider_presets()
-        .unwrap_or_default()
-        .into_iter()
+    crate::image_provider_catalog::bundled_image_provider_presets()
+        .iter()
         .find(|preset| preset.api_style == "openrouter_images")
-        .map(|preset| preset.models)
+        .map(|preset| preset.models.clone())
         .unwrap_or_default()
 }
 
