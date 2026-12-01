@@ -29,7 +29,7 @@ test.beforeEach(async ({ page, context }) => {
         case 'list_desktop_monitors_cmd':return [{ id:'test-monitor', width:1280, height:720, primary:true }];
         case 'capture_desktop_monitor_cmd':{
           if (args.monitorId !== 'test-monitor') throw new Error('Wrong monitor');
-          const canvas=document.createElement('canvas');canvas.width=32;canvas.height=32;
+          const canvas=document.createElement('canvas');canvas.width=(window as any).__monitorWidth ?? 32;canvas.height=32;
           const jpeg=canvas.toDataURL('image/jpeg').split(',')[1];
           Object.assign(window,{__capturedMonitor:jpeg});return jpeg;
         }
@@ -210,6 +210,13 @@ test('sends the selected native monitor JPEG unchanged and previews the same cap
   const bytes = await page.evaluate(() => [(window as any).__capturedMonitor, (window as any).__submittedFrame]);
   expect(bytes[1]).toBe(bytes[0]);
   await expect(page.locator('img[src^="data:image/jpeg;base64,"]').first()).toHaveAttribute('src', 'data:image/jpeg;base64,' + bytes[0]);
+  await page.evaluate(() => { (window as any).__monitorWidth = 1568; });
+  await expect.poll(() => page.evaluate(async () => {
+    const frame = new Image();
+    frame.src = 'data:image/jpeg;base64,' + (window as any).__submittedFrame;
+    await frame.decode();
+    return frame.naturalWidth;
+  })).toBe(960);
   await page.getByRole('button', { name: 'Stop capture' }).click();
 });
 

@@ -8,9 +8,11 @@ import { applyLiveEvent, liveEnded, type LiveSnapshot, type LiveTransport, type 
 
 export type LiveVideoSource = 'none' | 'camera' | 'screen' | `monitor:${string}` | `window:${string}`;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+const frameByteLimit = 190 * 1024;
+const nativeFrameEdgeLimit = 1280;
 
 async function captureFrame(video: HTMLVideoElement | HTMLImageElement): Promise<string | null> {
-  const blob = await captureVideoFrame(video, 960, 190 * 1024, [0.65, 0.4, 0.2]);
+  const blob = await captureVideoFrame(video, 960, frameByteLimit, [0.65, 0.4, 0.2]);
   if (!blob) return null;
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -156,11 +158,13 @@ export function useLiveSession(transport: LiveTransport) {
       if (mine !== generation.current) return null;
       const url = `data:image/jpeg;base64,${jpeg}`;
       setPreviewImage(url);
-      if (jpeg.length <= Math.floor(190 * 1024 / 3) * 4) return jpeg;
       const image = new Image();
       image.src = url;
       await image.decode();
-      return mine === generation.current ? captureFrame(image) : null;
+      if (mine !== generation.current) return null;
+      if (Math.max(image.naturalWidth, image.naturalHeight) <= nativeFrameEdgeLimit &&
+          jpeg.length <= Math.floor(frameByteLimit / 3) * 4) return jpeg;
+      return captureFrame(image);
     };
     let pendingMedia: MediaStream | null = null;
     let pendingScreen: ScreenCapture | null = null;
