@@ -291,7 +291,9 @@ test('image settings select GPT Image and Grok Image 2 with model-specific optio
   await selects.nth(1).click();
   const sunburst = page.locator('[role="option"][data-value="gpt-image-2.5-sunburst"]');
   await expect(sunburst).toBeVisible();
-  await expect(page.locator('[role="option"][data-value="gpt-image-1"]')).toHaveCount(0);
+  for (const id of ['gpt-image-1', 'gpt-image-1-mini', 'gpt-image-1.5', 'gpt-image-1.5-2025-12-16', 'chatgpt-image-latest']) {
+    await expect(page.locator(`[role="option"][data-value="${id}"]`)).toHaveCount(0);
+  }
   await sunburst.click();
   await expectNexaValue(quality, 'max');
   await panel.getByRole('button', { name: 'Save', exact: true }).click();
@@ -303,14 +305,12 @@ test('image settings select GPT Image and Grok Image 2 with model-specific optio
   await page.keyboard.press('Escape');
   await selectControl(selects.nth(1), 'gpt-image-2.5-flare');
   await selectControl(selects.nth(2), '3840x2160');
-  await selectControl(selects.nth(1), 'gpt-image-1-mini');
-  await expectNexaValue(selects.nth(2), 'auto');
+  await panel.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __savedAppConfig?: { imageGeneration: unknown } }).__savedAppConfig?.imageGeneration)).toMatchObject({ model: 'gpt-image-2.5-flare', size: '3840x2160' });
+  await selectControl(selects.nth(0), 'xai');
   await selects.nth(2).click();
   await expect(page.locator('[role="option"][data-value="3840x2160"]')).toHaveCount(0);
   await page.keyboard.press('Escape');
-  await panel.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __savedAppConfig?: { imageGeneration: unknown } }).__savedAppConfig?.imageGeneration)).toMatchObject({ model: 'gpt-image-1-mini', size: 'auto' });
-  await selectControl(selects.nth(0), 'xai');
   await expect(panel.locator('input[type="password"]')).toHaveValue('');
   await panel.locator('input[type="password"]').fill('xai-image-test-key');
   await expectNexaValue(selects.nth(1), 'grok-imagine-image-2.0');
@@ -3491,8 +3491,8 @@ test('bottom-edge model and provider menus stay inside the viewport and reach th
   }).toBe(true);
   const list = content.locator('.nexa-combobox-list');
   await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
-  await content.getByRole('option', { name: /GPT Image 1 Mini/ }).click();
-  await expectNexaValue(triggers.nth(1), 'gpt-image-1-mini');
+  await content.locator('[role="option"][data-value="gpt-image-2-2026-04-21"]').click();
+  await expectNexaValue(triggers.nth(1), 'gpt-image-2-2026-04-21');
   await triggers.first().evaluate(el => el.scrollIntoView({ block: 'end' }));
   await triggers.first().click();
   const select = page.locator('.nexa-select-content:visible');

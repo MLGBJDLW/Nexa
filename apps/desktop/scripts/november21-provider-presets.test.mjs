@@ -65,7 +65,7 @@ test('Macaron Venti Pro is an opt-in Singapore cloud route, not a token-plan mod
 
 test('Baseten rows are explicit non-default decision selects, not chat models', () => {
   const decisions = read('system-one').find(p => p.id === 'openrouter').models;
-  for (const [id, limit] of [['baseten/groundhog-1', 16384], ['baseten/bison-1', 32768]]) {
+  for (const [id, limit] of [['baseten/groundhog-1', 16384], ['baseten/bison-1', 135168]]) {
     const row = decisions.find(m => m.id === id);
     assert.deepEqual(row.inputModalities, ['text', 'image']);
     assert.deepEqual(row.outputModalities, ['decisions']);

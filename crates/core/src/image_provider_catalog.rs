@@ -45,12 +45,30 @@ pub fn load_image_provider_presets() -> Result<Vec<ImageProviderPreset>, serde_j
     serde_json::from_str(IMAGE_PROVIDER_PRESETS_JSON)
 }
 
+pub(crate) fn bundled_image_provider_presets() -> &'static [ImageProviderPreset] {
+    static PRESETS: std::sync::LazyLock<Vec<ImageProviderPreset>> =
+        std::sync::LazyLock::new(|| load_image_provider_presets().unwrap_or_default());
+    &PRESETS
+}
+
+pub(crate) fn retired_image_model(base_url: &str, model: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url.trim().trim_end_matches('/')) else {
+        return false;
+    };
+    bundled_image_provider_presets().iter().any(|preset| {
+        preset.base_url == url.as_str()
+            && preset.models.iter().any(|entry| {
+                entry.id == model && entry.metadata.get("status").is_some_and(|s| s == "removed")
+            })
+    })
+}
+
 pub fn find_image_provider_preset(
     provider: &str,
     api_style: Option<&str>,
     base_url: Option<&str>,
 ) -> Option<ImageProviderPreset> {
-    let presets = load_image_provider_presets().ok()?;
+    let presets = bundled_image_provider_presets();
     let provider = provider.trim();
     let api_style = api_style.map(str::trim).unwrap_or("");
     let normalized_base_url = normalize_base_url(base_url);
@@ -65,17 +83,11 @@ pub fn find_image_provider_preset(
         }
     }
 
-    let mut provider_matches = presets
-        .into_iter()
-        .filter(|preset| {
-            preset.provider == provider && (api_style.is_empty() || preset.api_style == api_style)
-        })
-        .collect::<Vec<_>>();
-    if provider_matches.len() == 1 {
-        provider_matches.pop()
-    } else {
-        None
-    }
+    let mut matches = presets.iter().filter(|preset| {
+        preset.provider == provider && (api_style.is_empty() || preset.api_style == api_style)
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then(|| first.clone())
 }
 
 pub fn default_image_model(
@@ -107,15 +119,15 @@ pub fn default_image_model(
 }
 
 pub fn default_image_base_url(provider: &str, api_style: Option<&str>) -> Option<String> {
-    let presets = load_image_provider_presets().ok()?;
+    let presets = bundled_image_provider_presets();
     let provider = provider.trim();
     let api_style = api_style.map(str::trim).unwrap_or("");
     presets
-        .into_iter()
+        .iter()
         .find(|preset| {
             preset.provider == provider && (api_style.is_empty() || preset.api_style == api_style)
         })
-        .map(|preset| preset.base_url)
+        .map(|preset| preset.base_url.clone())
 }
 
 fn normalize_base_url(base_url: Option<&str>) -> String {
