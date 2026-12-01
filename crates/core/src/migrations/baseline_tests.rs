@@ -1,0 +1,177 @@
+use super::*;
+
+fn checkpoint() -> &'static [(&'static str, &'static str)] {
+    let end = FUTURE_MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == FRESH_CHECKPOINT)
+        .unwrap();
+    &FUTURE_MIGRATIONS[..=end]
+}
+
+fn identifier(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+fn clock(conn: &Connection) -> String {
+    conn.query_row("SELECT quote(datetime('now'))", [], |r| r.get(0))
+        .unwrap()
+}
+
+fn export_baseline(conn: &Connection, started: &str) -> rusqlite::Result<String> {
+    let mut schema = conn.prepare(
+        "SELECT s.type,s.name,s.sql FROM sqlite_schema s WHERE s.sql IS NOT NULL
+         AND s.name NOT GLOB 'sqlite_*' AND s.name<>'_migrations' AND NOT EXISTS
+         (SELECT 1 FROM pragma_table_list t WHERE t.schema='main' AND t.name=s.tbl_name AND t.type='shadow')
+         ORDER BY CASE s.type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END,s.rowid",
+    )?;
+    let objects: Vec<(String, String, String)> = schema
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut statements = vec![String::from(
+        "-- Fresh databases only. Generated from the v168 migration chain.\n-- Regenerate with the ignored regenerate_fresh_v168_baseline test.\n",
+    )];
+    let mut triggers = Vec::new();
+    let mut seeds = Vec::new();
+    let finished = clock(conn);
+    for (kind, name, sql) in objects {
+        let ddl = format!("{};\n", sql.trim().replace("\r\n", "\n"));
+        if kind == "trigger" {
+            // Preserve creation order when multiple triggers share an event.
+            triggers.push(ddl);
+            continue;
+        }
+        statements.push(ddl);
+        if kind != "table" {
+            continue;
+        }
+        let columns: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT name,dflt_value FROM pragma_table_info(?1) ORDER BY cid")?
+            .query_map([&name], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let names: Vec<_> = columns.iter().map(|(name, _)| identifier(name)).collect();
+        let quoted = names
+            .iter()
+            .map(|name| format!("quote({name})"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let table = identifier(&name);
+        let mut statement = conn.prepare(&format!("SELECT {quoted} FROM {table}"))?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let mut cells = Vec::with_capacity(names.len());
+            for (i, (name, default)) in columns.iter().enumerate() {
+                let mut cell: String = row.get(i)?;
+                // Fresh install timestamps must be produced by SQLite at install
+                // time. A frozen timestamp from a stale snapshot fails parity.
+                if name == "updated_at"
+                    && default.as_deref() == Some("datetime('now')")
+                    && cell.as_str() >= started
+                    && cell <= finished
+                {
+                    cell = String::from("datetime('now')");
+                }
+                cells.push(cell);
+            }
+            seeds.push(format!(
+                "INSERT INTO {table} ({}) VALUES ({});\n",
+                names.join(", "),
+                cells.join(", ")
+            ));
+        }
+    }
+    seeds.sort();
+    statements.extend(seeds);
+    statements.extend(triggers);
+    Ok(statements.join("\n"))
+}
+
+fn migrated(conn: Connection, use_baseline: bool) -> (Connection, String, std::time::Duration) {
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    conn.pragma_update(None, "synchronous", "NORMAL").unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    let started = clock(&conn);
+    let timer = std::time::Instant::now();
+    apply_migrations(&conn, checkpoint(), use_baseline).unwrap();
+    (conn, started, timer.elapsed())
+}
+
+#[test]
+fn fresh_v168_matches_all_incremental_schema_and_seeds() {
+    let temp = tempfile::tempdir().unwrap();
+    let (legacy, legacy_start, legacy_time) = migrated(
+        Connection::open(temp.path().join("legacy.db")).unwrap(),
+        false,
+    );
+    let (fresh, fresh_start, fresh_time) = migrated(
+        Connection::open(temp.path().join("fresh.db")).unwrap(),
+        true,
+    );
+    for (conn, started) in [(&legacy, legacy_start), (&fresh, fresh_start)] {
+        let exported = export_baseline(conn, &started).unwrap();
+        assert!(
+            exported == FRESH_V168,
+            "v168 SQL differs from the legacy chain starting at line {}",
+            exported
+                .lines()
+                .zip(FRESH_V168.lines())
+                .position(|(a, b)| a != b)
+                .map_or(exported.lines().count() + 1, |i| i + 1)
+        );
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get::<_, usize>(0)
+            })
+            .unwrap(),
+            0
+        );
+    }
+    for sql in [
+        "SELECT json_array(type,name,replace(sql,char(13)||char(10),char(10))) FROM sqlite_schema ORDER BY type,name",
+        "SELECT json_array(id,name) FROM _migrations ORDER BY id",
+        "SELECT json_array(name,seq) FROM sqlite_sequence ORDER BY name",
+    ] {
+        let values = |conn: &Connection| {
+            conn.prepare(sql).unwrap().query_map([], |r| r.get::<_,String>(0)).unwrap()
+                .collect::<Result<Vec<_>,_>>().unwrap()
+        };
+        assert!(values(&legacy) == values(&fresh), "v168 catalog differs for {sql}");
+    }
+    eprintln!(
+        "file-backed v168 clean install, incremental {legacy_time:?}, baseline {fresh_time:?}"
+    );
+}
+
+#[test]
+fn markerless_existing_schema_preserves_user_rows_through_incrementals() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(V_INITIAL_CONSOLIDATED).unwrap();
+    conn.execute("INSERT INTO conversations(id,title,provider,model) VALUES('kept','existing history','custom','test')",[]).unwrap();
+    run_migrations(&conn).unwrap();
+    let title: String = conn
+        .query_row("SELECT title FROM conversations WHERE id='kept'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(title, "existing history");
+    let privacy_revision: String = conn
+        .query_row(
+            "SELECT revision FROM privacy_chat_state WHERE id=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_ne!(
+        privacy_revision, "initial",
+        "existing rows need the upgrade privacy backfill"
+    );
+}
+
+#[test]
+#[ignore = "explicitly regenerate the checked-in SQL from the v168 legacy migration chain"]
+fn regenerate_fresh_v168_baseline() {
+    let (conn, started, _) = migrated(Connection::open_in_memory().unwrap(), false);
+    let sql = export_baseline(&conn, &started).unwrap();
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/migrations/v168_fresh.sql");
+    std::fs::write(path, sql).unwrap();
+}

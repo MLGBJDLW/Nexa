@@ -1,15 +1,16 @@
 /// Schema migration runner for nexa-core.
 ///
-/// Uses a single consolidated schema for fresh installs, with support
-/// for future incremental migrations (v017+). Tracks applied migrations
-/// in a `_migrations` table.
+/// New installations use a v168 schema snapshot. Existing databases replay
+/// incremental changes and track each committed step in `_migrations`.
 use rusqlite::Connection;
 use rusqlite::Error as SqlError;
 
 use crate::error::CoreError;
 
-/// Consolidated schema covering v001–v016 for fresh installs.
+/// Original consolidated schema retained for unmarked existing databases.
 const V_INITIAL_CONSOLIDATED: &str = include_str!("v_initial_consolidated.sql");
+const FRESH_V168: &str = include_str!("v168_fresh.sql");
+const FRESH_CHECKPOINT: &str = "v168_project_packed_trace_flags";
 
 /// Names of the original v001–v016 migrations (now consolidated).
 const MIGRATION_NAMES: &[&str] = &[
@@ -3137,12 +3138,20 @@ fn ensure_workflow_definition_revision_schema(
 
 /// Runs all pending migrations against the given connection.
 ///
-/// - Fresh DB (empty `_migrations`): runs the consolidated schema and
-///   records all `MIGRATION_NAMES` plus any `FUTURE_MIGRATIONS`.
+/// - Empty, unversioned DB: installs the v168 schema and seeds, records its
+///   migration markers, then applies subsequent migrations.
 /// - Existing DB: verifies consolidated names are present (marks any
 ///   missing ones as applied), then applies any un-applied future
 ///   migrations.
 pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
+    apply_migrations(conn, FUTURE_MIGRATIONS, true)
+}
+
+fn apply_migrations(
+    conn: &Connection,
+    mut migrations: &[(&str, &str)],
+    use_fresh_baseline: bool,
+) -> Result<(), CoreError> {
     crate::lexical::register(conn)?;
     crate::privacy::chat::register(conn)?;
     crate::snapshot_store::register(conn)?;
@@ -3155,22 +3164,50 @@ pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
             .collect()
     };
     let mut applied = markers()?;
-    // A new database has no live clients or history to backfill. Commit the
-    // consolidated baseline and its legacy DDL together rather than flushing
-    // hundreds of intermediate schemas. Recheck after taking the writer lock.
+    let mut is_upgrade = !applied.is_empty();
+    // Recheck under the writer lock. Missing markers alone do not establish
+    // that the file has no user data or that another opener has not initialized it.
     let mut bootstrap = None;
     if applied.is_empty() {
         let tx =
             rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
         applied = markers()?;
+        is_upgrade = !applied.is_empty();
         if applied.is_empty() {
-            bootstrap = Some(tx);
+            let checkpoint = migrations
+                .iter()
+                .position(|(name, _)| *name == FRESH_CHECKPOINT);
+            let empty_schema: bool = tx.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM main.sqlite_schema
+                 WHERE name <> '_migrations' AND name NOT GLOB 'sqlite_*')
+                 AND (SELECT user_version FROM pragma_user_version)=0
+                 AND (SELECT application_id FROM pragma_application_id)=0",
+                [],
+                |row| row.get(0),
+            )?;
+            is_upgrade = !empty_schema;
+            if let Some(end) = checkpoint.filter(|_| use_fresh_baseline && empty_schema) {
+                tx.execute_batch(FRESH_V168)?;
+                let mut record = tx.prepare("INSERT INTO _migrations(name) VALUES(?1)")?;
+                for name in MIGRATION_NAMES
+                    .iter()
+                    .copied()
+                    .chain(migrations[..=end].iter().map(|(name, _)| *name))
+                {
+                    record.execute([name])?;
+                    applied.insert(name.to_owned());
+                }
+                drop(record);
+                tx.commit()?;
+                migrations = &migrations[end + 1..];
+            } else {
+                bootstrap = Some(tx);
+            }
         }
     }
 
     if applied.is_empty() {
-        // Fresh install: apply consolidated schema.
-        tracing::info!("Fresh install detected – applying consolidated schema…");
+        tracing::info!("Applying original schema and incremental migrations");
         conn.execute_batch(V_INITIAL_CONSOLIDATED)?;
         for name in MIGRATION_NAMES {
             conn.execute("INSERT INTO _migrations (name) VALUES (?1)", [name])?;
@@ -3191,7 +3228,7 @@ pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
     }
 
     // Apply any future incremental migrations.
-    for (name, sql) in FUTURE_MIGRATIONS {
+    for (name, sql) in migrations {
         let migration_number = name
             .strip_prefix('v')
             .and_then(|rest| rest.split('_').next())
@@ -3294,7 +3331,7 @@ pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
             };
             transaction.execute_batch(sql)?;
             if *name == "v148_chat_privacy" {
-                crate::privacy::chat_store::install(&transaction, !applied.is_empty())?;
+                crate::privacy::chat_store::install(&transaction, is_upgrade)?;
             }
             if *name == "v167_private_pocket_originals" {
                 crate::portable_workspace::review_legacy_pocket_rows(&transaction)?;
@@ -3302,7 +3339,7 @@ pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
             if *name == "v150_privacy_trace_identity" {
                 crate::privacy::chat_store::install_turn_trace_projection(
                     &transaction,
-                    !applied.is_empty(),
+                    is_upgrade,
                 )?;
             }
             if *name == "v157_owned_snapshot_storage" {
@@ -3357,6 +3394,9 @@ fn start_missing_migration<'a>(
 fn total_migration_count() -> usize {
     MIGRATION_NAMES.len() + FUTURE_MIGRATIONS.len()
 }
+
+#[cfg(test)]
+mod baseline_tests;
 
 #[cfg(test)]
 mod tests {
