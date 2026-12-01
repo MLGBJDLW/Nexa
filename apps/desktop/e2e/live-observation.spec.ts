@@ -59,9 +59,13 @@ test.beforeEach(async ({ page, context }) => {
         }
         case 'agent_steer_cmd':Object.assign(window,{__voiceSteer:args});return null;
         case 'get_agent_task_runs_cmd':return [{id:'run1',turnId:'turn1',status:(window as any).__runPaused ? 'paused' : 'completed',userMessageId:'prompt1'}];
-        case 'get_conversation_timeline_details_cmd':return {turns:[{id:'turn1',assistantMessageId:'result1'}],messages:[{id:'result1',content:'The background check found two records.'}]};
         case 'live_resolve_delegation_cmd':Object.assign(window,{__voiceToolResult:args});return null;
-        case 'get_conversation_timeline_page_cmd':return {conversation:chat,messages:[],turns:[],entries:[],taskRuns:[],range:null,oldestCursor:null,newestCursor:null,hasMoreBefore:false,hasMoreAfter:false};
+        case 'get_conversation_timeline_page_cmd':{
+          const anchored = args.anchorMessageId === 'prompt1';
+          const messages = anchored ? [{id:'transcript2',role:'user',content:'Thanks.'},{id:'result1',role:'assistant',content:'The background check found two records.'}] : [];
+          const turns = anchored ? [{id:'turn1',userMessageId:'prompt1',assistantMessageId:'result1'}] : [];
+          return {conversation:chat,messages,turns,entries:[],taskRuns:[],range:null,oldestCursor:null,newestCursor:null,hasMoreBefore:false,hasMoreAfter:false};
+        }
         case 'list_pending_tool_approvals_cmd':case 'list_interaction_requests_cmd':case 'get_conversation_sources_cmd':case 'list_checkpoints_cmd':case 'list_sources':case 'list_personas_cmd':case 'list_projects_cmd':case 'list_skills_cmd':return [];
         default:return null;
       }

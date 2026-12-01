@@ -1,4 +1,4 @@
-import { getAgentTaskRuns, getConversationTimelineDetails } from '../../lib/api';
+import { getAgentTaskRuns, getConversationTimelinePage } from '../../lib/api';
 import { streamStore } from '../../lib/streamStore';
 
 function suspensionMessage(status?: string | null, phase?: string | null) {
@@ -42,9 +42,11 @@ export async function chatVoiceResult(conversationId: string, runId: string, sig
   if (suspended) return suspended;
   if (run.errorMessage) throw new Error(run.errorMessage);
   if (run.status !== 'completed') return `Chat task status: ${run.status}`;
-  const details = await getConversationTimelineDetails(conversationId, run.userMessageId);
-  const turn = details.turns.find(item => item.id === run.turnId);
-  const answer = details.messages.find(item => item.id === turn?.assistantMessageId);
+  // The page projection reads each turn's assistant message by its canonical
+  // ID, including when newer voice transcripts intervene before that answer.
+  const page = await getConversationTimelinePage(conversationId, { anchorMessageId: run.userMessageId, limit: 2 });
+  const turn = page.turns.find(item => item.id === run.turnId);
+  const answer = page.messages.find(item => item.id === turn?.assistantMessageId);
   signal.throwIfAborted();
   return answer?.content.trim() || run.summary?.trim() || `Chat task status: ${run.status}`;
 }
