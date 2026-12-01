@@ -1,4 +1,4 @@
-import { expectDraft } from './draft-editor';
+import { delayDraftEditor, expectDraft } from './draft-editor';
 import { devices, test, expect, type Page } from '@playwright/test';
 
 test.describe('Android keyboard', () => {
@@ -6,6 +6,7 @@ test.describe('Android keyboard', () => {
   test.use({ userAgent, viewport, hasTouch, isMobile });
 
   test('the first composition reaches the draft after a reply and in a new conversation', async ({ page }) => {
+    const loadEditor = await delayDraftEditor(page);
     await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&composer=1');
     const message = page.getByRole('textbox', { name: 'Message', exact: true });
     const send = page.getByRole('button', { name: 'Send', exact: true });
@@ -18,7 +19,13 @@ test.describe('Android keyboard', () => {
     };
 
     await message.tap();
-    await compose('nihao', '你好');
+    await keyboard.send('Input.imeSetComposition', { text: 'nihao', selectionStart: 5, selectionEnd: 5 });
+    await loadEditor();
+    await expect(message).toHaveValue('nihao');
+    await keyboard.send('Input.insertText', { text: '你好' });
+    await expect(message).toHaveAttribute('contenteditable', 'true');
+    await expect(message).toBeFocused();
+    await expectDraft(message, '你好');
     await send.tap();
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeVisible();
     await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.finish());

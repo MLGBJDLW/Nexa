@@ -1,14 +1,4 @@
-import { useImperativeHandle, useLayoutEffect, useRef, type Ref, type HTMLAttributes } from 'react';
-import { Annotation, EditorState, Compartment } from '@codemirror/state';
-import { EditorView, keymap } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, insertNewline } from '@codemirror/commands';
-
-const attributes = new Compartment();
-const undoHistory = new Compartment();
-const historyExtension = history();
-const externalDraft = Annotation.define<true>();
-const syntax = new Compartment();
-const format = [syntax.of([]), EditorView.lineWrapping, undoHistory.of(historyExtension), keymap.of([{ key: 'Shift-Enter', run: insertNewline }, ...historyKeymap, ...defaultKeymap])];
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type HTMLAttributes, type Ref } from 'react';
 
 export interface DraftEditorHandle {
   focus(): void;
@@ -16,7 +6,7 @@ export interface DraftEditorHandle {
   setCursor(position: number): void;
 }
 
-interface Props extends Omit<HTMLAttributes<HTMLDivElement>, 'onChange' | 'onSelect'> {
+export interface DraftEditorProps extends Omit<HTMLAttributes<HTMLDivElement>, 'onChange' | 'onSelect'> {
   editorRef: Ref<DraftEditorHandle>;
   draftKey: string;
   value: string;
@@ -29,76 +19,86 @@ interface Props extends Omit<HTMLAttributes<HTMLDivElement>, 'onChange' | 'onSel
   onCursor?(position: number): void;
 }
 
-export function MarkdownDraftEditor({ editorRef, draftKey, value, label, description, placeholder, testId,
-  disabled = false, onChange, onCursor, className = '', ...events }: Props) {
-  const mount = useRef<HTMLDivElement>(null);
-  const viewRef = useRef<EditorView | null>(null);
-  const current = useRef({ value, onChange, onCursor });
-  current.current = { value, onChange, onCursor };
-  const lastValue = useRef(value);
-  const owner = useRef(draftKey);
+export interface DraftSelection {
+  draftKey: string;
+  anchor: number;
+  head: number;
+  focused: boolean;
+  beforeEdit?: string;
+}
+
+type RichEditor = typeof import('./RichMarkdownDraftEditor').RichMarkdownDraftEditor;
+let loadedEditor: RichEditor | undefined;
+
+export function MarkdownDraftEditor(props: DraftEditorProps) {
+  const { editorRef, draftKey, value, label, description, placeholder, testId, disabled, onChange, onCursor, className = '', ...events } = props;
+  const [RichEditor, setRichEditor] = useState(() => loadedEditor);
+  const [composingDraft, setComposingDraft] = useState<string | null>(null);
+  const native = useRef<HTMLTextAreaElement | null>(null);
+  const selection = useRef<DraftSelection | null>(null);
+  const edit = useRef<{ draftKey: string; before: string; after: string } | null>(null);
+  const rich = useRef<DraftEditorHandle | null>(null);
+  const compositionFrame = useRef(0);
+
+  useEffect(() => {
+    let mounted = true;
+    if (!loadedEditor) {
+      void import('./RichMarkdownDraftEditor').then(module => {
+        loadedEditor = module.RichMarkdownDraftEditor;
+        if (mounted) setRichEditor(() => module.RichMarkdownDraftEditor);
+      }).catch(() => { /* The native input remains editable if the chunk is unavailable. */ });
+    } else setRichEditor(() => loadedEditor);
+    return () => { mounted = false; cancelAnimationFrame(compositionFrame.current); };
+  }, []);
 
   useImperativeHandle(editorRef, () => ({
-    focus() { viewRef.current?.focus(); },
-    getSelection() { return viewRef.current?.state.selection.main ?? { from: 0, to: 0 }; },
+    focus() { if (rich.current) rich.current.focus(); else native.current?.focus(); },
+    getSelection() {
+      return rich.current?.getSelection() ?? { from: native.current?.selectionStart ?? 0, to: native.current?.selectionEnd ?? 0 };
+    },
     setCursor(position) {
-      const view = viewRef.current;
-      if (view) view.dispatch({ selection: { anchor: Math.min(position, view.state.doc.length) }, scrollIntoView: true });
+      if (rich.current) rich.current.setCursor(position);
+      else native.current?.setSelectionRange(position, position);
     },
   }), []);
 
-  useLayoutEffect(() => {
-    const view = new EditorView({
-      parent: mount.current!,
-      doc: current.current.value,
-      extensions: [format, attributes.of([]), EditorView.updateListener.of(update => {
-        if (update.transactions.some(tr => tr.annotation(externalDraft))) return;
-        if (update.docChanged) {
-          const text = update.state.doc.toString();
-          lastValue.current = text;
-          current.current.onChange(text);
-        }
-        if (update.docChanged || update.selectionSet) current.current.onCursor?.(update.state.selection.main.from);
-      })],
-    });
-    viewRef.current = view;
-    void import('./draftMarkdownSyntax').then(({ draftMarkdownSyntax }) => {
-      if (viewRef.current === view) view.dispatch({ effects: syntax.reconfigure(draftMarkdownSyntax) });
-    }).catch(() => { /* Editing remains available while syntax assets are offline. */ });
-    lastValue.current = current.current.value;
-    return () => { viewRef.current = null; view.destroy(); };
+  const bindNative = useCallback((node: HTMLTextAreaElement | null) => {
+    const field = native.current;
+    if (!node && field) {
+      const backwards = field.selectionDirection === 'backward';
+      selection.current = {
+        draftKey: field.dataset.draftKey!,
+        anchor: backwards ? field.selectionEnd : field.selectionStart,
+        head: backwards ? field.selectionStart : field.selectionEnd,
+        focused: document.activeElement === field,
+        beforeEdit: edit.current?.draftKey === field.dataset.draftKey && edit.current?.after === field.value
+          ? edit.current.before : undefined,
+      };
+      edit.current = null;
+    }
+    native.current = node;
   }, []);
 
-  useLayoutEffect(() => {
-    const view = viewRef.current!;
-    view.dispatch({ effects: attributes.reconfigure([
-      EditorView.editable.of(!disabled), EditorState.readOnly.of(disabled),
-      EditorView.contentAttributes.of({
-        'aria-label': label, 'aria-multiline': 'true', 'aria-disabled': String(disabled),
-        tabindex: disabled ? '-1' : '0',
-        'aria-placeholder': placeholder, 'data-draft-key': draftKey,
-        ...(testId && { 'data-testid': testId }), ...(description && { 'aria-description': description }),
-      }),
-    ]) });
-  }, [draftKey, label, description, placeholder, testId, disabled]);
-
-  useLayoutEffect(() => {
-    const view = viewRef.current!;
-    const switched = owner.current !== draftKey;
-    if (!switched && value === lastValue.current) return;
-    owner.current = draftKey;
-    const doc = value === lastValue.current ? view.state.doc : view.state.toText(value);
-    lastValue.current = value;
-    // Android's EditContext receives document/selection changes through view updates.
-    // Reset only undo history so a sent or previous chat's text cannot be recovered here.
-    const replace = view.state.update({
-      changes: doc === view.state.doc ? undefined : { from: 0, to: view.state.doc.length, insert: doc },
-      selection: { anchor: switched ? doc.length : Math.min(view.state.selection.main.head, doc.length) },
-      effects: undoHistory.reconfigure([]),
-      annotations: externalDraft.of(true),
-    });
-    view.update([replace, replace.state.update({ effects: undoHistory.reconfigure(historyExtension) })]);
-  }, [draftKey, value]);
-
-  return <div {...events} ref={mount} className={`markdown-draft-editor ${className}`} data-empty={value.length === 0} />;
+  if (RichEditor && (disabled || composingDraft !== draftKey || !native.current)) {
+    return <RichEditor {...props} editorRef={rich} initialSelection={selection} />;
+  }
+  const endComposition = () => {
+    // Let the browser deliver the final input event before moving the caret.
+    cancelAnimationFrame(compositionFrame.current);
+    compositionFrame.current = requestAnimationFrame(() => setComposingDraft(null));
+  };
+  return <div {...events} className={`markdown-draft-editor ${className}`} data-empty={!value}>
+    <textarea key={draftKey} ref={bindNative} rows={1} data-draft-key={draftKey} data-testid={testId}
+      aria-label={label} aria-description={description} aria-placeholder={placeholder} placeholder={placeholder}
+      readOnly={disabled} aria-disabled={Boolean(disabled)} tabIndex={disabled ? -1 : 0}
+      value={value} onChange={event => {
+        const after = event.currentTarget.value;
+        const before = edit.current?.draftKey === draftKey && edit.current.after === value ? edit.current.before : value;
+        edit.current = { draftKey, before, after };
+        onChange(after);
+      }}
+      onSelect={event => onCursor?.(event.currentTarget.selectionStart)}
+      onCompositionStart={() => { cancelAnimationFrame(compositionFrame.current); setComposingDraft(draftKey); }}
+      onCompositionEnd={endComposition} onBlur={endComposition} />
+  </div>;
 }
