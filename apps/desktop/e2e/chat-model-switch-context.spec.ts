@@ -639,11 +639,18 @@ test('provider icon restores each saved model and effort without reopening the m
 test('attachment-only messages share the composer surface and send no placeholder text', async ({ page }, testInfo) => {
   await page.goto('/chat/conv-model-switch');
   const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
-  await page.getByTestId('chat-input-textarea').evaluate((textarea, data) => {
+  // The fallback textarea can be replaced by CodeMirror between locating it
+  // and dispatching a synthetic DOM event. Select the enabled, attached editor
+  // and dispatch in the same browser task so either editor can accept the paste.
+  const paste = await page.waitForFunction((data) => {
+    const editor = document.querySelector('[data-testid="chat-input-textarea"][data-draft-key="conv-model-switch"][aria-disabled="false"]');
+    if (!editor) return false;
     const event = new Event('paste', { bubbles: true, cancelable: true });
     Object.defineProperty(event, 'clipboardData', { value: { files: [], items: [], getData: (type: string) => type === 'text/plain' ? `data:image/png;base64,${data}` : '' } });
-    textarea.dispatchEvent(event);
+    editor.dispatchEvent(event);
+    return { accepted: event.defaultPrevented };
   }, data);
+  expect(await paste.jsonValue()).toEqual({ accepted: true });
   await expect(page.getByTestId('chat-attachment-thumbnail')).toBeVisible();
   await expect(page.getByTestId('chat-attachments')).toHaveCSS('border-bottom-width', '0px');
   await expect(page.getByTestId('vision-turn-selector')).toHaveCSS('border-bottom-width', '0px');
