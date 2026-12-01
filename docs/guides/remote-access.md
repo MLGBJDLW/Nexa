@@ -4,6 +4,12 @@
 
 ## Work with a paired phone
 
+QR pairing links carry a short-lived pairing secret in the URL fragment. A valid link
+can still pair after the retry limit for manually entered six-digit codes has been reached.
+Automatic public access keeps one verified tunnel running. If the address of a browser
+page has retired, open a current link from Connect. Native paired clients can switch among
+the available addresses in the connection manifest.
+
 In desktop **Connect**, enable **Share desktop projects, sources, and selected files with this phone** when creating the pairing code. Select the same option on the phone. The grant belongs to that device and can be revoked in **Connect**.
 
 - **Send a collection or project.** Open the desktop collection or project, select a paired phone, and choose **Copy to phone**. A project uses its selected knowledge sources. With the default scope, it includes sources registered in its workspace folders. On the phone, open **Working sets**, choose that computer, and accept the offered pack. The computer must be reachable until the transfer finishes. The desktop verifies a private snapshot against the cited original before sending any bytes. The phone verifies the received copy before publishing the pack.
