@@ -44,6 +44,7 @@ test('phone local chat runs an inline timeline without a paired desktop endpoint
     };
   }, origin);
   await page.goto('/e2e/fixtures/generative-ui.html?local=1');
+  await expect(page.getByTestId('generative-ui')).toBeVisible();
   await show(page, '<style>body{font:16px system-ui}ol{border-left:3px solid teal}li{padding:12px}</style><h1>Project timeline</h1><ol><li>2025 — Started</li><li>2026 — Released</li></ol><button onclick="document.querySelector(\'output\').textContent=\'2026\'">Latest event</button><output></output>');
   const card = page.getByTestId('html-preview');
   await expect(card.locator('iframe').contentFrame().getByRole('heading', {name:'Project timeline'})).toBeVisible();
@@ -154,6 +155,7 @@ test('native phone preview exports through the platform share action without rea
   });
   await page.addInitScript(() => { (window as any).__TAURI_INTERNALS__ = {invoke:(command:string,args:any)=>(window as any).phonePreviewCall(command,args)}; });
   await page.goto('/e2e/fixtures/generative-ui.html?local');
+  await expect(page.getByTestId('generative-ui')).toBeVisible();
   await page.evaluate(() => (window as any).setUiFixture('[Report](file:report.docx)'));
   await page.getByText('Report', {exact:true}).click();
   await expect(page.getByRole('dialog')).toContainText('report.docx');
