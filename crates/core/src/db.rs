@@ -196,7 +196,7 @@ impl Database {
         file_path: &str,
     ) -> Result<Vec<StoredDocumentChunk>, CoreError> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT c.content, c.start_offset, c.end_offset, c.metadata_json
              FROM chunks c
              JOIN documents d ON d.id = c.document_id
@@ -305,7 +305,7 @@ impl Database {
     /// Get all chunks as `(chunk_id, content)` pairs.
     pub fn get_all_chunks(&self) -> Result<Vec<(String, String)>, crate::error::CoreError> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT id, content FROM chunks ORDER BY id")?;
+        let mut stmt = conn.prepare_cached("SELECT id, content FROM chunks ORDER BY id")?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
@@ -322,7 +322,7 @@ impl Database {
         source_id: &str,
     ) -> Result<Vec<(String, String)>, crate::error::CoreError> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT c.id, c.content FROM chunks c
              JOIN documents d ON c.document_id = d.id
              WHERE d.source_id = ?1
@@ -851,7 +851,7 @@ pub(crate) fn insert_agent_run_events(
         ));
     }
 
-    let mut statement = connection.prepare(
+    let mut statement = connection.prepare_cached(
         "INSERT INTO agent_run_events
          (run_id, turn_id, event_seq, version, kind, phase, visibility, persistence,
           display_kind, importance, label, status, payload_json)

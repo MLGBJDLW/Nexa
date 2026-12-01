@@ -6,7 +6,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::prompt_ir::{
-    AgentPrompt, PromptBlock, PromptCompileOptions, PromptLayer, RuntimePlacement, ToolSurface,
+    AgentPrompt, PromptBlock, PromptCompileOptions, PromptLayer, RuntimePlacement,
 };
 use crate::conversation::memory::{
     context_safety_buffer, estimate_message_tokens_for_model, estimate_tokens_for_model,
@@ -194,9 +194,6 @@ pub fn prepare_messages_with_options(
             .iter()
             .filter_map(|section| PromptBlock::new(PromptLayer::ControllerState, *section))
             .collect(),
-        tools: ToolSurface {
-            definitions: tool_definitions.to_vec(),
-        },
         ..AgentPrompt::default()
     };
     let messages = prompt.compile_to_messages(PromptCompileOptions {

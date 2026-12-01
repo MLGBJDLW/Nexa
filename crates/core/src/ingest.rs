@@ -3,8 +3,9 @@
 //! Walks a source's directory tree, applies include/exclude glob filters,
 //! parses matching files, and upserts documents + chunks into the database.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
@@ -47,6 +48,7 @@ pub struct IndexedDocument {
     pub parsed_hash: String,
     pub redaction_profile: String,
     pub ingestion_fingerprint: String,
+    pub scan_file_identity: Option<String>,
 }
 
 impl IndexedDocument {
@@ -574,10 +576,24 @@ fn scan_source_inner(
     // to avoid N individual database lookups during scanning.
     let existing_docs = db.get_document_paths_for_source(source_id)?;
 
+    // A source scan owns one diagnostics snapshot. Healthy files need no
+    // database round trips for backoff or no-op DELETE statements.
+    let scan_failures: HashMap<String, Option<String>> = {
+        let conn = db.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT path, CASE WHEN error_count>=3 AND
+                coalesce(julianday(last_failed_at)>=julianday('now','-1 day'),1)
+                THEN input_fingerprint END FROM scan_errors WHERE source_id=?1",
+        )?;
+        let rows = stmt.query_map([source_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
     // Commit parsed content throughout the scan so a large tree does not stay resident.
     let mut new_docs: Vec<ParsedDocument> = Vec::new();
     let mut update_docs: Vec<(String, ParsedDocument)> = Vec::new(); // (doc_id, parsed)
 
+    let mut file_identities = Vec::new();
+    let mut checked_paths = HashSet::new();
     let mut pending_bytes = 0usize;
 
     // Progress throttle: emit every 10 files.
@@ -615,23 +631,20 @@ fn scan_source_inner(
         }
 
         let file_path_str = file_path.to_string_lossy();
-        let unreadable_fingerprint = unreadable_input_fingerprint(file_path, &ingestion_profile);
-        if !db.should_retry_scan(source_id, &file_path_str, &unreadable_fingerprint)? {
+        let failure = scan_failures.get(file_path_str.as_ref());
+        let blocked_input = failure.and_then(Option::as_deref);
+        if blocked_input.is_some_and(|fingerprint| {
+            fingerprint == unreadable_input_fingerprint(file_path, &ingestion_profile)
+        }) {
             result.files_skipped += 1;
             files_processed += 1;
             continue;
         }
-
-        if is_unhandled_binary_file(file_path) {
-            debug!(
-                "Skipping unsupported binary file for knowledge embedding: {}",
-                file_path.display()
-            );
-            let _ = db.clear_scan_error(source_id, &file_path_str);
-            result.files_skipped += 1;
-            files_processed += 1;
-            continue;
-        }
+        let clear_failure = || {
+            if failure.is_some() {
+                let _ = db.clear_scan_error(source_id, &file_path_str);
+            }
+        };
 
         result.files_scanned += 1;
         files_processed += 1;
@@ -664,18 +677,49 @@ fn scan_source_inner(
             _ => {} // proceed normally (missing metadata is handled by parse_file)
         }
 
+        let identity = file_identity(file_path);
+        if let Some(existing) = existing_docs.get(&document_lookup_key(&file_path_str)) {
+            if failure.is_none()
+                && identity.as_deref().is_some_and(|token| {
+                    existing
+                        .scan_file_identity
+                        .as_deref()
+                        .and_then(|saved| saved.strip_prefix(&existing.content_hash))
+                        == Some(token)
+                })
+                && existing.reusable_extraction(
+                    file_path,
+                    &existing.content_hash,
+                    &ingestion_profile,
+                )
+            {
+                checked_paths.insert(file_path.as_path());
+                result.files_skipped += 1;
+                continue;
+            }
+        }
+
+        if is_unhandled_binary_file(file_path) {
+            debug!(
+                "Skipping unsupported binary file for knowledge embedding: {}",
+                file_path.display()
+            );
+            clear_failure();
+            result.files_skipped += 1;
+            result.files_scanned -= 1;
+            continue;
+        }
+
         // A repaired file, parser upgrade or changed OCR configuration must
         // bypass the old failure's backoff immediately.
-        let content_hash = hash_file_content(file_path).ok();
-        let attempt_fingerprint = content_hash
-            .as_deref()
-            .map(|hash| format!("{ingestion_profile}:{hash}"))
-            .unwrap_or(unreadable_fingerprint);
+        let input = ScanInput::read(file_path);
+        let attempt_fingerprint = input
+            .as_ref()
+            .ok()
+            .map(|input| format!("{ingestion_profile}:{}", input.hash))
+            .unwrap_or_else(|| unreadable_input_fingerprint(file_path, &ingestion_profile));
         // Skip files that have repeatedly failed for these exact inputs.
-        if !db
-            .should_retry_scan(source_id, &file_path_str, &attempt_fingerprint)
-            .unwrap_or(true)
-        {
+        if blocked_input == Some(attempt_fingerprint.as_str()) {
             debug!(
                 "Skipping file with repeated failures: {}",
                 file_path.display()
@@ -696,7 +740,8 @@ fn scan_source_inner(
                 });
             }
         };
-        match classify_file(
+        let input_hash = input.as_ref().ok().map(|input| input.hash.clone());
+        let classified = classify_file(
             file_path,
             &existing_docs,
             privacy_cfg,
@@ -710,22 +755,35 @@ fn scan_source_inner(
             max_chunk_chars,
             &services,
             &ingestion_profile,
-            content_hash.as_deref(),
-        ) {
+            input,
+        );
+        if classified.is_ok() {
+            checked_paths.insert(file_path.as_path());
+            if let (Some(token), Some(hash)) = (identity, input_hash) {
+                if file_identity(file_path).as_deref() == Some(&token) {
+                    file_identities.push(ScanFileIdentity {
+                        path: file_path_str.to_string(),
+                        hash,
+                        identity: token,
+                    });
+                }
+            }
+        }
+        match classified {
             Ok(FileClassification::New(parsed)) => {
                 // File succeeded — clear any previous error record.
-                let _ = db.clear_scan_error(source_id, &file_path_str);
+                clear_failure();
                 pending_bytes = pending_bytes.saturating_add(scan_document_bytes(&parsed));
                 new_docs.push(parsed);
             }
             Ok(FileClassification::Changed(doc_id, parsed)) => {
                 // File succeeded — clear any previous error record.
-                let _ = db.clear_scan_error(source_id, &file_path_str);
+                clear_failure();
                 pending_bytes = pending_bytes.saturating_add(scan_document_bytes(&parsed));
                 update_docs.push((doc_id, parsed));
             }
             Ok(FileClassification::Unchanged) => {
-                let _ = db.clear_scan_error(source_id, &file_path_str);
+                clear_failure();
                 result.files_skipped += 1;
             }
             Err(e) => {
@@ -737,12 +795,29 @@ fn scan_source_inner(
                 result.files_failed += 1;
             }
         }
-        if new_docs.len() + update_docs.len() >= 64 || pending_bytes >= 8 * 1024 * 1024 {
-            flush_scan_documents(db, source_id, &mut new_docs, &mut update_docs, &mut result)?;
+        if new_docs.len() + update_docs.len() >= 64
+            || file_identities.len() >= 128
+            || pending_bytes >= 8 * 1024 * 1024
+        {
+            flush_scan_documents(
+                db,
+                source_id,
+                &mut new_docs,
+                &mut update_docs,
+                &mut file_identities,
+                &mut result,
+            )?;
             pending_bytes = 0;
         }
     }
-    flush_scan_documents(db, source_id, &mut new_docs, &mut update_docs, &mut result)?;
+    flush_scan_documents(
+        db,
+        source_id,
+        &mut new_docs,
+        &mut update_docs,
+        &mut file_identities,
+        &mut result,
+    )?;
 
     // Exclusion changes also apply to files already removed from the live index.
     let scope_paths = db.knowledge_scope_paths(source_id)?;
@@ -752,7 +827,9 @@ fn scan_source_inner(
         let excluded = relative.as_ref().is_none_or(|relative| {
             (has_includes && !include_set.is_match(relative)) || exclude_set.is_match(relative)
         });
-        if excluded || is_code_source_file(existing_path) || is_unhandled_binary_file(existing_path)
+        if excluded
+            || is_code_source_file(existing_path)
+            || (!checked_paths.contains(existing_path) && is_unhandled_binary_file(existing_path))
         {
             info!(
                 "Purging unsupported document from knowledge source: {}",
@@ -862,6 +939,7 @@ fn flush_scan_documents(
     source_id: &str,
     new_docs: &mut Vec<ParsedDocument>,
     updates: &mut Vec<(String, ParsedDocument)>,
+    file_identities: &mut Vec<ScanFileIdentity>,
     result: &mut IngestResult,
 ) -> Result<(), CoreError> {
     if !new_docs.is_empty() {
@@ -874,6 +952,21 @@ fn flush_scan_documents(
     if !updates.is_empty() {
         result.files_updated += batch_update_documents(db, updates)?;
         updates.clear();
+    }
+    if !file_identities.is_empty() {
+        let records = serde_json::to_string(file_identities)?;
+        db.conn().execute(
+            "WITH revisions AS MATERIALIZED (
+                SELECT d.rowid AS id, d.content_hash || (j.value->>'identity') AS signature
+                FROM json_each(?1) AS j CROSS JOIN documents AS d
+                WHERE d.source_id=?2 AND d.path=j.value->>'path'
+                  AND d.content_hash=j.value->>'hash'
+             )
+             UPDATE documents AS d SET scan_file_identity = rev.signature
+             FROM revisions AS rev WHERE d.rowid=rev.id",
+            params![records, source_id],
+        )?;
+        file_identities.clear();
     }
     Ok(())
 }
@@ -1012,7 +1105,7 @@ impl Database {
         let source = self.get_source(source_id)?;
         let conn = self.conn();
         let mut stmt =
-            conn.prepare("SELECT id, path, content_hash, COALESCE(json_extract(metadata,'$.parser_profile'),''), COALESCE(json_extract(metadata,'$.parsed_hash'),''), COALESCE(json_extract(metadata,'$.redaction_profile'),''), COALESCE(json_extract(metadata,'$.ingestion_fingerprint'),'') FROM documents WHERE source_id = ?1")?;
+            conn.prepare("SELECT id, path, content_hash, COALESCE(json_extract(metadata,'$.parser_profile'),''), COALESCE(json_extract(metadata,'$.parsed_hash'),''), COALESCE(json_extract(metadata,'$.redaction_profile'),''), COALESCE(json_extract(metadata,'$.ingestion_fingerprint'),''),scan_file_identity FROM documents WHERE source_id = ?1")?;
         let rows = stmt.query_map(params![source_id], |row| {
             Ok((
                 row.get::<_, String>(1)?,
@@ -1022,6 +1115,7 @@ impl Database {
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
                 row.get::<_, String>(6)?,
+                row.get::<_, Option<String>>(7)?,
             ))
         })?;
         let records = rows.collect::<Result<Vec<_>, _>>()?;
@@ -1036,6 +1130,7 @@ impl Database {
             parsed_hash,
             redaction_profile,
             ingestion_fingerprint,
+            scan_file_identity,
         ) in records
         {
             let key = relative_source_path(Path::new(&source.root_path), Path::new(&path))
@@ -1054,6 +1149,7 @@ impl Database {
                     parsed_hash,
                     redaction_profile,
                     ingestion_fingerprint,
+                    scan_file_identity,
                 });
         }
         Ok(map)
@@ -1082,9 +1178,10 @@ impl Database {
                 parsed_hash: row.get(3)?,
                 redaction_profile: row.get(4)?,
                 ingestion_fingerprint: row.get(5)?,
+                scan_file_identity: row.get(6)?,
             })
         };
-        let exact = self.conn().query_row("SELECT id,content_hash,COALESCE(json_extract(metadata,'$.parser_profile'),''),COALESCE(json_extract(metadata,'$.parsed_hash'),''),COALESCE(json_extract(metadata,'$.redaction_profile'),''), COALESCE(json_extract(metadata,'$.ingestion_fingerprint'),'') FROM documents WHERE source_id=?1 AND path=?2", params![source_id, path], read).optional()?;
+        let exact = self.conn().query_row("SELECT id,content_hash,COALESCE(json_extract(metadata,'$.parser_profile'),''),COALESCE(json_extract(metadata,'$.parsed_hash'),''),COALESCE(json_extract(metadata,'$.redaction_profile'),''), COALESCE(json_extract(metadata,'$.ingestion_fingerprint'),''),scan_file_identity FROM documents WHERE source_id=?1 AND path=?2", params![source_id, path], read).optional()?;
         if exact.is_some() {
             return Ok(exact);
         }
@@ -1093,7 +1190,7 @@ impl Database {
             source_id,
             path,
         )?)?;
-        Ok(self.conn().query_row("SELECT id,content_hash,COALESCE(json_extract(metadata,'$.parser_profile'),''),COALESCE(json_extract(metadata,'$.parsed_hash'),''),COALESCE(json_extract(metadata,'$.redaction_profile'),''), COALESCE(json_extract(metadata,'$.ingestion_fingerprint'),'') FROM documents WHERE source_id=?1 AND path IN (SELECT value FROM json_each(?2)) ORDER BY indexed_at DESC LIMIT 1", params![source_id, aliases], read).optional()?)
+        Ok(self.conn().query_row("SELECT id,content_hash,COALESCE(json_extract(metadata,'$.parser_profile'),''),COALESCE(json_extract(metadata,'$.parsed_hash'),''),COALESCE(json_extract(metadata,'$.redaction_profile'),''), COALESCE(json_extract(metadata,'$.ingestion_fingerprint'),''),scan_file_identity FROM documents WHERE source_id=?1 AND path IN (SELECT value FROM json_each(?2)) ORDER BY indexed_at DESC LIMIT 1", params![source_id, aliases], read).optional()?)
     }
 
     pub fn delete_document_in_source(
@@ -1336,6 +1433,127 @@ enum FileClassification {
     Unchanged,
 }
 
+/// Include filesystem change time as well as modification time. A same-size
+/// edit followed by restoring mtime must still invalidate the fast path.
+fn file_identity(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(path).ok()?;
+        if meta.ctime_nsec() == 0 && meta.mtime_nsec() == 0 {
+            return None;
+        }
+        Some(format!(
+            "unix:{}:{}:{}:{}:{}:{}:{}",
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        ))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO},
+        };
+        let file = fs::File::open(path).ok()?;
+        let mut info = FILE_BASIC_INFO::default();
+        // The borrowed handle remains live through this synchronous call.
+        unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(file.as_raw_handle()),
+                FileBasicInfo,
+                (&mut info as *mut FILE_BASIC_INFO).cast(),
+                std::mem::size_of_val(&info) as u32,
+            )
+        }
+        .ok()?;
+        if info.ChangeTime <= 0
+            || (info.ChangeTime % 10_000_000 == 0 && info.LastWriteTime % 10_000_000 == 0)
+        {
+            return None;
+        }
+        Some(format!(
+            "win:{}:{}:{}:{}",
+            file.metadata().ok()?.len(),
+            info.CreationTime,
+            info.LastWriteTime,
+            info.ChangeTime
+        ))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+#[derive(Serialize)]
+struct ScanFileIdentity {
+    path: String,
+    hash: String,
+    identity: String,
+}
+/// Retain a single bounded text snapshot across fingerprinting and extraction.
+/// Path-based media extractors and large unchanged files use a streaming hash.
+struct ScanInput {
+    hash: String,
+    text: Option<(String, Vec<u8>)>,
+}
+
+impl ScanInput {
+    fn read(path: &Path) -> Result<Self, CoreError> {
+        const BUFFER_LIMIT: u64 = 8 * 1024 * 1024;
+        let mime = detect_mime_type(path);
+        if matches!(mime.as_str(), "text/plain" | "text/markdown" | "text/x-log")
+            && fs::metadata(path)?.len() <= BUFFER_LIMIT
+        {
+            let mut file = fs::File::open(path)?;
+            let mut bytes = Vec::new();
+            (&mut file).take(BUFFER_LIMIT + 1).read_to_end(&mut bytes)?;
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(&bytes);
+            if bytes.len() as u64 <= BUFFER_LIMIT {
+                return Ok(Self {
+                    hash: hasher.finalize().to_hex().to_string(),
+                    text: Some((mime, bytes)),
+                });
+            }
+            // The file grew after the metadata check. Finish hashing without growing the buffer.
+            hasher.update_reader(file)?;
+            return Ok(Self {
+                hash: hasher.finalize().to_hex().to_string(),
+                text: None,
+            });
+        }
+        Ok(Self {
+            hash: hash_file_content(path)?,
+            text: None,
+        })
+    }
+
+    fn parse_text(
+        &self,
+        path: &Path,
+        max_chars: Option<usize>,
+    ) -> Option<Result<ParsedDocument, CoreError>> {
+        self.text.as_ref().map(|(mime, bytes)| {
+            crate::parse::parse_text_snapshot(
+                path,
+                mime.clone(),
+                bytes,
+                self.hash.clone(),
+                max_chars.unwrap_or(crate::parse::DEFAULT_MAX_CHUNK_CHARS),
+            )
+        })
+    }
+}
+
 /// Classify a file as new, changed, or unchanged (without performing DB writes).
 #[allow(clippy::too_many_arguments)]
 fn classify_file(
@@ -1350,23 +1568,20 @@ fn classify_file(
     max_chunk_chars: Option<usize>,
     services: &crate::knowledge_services::KnowledgeServicesConfig,
     ingestion_profile: &str,
-    known_hash: Option<&str>,
+    input: Result<ScanInput, CoreError>,
 ) -> Result<FileClassification, CoreError> {
     let file_path = path.to_string_lossy().to_string();
-    let known_content_hash = known_hash
-        .map(str::to_owned)
-        .map(Ok)
-        .unwrap_or_else(|| hash_file_content(path))?;
+    let input = input?;
     if existing_docs
         .get(&document_lookup_key(&file_path))
-        .is_some_and(|existing| {
-            existing.reusable_extraction(path, &known_content_hash, ingestion_profile)
-        })
+        .is_some_and(|existing| existing.reusable_extraction(path, &input.hash, ingestion_profile))
     {
         return Ok(FileClassification::Unchanged);
     }
 
-    let mut parsed = if let Some(parsed) =
+    let mut parsed = if let Some(result) = input.parse_text(path, max_chunk_chars) {
+        result?
+    } else if let Some(parsed) =
         crate::knowledge_services::parse_pdf(services, path, max_chunk_chars.unwrap_or(2000))?
     {
         parsed
@@ -1381,7 +1596,7 @@ fn classify_file(
             None,
             progress_callback,
             max_chunk_chars,
-            Some(&known_content_hash),
+            Some(&input.hash),
         )?
     };
 
@@ -1657,7 +1872,7 @@ fn ingest_file(
         db.forget_document_in_source(source_id, &path_str)?;
         return Ok(IngestFileResult::Unchanged);
     }
-    let known_content_hash = match hash_file_content(path) {
+    let input = match ScanInput::read(path) {
         Ok(hash) => hash,
         Err(error) => {
             let _ = db.upsert_scan_error(
@@ -1669,20 +1884,20 @@ fn ingest_file(
             return Err(error);
         }
     };
-    let attempt_fingerprint = format!("{ingestion_profile}:{known_content_hash}");
+    let attempt_fingerprint = format!("{ingestion_profile}:{}", input.hash);
     if !force && !db.should_retry_scan(source_id, &path_str, &attempt_fingerprint)? {
         return Ok(IngestFileResult::Unchanged);
     }
     if !force
         && existing_document.as_ref().is_some_and(|existing| {
-            existing.reusable_extraction(path, &known_content_hash, &ingestion_profile)
+            existing.reusable_extraction(path, &input.hash, &ingestion_profile)
         })
     {
         db.clear_scan_error(source_id, &path_str)?;
         return Ok(IngestFileResult::Unchanged);
     }
 
-    let parsed_result =
+    let parsed_result = input.parse_text(path, max_chunk_chars).unwrap_or_else(|| {
         crate::knowledge_services::parse_pdf(&services, path, max_chunk_chars.unwrap_or(2000))
             .and_then(|enhanced| {
                 if let Some(parsed) = enhanced {
@@ -1698,9 +1913,10 @@ fn ingest_file(
                     None,
                     None,
                     max_chunk_chars,
-                    Some(&known_content_hash),
+                    Some(&input.hash),
                 )
-            });
+            })
+    });
 
     let mut parsed = match parsed_result {
         Ok(p) => p,
@@ -1920,6 +2136,24 @@ mod tests {
     use crate::sources::CreateSourceInput;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn text_fingerprint_and_extraction_use_the_same_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("snapshot.md");
+        fs::write(&path, "# First revision").unwrap();
+        let input = ScanInput::read(&path).unwrap();
+        fs::write(&path, "# Concurrent revision").unwrap();
+        let parsed = input.parse_text(&path, None).unwrap().unwrap();
+        assert_eq!(
+            parsed.content_hash,
+            blake3::hash(b"# First revision").to_hex().as_str()
+        );
+        assert!(parsed
+            .chunks
+            .iter()
+            .any(|chunk| chunk.content.contains("First revision")));
+    }
 
     #[test]
     fn scan_prunes_only_completely_excluded_subtrees() {
@@ -2264,6 +2498,14 @@ mod tests {
         assert_eq!(r2.files_added, 0);
         assert_eq!(r2.files_skipped, 1);
         assert_eq!(r2.files_updated, 0);
+        // Preserve size and mtime deliberately. Change time must invalidate the
+        // metadata shortcut, or filesystems without it must fall back to hashing.
+        let mtime = filetime::FileTime::from_last_modification_time(&fs::metadata(&file).unwrap());
+        let mut bytes = fs::read(&file).unwrap();
+        bytes[2] = b'Y';
+        fs::write(&file, bytes).unwrap();
+        filetime::set_file_mtime(&file, mtime).unwrap();
+        assert_eq!(scan_source(&db, &sid).unwrap().files_updated, 1);
     }
 
     #[test]
@@ -3202,6 +3444,7 @@ mod tests {
             document_lookup_key(&path_string),
             IndexedDocument {
                 id: "doc-1".into(),
+                scan_file_identity: None,
                 content_hash: hash,
                 parser_profile: NATIVE_PARSER_PROFILE.into(),
                 parsed_hash: String::new(),
@@ -3228,7 +3471,7 @@ mod tests {
             None,
             &crate::knowledge_services::KnowledgeServicesConfig::default(),
             "test-profile",
-            None,
+            ScanInput::read(&path),
         )
         .unwrap();
 

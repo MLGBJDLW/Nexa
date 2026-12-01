@@ -61,7 +61,19 @@ pub(crate) fn index_text(text: &str) -> String {
     for run in han_runs(text) {
         // A boundary token prevents phrase matches spanning separate runs.
         result.push_str("\n nxcjkboundary ");
-        result.push_str(&bigrams(run).join(" "));
+        // Write the existing v1 token sequence without allocating a String
+        // per bigram. The unigram lane is needed by one-character queries.
+        let mut chars = run.chars();
+        if let Some(mut previous) = chars.next() {
+            for (index, next) in chars.enumerate() {
+                if index != 0 {
+                    result.push(' ');
+                }
+                result.push(previous);
+                result.push(next);
+                previous = next;
+            }
+        }
         result.push_str(" nxcjkboundary ");
         for ch in run.chars() {
             result.push(ch);
@@ -72,6 +84,23 @@ pub(crate) fn index_text(text: &str) -> String {
 }
 
 pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
+    // SQLite keeps the compiled literal alternatives as statement auxiliary
+    // data. LIKE uses ASCII-only case folding, which this matcher preserves.
+    conn.create_scalar_function(
+        "nexa_graph_match",
+        6,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS,
+        |context| {
+            type MatchError = Box<dyn std::error::Error + Send + Sync>;
+            let regex = context.get_or_create_aux(0, |pattern| -> Result<_, MatchError> {
+                Ok(regex::bytes::RegexBuilder::new(pattern.as_str()?)
+                    .unicode(false).case_insensitive(true).build()?)
+            })?;
+            Ok((1..context.len()).any(|index| {
+                matches!(context.get_raw(index), rusqlite::types::ValueRef::Text(bytes) if regex.is_match(bytes))
+            }))
+        },
+    )?;
     conn.create_scalar_function(
         "nexa_chat_terms_v1",
         1,
@@ -162,6 +191,24 @@ pub(crate) fn query(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn graph_terms_match_literals_across_nullable_fields() {
+        let conn = Connection::open_in_memory().unwrap();
+        register(&conn).unwrap();
+        for (term, expected) in [
+            ("检索", true),
+            ("p.k%", true),
+            ("pXk%", false),
+            ("UNKNOWN", false),
+        ] {
+            let found: bool = conn.query_row(
+                "SELECT nexa_graph_match(?1, NULL, '进行检索', NULL, 'P.K% is literal', 'some path')",
+                [regex::escape(term)], |row| row.get(0),
+            ).unwrap();
+            assert_eq!(found, expected, "{term}");
+        }
+    }
+
     #[test]
     fn mixed_queries_keep_phrases_prefixes_and_operators_literal() {
         assert_eq!(query("报销标准"), "(\"报销 销标 标准\")");

@@ -177,25 +177,21 @@ pub fn build_desktop_agent_turn_config(
         .and_then(|project_id| db.build_project_narrative_plan(project_id, message, 8).ok())
         .map(|plan| nexa_core::event_claim_graph::build_narrative_evidence_section(&plan))
         .unwrap_or_default();
+    let procedural_memories =
+        nexa_core::evolution::procedural_memories_for_prompt(db, Some(message)).unwrap_or_default();
     let agent_memory_section =
-        nexa_core::evolution::build_agent_procedural_memory_summary_for_query(db, Some(message))
-            .unwrap_or_default();
-    let memory_injections = if agent_memory_section.is_empty() {
-        Vec::new()
-    } else {
-        db.search_agent_procedural_memories(message, 3)
-            .or_else(|_| db.list_agent_procedural_memories(2))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|memory| DesktopMemoryInjectionEffect {
-                memory_id: memory.id,
-                conversation_id: conversation.id.clone(),
-                turn_id: turn_id.to_string(),
-                query: message.to_string(),
-                confidence: memory.confidence,
-            })
-            .collect()
-    };
+        nexa_core::evolution::render_procedural_memory_summary(&procedural_memories);
+    let memory_injections = procedural_memories
+        .into_iter()
+        .take(3)
+        .map(|memory| DesktopMemoryInjectionEffect {
+            memory_id: memory.id,
+            conversation_id: conversation.id.clone(),
+            turn_id: turn_id.to_string(),
+            query: message.to_string(),
+            confidence: memory.confidence,
+        })
+        .collect();
     let preference_section =
         nexa_core::personalization::build_preference_summary_for_query(db, Some(message))
             .unwrap_or_default();

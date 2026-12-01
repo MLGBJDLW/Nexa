@@ -11,6 +11,31 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
+fn shared_http_client() -> Result<reqwest::blocking::Client, CoreError> {
+    // Authorization belongs to each request. The uncredentialed transport can
+    // reuse TCP/TLS connections across model changes and simultaneous queries.
+    static CLIENT: std::sync::Mutex<Option<reqwest::blocking::Client>> =
+        std::sync::Mutex::new(None);
+    let mut cached = CLIENT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = cached.as_ref() {
+        return Ok(client.clone());
+    }
+    let client = std::thread::Builder::new()
+        .name("nexa-embedding-http".into())
+        .spawn(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(60))
+                .build()
+        })?
+        .join()
+        .map_err(|_| CoreError::Embedding("HTTP client initialization stopped".into()))?
+        .map_err(|error| CoreError::Embedding(format!("HTTP client init: {error}")))?;
+    *cached = Some(client.clone());
+    Ok(client)
+}
+
 fn retrieval_task_profile(base_url: &str, model: &str) -> &'static str {
     if base_url.trim_end_matches('/') == "http://localhost:11434/v1"
         && matches!(model, "embeddinggemma" | "embeddinggemma:latest")
@@ -205,10 +230,7 @@ impl ApiEmbedder {
         // Query/document task semantics are versioned together. Credentials are
         // excluded; endpoints and dimensions are not interchangeable vector spaces.
         let space_id = Self::space_identity(&base_url, &model, dimensions, style);
-        let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(60))
-            .build()
-            .map_err(|error| CoreError::Embedding(format!("HTTP client init: {error}")))?;
+        let client = shared_http_client()?;
         Ok(Self {
             client,
             api_key,

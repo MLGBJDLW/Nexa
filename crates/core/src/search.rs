@@ -282,7 +282,7 @@ fn search_internal(
         let conn = db.conn();
         let param_refs: Vec<&dyn rusqlite::types::ToSql> =
             param_values.iter().map(|p| p.as_ref()).collect();
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare_cached(&sql)?;
 
         let mut cards: Vec<EvidenceCard> = stmt
             .query_map(param_refs.as_slice(), |row| {
@@ -356,6 +356,17 @@ fn search_internal(
     })
 }
 
+/// BM25 is corpus-dependent and RRF depends on the number of contributing
+/// lists. Preserve within-query score ratios and ties before blending priors.
+pub(crate) fn normalize_candidate_scores(cards: &mut [EvidenceCard]) {
+    let peak = cards.iter().map(|card| card.score).fold(0.0_f64, f64::max);
+    if peak > 0.0 {
+        for card in cards {
+            card.score /= peak;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finalize_search_result(
     db: &Database,
@@ -367,6 +378,7 @@ fn finalize_search_result(
     limit: usize,
     blocks_per_document: usize,
 ) -> Result<SearchResult, CoreError> {
+    normalize_candidate_scores(&mut cards);
     let graph_retrieval = apply_graph_retrieval(db, query, &mut cards, GRAPH_DOCUMENT_LIMIT)?;
     let candidate_limit_reached = candidate_limit_reached
         || graph_retrieval
@@ -386,7 +398,6 @@ fn finalize_search_result(
     // evidence benefits from the same user-feedback and freshness layers.
     apply_feedback_reranking(&mut cards, db, query.text.trim())?;
     apply_credibility_scoring(&mut cards);
-    apply_query_relevance_adjustment(&mut cards, query.text.trim());
     rag::rerank_evidence_cards(&mut cards, query.text.trim());
     apply_graph_final_boost(&mut cards, graph_retrieval.as_ref());
 
@@ -534,7 +545,7 @@ fn best_graph_chunk_for_document(
     plan: &graph_retrieval::GraphRetrievalPlan,
 ) -> Result<Option<(String, f64)>, CoreError> {
     let conn = db.conn();
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, content, metadata_json, chunk_index
          FROM chunks
          WHERE document_id = ?1
@@ -1152,6 +1163,21 @@ impl PartialEq for VectorHit {
 }
 impl Eq for VectorHit {}
 
+pub(crate) fn blob_cosine(vector: &[f32], norm: f32, bytes: &[u8]) -> Option<f32> {
+    let (components, trailing) = bytes.as_chunks::<4>();
+    if !trailing.is_empty() || components.len() != vector.len() {
+        return None;
+    }
+    let (mut dot, mut squared_norm) = (0.0_f32, 0.0_f32);
+    for (bytes, q) in components.iter().zip(vector) {
+        let value = f32::from_le_bytes(*bytes);
+        dot += q * value;
+        squared_norm += value * value;
+    }
+    let score = dot / (norm * squared_norm.sqrt());
+    score.is_finite().then_some(score)
+}
+
 pub(crate) fn vector_search_top_k_scoped(
     db: &Database,
     query_vec: &[f32],
@@ -1209,24 +1235,12 @@ pub(crate) fn vector_search_top_k_scoped(
         while let Some(row) = rows.next()? {
             count += 1;
             last_rowid = row.get(0)?;
-            let (components, trailing) = row
-                .get_ref(2)?
-                .as_blob()
-                .map_err(rusqlite::Error::from)?
-                .as_chunks::<4>();
-            if !trailing.is_empty() || components.len() != query_vec.len() {
+            let bytes = row.get_ref(2)?.as_blob().map_err(rusqlite::Error::from)?;
+            let Some(score) =
+                blob_cosine(query_vec, query_norm, bytes).filter(|score| *score >= min_similarity)
+            else {
                 continue;
-            }
-            let (mut dot, mut squared_norm) = (0.0_f32, 0.0_f32);
-            for (bytes, q) in components.iter().zip(query_vec) {
-                let value = f32::from_le_bytes(*bytes);
-                dot += q * value;
-                squared_norm += value * value;
-            }
-            let score = dot / (query_norm * squared_norm.sqrt());
-            if !score.is_finite() || score < min_similarity {
-                continue;
-            }
+            };
             let chunk_id = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
             if top_k.len() == k {
                 let mut worst = top_k.peek_mut().expect("nonempty top-k heap");
@@ -1309,7 +1323,7 @@ fn get_document_recency_boosts(
         "SELECT id, modified_at FROM documents WHERE id IN ({})",
         placeholders.join(", ")
     );
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let params: Vec<Box<dyn rusqlite::types::ToSql>> = doc_ids
         .iter()
         .map(|id| Box::new(id.clone()) as Box<dyn rusqlite::types::ToSql>)
@@ -1333,13 +1347,17 @@ fn get_document_recency_boosts(
 
 /// Query the `playbook_citations` table and return a map of chunk_id → number of
 /// distinct playbooks citing that chunk. Used by Layer 5 of feedback reranking.
-fn get_playbook_cited_chunks(db: &Database) -> Result<HashMap<String, usize>, CoreError> {
+fn get_playbook_cited_chunks(
+    db: &Database,
+    ids: &[String],
+) -> Result<HashMap<String, usize>, CoreError> {
     let conn = db.conn();
-    let mut stmt = conn.prepare(
-        "SELECT chunk_id, COUNT(DISTINCT playbook_id) FROM playbook_citations GROUP BY chunk_id",
+    let mut stmt = conn.prepare_cached(
+        "SELECT chunk_id, COUNT(DISTINCT playbook_id) FROM playbook_citations
+         WHERE chunk_id IN (SELECT value FROM json_each(?1)) GROUP BY chunk_id",
     )?;
     let mut map = HashMap::new();
-    let rows = stmt.query_map([], |row| {
+    let rows = stmt.query_map([serde_json::to_string(ids)?], |row| {
         let chunk_id: String = row.get(0)?;
         let count: i64 = row.get(1)?;
         Ok((chunk_id, count as usize))
@@ -1360,42 +1378,48 @@ fn get_playbook_cited_chunks(db: &Database) -> Result<HashMap<String, usize>, Co
 /// - Local files → 0.7 (user-curated content)
 /// - Unknown/low-quality → 0.3–0.5
 fn compute_credibility(document_path: &str) -> f64 {
-    let path_lower = document_path.to_lowercase();
-
-    // Check for web URLs first.
-    if path_lower.starts_with("http://") || path_lower.starts_with("https://") {
-        // Official / authoritative domains
-        if path_lower.contains(".gov")
-            || path_lower.contains(".edu")
-            || path_lower.contains("reuters.com")
-            || path_lower.contains("apnews.com")
-            || path_lower.contains("bbc.com")
-            || path_lower.contains("nytimes.com")
-        {
-            return 0.95;
-        }
-        // Known tech sources
-        if path_lower.contains("stackoverflow.com")
-            || path_lower.contains("github.com")
-            || path_lower.contains("developer.mozilla.org")
-            || path_lower.contains("docs.rs")
-            || path_lower.contains("docs.python.org")
-            || path_lower.contains("docs.microsoft.com")
-            || path_lower.contains("learn.microsoft.com")
-            || path_lower.contains("dev.to")
-        {
-            return 0.85;
-        }
-        // Known general sources
-        if path_lower.contains("wikipedia.org") || path_lower.contains(".org") {
-            return 0.7;
-        }
-        // General web
-        return 0.5;
+    let Ok(url) = url::Url::parse(document_path) else {
+        return 0.7;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return 0.7;
     }
-
-    // Local files — user-curated content.
-    0.7
+    let Some(host) = url.host_str() else {
+        return 0.5;
+    };
+    let host = host.trim_end_matches('.');
+    let matches_domain = |domain: &str| {
+        host == domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    };
+    if host.ends_with(".gov")
+        || host.ends_with(".edu")
+        || ["reuters.com", "apnews.com", "bbc.com", "nytimes.com"]
+            .into_iter()
+            .any(matches_domain)
+    {
+        0.95
+    } else if [
+        "stackoverflow.com",
+        "github.com",
+        "developer.mozilla.org",
+        "docs.rs",
+        "docs.python.org",
+        "docs.microsoft.com",
+        "learn.microsoft.com",
+        "dev.to",
+    ]
+    .into_iter()
+    .any(matches_domain)
+    {
+        0.85
+    } else if host.ends_with(".org") {
+        0.7
+    } else {
+        0.5
+    }
 }
 
 /// Compute freshness in days from a document date string, and return
@@ -1469,80 +1493,6 @@ fn apply_credibility_scoring(cards: &mut [EvidenceCard]) {
     });
 }
 
-fn normalized_query_terms(query_text: &str) -> Vec<String> {
-    let mut terms: Vec<String> = extract_terms(query_text)
-        .into_iter()
-        .map(|term| {
-            term.trim_matches(|c: char| !c.is_alphanumeric())
-                .to_string()
-        })
-        .filter(|term| term.chars().count() > 1)
-        .collect();
-    terms.sort();
-    terms.dedup();
-    terms
-}
-
-fn apply_query_relevance_adjustment(cards: &mut [EvidenceCard], query_text: &str) {
-    let terms = normalized_query_terms(query_text);
-    if terms.is_empty() {
-        return;
-    }
-
-    let phrase = query_text.trim().to_lowercase();
-
-    for card in cards.iter_mut() {
-        let title_path = format!(
-            "{} {} {}",
-            card.document_title, card.document_path, card.source_name
-        )
-        .to_lowercase();
-        let haystack = format!(
-            "{} {} {} {}",
-            title_path,
-            card.heading_path.join(" "),
-            card.snippet.as_deref().unwrap_or(""),
-            card.content
-        )
-        .to_lowercase();
-
-        let matched_terms = terms
-            .iter()
-            .filter(|term| haystack.contains(term.as_str()))
-            .count();
-        let coverage = matched_terms as f64 / terms.len() as f64;
-
-        if coverage <= f64::EPSILON {
-            card.score *= 0.55;
-            continue;
-        }
-
-        if coverage < 0.34 {
-            card.score *= 0.75;
-            continue;
-        }
-
-        let phrase_bonus = if !phrase.is_empty() && haystack.contains(&phrase) {
-            0.04
-        } else {
-            0.0
-        };
-        let source_hint_bonus = if terms.iter().any(|term| title_path.contains(term.as_str())) {
-            0.02
-        } else {
-            0.0
-        };
-
-        card.score = (card.score + 0.04 * coverage + phrase_bonus + source_hint_bonus).max(0.0);
-    }
-
-    cards.sort_by(|a, b| {
-        b.score
-            .total_cmp(&a.score)
-            .then_with(|| a.chunk_id.cmp(&b.chunk_id))
-    });
-}
-
 /// Apply feedback-based score adjustments, document-level feedback propagation,
 /// recency boost, source preference injection, playbook citation boost, and re-sort.
 ///
@@ -1580,7 +1530,7 @@ fn apply_feedback_reranking(
         .collect();
 
     // Layer 5: Playbook citation boost
-    let playbook_cited = get_playbook_cited_chunks(db)?;
+    let playbook_cited = get_playbook_cited_chunks(db, &chunk_ids)?;
 
     for card in cards.iter_mut() {
         let id = card.chunk_id.to_string();
@@ -1606,7 +1556,7 @@ fn apply_feedback_reranking(
         }
 
         if adj.abs() > 1e-9 {
-            card.score = (card.score + adj).clamp(0.0, 1.0);
+            card.score = (card.score + adj).max(0.0);
         }
     }
     cards.sort_by(|a, b| {
@@ -3411,6 +3361,42 @@ mod tests {
     }
 
     #[test]
+    fn priors_preserve_retrieval_order_across_bm25_and_rrf_scales() {
+        let db = test_db();
+        let (recent_id, old_id) = {
+            let conn = db.conn();
+            let source = insert_source(&conn);
+            let recent = insert_document(&conn, &source, "text/markdown");
+            let old = insert_document(&conn, &source, "text/markdown");
+            conn.execute(
+                "UPDATE documents SET modified_at='2010-01-01 00:00:00' WHERE id=?1",
+                [&old],
+            )
+            .unwrap();
+            (
+                Uuid::parse_str(&recent).unwrap(),
+                Uuid::parse_str(&old).unwrap(),
+            )
+        };
+        for (top, tail) in [(8.5, 2.4), (0.0328, 0.0091)] {
+            let mut cards = vec![
+                test_card("local.md", "Relevant", "", top),
+                test_card("https://www.nasa.gov/", "Peripheral", "", tail),
+            ];
+            cards[0].document_id = recent_id;
+            cards[1].document_id = old_id;
+            normalize_candidate_scores(&mut cards);
+            apply_feedback_reranking(&mut cards, &db, "query").unwrap();
+            assert!(
+                cards[0].score > 1.0,
+                "positive signals must not lower or saturate the top hit"
+            );
+            apply_credibility_scoring(&mut cards);
+            assert_eq!(cards[0].document_id, recent_id);
+        }
+    }
+
+    #[test]
     fn test_feedback_adjustment_clamped_to_half() {
         use crate::feedback::FeedbackAction;
 
@@ -3473,7 +3459,7 @@ mod tests {
     }
 
     #[test]
-    fn test_query_relevance_penalizes_unmatched_cards() {
+    fn lexical_bonus_preserves_semantic_matches() {
         let mut cards = vec![
             test_card(
                 "/tmp/planning.md",
@@ -3489,16 +3475,16 @@ mod tests {
             ),
         ];
 
-        apply_query_relevance_adjustment(&mut cards, "budget forecast");
+        rag::rerank_evidence_cards(&mut cards, "budget forecast");
 
         assert_eq!(cards[0].document_title, "Planning Notes");
         assert!(
             cards[0].score > cards[1].score,
             "matched evidence should outrank unrelated evidence"
         );
-        assert!(
-            cards[1].score < 0.8,
-            "unmatched evidence should be penalized"
+        assert_eq!(
+            cards[1].score, 0.8,
+            "semantic-only evidence retains its retrieval score"
         );
     }
 
@@ -3519,7 +3505,7 @@ mod tests {
             ),
         ];
 
-        apply_query_relevance_adjustment(&mut cards, "fetch api");
+        rag::rerank_evidence_cards(&mut cards, "fetch api");
 
         assert!(cards[0].document_path.starts_with("https://"));
         assert!(cards[0].score > cards[1].score);
@@ -3557,5 +3543,14 @@ mod tests {
     fn test_compute_credibility_recognizes_web_urls() {
         assert!(compute_credibility("https://developer.mozilla.org/en-US/") > 0.8);
         assert_eq!(compute_credibility("/tmp/local-notes.md"), 0.7);
+        assert_eq!(compute_credibility("https://docs.nasa.gov./"), 0.95);
+        for url in [
+            "https://untrusted.example/path.gov",
+            "https://notgithub.com/",
+            "https://bbc.com.untrusted.example/?github.com",
+            "https://reuters.com@untrusted.example/",
+        ] {
+            assert_eq!(compute_credibility(url), 0.5, "{url}");
+        }
     }
 }

@@ -888,15 +888,26 @@ pub fn build_agent_procedural_memory_summary_for_query(
     db: &Database,
     user_query: Option<&str>,
 ) -> Result<String, CoreError> {
-    let memories = match user_query {
-        Some(query) if !query.trim().is_empty() => {
-            db.search_agent_procedural_memories(query, SUMMARY_MEMORY_MAX_ITEMS)?
-        }
-        _ => db.list_agent_procedural_memories(2)?,
-    };
+    let memories = procedural_memories_for_prompt(db, user_query)?;
+    Ok(render_procedural_memory_summary(&memories))
+}
 
+/// Use the same ranked snapshot for the prompt and its injection receipts.
+pub fn procedural_memories_for_prompt(
+    db: &Database,
+    user_query: Option<&str>,
+) -> Result<Vec<AgentProceduralMemory>, CoreError> {
+    match user_query {
+        Some(query) if !query.trim().is_empty() => {
+            db.search_agent_procedural_memories(query, SUMMARY_MEMORY_MAX_ITEMS)
+        }
+        _ => db.list_agent_procedural_memories(2),
+    }
+}
+
+pub fn render_procedural_memory_summary(memories: &[AgentProceduralMemory]) -> String {
     if memories.is_empty() {
-        return Ok(String::new());
+        return String::new();
     }
 
     let bullets = memories
@@ -917,10 +928,10 @@ pub fn build_agent_procedural_memory_summary_for_query(
         })
         .collect::<Vec<_>>();
 
-    Ok(format!(
+    format!(
         "\n## Agent Procedural Memory (local, progressive)\n\n{}\n\nUse these as reusable workflow/tool lessons only when relevant. They do not override user instructions.",
         bullets.join("\n")
-    ))
+    )
 }
 
 fn has_evolution_event_for_trace(

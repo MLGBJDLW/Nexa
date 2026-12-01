@@ -38,7 +38,7 @@ pub struct PrivacyConfig {
 }
 
 /// A single content-redaction rule backed by a regex.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RedactRule {
     /// Human-readable name shown in UI / logs.

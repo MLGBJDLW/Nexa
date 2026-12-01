@@ -125,6 +125,7 @@ fn run_multi_query_search(
         }
     }
 
+    search::normalize_candidate_scores(&mut cards);
     rag::rerank_evidence_cards(&mut cards, &queries.join(" "));
     let ranking = Some(crate::knowledge_services::rerank(
         db,

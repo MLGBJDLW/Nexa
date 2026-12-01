@@ -4,6 +4,10 @@
 //! these dedicated threads instead of blocking Tokio workers on the global
 //! connection mutex.
 
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{
@@ -17,7 +21,7 @@ use crate::error::CoreError;
 type DatabaseJob = Box<dyn FnOnce(&Database) + Send + 'static>;
 
 enum Admission {
-    Immediate,
+    Burst,
     Wait,
 }
 
@@ -36,7 +40,8 @@ pub struct DatabaseExecution<T> {
 #[derive(Clone)]
 pub struct DatabaseExecutor {
     reader_database: Database,
-    reader: Sender<DatabaseJob>,
+    readers: Vec<Sender<DatabaseJob>>,
+    next_reader: Arc<AtomicUsize>,
     writer: Sender<DatabaseJob>,
     control_reader: Sender<DatabaseJob>,
     control_writer: Sender<DatabaseJob>,
@@ -56,11 +61,28 @@ impl DatabaseExecutor {
         // admission prevents UI settings/history traffic from rejecting run
         // ledger commits or checkpoints before they reach that connection.
         let control_writer = spawn_lane("nexa-db-control-writer", database.clone(), 16)?;
-        let reader = spawn_lane("nexa-db-reader", reader_database.clone(), capacity)?;
+        let count = if database.db_path().is_some() {
+            std::thread::available_parallelism()
+                .map_or(2, |n| n.get())
+                .clamp(2, 4)
+                .min(capacity)
+        } else {
+            1
+        };
+        let mut readers = Vec::with_capacity(count);
+        for index in 0..count {
+            let slots = capacity / count + usize::from(index < capacity % count);
+            readers.push(spawn_lane(
+                "nexa-db-reader",
+                database.read_only_lane()?,
+                slots,
+            )?);
+        }
         let writer = spawn_lane("nexa-db-writer", database, capacity)?;
         Ok(Self {
             reader_database,
-            reader,
+            readers,
+            next_reader: Arc::default(),
             writer,
             control_reader,
             control_writer,
@@ -78,7 +100,13 @@ impl DatabaseExecutor {
         T: Send + 'static,
         F: FnOnce(&Database) -> Result<T, CoreError> + Send + 'static,
     {
-        execute(&self.reader, "reader", Admission::Immediate, operation).await
+        let count = self.readers.len();
+        let start = self.next_reader.fetch_add(1, Ordering::Relaxed) % count;
+        let reader = (0..count)
+            .map(|i| &self.readers[(start + i) % count])
+            .min_by_key(|lane| (lane.capacity() == 0, lane.max_capacity() - lane.capacity()))
+            .expect("a database executor has readers");
+        execute(reader, "reader", Admission::Burst, operation).await
     }
 
     pub async fn write<T, F>(&self, operation: F) -> Result<DatabaseExecution<T>, CoreError>
@@ -86,7 +114,7 @@ impl DatabaseExecutor {
         T: Send + 'static,
         F: FnOnce(&Database) -> Result<T, CoreError> + Send + 'static,
     {
-        execute(&self.writer, "writer", Admission::Immediate, operation).await
+        execute(&self.writer, "writer", Admission::Burst, operation).await
     }
 
     pub async fn read_control<T, F>(&self, operation: F) -> Result<DatabaseExecution<T>, CoreError>
@@ -160,7 +188,19 @@ where
     // The queue stays bounded and waiting yields to async cancellation. Once
     // admitted, writes still finish even if their caller stops awaiting them.
     let admitted = match admission {
-        Admission::Immediate => lane.try_send(job),
+        Admission::Burst => match lane.try_send(job) {
+            Err(TrySendError::Full(job)) => {
+                match tokio::time::timeout(Duration::from_millis(75), lane.reserve()).await {
+                    Ok(Ok(slot)) => {
+                        slot.send(job);
+                        Ok(())
+                    }
+                    Ok(Err(_)) => Err(TrySendError::Closed(job)),
+                    Err(_) => Err(TrySendError::Full(job)),
+                }
+            }
+            result => result,
+        },
         Admission::Wait => lane
             .send(job)
             .await
@@ -169,9 +209,13 @@ where
     match admitted {
         Ok(()) => {}
         Err(TrySendError::Full(_)) => {
-            return Err(CoreError::InvalidInput(format!(
-                "Database {lane_name} queue is full; retry after current work completes"
-            )))
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                Some(format!(
+                    "Database {lane_name} queue is full; retry after current work completes"
+                )),
+            )
+            .into())
         }
         Err(TrySendError::Closed(_)) => {
             return Err(CoreError::Internal(format!(
@@ -277,15 +321,15 @@ mod tests {
     #[tokio::test]
     async fn full_application_lanes_still_reject_excess_work() {
         let executor = DatabaseExecutor::new(Database::open_memory().unwrap(), 1).unwrap();
-        let read_release = fill_lane(&executor.reader).await;
+        let read_release = fill_lane(&executor.readers[0]).await;
         let write_release = fill_lane(&executor.writer).await;
         assert!(matches!(
             executor.read(|_| Ok(())).await,
-            Err(CoreError::InvalidInput(_))
+            Err(CoreError::Database(e)) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
         ));
         assert!(matches!(
             executor.write(|_| Ok(())).await,
-            Err(CoreError::InvalidInput(_))
+            Err(CoreError::Database(e)) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
         ));
         read_release.send(()).unwrap();
         write_release.send(()).unwrap();
@@ -300,7 +344,7 @@ mod tests {
         )
         .unwrap();
         let mut releases = Vec::new();
-        for lane in [&executor.reader, &executor.writer] {
+        for lane in [&executor.readers[0], &executor.writer] {
             let (entered_tx, entered_rx) = oneshot::channel();
             let (release_tx, release_rx) = std::sync::mpsc::channel();
             lane.try_send(Box::new(move |_| {
@@ -336,6 +380,38 @@ mod tests {
                 .is_ok(),
             "checkpoint was rejected by a full application queue"
         );
+    }
+
+    #[tokio::test]
+    async fn file_readers_can_serve_an_independent_query_while_a_read_holds_its_connection() {
+        let directory = tempfile::tempdir().unwrap();
+        let executor = DatabaseExecutor::new(
+            Database::new(directory.path().join("parallel.db")).unwrap(),
+            4,
+        )
+        .unwrap();
+        let (entered, waiting) = oneshot::channel();
+        let (release, hold) = std::sync::mpsc::channel();
+        let first = executor.clone();
+        let blocked = tokio::spawn(async move {
+            first
+                .read(move |db| {
+                    let _guard = db.conn();
+                    let _ = entered.send(());
+                    let _ = hold.recv_timeout(Duration::from_secs(3));
+                    Ok(())
+                })
+                .await
+        });
+        waiting.await.unwrap();
+        let second = tokio::time::timeout(
+            Duration::from_millis(500),
+            executor.read(Database::get_conversation_stats),
+        )
+        .await;
+        let _ = release.send(());
+        blocked.await.unwrap().unwrap();
+        second.expect("independent WAL readers").unwrap();
     }
 
     #[tokio::test]

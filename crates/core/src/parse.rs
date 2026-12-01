@@ -177,7 +177,7 @@ pub struct ParsedChunk {
 
 /// Default max chunk size (chars) — used as a fallback/cap when no
 /// model-specific value is provided.
-const DEFAULT_MAX_CHUNK_CHARS: usize = 2000;
+pub(crate) const DEFAULT_MAX_CHUNK_CHARS: usize = 2000;
 
 /// Compute overlap chars proportional to max chunk size (~10%).
 fn overlap_chars_for(max_chunk_chars: usize) -> usize {
@@ -296,7 +296,7 @@ fn parse_file_inner(
     llm_provider_type: Option<crate::llm::ProviderType>,
     #[allow(unused_variables)] progress_callback: Option<&dyn Fn(f32)>,
     max_chunk_chars: Option<usize>,
-    #[cfg_attr(not(feature = "video"), allow(unused_variables))] known_content_hash: Option<&str>,
+    known_content_hash: Option<&str>,
 ) -> Result<ParsedDocument, CoreError> {
     let max_chars = max_chunk_chars.unwrap_or(DEFAULT_MAX_CHUNK_CHARS);
     let mime_type = detect_mime_type(path);
@@ -367,31 +367,6 @@ fn parse_file_inner(
             known_content_hash,
         );
     }
-    #[cfg(not(feature = "video"))]
-    if mime_type.starts_with("audio/") {
-        tracing::debug!(
-            "Skipping audio file (video feature not enabled): {}",
-            path.display()
-        );
-        let raw_bytes = std::fs::read(path)?;
-        let file_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let content_hash = blake3::hash(&raw_bytes).to_hex().to_string();
-        return Ok(ParsedDocument {
-            file_path: path.to_string_lossy().to_string(),
-            file_name: file_name.clone(),
-            title: file_name,
-            mime_type,
-            file_size: raw_bytes.len() as i64,
-            content_hash,
-            chunks: vec![],
-            visual_artifacts: Vec::new(),
-            metadata: HashMap::new(),
-        });
-    }
-
     // Video files — transcribe via Whisper + optional frame OCR.
     #[cfg(feature = "video")]
     if mime_type.starts_with("video/") {
@@ -412,32 +387,23 @@ fn parse_file_inner(
         );
     }
     #[cfg(not(feature = "video"))]
-    if mime_type.starts_with("video/") {
-        tracing::debug!(
-            "Skipping video file (video feature not enabled): {}",
-            path.display()
-        );
-        let raw_bytes = std::fs::read(path)?;
-        let file_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let content_hash = blake3::hash(&raw_bytes).to_hex().to_string();
-        return Ok(ParsedDocument {
-            file_path: path.to_string_lossy().to_string(),
-            file_name: file_name.clone(),
-            title: file_name,
-            mime_type,
-            file_size: raw_bytes.len() as i64,
-            content_hash,
-            chunks: vec![],
-            visual_artifacts: Vec::new(),
-            metadata: HashMap::new(),
-        });
+    if mime_type.starts_with("video/") || mime_type.starts_with("audio/") {
+        return parse_media_stub(path, &mime_type, known_content_hash);
     }
 
     let raw = std::fs::read(path)?;
-    let content = decode_text_bytes(&raw, path)?;
+    let hash = blake3::hash(&raw).to_hex().to_string();
+    parse_text_snapshot(path, mime_type, &raw, hash, max_chars)
+}
+
+pub(crate) fn parse_text_snapshot(
+    path: &Path,
+    mime_type: String,
+    raw: &[u8],
+    content_hash: String,
+    max_chars: usize,
+) -> Result<ParsedDocument, CoreError> {
+    let content = decode_text_bytes(raw, path)?;
 
     let file_path = path.to_string_lossy().to_string();
     let file_name = path
@@ -445,9 +411,6 @@ fn parse_file_inner(
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
     let file_size = raw.len() as i64;
-    // Content hash is computed on the raw file content, not the chunked content,
-    // so chunk overlap does not affect change detection.
-    let content_hash = blake3::hash(&raw).to_hex().to_string();
 
     // Extract filesystem timestamps as baseline metadata.
     let mut doc_metadata = extract_fs_metadata(path);
@@ -503,7 +466,6 @@ fn parse_file_inner(
     })
 }
 
-#[cfg(feature = "video")]
 fn parse_media_stub(
     path: &Path,
     mime_type: &str,

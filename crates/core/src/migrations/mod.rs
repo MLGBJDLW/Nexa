@@ -2610,7 +2610,9 @@ Every answer that uses knowledge base search results.
                 a.prompt, a.trigger_json, a.trigger_kind, a.source_scope_json,
                 a.approval_policy_json, c.config_json
          FROM workflow_automations a
-         JOIN workflow_automation_schedule_configs c ON c.automation_id = a.id;
+         JOIN workflow_automation_schedule_configs c ON c.automation_id = a.id
+         WHERE NOT EXISTS (SELECT 1 FROM workflow_automation_definition_revisions d
+                           WHERE d.automation_id = a.id AND d.revision = c.revision);
          INSERT OR IGNORE INTO workflow_automation_occurrence_approvals
              (occurrence_id, state)
          SELECT o.id,
@@ -2620,11 +2622,15 @@ Every answer that uses knowledge base search results.
                     ELSE 'not_required'
                 END
          FROM workflow_automation_occurrences o
-         JOIN workflow_automations a ON a.id = o.automation_id;
+         JOIN workflow_automations a ON a.id = o.automation_id
+         WHERE NOT EXISTS (SELECT 1 FROM workflow_automation_occurrence_approvals p
+                           WHERE p.occurrence_id = o.id);
          INSERT OR IGNORE INTO workflow_automation_occurrence_origins
              (occurrence_id, origin, resume_next_run_at)
          SELECT id, 'schedule', NULL
-         FROM workflow_automation_occurrences;
+         FROM workflow_automation_occurrences o
+         WHERE NOT EXISTS (SELECT 1 FROM workflow_automation_occurrence_origins g
+                           WHERE g.occurrence_id = o.id);
          UPDATE workflow_automation_runs
          SET status = CASE
              WHEN status IN ('ready', 'draft') THEN 'draft'
@@ -2635,7 +2641,8 @@ Every answer that uses knowledge base search results.
              WHEN status IN ('canceled', 'cancelled') THEN 'cancelled'
              WHEN status IN ('timeout', 'timed_out') THEN 'timed_out'
              ELSE status
-         END;
+         END WHERE status IN ('ready', 'pending', 'initializing', 'in_progress',
+                               'cached', 'done', 'error', 'canceled', 'timeout');
          UPDATE workflow_automation_occurrences
          SET status = CASE
              WHEN status IN ('pending', 'queued') THEN 'queued'
@@ -2645,7 +2652,8 @@ Every answer that uses knowledge base search results.
              WHEN status IN ('canceled', 'cancelled') THEN 'cancelled'
              WHEN status IN ('timeout', 'timed_out') THEN 'timed_out'
              ELSE status
-         END;
+         END WHERE status IN ('pending', 'initializing', 'in_progress',
+                               'cached', 'done', 'error', 'canceled', 'timeout');
          UPDATE workflow_automation_occurrences
          SET status = 'cancelled',
              last_error = 'missing_definition_snapshot_migration',
@@ -2913,6 +2921,7 @@ Every answer that uses knowledge base search results.
     ("v166_portable_workspace", include_str!("v166_portable_workspace.sql")),
     ("v167_private_pocket_originals", include_str!("v167_private_pocket_originals.sql")),
     ("v168_project_packed_trace_flags", "DROP TRIGGER conversation_turns_display_trace_flags_insert; DROP TRIGGER conversation_turns_display_trace_flags_update; DROP VIEW timeline_turn_trace_flags;"),
+    ("v169_search_scan_indexes", "ALTER TABLE documents ADD COLUMN scan_file_identity TEXT; CREATE INDEX IF NOT EXISTS idx_playbook_citations_chunk ON playbook_citations(chunk_id, playbook_id);"),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.
@@ -3130,10 +3139,26 @@ pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
     crate::snapshot_store::register(conn)?;
     ensure_migrations_table(conn)?;
 
-    let migration_count: i64 =
-        conn.query_row("SELECT COUNT(*) FROM _migrations", [], |row| row.get(0))?;
+    let markers = || -> rusqlite::Result<std::collections::HashSet<String>> {
+        conn.prepare("SELECT name FROM _migrations")?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    };
+    let mut applied = markers()?;
+    // A new database has no live clients or history to backfill. Commit the
+    // consolidated baseline and its legacy DDL together rather than flushing
+    // hundreds of intermediate schemas. Recheck after taking the writer lock.
+    let mut bootstrap = None;
+    if applied.is_empty() {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        applied = markers()?;
+        if applied.is_empty() {
+            bootstrap = Some(tx);
+        }
+    }
 
-    if migration_count == 0 {
+    if applied.is_empty() {
         // Fresh install: apply consolidated schema.
         tracing::info!("Fresh install detected – applying consolidated schema…");
         conn.execute_batch(V_INITIAL_CONSOLIDATED)?;
@@ -3143,27 +3168,38 @@ pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
     } else {
         // Existing DB: ensure all consolidated names are recorded.
         for name in MIGRATION_NAMES {
-            let already_applied: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM _migrations WHERE name = ?1)",
-                [name],
-                |row| row.get(0),
-            )?;
-            if !already_applied {
+            if !applied.contains(*name) {
                 tracing::warn!(
                     "Migration '{name}' not in _migrations table but DB exists; marking as applied."
                 );
-                conn.execute("INSERT INTO _migrations (name) VALUES (?1)", [name])?;
+                conn.execute(
+                    "INSERT OR IGNORE INTO _migrations (name) VALUES (?1)",
+                    [name],
+                )?;
             }
         }
     }
 
     // Apply any future incremental migrations.
     for (name, sql) in FUTURE_MIGRATIONS {
-        let already_applied: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM _migrations WHERE name = ?1)",
-            [name],
-            |row| row.get(0),
-        )?;
+        let migration_number = name
+            .strip_prefix('v')
+            .and_then(|rest| rest.split('_').next())
+            .and_then(|number| number.parse::<u32>().ok());
+        if migration_number.is_some_and(|number| number >= 141) {
+            if let Some(tx) = bootstrap.take() {
+                tx.commit()?;
+            }
+        }
+        // Markers are append-only. Recheck missing entries on upgrades in case
+        // another opener has committed the migration since the initial read.
+        let already_applied = applied.contains(*name)
+            || (bootstrap.is_none()
+                && conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM _migrations WHERE name = ?1)",
+                    [name],
+                    |row| row.get(0),
+                )?);
 
         if *name == DURABLE_WORKFLOW_SCHEDULES_MIGRATION {
             ensure_durable_workflow_schedule_schema(conn)?;
@@ -3210,10 +3246,6 @@ pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
         }
 
         tracing::info!("Applying migration '{name}'…");
-        let migration_number = name
-            .strip_prefix('v')
-            .and_then(|rest| rest.split('_').next())
-            .and_then(|number| number.parse::<u32>().ok());
         if migration_number.is_some_and(|number| number >= 141) {
             if *name == "v153_endpoint_model_definitions" {
                 // SQLite table rebuilds require FK checks off outside the
@@ -3223,7 +3255,9 @@ pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
                     conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
                 conn.pragma_update(None, "foreign_keys", false)?;
                 let result = (|| -> Result<(), CoreError> {
-                    let transaction = conn.unchecked_transaction()?;
+                    let Some(transaction) = start_missing_migration(conn, name)? else {
+                        return Ok(());
+                    };
                     transaction.execute_batch(sql)?;
                     let violations: i64 = transaction.query_row(
                         "SELECT COUNT(*) FROM pragma_foreign_key_check('model_targets')",
@@ -3245,10 +3279,12 @@ pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
             }
             // New schema changes and their markers commit together. An interrupted
             // FTS rebuild must leave the previous index usable on the next start.
-            let transaction = conn.unchecked_transaction()?;
+            let Some(transaction) = start_missing_migration(conn, name)? else {
+                continue;
+            };
             transaction.execute_batch(sql)?;
             if *name == "v148_chat_privacy" {
-                crate::privacy::chat_store::install(&transaction, migration_count != 0)?;
+                crate::privacy::chat_store::install(&transaction, !applied.is_empty())?;
             }
             if *name == "v167_private_pocket_originals" {
                 crate::portable_workspace::review_legacy_pocket_rows(&transaction)?;
@@ -3256,7 +3292,7 @@ pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
             if *name == "v150_privacy_trace_identity" {
                 crate::privacy::chat_store::install_turn_trace_projection(
                     &transaction,
-                    migration_count != 0,
+                    !applied.is_empty(),
                 )?;
             }
             if *name == "v157_owned_snapshot_storage" {
@@ -3265,20 +3301,45 @@ pub fn run_migrations(conn: &Connection) -> Result<(), CoreError> {
             }
             if *name == "v168_project_packed_trace_flags" {
                 crate::privacy::chat_store::install_snapshot_projections(&transaction)?;
+                crate::privacy::chat_store::install_ledger_projection(&transaction)?;
             }
             transaction.execute("INSERT INTO _migrations (name) VALUES (?1)", [name])?;
             transaction.commit()?;
             continue;
         }
+        let upgrade = if bootstrap.is_none() {
+            let Some(transaction) = start_missing_migration(conn, name)? else {
+                continue;
+            };
+            Some(transaction)
+        } else {
+            None
+        };
         if let Err(err) = conn.execute_batch(sql) {
             if !is_idempotent_schema_error(&err) {
                 return Err(err.into());
             }
         }
         conn.execute("INSERT INTO _migrations (name) VALUES (?1)", [name])?;
+        if let Some(tx) = upgrade {
+            tx.commit()?;
+        }
     }
 
     Ok(())
+}
+
+fn start_missing_migration<'a>(
+    conn: &'a Connection,
+    name: &str,
+) -> Result<Option<rusqlite::Transaction<'a>>, CoreError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let already_applied: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM _migrations WHERE name=?1)",
+        [name],
+        |row| row.get(0),
+    )?;
+    Ok((!already_applied).then_some(tx))
 }
 
 /// Total number of all migration names (consolidated + future).
@@ -3853,6 +3914,13 @@ mod tests {
             )
             .unwrap();
         assert_eq!(alias_states, ("cancelled".into(), "cancelled".into()));
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER detect_run_rewrite BEFORE UPDATE OF status ON workflow_automation_runs
+             BEGIN SELECT RAISE(ABORT, 'healthy run rewritten'); END;
+             CREATE TEMP TRIGGER detect_occurrence_rewrite BEFORE UPDATE OF status ON workflow_automation_occurrences
+             BEGIN SELECT RAISE(ABORT, 'healthy occurrence rewritten'); END;",
+        ).unwrap();
+        run_migrations(&conn).expect("a normal reopen must not rewrite healthy workflow history");
         assert!(conn
             .execute(
                 "INSERT INTO workflow_automation_runs

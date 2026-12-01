@@ -1317,7 +1317,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             let mut desktop_turn_config =
                 build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
                     source_scope_override: scheduled_source_scope.as_deref(),
-                    db: &db,
+                    db: &db_executor.read_handle(),
                     conversation: &conv,
                     turn_id: &turn_id,
                     message: &message,
@@ -1400,6 +1400,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
 
             let session_dependencies =
                 build_desktop_agent_session_dependencies(DesktopAgentSessionDependencyRequest {
+                    app_cfg: &app_cfg,
                     phone_host: Arc::new(crate::phone_control::PairedPhoneHost(handle.clone())),
                     media_generation,
                     workspace: workspace.clone(),

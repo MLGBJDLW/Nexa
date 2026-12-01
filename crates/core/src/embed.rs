@@ -1382,9 +1382,8 @@ fn save_embedding_download(
     }
     file.as_file().sync_all()?;
     match file.persist_noclobber(dest) {
-        Ok(_) => (),
+        Ok(_) => {}
         Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists && dest.is_file() => {
-            ()
         }
         Err(error) => return Err(error.error.into()),
     }

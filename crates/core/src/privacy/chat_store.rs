@@ -130,7 +130,7 @@ fn ledger_assignments(row: &str) -> String {
         fields.collect::<Vec<_>>().join(",")
     );
     let safe = format!("nexa_chat_privacy_v1({POLICY},'json',{envelope},NULL)");
-    [
+    let projected_fields = [
         ("visible_content", "visibleContent"),
         ("provider_items_json", "providerItems"),
         ("replay_payload_json", "replayPayload"),
@@ -138,11 +138,14 @@ fn ledger_assignments(row: &str) -> String {
         ("capture_status", "captureStatus"),
         ("raw_response_digest", "rawResponseDigest"),
         ("privacy_fingerprint", "privacyFingerprint"),
-    ]
-    .iter()
-    .map(|(column, key)| format!("{column}=json_extract({safe},'$.{key}')"))
-    .collect::<Vec<_>>()
-    .join(",")
+    ];
+    let columns = projected_fields.map(|(column, _)| column).join(",");
+    let values = projected_fields
+        .map(|(_, key)| format!("json_extract(envelope.json,'$.{key}')"))
+        .join(",");
+    // Project the entire provider envelope once so each derived field observes
+    // the same privacy pass, even when it contains large native tool payloads.
+    format!("({columns})=(WITH envelope AS MATERIALIZED (SELECT {safe} AS json) SELECT {values} FROM envelope)")
 }
 
 fn install_trigger(
@@ -251,16 +254,11 @@ pub(crate) fn install_turn_trace_projection(
     Ok(())
 }
 
-pub(crate) fn install(conn: &Connection, is_upgrade: bool) -> Result<(), CoreError> {
-    // The UI/runtime treats an absent row as enabled defaults. Persist that
-    // same default before installing SQL guards; NULL must not disable them.
-    conn.execute(
-        "INSERT OR IGNORE INTO privacy_config(key,value) VALUES ('privacy_config',?1)",
-        [serde_json::to_string(&super::PrivacyConfig::default())?],
+pub(crate) fn install_ledger_projection(conn: &Connection) -> Result<(), CoreError> {
+    conn.execute_batch(
+        "DROP TRIGGER IF EXISTS privacy_chat_provider_ledger_INSERT;
+        DROP TRIGGER IF EXISTS privacy_chat_provider_ledger_UPDATE;",
     )?;
-    for projection in PROJECTIONS {
-        install_projection(conn, projection)?;
-    }
     for event in ["INSERT", "UPDATE"] {
         install_trigger(
             conn,
@@ -272,6 +270,20 @@ pub(crate) fn install(conn: &Connection, is_upgrade: bool) -> Result<(), CoreErr
             &ledger_assignments("NEW."),
         )?;
     }
+    Ok(())
+}
+
+pub(crate) fn install(conn: &Connection, is_upgrade: bool) -> Result<(), CoreError> {
+    // The UI/runtime treats an absent row as enabled defaults. Persist that
+    // same default before installing SQL guards; NULL must not disable them.
+    conn.execute(
+        "INSERT OR IGNORE INTO privacy_config(key,value) VALUES ('privacy_config',?1)",
+        [serde_json::to_string(&super::PrivacyConfig::default())?],
+    )?;
+    for projection in PROJECTIONS {
+        install_projection(conn, projection)?;
+    }
+    install_ledger_projection(conn)?;
     // Upgrade users whose policy is already enabled need the same backfill even
     // when they never open Settings or save that identical policy again.
     if is_upgrade && super::load_config_on(conn)?.enabled {

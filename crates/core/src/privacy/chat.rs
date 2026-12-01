@@ -2,7 +2,7 @@
 //! authored user messages are not source text. Opaque provider replay is revoked
 //! as a unit; rewriting a signed or encrypted payload would not be valid.
 
-use super::{builtin_redact_rules, redaction_fingerprint, PrivacyConfig};
+use super::{redaction_fingerprint, PrivacyConfig};
 use crate::error::CoreError;
 use crate::llm::provider_turn::{ProviderReplayPayload, ProviderTurnEnvelope};
 use crate::llm::reasoning_profile::ReasoningCaptureStatus;
@@ -22,18 +22,16 @@ struct Redactor {
 impl Redactor {
     fn new(config: &PrivacyConfig, revision: &str) -> Result<Self, CoreError> {
         let rules = if config.enabled {
-            builtin_redact_rules()
-                .into_iter()
-                .chain(config.redact_patterns.clone())
-                .map(|rule| {
-                    Ok((
-                        Regex::new(&rule.pattern).map_err(|error| {
-                            CoreError::InvalidInput(format!("Invalid privacy expression: {error}"))
-                        })?,
-                        rule.replacement,
-                    ))
-                })
-                .collect::<Result<Vec<_>, CoreError>>()?
+            let mut compiled = super::BUILTIN_REDACTORS.clone();
+            for rule in &config.redact_patterns {
+                compiled.push((
+                    Regex::new(&rule.pattern).map_err(|error| {
+                        CoreError::InvalidInput(format!("Invalid privacy expression: {error}"))
+                    })?,
+                    rule.replacement.clone(),
+                ));
+            }
+            compiled
         } else {
             Vec::new()
         };
@@ -405,7 +403,20 @@ pub(crate) fn redact_tool_output(
     if !config.enabled {
         return Ok(());
     }
-    let redactor = Redactor::new(config, "initial")?;
+    // Only the last rule set is retained. Do not hold the lock while projecting
+    // large tool payloads, and never substitute a stale policy on a compile error.
+    static COMPILED: Mutex<Option<(Vec<super::RedactRule>, Arc<Redactor>)>> = Mutex::new(None);
+    let redactor = {
+        let mut entry = COMPILED.lock().unwrap_or_else(|error| error.into_inner());
+        if entry
+            .as_ref()
+            .is_none_or(|(rules, _)| rules != &config.redact_patterns)
+        {
+            let compiled = Arc::new(Redactor::new(config, "initial")?);
+            *entry = Some((config.redact_patterns.clone(), compiled));
+        }
+        entry.as_ref().expect("active tool output rules").1.clone()
+    };
     *content = redactor.arguments(content);
     *context = redactor.arguments(context);
     if let Some(artifacts) = artifacts {
