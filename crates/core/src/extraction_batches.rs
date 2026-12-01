@@ -3,6 +3,61 @@ use crate::{db::Database, error::CoreError};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportRevision {
+    id: String,
+    revision: i64,
+    documents: std::collections::BTreeMap<String, String>,
+}
+
+pub fn publish_if_current(
+    db: &Database,
+    expected: &ExportRevision,
+    publish: impl FnOnce() -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    let mut conn = db.conn();
+    // Retain writer authority until the user-selected file has been atomically published.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let saved: Option<(String, String)> = tx
+        .query_row(
+            "SELECT source_id, state_json FROM extraction_batches WHERE id=?1 AND revision=?2",
+            params![expected.id, expected.revision],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (source, raw) = saved.ok_or_else(|| {
+        CoreError::Conflict("The extraction batch changed before export. Refresh it.".into())
+    })?;
+    let state: serde_json::Value = serde_json::from_str(&raw)?;
+    let docs = state["documents"]
+        .as_array()
+        .ok_or_else(|| CoreError::InvalidInput("Invalid extraction batch".into()))?;
+    if docs.len() != expected.documents.len() || docs.is_empty() {
+        return Err(CoreError::Conflict(
+            "Extraction membership changed before export".into(),
+        ));
+    }
+    for doc in docs {
+        let id = doc.as_str().unwrap_or_default();
+        let revision: Option<String> = tx
+            .query_row(
+                "SELECT index_revision FROM documents WHERE source_id=?1 AND id=?2",
+                params![source, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if revision.is_none() || revision.as_ref() != expected.documents.get(id) {
+            return Err(CoreError::Conflict(
+                "An extraction source changed or was removed before export".into(),
+            ));
+        }
+    }
+    publish()?;
+    tx.commit()?;
+    Ok(())
+}
+
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Batch {
@@ -174,9 +229,26 @@ mod tests {
         let db = Database::new(&path).unwrap();
         let mut resumed = list(&db, &source).unwrap().remove(0);
         assert_eq!(resumed.revision, saved.revision);
+        let published = std::cell::Cell::new(0);
+        let token = ExportRevision {
+            id: resumed.id.clone(),
+            revision: resumed.revision,
+            documents: [(id.clone(), document.revision)].into_iter().collect(),
+        };
+        publish_if_current(&db, &token, || {
+            published.set(published.get() + 1);
+            Ok(())
+        })
+        .unwrap();
         resumed.title = "Updated".into();
         assert_eq!(save(&db, resumed).unwrap().revision, 2);
         assert!(save(&db, saved).is_err());
+        assert!(publish_if_current(&db, &token, || {
+            published.set(published.get() + 1);
+            Ok(())
+        })
+        .is_err());
+        assert_eq!(published.get(), 1);
         assert!(super::document(&db, "different-source", &id).is_err());
         db.conn()
             .execute("DELETE FROM sources WHERE id=?1", [&source])

@@ -5,7 +5,7 @@
   "batchPeriod": "対象期間",
   "batchRole": "資料名",
   "batchFile": "予定ファイル名",
-  "batchHeader": "資料に含む文字列（任意）",
+  "batchHeader": "先頭行または表の先頭行のセルと完全一致（任意）",
   "batchAdd": "必要資料を追加",
   "batchInspect": "到着状況を確認",
   "batchChanged": "実行後に資料が変更されました",

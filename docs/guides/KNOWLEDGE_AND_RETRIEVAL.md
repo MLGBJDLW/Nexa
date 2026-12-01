@@ -161,7 +161,9 @@ unseen documents** shows up to three of those documents before processing
 the full batch.
 
 Extraction runs locally on the indexed text. Label/value pairs can use a colon,
-equals sign, tab or spaced pipe. Amounts can require an explicit unit. Dates
+equals sign, tab or spaced pipe. Amounts with a currency or unit require that
+unit in the field definition. An empty unit permits bare numbers only. Additional
+qualifiers such as “excluding tax” send a value to review. Dates
 accept year-first calendar dates. Yes/no fields accept explicit affirmative
 and negative labels. Ambiguous, conditional, missing and incompatible values
 are shown for review. A document with more than 256 blocks or 500,000 extracted
@@ -373,7 +375,7 @@ the [source tool contract](../reference/TOOLS.md#manage_source) before changing 
 
 In Search, open **Compare two pricing plans**. Enter fixed charges, rates and a plausible usage interval in the same currency and billing period. Nexa calculates the exact break-even volume. If opposite ends of the interval favor different plans, enter the usage measure to search for in the current sources. For a tiered tariff or a decision that depends on several quantities, compare the terms manually.
 
-In the desktop evidence reader, open **Rehearse this passage** on an original or archived excerpt. Choose a local model or API connection and generate three questions. Submit an answer to see the passage quote and feedback about evidence, scope and uncertainty. Edit the answer to try again, advance to the next question, or continue in chat with the citation and the existing voice controls. The selected connection receives the excerpt and the answers you submit.
+In the desktop evidence reader, open **Rehearse this passage** on an original or archived excerpt. To check a slide against a paper's sample or denominator, choose **Compare with another passage** and select the paper excerpt from a Collection. Choose a local model or API connection and generate three questions. A comparison round includes a question grounded in quotes from both excerpts. Submit an answer for feedback on evidence, scope and uncertainty. Edit it to try again, advance to the next question, or continue in chat with the citations and the existing voice controls. The selected connection receives the excerpts and the answers you submit.
 
 When drafting a project memory, open **Test this rule on previous tasks**. Choose up to three previous text requests from the project and include a case where the rule should have an exception. Each case uses two read-only calls to the same model. Vote for A, B or no preference to reveal which answer used the rule. Edit the proposal and rerun the comparison before saving it through the project memory form.
 

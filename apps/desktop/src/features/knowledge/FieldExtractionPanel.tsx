@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { NexaSelect } from '../../components/ui/overlay';
 import { Button } from '../../components/ui/Button';
 import { useTranslation, type TranslationKey } from '../../i18n';
@@ -60,6 +61,24 @@ export function FieldExtractionPanel({
   useEffect(() => {
     if (!open) return;
     let active = true;
+    function invalidate() {
+      if (!active) return;
+      setSource('');
+      setSources([]);
+      setLoad((n) => n + 1);
+    }
+    const listeners = [
+      listen('privacy:revoked', invalidate),
+      listen('knowledge:source-removed', invalidate),
+    ].map((item) => item.catch(() => () => {}));
+    return () => {
+      active = false;
+      for (const item of listeners) void item.then((stop) => stop()).catch(() => {});
+    };
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
     setError('');
     listSources()
       .then((list) => {
@@ -98,7 +117,11 @@ export function FieldExtractionPanel({
             </button>
           )}
           {source && (!allowed || allowed.split('|').includes(source)) && (
-            <Editor key={source} source={source} cards={cards.filter((c) => c.sourceId === source)} />
+            <Editor
+              key={source + ':' + load}
+              source={source}
+              cards={cards.filter((c) => c.sourceId === source)}
+            />
           )}
         </div>
       )}
@@ -169,7 +192,14 @@ function Editor({ source, cards }: { source: string; cards: EvidenceCard[] }) {
   }
   async function getDocs(ids: string[]) {
     const result: InputDocument[] = [];
-    for (const id of ids) result.push(await readDoc(source, id));
+    for (const id of ids) {
+      const current = await readDoc(source, id);
+      const previous = docs.find(
+        (doc) =>
+          doc.id === id && doc.revision === current.revision && doc.incomplete === current.incomplete,
+      );
+      result.push(previous ?? current);
+    }
     return result;
   }
   async function load(id: string) {
@@ -257,7 +287,16 @@ function Editor({ source, cards }: { source: string; cards: EvidenceCard[] }) {
       evidence: t('citation.evidence'),
       state: (s) => tr('State_' + s),
     });
-    await invoke('save_evidence_report', bytes, { headers: { 'x-nexa-format': 'xlsx' } });
+    await invoke('save_evidence_report', bytes, {
+      headers: {
+        'x-nexa-format': 'xlsx',
+        'x-nexa-extraction': JSON.stringify({
+          id: batch.id,
+          revision: batch.revision,
+          documents: Object.fromEntries(data.map((doc) => [doc.id, doc.revision])),
+        }),
+      },
+    });
   }
   function startReview(doc: InputDocument, f: Field, cell: Cell) {
     setReview({ doc, field: f, cell });

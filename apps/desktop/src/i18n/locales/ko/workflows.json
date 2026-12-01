@@ -5,7 +5,7 @@
   "batchPeriod": "기간",
   "batchRole": "자료 이름",
   "batchFile": "예상 파일 이름",
-  "batchHeader": "필수 문구(선택)",
+  "batchHeader": "첫 줄 또는 첫 행 셀의 정확한 내용(선택)",
   "batchAdd": "필수 자료 추가",
   "batchInspect": "자료 확인",
   "batchChanged": "실행 후 자료가 변경됨",

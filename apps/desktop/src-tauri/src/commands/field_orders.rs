@@ -68,6 +68,8 @@ pub enum FieldRequest {
         key_column: String,
         field_column: String,
         device_id: String,
+        #[serde(default)]
+        require_photo: bool,
         keys: Vec<String>,
     },
     List,
@@ -134,6 +136,7 @@ pub async fn field_workbook_cmd(
             key_column,
             field_column,
             device_id,
+            require_photo,
             keys,
         } => {
             let server = app.state::<crate::remote::RemoteState>().server()?;
@@ -170,6 +173,7 @@ pub async fn field_workbook_cmd(
                 key_column,
                 field_column,
                 keys,
+                require_photo,
             };
             orders::offer(&state.db, &device_id, &source, &packet).map_err(|e| e.to_string())?;
             server.publish(Some(&device_id), "workspace:offers", json!({}));

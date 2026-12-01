@@ -5,7 +5,7 @@
   "batchPeriod": "Période",
   "batchRole": "Nom de la pièce",
   "batchFile": "Nom de fichier attendu",
-  "batchHeader": "Texte requis (facultatif)",
+  "batchHeader": "Première ligne ou cellule de la première ligne exacte (facultatif)",
   "batchAdd": "Ajouter une pièce requise",
   "batchInspect": "Vérifier les pièces",
   "batchChanged": "Pièces modifiées depuis l’exécution",

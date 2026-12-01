@@ -14,10 +14,20 @@ export type FieldSummary = {
   fieldColumn: string;
   count: number;
 };
-export type FieldPacket = Omit<FieldSummary, 'count'> & { keys: string[] };
-export type FieldAnswer = { key: string; value: string; photo: string | null };
+export type FieldPacket = Omit<FieldSummary, 'count'> & { keys: string[];requirePhoto?:boolean };
+export type FieldAnswer = {
+  key: string;
+  value: string;
+  photo: string | null;
+  unresolved?: boolean;
+};
 type Review = {
-  answers: { key: string; value: string; hasPhoto: boolean }[];
+  answers: {
+    key: string;
+    value: string;
+    hasPhoto: boolean;
+    unresolved?: boolean;
+  }[];
   rows: {
     key: string;
     current: string | null;
@@ -65,6 +75,7 @@ function FieldWorkbookDialog({
       device.capabilities?.includes('portable-workspace-v1'),
     ) || [];
   const [device, setDevice] = useState('');
+  const [requirePhoto,setRequirePhoto]=useState(false);
   const [schema, setSchema] = useState<Schema>();
   const [key, setKey] = useState(''),
     [field, setField] = useState('');
@@ -163,7 +174,9 @@ function FieldWorkbookDialog({
                   {t(kind === 'key' ? 'fieldDesk.key' : 'fieldDesk.field')}{' '}
                   <NexaSelect
                     value={value}
-                    aria-label={t(kind === 'key' ? 'fieldDesk.key' : 'fieldDesk.field')}
+                    aria-label={t(
+                      kind === 'key' ? 'fieldDesk.key' : 'fieldDesk.field',
+                    )}
                     onChange={(e) => {
                       set(e.target.value);
                       setGaps(null);
@@ -228,6 +241,7 @@ function FieldWorkbookDialog({
                       ))}
                     </NexaSelect>
                   </label>
+                  <label><input type="checkbox" checked={requirePhoto} onChange={e=>setRequirePhoto(e.target.checked)}/> {t('fieldDesk.photoRequired')}</label>
                   <button
                     disabled={!selected.length || !target}
                     onClick={() =>
@@ -239,6 +253,7 @@ function FieldWorkbookDialog({
                           keyColumn: key,
                           fieldColumn: field,
                           deviceId: target,
+                          requirePhoto,
                           keys: selected,
                         });
                         await refresh();
@@ -303,7 +318,9 @@ function FieldWorkbookDialog({
                           <input
                             type="checkbox"
                             checked={approved.includes(row.key)}
-                            disabled={row.status !== 'ready'}
+                            disabled={
+                              row.status !== 'ready' || answer.unresolved
+                            }
                             onChange={(e) =>
                               setApproved((old) =>
                                 e.target.checked
@@ -314,7 +331,11 @@ function FieldWorkbookDialog({
                           />
                           <span>
                             {row.key} · {answer.value} ·{' '}
-                            {t(`fieldDesk.${row.status}`)}
+                            {t(
+                              answer.unresolved
+                                ? 'fieldDesk.unresolved'
+                                : `fieldDesk.${row.status}`,
+                            )}
                             {row.current && <> · {row.current}</>}
                           </span>
                         </label>

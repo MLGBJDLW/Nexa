@@ -5,7 +5,7 @@
   "batchPeriod": "期間",
   "batchRole": "材料名稱",
   "batchFile": "預期檔名",
-  "batchHeader": "必要原文（選填）",
+  "batchHeader": "第一個非空行或表格首列儲存格的完整內容（選填）",
   "batchAdd": "新增必要材料",
   "batchInspect": "檢查收件",
   "batchChanged": "執行後材料已變更",

@@ -61,6 +61,17 @@ const batch: Batch = {
   revision: 1,
   state: { documents: ['sample', 'new'], fields: [field], decisions: {}, previewed: '', released: '' },
 };
+test('unconfigured units never discard currency or pricing qualifiers', () => {
+  const bare = { ...field, unit: '' };
+  for (const text of ['100 excluding tax', '100 另收设备费', 'USD 100', 'EUR 100']) {
+    assert.equal(normalizeValue(text, bare), null);
+    assert.equal(extractCell(doc(['Gross total: ' + text]), bare).state, 'invalid');
+  }
+  assert.equal(normalizeValue('100', bare), '100');
+  assert.equal(normalizeValue('USD 100', field), '100');
+  assert.equal(normalizeValue('100 excluding tax', field), null);
+});
+
 test('a taught alias extracts a typed value at its page; an excluded label, mixed units, incomplete reads or conflicting pages require attention', () => {
   assert.deepEqual(heldOut(batch.state), ['new']);
   const good = extractCell(doc(['Price: $15', 'Gross total: $1,234.50']), field);

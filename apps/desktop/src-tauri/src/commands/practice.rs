@@ -93,6 +93,7 @@ pub async fn rehearse_evidence_cmd(
     state: tauri::State<'_, AppState>,
     connection_id: String,
     reference: EvidenceRef,
+    comparison: Option<EvidenceRef>,
     language: String,
 ) -> Result<Vec<RehearsalQuestion>, String> {
     let config = practice_connection(&state, connection_id).await?;
@@ -100,7 +101,10 @@ pub async fn rehearse_evidence_cmd(
         &state.db,
         db_config_to_provider_config(&config, None),
         &config.model,
-        &reference,
+        practice::RehearsalSources {
+            primary: &reference,
+            comparison: comparison.as_ref(),
+        },
         &language,
     )
     .await
@@ -112,6 +116,7 @@ pub async fn review_rehearsal_answer_cmd(
     state: tauri::State<'_, AppState>,
     connection_id: String,
     reference: EvidenceRef,
+    comparison: Option<EvidenceRef>,
     question: RehearsalQuestion,
     answer: String,
     language: String,
@@ -121,7 +126,10 @@ pub async fn review_rehearsal_answer_cmd(
         &state.db,
         db_config_to_provider_config(&config, None),
         &config.model,
-        &reference,
+        practice::RehearsalSources {
+            primary: &reference,
+            comparison: comparison.as_ref(),
+        },
         &question,
         &answer,
         &language,

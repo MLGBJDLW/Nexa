@@ -342,14 +342,16 @@ and [shared chat](../../apps/desktop/src/features/remote/RemoteChat.tsx).
 On the desktop, open an XLSX preview and choose **Field work orders**. Choose
 the worksheet, its unique record key, and the field to collect. The first data
 row supplies the column headers. Preview the empty cells, select the record
-keys to share, and send them to a workspace-enabled paired Android phone.
+keys to share, optionally require a field photo, and send them to a workspace-enabled paired Android phone.
 Workbook inspection uses Nexa's Office Python runtime or an available Python
 interpreter. The phone receives the selected identifiers and field names.
 
 On Android, open **Working sets**, choose the paired computer, and expand
 **Field work orders**. Check assigned orders and save the order offline before
 leaving the network. Select an identifier, enter its value, optionally attach a
-photo, and tap **Save**. Saved orders remain available under **This phone**
+photo, and tap **Save**. If the value cannot be identified, choose **Unable
+to identify** and enter a reason. The desktop keeps this note for review and
+excludes it from the values available for export. Saved orders remain available under **This phone**
 through an offline restart. Use **Send saved answers to computer** once the
 desktop is reachable. A retry acknowledges an identical response.
 
@@ -358,3 +360,6 @@ answers**. Review photos where available, then select the responses to export.
 Nexa reads the current worksheet again, matches records by key, and writes a
 new XLSX draft. A changed value, repeated key or missing row requires review.
 Formulas and merged cells are excluded from automatic filling.
+The new draft switches to automatic calculation, clears worksheet formula result
+caches, and requests a full recalculation when Excel opens it. This also applies
+if the source workbook uses manual calculation.

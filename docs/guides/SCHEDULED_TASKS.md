@@ -82,8 +82,10 @@ preview, migrate, and execute it with the same guarantees.
 In **Workflows → Automations**, choose **Materials complete**. Select one
 indexed Source and enter the store, period and required material types. Each
 filename includes `{store}` and `{period}`, for example
-`{store}-{period}-refunds.xlsx`. A required text fragment can also include
-both placeholders to check an indexed heading against the expected period.
+`{store}-{period}-refunds.xlsx`. An optional heading must exactly match the
+first nonempty indexed line, or a cell in the first indexed worksheet row.
+For example, `Period: {period}` can keep an old report whose body mentions
+the new month out of the batch.
 Change the saved period to monitor the next batch. The desktop scheduler must
 be running, and incoming files must have been indexed in the selected Source.
 

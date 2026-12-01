@@ -5,7 +5,7 @@
   "batchPeriod": "Period",
   "batchRole": "Material name",
   "batchFile": "Expected filename",
-  "batchHeader": "Required text in the document (optional)",
+  "batchHeader": "Exact first line or first-row cell (optional)",
   "batchAdd": "Add required material",
   "batchInspect": "Check materials",
   "batchChanged": "Materials changed since the run",

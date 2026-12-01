@@ -28,7 +28,7 @@ function ReaderFixture() {
     openFilePreview: (_path: string, location: unknown) => setPosition(location ?? 'current-file-without-historical-anchor'),
     openWebLink: () => undefined,
     loadEvidenceContext: async (reference: EvidenceRef) => {
-      const body = {reference,cards:[{...fixture,chunkId:reference.blockId,content:reference.blockId === 'old' ? 'Original limit: 500 yuan.' : `Evidence section ${reference.blockId}`,evidenceRef:reference}],truncated:false};
+      const body = {reference,cards:[{...fixture,chunkId:reference.blockId,sourceId:reference.sourceId,documentId:reference.documentId,content:reference.blockId === 'old' ? 'Original limit: 500 yuan.' : reference.blockId === 'paper' ? 'New users only.' : `Evidence section ${reference.blockId}`,evidenceRef:reference}],truncated:false};
       if ((window as any).__failEvidence) throw new Error('Context temporarily unavailable');
       if(reference.blockId === 'slow') return await new Promise<any>(resolve => { (window as any).__resolveSlow = () => resolve(body); });
       return body;
@@ -109,11 +109,16 @@ function DocxFixture() {
 }
 const mode = new URLSearchParams(location.search).get('mode');
 if (mode === 'practice') {
-  mockIPC((command) => {
+  mockIPC((command, args) => {
+    const other = {...ref('paper'),documentId:'thesis',sourceId:'paper-source'};
+    if (command === 'list_evidence_collections') return [{id:'collection',title:'Thesis and slides'}];
+    if (command === 'get_evidence_collection') return {summary:{id:'collection',title:'Thesis and slides'},items:[
+      {reference:other,title:'Trial population',path:'thesis.pdf',content:'New users only.',assessment:'supports'},
+    ]};
     if (command === 'list_practice_connections_cmd') return [{id:'model',name:'Local test model',model:'fixture'}];
     if (command === 'list_rule_samples_cmd') return [{id:'sample',conversationTitle:'Weekly report',text:'Summarize July.'}];
     if (command === 'compare_project_rule_cmd') return {baseline:'Long answer',candidate:'Short answer'};
-    if (command === 'rehearse_evidence_cmd') return ['Amount?', 'Which period?', 'What remains unknown?'].map(question=>({question,quote:'500 yuan'}));
+    if (command === 'rehearse_evidence_cmd') return ['Amount?', 'Which period?', 'What remains unknown?'].map(question=>({question,quote:'500 yuan',comparisonQuote:(args as any).comparison ? 'New users only.' : null}));
     if (command === 'review_rehearsal_answer_cmd') return {evidence:'Amount verified',scope:'Only one period',uncertainty:'Later limits are unknown'};
     return 0;
   });

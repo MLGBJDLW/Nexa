@@ -49,7 +49,7 @@ export function sharedIdentifiers(quote: string, others: string[]): string[] {
         /(?:\breport\s+(?:no\.?|id)|报告编号|報告編號)\s*[:：#]?\s*([A-Z][A-Z0-9]*(?:[-/._:][A-Z0-9]+)+)(?![A-Z0-9]|[-/._:#@][A-Z0-9])/gi,
       ),
       (m) => m[1],
-    ).filter(id=>/\d/.test(id));
+    ).filter((id) => /\d/.test(id));
     return new Set([...published, ...reports].map((x) => x.toUpperCase()));
   };
   const related = new Set(others.flatMap((s) => [...ids(s)]));

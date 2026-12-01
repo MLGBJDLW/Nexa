@@ -93,9 +93,16 @@ pub fn inspect_report<R: Read + Seek>(input: R) -> Result<Anchors, CoreError> {
                             active.retain(|_, v| v.0 != name);
                             out.insert(name, None);
                         } else {
-                            active
-                                .entry(id)
-                                .or_insert_with(|| (name, para, String::new()));
+                            match active.entry(id) {
+                                std::collections::hash_map::Entry::Vacant(slot) => {
+                                    slot.insert((name, para, String::new()));
+                                }
+                                std::collections::hash_map::Entry::Occupied(slot) => {
+                                    let (other, _, _) = slot.remove();
+                                    out.insert(other, None);
+                                    out.insert(name, None);
+                                }
+                            }
                         }
                     }
                 }

@@ -300,13 +300,14 @@ fn scheduled_source_root_fingerprint(db: &Database, source_id: &str) -> Result<S
             source.root_path
         ))
     })?;
+    Ok(canonical_root_fingerprint(&canonical))
+}
+
+pub(crate) fn canonical_root_fingerprint(canonical: &std::path::Path) -> String {
     let normalized = canonical.to_string_lossy().replace('\\', "/");
     #[cfg(windows)]
     let normalized = normalized.to_ascii_lowercase();
-    Ok(format!(
-        "blake3:{}",
-        blake3::hash(normalized.as_bytes()).to_hex()
-    ))
+    format!("blake3:{}", blake3::hash(normalized.as_bytes()).to_hex())
 }
 
 fn validate_scheduled_allowed_tools(

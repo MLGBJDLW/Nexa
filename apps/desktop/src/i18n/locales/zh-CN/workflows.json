@@ -5,7 +5,7 @@
   "batchPeriod": "账期",
   "batchRole": "材料名称",
   "batchFile": "预期文件名",
-  "batchHeader": "必须出现的原文（可选）",
+  "batchHeader": "首个非空行或表格首行单元格的完整内容（可选）",
   "batchAdd": "添加必需材料",
   "batchInspect": "检查到件情况",
   "batchChanged": "运行后材料有变化",

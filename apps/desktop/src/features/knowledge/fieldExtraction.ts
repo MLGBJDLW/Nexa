@@ -87,7 +87,7 @@ export const signature = (field: Field) =>
   ]);
 export const planKey = (state: BatchState) =>
   JSON.stringify([state.documents, state.fields.map(signature)]);
-const documentLines = new WeakMap<InputDocument, Array<{line: string; reference: EvidenceRef}>>();
+const documentLines = new WeakMap<InputDocument, Array<{ line: string; reference: EvidenceRef }>>();
 export function relevantLines(doc: InputDocument) {
   const cached = documentLines.get(doc);
   if (cached) return cached;
@@ -142,24 +142,31 @@ export function normalizeValue(raw: string, field: Field): string | null {
     .filter(Boolean)
     .map((x) => currencies[x] ?? x.toUpperCase());
   const expected = currencies[field.unit.trim()] ?? field.unit.trim().toUpperCase();
-  if ((expected && (!marks.length || marks.some((x) => x !== expected))) || new Set(marks).size > 1)
-    return null;
+  // A bare numeric column may only accept a bare number. Otherwise reducing
+  // "100 excluding tax" or "EUR 100" to 100 loses the measurement basis.
+  if (expected ? marks.length !== 1 || marks[0] !== expected : marks.length !== 0) return null;
   const value = match[2].replace(/,/g, '');
   return Number.isFinite(Number(value)) && value.replace(/[^0-9]/g, '').length <= 15 ? value : null;
 }
 
 // A document object represents a single immutable index revision. Keep one result
 // per field so correcting one exception does not re-extract its siblings.
-const cellCache = new WeakMap<InputDocument, Map<string,{rule:string;decision:string;cell:Cell}>>();
+const cellCache = new WeakMap<
+  InputDocument,
+  Map<string, { rule: string; decision: string; cell: Cell }>
+>();
 export function extractCell(doc: InputDocument, field: Field, decision?: Decision): Cell {
   const rule = signature(field);
   const review = JSON.stringify(decision ?? null);
-  let fields=cellCache.get(doc);
-  if(!fields){fields=new Map();cellCache.set(doc,fields);}
-  const cached=fields.get(field.id);
-  if(cached && cached.rule===rule && cached.decision===review) return cached.cell;
-  const cell=readCell(doc,field,decision);
-  fields.set(field.id,{rule,decision:review,cell});
+  let fields = cellCache.get(doc);
+  if (!fields) {
+    fields = new Map();
+    cellCache.set(doc, fields);
+  }
+  const cached = fields.get(field.id);
+  if (cached && cached.rule === rule && cached.decision === review) return cached.cell;
+  const cell = readCell(doc, field, decision);
+  fields.set(field.id, { rule, decision: review, cell });
   return cell;
 }
 function readCell(doc: InputDocument, field: Field, decision?: Decision): Cell {

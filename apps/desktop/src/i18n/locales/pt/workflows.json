@@ -5,7 +5,7 @@
   "batchPeriod": "Período",
   "batchRole": "Documento",
   "batchFile": "Nome de arquivo esperado",
-  "batchHeader": "Texto obrigatório (opcional)",
+  "batchHeader": "Texto exato da primeira linha ou célula da primeira linha (opcional)",
   "batchAdd": "Adicionar documento necessário",
   "batchInspect": "Verificar documentos",
   "batchChanged": "Documentos alterados desde a execução",

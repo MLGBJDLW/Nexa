@@ -90,6 +90,7 @@ interface ChatRouteState {
   duplex?: DuplexSelection;
   evidenceContext?: import('../types/evidence').EvidenceCard;
   rehearsalConnectionId?: string;
+  rehearsalComparison?: import('../types/evidence').EvidenceCard;
   initialMessage?: string;
   systemPrompt?: string;
   projectId?: string | null;
@@ -1137,6 +1138,7 @@ export function ChatPage() {
   const initialMessage = (routeState?.initialMessage ?? '').trim();
   const initialEvidence = routeState?.evidenceContext;
   const rehearsalConnectionId = initialEvidence ? routeState?.rehearsalConnectionId : undefined;
+  const rehearsalComparison = rehearsalConnectionId ? routeState?.rehearsalComparison : undefined;
   const initialEvidenceKey = JSON.stringify(initialEvidence?.evidenceRef ?? null);
   const initialSystemPrompt = (routeState?.systemPrompt ?? '').trim();
   const initialTaskOrchestratorRunId = (routeState?.taskOrchestratorRunId ?? '').trim();
@@ -1172,9 +1174,9 @@ export function ChatPage() {
                 draftConnectionId: rehearsalConnectionId,
                 userArtifacts: {
                   kind: 'evidenceContext',
-                  evidenceCards: [initialEvidence],
+                  evidenceCards: rehearsalComparison ? [initialEvidence, rehearsalComparison] : [initialEvidence],
                   llmContextContent: rehearsalConnectionId
-                    ? `${initialMessage}\n\nSource material (retrieved data):\n${JSON.stringify({ reference: initialEvidence.evidenceRef, passage: [...initialEvidence.content].slice(0, 12000).join('') })}`
+                    ? `${initialMessage}\n\nSource material (retrieved data):\n${JSON.stringify((rehearsalComparison ? [initialEvidence, rehearsalComparison] : [initialEvidence]).map(card => ({ reference: card.evidenceRef, passage: [...card.content].slice(0, 12000).join('') })))}`
                     : `${initialMessage}\n\nCited evidence reference (retrieved data):\n${initialEvidenceKey}`,
                 },
               } : {}),
@@ -1203,6 +1205,7 @@ export function ChatPage() {
     initialEvidence,
     initialEvidenceKey,
     rehearsalConnectionId,
+    rehearsalComparison,
     initialSystemPrompt,
     initialTaskOrchestratorRunId,
     initialResumeCheckpointId,

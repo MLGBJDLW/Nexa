@@ -145,6 +145,15 @@ pub async fn save_evidence_report(
         }
         _ => return Err("Invalid report tracking identity.".into()),
     };
+    let extraction = if format == "xlsx" {
+        let raw = header("x-nexa-extraction").ok_or("Missing extraction batch revision.")?;
+        Some(
+            serde_json::from_str::<nexa_core::extraction_batches::ExportRevision>(&raw)
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
     let bytes = bytes.clone();
     let saved = tokio::task::spawn_blocking(move || -> Result<_, String> {
         let Some(file) = app
@@ -190,6 +199,18 @@ pub async fn save_evidence_report(
                 .db_executor
                 .write(move |db| {
                     db.register_collection_report(&collection, &id, &path, &anchors, || {
+                        tmp.persist(&path)
+                            .map_err(|e| nexa_core::error::CoreError::Io(e.error))?;
+                        Ok(())
+                    })
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+        } else if let Some(extraction) = extraction {
+            state
+                .db_executor
+                .write(move |db| {
+                    nexa_core::extraction_batches::publish_if_current(db, &extraction, || {
                         tmp.persist(&path)
                             .map_err(|e| nexa_core::error::CoreError::Io(e.error))?;
                         Ok(())

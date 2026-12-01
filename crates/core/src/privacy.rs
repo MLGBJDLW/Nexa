@@ -364,6 +364,9 @@ impl Database {
         };
         if revoke {
             chat_store::revoke(&tx)?;
+            // All source revisions are about to rotate. A saved derived sentence
+            // must be withdrawn even when its old block was never archived.
+            tx.execute("DELETE FROM collection_claims", [])?;
             // A privacy change revokes immutable references, including snapshots
             // for files already removed. Delete snapshots AFTER deletion triggers
             // run so old text cannot be archived back into the accessible corpus.

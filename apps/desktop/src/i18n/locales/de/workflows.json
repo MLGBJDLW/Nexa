@@ -5,7 +5,7 @@
   "batchPeriod": "Zeitraum",
   "batchRole": "Unterlage",
   "batchFile": "Erwarteter Dateiname",
-  "batchHeader": "Erforderlicher Text (optional)",
+  "batchHeader": "Exakte erste Zeile oder Zelle der ersten Tabellenzeile (optional)",
   "batchAdd": "Unterlage hinzufügen",
   "batchInspect": "Unterlagen prüfen",
   "batchChanged": "Unterlagen seit Ausführung geändert",

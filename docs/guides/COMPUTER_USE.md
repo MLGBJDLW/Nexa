@@ -344,10 +344,17 @@ Choose **Handoff practice** beside the Browser Workspace action trail.
 observed control label when available. Select the steps, describe each
 situation with fictional examples, and enter the expected action or text
 and feedback for a mistake. Pick a step to replace for the exception case.
-The exercise stores the author-entered labels and values locally.
+For each change to the simulated business record, enter the field and value
+written by that action. In a text-entry step the learner's input becomes the
+value. Specify the target record separately for the normal and exception
+cases, with one `field=value` per line. The exercise stores the author-entered
+labels and values locally.
 
-Run either case, try an alternative, and retry the same step after the
-feedback. The final result shows mistakes and the first differing step.
+Run either case. Choosing a wrong action gives feedback and allows a retry.
+A nonempty entry in a simulated business field becomes the recorded value.
+The final result compares the actual business record to the target
+for that case and shows the first differing step. Older version-one exercises
+retain their original step-by-step scoring.
 Use **Export practice** to share the JSON file. Another Nexa desktop can
 open **Import practice file** and complete both cases locally. Practice
 controls operate on the exercise and require no connection to the original site.

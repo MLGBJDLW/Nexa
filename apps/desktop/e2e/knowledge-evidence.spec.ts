@@ -32,11 +32,16 @@ test('practice opens targeted search only for a reversal, hides rule identity un
   const reader=page.getByTestId('evidence-reader');
   await reader.getByText('Rehearse this passage').click();
   await selectControl(reader.getByRole('combobox'), 'model');
+  await reader.getByText('Compare with another passage').click();
+  await selectControl(reader.getByRole('combobox').nth(1), 'collection');
+  const other = reader.getByRole('combobox',{name:'Compare with another passage'});
+  await other.click();
+  await page.getByRole('option',{name:/Trial population/}).click();
   await reader.getByRole('button',{name:'Generate three questions'}).click();
   await reader.getByLabel('Your answer').fill('500 yuan');
   await reader.getByRole('button',{name:'Review my answer'}).click();
   await expect(reader).toContainText('Later limits are unknown');
-  await expect(reader.locator('blockquote')).toHaveText('500 yuan');
+  await expect(reader.locator('blockquote')).toHaveText(['500 yuan','New users only.']);
   await reader.getByRole('button',{name:'Next question'}).click();
   await expect(reader).toContainText('2/3 · Which period?');
   await page.evaluate(() => { (window as any).__failEvidence=true; });
@@ -46,6 +51,7 @@ test('practice opens targeted search only for a reversal, hides rule identity un
   await reader.getByRole('button',{name:'Continue in chat or voice'}).click();
   await expect(page.getByTestId('practice-chat')).toContainText('"rehearsalConnectionId":"model"');
   await expect(page.getByTestId('practice-chat')).toContainText('Original limit: 500 yuan.');
+  await expect(page.getByTestId('practice-chat')).toContainText('"rehearsalComparison"');
 });
 
 test('DOCX citations retain native paragraph identity when empty paragraphs are omitted', async ({page}) => {

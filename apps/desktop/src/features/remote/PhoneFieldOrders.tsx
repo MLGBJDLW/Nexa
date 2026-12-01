@@ -79,6 +79,7 @@ export function PhoneFieldOrders({ host }: { host: string }) {
     [message, setMessage] = useState('');
   const [value, setValue] = useState(''),
     [photo, setPhoto] = useState<string | null>(null);
+  const [unresolved, setUnresolved] = useState(false);
   const lock = useRef(false);
   const current = saved.find((j) => j.id === active);
   const reload = async () => {
@@ -102,6 +103,7 @@ export function PhoneFieldOrders({ host }: { host: string }) {
     const answer = current?.answers[JSON.stringify(key)];
     setValue(answer?.value || '');
     setPhoto(answer?.photo || null);
+    setUnresolved(!!answer?.unresolved);
   }, [current, key]);
   async function act(f: () => Promise<void>) {
     if (lock.current) return;
@@ -133,7 +135,8 @@ export function PhoneFieldOrders({ host }: { host: string }) {
   const unsaved =
     !!current &&
     (value !== (current.answers[JSON.stringify(key)]?.value || '') ||
-      photo !== (current.answers[JSON.stringify(key)]?.photo || null));
+      photo !== (current.answers[JSON.stringify(key)]?.photo || null) ||
+      unresolved !== !!current.answers[JSON.stringify(key)]?.unresolved);
   return (
     <details className="my-3 rounded-md border border-border p-2">
       <OverlayProvider local>
@@ -208,7 +211,9 @@ export function PhoneFieldOrders({ host }: { host: string }) {
                 </NexaSelect>
               </label>
               <label>
-                {current.packet.fieldColumn}
+                {unresolved
+                  ? t('fieldDesk.reason')
+                  : current.packet.fieldColumn}
                 <textarea
                   disabled={isReceived}
                   value={value}
@@ -216,9 +221,18 @@ export function PhoneFieldOrders({ host }: { host: string }) {
                   onChange={(e) => setValue(e.target.value)}
                 />
               </label>
+              <label>
+                <input
+                  type="checkbox"
+                  disabled={isReceived}
+                  checked={unresolved}
+                  onChange={(e) => setUnresolved(e.target.checked)}
+                />
+                {t('fieldDesk.unresolved')}
+              </label>
               {!isReceived && (
                 <label>
-                  {t('fieldDesk.photo')}
+                  {t(current.packet.requirePhoto?'fieldDesk.photoRequired':'fieldDesk.photo')}
                   <input
                     type="file"
                     accept="image/*"
@@ -234,14 +248,19 @@ export function PhoneFieldOrders({ host }: { host: string }) {
               )}
               {photo && <img src={photo} alt={key} className="max-h-36" />}
               <button
-                disabled={isReceived || !value.trim() || !unsaved}
+                disabled={isReceived || !value.trim() || !unsaved || (current.packet.requirePhoto&&!unresolved&&!photo)}
                 onClick={() =>
                   void act(async () => {
                     await saveOrder({
                       ...current,
                       answers: {
                         ...current.answers,
-                        [JSON.stringify(key)]: { key, value, photo },
+                        [JSON.stringify(key)]: {
+                          key,
+                          value,
+                          photo,
+                          unresolved,
+                        },
                       },
                     });
                     setMessage(t('fieldDesk.offlineSaved'));
@@ -256,6 +275,7 @@ export function PhoneFieldOrders({ host }: { host: string }) {
                     const a = current.answers[JSON.stringify(key)];
                     setValue(a?.value || '');
                     setPhoto(a?.photo || null);
+                    setUnresolved(!!a?.unresolved);
                   }}
                 >
                   {t('common.cancel')}

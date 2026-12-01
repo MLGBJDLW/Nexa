@@ -8,6 +8,8 @@ import {
   candidates,
   exerciseAt,
   freshAttempt,
+  outcome,
+  parseGoal,
   tryAction,
   validateLesson,
   type Exercise,
@@ -81,6 +83,10 @@ function PracticeEditor({
     [error, setError] = useState(''),
     [sessionSeed, setSeed] = useState(0);
   const [author, setAuthor] = useState(false);
+  const [normalGoal, setNormalGoal] = useState(''),
+    [exceptionGoal, setExceptionGoal] = useState('');
+  const result =
+    lesson && attempt.complete ? outcome(lesson, attempt, scenario) : null;
   const picked = available.filter((e) => selected[e.operationId]);
   useEffect(() => {
     dialog.current?.showModal();
@@ -129,13 +135,15 @@ function PracticeEditor({
             'answer',
             ...(ex.mode === 'choose' ? (['alternative'] as const) : []),
             'feedback',
+            'recordField',
+            ...(ex.mode === 'choose' ? (['writtenValue'] as const) : []),
           ] as const
         ).map((k) => (
           <label className="grid" key={k}>
             {t(`fieldDesk.${k}`)}
             <input
               maxLength={400}
-              value={ex[k]}
+              value={ex[k] ?? ''}
               onChange={(event) => set({ ...ex, [k]: event.target.value })}
             />
           </label>
@@ -265,18 +273,38 @@ function PracticeEditor({
                     </NexaSelect>
                   </label>
                   {edit(branch, setBranch)}
+                  <label>
+                    {t('fieldDesk.normalGoal')}
+                    <textarea
+                      rows={2}
+                      value={normalGoal}
+                      onChange={(e) => setNormalGoal(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    {t('fieldDesk.exceptionGoal')}
+                    <textarea
+                      rows={2}
+                      value={exceptionGoal}
+                      onChange={(e) => setExceptionGoal(e.target.value)}
+                    />
+                  </label>
                 </>
               )}
               <button
                 onClick={() => {
                   try {
                     const l = validateLesson({
-                      version: 1,
+                      version: 2,
                       id: crypto.randomUUID(),
                       title,
                       steps: picked.map((e) => selected[e.operationId]),
                       exceptionAt: at,
                       exception: branch,
+                      goals: {
+                        normal: parseGoal(normalGoal),
+                        exception: parseGoal(exceptionGoal),
+                      },
                     });
                     save(l);
                     setError('');
@@ -323,21 +351,54 @@ function PracticeEditor({
                 </button>
               </div>
               {attempt.complete ? (
-                <p role="status">
-                  {t('fieldDesk.result', {
-                    total: lesson.steps.length,
-                    mistakes: attempt.mistakes,
-                  })}
-                  {attempt.firstMiss !== null && (
-                    <>
-                      {' '}
-                      ·{' '}
-                      {t('fieldDesk.firstMiss', {
-                        step: attempt.firstMiss + 1,
-                      })}
-                    </>
+                <>
+                  <p role="status">
+                    {t('fieldDesk.result', {
+                      total: lesson.steps.length,
+                      mistakes: attempt.mistakes,
+                    })}
+                    {attempt.firstMiss !== null && (
+                      <>
+                        {' '}
+                        ·{' '}
+                        {t('fieldDesk.firstMiss', {
+                          step: attempt.firstMiss + 1,
+                        })}
+                      </>
+                    )}
+                  </p>
+                  {result && (
+                    <section>
+                      <h4>
+                        {t(
+                          result.every((row) => row.matches)
+                            ? 'fieldDesk.goalMet'
+                            : 'fieldDesk.goalMissed',
+                        )}
+                      </h4>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>{t('fieldDesk.recordField')}</th>
+                            <th>{t('fieldDesk.actual')}</th>
+                            <th>{t('fieldDesk.target')}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {result.map((row) => (
+                            <tr key={row.field}>
+                              <th>{row.field}</th>
+                              <td>{row.actual ?? '—'}</td>
+                              <td>
+                                {row.expected ?? '—'} {row.matches ? '✓' : '×'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </section>
                   )}
-                </p>
+                </>
               ) : (
                 current && (
                   <section className="grid gap-2 rounded border border-border p-3">

@@ -102,6 +102,30 @@ fn copy_name(name: &str) -> String {
     name.to_lowercase()
 }
 
+fn header_matches(conn: &Connection, id: &str, expected: &str) -> Result<bool, CoreError> {
+    if expected.is_empty() {
+        return Ok(true);
+    }
+    let first:Option<(String,String)>=conn.query_row("SELECT content, COALESCE(json_extract(metadata_json,'$.locator.kind'),'text') FROM chunks WHERE document_id=?1 AND kind NOT IN ('summary','visual_artifact') ORDER BY chunk_index LIMIT 1",[id], |r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+    let Some((content, kind)) = first else {
+        return Ok(false);
+    };
+    if kind == "sheet" {
+        // Native workbook chunks contain exactly one physical row, preceded by
+        // its sheet name. Only labelled cell values in the first row qualify.
+        return Ok(content.lines().skip(1).any(|line| {
+            line.split_once(": ").is_some_and(|(address, value)| {
+                let col = address.trim_end_matches(|c: char| c.is_ascii_digit());
+                !col.is_empty()
+                    && col.len() < address.len()
+                    && col.bytes().all(|b| b.is_ascii_uppercase())
+                    && value.trim() == expected.trim()
+            })
+        }));
+    }
+    Ok(content.lines().map(str::trim).find(|s| !s.is_empty()) == Some(expected.trim()))
+}
+
 pub(super) fn inspect(
     conn: &Connection,
     automation: &WorkflowAutomation,
@@ -123,6 +147,22 @@ pub(super) fn inspect(
             r.get(0)
         })?;
     let root = Path::new(&root).canonicalize().ok();
+    if let Some(expected) = &automation
+        .schedule_config
+        .execution_policy
+        .source_root_fingerprint
+    {
+        if root
+            .as_deref()
+            .map(crate::workflow_execution::canonical_root_fingerprint)
+            .as_ref()
+            != Some(expected)
+        {
+            return Err(CoreError::Conflict(
+                "Material source moved. Review and save the definition again.".into(),
+            ));
+        }
+    }
     let expected: BTreeMap<_, _> = roles
         .iter()
         .enumerate()
@@ -211,7 +251,7 @@ pub(super) fn inspect(
             .header
             .replace("{store}", store)
             .replace("{period}", period);
-        let header_ok:bool=header.is_empty() || conn.query_row("SELECT EXISTS(SELECT 1 FROM chunks WHERE document_id=?1 AND kind!='summary' AND instr(content,?2)>0)",rusqlite::params![id,header], |r|r.get(0))?;
+        let header_ok = header_matches(conn, &id, &header)?;
         if !current || !header_ok {
             item.state = "unverified".into();
             continue;
@@ -343,7 +383,7 @@ mod tests {
         let role = |name: &str| MaterialRole {
             name: name.into(),
             filename: format!("{{store}}-{{period}}-{name}.txt"),
-            header: "Approved".into(),
+            header: "Period: {period}".into(),
         };
         let input = SaveWorkflowAutomationInput {
             id: None,
@@ -361,9 +401,15 @@ mod tests {
             enabled: true,
         };
         let workflow = db.save_workflow_automation(&input).unwrap();
-        put("East-2026-11-sales.txt", "Approved sales");
-        put("East-2026-11-sales (1).txt", "Approved sales");
-        put("East-2026-10-refunds.txt", "Approved refunds");
+        put("East-2026-11-sales.txt", "Period: 2026-11\nApproved sales");
+        put(
+            "East-2026-11-sales (1).txt",
+            "Period: 2026-11\nApproved sales",
+        );
+        put(
+            "East-2026-10-refunds.txt",
+            "Period: 2026-10\nApproved refunds",
+        );
         crate::ingest::scan_source(&db, &source.id).unwrap();
         let initial = db.material_batch_status(&workflow.id).unwrap();
         assert!(!initial.ready);
@@ -373,10 +419,16 @@ mod tests {
             .list_due_workflow_automations(&Utc::now().to_rfc3339())
             .unwrap()
             .is_empty());
-        put("East-2026-11-refunds.txt", "Not final");
+        put(
+            "East-2026-11-refunds.txt",
+            "Period: 2026-10\nPeriod: 2026-11\nLast month with a reference to next month",
+        );
         crate::ingest::scan_source(&db, &source.id).unwrap();
         assert!(!db.material_batch_status(&workflow.id).unwrap().ready);
-        put("East-2026-11-refunds.txt", "Approved refunds");
+        put(
+            "East-2026-11-refunds.txt",
+            "Period: 2026-11\nApproved refunds",
+        );
         crate::ingest::scan_source(&db, &source.id).unwrap();
         let now = Utc::now();
         let due = db
@@ -394,7 +446,10 @@ mod tests {
         drop(db);
         let db = Database::new(&dbpath).unwrap();
         assert!(db.material_batch_status(&workflow.id).unwrap().claimed);
-        put("East-2026-11-refunds.txt", "Approved refunds revised");
+        put(
+            "East-2026-11-refunds.txt",
+            "Period: 2026-11\nApproved refunds revised",
+        );
         assert!(!db.material_batch_status(&workflow.id).unwrap().ready);
         crate::ingest::scan_source(&db, &source.id).unwrap();
         assert!(db.material_batch_status(&workflow.id).unwrap().changed);
@@ -419,7 +474,15 @@ mod tests {
 
 impl Database {
     pub fn material_batch_status(&self, id: &str) -> Result<MaterialBatchStatus, CoreError> {
+        self.inspect_material_batch(id, true)
+    }
+
+    pub fn inspect_material_batch(
+        &self,
+        id: &str,
+        verify_bytes: bool,
+    ) -> Result<MaterialBatchStatus, CoreError> {
         let automation = self.get_workflow_automation(id)?;
-        inspect(&self.conn(), &automation, Utc::now(), true)
+        inspect(&self.conn(), &automation, Utc::now(), verify_bytes)
     }
 }

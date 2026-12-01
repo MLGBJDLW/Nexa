@@ -7,10 +7,13 @@ import type { EvidenceRef } from '../../types/evidence';
 import { getEvidenceContext } from '../../lib/api';
 import { useFilePreview } from '../preview/filePreviewContext';
 import { PracticeConnection, usePracticeRevision } from './PracticeConnection';
+import { RehearsalComparisonPicker } from './RehearsalComparisonPicker';
+import { evidenceLocationLabel } from '../../lib/evidenceLocation';
 
 interface Question {
   question: string;
   quote: string;
+  comparisonQuote?: string;
 }
 interface Feedback {
   evidence: string;
@@ -40,7 +43,7 @@ export function EvidenceRehearsal(props: Props) {
 function RehearsalRound({ reference, onClose }: Props) {
   const { t, locale } = useTranslation();
   const navigate = useNavigate();
-  const { loadEvidenceContext = getEvidenceContext } = useFilePreview();
+  const { loadEvidenceContext = getEvidenceContext, openEvidence } = useFilePreview();
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -49,6 +52,7 @@ function RehearsalRound({ reference, onClose }: Props) {
     };
   }, []);
   const [route, setRoute] = useState('');
+  const [comparison, setComparison] = useState<EvidenceRef | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [index, setIndex] = useState(0);
   const [answer, setAnswer] = useState('');
@@ -60,25 +64,32 @@ function RehearsalRound({ reference, onClose }: Props) {
     setBusy(true);
     setError('');
     try {
-      const fresh = await loadEvidenceContext(reference);
+      const references = comparison ? [reference, comparison] : [reference];
+      const cards = await Promise.all(
+        references.map(async (ref) => {
+          const fresh = await loadEvidenceContext(ref);
+          const card = fresh.cards.find((item) => item.chunkId === ref.blockId);
+          if (
+            !card ||
+            fresh.reference.status === 'missing' ||
+            fresh.reference.documentHash !== ref.documentHash ||
+            fresh.reference.contentHash !== ref.contentHash ||
+            fresh.reference.extractionMethod === 'model_summary'
+          ) {
+            throw new Error(t('citation.loadError'));
+          }
+          return card;
+        }),
+      );
       if (!mounted.current) return;
-      const card = fresh.cards.find((item) => item.chunkId === reference.blockId);
-      if (
-        !card ||
-        fresh.reference.status === 'missing' ||
-        fresh.reference.documentHash !== reference.documentHash ||
-        fresh.reference.contentHash !== reference.contentHash ||
-        fresh.reference.extractionMethod === 'model_summary'
-      ) {
-        throw new Error(t('citation.loadError'));
-      }
       onClose();
       navigate('/chat', {
         state: {
           initialMessage: t('practice.voicePrompt', { question: JSON.stringify(current.question) }),
           rehearsalConnectionId: route,
-          sourceIds: [card.sourceId],
-          evidenceContext: card,
+          sourceIds: [...new Set(cards.map((card) => card.sourceId))],
+          evidenceContext: cards[0],
+          rehearsalComparison: cards[1],
         },
       });
     } catch (e) {
@@ -95,6 +106,7 @@ function RehearsalRound({ reference, onClose }: Props) {
         const review = await invoke<Feedback>('review_rehearsal_answer_cmd', {
           connectionId: route,
           reference,
+          comparison,
           question: current,
           answer,
           language: locale,
@@ -104,6 +116,7 @@ function RehearsalRound({ reference, onClose }: Props) {
         const items = await invoke<Question[]>('rehearse_evidence_cmd', {
           connectionId: route,
           reference,
+          comparison,
           language: locale,
         });
         setQuestions(items);
@@ -118,6 +131,12 @@ function RehearsalRound({ reference, onClose }: Props) {
   return (
     <div className="mt-2 space-y-2">
       <PracticeConnection value={route} onChange={setRoute} disabled={busy || questions.length > 0} />
+      <RehearsalComparisonPicker
+        primary={reference}
+        value={comparison}
+        onChange={setComparison}
+        disabled={busy || questions.length > 0}
+      />
       <p className="text-xs text-text-secondary">{t('practice.rehearseScope')}</p>
       {current && (
         <>
@@ -142,6 +161,16 @@ function RehearsalRound({ reference, onClose }: Props) {
       {feedback && (
         <>
           <blockquote className="border-l-2 border-accent pl-2">{current.quote}</blockquote>
+          {comparison && current.comparisonQuote && (
+            <div>
+              <button type="button" className="text-accent" onClick={() => openEvidence?.(comparison)}>
+                {t('practice.otherPassage')} · {evidenceLocationLabel(comparison.locator, t)}
+              </button>
+              <blockquote className="border-l-2 border-accent pl-2">
+                {current.comparisonQuote}
+              </blockquote>
+            </div>
+          )}
           {(['evidence', 'scope', 'uncertainty'] as const).map((key) => (
             <p key={key}>
               <strong>{t(`practice.${key}`)}</strong> · {feedback[key]}

@@ -85,7 +85,7 @@ export function MaterialBatchStatus({ id, revision }: { id: string; revision: nu
     let active = true;
     setStatus(null);
     setError('');
-    invoke<Status>('material_batch_status_cmd', { id })
+    invoke<Status>('material_batch_status_cmd', { id, verifyBytes: attempt > 0 })
       .then((result) => {
         if (active) setStatus(result);
       })

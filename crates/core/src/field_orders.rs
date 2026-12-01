@@ -13,6 +13,8 @@ pub struct Packet {
     pub key_column: String,
     pub field_column: String,
     pub keys: Vec<String>,
+    #[serde(default)]
+    pub require_photo: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -21,6 +23,8 @@ pub struct Answer {
     pub key: String,
     pub value: String,
     pub photo: Option<String>,
+    #[serde(default)]
+    pub unresolved: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -29,6 +33,7 @@ pub struct ReviewAnswer {
     pub key: String,
     pub value: String,
     pub has_photo: bool,
+    pub unresolved: bool,
 }
 
 fn can_share(db: &Database, source: &str, packet: &Packet) -> Result<bool, CoreError> {
@@ -57,6 +62,7 @@ fn can_share(db: &Database, source: &str, packet: &Packet) -> Result<bool, CoreE
 }
 
 pub fn offer(db: &Database, device: &str, source: &str, packet: &Packet) -> Result<(), CoreError> {
+    let _policy = db.privacy_policy_guard();
     if !can_share(db, source, packet)? {
         return Err(CoreError::InvalidInput(
             "The worksheet or identifiers are protected by privacy settings.".into(),
@@ -149,34 +155,40 @@ pub fn respond(db: &Database, device: &str, id: Uuid, answer: &Answer) -> Result
             return Err(CoreError::InvalidInput("Invalid field photo.".into()));
         }
     }
-    let mut conn = db.conn();
-    let tx = conn.transaction()?;
-    let packet: String = tx.query_row(
-        "SELECT packet FROM field_orders WHERE id=?1 AND device=?2",
-        params![id.to_string(), device],
-        |r| r.get(0),
-    )?;
-    if !serde_json::from_str::<Packet>(&packet)?
-        .keys
-        .contains(&answer.key)
-    {
+    let _policy = db.privacy_policy_guard();
+    let stored = packet(db, device, id)?;
+    let order: Packet = serde_json::from_value(stored)?;
+    if order.require_photo && !answer.unresolved && answer.photo.is_none() {
+        return Err(CoreError::InvalidInput(
+            "This work order requires a photo or an explanation.".into(),
+        ));
+    }
+    if !order.keys.contains(&answer.key) {
         return Err(CoreError::InvalidInput(
             "Record is outside this work order.".into(),
         ));
     }
+    let mut conn = db.conn();
+    let tx = conn.transaction()?;
     let existing = tx
         .query_row(
-            "SELECT answer, photo FROM field_answers WHERE order_id=?1 AND business_key=?2",
+            "SELECT answer, photo, unresolved FROM field_answers WHERE order_id=?1 AND business_key=?2",
             params![id.to_string(), answer.key],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?,r.get::<_,bool>(2)?)),
         )
         .optional()?;
     let status = match existing {
-        Some((value, photo)) if value == answer.value && photo == answer.photo => "duplicate",
+        Some((value, photo, unresolved))
+            if value == answer.value
+                && photo == answer.photo
+                && unresolved == answer.unresolved =>
+        {
+            "duplicate"
+        }
         Some(_) => "conflict",
         None => {
-            tx.execute("INSERT INTO field_answers(order_id,business_key,answer,photo) VALUES (?1,?2,?3,?4)",
-                params![id.to_string(),answer.key,answer.value,answer.photo])?;
+            tx.execute("INSERT INTO field_answers(order_id,business_key,answer,photo,unresolved) VALUES (?1,?2,?3,?4,?5)",
+                params![id.to_string(),answer.key,answer.value,answer.photo,answer.unresolved])?;
             "received"
         }
     };
@@ -205,7 +217,7 @@ pub fn answers(
         |r| r.get(0),
     )?;
     let mut query = conn.prepare(
-        "SELECT business_key,answer,photo IS NOT NULL FROM field_answers WHERE order_id=?1 ORDER BY rowid",
+        "SELECT business_key,answer,photo IS NOT NULL,unresolved FROM field_answers WHERE order_id=?1 ORDER BY rowid",
     )?;
     let answers = query
         .query_map([id.to_string()], |r| {
@@ -213,6 +225,7 @@ pub fn answers(
                 key: r.get(0)?,
                 value: r.get(1)?,
                 has_photo: r.get(2)?,
+                unresolved: r.get(3)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -235,14 +248,18 @@ mod tests {
             key_column: "Asset".into(),
             field_column: "Label".into(),
             keys: vec!["asset-A".into()],
+            require_photo: false,
         };
         offer(&db, "my-phone", source, &job).unwrap();
+        offer(&db, "my-phone", source, &job).unwrap();
+        assert_eq!(list(&db, "my-phone", true).unwrap().len(), 1);
         assert!(list(&db, "other-phone", true).unwrap().is_empty());
         assert!(packet(&db, "other-phone", job.id).is_err());
         let mut a = Answer {
             key: "asset-A".into(),
             value: "name".into(),
             photo: None,
+            unresolved: false,
         };
         assert!(respond(&db, "other-phone", job.id, &a).is_err());
         assert_eq!(
@@ -266,5 +283,28 @@ mod tests {
         let (_, answers) = answers(&db, source, job.id).unwrap();
         assert_eq!(answers.len(), 1);
         assert_eq!(answers[0].value, "name");
+        let photo_job = Packet {
+            id: Uuid::new_v4(),
+            require_photo: true,
+            ..job
+        };
+        offer(&db, "my-phone", source, &photo_job).unwrap();
+        a.key = "asset-A".into();
+        assert!(respond(&db, "my-phone", photo_job.id, &a).is_err());
+        a.unresolved = true;
+        a.value = "Label unreadable".into();
+        assert_eq!(
+            respond(&db, "my-phone", photo_job.id, &a).unwrap()["status"],
+            "received"
+        );
+        assert!(self::answers(&db, source, photo_job.id).unwrap().1[0].unresolved);
+        let mut policy = db.load_privacy_config().unwrap();
+        policy.exclude_patterns.push("assets.xlsx".into());
+        db.save_privacy_config(&policy).unwrap();
+        a.key = "asset-A".into();
+        a.value = "name".into();
+        a.unresolved = false;
+        assert!(packet(&db, "my-phone", job.id).is_err());
+        assert!(respond(&db, "my-phone", job.id, &a).is_err());
     }
 }
