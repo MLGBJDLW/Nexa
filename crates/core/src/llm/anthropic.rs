@@ -1153,7 +1153,9 @@ async fn parse_anthropic_stream(
     request_prefix: Option<String>,
 ) -> Result<(), CoreError> {
     let mut byte_stream = response.bytes_stream();
-    let mut buffer = String::new();
+    let mut buffer = Vec::new();
+    let mut event_name = String::new();
+    let mut data_lines = Vec::new();
     // Track input_tokens from message_start for final usage assembly.
     let mut input_tokens: u32 = 0;
     let mut cache_read_tokens: Option<u32> = None;
@@ -1185,32 +1187,22 @@ async fn parse_anthropic_stream(
                 super::transport::describe_http_error(&e)
             ))
         })?;
-        let text = std::str::from_utf8(&chunk)
-            .map_err(|e| CoreError::Llm(format!("Invalid UTF-8 in stream: {e}")))?;
-        buffer.push_str(text);
-
-        // Process complete event blocks (separated by double newlines).
-        while let Some(block_end) = buffer.find("\n\n") {
-            let block = buffer[..block_end].to_string();
-            buffer = buffer[block_end + 2..].to_string();
-
-            // Extract event type and data from the block.
-            let mut event_type = String::new();
-            let mut data = String::new();
-            for line in block.lines() {
-                if let Some(ev) = line.strip_prefix("event: ") {
-                    event_type = ev.trim().to_string();
-                } else if let Some(d) = line
-                    .strip_prefix("data: ")
-                    .or_else(|| line.strip_prefix("data:"))
-                {
-                    data = d.trim().to_string();
+        for line in super::streaming::strict_sse_lines(&mut buffer, &chunk) {
+            let line = line?;
+            if !line.is_empty() {
+                if let Some(value) = line.strip_prefix("event:") {
+                    event_name = value.trim().to_owned();
+                } else if let Some(value) = line.strip_prefix("data:") {
+                    data_lines.push(value.strip_prefix(' ').unwrap_or(value).to_owned());
                 }
-            }
-
-            if data.is_empty() {
                 continue;
             }
+            let event_type = std::mem::take(&mut event_name);
+            if data_lines.is_empty() {
+                continue;
+            }
+            let data = data_lines.join("\n");
+            data_lines.clear();
 
             // Parse the JSON data based on event type.
             let raw_event: serde_json::Value = match serde_json::from_str(&data) {
@@ -1955,7 +1947,7 @@ mod tests {
         let events = [
             serde_json::json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"read-call","name":"read_file","input":{}}}),
             serde_json::json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"shell-call","name":"run_shell","input":{}}}),
-            serde_json::json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"README.md\"}"}}),
+            serde_json::json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"说明.md\"}"}}),
             serde_json::json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"git status --short\"}"}}),
             serde_json::json!({"type":"content_block_stop","index":0}),
             serde_json::json!({"type":"content_block_stop","index":1}),
@@ -1966,8 +1958,9 @@ mod tests {
             .iter()
             .map(|event| {
                 format!(
-                    "event: {}\ndata: {event}\n\n",
-                    event["type"].as_str().unwrap()
+                    "event:{}\r\ndata: {}\r\ndata: }}\r\n\r\n",
+                    event["type"].as_str().unwrap(),
+                    event.to_string().strip_suffix('}').unwrap(),
                 )
             })
             .collect::<String>();
@@ -2017,7 +2010,7 @@ mod tests {
         assert_eq!(argument_deltas[0].name.as_deref(), Some("read_file"));
         assert_eq!(
             argument_deltas[0].arguments_delta.to_string(),
-            r#"{"path":"README.md"}"#
+            r#"{"path":"说明.md"}"#
         );
         assert_eq!(argument_deltas[1].id, "shell-call");
         assert_eq!(argument_deltas[1].name.as_deref(), Some("run_shell"));
