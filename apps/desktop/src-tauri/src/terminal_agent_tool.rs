@@ -470,7 +470,7 @@ enum ShellMarker {
 fn terminal_command_payload(shell_kind: &str, command_id: &str, command: &str) -> Option<String> {
     if matches!(shell_kind, "powershell" | "pwsh") {
         return Some(format!(
-            "$nexaExit=130; try {{ [Console]::Write(\"$([char]27)]633;B;{command_id}`a\");\r\n& {{\r\n{command}\r\n}}\r\n$nexaSucceeded=$?; $nexaExit=if ($nexaSucceeded) {{ 0 }} elseif ($null -ne $global:LASTEXITCODE -and $global:LASTEXITCODE -ne 0) {{ $global:LASTEXITCODE }} else {{ 1 }} }} finally {{ [Console]::Write(\"$([char]27)]633;D;$nexaExit`a\") }}\r"
+            "& {{ $nexaExit=130; try {{ [Console]::Write(\"$([char]27)]633;B;{command_id}`a\");\r\n{command}\r\n$nexaSucceeded=$?; $nexaExit=if ($nexaSucceeded) {{ 0 }} elseif ($LASTEXITCODE) {{ $LASTEXITCODE }} else {{ 1 }} }} catch {{ $nexaExit=1; throw }} finally {{ [Console]::Write(\"$([char]27)]633;D;$nexaExit`a\") }} }}\r"
         ));
     }
     if matches!(shell_kind, "bash" | "wsl" | "zsh" | "sh" | "dash") {
@@ -939,12 +939,37 @@ mod tests {
 
         let commented =
             terminal_command_payload("powershell", "cmd_1", "Write-Output hi # note").unwrap();
-        assert!(commented.contains("& {\r\nWrite-Output hi # note\r\n}\r\n$nexaSucceeded=$?"));
+        assert!(commented.contains("\r\nWrite-Output hi # note\r\n$nexaSucceeded=$?"));
 
         let bash = terminal_command_payload("bash", "cmd_2", "false").unwrap();
         assert!(bash.contains("633;B;cmd_2"));
         assert!(bash.contains("__nexa_exit=$?"));
         assert!(bash.contains("633;D;%s"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn powershell_reports_native_exit_codes_and_cmdlet_failures() {
+        use std::os::windows::process::CommandExt;
+        for (command, expected) in [
+            ("Write-Output ok # comment", 0),
+            ("cmd.exe /c exit 7", 7),
+            ("throw 'fixture failure'", 1),
+        ] {
+            let payload = terminal_command_payload("powershell", "native-test", command).unwrap();
+            let output = std::process::Command::new("powershell.exe")
+                .creation_flags(0x08000000)
+                .args(["-NoProfile", "-NonInteractive", "-Command", &payload])
+                .output()
+                .unwrap();
+            assert_eq!(
+                parse_shell_markers(&String::from_utf8_lossy(&output.stdout)),
+                [
+                    ShellMarker::CommandStarted("native-test".into()),
+                    ShellMarker::CommandFinished(expected),
+                ]
+            );
+        }
     }
 
     #[test]
