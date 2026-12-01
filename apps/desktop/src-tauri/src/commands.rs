@@ -127,6 +127,8 @@ pub use chat_worktrees::*;
 mod image_catalog;
 pub use file_changes::*;
 mod knowledge;
+mod knowledge_export;
+pub use knowledge_export::*;
 pub(crate) mod live;
 pub use live::*;
 mod monitor_capture;

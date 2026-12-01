@@ -6,6 +6,7 @@ import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
 import { Section } from './SettingsSection';
 import { Search } from 'lucide-react';
+import { KnowledgeExportPanel } from './KnowledgeExportPanel';
 
 export function KnowledgeServicesPanel() {
   const { t } = useTranslation();
@@ -19,7 +20,7 @@ export function KnowledgeServicesPanel() {
     void api.getKnowledgeServicesConfig().then(value => { if (active) { setConfig(value); setError(''); } }).catch(cause => { if (active) setError(String(cause)); });
     return () => { active = false; };
   }, [attempt]);
-  return <Section icon={<Search size={16} />} title={t('knowledge.servicesTitle')} description={t('knowledge.servicesDescription')} collapsible>
+  return <><Section icon={<Search size={16} />} title={t('knowledge.servicesTitle')} description={t('knowledge.servicesDescription')} collapsible>
     {error && <p role="alert" className="mb-3 text-xs text-danger">{error} {!config && <button onClick={() => setAttempt(value => value + 1)}>{t('common.retry')}</button>}</p>}
     {config && <div className="space-y-3">
       <SettingsRow label={t('knowledge.rerankerUrl')}><Input aria-label={t('knowledge.rerankerUrl')} value={config.rerankerUrl} placeholder="http://127.0.0.1:8080/rerank" disabled={busy} onChange={event => { setConfig({ ...config, rerankerUrl: event.target.value }); setSaved(false); }} /></SettingsRow>
@@ -30,5 +31,5 @@ export function KnowledgeServicesPanel() {
         void api.saveKnowledgeServicesConfig(config).then(() => setSaved(true)).catch(cause => setError(String(cause))).finally(() => setBusy(false));
       }}>{t('common.save')}</Button>{saved && <span role="status" className="text-xs text-success">{t('common.success')}</span>}</div>
     </div>}
-  </Section>;
+  </Section><KnowledgeExportPanel /></>;
 }

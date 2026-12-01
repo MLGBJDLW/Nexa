@@ -6,10 +6,8 @@ Protocol exits let other agents or hosts call bounded Nexa capabilities. They
 are not native plugins. They are host-owned interfaces with explicit source
 scope, approval policy, and exported capability lists.
 
-Status: [protocol_exports.rs](../../crates/core/src/protocol_exports.rs) defines
-maturity metadata. MCP server export is `Candidate`; ACP and A2A are `Design`.
-The workspace does not ship a standalone `nexa-mcp-server` executable. These
-definitions are not server startup instructions or proof of an active listener.
+The desktop app serves a read-only MCP export with candidate status. ACP and
+A2A exports are in design. [Protocol definitions](../../crates/core/src/protocol_exports.rs).
 
 ## Ordering
 
@@ -23,20 +21,30 @@ MCP server mode comes first because MCP is already part of Nexa as a connector
 client, and top agent products commonly use MCP as the tool execution protocol.
 ACP and A2A should wait until the scoped MCP server export is tested.
 
-## First Export Candidate
+## Share selected knowledge sources
 
-`nexa-mcp-server` is the first candidate protocol exit.
+Open **Settings → Models & Embedding → Share knowledge via MCP**. Select
+one or more indexed sources, then approve the source paths in the native dialog.
+Copy the displayed configuration into your MCP client's server settings.
+The generated command starts the installed desktop executable with
+`--nexa-mcp-stdio`. Each grant has its own authenticated loopback listener.
+Treat the configuration as a secret because anyone who has it on the same
+computer can read the approved sources.
 
-Initial exported capabilities:
+Clients can call these four tools.
 
 - `search_knowledge_base`
 - `retrieve_evidence`
 - `list_sources`
 - `get_document_info`
 
-These are read-oriented capabilities that align with Nexa's local knowledge
-strength. Write, shell, desktop automation, and connector tools should not be
-exported until source scope, approval, and audit behavior are proven.
+Exported searches use the local full-text and graph indexes. The desktop app's
+configured cloud embedding credentials stay outside the export.
+
+Use **Revoke access** in the same panel to invalidate the configuration.
+Quitting Nexa also ends all grants. Moving or deleting an approved source
+invalidates its grant. A new session requires a new approval and
+configuration. Results carry local, read-only evidence metadata.
 
 ## Trust Requirements
 

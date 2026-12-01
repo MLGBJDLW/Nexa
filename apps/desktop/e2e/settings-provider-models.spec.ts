@@ -8,6 +8,41 @@ const imageProviderPresets = JSON.parse(
   readFileSync(new URL("../../../shared/image-provider-presets.json", import.meta.url), "utf8"),
 ) as unknown[];
 
+test('knowledge export settings issue and revoke a selected source grant', async ({ page }) => {
+  await page.goto('/settings', { waitUntil: 'domcontentloaded' });
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const original = host.invoke;
+    host.invoke = async (command: string, args: any) => {
+      if (command === 'list_sources') return [
+        { id: '10000000-0000-4000-8000-000000000001', rootPath: '/notes/shared' },
+        { id: '10000000-0000-4000-8000-000000000002', rootPath: '/notes/private' },
+      ];
+      if (command === 'list_knowledge_exports') return [];
+      if (command === 'approve_knowledge_export') {
+        (window as any).__knowledgeSources = args.sourceIds;
+        return { grant: { id: 'grant', sourceIds: args.sourceIds, rootPaths: ['/notes/shared'] }, configuration: { demo: 'local-client-config' } };
+      }
+      if (command === 'revoke_knowledge_export') {
+        (window as any).__revokedKnowledge = args.id;
+        return;
+      }
+      return original(command, args);
+    };
+  });
+  await page.getByRole('tab', { name: 'Models & Embedding', exact: true }).click();
+  await page.getByRole('button', { name: /Share knowledge via MCP/ }).click();
+  const approve = page.getByRole('button', { name: 'Approve selected sources' });
+  await expect(approve).toBeDisabled();
+  await page.getByRole('checkbox', { name: '/notes/shared' }).check();
+  await approve.click();
+  await expect(page.getByRole('textbox', { name: /private configuration/ })).toHaveValue(/local-client-config/);
+  expect(await page.evaluate(() => (window as any).__knowledgeSources)).toEqual(['10000000-0000-4000-8000-000000000001']);
+  await page.getByRole('button', { name: 'Revoke access' }).click();
+  await expect(page.getByRole('textbox', { name: /private configuration/ })).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__revokedKnowledge)).toBe('grant');
+});
+
 test('video settings bind a model to an account of the same provider', async ({ page }) => {
   await page.goto('/settings');
   await page.evaluate(() => {

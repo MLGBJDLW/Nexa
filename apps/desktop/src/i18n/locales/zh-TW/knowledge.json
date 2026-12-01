@@ -1,4 +1,9 @@
 {
+  "exportTitle": "透過 MCP 分享知識",
+  "exportDescription": "選取允許外部用戶端在 Nexa 執行期間讀取的已索引來源。",
+  "exportApprove": "授權選取的來源",
+  "exportConfig": "請將這份私密設定複製到 MCP 用戶端。它只會顯示一次。",
+  "exportRevoke": "撤銷存取",
   "compilePartial": "已儲存部分編譯結果，再次執行可繼續。",
   "compileBudget": "每次執行最多呼叫模型 8 次。已完成的分段會儲存，長文可再次執行繼續處理。",
   "sectionCoverage": "分段涵蓋 {current}/{total}",

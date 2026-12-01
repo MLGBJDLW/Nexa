@@ -1,4 +1,9 @@
 {
+  "exportTitle": "Wissen über MCP teilen",
+  "exportDescription": "Wähle die indizierten Quellen, die ein externer Client lesen darf, solange Nexa läuft.",
+  "exportApprove": "Ausgewählte Quellen freigeben",
+  "exportConfig": "Kopiere diese private Konfiguration in deinen MCP-Client. Sie wird nur einmal angezeigt.",
+  "exportRevoke": "Zugriff widerrufen",
   "compilePartial": "Teilergebnisse gespeichert. Erneut ausführen, um fortzufahren.",
   "compileBudget": "Pro Lauf höchstens 8 Modellanfragen. Fertige Abschnitte werden gespeichert; lange Dokumente beim nächsten Lauf fortsetzen.",
   "sectionCoverage": "Abschnitte {current}/{total}",

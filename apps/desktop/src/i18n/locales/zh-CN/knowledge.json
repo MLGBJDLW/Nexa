@@ -1,4 +1,9 @@
 {
+  "exportTitle": "通过 MCP 共享知识",
+  "exportDescription": "选择允许外部客户端在 Nexa 运行期间读取的已索引来源。",
+  "exportApprove": "授权所选来源",
+  "exportConfig": "将这份私密配置复制到 MCP 客户端。它只会显示一次。",
+  "exportRevoke": "撤销访问",
   "compilePartial": "已保存部分编译结果，再次运行可继续。",
   "compileBudget": "每次运行最多调用模型 8 次。已完成的分段会保存，长文可再次运行继续处理。",
   "sectionCoverage": "分段覆盖 {current}/{total}",

@@ -11,6 +11,7 @@ use axum::{
 use nexa_core::{
     agent::{CancellationToken, ExternalToolSession},
     llm::{ContentPart, ToolCallRequest, ToolDefinition},
+    protocol_exports::KnowledgeExport,
 };
 use serde_json::{json, Value};
 use std::sync::{Arc, RwLock};
@@ -20,12 +21,18 @@ struct BridgeState {
     call_namespace: uuid::Uuid,
     token: String,
     definitions: Arc<Vec<ToolDefinition>>,
-    active: Arc<RwLock<Option<Arc<ExternalToolSession>>>>,
+    active: Arc<RwLock<Option<ActiveTools>>>,
     slots: Arc<tokio::sync::Semaphore>,
     cancellation: CancellationToken,
 }
 
-pub(super) struct Bridge {
+#[derive(Clone)]
+enum ActiveTools {
+    Turn(Arc<ExternalToolSession>),
+    Knowledge(Arc<KnowledgeExport>),
+}
+
+pub(crate) struct Bridge {
     state: BridgeState,
     url: String,
     stop: CancellationToken,
@@ -39,6 +46,18 @@ impl Drop for Bridge {
     }
 }
 impl Bridge {
+    pub(crate) fn is_revoked(&self) -> bool {
+        self.state.cancellation.is_cancelled()
+    }
+    pub(crate) async fn knowledge(export: KnowledgeExport) -> Result<Self> {
+        let bridge = Self::start(export.definitions(), export.cancellation()).await?;
+        *bridge
+            .state
+            .active
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(ActiveTools::Knowledge(Arc::new(export)));
+        Ok(bridge)
+    }
     pub(super) async fn start(
         definitions: Vec<ToolDefinition>,
         cancellation: CancellationToken,
@@ -74,7 +93,8 @@ impl Bridge {
         })
     }
     pub(super) fn activate(&self, tools: Arc<ExternalToolSession>) {
-        *self.state.active.write().unwrap_or_else(|e| e.into_inner()) = Some(tools);
+        *self.state.active.write().unwrap_or_else(|e| e.into_inner()) =
+            Some(ActiveTools::Turn(tools));
     }
     pub(super) fn deactivate(&self) {
         if let Some(tools) = self
@@ -84,10 +104,13 @@ impl Bridge {
             .unwrap_or_else(|e| e.into_inner())
             .take()
         {
-            tools.cancel_tools();
+            match tools {
+                ActiveTools::Turn(tools) => tools.cancel_tools(),
+                ActiveTools::Knowledge(export) => export.cancellation().cancel(),
+            }
         }
     }
-    pub(super) fn server(&self) -> Result<nexa_core::mcp::McpServer> {
+    pub(crate) fn server(&self) -> Result<nexa_core::mcp::McpServer> {
         // Stdio is mandatory in ACP v1; no HTTP capability assumption or helper
         // runtime dependency. Credentials are passed in env, never argv/logs.
         Ok(nexa_core::mcp::McpServer {
@@ -142,19 +165,44 @@ async fn handle(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let supported = nexa_core::mcp::client::SUPPORTED_PROTOCOL_VERSIONS;
+    let is_knowledge = matches!(&tools, Some(ActiveTools::Knowledge(_)));
+    let server_name = if is_knowledge {
+        "nexa-knowledge"
+    } else {
+        "nexa-host"
+    };
     let version = message["params"]["protocolVersion"]
         .as_str()
         .filter(|v| supported.contains(v))
         .unwrap_or(supported[0]);
     let result = match (method, tools) {
         ("initialize", _) => Ok(
-            json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"nexa-host","version":env!("CARGO_PKG_VERSION")}}),
+            json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":server_name,"version":env!("CARGO_PKG_VERSION")}}),
         ),
         ("ping", _) => Ok(json!({})),
-        ("tools/list", _) if !state.cancellation.is_cancelled() => Ok(
-            json!({"tools":state.definitions.iter().map(|tool| json!({"name":tool.name,"description":tool.description,"inputSchema":tool.parameters})).collect::<Vec<_>>()}),
-        ),
-        ("tools/call", Some(tools)) => {
+        ("tools/list", _) if !state.cancellation.is_cancelled() => {
+            Ok(json!({"tools":state.definitions.iter().map(|tool| {
+                let mut definition = json!({"name":tool.name,"description":tool.description,"inputSchema":tool.parameters});
+                if is_knowledge {
+                    definition["annotations"] = json!({"readOnlyHint":true,"openWorldHint":false});
+                }
+                definition
+            }).collect::<Vec<_>>()}))
+        }
+        ("tools/call", Some(ActiveTools::Knowledge(export))) => {
+            let params = &message["params"];
+            let name = params["name"].as_str().unwrap_or_default();
+            let arguments = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}))
+                .to_string();
+            export.execute(&id.to_string(), name, &arguments).await
+                .map(|output| json!({"content":[{"type":"text","text":output.content}],"isError":output.is_error,
+                    "_meta":{"nexa.local/trustBoundary":nexa_core::tools::TrustBoundary::local_source_evidence(true)}}))
+                .map_err(|cause| cause.to_string())
+        }
+        ("tools/call", Some(ActiveTools::Turn(tools))) => {
             let params = &message["params"];
             let name = params["name"].as_str().unwrap_or_default();
             if !state.definitions.iter().any(|tool| tool.name == name) {
@@ -267,6 +315,57 @@ fn proxy_io(
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn knowledge_export_exposes_only_selected_sources_over_stdio() {
+        let db = nexa_core::db::Database::open_memory().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut sources = vec![];
+        for name in ["approved-source", "unshared-source"] {
+            let path = root.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            sources.push(
+                db.add_source(nexa_core::sources::CreateSourceInput {
+                    root_path: path.to_string_lossy().into_owned(),
+                    include_globs: vec![],
+                    exclude_globs: vec![],
+                    watch_enabled: false,
+                })
+                .unwrap(),
+            );
+        }
+        let (export, _) = KnowledgeExport::scoped(&db, &[sources[0].id.clone()]).unwrap();
+        let bridge = Bridge::knowledge(export).await.unwrap();
+        let endpoint = url::Url::parse(&bridge.url).unwrap();
+        let token = bridge.state.token.clone();
+        let frames = [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_sources","arguments":{}}}),
+        ].map(|message| message.to_string()).join("\n") + "\n";
+        let replies = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            proxy_io(endpoint, token, std::io::Cursor::new(frames), &mut out).unwrap();
+            String::from_utf8(out)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap();
+        assert_eq!(replies.len(), 3);
+        assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 4);
+        let content = replies[2]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(content.contains("approved-source"));
+        assert!(!content.contains("unshared-source"));
+        bridge.deactivate();
+        let reply: Value = reqwest::Client::builder().no_proxy().build().unwrap().post(&bridge.url)
+            .bearer_auth(&bridge.state.token).json(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_sources","arguments":{}}}))
+            .send().await.unwrap().json().await.unwrap();
+        assert!(reply["error"].is_object());
+    }
     #[tokio::test]
     async fn acp_host_bridge_lists_calls_and_revokes_real_nexa_tools() {
         let (request, mut events, effects, nonce) = crate::agent_runtime::tests::fixture(

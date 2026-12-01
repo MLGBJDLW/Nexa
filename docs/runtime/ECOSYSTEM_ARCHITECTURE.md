@@ -17,7 +17,7 @@ native plugins.
 | Themes | Validated declarative theme resources; no arbitrary JavaScript/CSS loader |
 | Workflows | Built-in templates and durable workflow/schedule execution |
 | Package discovery | Project capability manifest parsing/validation; not an executable package installer |
-| Protocol exits | MCP export candidate metadata; ACP/A2A design metadata |
+| Protocol exits | Desktop MCP knowledge export with four read-only tools, approved source grants and revocation. ACP and A2A remain in design. |
 | Native plugins | Future isolation/host requirements; no general third-party code runtime |
 
 The migration criteria below describe the intended progression. Their presence

@@ -1,4 +1,9 @@
 {
+  "exportTitle": "Compartir conocimiento mediante MCP",
+  "exportDescription": "Selecciona las fuentes indexadas que un cliente externo podrá leer mientras Nexa esté abierto.",
+  "exportApprove": "Autorizar las fuentes seleccionadas",
+  "exportConfig": "Copia esta configuración privada en el cliente MCP. Solo se muestra una vez.",
+  "exportRevoke": "Revocar acceso",
   "compilePartial": "Resultados parciales guardados. Ejecuta de nuevo para continuar.",
   "compileBudget": "Cada ejecución usa como máximo 8 solicitudes al modelo. Las secciones terminadas se guardan para continuar después.",
   "sectionCoverage": "Secciones {current}/{total}",

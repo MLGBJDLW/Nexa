@@ -1,4 +1,9 @@
 {
+  "exportTitle": "MCP でナレッジを共有",
+  "exportDescription": "Nexa の起動中に外部クライアントが読めるインデックス済みのソースを選択します。",
+  "exportApprove": "選択したソースを許可",
+  "exportConfig": "この非公開の設定を MCP クライアントにコピーしてください。表示は一度だけです。",
+  "exportRevoke": "アクセスを取り消す",
   "compilePartial": "一部の結果を保存しました。再実行すると続行します。",
   "compileBudget": "1 回につきモデルへの要求は最大 8 回です。完了した部分は保存され、再実行で続行できます。",
   "sectionCoverage": "処理済み {current}/{total}",
