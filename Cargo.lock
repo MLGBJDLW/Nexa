@@ -4467,7 +4467,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-core"
-version = "0.22.4"
+version = "0.22.5"
 dependencies = [
  "aes-gcm",
  "apple-native-keyring-store",
@@ -4557,7 +4557,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-desktop"
-version = "0.22.4"
+version = "0.22.5"
 dependencies = [
  "async-trait",
  "axum",
