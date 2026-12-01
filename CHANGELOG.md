@@ -77,6 +77,17 @@
 * **terminal:** coalesce PTY output with ordered byte cursors ([0938af8](https://github.com/MLGBJDLW/Nexa/commit/0938af814da1175122e4c4bef275e28922f173c2))
 * **ui:** window long sessions and defer editor and graph work ([96844d2](https://github.com/MLGBJDLW/Nexa/commit/96844d24cd1d512f3db714b01ec431ad0fad21b4))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at a132a19d4957168c9c2c833c29c57215d2f3349b -->
+
+### What's Changed
+* fix(catalog): reconcile December 1 provider lifecycle and routes by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/622
+* feat(runtime): improve agent performance, duplex voice setup, and backend reliability by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/624
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.2...nexa-monorepo-v0.22.3
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.1...nexa-monorepo-v0.22.2) (2026-11-30)
 
 ### Improvements
