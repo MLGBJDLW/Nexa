@@ -1,4 +1,7 @@
 {
+  "startVoice": "開始語音對話",
+  "stopVoice": "結束語音對話",
+  "chatVoiceHint": "回覆會自動播放。開口即可打斷，也可以請助理呼叫工具、執行背景工作。",
   "duplexModels": "雙工語音模型",
   "duplexProvider": "語音供應商",
   "savedConnection": "已儲存的 API 連線",

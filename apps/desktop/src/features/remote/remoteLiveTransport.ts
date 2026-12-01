@@ -20,6 +20,7 @@ export function remoteLiveTransport(client: Pick<RemoteClient, 'models' | 'paire
     },
     audio: (sessionId, data) => client.audio(sessionId, encodeLiveAudio(data)),
     truncatePlayback: (sessionId, position) => client.rpc('live.truncatePlayback', { sessionId, ...position }),
+    resolveDelegation: (sessionId, id, result) => client.rpc('live.resolveDelegation', { sessionId, id, result }),
     stop: (sessionId) => client.rpc('live.stop', { sessionId }),
     summarize: (sessionId, connectionId, modelSelection) =>
       client.rpc('live.summarize', { sessionId, connectionId, modelSelection }),

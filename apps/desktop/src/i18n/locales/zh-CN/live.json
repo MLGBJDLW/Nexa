@@ -1,4 +1,7 @@
 {
+  "startVoice": "开始语音对话",
+  "stopVoice": "结束语音对话",
+  "chatVoiceHint": "回复会自动播放。开口即可打断，也可以让助手调用工具、运行后台任务。",
   "duplexModels": "双工语音模型",
   "duplexProvider": "语音供应商",
   "savedConnection": "已保存的 API 连接",

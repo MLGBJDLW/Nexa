@@ -363,6 +363,7 @@ export interface UseChatSessionReturn {
   renameConversation: (id: string, title: string) => Promise<void>;
   setActiveConversation: (id: string) => void;
   createNewConversation: () => void;
+  ensureVoiceConversation: (signal: AbortSignal, bindConversation: (id: string) => void) => Promise<string>;
   activeId: string | null;
   activeConversation: Conversation | null;
   customSystemPrompt: string;
@@ -926,6 +927,50 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     };
   }, [activeId]);
 
+  const allocateConversation = useCallback(async (
+    config: AgentConfig, personaId: string | null, context: Conversation['collectionContext'], requestedScope: string[],
+  ): Promise<Conversation> => {
+    const conv = context
+      ? await api.createConversationWithContext(config.provider, config.model, customSystemPrompt || undefined, context, initialProjectId ?? undefined, personaId)
+      : await api.createConversation(config.provider, config.model, customSystemPrompt || undefined, initialProjectId ?? undefined, personaId);
+    try {
+      const liveScope = getCurrentSourceScopeRef.current?.();
+      const scope = requestedScope.length ? requestedScope : liveScope?.length ? liveScope : initialSourceIds;
+      if (scope.length) await api.setConversationSources(conv.id, scope);
+      return context ? { ...conv, collectionContext: context } : conv;
+    } catch (error) {
+      await api.deleteConversation(conv.id).catch(() => undefined);
+      throw error;
+    }
+  }, [customSystemPrompt, initialProjectId, initialSourceIds]);
+
+  const ensureVoiceConversation = useCallback(async (signal: AbortSignal, bindConversation: (id: string) => void) => {
+    signal.throwIfAborted();
+    if (activeIdRef.current) return activeIdRef.current;
+    const config = activeAgentConfigRef.current;
+    if (!config) throw new Error(t('chat.noConfigError'));
+    if (conversationCreationInFlightRef.current) throw new Error(t('common.retry'));
+    conversationCreationInFlightRef.current = true;
+    const generation = navigationGenerationRef.current;
+    let created: Conversation | undefined;
+    try {
+      created = await allocateConversation(config, activePersonaId, initialCollectionContext, []);
+      const conversation = await api.updateConversationModel(created.id, config.provider, config.model, config.id, modelSelectionForConfig(config));
+      signal.throwIfAborted();
+      if (generation !== navigationGenerationRef.current) throw new DOMException('Conversation changed', 'AbortError');
+      bindConversation(conversation.id);
+      setConversations(previous => [conversation, ...previous.filter(item => item.id !== conversation.id)]);
+      setInternalConversationId(conversation.id);
+      onConversationCreated?.(conversation.id);
+      return conversation.id;
+    } catch (error) {
+      if (created) await api.deleteConversation(created.id).catch(() => undefined);
+      throw error;
+    } finally {
+      conversationCreationInFlightRef.current = false;
+    }
+  }, [allocateConversation, activePersonaId, initialCollectionContext, onConversationCreated, t]);
+
   const send = useCallback(
     async (
       content: string,
@@ -1043,38 +1088,8 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         }
         conversationCreationInFlightRef.current = true;
         try {
-          const conv = collectionContextForSend
-            ? await api.createConversationWithContext(
-              configForSend.provider,
-              configForSend.model,
-              customSystemPrompt || undefined,
-              collectionContextForSend,
-              initialProjectId ?? undefined,
-              personaForSend,
-            )
-            : await api.createConversation(
-            configForSend.provider,
-            configForSend.model,
-            customSystemPrompt || undefined,
-            initialProjectId ?? undefined,
-            personaForSend,
-          );
-          convId = conv.id;
-          // Resolve the source scope to seed the new conversation with.
-          // Priority: explicit send options > live selection > initialSourceIds.
-          const liveScope = getCurrentSourceScopeRef.current?.();
-          const scopeToApply =
-            sourceIdsForSend.length > 0
-              ? sourceIdsForSend
-              : liveScope && liveScope.length > 0
-                ? liveScope
-                : initialSourceIds;
-          if (scopeToApply.length > 0) {
-            await api.setConversationSources(convId, scopeToApply);
-          }
-          const nextConversation = collectionContextForSend
-            ? { ...conv, collectionContext: collectionContextForSend }
-            : conv;
+          const nextConversation = await allocateConversation(configForSend, personaForSend, collectionContextForSend, sourceIdsForSend);
+          convId = nextConversation.id;
           // Keep the newly allocated row private until the agent command
           // accepts the first turn. This lets a rejected launch roll back to
           // the local draft without flashing or retaining an empty history row.
@@ -1180,7 +1195,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         }
       }
     },
-    [activeId, activePersonaId, customSystemPrompt, initialCollectionContext, initialProjectId, initialSourceIds, timeline, streamSend, onConversationCreated, setMessagesForConversation, t],
+    [activeId, activePersonaId, allocateConversation, initialCollectionContext, timeline, streamSend, onConversationCreated, setMessagesForConversation, t],
   );
 
   const stop = useCallback(() => {
@@ -1696,6 +1711,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     renameConversation,
     setActiveConversation,
     createNewConversation,
+    ensureVoiceConversation,
     activeId,
     activeConversation,
     customSystemPrompt,

@@ -4,6 +4,7 @@ export type LivePhase = 'connecting' | 'listening' | 'analyzing' | 'stopping' | 
 export interface LiveEntry { id: string; role: string; text: string; atMs: number; complete: boolean }
 export interface LiveMetrics { framesReceived: number; framesSubmitted: number; framesReplaced: number; audioMs: number; lastResponseMs: number | null; omittedEntries: number }
 export interface LiveSnapshot {
+  pendingDelegations?: LiveDelegation[];
   voiceConversation?: boolean;
   id: string; mode: LiveProtocol | 'incremental'; model: string; phase: LivePhase;
   sampleRate: number; startedAt: string; sequence: number; entries: LiveEntry[];
@@ -12,13 +13,18 @@ export interface LiveSnapshot {
 export interface LiveRecord { snapshot: LiveSnapshot; summary: string | null }
 export interface LiveConnection { id: string; name: string; model: string; isDefault: boolean; nativeProtocols: LiveProtocol[]; duplexModels?: Partial<Record<LiveProtocol, string[]>>; audioOnlyModels?: string[]; voiceConversation?: boolean; vision: 'supported' | 'unsupported' | 'unknown' }
 export interface StartLiveRequest {
+  chatTools?: boolean;
+  conversationId?: string;
   voiceConversation?: boolean;
   modelSelection?: TurnModelSelection | null;
   connectionId: string; protocol: LiveProtocol | null; nativeModel: string | null; nativeEndpoint: string | null;
   microphone: boolean; images: boolean; purpose: string; intervalSeconds: number;
 }
 export interface LiveRecordRef { id: string; startedAt: string; model: string }
+export interface LiveDelegation { id: string; prompt: string }
+export type DuplexDelegate = (prompt: string, signal: AbortSignal) => Promise<string>;
 export type LiveEvent = { sessionId: string; sequence: number } & (
+  { type: 'delegations'; pending: LiveDelegation[] } |
   { type: 'outputAudio'; itemId: string; contentIndex: number; data: string } |
   { type: 'playbackInterrupted' } |
   { type: 'state'; phase: LivePhase; error: string | null } |
@@ -39,6 +45,7 @@ export interface LiveTransport {
   frame(sessionId: string, mimeType: string, data: string): Promise<void>;
   audio(sessionId: string, data: Uint8Array): Promise<void>;
   truncatePlayback?(sessionId: string, position: PlaybackPosition): Promise<void>;
+  resolveDelegation?(sessionId: string, id: string, result: string): Promise<void>;
   stop(sessionId: string): Promise<LiveSnapshot>;
   summarize(sessionId: string, connectionId: string, modelSelection?: TurnModelSelection | null): Promise<LiveRecord>;
   list(): Promise<LiveRecordRef[]>;
@@ -62,6 +69,7 @@ export function applyLiveEvent(snapshot: LiveSnapshot, event: LiveEvent): LiveSn
   const next = { ...snapshot, sequence: event.sequence };
   if (event.type === 'state') return { ...next, phase: event.phase, error: event.error };
   if (event.type === 'metrics') return { ...next, metrics: event.metrics };
+  if (event.type === 'delegations') return { ...next, pendingDelegations: event.pending };
   if (event.type !== 'entry') return next;
   const entries = [...snapshot.entries];
   const index = entries.findIndex(entry => entry.id === event.entry.id);

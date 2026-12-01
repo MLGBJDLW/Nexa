@@ -3,8 +3,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useVoiceRecorder } from '../voice/useVoiceRecorder';
 import { LiveAudioQueue } from './liveAudioQueue';
 import { LivePlayback } from './livePlayback';
+import { DuplexDelegations } from './duplexDelegations';
 import { captureNativeJpeg, openScreenCapture, type ScreenCapture } from '../../lib/screenCapture';
-import { applyLiveEvent, liveEnded, type LiveSnapshot, type LiveTransport, type PlaybackPosition, type StartLiveRequest } from './liveTransport';
+import { applyLiveEvent, liveEnded, type DuplexDelegate, type LiveSnapshot, type LiveTransport, type PlaybackPosition, type StartLiveRequest } from './liveTransport';
 
 export type LiveVideoSource = 'none' | 'camera' | 'screen' | `monitor:${string}` | `window:${string}`;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -22,7 +23,17 @@ async function captureFrame(video: HTMLVideoElement | HTMLImageElement): Promise
   });
 }
 
-export function useLiveSession(transport: LiveTransport) {
+export function useLiveSession(
+  transport: LiveTransport, onDelegate?: DuplexDelegate, prepareConversation?: (signal: AbortSignal) => Promise<string>,
+  onFinish?: (conversationId: string) => void,
+) {
+  const delegateRef = useRef(onDelegate); delegateRef.current = onDelegate;
+  const prepareRef = useRef(prepareConversation); prepareRef.current = prepareConversation;
+  const finishRef = useRef(onFinish); finishRef.current = onFinish;
+  const preparing = useRef<AbortController | null>(null);
+  const delegations = useRef<DuplexDelegations | null>(null);
+  const conversations = useRef(new Map<string, string>());
+  const stopping = useRef(new Map<string, Promise<LiveSnapshot>>());
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -51,6 +62,8 @@ export function useLiveSession(transport: LiveTransport) {
   const mounted = useRef(true);
   const refreshing = useRef(false);
   const clearCapture = useCallback(() => {
+    preparing.current?.abort(); preparing.current = null;
+    delegations.current?.close(); delegations.current = null;
     playback.current?.close(); playback.current = null;
     deferredTruncations.current = [];
     if (reconnectDeadline.current) clearTimeout(reconnectDeadline.current); reconnectDeadline.current = null;
@@ -61,6 +74,25 @@ export function useLiveSession(transport: LiveTransport) {
     if (video.current) { video.current.srcObject = null; video.current = null; }
     if (mounted.current) { setPreview(null); setPreviewImage(null); }
   }, []);
+  const stopSession = useCallback((id: string) => {
+    const pending = stopping.current.get(id);
+    if (pending) return pending;
+    const closing = transport.stop(id).then(ended => {
+      const conversationId = conversations.current.get(id);
+      if (conversationId && liveEnded(ended.phase)) {
+        conversations.current.delete(id);
+        finishRef.current?.(conversationId);
+      }
+      return ended;
+    }).finally(() => { stopping.current.delete(id); });
+    stopping.current.set(id, closing);
+    return closing;
+  }, [transport]);
+  const finishChat = useCallback((id: string) => {
+    if (conversations.current.has(id)) void stopSession(id).catch(err => {
+      if (mounted.current) setError(message(err));
+    });
+  }, [stopSession]);
   const stop = useCallback(async () => {
     generation.current++; clearCapture();
     starting.current = false;
@@ -68,14 +100,14 @@ export function useLiveSession(transport: LiveTransport) {
     if (mounted.current) setBusy(false);
     if (id) {
       try {
-        const ended = await transport.stop(id);
+        const ended = await stopSession(id);
         if (active.current === id && liveEnded(ended.phase)) active.current = null;
         if (mounted.current) setSnapshot(current => current?.id === id && current.sequence <= ended.sequence ? ended : current);
         return ended;
       }
       catch (err) { if (mounted.current && active.current === id) setError(message(err)); }
     }
-  }, [transport, clearCapture]);
+  }, [stopSession, clearCapture]);
   const fail = useCallback((err: unknown) => { if (mounted.current) setError(message(err)); void stop(); }, [stop]);
   const interruptPlayback = useCallback((id: string) => {
     const positions = playback.current?.interrupt() ?? [];
@@ -95,10 +127,10 @@ export function useLiveSession(transport: LiveTransport) {
       const next = await transport.snapshot(id);
       if (active.current !== id || !mounted.current) return;
       setSnapshot(current => current?.id === id && current.sequence > next.sequence ? current : next);
-      if (liveEnded(next.phase)) { active.current = null; starting.current = false; generation.current++; clearCapture(); setBusy(false); if (next.error) setError(next.error); }
+      if (liveEnded(next.phase)) { active.current = null; starting.current = false; generation.current++; clearCapture(); setBusy(false); finishChat(id); if (next.error) setError(next.error); }
     } catch (err) { if (active.current === id && !transport.isTransientError?.(err)) fail(err); }
     finally { refreshing.current = false; }
-  }, [transport, clearCapture, fail]);
+  }, [transport, clearCapture, fail, finishChat]);
   useEffect(() => transport.connection?.(state => {
     connected.current = state === 'connected'; setReconnecting(state === 'reconnecting');
     if (state === 'closed') { fail(new Error('The remote device was disconnected. Pair again to start a new Live session.')); return; }
@@ -139,13 +171,18 @@ export function useLiveSession(transport: LiveTransport) {
         if (!current) return current;
         return applyLiveEvent(current, event);
       });
-      if (event.type === 'state' && liveEnded(event.phase)) { active.current = null; starting.current = false; generation.current++; clearCapture(); setBusy(false); if (event.error) setError(event.error); }
+      if (event.type === 'state' && liveEnded(event.phase)) { active.current = null; starting.current = false; generation.current++; clearCapture(); setBusy(false); finishChat(event.sessionId); if (event.error) setError(event.error); }
     }).then(dispose => { if (disposed) dispose(); else unlisten = dispose; }).catch(err => { if (!disposed) setError(message(err)); });
     const heartbeat = setInterval(() => { if (active.current && connected.current) void refresh(active.current); }, 10_000);
     const leave = () => { void stop(); };
     window.addEventListener('pagehide', leave);
     return () => { mounted.current = false; disposed = true; unlisten?.(); clearInterval(heartbeat); window.removeEventListener('pagehide', leave); void stop(); };
-  }, [transport, refresh, clearCapture, stop, fail, interruptPlayback]);
+  }, [transport, refresh, clearCapture, stop, fail, interruptPlayback, finishChat]);
+  useEffect(() => {
+    if (snapshot?.id === active.current && snapshot && !liveEnded(snapshot.phase)) {
+      delegations.current?.reconcile(snapshot.pendingDelegations ?? [], connected.current);
+    }
+  }, [snapshot, reconnecting]);
   const start = useCallback(async (request: StartLiveRequest, source: LiveVideoSource) => {
     if (active.current || starting.current) return;
     starting.current = true;
@@ -194,8 +231,22 @@ export function useLiveSession(transport: LiveTransport) {
       if (generation.current !== mine) { pendingScreen?.stop(); pendingMedia?.getTracks().forEach(track => track.stop()); return; }
       screenCapture.current = pendingScreen;
       media.current = pendingMedia; setPreview(pendingMedia);
-      const opened = await transport.start(request);
-      if (generation.current !== mine) { await transport.stop(opened.id); return; }
+      let conversationId = request.conversationId;
+      const delegate = delegateRef.current;
+      if (request.voiceConversation && delegate && prepareRef.current) {
+        const controller = new AbortController();
+        preparing.current = controller;
+        conversationId = await prepareRef.current(controller.signal);
+        if (generation.current !== mine) return;
+      }
+      const chatTools = Boolean(request.voiceConversation && delegate && transport.resolveDelegation);
+      const opened = await transport.start(chatTools ? { ...request, conversationId, chatTools: true } : request);
+      if (conversationId) conversations.current.set(opened.id, conversationId);
+      if (generation.current !== mine) { await stopSession(opened.id); return; }
+      if (chatTools && delegate) {
+        delegations.current = new DuplexDelegations((prompt, signal) => (delegateRef.current ?? delegate)(prompt, signal), (id, result) => transport.resolveDelegation!(opened.id, id, result),
+          err => Boolean(transport.isTransientError?.(err)), err => setError(message(err)));
+      }
       active.current = opened.id; eventSequence.current = opened.sequence; setSnapshot(opened);
       let ready = opened;
       const deadline = Date.now() + 25_000;
@@ -243,6 +294,6 @@ export function useLiveSession(transport: LiveTransport) {
       starting.current = false;
       if (mounted.current) setBusy(false);
     } catch (err) { pendingScreen?.stop(); pendingMedia?.getTracks().forEach(track => track.stop()); if (generation.current === mine) fail(err); }
-  }, [transport, fail, stop]);
+  }, [transport, fail, stop, stopSession]);
   return { snapshot, setSnapshot, busy, error, setError, preview, previewImage, start, stop, reconnecting, speaking, playbackOverrun, active: busy || Boolean(snapshot && !liveEnded(snapshot.phase)) };
 }

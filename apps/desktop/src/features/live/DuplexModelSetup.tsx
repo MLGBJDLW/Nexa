@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Headphones } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { NexaSelect } from '../../components/ui/overlay';
+import { SpeechSettingsHeader } from '../../components/settings/SpeechSettingsHeader';
 import type { LiveConnection, LiveProtocol } from './liveTransport';
 
 export const duplexProviders = {
@@ -28,14 +29,19 @@ export function acceptsDuplexSelection(connections: LiveConnection[], selection:
 
 const field = 'min-h-10 w-full min-w-0 rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm text-text-primary';
 
-export function DuplexModelSetup({ connections, selection, onUse, onConfigure, disabled = false }: {
+export function DuplexModelSetup({ connections, selection, onUse, onConfigure, disabled = false, collapsible = false, error, actionLabel, renderInputs }: {
   connections: LiveConnection[];
   selection?: DuplexSelection;
   onUse: (selection: DuplexSelection) => void;
   onConfigure?: (protocol: LiveProtocol) => void;
   disabled?: boolean;
+  actionLabel?: string;
+  renderInputs?: (selection: DuplexSelection, connection: LiveConnection) => ReactNode;
+  collapsible?: boolean;
+  error?: string;
 }) {
   const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
   const [chosenProtocol, setProtocol] = useState<LiveProtocol>();
   const [chosenId, setId] = useState('');
   const [chosenModel, setModel] = useState('');
@@ -55,8 +61,11 @@ export function DuplexModelSetup({ connections, selection, onUse, onConfigure, d
   const connection = eligible.find(c => c.id === chosenId) ?? eligible.find(c => c.isDefault) ?? eligible[0];
   const models = connection?.duplexModels?.[protocol] ?? [duplexProviders[protocol].model];
   const model = models.includes(chosenModel) ? chosenModel : models[0];
-  return <fieldset disabled={disabled} data-testid="duplex-model-setup" className="min-w-0 space-y-3 rounded-xl border border-border bg-surface-1 p-4 text-text-primary">
-    <legend className="px-1 text-sm font-semibold"><Headphones size={16} className="mr-2 inline text-accent" />{t('live.duplexModels')}</legend>
+  const form = <fieldset disabled={disabled} data-testid="duplex-model-setup" className={collapsible
+    ? 'min-w-0 space-y-3 border-t border-border p-4 text-text-primary'
+    : 'min-w-0 space-y-3 rounded-xl border border-border bg-surface-1 p-4 text-text-primary'}>
+    <legend className={collapsible ? 'sr-only' : 'px-1 text-sm font-semibold'}>{!collapsible && <Headphones size={16} className="mr-2 inline text-accent" />}{t('live.duplexModels')}</legend>
+    {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     <div className="grid min-w-0 gap-3 sm:grid-cols-2">
       <label className="min-w-0 space-y-1 text-xs text-text-secondary"><span>{t('live.duplexProvider')}</span>
         <NexaSelect className={field} value={protocol} onChange={event => { setProtocol(event.target.value as LiveProtocol); setModel(''); setId(''); }}>
@@ -73,9 +82,17 @@ export function DuplexModelSetup({ connections, selection, onUse, onConfigure, d
       <NexaSelect className={field} value={model} onChange={event => setModel(event.target.value)}>
         {models.map(id => <option key={id} value={id}>{id}</option>)}
       </NexaSelect></label> : <p className="break-all text-sm text-text-secondary">{model}</p>}
+    {connection && model && renderInputs?.({connectionId:connection.id, protocol, model}, connection)}
     {connection && model
-      ? <button type="button" className="min-h-10 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-white" onClick={() => onUse({connectionId:connection.id, protocol, model})}>{t('live.useSavedKey')}</button>
+      ? <button type="button" className="min-h-10 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-white" onClick={() => onUse({connectionId:connection.id, protocol, model})}>{actionLabel ?? t('live.useSavedKey')}</button>
       : <div className="space-y-2"><p className="text-xs text-text-secondary">{t('live.duplexNeedsKey')}</p>
         {onConfigure && <button type="button" className="min-h-10 rounded-lg border border-border px-3 py-2 text-sm font-medium" onClick={() => onConfigure(protocol)}>{t('live.configureKey')}</button>}</div>}
   </fieldset>;
+  if (!collapsible) return form;
+  return <div className="rounded-lg border border-border bg-surface-2" data-testid="duplex-settings-panel">
+    <SpeechSettingsHeader icon={<Headphones size={18} />} title={t('live.duplexModels')}
+      summary={`${duplexProviders[protocol].name} · ${model}`} expanded={expanded}
+      onToggle={() => setExpanded(value => !value)} />
+    {expanded && form}
+  </div>;
 }

@@ -1,4 +1,7 @@
 {
+  "startVoice": "Iniciar conversa por voz",
+  "stopVoice": "Encerrar conversa por voz",
+  "chatVoiceHint": "As respostas são reproduzidas automaticamente. Fale para interromper ou peça ao agente do chat para usar ferramentas e executar tarefas.",
   "duplexModels": "Modelos de voz duplex",
   "duplexProvider": "Provedor de voz",
   "savedConnection": "Conexão de API salva",

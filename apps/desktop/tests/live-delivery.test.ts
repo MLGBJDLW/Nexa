@@ -1,9 +1,39 @@
 import { LiveAudioQueue } from '../src/features/live/liveAudioQueue';
+import { DuplexDelegations } from '../src/features/live/duplexDelegations';
 import { TerminalPcmDelivery } from '../src/features/voice/terminalPcmDelivery';
 import { applyLiveEvent, type LiveSnapshot } from '../src/features/live/liveTransport';
 
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 async function run() {
+  const pending = [{ id: 'call1', prompt: 'Start the background job' }];
+  const calls: string[] = [];
+  const results: string[] = [];
+  const delivery = new DuplexDelegations(async prompt => {
+    calls.push(prompt);
+    return 'Job started';
+  }, async (id, result) => {
+    results.push(id + ' ' + result);
+    if (results.length === 1) throw new Error('Connection reset');
+  }, () => true, error => { throw error; });
+  delivery.reconcile(pending, false);
+  delivery.reconcile(pending, true);
+  delivery.reconcile(pending, true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  delivery.reconcile(pending, true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  delivery.reconcile(pending, true);
+  check(calls.length === 1 && results.length === 2 && results[0] === results[1], 'lost acknowledgement retries the same result without rerunning chat tools');
+  let finish!: (reply: string) => void;
+  let aborted = false;
+  const cancelled = new DuplexDelegations((_prompt, signal) => new Promise(resolve => {
+    finish = resolve;
+    signal.addEventListener('abort', () => { aborted = true; });
+  }), async () => { throw new Error('cancelled call sent a result'); }, () => false, error => { throw error; });
+  cancelled.reconcile(pending, true);
+  cancelled.reconcile([], true);
+  finish('old reply');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  check(aborted, 'Gemini cancellation drops the outstanding voice response');
   const sent: Uint8Array[] = []; let unblock!: () => void; let failures = 0;
   const gate = new Promise<void>(resolve => { unblock = resolve; });
   const queue = new LiveAudioQueue(4, async chunk => { sent.push(chunk); await gate; }, () => { failures++; });

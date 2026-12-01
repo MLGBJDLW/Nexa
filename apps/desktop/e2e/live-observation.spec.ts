@@ -20,6 +20,10 @@ test.beforeEach(async ({ page, context }) => {
       const payload={...event,sessionId:state.snapshot.id,sequence:++state.snapshot.sequence};
       for(const [id,listener] of listeners) if(listener.event==='live:event')callbacks.get(listener.handler)?.({event:'live:event',id,payload});
     };
+    const now = new Date().toISOString();
+    const config = {id:'openai',name:'OpenAI',provider:'open_ai',model:'gpt-4.1',temperature:0.3,maxTokens:4096,contextWindow:100000,isDefault:true,createdAt:now,updatedAt:now};
+    const chat = {id:'voice-chat',title:'Voice chat',provider:config.provider,model:config.model,agentConfigId:config.id,initialAutoTitlePending:false,archivedAt:null,createdAt:now,updatedAt:now};
+    let created = false;
     const invoke=async (cmd:string,args:Record<string,unknown>={},options?:{ headers?: HeadersInit })=>{
       switch(cmd){
         case 'plugin:event|listen':{const id=lid++;listeners.set(id,{event:String(args.event),handler:Number(args.handler)});return id;}
@@ -43,7 +47,17 @@ test.beforeEach(async ({ page, context }) => {
         case 'summarize_live_cmd':return {snapshot:structuredClone(state.snapshot),summary:'Decision: review the diagram by Friday. Owner remains unconfirmed.'};
         case 'list_live_records_cmd':return state.stopped?[{id:state.snapshot.id,startedAt:state.snapshot.startedAt,model:state.snapshot.model}]:[];
         case 'load_live_record_cmd':return {snapshot:structuredClone(state.snapshot),summary:null};
-        case 'list_agent_configs_cmd':case 'list_sources':case 'list_conversations_cmd':case 'list_personas_cmd':case 'list_projects_cmd':case 'list_skills_cmd':return [];
+        case 'list_agent_configs_cmd':return [config];
+        case 'get_wizard_state_cmd':return {completed:true,language:'en'};
+        case 'list_conversations_cmd':return created ? [chat] : [];
+        case 'create_conversation_cmd':created=true;return chat;
+        case 'update_conversation_model_cmd':return chat;
+        case 'agent_chat_cmd':Object.assign(window,{__voiceAgentRequest:args.request});return {sessionId:chat.id,turnId:'turn1',runId:'run1',state:{terminal:'completed'}};
+        case 'get_agent_task_runs_cmd':return [{id:'run1',turnId:'turn1',status:'completed',userMessageId:'prompt1'}];
+        case 'get_conversation_timeline_details_cmd':return {turns:[{id:'turn1',assistantMessageId:'result1'}],messages:[{id:'result1',content:'The background check found two records.'}]};
+        case 'live_resolve_delegation_cmd':Object.assign(window,{__voiceToolResult:args});return null;
+        case 'get_conversation_timeline_page_cmd':return {conversation:chat,messages:[],turns:[],entries:[],taskRuns:[],range:null,oldestCursor:null,newestCursor:null,hasMoreBefore:false,hasMoreAfter:false};
+        case 'list_pending_tool_approvals_cmd':case 'list_interaction_requests_cmd':case 'get_conversation_sources_cmd':case 'list_checkpoints_cmd':case 'list_sources':case 'list_personas_cmd':case 'list_projects_cmd':case 'list_skills_cmd':return [];
         default:return null;
       }
     };
@@ -72,14 +86,16 @@ const state = (page:import('@playwright/test').Page)=>page.evaluate(()=>{const s
 
 test('opens a saved duplex connection from provider settings without starting capture', async ({page}) => {
   await page.goto('/settings?tab=providers');
+  await page.getByTestId('duplex-settings-panel').getByRole('button', {name:/Duplex voice models/}).click();
   await page.getByTestId('duplex-model-setup').getByRole('button', {name:'Use saved API key'}).click();
-  await expect(page).toHaveURL(/\/live$/);
-  await expect(page.getByRole('heading', {name:'Voice conversation', exact:true})).toBeVisible();
+  await expect(page).toHaveURL(/\/chat$/);
+  await expect(page.getByRole('button', {name:'Start voice chat', exact:true})).toBeVisible();
   expect((await state(page)).starts).toBe(0);
 });
 
 test('opens the matching provider key form when a duplex connection is missing', async ({page}) => {
-  await page.goto('/live');
+  await page.goto('/chat');
+  await page.getByRole('button', {name:'Voice conversation',exact:true}).click();
   const setup = page.getByTestId('duplex-model-setup');
   await selectControl(setup.getByLabel('Voice provider'), 'geminiLive');
   await setup.getByRole('button', {name:'Add an API key'}).click();
@@ -90,14 +106,27 @@ test('opens the matching provider key form when a duplex connection is missing',
 
 test('desktop voice conversation plays PCM and truncates only the heard part on interruption', async ({page}) => {
   await page.goto('/live');
+  await expect(page.getByTestId('live-workspace')).toBeVisible();
+  await expect(page.getByTestId('duplex-model-setup')).toHaveCount(0);
   await expect(page.getByRole('checkbox', {name:/Voice conversation/})).toHaveCount(0);
-  await page.getByTestId('duplex-model-setup').getByRole('button', {name:'Use saved API key'}).click();
-  await expect(page.getByRole('heading', {name:'Voice conversation', exact:true})).toBeVisible();
-  await page.getByRole('button', {name:'Start Live', exact:true}).click();
+  await page.goto('/chat');
+  await page.getByRole('button', {name:'Voice conversation',exact:true}).click();
+  await page.getByRole('button', {name:'Start voice chat',exact:true}).click();
+  await expect(page).toHaveURL(/\/chat\/voice-chat$/);
+  await expect(page.getByTestId('chat-auto-tts-toggle')).toHaveAttribute('aria-pressed','true');
   await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(1);
   const request = await page.evaluate(() => (window as any).__liveRequest);
-  expect(request).toMatchObject({ connectionId:'openai', protocol:'openAiRealtime', nativeModel:'gpt-realtime-2.1', microphone:true, voiceConversation:true });
+  expect(request).toMatchObject({ connectionId:'openai', protocol:'openAiRealtime', nativeModel:'gpt-realtime-2.1', microphone:true, voiceConversation:true, conversationId:'voice-chat' });
+  expect(request.chatTools).toBe(true);
   expect(request).not.toHaveProperty('apiKey');
+  await page.evaluate(() => {
+    const emit = (window as any).__emitLive;
+    emit({type:'entry',entry:{id:'spoken',role:'user',text:'Check the records.',complete:true,atMs:500}});
+    emit({type:'delegations',pending:[{id:'call1',prompt:'Check the records.'}]});
+  });
+  await expect(page.getByRole('log', {name:'Transcript'})).toContainText('Check the records.');
+  await expect.poll(() => page.evaluate(() => (window as any).__voiceAgentRequest)).toMatchObject({conversationId:'voice-chat',message:'Check the records.',agentConfigId:'openai'});
+  await expect.poll(() => page.evaluate(() => (window as any).__voiceToolResult)).toMatchObject({id:'call1',result:'The background check found two records.'});
   const emitOutput = () => page.evaluate(() => (window as any).__emitLive({
     type:'outputAudio', itemId:'answer', contentIndex:1, data:btoa('\0'.repeat(96_000)),
   }));
@@ -126,7 +155,8 @@ test('desktop voice conversation plays PCM and truncates only the heard part on 
   expect((await state(page)).stopped).toBe(0);
   await page.evaluate(() => (window as any).__emitLive({type:'outputAudio', itemId:'next-answer', contentIndex:0, data:btoa('\0'.repeat(96_000))}));
   await expect(page.getByText('Speaking', {exact:true})).toBeVisible();
-  await page.getByRole('button', {name:'Stop capture'}).click();
+  await page.getByRole('button', {name:'End voice chat'}).click();
+  await expect(page.getByTestId('chat-auto-tts-toggle')).toHaveAttribute('aria-pressed','false');
 });
 
 test('can restart after a terminal event during the initial ready wait',async({page})=>{

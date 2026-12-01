@@ -42,12 +42,14 @@ In **Computer chat**, open **Device screen** to view a display or application
 window shared from the paired desktop. Windows users can share the primary
 display in one click or select another monitor. Display sharing is view-only.
 
-In **Computer chat**, open the conversation menu and select **Live observation**.
-Choose a native analysis mode and enable **Voice conversation** if your paired
-computer offers it. Allow microphone access when Android prompts. You can
-speak while a reply plays. Leaving the app or switching paired computers
-stops microphone capture and playback on the phone. Start Live again when you
-return. Older desktop hosts continue to offer their existing Live modes.
+In **Computer chat**, choose **Voice conversation** in the composer, select a
+saved voice model and start the call. Allow microphone access when Android
+prompts. Replies play automatically and you can interrupt by speaking. Requests
+for tools and background work go to the current computer chat, where you can
+review approvals and results. Leaving the app or switching computers stops the
+call. For continuous camera or screen observation, choose **Live observation**
+from the conversation menu. The voice conversation control requires a paired
+desktop that supports duplex chat.
 
 ```sh
 npm ci --prefix apps/desktop

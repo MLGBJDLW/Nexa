@@ -328,6 +328,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
           value = live;
           break;
         case "live.truncatePlayback":
+        case "live.resolveDelegation":
           actions.push({ method, params });
           value = null;
           break;
@@ -431,6 +432,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       );
   };
   return {
+    enableDuplex: () => { manifest.capabilities.push('chat-duplex-v1'); },
     enableScreen: () => { manifest.capabilities.push('screen-view-v2'); },
     liveEvent: (event: Record<string, unknown>) => {
       socket?.send(JSON.stringify({event:'live:event',payload:{...event,sessionId:live.id,sequence:++live.sequence}}));
@@ -1048,16 +1050,32 @@ test("remote Chat and Live choose provider models independently of saved desktop
   await page.getByRole('button', { name:'Stop capture', exact:true }).click();
 });
 
-test("paired phone plays native voice replies and interrupts without ending microphone capture", async ({page, context}) => {
+test("paired chat plays native voice, delegates work and interrupts without ending microphone capture", async ({page, context}) => {
   await context.grantPermissions(['microphone']);
   const app = await fixture(page);
+  app.enableDuplex();
   await page.goto('/phone.html#pair=123456&server=desktop-1');
-  await page.getByRole('button', {name:'Live',exact:true}).click();
-  await selectControl(page.getByLabel('Analysis mode'), 'qwenRealtime');
-  await page.getByRole('checkbox', {name:/Voice conversation/}).check();
-  await page.getByRole('button', {name:'Start Live',exact:true}).click();
+  const draft = page.getByLabel('Message', { exact: true });
+  await draft.fill('Unsent notes');
+  const control = page.getByTestId('chat-duplex-control');
+  await control.getByRole('button', {name:'Voice conversation',exact:true}).click();
+  await control.getByRole('button', {name: 'Start voice chat', exact: true}).click();
   await expect.poll(() => app.counts().audio).toBeGreaterThan(1);
-  expect(app.counts().actions.find(item => item.method === 'live.start').params.request.voiceConversation).toBe(true);
+  expect(app.counts().actions.find(item => item.method === 'live.start').params.request).toMatchObject({
+    voiceConversation: true, chatTools: true, conversationId: 'chat-1', images: false, microphone: true,
+  });
+  const pending = [{id: 'tool-1', prompt: 'Prepare the report'}];
+  app.liveEvent({type: 'delegations', pending});
+  app.liveEvent({type: 'delegations', pending});
+  await expect.poll(() => app.counts().actions.filter(action => action.method === 'chat.start')).toHaveLength(1);
+  expect(app.counts().actions.find(action => action.method === 'chat.start').params).toMatchObject({
+    conversationId: 'chat-1', message: 'Prepare the report', attachments: [],
+  });
+  app.finishRun('The report is ready.', true);
+  await expect.poll(() => app.counts().actions.filter(action => action.method === 'live.resolveDelegation').map(action => action.params)).toEqual([
+    {sessionId: 'live-1', id: 'tool-1', result: 'The report is ready.'},
+  ]);
+  await expectDraft(draft, 'Unsent notes');
   app.liveEvent({type:'outputAudio',itemId:'reply-1',contentIndex:0,data:Buffer.alloc(96_000).toString('base64')});
   await expect(page.getByText('Speaking', {exact:true})).toBeVisible();
   app.liveEvent({type:'playbackInterrupted'});
@@ -1071,7 +1089,7 @@ test("paired phone plays native voice replies and interrupts without ending micr
   await expect(page.getByText('Speaking', {exact:true})).toBeVisible();
   const sent = app.counts().audio;
   await expect.poll(() => app.counts().audio).toBeGreaterThan(sent + 1);
-  await page.getByRole('button', {name:'Stop capture',exact:true}).click();
+  await control.getByRole('button', {name: 'End voice chat', exact: true}).click();
 });
 
 test("remote Live sustains microphone capture with 350 ms acknowledgement latency", async ({ page, context }) => {
