@@ -201,12 +201,12 @@ export function MobileApp() {
           )}
         </section>
       )}
-      {client && connection.phase !== 'connected' && (
+      {client && (connection.phase !== 'connected' || connection.routePolicyBlocked) && (
         <div
           role="status"
           className="mx-auto w-full max-w-3xl border-b border-amber-500/20 bg-amber-500/5 p-3 text-sm leading-6"
         >
-          {connection.phase === 'revoked' ? t('remote.revokedHint') : t('remote.reconnectHint')}
+          {connection.phase === 'revoked' ? t('remote.revokedHint') : connection.routePolicyBlocked ? t('remote.routePolicyHint') : t('remote.reconnectHint')}
         </div>
       )}
       {error && (!client || settings) && (

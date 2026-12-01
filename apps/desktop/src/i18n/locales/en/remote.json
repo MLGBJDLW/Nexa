@@ -1,4 +1,5 @@
 {
+  "routePolicyHint": "The desktop address changed. Reconnect to the original network to refresh this page, or scan the current QR code on the desktop.",
   "pocketRefreshHint": "Adding a path exclusion or changing an active redaction rule removes earlier offline packs. Save the collection again from the paired computer to read the permitted passages.",
   "pocketPackProtected": "This phone’s privacy rules exclude every passage in this collection.",
   "pocketOriginalProtected": "Original protected by privacy rules",

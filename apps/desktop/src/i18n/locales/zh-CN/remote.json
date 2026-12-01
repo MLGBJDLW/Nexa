@@ -1,4 +1,5 @@
 {
+  "routePolicyHint": "电脑的连接地址已更改。重新连接原网络即可刷新此页，或扫描电脑上当前的二维码。",
   "pocketRefreshHint": "新增路径排除项或更改生效的脱敏规则后，本机会撤销之前的离线包。请从已配对的电脑重新保存集合，以阅读允许显示的片段。",
   "pocketPackProtected": "本机隐私规则已排除此集合中的所有片段。",
   "pocketOriginalProtected": "隐私规则已保护原件",
