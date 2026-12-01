@@ -318,6 +318,16 @@ mod tests {
             .await
             .unwrap();
         assert!(!reply.content.contains("private-notes"));
+        assert!(!reply.content.contains(&hidden.0));
+        let absent = grant
+            .execute(
+                "2b",
+                "get_document_info",
+                &serde_json::json!({"document_id":uuid::Uuid::new_v4()}).to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.content, absent.content);
         let reply = grant
             .execute(
                 "3",

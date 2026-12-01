@@ -12,7 +12,10 @@ use serde::Deserialize;
 use crate::error::CoreError;
 
 use super::path_utils::resolve_existing_file_in_sources;
-use super::{ensure_source_in_scope, scoped_sources, Tool, ToolCategory, ToolDef, ToolResult};
+use super::{
+    current_scope_miss_message, scope_is_active, scoped_sources, source_in_scope, Tool,
+    ToolCategory, ToolDef, ToolResult,
+};
 
 static DEF: OnceLock<ToolDef> = OnceLock::new();
 const DEF_JSON: &str = include_str!("../../prompts/tools/get_document_info.json");
@@ -192,7 +195,11 @@ impl Tool for GetDocumentInfoTool {
                     };
                     return Ok(ToolResult {
                         call_id,
-                        content: format!("Document not found with {lookup}."),
+                        content: if scope_is_active(&source_scope) {
+                            current_scope_miss_message().into()
+                        } else {
+                            format!("Document not found with {lookup}.")
+                        },
                         is_error: true,
                         artifacts: None,
                     });
@@ -200,10 +207,10 @@ impl Tool for GetDocumentInfoTool {
                 Err(e) => return Err(CoreError::Database(e)),
             };
 
-            if let Err(message) = ensure_source_in_scope(&source_id, &source_scope) {
+            if !source_in_scope(&source_id, &source_scope) {
                 return Ok(ToolResult {
                     call_id,
-                    content: message,
+                    content: current_scope_miss_message().into(),
                     is_error: true,
                     artifacts: None,
                 });
