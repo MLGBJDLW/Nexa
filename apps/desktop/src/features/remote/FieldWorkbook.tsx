@@ -14,7 +14,10 @@ export type FieldSummary = {
   fieldColumn: string;
   count: number;
 };
-export type FieldPacket = Omit<FieldSummary, 'count'> & { keys: string[];requirePhoto?:boolean };
+export type FieldPacket = Omit<FieldSummary, 'count'> & {
+  keys: string[];
+  requirePhoto?: boolean;
+};
 export type FieldAnswer = {
   key: string;
   value: string;
@@ -75,7 +78,7 @@ function FieldWorkbookDialog({
       device.capabilities?.includes('portable-workspace-v1'),
     ) || [];
   const [device, setDevice] = useState('');
-  const [requirePhoto,setRequirePhoto]=useState(false);
+  const [requirePhoto, setRequirePhoto] = useState(false);
   const [schema, setSchema] = useState<Schema>();
   const [key, setKey] = useState(''),
     [field, setField] = useState('');
@@ -241,7 +244,14 @@ function FieldWorkbookDialog({
                       ))}
                     </NexaSelect>
                   </label>
-                  <label><input type="checkbox" checked={requirePhoto} onChange={e=>setRequirePhoto(e.target.checked)}/> {t('fieldDesk.photoRequired')}</label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={requirePhoto}
+                      onChange={(e) => setRequirePhoto(e.target.checked)}
+                    />{' '}
+                    {t('fieldDesk.photoRequired')}
+                  </label>
                   <button
                     disabled={!selected.length || !target}
                     onClick={() =>

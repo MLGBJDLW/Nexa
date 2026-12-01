@@ -446,7 +446,7 @@ mod tests {
         let config = ProviderConfig {
             provider_type: ProviderType::Custom,
             base_url: Some(endpoint),
-            api_key: None,
+            api_key: Some("loopback-test-only".into()),
             org_id: None,
             timeout_secs: Some(5),
             streaming: Default::default(),

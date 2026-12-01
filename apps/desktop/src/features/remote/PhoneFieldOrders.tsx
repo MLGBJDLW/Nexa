@@ -232,7 +232,11 @@ export function PhoneFieldOrders({ host }: { host: string }) {
               </label>
               {!isReceived && (
                 <label>
-                  {t(current.packet.requirePhoto?'fieldDesk.photoRequired':'fieldDesk.photo')}
+                  {t(
+                    current.packet.requirePhoto
+                      ? 'fieldDesk.photoRequired'
+                      : 'fieldDesk.photo',
+                  )}
                   <input
                     type="file"
                     accept="image/*"
@@ -248,7 +252,12 @@ export function PhoneFieldOrders({ host }: { host: string }) {
               )}
               {photo && <img src={photo} alt={key} className="max-h-36" />}
               <button
-                disabled={isReceived || !value.trim() || !unsaved || (current.packet.requirePhoto&&!unresolved&&!photo)}
+                disabled={
+                  isReceived ||
+                  !value.trim() ||
+                  !unsaved ||
+                  (current.packet.requirePhoto && !unresolved && !photo)
+                }
                 onClick={() =>
                   void act(async () => {
                     await saveOrder({

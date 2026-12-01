@@ -2938,6 +2938,7 @@ Every answer that uses knowledge base search results.
     ("v176_material_batches", include_str!("v176_material_batches.sql")),
     ("v177_extraction_batches", include_str!("v177_extraction_batches.sql")),
     ("v178_field_orders", include_str!("v178_field_orders.sql")),
+    ("v179_field_answer_resolution", "ALTER TABLE field_answers ADD COLUMN unresolved INTEGER NOT NULL DEFAULT 0;"),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.

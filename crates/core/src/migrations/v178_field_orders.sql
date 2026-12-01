@@ -12,6 +12,5 @@ CREATE TABLE field_answers (
     business_key TEXT NOT NULL,
     answer TEXT NOT NULL,
     photo TEXT,
-    unresolved INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(order_id, business_key)
 );
