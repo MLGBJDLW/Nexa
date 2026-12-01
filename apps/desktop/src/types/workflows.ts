@@ -26,6 +26,7 @@ export interface WorkflowCatalogTemplate {
 export interface WorkflowPackage {
   name: string;
   recipe: WorkflowRecipe;
+  projectId?: string;
 }
 
 export interface WorkflowPackageCatalog {

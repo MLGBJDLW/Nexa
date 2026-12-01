@@ -135,19 +135,26 @@ fn visible_desktop_workflow_template_ids(
 #[tauri::command]
 pub async fn list_workflow_packages_cmd(
     state: tauri::State<'_, AppState>,
+    project_id: Option<String>,
 ) -> Result<nexa_core::workflow_authoring::WorkflowPackageCatalog, String> {
     let directory = state.user_extensions.workflows_dir();
-    let visible = state
-        .db_executor
-        .read(|db| {
-            visible_desktop_workflow_template_ids(db)
-                .map_err(nexa_core::error::CoreError::InvalidInput)
-        })
-        .await
-        .map_err(|error| error.to_string())?
-        .value;
+    let home = state.user_extensions.root().to_path_buf();
+    let db = state.db_executor.read_handle();
     tauri::async_runtime::spawn_blocking(move || {
-        nexa_core::workflow_authoring::list_workflow_packages(&directory, &visible)
+        let scoped =
+            nexa_core::package_host::scoped_package_catalog(&db, &home, project_id.as_deref())?;
+        let visible = scoped
+            .snapshot
+            .runtime_components()
+            .iter()
+            .filter(|c| c.kind == PackageSurfaceKind::Workflow)
+            .map(|c| c.id.clone())
+            .collect();
+        let mut catalog =
+            nexa_core::workflow_authoring::list_workflow_packages(&directory, &visible)?;
+        catalog.packages.extend(scoped.workflows);
+        catalog.errors.extend(scoped.snapshot.errors);
+        Ok::<_, nexa_core::error::CoreError>(catalog)
     })
     .await
     .map_err(|error| error.to_string())?

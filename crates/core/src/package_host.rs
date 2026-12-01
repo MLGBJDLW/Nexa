@@ -17,6 +17,9 @@ use crate::error::CoreError;
 use crate::plugins::{capability_tool_declaration_matches, is_mcp_tool_name};
 use crate::tools::{default_tool_registry, ToolRegistry};
 
+mod declarations;
+pub use declarations::{scoped_package_catalog, PackageDescription};
+
 pub const PACKAGE_HOST_CONTRACT_VERSION: u16 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -142,6 +145,10 @@ pub struct PackageHostSnapshot {
     pub version: u16,
     #[serde(default)]
     pub records: Vec<PackageHostRecord>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub descriptions: std::collections::BTreeMap<String, PackageDescription>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +165,8 @@ impl PackageHostSnapshot {
         Self {
             version: PACKAGE_HOST_CONTRACT_VERSION,
             records,
+            descriptions: Default::default(),
+            errors: Vec::new(),
         }
     }
 
@@ -426,6 +435,11 @@ where
             }
         })?;
         apply_package_host_state(&mut snapshot, &states);
+        declarations::append_installed_skills(self.db, &mut snapshot).map_err(|e| {
+            PackageHostContractError::StateStore {
+                message: e.to_string(),
+            }
+        })?;
         let skill_preferences = self.db.builtin_skill_preferences().map_err(|err| {
             PackageHostContractError::StateStore {
                 message: err.to_string(),
@@ -602,6 +616,23 @@ impl Database {
         package_id: &str,
         enabled: bool,
     ) -> Result<PackageHostStateRecord, CoreError> {
+        if let Some(id) = package_id.strip_prefix("installed-skill:") {
+            let conn = self.conn();
+            return conn
+                .query_row("UPDATE skills SET enabled=?2,updated_at=datetime('now') WHERE id=?1 RETURNING updated_at", rusqlite::params![id, enabled], |r| {
+                    Ok(PackageHostStateRecord {
+                        package_id: package_id.to_owned(),
+                        lifecycle_state: if enabled {
+                            PackageLifecycleState::Enabled
+                        } else {
+                            PackageLifecycleState::Disabled
+                        },
+                        health_state: PackageHealthState::Healthy,
+                        updated_at: r.get(0)?,
+                    })
+                })
+                .optional()?.ok_or_else(||CoreError::NotFound(format!("Skill {id}")));
+        }
         let existing = self.get_package_host_state(package_id)?;
         let health_state = existing
             .as_ref()
@@ -620,6 +651,11 @@ impl Database {
         package_id: &str,
         health_state: PackageHealthState,
     ) -> Result<PackageHostStateRecord, CoreError> {
+        if package_id.starts_with("installed-skill:") || package_id.starts_with("cap:") {
+            return Err(CoreError::InvalidInput(
+                "Health is determined by the installed declaration".into(),
+            ));
+        }
         let existing = self.get_package_host_state(package_id)?;
         let lifecycle_state = match (
             existing.as_ref().map(|state| state.lifecycle_state),
@@ -747,6 +783,38 @@ fn default_true() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_skill_state_has_one_owner() {
+        let db = Database::open_memory().unwrap();
+        let skill = db
+            .save_skill(&crate::skills::SaveSkillInput {
+                id: None,
+                name: "test-instructions".into(),
+                description: "Fixture".into(),
+                content: "Use the requested format.".into(),
+                enabled: true,
+                resource_bundle: vec![],
+            })
+            .unwrap();
+        let id = format!("installed-skill:{}", skill.id);
+        let state = || {
+            DatabasePackageHost::builtin(&db)
+                .snapshot()
+                .unwrap()
+                .records
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap()
+                .state
+        };
+        assert_eq!(state(), PackageLifecycleState::Enabled);
+        db.set_package_host_package_enabled(&id, false).unwrap();
+        assert!(db.get_enabled_skills().unwrap().is_empty());
+        db.toggle_skill(&skill.id, true).unwrap();
+        assert_eq!(state(), PackageLifecycleState::Enabled);
+        assert!(db.get_package_host_state(&id).unwrap().is_none());
+    }
 
     fn component(id: &str, package_id: &str, kind: PackageSurfaceKind) -> PackageComponent {
         PackageComponent {

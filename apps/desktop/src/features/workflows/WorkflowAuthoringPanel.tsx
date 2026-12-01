@@ -12,6 +12,8 @@ type Props = {
   template: WorkflowCatalogTemplate;
   automation?: WorkflowAutomation;
   workflowPackage?: WorkflowPackage;
+  projectSchedule?: SaveWorkflowAutomationInput['scheduleConfig'];
+  projectSourceScope?: string[];
   mode: 'create' | 'edit' | 'run';
   sources: Source[];
   tr: WorkflowT;
@@ -27,7 +29,7 @@ function defaultInputs(): WorkflowInputs {
 const inputClass = 'w-full rounded-lg border border-border/70 bg-surface-0 px-3 py-2 text-sm text-text-primary outline-none focus:border-accent';
 const actionClass = 'inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-border px-3 text-sm disabled:opacity-45';
 
-export function WorkflowAuthoringPanel({ template, automation, workflowPackage, mode, sources, tr, onClose, onSaved, onRun }: Props) {
+export function WorkflowAuthoringPanel({ template, automation, workflowPackage, projectSchedule, projectSourceScope, mode, sources, tr, onClose, onSaved, onRun }: Props) {
   const existingRecipe = automation?.recipe?.version === 1 ? automation.recipe : workflowPackage?.recipe;
   const [name, setName] = useState(automation?.name ?? workflowPackage?.name ?? template.label);
   const [inputs, setInputs] = useState<WorkflowInputs>(() => structuredClone(existingRecipe?.inputs ?? defaultInputs()));
@@ -35,7 +37,7 @@ export function WorkflowAuthoringPanel({ template, automation, workflowPackage, 
   const [instructions, setInstructions] = useState(existingRecipe?.customInstructions ?? '');
   const [templateSnapshot, setTemplateSnapshot] = useState(() => structuredClone(existingRecipe?.templateSnapshot ?? { ...template, version: template.version ?? 1 }));
   const [stagesEdited, setStagesEdited] = useState(false);
-  const [sourceScope, setSourceScope] = useState(automation?.sourceScope ?? []);
+  const [sourceScope, setSourceScope] = useState(automation?.sourceScope ?? projectSourceScope ?? []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<WorkflowAuthoringPreview | null>(null);
@@ -55,7 +57,7 @@ export function WorkflowAuthoringPanel({ template, automation, workflowPackage, 
     workflowTemplateId: template.id, prompt: automation?.prompt ?? '', recipe,
     trigger: automation?.trigger ?? { kind: 'manual' }, sourceScope,
     approvalPolicy: automation?.approvalPolicy ?? { requireBeforeRun: true, allowedTools: [], riskLevel: 'medium' },
-    scheduleConfig: automation?.scheduleConfig, enabled: automation?.enabled ?? true,
+    scheduleConfig: automation?.scheduleConfig ?? projectSchedule, enabled: automation?.enabled ?? true,
     expectedRevision: copy ? undefined : automation?.definitionRevision,
   });
   const updateInputs = (patch: Partial<WorkflowInputs>) => { setInputs(current => ({ ...current, ...patch })); setPreview(null); setError(null); };

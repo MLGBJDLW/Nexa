@@ -1177,8 +1177,8 @@ export const listProviderPresets = () =>
 export const listWorkflowTemplates = () =>
   invoke<WorkflowCatalogTemplate[]>('list_workflow_templates_cmd');
 
-export const listWorkflowPackages = () =>
-  invoke<import('../types/workflows').WorkflowPackageCatalog>('list_workflow_packages_cmd');
+export const listWorkflowPackages = (projectId?: string) =>
+  invoke<import('../types/workflows').WorkflowPackageCatalog>('list_workflow_packages_cmd', { projectId: projectId || null });
 
 function notifyScheduleChange<T>(value: T): T {
   window.dispatchEvent(new Event('nexa:schedules-changed'));
@@ -1735,18 +1735,20 @@ export const listCapabilityPackages = (options?: { includeRuntimeChecks?: boolea
     includeRuntimeChecks: options?.includeRuntimeChecks ?? false,
   });
 
-export const getPackageHostSnapshot = () =>
-  invoke<PackageHostSnapshot>('get_package_host_snapshot_cmd');
+export const getPackageHostSnapshot = (projectId?: string) =>
+  invoke<PackageHostSnapshot>('get_package_host_snapshot_cmd', { projectId: projectId || null });
 
-export const setPackageHostPackageEnabled = (packageId: string, enabled: boolean) =>
-  invoke<PackageHostSnapshot>('set_package_host_package_enabled_cmd', { packageId, enabled });
+export const setPackageHostPackageEnabled = (packageId: string, enabled: boolean, projectId?: string) =>
+  invoke<PackageHostSnapshot>('set_package_host_package_enabled_cmd', { packageId, enabled, projectId: projectId || null });
 
 export const setPackageHostPackageHealth = (
   packageId: string,
   healthState: PackageHealthState,
+  projectId?: string,
 ) => invoke<PackageHostSnapshot>('set_package_host_package_health_cmd', {
   packageId,
   healthState,
+  projectId: projectId || null,
 });
 
 export const listProjectTools = (sourceScope?: string[] | null) =>

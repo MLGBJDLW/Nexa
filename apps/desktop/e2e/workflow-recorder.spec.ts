@@ -141,8 +141,10 @@ test.beforeEach(async ({ page }) => {
         case 'list_workflow_templates_cmd':
           return clone(workflowCatalog);
         case 'list_workflow_packages_cmd':
+          if (window.location.search.includes('scopedPackages=1') && args.projectId !== 'reports-project') return { packages: [], errors: [] };
           return { packages: [{
             name: 'Weekly evidence review',
+            projectId: typeof args.projectId === 'string' ? args.projectId : undefined,
             recipe: { version: 1, kind: 'custom', templateSnapshot: clone(workflowCatalog[0]),
               inputs: { goal: 'Review last week', context: 'Weekly brief', constraints: [], replayValues: [],
                 deliverable: { format: 'markdown', instructions: '' } },
@@ -157,7 +159,8 @@ test.beforeEach(async ({ page }) => {
             ? [clone(approvalRun), ...(window.location.search.includes('multiApproval=1') ? [clone(secondApprovalRun)] : [])]
             : [];
         case 'list_projects_cmd':
-          return [];
+          return window.location.search.includes('scopedPackages=1')
+            ? [{ id: 'reports-project', name: 'Reports project', sourceScope: ['source-1'] }] : [];
         case 'list_sources':
           return clone(sources);
         case 'list_agent_configs_cmd':
@@ -369,6 +372,16 @@ test('a portable workflow opens for review without creating a schedule or run', 
   await expect(panel.getByRole('textbox', { name: 'Goal', exact: true })).toHaveValue('Review last week');
   const writes = await page.evaluate(() => (window as unknown as { __savedAutomationInputs: unknown[] }).__savedAutomationInputs.length);
   expect(writes).toBe(0);
+  await page.goto('/workflows?scopedPackages=1');
+  await expect(card).toHaveCount(0);
+  await page.getByRole('combobox', { name: /Project boundary/ }).click();
+  await page.getByRole('option', { name: 'Reports project' }).click();
+  await card.getByRole('button').click();
+  await panel.getByRole('button', { name: 'Save a copy' }).click();
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { __savedAutomationInputs: Array<{ sourceScope: string[]; scheduleConfig: {executionPolicy: {projectId: string}} }> })
+      .__savedAutomationInputs.map(input => [input.scheduleConfig.executionPolicy.projectId, ...input.sourceScope])
+  )).toEqual([['reports-project', 'source-1']]);
 });
 
 test('template copy preserves full inputs, supports settings and runs with temporary inputs', async ({ page }, testInfo) => {

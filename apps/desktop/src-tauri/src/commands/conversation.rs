@@ -1165,28 +1165,74 @@ pub(crate) fn set_desktop_package_host_package_health(
 }
 
 #[tauri::command]
-pub fn get_package_host_snapshot_cmd(
+pub async fn get_package_host_snapshot_cmd(
     state: tauri::State<'_, AppState>,
+    project_id: Option<String>,
 ) -> Result<PackageHostSnapshot, String> {
-    desktop_package_host_snapshot(state.db.as_ref())
+    let db = state.db_executor.read_handle();
+    let home = state.user_extensions.root().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        nexa_core::package_host::scoped_package_catalog(&db, &home, project_id.as_deref())
+            .map(|c| c.snapshot)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn set_package_host_package_enabled_cmd(
+pub async fn set_package_host_package_enabled_cmd(
     state: tauri::State<'_, AppState>,
     package_id: String,
     enabled: bool,
+    project_id: Option<String>,
 ) -> Result<PackageHostSnapshot, String> {
-    set_desktop_package_host_package_enabled(state.db.as_ref(), &package_id, enabled)
+    let db = state.db.clone();
+    let home = state.user_extensions.root().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        let scoped = || {
+            nexa_core::package_host::scoped_package_catalog(&db, &home, project_id.as_deref())
+                .map(|c| c.snapshot)
+                .map_err(|e| e.to_string())
+        };
+        if package_id.starts_with("cap:") {
+            let prior = scoped()?;
+            if !prior.records.iter().any(|r| {
+                r.id == package_id
+                    && r.state != nexa_core::package_host::PackageLifecycleState::Blocked
+            }) {
+                return Err(
+                    "Package changed, is blocked, or is outside the selected project".to_owned(),
+                );
+            }
+            db.set_package_host_package_enabled(&package_id, enabled)
+                .map_err(|e| e.to_string())?;
+        } else {
+            set_desktop_package_host_package_enabled(&db, &package_id, enabled)?;
+        }
+        scoped()
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn set_package_host_package_health_cmd(
+pub async fn set_package_host_package_health_cmd(
     state: tauri::State<'_, AppState>,
     package_id: String,
     health_state: PackageHealthState,
+    project_id: Option<String>,
 ) -> Result<PackageHostSnapshot, String> {
-    set_desktop_package_host_package_health(state.db.as_ref(), &package_id, health_state)
+    let db = state.db.clone();
+    let home = state.user_extensions.root().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        set_desktop_package_host_package_health(&db, &package_id, health_state)?;
+        nexa_core::package_host::scoped_package_catalog(&db, &home, project_id.as_deref())
+            .map(|c| c.snapshot)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1366,26 +1412,37 @@ pub async fn generate_title_cmd(
 ) -> Result<String, String> {
     // 0. Respect user-initiated renames: if the user already set a title,
     //    skip auto regeneration.
-    let conversation = state
-        .db
-        .get_conversation(&conversation_id)
+    let lookup_id = conversation_id.clone();
+    let (conversation, work) = state
+        .db_executor
+        .read(move |db| {
+            let conversation = db.get_conversation(&lookup_id)?;
+            let work = if conversation.initial_auto_title_pending
+                && conversation.title.trim().is_empty()
+            {
+                Some((
+                    db.title_generation_context(&lookup_id)?,
+                    db.list_agent_configs()?,
+                ))
+            } else {
+                None
+            };
+            Ok((conversation, work))
+        })
+        .await
+        .map(|result| result.value)
         .map_err(|e| e.to_string())?;
-    if !conversation.initial_auto_title_pending || !conversation.title.trim().is_empty() {
+    let Some((title_context, configs)) = work else {
         return Ok(conversation.title);
-    }
+    };
 
     // 1. Load a bounded excerpt containing both the opening and latest turns.
-    let messages = state
-        .db
-        .get_messages(&conversation_id)
-        .map_err(|e| e.to_string())?;
-    let title_context = nexa_core::conversation::build_title_generation_context(&messages)
-        .ok_or_else(|| "No user message found for title generation.".to_string())?;
+    let title_context =
+        title_context.ok_or_else(|| "No user message found for title generation.".to_string())?;
     let fallback_title = nexa_core::conversation::fallback_title(&title_context.fallback_message);
 
     // 2. Prefer the config that actually owns this conversation. A global
     //    default may point at another provider after the user switches models.
-    let configs = state.db.list_agent_configs().map_err(|e| e.to_string())?;
     let db_config = configs
         .iter()
         .find(|config| {
@@ -1537,13 +1594,13 @@ pub async fn generate_title_cmd(
     // 4. The DB update is guarded by title_is_auto. Re-read the row so a
     //    concurrent user rename wins both in persistence and the returned UI.
     state
-        .db
-        .update_conversation_title(&conversation_id, &title)
-        .map_err(|e| e.to_string())?;
-    state
-        .db
-        .get_conversation(&conversation_id)
-        .map(|conversation| conversation.title)
+        .db_executor
+        .write(move |db| {
+            db.update_conversation_title(&conversation_id, &title)?;
+            db.get_conversation(&conversation_id).map(|c| c.title)
+        })
+        .await
+        .map(|result| result.value)
         .map_err(|e| e.to_string())
 }
 

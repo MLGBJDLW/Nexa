@@ -41,7 +41,7 @@ pub fn pins(
 #[cfg(windows)]
 mod windows_publish;
 
-fn open_workspace_root(root: &std::path::Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_workspace_root(root: &std::path::Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -80,7 +80,7 @@ fn open_workspace_root(root: &std::path::Path) -> std::io::Result<std::fs::File>
 
 // Walk each relative component without following links, including aliases to
 // another file within the same source.
-fn open_registered_file(
+pub(crate) fn open_registered_file(
     root: &std::path::Path,
     relative: &std::path::Path,
 ) -> std::io::Result<std::fs::File> {

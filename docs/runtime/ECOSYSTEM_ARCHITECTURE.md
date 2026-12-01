@@ -97,8 +97,21 @@ shape:
 | `skills/<canonical-name>/` | Registered user skills use the Agent Skills canonical name for the folder and `SKILL.md` name while retaining an independent immutable database id and display name. Startup or explicit Reload imports valid edits while preserving database identity and enabled state. Rejected edits and unmodeled files remain untouched so the user can correct or keep them. Unknown folders are not activated until they pass the explicit import and security-review flow. Disabling a skill never deletes its files. |
 | `themes/<name>.json` | Declarative theme resources are schema-validated. Friendly UTF-8 filenames are independent of theme identity; filenames that cannot be recorded losslessly are rejected with a rename diagnostic. A plain name derives a stable internal id when omitted; existing explicit ids remain valid. Renaming a file preserves its identity; deleting it removes its projection. Invalid content or duplicate identities retain the affected last valid projection and remain untouched for correction. |
 | `connectors/mcp.json` | Versioned MCP declarations are validated as a whole and projected into the runtime store. Invalid updates retain the last valid projection. |
-| `capabilities/` | Reserved for capability manifests. Runtime registration requires a host implementation. |
+| `capabilities/<id>/capability.yaml` | Package Host discovers global declarations and declarations under the selected project's registered workspace roots. Enabling a package makes its reviewed workflow recipes available to the Workflows editor. |
 | `workflows/<folder>/workflow.yaml` | The desktop Workflows page discovers named recipes, checks their base template against Package Host and opens a copy in the existing editor. Saving uses the regular manual trigger and approval settings. |
+
+For example, a package at `capabilities/team-review/capability.yaml` can declare a workflow.
+
+```yaml
+id: team-review
+name: Team review
+description: A manual review of this week's work
+version: 1
+surface: capability_package
+workflows: [weekly]
+```
+
+Place its named recipe at `workflows/weekly/workflow.yaml` inside the package directory. In Settings, open Package Host, select the project when applicable, and enable the declaration. In Workflows, select the same project to preview and save a copy. The host binds enablement to the project or global scope, directory, manifest bytes and each referenced recipe's bytes. An edit requires fresh approval. Declarations that request executable tools, native code, arbitrary skills or additional settings surfaces surface a diagnostic. Installed user skills also appear individually in Package Host and share the enabled state used by Skills settings and agent sessions.
 
 The bundled **Themes** skill (`themes`) makes appearance changes discoverable
 from chat and calls the existing `appearance` tool. It shares Settings' registry,

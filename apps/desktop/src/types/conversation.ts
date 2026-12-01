@@ -1068,6 +1068,15 @@ export interface PackageHostRecord {
 export interface PackageHostSnapshot {
   version: number;
   records: PackageHostRecord[];
+  descriptions?: Record<string, PackageDescription>;
+  errors?: string[];
+}
+
+export interface PackageDescription {
+  name: string;
+  description: string;
+  origin: string;
+  diagnostics: string[];
 }
 
 export interface ToolAccessInfo {
