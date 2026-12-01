@@ -77,11 +77,7 @@ fn prepare(directory: &Path, addresses: &[IpAddr]) -> Result<(String, String, Pa
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         params.name_constraints = Some(rcgen::NameConstraints {
             permitted_subtrees: vec![
-                rcgen::GeneralSubtree::DnsName(
-                    "localhost"
-                        .try_into()
-                        .map_err(|_| "Invalid local DNS name")?,
-                ),
+                rcgen::GeneralSubtree::DnsName("localhost".into()),
                 rcgen::GeneralSubtree::IpAddress(rcgen::CidrSubnet::from_v4_prefix(
                     [127, 0, 0, 0],
                     8,
