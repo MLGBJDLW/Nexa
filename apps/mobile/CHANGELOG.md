@@ -2,23 +2,16 @@
 
 ## [0.6.2](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.1...nexa-mobile-v0.6.2) (2026-12-01)
 
+### Improvements
 
-### Features
+- Open Live in a paired computer chat to choose an OpenAI, Gemini or Qwen duplex voice model and reuse its saved API key. Press **Start Live** when you are ready to use the microphone.
+- Start typing while the rich text editor loads. When you switch chats, unsent images can move to encrypted temporary storage to free up memory.
+- Scroll through long conversations with fewer messages mounted on screen. Older messages stay available as you scroll back.
 
-* **runtime:** improve agent performance, duplex voice setup, and backend reliability ([a132a19](https://github.com/MLGBJDLW/Nexa/commit/a132a19d4957168c9c2c833c29c57215d2f3349b))
-* **runtime:** improve agent performance, duplex voice setup, and backend reliability ([#624](https://github.com/MLGBJDLW/Nexa/issues/624)) ([a132a19](https://github.com/MLGBJDLW/Nexa/commit/a132a19d4957168c9c2c833c29c57215d2f3349b))
+### Fixes
 
-
-### Bug Fixes
-
-* **preview:** release native HTML previews when their window is destroyed ([57fd14a](https://github.com/MLGBJDLW/Nexa/commit/57fd14a58b8575cc4ad0b326d0c4f200cff6a603))
-* **remote:** protect pairing keys and enforce scoped admission through delivery ([15aed70](https://github.com/MLGBJDLW/Nexa/commit/15aed703b5dabae764c4a7a0ea94c42918f71e12))
-* **runtime:** backpressure durable event producers when storage is busy ([019ff5b](https://github.com/MLGBJDLW/Nexa/commit/019ff5bf643ad67d41c11d49af53b477d2304ef8))
-
-
-### Performance Improvements
-
-* **editor:** defer CodeMirror until a draft is mounted ([5fa680c](https://github.com/MLGBJDLW/Nexa/commit/5fa680cd457fe9ef0f35ed3c02179829cea4e604))
+- Reconnect to a paired computer after its public address changes. Nexa verifies the computer’s identity before using the new address and drops retired routes.
+- Keep local runs active and preserve their final status when a slow save temporarily fills the event queue.
 
 ## [0.6.1](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.0...nexa-mobile-v0.6.1) (2026-11-30)
 
