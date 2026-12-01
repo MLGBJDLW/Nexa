@@ -2,10 +2,10 @@
 
 ## [0.6.4](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.3...nexa-mobile-v0.6.4) (2026-12-01)
 
+### Improvements
 
-### Features
-
-* **workspace:** add evidence review, field collection and agent practice workflows ([#629](https://github.com/MLGBJDLW/Nexa/issues/629)) ([5b1df63](https://github.com/MLGBJDLW/Nexa/commit/5b1df635b9d59a185d317c9fea252d24671c84ad))
+- Open **Field work orders** in the paired workspace to download the missing Excel records assigned to this phone. Fill them offline by equipment or business identifier, attach a photo when requested, or record why an item could not be identified.
+- Return saved answers after reconnecting. The desktop checks the current permission and matches each answer by its identifier, even after spreadsheet rows move. Review conflicts and approved changes before exporting an Excel draft. A failed return keeps the local draft available for review or retry.
 
 ## [0.6.3](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.2...nexa-mobile-v0.6.3) (2026-12-01)
 
