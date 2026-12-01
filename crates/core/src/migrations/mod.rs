@@ -2934,6 +2934,10 @@ Every answer that uses knowledge base search results.
     ("v172_chat_image_blobs", include_str!("v172_chat_image_blobs.sql")),
     ("v173_checkpoint_images", include_str!("v173_checkpoint_images.sql")),
     (VERIFIED_LEGACY_REPAIRS, ""),
+    ("v175_collection_claims", include_str!("v175_collection_claims.sql")),
+    ("v176_material_batches", include_str!("v176_material_batches.sql")),
+    ("v177_extraction_batches", include_str!("v177_extraction_batches.sql")),
+    ("v178_field_orders", include_str!("v178_field_orders.sql")),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.

@@ -29,6 +29,7 @@ fn prepare_workflow_occurrence_claim(
         && !matches!(
             authoritative_automation.trigger,
             WorkflowAutomationTrigger::Folder { .. }
+                | WorkflowAutomationTrigger::MaterialBatch { .. }
         )
     {
         return Err(CoreError::InvalidInput(
@@ -230,6 +231,7 @@ fn prepare_workflow_occurrence_claim(
             }
         ],
     )?;
+
     let previous_snapshot: Option<String> = tx.query_row("SELECT s.snapshot_json FROM workflow_automation_run_snapshots s JOIN workflow_automation_runs r ON r.id=s.run_id WHERE r.occurrence_id=?1 ORDER BY r.attempt DESC LIMIT 1", [&occurrence_id], |row| row.get(0)).optional()?;
     let snapshot = if let Some(raw) = previous_snapshot {
         serde_json::from_str::<crate::workflow_authoring::WorkflowRunSnapshot>(&raw)?
@@ -549,6 +551,7 @@ impl Database {
             normalize_required(&input.workflow_template_id, "Workflow template", 120)?;
         let mut prompt = input.prompt.trim().to_string();
         let source_scope = normalize_string_list(&input.source_scope);
+        material_batch::validate(&input.trigger, &input.source_scope)?;
         let trigger_json = serde_json::to_string(&input.trigger)?;
         let source_scope_json = serde_json::to_string(&source_scope)?;
         let approval_policy_json = serde_json::to_string(&input.approval_policy)?;
@@ -929,9 +932,9 @@ impl Database {
             "{WORKFLOW_AUTOMATION_SELECT}
              WHERE enabled = 1 {host_filter}
                AND status != 'waiting_approval'
-               AND trigger_kind IN ('schedule', 'folder', 'manual')
+               AND trigger_kind IN ('schedule', 'folder', 'manual', 'material_batch')
                AND (
-                    trigger_kind = 'folder'
+                    trigger_kind IN ('folder','material_batch')
                     OR (next_run_at IS NOT NULL AND next_run_at <= ?1)
                     OR EXISTS (
                         SELECT 1
@@ -1008,6 +1011,22 @@ impl Database {
                         }
                         (
                             "folder trigger matched a new or updated file".to_string(),
+                            Some(observed_through.to_rfc3339()),
+                            WorkflowAutomationOccurrenceOrigin::FolderEvent,
+                        )
+                    }
+                    WorkflowAutomationTrigger::MaterialBatch { .. } => {
+                        // One incomplete or revoked Source must not prevent other schedules firing.
+                        let Ok(batch) =
+                            material_batch::inspect(&conn, &automation, observed_through, false)
+                        else {
+                            continue;
+                        };
+                        if !batch.ready || batch.claimed {
+                            continue;
+                        }
+                        (
+                            automation.trigger.label(),
                             Some(observed_through.to_rfc3339()),
                             WorkflowAutomationOccurrenceOrigin::FolderEvent,
                         )
@@ -1100,6 +1119,12 @@ impl Database {
                 finish_workflow_claim_skipped(tx, prepared, reason)
             }
             WorkflowOccurrenceClaimDecision::Queue { attempt } => {
+                material_batch::bind(
+                    &tx,
+                    &prepared.due_run.automation,
+                    &prepared.occurrence_id,
+                    now,
+                )?;
                 let (run, occurrence) = queue_workflow_occurrence_claim(
                     &tx,
                     &prepared,

@@ -1,0 +1,252 @@
+//! Source-owned saved field-extraction instructions, document membership and per-cell decisions.
+use crate::{db::Database, error::CoreError};
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Batch {
+    pub id: String,
+    pub title: String,
+    pub source_id: String,
+    pub revision: i64,
+    pub state: serde_json::Value,
+}
+pub fn list(db: &Database, source_id: &str) -> Result<Vec<Batch>, CoreError> {
+    let conn = db.conn();
+    let mut stmt=conn.prepare("SELECT id,title,source_id,revision,state_json FROM extraction_batches WHERE source_id=?1 ORDER BY updated_at DESC,id")?;
+    let data = stmt
+        .query_map([source_id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    data.into_iter()
+        .map(|(id, title, source_id, revision, state)| {
+            Ok(Batch {
+                id,
+                title,
+                source_id,
+                revision,
+                state: serde_json::from_str(&state)?,
+            })
+        })
+        .collect()
+}
+pub(crate) fn redact(
+    conn: &rusqlite::Connection,
+    config: &crate::privacy::PrivacyConfig,
+) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare("SELECT id,title,state_json FROM extraction_batches")?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, title, json) in rows {
+        let mut state: serde_json::Value = serde_json::from_str(&json)?;
+        if let Some(fields) = state["fields"].as_array_mut() {
+            for f in fields {
+                for key in ["label", "unit"] {
+                    if let Some(text) = f[key].as_str() {
+                        f[key] =
+                            crate::privacy::redact_content(text, &config.redact_patterns).into();
+                    }
+                }
+                f["examples"] = serde_json::json!([]);
+            }
+        }
+        state["decisions"] = serde_json::json!({});
+        state["versions"] = serde_json::json!({});
+        state["released"] = "".into();
+        state["previewed"] = "".into();
+        conn.execute(
+            "UPDATE extraction_batches SET title=?2,state_json=?3,revision=revision+1 WHERE id=?1",
+            params![
+                id,
+                crate::privacy::redact_content(&title, &config.redact_patterns),
+                serde_json::to_string(&state)?
+            ],
+        )?;
+    }
+    Ok(())
+}
+pub fn save(db: &Database, mut batch: Batch) -> Result<Batch, CoreError> {
+    let json = serde_json::to_string(&batch.state)?;
+    let docs = batch
+        .state
+        .get("documents")
+        .and_then(|d| d.as_array())
+        .ok_or_else(|| CoreError::InvalidInput("Missing extraction documents".into()))?;
+    let fields = batch
+        .state
+        .get("fields")
+        .and_then(|d| d.as_array())
+        .ok_or_else(|| CoreError::InvalidInput("Missing extraction fields".into()))?;
+    if uuid::Uuid::parse_str(&batch.id).is_err()
+        || batch.title.trim().is_empty()
+        || batch.title.chars().count() > 120
+        || json.len() > 512 * 1024
+        || docs.is_empty()
+        || docs.len() > 64
+        || fields.is_empty()
+        || fields.len() > 12
+    {
+        return Err(CoreError::InvalidInput(
+            "Invalid extraction batch or size limit exceeded".into(),
+        ));
+    }
+    let mut conn = db.conn();
+    let tx = conn.transaction()?;
+    for doc in docs {
+        let Some(id) = doc.as_str() else {
+            return Err(CoreError::InvalidInput("Invalid document ID".into()));
+        };
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE id=?1 AND source_id=?2)",
+            params![id, batch.source_id],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(CoreError::Conflict(
+                "Document was removed from the selected Source".into(),
+            ));
+        }
+    }
+    if batch.revision==0 {
+        tx.execute("INSERT INTO extraction_batches(id,title,source_id,state_json) VALUES(?1,?2,?3,?4)",params![batch.id,batch.title.trim(),batch.source_id,json])?;
+    } else if tx.execute("UPDATE extraction_batches SET title=?2,state_json=?3,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND source_id=?4 AND revision=?5",params![batch.id,batch.title.trim(),json,batch.source_id,batch.revision])?!=1 { return Err(CoreError::Conflict("Extraction batch changed; reload before saving".into())); }
+    tx.commit()?;
+    batch.revision += 1;
+    Ok(batch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn extraction_batch_round_trip_checks_source_and_competing_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("docs");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("quote.txt"), "Total: USD 54").unwrap();
+        let path = dir.path().join("test.sqlite");
+        let db = Database::new(&path).unwrap();
+        let source = db
+            .add_source(crate::sources::CreateSourceInput {
+                root_path: root.display().to_string(),
+                include_globs: vec!["**/*.txt".into()],
+                exclude_globs: vec![],
+                watch_enabled: false,
+            })
+            .unwrap();
+        let source = source.id.to_string();
+        crate::ingest::scan_source(&db, &source).unwrap();
+        let id: String = db
+            .conn()
+            .query_row(
+                "SELECT id FROM documents WHERE source_id=?1",
+                [&source],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let document = super::document(&db, &source, &id).unwrap();
+        assert!(!document.incomplete);
+        assert_eq!(document.cards.len(), 1);
+        assert!(document.cards[0].content.contains("USD 54"));
+        let batch = Batch {
+            id: uuid::Uuid::new_v4().to_string(),
+            title: "Quotes".into(),
+            source_id: source.clone(),
+            revision: 0,
+            state: serde_json::json!({"fields":[{"id":"f","label":"Total","kind":"amount","unit":"USD","examples":[]}],"documents":[id],"decisions":{}}),
+        };
+        let saved = save(&db, batch).unwrap();
+        drop(db);
+        let db = Database::new(&path).unwrap();
+        let mut resumed = list(&db, &source).unwrap().remove(0);
+        assert_eq!(resumed.revision, saved.revision);
+        resumed.title = "Updated".into();
+        assert_eq!(save(&db, resumed).unwrap().revision, 2);
+        assert!(save(&db, saved).is_err());
+        assert!(super::document(&db, "different-source", &id).is_err());
+        db.conn()
+            .execute("DELETE FROM sources WHERE id=?1", [&source])
+            .unwrap();
+        assert!(list(&db, &source).unwrap().is_empty());
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Document {
+    pub id: String,
+    pub title: String,
+    pub path: String,
+    pub revision: String,
+    pub incomplete: bool,
+    pub cards: Vec<crate::models::EvidenceCard>,
+}
+pub fn document(db: &Database, source_id: &str, id: &str) -> Result<Document, CoreError> {
+    let conn = db.conn();
+    let (title,path,revision):(String,String,String)=conn.query_row("SELECT COALESCE(title,path),path,index_revision FROM documents WHERE id=?1 AND source_id=?2",params![id,source_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?.ok_or_else(||CoreError::NotFound("Extraction source document unavailable".into()))?;
+    let mut stmt=conn.prepare("SELECT id,length(content) FROM chunks WHERE document_id=?1 AND kind NOT IN ('summary','visual_artifact') ORDER BY chunk_index LIMIT 257")?;
+    let rows = stmt
+        .query_map([id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    drop(conn);
+    let mut cards = Vec::new();
+    let mut chars = 0;
+    let mut incomplete = rows.is_empty();
+    for (index, (chunk, length)) in rows.into_iter().enumerate() {
+        chars += length;
+        if index >= 256 || chars > 500_000 {
+            incomplete = true;
+            break;
+        }
+        let card = crate::search::get_evidence_card(db, &chunk)?;
+        if card.evidence_ref.as_ref().is_none_or(|r| {
+            r.revision != revision
+                || r.source_id.to_string() != source_id
+                || r.document_id.to_string() != id
+                || r.status != "current"
+        }) {
+            return Err(CoreError::Conflict(
+                "Document changed during extraction".into(),
+            ));
+        }
+        cards.push(card);
+    }
+    let current: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT index_revision FROM documents WHERE id=?1 AND source_id=?2",
+            params![id, source_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if current.as_deref() != Some(&revision) {
+        return Err(CoreError::Conflict(
+            "Document changed during extraction".into(),
+        ));
+    }
+    Ok(Document {
+        id: id.into(),
+        title,
+        path,
+        revision,
+        incomplete,
+        cards,
+    })
+}

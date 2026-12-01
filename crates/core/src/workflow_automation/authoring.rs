@@ -163,6 +163,17 @@ impl Database {
                     WorkflowAutomationOccurrenceOrigin::parse(&raw)?,
                 )
             };
+        if matches!(
+            automation.trigger,
+            WorkflowAutomationTrigger::MaterialBatch { .. }
+        ) {
+            let state = material_batch::inspect(&conn, &automation, chrono::Utc::now(), true)?;
+            if !state.ready || state.changed {
+                return Err(CoreError::Conflict(
+                    "Review changed or missing materials before continuing".into(),
+                ));
+            }
+        }
         Ok(WorkflowAutomationDueRun {
             automation,
             prompt,

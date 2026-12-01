@@ -337,3 +337,17 @@ Input still requires a fresh observation and a verified target.
 Within a running turn, the three most recent screen observation rounds keep
 their full images. Older rounds retain their action receipts. File evidence
 and images attached by the user remain available.
+## Turn a completed browser task into a local practice
+
+Choose **Handoff practice** beside the Browser Workspace action trail.
+**Build from completed actions** offers eligible recent receipts and the
+observed control label when available. Select the steps, describe each
+situation with fictional examples, and enter the expected action or text
+and feedback for a mistake. Pick a step to replace for the exception case.
+The exercise stores the author-entered labels and values locally.
+
+Run either case, try an alternative, and retry the same step after the
+feedback. The final result shows mistakes and the first differing step.
+Use **Export practice** to share the JSON file. Another Nexa desktop can
+open **Import practice file** and complete both cases locally. Practice
+controls operate on the exercise and require no connection to the original site.

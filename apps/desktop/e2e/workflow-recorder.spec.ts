@@ -174,6 +174,8 @@ test.beforeEach(async ({ page }) => {
             contextWindow: null,
             isDefault: true,
           }];
+        case 'material_batch_status_cmd':
+          return {ready:false,claimed:false,changed:false,items:[{role:'Sales',state:'missing',files:[]}]};
         case 'get_learning_governance_snapshot_cmd':
           return {
             skillStats: [],
@@ -284,6 +286,26 @@ test.beforeEach(async ({ page }) => {
         listeners.delete(eventId);
       },
     };
+  });
+});
+
+test('a material batch saves its period, required files and source, and shows missing materials', async ({ page }) => {
+  await page.goto('/workflows?tab=automations');
+  await page.getByRole('button', {name:'Materials complete', exact:true}).click();
+  await page.getByRole('textbox', {name:'Name',exact:true}).fill('Month end');
+  await page.getByRole('textbox', {name:'Prompt',exact:true}).fill('Prepare the report.');
+  await page.getByRole('textbox', {name:'Store or group'}).fill('East');
+  await page.getByRole('textbox', {name:'Period',exact:true}).fill('2026-11');
+  await page.getByRole('textbox', {name:'Material name'}).fill('Sales');
+  await page.getByRole('textbox', {name:'Expected filename'}).fill('{store}-{period}-sales.xlsx');
+  await page.getByRole('textbox', {name:'Required text in the document (optional)'}).fill('{period}');
+  await page.getByLabel('Source scope').click();
+  await page.getByRole('menuitemcheckbox').first().click();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', {name:'Save automation',exact:true}).click();
+  await expect(page.getByText('Waiting for materials', {exact:true})).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__savedAutomationInputs.at(-1)?.trigger)).toEqual({
+    kind:'material_batch',store:'East',period:'2026-11',roles:[{name:'Sales',filename:'{store}-{period}-sales.xlsx',header:'{period}'}]
   });
 });
 

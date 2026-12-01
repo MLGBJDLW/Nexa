@@ -1,5 +1,6 @@
 import { CollectPassage } from '../knowledge/CollectPassage';
 import { createNativeHtmlPreview } from '../../lib/nativeHtmlPreview';
+import { FieldWorkbook } from '../remote/FieldWorkbook';
 import {
   useCallback,
   useEffect,
@@ -1051,6 +1052,7 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
 
                 {preview && (
                   <>
+                    {/\.xlsx$/i.test(preview.path) && <FieldWorkbook key={preview.path} path={preview.path}/>}
                     <button
                       type="button"
                       onClick={() => {

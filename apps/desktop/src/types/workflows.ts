@@ -88,7 +88,8 @@ export interface WorkflowRunHistoryEntry extends WorkflowAutomationRun {
 export type WorkflowAutomationTrigger =
   | { kind: 'manual' }
   | { kind: 'schedule'; cron: string }
-  | { kind: 'folder'; path: string; pattern: string };
+  | { kind: 'folder'; path: string; pattern: string }
+  | { kind: 'material_batch'; store: string; period: string; roles: Array<{ name: string; filename: string; header: string }> };
 
 export interface WorkflowAutomationApprovalPolicy {
   requireBeforeRun: boolean;

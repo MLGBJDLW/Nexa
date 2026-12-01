@@ -10,6 +10,7 @@ import { evidenceLocationLabel } from '../../lib/evidenceLocation';
 import { isWebUrl } from '../../lib/sourceDisplay';
 import type { EvidenceContext, EvidenceRef, DocumentOutline } from '../../types/evidence';
 import { CollectEvidence } from '../knowledge/CollectEvidence';
+import { EvidenceRehearsal } from '../knowledge/EvidenceRehearsal';
 import { useFilePreview } from './filePreviewContext';
 
 export function EvidenceReader({ reference, onClose }: { reference: EvidenceRef; onClose: () => void }) {
@@ -75,6 +76,8 @@ export function EvidenceReader({ reference, onClose }: { reference: EvidenceRef;
         {data.reference.extractionMethod === 'native_cached_values' && <p className="text-xs text-text-tertiary">{t('citation.cachedValues')}</p>}
         {data.reference.extractionMethod === 'model_summary' && <p className="text-xs text-warning">{t('citation.modelSummary')}</p>}
         {data.truncated && <p className="text-xs text-warning">{t('preview.truncatedPreview')}</p>}
+        {!remote && target && data.reference.status !== 'missing' && data.reference.extractionMethod !== 'model_summary' &&
+          <EvidenceRehearsal key={data.reference.blockId + data.reference.revision} reference={data.reference} onClose={onClose}/>}
       </div>}
       {error && <div role="alert" className="text-sm text-danger">{error} <Button size="sm" variant="ghost" onClick={() => setAttempt((value) => value + 1)}>{t('common.retry')}</Button></div>}
       <div className="grid min-h-0 gap-3 md:grid-cols-[13rem_minmax(0,1fr)]">

@@ -201,6 +201,7 @@ pub fn update_source(
 
 #[tauri::command]
 pub fn delete_source(
+    app_handle: AppHandle,
     state: tauri::State<'_, AppState>,
     watcher_state: tauri::State<'_, WatcherState>,
     source_id: String,
@@ -210,6 +211,7 @@ pub fn delete_source(
         .db
         .delete_source(&source_id)
         .map_err(|e| e.to_string())?;
+    emit_app_event(&app_handle, "knowledge:source-removed", &source_id);
     watcher_state.revision.fetch_add(1, Ordering::AcqRel);
 
     let was_watched = {
@@ -1324,6 +1326,44 @@ pub async fn save_knowledge_services_config(
         .await
         .map(|result| result.value)
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn list_extraction_batches(
+    state: tauri::State<'_, AppState>,
+    source_id: String,
+) -> Result<Vec<nexa_core::extraction_batches::Batch>, String> {
+    state
+        .db_executor
+        .read(move |db| nexa_core::extraction_batches::list(db, &source_id))
+        .await
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn save_extraction_batch(
+    state: tauri::State<'_, AppState>,
+    batch: nexa_core::extraction_batches::Batch,
+) -> Result<nexa_core::extraction_batches::Batch, String> {
+    state
+        .db_executor
+        .write(move |db| nexa_core::extraction_batches::save(db, batch))
+        .await
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn read_extraction_document(
+    state: tauri::State<'_, AppState>,
+    source_id: String,
+    id: String,
+) -> Result<nexa_core::extraction_batches::Document, String> {
+    state
+        .db_executor
+        .read(move |db| nexa_core::extraction_batches::document(db, &source_id, &id))
+        .await
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

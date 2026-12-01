@@ -6,6 +6,7 @@ mod history_search;
 pub use history_search::HistorySearchPage;
 pub mod memory;
 pub(crate) mod model_selection;
+pub mod practice;
 mod refine_draft;
 pub use refine_draft::refine_draft;
 pub(crate) mod image_store;

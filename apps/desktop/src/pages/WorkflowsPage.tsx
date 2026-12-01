@@ -26,6 +26,7 @@ import { useTranslation, type TranslationKey } from '../i18n';
 import { WorkflowRecorderPanel } from '../features/workflows/WorkflowRecorderPanel';
 import { WorkflowAuthoringPanel } from '../features/workflows/WorkflowAuthoringPanel';
 import { WorkflowRunHistory } from '../features/workflows/WorkflowRunHistory';
+import { MaterialBatchFields, MaterialBatchStatus } from '../features/workflows/MaterialBatch';
 import type { AgentConfig, Source } from '../types';
 import type { Project } from '../types/project';
 import type { WorkflowCatalogTemplate } from '../lib/api';
@@ -126,6 +127,7 @@ type WorkflowT = (key: string, params?: Record<string, string | number>) => stri
 function triggerLabel(trigger: WorkflowAutomationTrigger, tr: WorkflowT) {
   if (trigger.kind === 'schedule') return `${tr('schedule')}: ${trigger.cron}`;
   if (trigger.kind === 'folder') return `${tr('folder')}: ${trigger.path || '-'} ${trigger.pattern || ''}`;
+  if (trigger.kind === 'material_batch') return `${tr('batch')} · ${trigger.store} · ${trigger.period}`;
   return tr('manual');
 }
 
@@ -456,7 +458,7 @@ export function WorkflowsPage() {
         ? { kind: 'schedule', cron: '0 9 * * *' }
         : kind === 'folder'
           ? { kind: 'folder', path: '', pattern: '*.pdf' }
-          : { kind: 'manual' },
+          : kind === 'material_batch' ? { kind, store: '', period: '', roles: [{name:'',filename:'{store}-{period}-.xlsx',header:''}] } : { kind: 'manual' },
     }));
   };
 
@@ -668,6 +670,7 @@ export function WorkflowsPage() {
                         ['schedule', tr('schedule')],
                         ['folder', tr('folder')],
                         ['manual', tr('manual')],
+                        ['material_batch', tr('batch')],
                       ].map(([id, label]) => (
                         <button
                           key={id}
@@ -843,6 +846,7 @@ export function WorkflowsPage() {
                         </Field>
                       </div>
                   </div>
+                  {form.trigger.kind === 'material_batch' && <MaterialBatchFields value={form.trigger} onChange={trigger => setForm({...form,trigger})} />}
                   {form.trigger.kind === 'folder' && (
                     <div className="grid gap-3 sm:grid-cols-2">
                       <Field label={tr('folderPath')}>
@@ -938,6 +942,7 @@ export function WorkflowsPage() {
                           {automation.trigger.kind === 'schedule' && <span>{automation.scheduleConfig.timezone}</span>}
                           {automation.scheduleConfig.legacyNeedsReview && <span className="text-warning">{tr('legacyNeedsReview')}</span>}
                           <span>{automation.workflowTemplateId}</span>
+                          {automation.trigger.kind === 'material_batch' && <MaterialBatchStatus id={automation.id} revision={automation.definitionRevision ?? 0} />}
                         </div>
                       </div>
                       <div className="flex flex-wrap gap-2">

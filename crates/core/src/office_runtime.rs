@@ -208,6 +208,36 @@ async fn run_python_with_input(
         .map_err(|error| CoreError::Internal(format!("Office artifact engine failed: {error}")))
 }
 
+/// Execute only the built-in XLSX field-order adapter with isolated Python.
+pub async fn field_workbook(
+    app_data: &Path,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, CoreError> {
+    let python = find_existing_python(app_data).ok_or_else(|| {
+        CoreError::InvalidInput("Prepare the Office Python runtime first.".into())
+    })?;
+    let args = vec![
+        "-I".into(),
+        "-c".into(),
+        include_str!("field_workbook.py").into(),
+    ];
+    let output = run_python_with_input(
+        &python,
+        &args,
+        app_data,
+        &request.to_string(),
+        Duration::from_secs(60),
+        None,
+    )
+    .await?;
+    if !output.status.success() {
+        return Err(CoreError::InvalidInput(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
 pub async fn execute_office_artifact_engine(
     app_data_dir: &Path,
     workspace_root: &Path,

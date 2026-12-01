@@ -1,5 +1,9 @@
 import { StrictMode, useContext, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { MemoryRouter, useLocation } from 'react-router';
+import { mockIPC } from '@tauri-apps/api/mocks';
+import { RuleTrial } from '../../src/features/knowledge/RuleTrial';
+import { DecisionComparison } from '../../src/features/knowledge/DecisionComparison';
 import { StreamingMarkdown } from '../../src/components/chat/StreamingMarkdown';
 import { CitationChip } from '../../src/components/chat/EvidenceCard';
 import { FilePreviewContext } from '../../src/features/preview/filePreviewContext';
@@ -104,6 +108,24 @@ function DocxFixture() {
   }} locator={table ? {kind:'document',part:'word/document.xml',paragraph:3,table:2,row:2,contextRow:1} : {kind:'document',part:'word/document.xml',paragraph:2}} focusText={table?'Value':'Approved'} labels={createPreviewLabels(t)} onMouseUp={()=>undefined} onOpenWebLink={()=>undefined} />;
 }
 const mode = new URLSearchParams(location.search).get('mode');
+if (mode === 'practice') {
+  mockIPC((command) => {
+    if (command === 'list_practice_connections_cmd') return [{id:'model',name:'Local test model',model:'fixture'}];
+    if (command === 'list_rule_samples_cmd') return [{id:'sample',conversationTitle:'Weekly report',text:'Summarize July.'}];
+    if (command === 'compare_project_rule_cmd') return {baseline:'Long answer',candidate:'Short answer'};
+    if (command === 'rehearse_evidence_cmd') return ['Amount?', 'Which period?', 'What remains unknown?'].map(question=>({question,quote:'500 yuan'}));
+    if (command === 'review_rehearsal_answer_cmd') return {evidence:'Amount verified',scope:'Only one period',uncertainty:'Later limits are unknown'};
+    return 0;
+  });
+}
+
+function PracticeFixture() {
+  const [search,setSearch] = useState('');
+  const current = useLocation();
+  return <><DecisionComparison onSearch={setSearch}/><output data-testid="targeted-search">{search}</output>
+    <output data-testid="practice-chat">{JSON.stringify(current.state)}</output>
+    <RuleTrial rule="Use three lines" projectId="p"/><ReaderFixture/></>;
+}
 
 
 let attempts = 0;
@@ -114,8 +136,8 @@ const fixture = {
 };
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <I18nProvider>
-    {mode === 'slide' ? <SlideFixture /> : mode === 'file-links' ? <FileLinkFixture /> : mode === 'pdf-lines' ? <PdfLinesFixture /> : mode === 'docx' ? <DocxFixture /> : mode === 'reader' ? <ReaderFixture /> : mode === 'workbook' ? <WorkbookFixture /> : mode === 'research' ? <ResearchFixture /> : <FilePreviewContext.Provider value={{
+    <I18nProvider><MemoryRouter>
+    {mode === 'practice' ? <PracticeFixture /> : mode === 'slide' ? <SlideFixture /> : mode === 'file-links' ? <FileLinkFixture /> : mode === 'pdf-lines' ? <PdfLinesFixture /> : mode === 'docx' ? <DocxFixture /> : mode === 'reader' ? <ReaderFixture /> : mode === 'workbook' ? <WorkbookFixture /> : mode === 'research' ? <ResearchFixture /> : <FilePreviewContext.Provider value={{
       openFilePreview: () => undefined,
       openWebLink: () => undefined,
       loadEvidence: async () => {
@@ -126,6 +148,6 @@ createRoot(document.getElementById('root')!).render(
     }}>
       <CitationChip chunkId="fixture-block" displayText="Read citation" card={undefined} />
     </FilePreviewContext.Provider>}
-    </I18nProvider>
+    </MemoryRouter></I18nProvider>
   </StrictMode>,
 );

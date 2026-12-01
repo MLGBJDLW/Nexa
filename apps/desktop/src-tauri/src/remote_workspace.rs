@@ -44,6 +44,14 @@ enum Request {
         relative_path: Option<String>,
     },
     Offers,
+    FieldOrders,
+    FieldPacket {
+        id: Uuid,
+    },
+    FieldAnswer {
+        id: Uuid,
+        answer: nexa_core::field_orders::Answer,
+    },
     Acknowledge {
         id: String,
     },
@@ -257,6 +265,8 @@ pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Val
         Request::PackPage { .. }
             | Request::Tree { .. }
             | Request::Offers
+            | Request::FieldOrders
+            | Request::FieldPacket { .. }
             | Request::Projects
             | Request::Sources
             | Request::Collections
@@ -280,6 +290,11 @@ pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Val
                 None
             )?),
             Offers => portable::offers(db, &owner)?,
+            FieldOrders => json!(nexa_core::field_orders::list(db, &owner, true)?),
+            FieldPacket { id } => nexa_core::field_orders::packet(db, &owner, id)?,
+            FieldAnswer { id, answer } => {
+                nexa_core::field_orders::respond(db, &owner, id, &answer)?
+            }
             Acknowledge { id } => {
                 portable::acknowledge_offer(db, &owner, &id)?;
                 Value::Null

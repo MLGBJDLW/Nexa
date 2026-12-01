@@ -5,6 +5,8 @@
 //! learning governance, investigation graphs, and read-only browser evidence
 //! without making those concepts depend on a specific chat UI.
 
+mod material_batch;
+pub use material_batch::{MaterialBatchStatus, MaterialRole};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 

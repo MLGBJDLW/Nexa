@@ -49,6 +49,7 @@ import { getSoftCollapseMotion, INSTANT_TRANSITION } from '../lib/uiMotion';
 import { formatUserError } from '../lib/userError';
 import { useTheme } from '../lib/ThemeProvider';
 import { ResearchWorkspace } from '../features/knowledge/ResearchWorkspace';
+import { DecisionComparison } from '../features/knowledge/DecisionComparison';
 
 /* ------------------------------------------------------------------ */
 /*  Constants                                                          */
@@ -1249,6 +1250,7 @@ export function SearchPage() {
       )}
 
       <ResearchWorkspace cards={result && !loading ? result.evidenceCards : []} sourceIds={filters.sourceIds} />
+      <DecisionComparison onSearch={(usage) => { setQuery(usage); void handleSearch(usage); }} />
 
       {/* ── Results ── */}
       {result && !loading && (

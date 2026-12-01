@@ -1,4 +1,5 @@
 import { NexaSelect } from '../../components/ui/overlay';
+import { FieldExtractionPanel } from './FieldExtractionPanel';
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, RefreshCw, Trash2 } from 'lucide-react';
 import * as api from '../../lib/api';
@@ -62,6 +63,7 @@ export function ResearchWorkspace({ cards, sourceIds }: { cards: EvidenceCard[];
   return <details className="mb-4 rounded-xl border border-border bg-surface-1 p-3" data-testid="research-workspace">
     <summary className="cursor-pointer text-sm font-medium text-text-secondary">{t('knowledge.researchTitle')} {selected.length ? `(${selected.length}/8)` : ''}</summary>
     <div className="mt-3 space-y-3">
+      <FieldExtractionPanel cards={cards} sourceIds={sourceIds} />
       <p className="text-xs text-text-tertiary">{t('knowledge.researchDescription')}</p>
       <label className="block text-xs text-text-secondary">{t('knowledge.researchSaved')}<NexaSelect aria-label={t('knowledge.researchSaved')} value={setId} disabled={disabled} onChange={event => setSetId(event.target.value)} className="mt-1 h-9 w-full rounded border border-border bg-surface-0 px-2">
         <option value="">{t('knowledge.researchNew')}</option>{summaries.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
