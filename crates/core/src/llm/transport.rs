@@ -49,7 +49,7 @@ impl TransportPoolKey {
 
 /// Registry/environment values are fingerprinted only; credentials are never
 /// logged or used as a connection-pool identity. reqwest owns proxy parsing.
-fn proxy_settings_fingerprint() -> u64 {
+pub(crate) fn proxy_settings_fingerprint() -> u64 {
     let mut hash = DefaultHasher::new();
     for key in [
         "HTTP_PROXY",
