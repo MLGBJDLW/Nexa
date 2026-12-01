@@ -1,6 +1,7 @@
 -- A checkpoint retains its own reference even after compaction deletes the live row.
 -- Existing archives have no recorded image bytes to restore.
 ALTER TABLE archived_messages ADD COLUMN image_attachments_json TEXT;
+CREATE INDEX archived_messages_checkpoint_order ON archived_messages(checkpoint_id,original_sort_order);
 CREATE TABLE archived_image_owners (
     message_id TEXT NOT NULL REFERENCES archived_messages(id) ON DELETE CASCADE,
     digest TEXT NOT NULL REFERENCES chat_image_blobs(digest),

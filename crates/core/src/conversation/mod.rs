@@ -5028,16 +5028,18 @@ impl Database {
 
     /// Delete a checkpoint (cascade deletes archived_messages via FK).
     pub fn delete_checkpoint(&self, checkpoint_id: &str) -> Result<(), CoreError> {
-        let conn = self.conn();
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
         // Delete archived messages first (SQLite FK cascade may not be on).
-        conn.execute(
+        tx.execute(
             "DELETE FROM archived_messages WHERE checkpoint_id = ?1",
             rusqlite::params![checkpoint_id],
         )?;
-        conn.execute(
+        tx.execute(
             "DELETE FROM conversation_checkpoints WHERE id = ?1",
             rusqlite::params![checkpoint_id],
         )?;
+        tx.commit()?;
         Ok(())
     }
 }
