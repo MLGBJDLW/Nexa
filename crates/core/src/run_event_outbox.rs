@@ -878,6 +878,26 @@ struct AgentRunEventOutboxActorContext {
     durability: tokio::sync::watch::Sender<AgentRunEventOutboxDurability>,
 }
 
+impl Drop for AgentRunEventOutboxActorContext {
+    fn drop(&mut self) {
+        let unsettled = matches!(*self.completion.borrow(), AgentRunEventOutboxOutcome::Open);
+        if unsettled {
+            // A runtime shutdown or actor unwind can skip the commit path.
+            // Wake producers and settlement waiters even if a terminal was queued.
+            *self
+                .terminal_submitted
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = true;
+            self.cancellation.cancel();
+            let failure = AgentRunEventOutboxFailure::ActorUnavailable;
+            self.durability
+                .send_replace(AgentRunEventOutboxDurability::Failed(failure.clone()));
+            self.completion
+                .send_replace(AgentRunEventOutboxOutcome::Failed(failure));
+        }
+    }
+}
+
 impl AgentRunEventOutbox {
     /// Highest sequence whose durable ledger commit is already visible to readers.
     pub fn durable_high_water(&self) -> Option<u64> {

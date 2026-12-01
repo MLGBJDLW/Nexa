@@ -679,6 +679,34 @@ async fn producers_cannot_encode_resumable_states_as_terminal_events() {
     assert!(!outbox.is_closed_for_submission());
 }
 
+#[test]
+fn stopping_the_actor_runtime_releases_producers_and_waiters() {
+    let database = Database::open_memory().unwrap();
+    let (conversation_id, _, run_id) = create_started_run(&database);
+    let executor = DatabaseExecutor::new(database.clone(), 8).unwrap();
+    let registry = AgentRunEventOutboxes::new(executor, Arc::new(CaptureDelivery::new(database)));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let outbox = runtime
+        .block_on(registry.open(&conversation_id, &run_id))
+        .unwrap();
+    let cancellation = outbox.turn_cancellation_token();
+    drop(runtime);
+    assert!(cancellation.is_cancelled());
+    assert!(outbox.is_closed_for_submission());
+    let failure = nexa_core::run_event_outbox::AgentRunEventOutboxFailure::ActorUnavailable;
+    assert_eq!(
+        futures::executor::block_on(outbox.flush()),
+        Err(failure.clone())
+    );
+    assert_eq!(
+        futures::executor::block_on(outbox.wait_for_terminal_commit()),
+        Err(failure)
+    );
+}
+
 #[tokio::test]
 async fn slow_writer_backpressures_durable_producers_and_preserves_the_whole_run() {
     let database = Database::open_memory().expect("in-memory database");
