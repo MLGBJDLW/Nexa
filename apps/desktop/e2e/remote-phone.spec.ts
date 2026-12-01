@@ -66,6 +66,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
     ],
     reconnectGraceSeconds: 30,
   };
+  let nextReadyRoutes: typeof manifest.endpoints | undefined;
   let screenSession: string | null = null;
   const live = {
     id: "live-1",
@@ -383,14 +384,18 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
         return;
       }
       const input = JSON.parse(String(message));
-      if (input.token)
+      if (input.token) {
+        if (nextReadyRoutes) {
+          manifest.endpoints = nextReadyRoutes;
+          nextReadyRoutes = undefined;
+        }
         ws.send(
           JSON.stringify({
             event: "connection:ready",
             payload: { device: { id: "phone-1" }, manifest },
           }),
         );
-      else if (input.method === "live.audio" || input.method === 'voice.audio') {
+      } else if (input.method === "live.audio" || input.method === 'voice.audio') {
         audio++;
         const bytes = Buffer.from(input.params.data, "base64").length;
         // Dictation flushes a final partial PCM packet before voice.finish.
@@ -437,6 +442,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       manifest.endpoints = endpoints;
       socket?.send(JSON.stringify({event:'connection:manifest', payload:manifest}));
     },
+    rotateDuringHandshake: (endpoints: typeof manifest.endpoints) => { nextReadyRoutes = endpoints; },
     enableTickets: () => { manifest.capabilities.push('socket-ticket-v1'); return ticketOrigins; },
     audioDelay: (delay: number) => { audioAckDelayMs = delay; },
     skipEphemeral: () => { eventSequence++; },
@@ -681,6 +687,7 @@ test('a paired phone refreshes its document policy once when the public route ro
   const home = new URL(baseURL!).origin;
   const tickets = app.enableTickets();
   const original = 'https://nexa-away.test';
+  const initialLan = 'https://nexa-lan.test';
   const replacement = 'https://nexa-backup.test';
   const routes = (url: string) => [{url, kind:'tunnel'}, {url:home, kind:'ssh'}];
   const policy = (url: string) => `connect-src 'self' ${url} ${url.replace(/^http/, 'ws')} ${home.replace(/^http/, 'ws')}`;
@@ -698,7 +705,8 @@ test('a paired phone refreshes its document policy once when the public route ro
   await page.route('**/phone.html', async route => {
     documents++;
     const response = await route.fetch();
-    await route.fulfill({response, headers: {...response.headers(), 'content-security-policy':policy(staleDocument ?? routeOrigin)}});
+    const documentPolicy = policy(staleDocument ?? routeOrigin) + (documents === 1 ? ` ${initialLan} ${initialLan.replace(/^http/, 'ws')}` : '');
+    await route.fulfill({response, headers: {...response.headers(), 'content-security-policy':documentPolicy}});
   });
   await page.route(`${home}/api/health`, route => {
     checks++;
@@ -706,9 +714,11 @@ test('a paired phone refreshes its document policy once when the public route ro
       ? route.fulfill({json:{serverId:healthIdentity}, headers:{'content-security-policy':policy(routeOrigin)}})
       : route.abort('internetdisconnected');
   });
-  app.routes(routes(original));
+  app.routes([{url:initialLan, kind:'lan'}]);
+  app.rotateDuringHandshake(routes(original));
   await page.goto('/phone.html#pair=123456&server=desktop-1');
   await expect.poll(() => app.connectedUrl()).toBe(`${original.replace(/^http/, 'ws')}/api/events`);
+  expect(tickets).toContain(initialLan);
   currentHostAvailable = false;
   routeOrigin = replacement;
   app.routes(routes(replacement));

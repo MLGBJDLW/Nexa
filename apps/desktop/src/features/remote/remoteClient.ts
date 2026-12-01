@@ -134,6 +134,17 @@ export class RemoteClient {
   private hasRoute(origin: string) {
     return this.paired.manifest.endpoints.some(endpoint => endpoint.url === origin);
   }
+  private updateManifest(manifest: RemoteManifest) {
+    this.paired.manifest = manifest;
+    this.changed(this.paired);
+    if (this.blockedRoute && !this.hasRoute(this.blockedRoute)) this.blockedRoute = null;
+    if (this.socket && this.state.endpoint && !this.hasRoute(this.state.endpoint.url)) {
+      const retired = this.socket;
+      this.socket = null;
+      retired.close();
+      this.lost(null);
+    }
+  }
   private policyViolation = (event: SecurityPolicyViolationEvent) => {
     if (!event.isTrusted || event.disposition !== 'enforce' || event.effectiveDirective !== 'connect-src') return;
     let origin: string;
@@ -280,7 +291,7 @@ export class RemoteClient {
           this.failures = 0;
           return;
         } catch {
-          if (this.state.phase === "revoked" || this.disposed) break;
+          if (this.state.phase === "revoked" || this.disposed || !this.hasRoute(endpoint.url)) break;
         }
       }
       if (this.socket?.readyState !== WebSocket.OPEN) {
@@ -333,10 +344,17 @@ export class RemoteClient {
         if (event.event === "connection:ready") {
           if (
             expired || this.disposed || socket.readyState !== WebSocket.OPEN || !this.hasRoute(endpoint.url) ||
-            event.payload.manifest.serverId !== this.paired.manifest.serverId
+            event.payload?.manifest?.serverId !== this.paired.manifest.serverId || !Array.isArray(event.payload.manifest.endpoints)
           ) {
             socket.close();
             reject(new RemoteNetworkError("The remote identity changed."));
+            return;
+          }
+          this.updateManifest(event.payload.manifest);
+          if (!this.hasRoute(endpoint.url)) {
+            clearTimeout(timer);
+            socket.close();
+            reject(new RemoteNetworkError("The remote route changed during connection."));
             return;
           }
           accepted = true;
@@ -349,9 +367,7 @@ export class RemoteClient {
           this.socket = socket;
           this.lastSwitch = Date.now();
           this.lastMessage = Date.now();
-          this.paired.manifest = event.payload.manifest;
-          if (this.blockedRoute === endpoint.url || (this.blockedRoute && !this.hasRoute(this.blockedRoute))) this.blockedRoute = null;
-          this.changed(this.paired);
+          if (this.blockedRoute === endpoint.url) this.blockedRoute = null;
           this.setState("connected", endpoint);
           previous?.close();
           resolve();
@@ -363,16 +379,9 @@ export class RemoteClient {
         this.lastMessage = Date.now();
         if (event.event === "connection:manifest") {
           if (event.payload?.serverId !== this.paired.manifest.serverId || !Array.isArray(event.payload.endpoints)) return;
-          this.paired.manifest = event.payload;
-          this.changed(this.paired);
-          if (this.blockedRoute && !this.hasRoute(this.blockedRoute)) this.blockedRoute = null;
-          if (!this.hasRoute(endpoint.url)) {
-            this.socket = null;
-            socket.close();
-            this.setState('reconnecting', null);
-            this.lost();
-            void this.connect(true).catch(() => {});
-          } else this.setState(this.state.phase);
+          this.updateManifest(event.payload);
+          if (!this.socket) void this.connect(true).catch(() => {});
+          else this.setState(this.state.phase);
         }
         if (
           event.event === "connection:ack" ||
@@ -414,9 +423,9 @@ export class RemoteClient {
     }
     this.audioPending.clear();
   }
-  private lost() {
+  private lost(endpoint = this.state.endpoint) {
     if (this.disposed || this.state.phase === "revoked") return;
-    this.setState("reconnecting");
+    this.setState("reconnecting", endpoint);
     this.clearAudio();
     if (this.reconnectTimer) return;
     this.reconnectTimer = setTimeout(
