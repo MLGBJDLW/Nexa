@@ -808,6 +808,7 @@ fn initialize_desktop(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::
     app.manage(RealtimeTranscriptionState::default());
     app.manage(commands::remote_voice::RemoteVoiceState::default());
     app.manage(commands::LiveState::default());
+    app.manage(commands::KnowledgeExports::default());
     app.manage(preview_tool::PreviewBridgeState::default());
     app.manage(commands::TerminalState::default());
     app.manage(browser::BrowserState::new(
@@ -1092,6 +1093,9 @@ fn main() {
             async commands::list_tool_access_map_cmd(state, mcp_state),
             commands::list_capability_packages_cmd,
             async commands::get_package_host_snapshot_cmd(state, project_id),
+            async commands::approve_knowledge_export(window, state, exports, source_ids),
+            commands::list_knowledge_exports,
+            commands::revoke_knowledge_export,
             async commands::set_package_host_package_enabled_cmd(state, package_id, enabled, project_id),
             async commands::set_package_host_package_health_cmd(state, package_id, health_state, project_id),
             commands::list_project_tools_cmd,
