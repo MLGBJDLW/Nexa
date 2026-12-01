@@ -14,7 +14,7 @@ const compiled = await build({
   bundle: true, platform: 'node', format: 'esm', write: false,
 });
 const { PROVIDER_PRESETS, getReasoningCapability, modelServiceTiers,
-  defaultReasoningEffort, catalogModelsForSnapshot } = await import(
+  defaultReasoningEffort, catalogModelsForSnapshot, resolveProviderModelCatalog, removedProviderModel } = await import(
   `data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`
 );
 
@@ -63,3 +63,57 @@ for (const [provider, id, offMode] of [
     assert.equal(getReasoningCapability({ provider, baseUrl: 'https://private.example/v1', model: id }), null);
   });
 }
+
+
+test('retired native Sonnet 4.5 filters both saved spellings without redirecting other hosts', () => {
+  const provider = 'anthropic';
+  const baseUrl = 'https://api.anthropic.com/v1';
+  const ids = ['claude-sonnet-4-5', 'claude-sonnet-4-5-20250929'];
+  const models = ids.map(id => ({ id, name: id }));
+  const snapshot = { provider, baseUrl, refreshedAt: '2026-11-29', liveDiscoverySucceeded: true, models };
+  const direct = resolveProviderModelCatalog(snapshot);
+  for (const id of ids) {
+    assert.deepEqual(removedProviderModel(provider, id)?.aliases, [ids[1]]);
+    assert.equal(removedProviderModel(provider, id)?.replacementModelId, 'claude-sonnet-5-5');
+    assert.equal(direct.isRemoved(id), true);
+    assert.equal(direct.canSuggest(id), false);
+    assert.equal(direct.models.some(row => row.id === id), false);
+  }
+  assert.deepEqual(snapshot.models.map(row => row.id), ids);
+  const privateCatalog = resolveProviderModelCatalog({ ...snapshot, baseUrl: 'https://private.example/v1' });
+  for (const id of ids) assert.equal(privateCatalog.isRemoved(id), false);
+  const openRouter = PROVIDER_PRESETS.find(preset => preset.id === 'openrouter');
+  const managed = openRouter.models.find(row => row.id === 'anthropic/claude-sonnet-4.5');
+  assert.equal(managed?.descriptor.lifecycle, 'deprecated');
+  assert.equal(managed?.descriptor.deprecationDate, null);
+  const vertex = PROVIDER_PRESETS.find(preset => preset.id === 'vertex-anthropic');
+  assert.equal(vertex.models.find(row => row.id === 'claude-sonnet-4-5@20250929')?.descriptor.lifecycle, 'deprecated');
+});
+
+test('new OpenRouter chat IDs are exact opt-in entries, not aliases of other models', () => {
+  const { models } = PROVIDER_PRESETS.find(preset => preset.id === 'openrouter');
+  for (const [id, context, output, modalities, structured] of [
+    ['stepfun/step-5', 1_000_000, 64_000, ['text', 'image', 'video'], true],
+    ['inclusionai/ling-3.2-air', 262_144, 32_768, ['text', 'image'], false],
+  ]) {
+    const model = models.find(row => row.id === id);
+    assert.equal(model?.recommended, false);
+    assert.deepEqual(model?.descriptor.aliases, []);
+    assert.deepEqual(model?.descriptor.inputModalities, modalities);
+    assert.equal(model?.descriptor.limits.contextTokens, context);
+    assert.equal(model?.descriptor.limits.maxOutputTokens, output);
+    assert.equal(model?.supportsTools, true);
+    assert.equal(model?.supportsStructuredOutput, structured);
+  }
+  for (const [id, date] of [
+    ['upstage/solar-mini4', '2026-12-03'],
+    ['sao10k/l3.1-euryale-70b', '2026-12-01'],
+    ['sao10k/l3-lunaris-8b', '2026-12-01'],
+  ]) {
+    const model = models.find(row => row.id === id);
+    assert.equal(model?.descriptor.lifecycle, 'deprecated');
+    assert.equal(model?.descriptor.deprecationDate, date);
+  }
+  assert.ok(models.some(row => row.id === 'stepfun/step-5-preview'));
+  assert.ok(models.every(row => row.id !== 'liquid/d1.3-ultra'));
+});

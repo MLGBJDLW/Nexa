@@ -319,3 +319,15 @@ for (const [surface, subtype] of [['text', 'chat'], ['embedding', 'embedding'], 
     assert.throws(() => compareCatalogInventory(scoped, [{ name: 'missing-wire-id' }]), /invalid_catalog/);
   }
 }
+
+const decisionPresets = (await import('../shared/system-one-provider-presets.json', { with: { type: 'json' } })).default;
+const openRouterDecision = decisionPresets.find(preset => preset.id === 'openrouter');
+const liquidD13Ultra = openRouterDecision.models.find(model => model.id === 'liquid/d1.3-ultra');
+assert.deepEqual(liquidD13Ultra?.inputModalities, ['text', 'image']);
+assert.deepEqual(liquidD13Ultra?.outputModalities, ['decisions']);
+assert.equal(liquidD13Ultra?.contextTokens, 65_536);
+assert.equal(liquidD13Ultra?.recommended, false);
+assert.equal(liquidD13Ultra?.resolvedModel, undefined);
+assert.ok(openRouterDecision.models.some(model => model.id === 'liquid/d1.2-ultra'));
+assert.ok(decisionPresets.filter(preset => preset !== openRouterDecision)
+  .every(preset => !preset.models.some(model => model.id === 'liquid/d1.3-ultra')));
