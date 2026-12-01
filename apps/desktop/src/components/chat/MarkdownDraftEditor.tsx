@@ -21,6 +21,7 @@ export interface DraftEditorProps extends Omit<HTMLAttributes<HTMLDivElement>, '
 
 export interface DraftSelection {
   draftKey: string;
+  height: number;
   anchor: number;
   head: number;
   focused: boolean;
@@ -68,6 +69,7 @@ export function MarkdownDraftEditor(props: DraftEditorProps) {
       const backwards = field.selectionDirection === 'backward';
       selection.current = {
         draftKey: field.dataset.draftKey!,
+        height: field.parentElement?.offsetHeight ?? field.offsetHeight,
         anchor: backwards ? field.selectionEnd : field.selectionStart,
         head: backwards ? field.selectionStart : field.selectionEnd,
         focused: document.activeElement === field,

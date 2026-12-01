@@ -1,4 +1,4 @@
-import { expectDraft } from './draft-editor';
+import { delayDraftEditor, expectDraft } from './draft-editor';
 import { expect, test } from './timeline-test';
 import { RUN_EVENT_FIXTURE_INIT_SCRIPT } from './run-event-fixture';
 
@@ -451,6 +451,35 @@ test('auto-follows only while the user stays near the bottom', async ({ page }) 
 
   await expect.poll(async () => scrollRoot.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(32);
   await expect(page.getByText('Streamed answer #2')).toBeVisible();
+});
+
+test('preserves the reading position and focus when a multiline draft upgrades', async ({ page }) => {
+  const loadEditor = await delayDraftEditor(page);
+  const draft = Array.from({ length: 12 }, (_, i) => `Stored draft line ${i + 1}`).join('\n');
+  await page.addInitScript(value => sessionStorage.setItem('chat-input-drafts-v1', JSON.stringify({
+    'conv-auto-follow': { value, updatedAt: Date.now() },
+  })), draft);
+  await page.goto('/chat/conv-auto-follow');
+  const input = page.getByTestId('chat-input-textarea');
+  const root = page.locator('[data-chat-scroll-root="true"]');
+  const gap = () => root.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+  await expect(input).toHaveValue(draft);
+  const draftHeight = await input.evaluate(el => el.getBoundingClientRect().height);
+  await expect.poll(gap).toBeLessThan(3);
+
+  const send = page.getByTestId('chat-send');
+  await send.focus();
+  await root.hover();
+  await page.mouse.wheel(0, -112);
+  await expect(page.getByTitle('Scroll to bottom')).toBeVisible();
+  expect(await gap()).toBeLessThan(draftHeight);
+  const readingTop = await root.evaluate(el => el.scrollTop);
+  await loadEditor();
+  await expect(input).toHaveAttribute('contenteditable', 'true');
+  await expectDraft(input, draft);
+  await expect(send).toBeFocused();
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  expect(await root.evaluate(el => el.scrollTop)).toBe(readingTop);
 });
 
 test('follows delayed layout growth without mistaking it for user scrolling', async ({ page }, testInfo) => {
