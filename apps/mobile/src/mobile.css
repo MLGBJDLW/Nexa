@@ -60,8 +60,8 @@
 .mobile-app .remote-transcript { gap: 24px; }
 .mobile-app .remote-message, .mobile-app .remote-answer { border: none; border-radius: 0; padding: 0; background: transparent; }
 .mobile-app .remote-message > p:first-child, .mobile-app .remote-answer > p:first-child { display: none; }
-.mobile-app .remote-message-user { align-self: flex-end; max-width: 88%; margin-left: 32px; border-radius: 20px; padding: 11px 15px; background: var(--color-surface-1); }
-.mobile-app .remote-message-user > div { font-size: 15px; line-height: 1.6; }
+.mobile-app .remote-user-bubble { background: var(--color-surface-1); font-size: 15px; line-height: 1.6; }
+.mobile-app .remote-user-actions .mobile-read-aloud { margin: 0; }
 .mobile-app .remote-answer .prose-chat { font-size: 15px; line-height: 1.7; }
 .mobile-app .remote-answer, .mobile-app .prose-chat, .mobile-app .remote-transcript, .mobile-app .remote-run-timeline { min-width: 0; max-width: 100%; }
 .mobile-app .prose-chat > div, .mobile-app .prose-chat > section { min-width: 0; max-width: 100%; }

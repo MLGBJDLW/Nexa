@@ -41,22 +41,30 @@ function RemoteChatMessage({ readWhole, onRetry, onReuse, message, onMore, onSpe
       {partial && <button className={remoteButton} onClick={onMore}>{t('remote.moreText')}</button>}
     </div>
   </article>;
-  return <article ref={answerRef} data-message-id={message.id} className={`remote-message ${message.role === 'user' ? 'remote-message-user' : 'remote-answer'}`}>
-    <p className="mb-3 text-xs font-semibold text-text-tertiary">{message.role === 'user' ? t('remote.you') : 'Nexa'}</p>
+  const isUser = message.role === 'user';
+  const body = <>
+    <p className={isUser ? 'sr-only' : 'mb-3 text-xs font-semibold text-text-tertiary'}>{isUser ? t('remote.you') : 'Nexa'}</p>
     {attachments}
-    {message.role === 'user' ? <UserMarkdown text={message.content} />
+    {isUser ? <UserMarkdown text={message.content} />
       : <StreamingMarkdown content={stripFollowupBlocks(message.content)} isStreaming={false} partial={partial} reduceMotion />}
     {partial && <button className={`${remoteButton} mt-3`} onClick={onMore}>
       <ArrowDown size={14} />{t('remote.moreText')}
     </button>}
-    {(!partial || readWhole) && message.content && <><button disabled={copyState === 'loading'} className="mobile-read-aloud" aria-label={t('citation.copy')} onClick={async () => {
+  </>;
+  const canCopy = !!message.content && (!partial || !!readWhole);
+  const actions = <>
+    {canCopy && <><button type="button" disabled={copyState === 'loading'} className="mobile-read-aloud" aria-label={t('citation.copy')} onClick={async () => {
       try { setCopyState('loading'); await navigator.clipboard.writeText(partial && readWhole ? await readWhole(message) : message.content); setCopyState('ok'); }
       catch { setCopyState('error'); }
     }}>{copyState === 'ok' ? <Check size={16}/> : <Copy size={16}/>}</button>
       {copyState === 'error' && <span role="status">{t('common.error')}</span>}
-      {onReuse && !partial && message.role === 'user' && <button className="mobile-read-aloud" aria-label={t('chat.editDraft')} onClick={() => onReuse(message.content)}><Pencil size={16}/></button>}</>}
+      {onReuse && !partial && isUser && <button type="button" className="mobile-read-aloud" aria-label={t('chat.editDraft')} onClick={() => onReuse(message.content)}><Pencil size={16}/></button>}</>}
     {onRetry && <button className="mobile-read-aloud" aria-label={t('chat.retry')} onClick={onRetry}><RotateCcw size={16}/></button>}
     {message.role === 'assistant' && onSpeak && <button className="mobile-read-aloud" aria-label={t(speaking ? 'remote.stopReading' : 'remote.readAloud')} onClick={onSpeak}>{speaking ? <CircleStop size={16}/> : <Volume2 size={16}/>}</button>}
+  </>;
+  return <article ref={answerRef} data-message-id={message.id} className={`remote-message ${isUser ? 'remote-message-user' : 'remote-answer'}`}>
+    {isUser ? <><div className="remote-user-bubble">{body}</div>
+      {canCopy && <div className="remote-user-actions">{actions}</div>}</> : <>{body}{actions}</>}
   </article>;
 }
 

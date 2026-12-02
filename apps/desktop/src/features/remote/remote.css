@@ -19,7 +19,20 @@ html[data-remote='true'] .remote-transcript,
 html[data-remote='true'] .remote-run-timeline { display: flex; flex-direction: column; gap: 1.25rem; min-width: 0; }
 html[data-remote='true'] .remote-message,
 html[data-remote='true'] .remote-answer { min-width: 0; border-radius: 1rem; padding: 1rem; border: 1px solid var(--color-border); background: var(--theme-reading-surface-1, var(--color-surface-1)); }
-html[data-remote='true'] .remote-message-user { margin-left: 2rem; background: color-mix(in srgb, var(--color-accent) 8%, var(--theme-opaque-surface-1, var(--color-surface-1))); }
+.remote-message-user {
+  display: flex; flex-flow: row-reverse wrap; align-items: center; gap: 0 4px;
+  inline-size: 100%;
+}
+html[data-remote='true'] .remote-message-user { padding: 0; border: 0; background: transparent; }
+.remote-user-bubble {
+  inline-size: fit-content; min-inline-size: 0; max-inline-size: 88%; padding: 8px 12px;
+  overflow-wrap: anywhere; border-radius: 18px;
+  background: color-mix(in srgb, var(--color-accent) 8%, var(--theme-opaque-surface-1, var(--color-surface-1)));
+}
+.remote-user-actions { display: inline-flex; flex: none; align-items: center; color: var(--color-text-tertiary); }
+.remote-user-actions .mobile-read-aloud {
+  display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0; border-radius: 10px;
+}
 html[data-remote='true'] .remote-tool,
 html[data-remote='true'] .remote-thinking,
 html[data-remote='true'] .remote-activity { min-width: 0; padding: 0.85rem 1rem; border: 1px solid var(--color-border); border-radius: 0.75rem; background: var(--theme-reading-surface-1, var(--color-surface-1)); }
