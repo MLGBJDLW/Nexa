@@ -73,9 +73,13 @@ export function ChatFleet({ context, conversationId, liveWorkers, isolated, revi
     return { active, waiting };
   }, [projectId]);
   const activeRuns = useFleetRead(readActive, revision);
-  const readWorktree = useCallback(() => invoke<{ status: string; branch: string } | null>('get_chat_worktree_cmd', { conversationId }), [conversationId]);
+  const readWorktree = useCallback(async () => {
+    if (projectId) return (await invoke<{conversationId: string; title: string; branch: string}[]>('list_project_worktree_bindings_cmd', {projectId})) ?? [];
+    const current = await invoke<{status: string; branch: string} | null>('get_chat_worktree_cmd', { conversationId });
+    return current && current.status !== 'archived' ? [{conversationId, title:'', branch: current.branch}] : [];
+  }, [projectId, conversationId]);
   const worktree = useFleetRead(readWorktree, revision);
-  const lease = worktree.value && worktree.value.status !== 'archived' ? worktree.value : null;
+  const leases = worktree.value ?? [];
   const runChats = new Map([...running].filter(id => id === conversationId || projectChats.has(id)).map(id => [id, projectChats.get(id)?.title || id]));
   const workerCounts = new Map<string, number>();
   for (const { run, conversationTitle, subtaskRunning } of activeRuns.value?.active ?? []) {
@@ -100,7 +104,7 @@ export function ChatFleet({ context, conversationId, liveWorkers, isolated, revi
     ...attention.map(item => [item.conversationId + ':' + item.id, 3000]),
   ]);
   useFleetPresentation(events, narrow, open, setOpen);
-  const visible = runningCount >= 2 || isolated || !!lease || candidates.length > 0 || attention.length > 0;
+  const visible = runningCount >= 2 || isolated || leases.length > 0 || candidates.length > 0 || attention.length > 0;
   if (!visible && !open) return fallback;
   const close = () => setOpen(false);
   const pill = <button type="button" data-testid="fleet-pill" aria-controls="chat-fleet" aria-expanded={open}
@@ -127,7 +131,11 @@ export function ChatFleet({ context, conversationId, liveWorkers, isolated, revi
       {[...runChats].map(([id, title]) => <Link key={id} to={'/chat/' + encodeURIComponent(id)} onClick={close}
         className="block truncate rounded-lg border border-border px-3 py-2 text-sm hover:bg-surface-2">{title}</Link>)}
     </FleetLane>}
-    {lease && <button className="flex items-center gap-2 text-xs text-accent" onClick={() => { close(); runAppCommand('chat.worktree'); }}><GitBranch size={14}/>{lease.branch} · {t('chat.worktreeTitle')}</button>}
+    {leases.length > 0 && <FleetLane title={t('chat.worktreeTitle')} icon={<GitBranch size={15}/>} count={leases.length}>
+      {leases.map(lease => lease.conversationId === conversationId
+        ? <button key={lease.conversationId} className="block break-all text-xs text-accent" onClick={() => { close(); runAppCommand('chat.worktree'); }}>{lease.title || t('chat.worktreeTitle')} · {lease.branch}</button>
+        : <Link key={lease.conversationId} className="block break-all text-xs text-accent" onClick={close} to={'/chat/' + encodeURIComponent(lease.conversationId)}>{lease.title} · {lease.branch}</Link>)}
+    </FleetLane>}
     {children}
   </div>;
   return <>{pill}{createPortal(narrow

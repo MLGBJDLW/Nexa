@@ -72,7 +72,49 @@ pub struct ChatWorktree {
     pub detail: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectWorktreeBinding {
+    pub conversation_id: String,
+    pub title: String,
+    pub branch: String,
+}
+
 impl Database {
+    pub fn project_worktree_bindings(
+        &self,
+        project: &str,
+    ) -> Result<Vec<ProjectWorktreeBinding>, CoreError> {
+        let rows = {
+            let connection = self.conn();
+            let mut stmt = connection.prepare_cached(
+                "SELECT c.id, c.title, json_extract(w.record_json,'$.branch')
+                 FROM conversations c JOIN chat_worktrees w ON w.conversation_id=c.id
+                 WHERE c.project_id=?1 AND c.archived_at IS NULL AND c.parent_conversation_id IS NULL
+                   AND json_extract(w.record_json,'$.projectId')=c.project_id
+                   AND json_extract(w.record_json,'$.status')='ready'
+                 ORDER BY c.updated_at DESC,c.id"
+            )?;
+            let rows = stmt
+                .query_map([project], |row| {
+                    Ok(ProjectWorktreeBinding {
+                        conversation_id: row.get(0)?,
+                        title: row.get(1)?,
+                        branch: row.get(2)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        Ok(rows
+            .into_iter()
+            .filter(|row| {
+                self.chat_worktree_workspace(&row.conversation_id)
+                    .is_ok_and(|workspace| workspace.is_some())
+            })
+            .collect())
+    }
+
     pub fn chat_worktree(&self, conversation: &str) -> Result<Option<ChatWorktree>, CoreError> {
         let value: Option<String> = self
             .conn()

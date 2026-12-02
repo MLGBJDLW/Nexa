@@ -1094,6 +1094,7 @@ fn main() {
             async commands::read_worker_candidate_diff_cmd(state, conversation_id, id),
             async commands::decide_worker_candidate_cmd(state, conversation_id, id, accept),
             async commands::get_chat_worktree_cmd(state, conversation_id),
+            async commands::list_project_worktree_bindings_cmd(state, project_id),
             async commands::code_review_cmd(state, conversation_id, request),
             async commands::change_chat_worktree_cmd(state, conversation_id, action, start_ref),
             async commands::conversation_git_diff_cmd(state, terminal, conversation_id, source_id, path, staged),

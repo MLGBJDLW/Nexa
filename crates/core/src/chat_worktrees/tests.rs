@@ -41,6 +41,23 @@ async fn fixture() -> (tempfile::TempDir, Database, String, String, PathBuf) {
 }
 
 #[tokio::test]
+async fn project_worktree_bindings_include_idle_owners_and_exclude_archived_worktrees() {
+    let (_dir, db, first, second, _) = fixture().await;
+    let project = db.get_conversation(&first).unwrap().project_id.unwrap();
+    let owner = create(&db, &second, "HEAD").await.unwrap();
+    let bindings = db.project_worktree_bindings(&project).unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].conversation_id, second);
+    assert_eq!(bindings[0].branch, owner.branch);
+    assert!(db
+        .project_worktree_bindings("another-project")
+        .unwrap()
+        .is_empty());
+    archive(&db, &second).await.unwrap();
+    assert!(db.project_worktree_bindings(&project).unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn worker_candidates_isolate_dirty_code_and_binary_documents_until_accepted() {
     use crate::workspace::worker::{decide, list, WorkerIsolationLease, WorkerIsolationMode};
     for mode in [

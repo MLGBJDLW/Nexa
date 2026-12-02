@@ -54,6 +54,18 @@ pub async fn decide_worker_candidate_cmd(
 }
 
 #[tauri::command]
+pub async fn list_project_worktree_bindings_cmd(
+    state: tauri::State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<chat_worktrees::ProjectWorktreeBinding>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.project_worktree_bindings(&project_id))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub async fn get_chat_worktree_cmd(
     state: tauri::State<'_, AppState>,
     conversation_id: String,
