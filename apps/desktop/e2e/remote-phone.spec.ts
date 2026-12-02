@@ -29,6 +29,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
   const desktopVoice = { connectionId: 'voice-openai', protocol: 'openAiRealtime', model: 'gpt-realtime-2.1' };
   let duplexPreference: typeof desktopVoice | null = desktopVoice;
   let voiceAccountsAvailable = true;
+  let sessionRoute: {model: string; handler?: 'host' | 'client'} | undefined;
   let stopped = 0;
   let sockets = 0;
   let uncertainStart = false;
@@ -348,6 +349,8 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
               isDefault: duplexPreference?.connectionId === 'removed-connection',
               nativeProtocols: [desktopVoice.protocol],
               duplexModels: { [desktopVoice.protocol]: [desktopVoice.model] },
+              ...(sessionRoute && { toolModels: [], audioOnlyModels: [sessionRoute.model] }),
+              ...(sessionRoute?.handler && { sessionDelegationModels: [sessionRoute.model], sessionDelegationHandler: sessionRoute.handler }),
               voiceConversation: true,
               vision: 'supported',
             }] : []),
@@ -485,6 +488,10 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       else duplexPreference = defaults === 'removed' ? { ...desktopVoice, connectionId: 'removed-connection' } : desktopVoice;
     },
     setVoiceAccountsAvailable: (available: boolean) => { voiceAccountsAvailable = available; },
+    selectSessionDelegationModel: (model: string, handler?: 'host' | 'client') => {
+      desktopVoice.model = model;
+      sessionRoute = {model, handler};
+    },
     restoreDuplexDefault: (notify = false) => {
       duplexPreference = desktopVoice;
       if (notify) socket?.send(JSON.stringify({ event: 'live:duplex-preference-changed', payload: {} }));
@@ -1179,6 +1186,7 @@ test("paired chat plays native voice, delegates work and interrupts without endi
   await context.grantPermissions(['microphone']);
   const app = await fixture(page);
   app.enableDuplex();
+  app.selectSessionDelegationModel('gpt-live-1.1');
   await page.addInitScript(() => {
     localStorage.setItem('nexa.chat.duplex:remote:desktop-1', JSON.stringify({
       connectionId: 'qwen', protocol: 'qwenRealtime', model: 'qwen3.5-omni-flash-realtime',
@@ -1191,7 +1199,7 @@ test("paired chat plays native voice, delegates work and interrupts without endi
   await control.getByRole('button', {name: 'Start voice chat', exact: true}).click();
   await expect.poll(() => app.counts().audio).toBeGreaterThan(1);
   expect(app.counts().actions.find(item => item.method === 'live.start').params.request).toMatchObject({
-    connectionId: 'voice-openai', protocol: 'openAiRealtime', nativeModel: 'gpt-realtime-2.1',
+    connectionId: 'voice-openai', protocol: 'openAiRealtime', nativeModel: 'gpt-live-1.1',
     voiceConversation: true, chatTools: true, conversationId: 'chat-1', images: false, microphone: true,
   });
   const pending = [{id: 'tool-1', prompt: 'Prepare the report'}];
@@ -1233,8 +1241,18 @@ test("paired chat plays native voice, delegates work and interrupts without endi
   await control.getByRole('button', {name: 'End voice chat', exact: true}).click();
   await expect(control.getByText('Voice chat ended', {exact: true})).toBeVisible();
   await expectDraft(draft, 'Unsent notes');
+  app.selectSessionDelegationModel('gpt-live-1', 'host');
+  app.restoreDuplexDefault(true);
+  await expect(control.getByText('gpt-live-1', {exact:true})).toBeVisible();
   await control.getByRole('button', {name: 'Start voice chat again', exact: true}).click();
   await expect.poll(() => app.counts().starts).toBe(2);
+  const hostStart = app.counts().actions.filter(action => action.method === 'live.start').at(-1);
+  expect(hostStart?.params.request).toMatchObject({nativeModel:'gpt-live-1',chatTools:true,agentMode:{executionMode:'normal'}});
+  const launches = app.counts().launches.length;
+  app.liveEvent({type:'delegations',pending:[{id:'host-task',prompt:'Host-owned task'}]});
+  const audioPackets = app.counts().audio;
+  await expect.poll(() => app.counts().audio).toBeGreaterThan(audioPackets + 1);
+  expect(app.counts().launches).toHaveLength(launches);
   await control.getByRole('button', {name: 'End voice chat', exact: true}).click();
 });
 

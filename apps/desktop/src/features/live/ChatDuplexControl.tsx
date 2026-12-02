@@ -3,8 +3,8 @@ import { AudioLines, LoaderCircle, Mic, MicOff, PhoneOff, Radio, Video, Wrench }
 import { MicrophoneWaveform } from '../../components/voice/MicrophoneWaveform';
 import { useTranslation } from '../../i18n';
 import { observeScrollFollow } from '../../lib/scrollFollow';
-import { resolveDuplexPreference, type DuplexSelection } from './duplexPreference';
-import type { LiveSnapshot, LiveTransport, StartLiveRequest } from './liveTransport';
+import { resolveDuplexPreference, sessionDelegationHandler, type DuplexSelection } from './duplexPreference';
+import type { LiveConnection, LiveSnapshot, LiveTransport, StartLiveRequest } from './liveTransport';
 import { LiveVideoSourcePicker } from './LiveVideoSourcePicker';
 import { useLiveSession, type LiveVideoSource } from './useLiveSession';
 
@@ -58,6 +58,7 @@ interface VoiceRoute {
   accountName?: string;
   video: boolean;
   tools?: boolean;
+  sessionDelegation?: LiveConnection['sessionDelegationHandler'];
   error?: string;
 }
 
@@ -129,7 +130,13 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
       const connections = await transport.connections();
       const choice = await resolveDuplexPreference(transport, connections, requestedDuplex, chatConnectionId);
       const connection = connections.find(item => item.id === choice?.connectionId);
-      if (current) setRoute({ choice, accountName: connection?.name, video: !!choice && !!connection && !connection.audioOnlyModels?.includes(choice.model), tools: choice && connection?.toolModels ? connection.toolModels.includes(choice.model) : undefined });
+      const sessionDelegation = choice && connection ? sessionDelegationHandler(connection, choice.protocol, choice.model) : undefined;
+      if (current) setRoute({
+        choice, accountName: connection?.name,
+        video: !!choice && !!connection && !(connection.audioOnlyModels?.includes(choice.model) ?? !!sessionDelegation),
+        tools: choice ? connection?.toolModels?.includes(choice.model) : undefined,
+        sessionDelegation,
+      });
     })().catch(error => { if (current) setRoute({ choice: null, video: false, error: String(error) }); });
     return () => { current = false; };
   }, [transport, requestedDuplex, chatConnectionId, revision]);
@@ -165,7 +172,9 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
     const video = route.video && visualMenu ? source : 'none';
     setSource('none'); setVisualMenu(false); setShowSetup(false); setEndRequested(false); setStarted(true);
     void live.start({ connectionId, protocol, nativeModel: model, nativeEndpoint: null, microphone: true,
-      images: video !== 'none', chatTools: route.tools, agentMode: route.tools ? mode : undefined, voiceConversation: true, purpose: '', intervalSeconds: 2 }, video);
+      images: video !== 'none', chatTools: !!route.sessionDelegation || route.tools,
+      agentMode: route.tools || route.sessionDelegation === 'host' ? mode : undefined,
+      voiceConversation: true, purpose: '', intervalSeconds: 2 }, video, route.sessionDelegation === 'client');
   }
 
   const inCall = live.active || ending;

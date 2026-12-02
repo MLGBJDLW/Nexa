@@ -211,7 +211,7 @@ export function useLiveSession(
       delegations.current?.reconcile(snapshot.pendingDelegations ?? [], connected.current);
     }
   }, [snapshot, reconnecting]);
-  const start = useCallback(async (request: StartLiveRequest, source: LiveVideoSource) => {
+  const start = useCallback(async (request: StartLiveRequest, source: LiveVideoSource, clientSessionDelegation = false) => {
     if (active.current || starting.current || opening.current) return;
     starting.current = true;
     const mine = ++generation.current;
@@ -268,8 +268,8 @@ export function useLiveSession(
         conversationId = await prepareRef.current(controller.signal);
         if (generation.current !== mine) return;
       }
-      const legacyDelegate = request.chatTools === undefined && delegate && transport.resolveDelegation;
-      const chatTools = Boolean(request.voiceConversation && (request.chatTools ?? legacyDelegate));
+      const clientHandlesTasks = (clientSessionDelegation || request.chatTools === undefined) && delegate && transport.resolveDelegation;
+      const chatTools = Boolean(request.voiceConversation && (request.chatTools ?? clientHandlesTasks));
       const handshake = transport.start(conversationId ? { ...request, conversationId, chatTools } : request);
       const finalizeOpening = handshake.then(async opened => {
         if (conversationId) conversations.current.set(opened.id, conversationId);
@@ -290,7 +290,7 @@ export function useLiveSession(
       try { opened = await handshake; await finalizeOpening; }
       finally { opening.current = null; }
       if (generation.current !== mine) return;
-      if (chatTools && legacyDelegate && delegate) {
+      if (chatTools && clientHandlesTasks && delegate) {
         delegations.current = new DuplexDelegations((prompt, signal) => (delegateRef.current ?? delegate)(prompt, signal), (id, result) => transport.resolveDelegation!(opened.id, id, result),
           err => Boolean(transport.isTransientError?.(err)), err => setError(message(err)));
       }

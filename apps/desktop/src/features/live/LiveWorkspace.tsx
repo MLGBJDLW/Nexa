@@ -5,7 +5,7 @@ import { useTranslation, type TranslationKey } from '../../i18n';
 import type { LiveConnection, LiveProtocol, LiveRecordRef, LiveTransport } from './liveTransport';
 import { useLiveSession, type LiveVideoSource } from './useLiveSession';
 import { LiveRecordPanels } from './LiveRecordPanels';
-import { duplexModels, duplexProviders, isLiveProtocol } from './duplexPreference';
+import { duplexModels, duplexProviders, isLiveProtocol, sessionDelegationHandler } from './duplexPreference';
 import { ConnectionModelPicker } from '../models/ConnectionModelPicker';
 import type { TurnModelSelection } from '../models/modelChoices';
 import { LiveVideoSourcePicker } from './LiveVideoSourcePicker';
@@ -15,12 +15,12 @@ const button = 'inline-flex items-center justify-center gap-2 rounded-lg border 
 
 interface LiveSetup { connectionId?: string; summaryId?: string; purpose?: string; microphone?: boolean; interval?: number; protocol?: LiveProtocol | ''; model?: string; observerModel?: TurnModelSelection | null; summaryModel?: TurnModelSelection | null }
 function workspaceProtocols(connection: LiveConnection) {
-  return connection.nativeProtocols.filter(value => isLiveProtocol(value) &&
-    (value === 'qwenAudioLive' || duplexModels(connection, value).some(model => !connection.audioOnlyModels?.includes(model))));
+  return connection.nativeProtocols.filter(value => isLiveProtocol(value) && workspaceModel(connection, value) !== '');
 }
 function workspaceModel(connection: LiveConnection, protocol: LiveProtocol) {
   const models = duplexModels(connection, protocol);
-  return models.find(model => protocol === 'qwenAudioLive' || !connection.audioOnlyModels?.includes(model)) ?? '';
+  return models.find(model => protocol === 'qwenAudioLive' || !connection.audioOnlyModels?.includes(model)
+    || sessionDelegationHandler(connection, protocol, model) === 'host') ?? '';
 }
 function savedSetup(key?: string): LiveSetup {
   try {
@@ -66,7 +66,8 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const voiceService = protocol === 'qwenAudioLive';
   const audioOnly = voiceService || Boolean(protocol && selected?.audioOnlyModels?.includes(model.trim()));
   const audioAvailable = !!protocol || transport.incrementalMicrophone !== false;
-  const canBind = Boolean(protocol && selected?.toolModels?.includes(model.trim()) && transport.recentChats);
+  const canBind = Boolean(protocol && selected && transport.recentChats && (selected.toolModels?.includes(model.trim())
+    || sessionDelegationHandler(selected, protocol, model.trim()) === 'host'));
   const voiceChat = canBind && boundChat && chatChoices.some(chat => chat.id === boundChat) ? boundChat : undefined;
   useEffect(() => {
     if (!canBind || !transport.recentChats || background) return;

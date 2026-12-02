@@ -56,7 +56,7 @@ test.beforeEach(async ({ page, context }) => {
         case 'load_live_record_cmd':return {snapshot:structuredClone(state.snapshot),summary:null};
         case 'list_agent_configs_cmd':return [config];
         case 'get_wizard_state_cmd':return {completed:true,language:'en'};
-        case 'list_conversations_cmd':return created ? [chat] : [];
+        case 'list_conversations_cmd':return created || sessionStorage.getItem('test.workspaceChat') ? [chat] : [];
         case 'create_conversation_cmd':created=true;return chat;
         case 'update_conversation_model_cmd':return chat;
         case 'agent_chat_cmd':{
@@ -374,6 +374,27 @@ test('Qwen Audio Live starts a standalone voice session with audio and no chat t
   const request = await page.evaluate(() => (window as any).__liveRequest);
   expect(request).toMatchObject({protocol:'qwenAudioLive',nativeModel:'qwen-audio-3.1-realtime-flash',microphone:true,images:false,voiceConversation:true,chatTools:false});
   expect(request).not.toHaveProperty('conversationId');
+});
+
+test('the Live workspace binds GPT-Live session delegation to the chosen chat', async ({page}) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem('test.workspaceChat', 'voice-chat');
+    const models = ['gpt-live-1.1', 'gpt-live-1'];
+    sessionStorage.setItem('test.workspaceVoice', JSON.stringify({id:'voice',name:'OpenAI voice',model:models[0],
+      isDefault:true,duplexOnly:true,voiceConversation:true,vision:'unsupported',nativeProtocols:['openAiRealtime'],
+      duplexModels:{openAiRealtime:models},audioOnlyModels:models,toolModels:[],
+      sessionDelegationModels:models,sessionDelegationHandler:'host'}));
+  });
+  await page.goto('/live');
+  await expect(page.getByLabel('Live model')).toHaveValue('gpt-live-1.1');
+  const start = page.getByRole('button', {name:'Start Live',exact:true});
+  await expect(start).toBeDisabled();
+  await selectControl(page.getByRole('combobox', {name:'Voice conversation',exact:true}), 'voice-chat');
+  await start.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__liveRequest)).toMatchObject({
+    conversationId:'voice-chat',protocol:'openAiRealtime',nativeModel:'gpt-live-1.1',chatTools:true,images:false,microphone:true,
+  });
+  await page.getByRole('button', {name:'Stop capture'}).click();
 });
 
 test('captures real browser PCM and frames only after ready, then stops and summarizes',async({page,context})=>{

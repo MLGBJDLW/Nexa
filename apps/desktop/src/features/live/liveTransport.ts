@@ -12,7 +12,17 @@ export interface LiveSnapshot {
   metrics: LiveMetrics; error: string | null;
 }
 export interface LiveRecord { snapshot: LiveSnapshot; summary: string | null }
-export interface LiveConnection { id: string; name: string; model: string; isDefault: boolean; nativeProtocols: LiveProtocol[]; duplexModels?: Partial<Record<LiveProtocol, string[]>>; audioOnlyModels?: string[]; toolModels?: string[]; duplexOnly?: boolean; voiceConversation?: boolean; vision: 'supported' | 'unsupported' | 'unknown' }
+export interface LiveConnection {
+  id: string; name: string; model: string; isDefault: boolean;
+  nativeProtocols: LiveProtocol[];
+  duplexModels?: Partial<Record<LiveProtocol, string[]>>;
+  audioOnlyModels?: string[];
+  toolModels?: string[];
+  sessionDelegationModels?: string[];
+  sessionDelegationHandler?: 'host' | 'client';
+  duplexOnly?: boolean; voiceConversation?: boolean;
+  vision: 'supported' | 'unsupported' | 'unknown';
+}
 export interface StartLiveRequest {
   chatTools?: boolean;
   agentMode?: { executionMode: 'normal' | 'plan'; powerMode?: 'standard' | 'nexus'; collaborationMode?: 'direct' | 'mixtureOfAgents' };

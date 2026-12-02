@@ -17,6 +17,7 @@ export function localLiveTransport(client: LocalClient): LiveTransport {
     frame: (sessionId, mimeType, data) => live('frame', {sessionId, mimeType, data}),
     audio: (sessionId, data) => invoke('mobile_live_audio', data, {headers: {'x-nexa-live-session': sessionId}}),
     truncatePlayback: (sessionId, position) => live('truncate', {sessionId, ...position}),
+    resolveDelegation: (sessionId, id, result) => live('resolveDelegation', {sessionId, id, result}),
     stop: sessionId => live('stop', {sessionId}),
     list: () => live('list'),
     load: sessionId => live('load', {sessionId}),

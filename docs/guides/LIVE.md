@@ -137,7 +137,13 @@ the session opens. Desktop and paired phones use the same server-side connection
 Subscription-agent logins use their own [execution path](SUBSCRIPTION_AGENTS.md).
 
 GPT-Live-1.1 and GPT-Live-1 listen while speaking over an audio-only primary
-WebSocket. The microphone keeps sending PCM during playback. OpenAI Realtime
+WebSocket. When a chat is attached, a spoken request can start a task in that
+chat through the service's session delegation. The desktop host runs the task
+even when you start it in the Live workspace. Local Android chat and older
+paired desktops can also return a task result through the chat composer.
+[OpenAI session delegation](https://developers.openai.com/api/docs/guides/live-delegation)
+
+The microphone keeps sending PCM during playback. OpenAI Realtime
 and Gemini Live also accept visual context. [OpenAI Live WebSocket](https://developers.openai.com/api/reference/resources/live/primary-websocket)
 and [Gemini Live API](https://ai.google.dev/gemini-api/docs/live).
 

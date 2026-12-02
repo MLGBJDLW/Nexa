@@ -21,6 +21,14 @@ export function supportsDuplex(connection: LiveConnection, protocol: LiveProtoco
   return connection.voiceConversation && connection.nativeProtocols.includes(protocol);
 }
 
+export function sessionDelegationHandler(connection: LiveConnection, protocol: LiveProtocol | '', model: string) {
+  if (protocol !== 'openAiRealtime') return undefined;
+  // Older desktops expose the GPT-Live models without the separate capability list.
+  const supported = connection.sessionDelegationModels?.includes(model)
+    ?? (model === 'gpt-live-1' || model === 'gpt-live-1.1');
+  return supported ? connection.sessionDelegationHandler ?? 'client' : undefined;
+}
+
 export function duplexModels(connection: LiveConnection, protocol: LiveProtocol) {
   return connection.duplexModels?.[protocol] ?? [duplexProviders[protocol].model];
 }
