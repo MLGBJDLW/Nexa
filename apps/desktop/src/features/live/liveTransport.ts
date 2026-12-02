@@ -34,7 +34,7 @@ export interface StartLiveRequest {
 }
 export interface LiveRecordRef { id: string; startedAt: string; model: string }
 export interface LiveDelegation { id: string; prompt: string }
-export type DuplexDelegate = (prompt: string, signal: AbortSignal) => Promise<string>;
+export type DuplexDelegate = (prompt: string, signal: AbortSignal, callId: string) => Promise<string>;
 export type LiveEvent = { sessionId: string; sequence: number } & (
   { type: 'delegations'; pending: LiveDelegation[] } |
   { type: 'outputAudio'; itemId: string; contentIndex: number; data: string } |
@@ -53,6 +53,7 @@ export interface LiveTransport {
   isTransientError?(error: unknown): boolean;
   connections(): Promise<LiveConnection[]>;
   recentChats?(): Promise<{ id: string; title: string }[]>;
+  startBoundTask?(conversationId: string, sessionId: string, callId: string, prompt: string, signal: AbortSignal): Promise<string>;
   duplexPreference?(): Promise<DuplexSelection | null>;
   models?: ModelChoicesLoader;
   start(request: StartLiveRequest): Promise<LiveSnapshot>;

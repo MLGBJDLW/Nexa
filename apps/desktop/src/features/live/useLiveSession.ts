@@ -268,7 +268,9 @@ export function useLiveSession(
         conversationId = await prepareRef.current(controller.signal);
         if (generation.current !== mine) return;
       }
-      const clientHandlesTasks = (clientSessionDelegation || request.chatTools === undefined) && delegate && transport.resolveDelegation;
+      const boundChat = conversationId;
+      const startBoundTask = boundChat ? transport.startBoundTask : undefined;
+      const clientHandlesTasks = (clientSessionDelegation || request.chatTools === undefined) && (delegate || startBoundTask) && transport.resolveDelegation;
       const chatTools = Boolean(request.voiceConversation && (request.chatTools ?? clientHandlesTasks));
       const handshake = transport.start(conversationId ? { ...request, conversationId, chatTools } : request);
       const finalizeOpening = handshake.then(async opened => {
@@ -290,8 +292,13 @@ export function useLiveSession(
       try { opened = await handshake; await finalizeOpening; }
       finally { opening.current = null; }
       if (generation.current !== mine) return;
-      if (chatTools && clientHandlesTasks && delegate) {
-        delegations.current = new DuplexDelegations((prompt, signal) => (delegateRef.current ?? delegate)(prompt, signal), (id, result) => transport.resolveDelegation!(opened.id, id, result),
+      const dispatch: DuplexDelegate | undefined = delegate
+        ? (prompt, signal, id) => (delegateRef.current ?? delegate)(prompt, signal, id)
+        : boundChat && startBoundTask
+          ? (prompt, signal, id) => startBoundTask(boundChat, opened.id, id, prompt, signal)
+          : undefined;
+      if (chatTools && clientHandlesTasks && dispatch) {
+        delegations.current = new DuplexDelegations(dispatch, (id, result) => transport.resolveDelegation!(opened.id, id, result),
           err => Boolean(transport.isTransientError?.(err)), err => setError(message(err)));
       }
       active.current = opened.id; eventSequence.current = opened.sequence; setSnapshot(opened);

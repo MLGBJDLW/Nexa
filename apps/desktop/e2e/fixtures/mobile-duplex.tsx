@@ -10,6 +10,8 @@ import '../../../mobile/src/mobile.css';
 // Exercise each shipping Android component, including its transport. Only Tauri IPC is replaced.
 export async function renderMobileDuplex() {
   const paired = new URLSearchParams(location.search).get('target') === 'computer';
+  const workspace = new URLSearchParams(location.search).has('workspace');
+  let sequence = 1;
   const serverId = paired ? 'desktop' : 'local-phone';
   const chat = {id:'chat', title:'Field notes', agentConfigId:'account', model:'text'};
   const model = 'gpt-realtime-2.1';
@@ -36,6 +38,7 @@ export async function renderMobileDuplex() {
   const resync = () => paired ? emit('mobile:remote',{hostId:'fixture', event:'connection:resync',payload:{}}) : emit('mobile:refresh',{});
   Object.assign(window, {phoneDuplex:{
     actions, audio:() => audio, tracks:() => tracks.map(track => track.readyState),
+    requestTask: () => emit('mobile:live',{sessionId:live.id,sequence:++sequence,type:'delegations',pending:[{id:'d:fixture',prompt:'Prepare the field notes'}]}),
     setRun: async (status:string, checkpoint:boolean) => {runStatus=status;verified=checkpoint;await resync();},
   }});
   function rpc(method:string, input:Record<string,unknown>) {
@@ -47,11 +50,15 @@ export async function renderMobileDuplex() {
       case 'chat.resume': return {run,events:[],hasMore:false,durableHighWater:0,nextSequence:null};
       case 'chat.canContinue': return verified && input.runId === 'run';
       case 'currentRun': return {run,checkpoint:verified ? {id:'checkpoint'} : null};
-      case 'live.connections': return [{...account,nativeProtocols:['openAiRealtime'],duplexModels:{openAiRealtime:[model]},toolModels:[model],voiceConversation:true}];
+      case 'live.connections': return workspace ? [{...account,id:'voice-only',model:'qwen-audio-4.0-realtime-preview',
+        nativeProtocols:['qwenAudioLive'],duplexModels:{qwenAudioLive:['qwen-audio-4.0-realtime-preview']},duplexOnly:true,
+        sessionDelegationModels:['qwen-audio-4.0-realtime-preview'],sessionDelegationHandler:'client',toolModels:['qwen-audio-4.0-realtime-preview'],voiceConversation:true}]
+        : [{...account,nativeProtocols:['openAiRealtime'],duplexModels:{openAiRealtime:[model]},toolModels:[model],voiceConversation:true}];
       case 'live.duplexPreference': return null;
-      case 'live.start': actions.push({method,input});phase='listening';return {...live,phase};
-      case 'live.snapshot': return {...live,phase};
-      case 'live.stop': actions.push({method,input});phase='stopped';return {...live,phase};
+      case 'live.start': actions.push({method,input});phase='listening';return {...live,phase,sequence:++sequence};
+      case 'live.snapshot': return {...live,phase,sequence};
+      case 'live.stop': actions.push({method,input});phase='stopped';return {...live,phase,sequence:++sequence};
+      case 'live.resolveDelegation': actions.push({method,input});return null;
       case 'chat.start': case 'chat.continue': case 'chat.stop': actions.push({method,input});return {runId:'run'};
       default: return [];
     }

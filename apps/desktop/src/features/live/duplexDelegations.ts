@@ -38,8 +38,8 @@ export class DuplexDelegations {
     void (async () => {
       if (work.result === undefined) {
         try {
-          const result = await this.delegate(next.prompt, work.controller.signal);
-          work.result = Array.from(result).slice(0, 8000).join('');
+          const result = await this.delegate(next.prompt, work.controller.signal, next.id);
+          work.result = Array.from(result.slice(0, 16_000)).slice(0, 8000).join('');
         } catch (error) {
           if (work.controller.signal.aborted) return;
           this.onError(error);
