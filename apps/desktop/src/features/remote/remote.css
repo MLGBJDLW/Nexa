@@ -65,3 +65,14 @@ html[data-remote='true'] textarea {
 .mobile-conversation-row > .mobile-icon-button { flex: 0 0 36px; width: 36px; padding: 8px; }
 .composer-submit { transition: background-color 180ms ease, border-radius 180ms ease; }
 .composer-submit.is-stopping { border-radius: 14px; }
+.remote-primary-slot { display: flex; flex: none; align-items: center; margin-inline-start: auto; }
+@media (max-width: 600px) {
+  .remote-primary-slot > button { width: 44px; height: 44px; min-width: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; }
+  .remote-primary-label { display: none; }
+  .remote-composer-actions button[aria-pressed][aria-label],
+  .remote-composer > section > button,
+  .remote-composer + section > button { min-width: 44px; min-height: 44px; }
+  .remote-composer + section { flex-shrink: 0; min-height: 44px; margin-inline: 12px; }
+  .remote-composer + section > span[title] { flex: 1 1 0; }
+  .remote-composer + section > [role="status"]:empty { display: none; }
+}

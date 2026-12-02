@@ -78,7 +78,7 @@ export class LocalClient implements RemoteChatClient {
       }
       case 'chat.continue': {
         const state = await local<{ checkpoint?: { id:string }; run:Run | null }>('currentRun',{conversationId:params.conversationId});
-        if (!state.checkpoint) throw new Error('There is no paused task to resume.');
+        if (!state.checkpoint || state.run?.id !== params.runId) throw new Error('There is no paused task to resume.');
         if (this.continuation?.checkpointId !== state.checkpoint.id) this.continuation = {checkpointId:state.checkpoint.id,requestId:crypto.randomUUID()};
         const result = await local('start',{conversationId:params.conversationId,message:'',...this.continuation,options:params});
         this.continuation = null; return result;

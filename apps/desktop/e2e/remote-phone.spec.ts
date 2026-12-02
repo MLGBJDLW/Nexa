@@ -1141,6 +1141,40 @@ test("remote Chat and Live choose provider models independently of saved desktop
   await page.getByRole('button', { name:'Stop capture', exact:true }).click();
 });
 
+test.describe('paired phone browser composer', () => {
+  test.use({hasTouch:true});
+  test('tapping the send position starts and ends voice on a narrow screen', async ({page,context}) => {
+    await context.grantPermissions(['microphone']);
+    await page.setViewportSize({width:390,height:740});
+    const app = await fixture(page);
+    app.enableDuplex();
+    await page.goto('/phone.html#pair=123456&server=desktop-1');
+    const slot = page.getByTestId('mobile-composer-primary');
+    const draft = page.getByRole('textbox',{name:'Message',exact:true});
+    const start = slot.getByRole('button',{name:'Start voice chat',exact:true});
+    await expect(start).toBeEnabled();
+    for (const width of [320,390]) {
+      await page.setViewportSize({width,height:740});
+      await start.scrollIntoViewIfNeeded();
+      const before = (await start.boundingBox())!;
+      expect(before.width).toBeGreaterThanOrEqual(44);
+      expect(before.x + before.width).toBeLessThanOrEqual(width);
+      await draft.fill('Follow up');
+      const send = slot.getByRole('button',{name:'Send',exact:true});
+      await expect(send).toBeEnabled();
+      const after = (await send.boundingBox())!;
+      expect([after.x,after.width,after.height]).toEqual([before.x,before.width,before.height]);
+      await draft.fill('');
+    }
+    await start.tap();
+    await expect.poll(() => app.counts().audio).toBeGreaterThan(1);
+    await page.getByRole('button',{name:'Mute microphone',exact:true}).tap();
+    await expect(page.getByRole('button',{name:'Unmute microphone',exact:true})).toHaveAttribute('aria-pressed','true');
+    await slot.getByRole('button',{name:'End voice chat',exact:true}).tap();
+    await expect(slot.getByRole('button',{name:'Start voice chat again',exact:true})).toBeEnabled();
+  });
+});
+
 test("paired chat plays native voice, delegates work and interrupts without ending microphone capture", async ({page, context}) => {
   await context.grantPermissions(['microphone']);
   const app = await fixture(page);
