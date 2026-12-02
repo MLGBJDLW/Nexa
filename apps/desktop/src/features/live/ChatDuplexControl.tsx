@@ -19,6 +19,8 @@ interface ChatDuplexProps {
   ensureConversation: (signal: AbortSignal, bindConversation: (id: string) => void) => Promise<string>;
   onFinish?: (conversationId: string) => void;
   requestedDuplex?: DuplexSelection;
+  /** A mobile chat can reuse its selected provider account for a voice call. */
+  chatConnectionId?: string | null;
   onConfigure?: () => void;
   setupHint?: string;
   disabled?: boolean;
@@ -85,7 +87,7 @@ export function ComposerDuplexProvider({options, children}: {options?: Omit<Chat
   return options ? <ChatDuplexControl {...options}>{children}</ChatDuplexControl> : <>{children}</>;
 }
 
-export function ChatDuplexControl({ transport, children, onObserve, onDelegate, conversationId, requestedDuplex, onConfigure, setupHint, disabled, onActiveChange, ensureConversation, onFinish }: ChatDuplexProps) {
+export function ChatDuplexControl({ transport, children, onObserve, onDelegate, conversationId, requestedDuplex, chatConnectionId, onConfigure, setupHint, disabled, onActiveChange, ensureConversation, onFinish }: ChatDuplexProps) {
   const { t } = useTranslation();
   const owner = useRef(conversationId);
   const bindConversation = useCallback((id: string) => { owner.current ??= id; }, []);
@@ -118,17 +120,17 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
     };
   }, []);
   // Resolve routing before the click. Playback and screen capture need the original user gesture.
-  useEffect(() => {
+  useLayoutEffect(() => {
     let current = true;
     setRoute(null);
     void (async () => {
       const connections = await transport.connections();
-      const choice = await resolveDuplexPreference(transport, connections, requestedDuplex);
+      const choice = await resolveDuplexPreference(transport, connections, requestedDuplex, chatConnectionId);
       const connection = connections.find(item => item.id === choice?.connectionId);
       if (current) setRoute({ choice, video: !!choice && !!connection && !connection.audioOnlyModels?.includes(choice.model), tools: choice && connection?.toolModels ? connection.toolModels.includes(choice.model) : undefined });
     })().catch(error => { if (current) setRoute({ choice: null, video: false, error: String(error) }); });
     return () => { current = false; };
-  }, [transport, requestedDuplex, revision]);
+  }, [transport, requestedDuplex, chatConnectionId, revision]);
 
   const { stop, setError } = live;
   const end = useCallback(async () => {
@@ -172,9 +174,9 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   const button = 'inline-flex min-h-7 items-center justify-center gap-1.5 rounded-md px-1.5 font-medium hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50';
   const voiceLabel = t(inCall ? 'live.stopVoice' : started ? 'live.restartVoice' : 'live.startVoice');
   const call = (className: string, blocked = false, mode?: StartLiveRequest['agentMode']) => <button type="button" className={className}
-    data-testid="composer-voice-action" aria-label={voiceLabel} title={voiceLabel}
+    data-testid="composer-voice-action" aria-label={voiceLabel} title={voiceLabel} aria-busy={!route && !inCall}
     onClick={inCall ? () => void end() : () => start(mode)} disabled={inCall ? ending : !!disabledStart || blocked}>
-    {inCall ? <PhoneOff size={17} className={live.speaking ? 'motion-safe:animate-pulse' : ''} aria-hidden/> : !route ? <LoaderCircle size={17} className="motion-safe:animate-spin" aria-hidden/> : <AudioLines size={17} aria-hidden/>}
+    {inCall ? <PhoneOff size={17} className={live.speaking ? 'motion-safe:animate-pulse' : ''} aria-hidden/> : <AudioLines size={17} aria-hidden/>}
   </button>;
   const mute = inCall ? <button type="button" disabled={live.busy || ending} aria-pressed={live.muted}
     aria-label={t(live.muted ? 'live.unmuteMic' : 'live.muteMic')} title={t(live.muted ? 'live.unmuteMic' : 'live.muteMic')}

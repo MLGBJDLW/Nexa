@@ -28,6 +28,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
   let starts = 0;
   const desktopVoice = { connectionId: 'voice-openai', protocol: 'openAiRealtime', model: 'gpt-realtime-2.1' };
   let duplexPreference: typeof desktopVoice | null = desktopVoice;
+  let voiceAccountsAvailable = true;
   let stopped = 0;
   let sockets = 0;
   let uncertainStart = false;
@@ -330,12 +331,12 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
           value = duplexPreference;
           break;
         case "live.connections":
-          value = [
+          value = voiceAccountsAvailable ? [
             {
               id: "qwen",
               name: "Qwen",
               model: "qwen-vl",
-              isDefault: true,
+              isDefault: duplexPreference?.connectionId !== 'removed-connection',
               nativeProtocols: ["qwenRealtime"],
               voiceConversation: true,
               vision: "supported",
@@ -344,13 +345,13 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
               id: desktopVoice.connectionId,
               name: 'Computer voice account',
               model: 'text-model',
-              isDefault: false,
+              isDefault: duplexPreference?.connectionId === 'removed-connection',
               nativeProtocols: [desktopVoice.protocol],
               duplexModels: { [desktopVoice.protocol]: [desktopVoice.model] },
               voiceConversation: true,
               vision: 'supported',
             }] : []),
-          ];
+          ] : [];
           break;
         case "live.list":
           value = stopped
@@ -483,6 +484,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       if (defaults === 'unset') duplexPreference = null;
       else duplexPreference = defaults === 'removed' ? { ...desktopVoice, connectionId: 'removed-connection' } : desktopVoice;
     },
+    setVoiceAccountsAvailable: (available: boolean) => { voiceAccountsAvailable = available; },
     restoreDuplexDefault: (notify = false) => {
       duplexPreference = desktopVoice;
       if (notify) socket?.send(JSON.stringify({ event: 'live:duplex-preference-changed', payload: {} }));
@@ -1205,6 +1207,7 @@ test("paired chat plays native voice, delegates work and interrupts without endi
 test('paired duplex tells the phone to update an older computer when its cached selection is unavailable', async ({ page }) => {
   const app = await fixture(page);
   app.enableDuplex('legacy');
+  app.setVoiceAccountsAvailable(false);
   await page.addInitScript(() => {
     localStorage.setItem('nexa.chat.duplex:remote:desktop-1', JSON.stringify({
       connectionId: 'removed', protocol: 'openAiRealtime', model: 'gpt-realtime-2.1',
@@ -1218,7 +1221,7 @@ test('paired duplex tells the phone to update an older computer when its cached 
   expect(app.counts().actions.filter(action => action.method === 'live.duplexPreference')).toHaveLength(0);
 });
 
-test('paired duplex explains a removed computer default and retries after Settings is repaired', async ({ page, context }) => {
+test('paired duplex uses the current chat account when the saved voice connection was removed', async ({ page, context }) => {
   await context.grantPermissions(['microphone']);
   const app = await fixture(page);
   app.enableDuplex('removed');
@@ -1227,19 +1230,13 @@ test('paired duplex explains a removed computer default and retries after Settin
   const control = page.getByTestId('chat-duplex-control');
   const start = control.getByRole('button', { name: 'Start voice chat', exact: true });
   await start.click();
-  await expect(control.getByText(/On the paired computer, open Settings → AI Providers → /)).toBeVisible();
-  expect(app.counts().starts).toBe(0);
-  expect(app.counts().audio).toBe(0);
-  expect(await page.evaluate(() => (window as any).__remoteTracks.length)).toBe(0);
-
-  app.restoreDuplexDefault();
-  await control.getByRole('button', { name: 'Retry', exact: true }).click();
-  await expect(control.getByText(/On the paired computer/)).toHaveCount(0);
-  await start.click();
   await expect.poll(() => app.counts().audio).toBeGreaterThan(0);
-  expect(app.counts().actions.find(action => action.method === 'live.start')?.params.request).toMatchObject({
-    connectionId: 'voice-openai', protocol: 'openAiRealtime', nativeModel: 'gpt-realtime-2.1',
+  const request = app.counts().actions.find(action => action.method === 'live.start')?.params.request;
+  expect(request).toMatchObject({
+    connectionId:'qwen', protocol:'qwenRealtime', nativeModel:'qwen3.5-omni-flash-realtime',
   });
+  expect(request).not.toHaveProperty('apiKey');
+  await expect(control.getByText(/On the paired computer/)).toHaveCount(0);
   await control.getByRole('button', { name: 'End voice chat', exact: true }).click();
 });
 
