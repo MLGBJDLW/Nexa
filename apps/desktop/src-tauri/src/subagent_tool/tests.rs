@@ -328,6 +328,15 @@ async fn explicit_worker_shell_request_uses_the_parent_registry_without_a_saved_
         "task": "Run static checks", "role_id": "verifier", "allowed_tools": ["run_shell"],
     }))
     .unwrap();
+    let inherited =
+        prepare_subagent_worker(&runtime, &db, vec![], &args, "shared-shell", None).await;
+    assert!(inherited
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("worker_isolation_required"));
+    let mut args = args;
+    args.route.isolation = nexa_core::workspace::worker::WorkerIsolationMode::GitWorktree;
     let worker = prepare_subagent_worker(&runtime, &db, vec![], &args, "verify-static", None)
         .await
         .expect("explicitly requested parent tools must remain delegable");

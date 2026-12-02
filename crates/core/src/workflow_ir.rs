@@ -784,8 +784,7 @@ impl WorkflowIr {
                     "allowed_tools": allowed_tools,
                     "parallel_group": node.parallel_group,
                     "deliverable_style": "structured evidence report",
-                    "return_sections": node.artifact_contract.required_sections,
-                    "max_iterations": 3
+                    "return_sections": node.artifact_contract.required_sections
                 })
             })
             .collect::<Vec<_>>();

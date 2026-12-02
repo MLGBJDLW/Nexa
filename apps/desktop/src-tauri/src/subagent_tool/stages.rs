@@ -382,17 +382,15 @@ pub(super) async fn prepare_subagent_worker(
                 role_profile,
             ));
     }
-    let available_tool_names = runtime
-        .get_tool_registry()
-        .map_err(|error| {
-            subagent_preflight_failure(
-                SubagentPreflightStage::Policy,
-                "tool_registry_unavailable",
-                false,
-                error.to_string(),
-            )
-        })?
-        .tool_names();
+    let parent_registry = runtime.get_tool_registry().map_err(|error| {
+        subagent_preflight_failure(
+            SubagentPreflightStage::Policy,
+            "tool_registry_unavailable",
+            false,
+            error.to_string(),
+        )
+    })?;
+    let available_tool_names = parent_registry.tool_names();
     let baseline_allowed_tools =
         normalize_allowed_tools(runtime.allowed_tools.as_deref(), &available_tool_names);
     let mut effective_allowed_tools = resolve_allowed_tools_for_role(
@@ -405,7 +403,22 @@ pub(super) async fn prepare_subagent_worker(
     // workers have a parent approval proxy and a surface capability lease.
     // `conversation_id=None` must never become a shared tenant key.
     effective_allowed_tools.retain(|name| !is_interactive_surface_tool(name));
-    if args.route.isolation != nexa_core::workspace::worker::WorkerIsolationMode::Inherit {
+    let inherit =
+        args.route.isolation == nexa_core::workspace::worker::WorkerIsolationMode::Inherit;
+    if inherit {
+        let read_only = parent_registry.read_only_worker().tool_names();
+        if let Some(names) = &args.allowed_tools {
+            if let Some(denied) = names
+                .iter()
+                .find(|n| effective_allowed_tools.contains(n) && !read_only.contains(n))
+            {
+                return Err(subagent_preflight_failure(SubagentPreflightStage::Policy,
+                    "worker_isolation_required", false,
+                    format!("Inherited workers are read-only. Select git_worktree or artifact_staging to request {denied}.")));
+            }
+        }
+        effective_allowed_tools.retain(|name| read_only.contains(name));
+    } else {
         effective_allowed_tools.retain(|name| nexa_core::workspace::worker::supports_tool(name));
     }
     let effective_source_scope =
@@ -469,6 +482,11 @@ pub(super) async fn prepare_subagent_worker(
                 error.to_string(),
             )
         })?;
+    let tools = if inherit {
+        tools.read_only_worker()
+    } else {
+        tools
+    };
     let tool_registry_ms = instant_elapsed_ms(tool_registry_started);
     let request_build_started = Instant::now();
     // Adjudication shares worker ownership/budgets, not its prose response

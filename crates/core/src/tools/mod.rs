@@ -650,13 +650,27 @@ impl FileAccessPolicy {
 pub(crate) fn file_access_policy_for_context(
     context: &ToolExecutionContext<'_>,
 ) -> Result<FileAccessPolicy, CoreError> {
-    let mut policy = file_access_policy(context.db, context.source_scope)?;
     if context
         .tool_registry
-        .is_some_and(|registry| registry.worker_workspace)
+        .is_some_and(|r| r.worker_workspace || r.read_only_worker)
     {
-        policy.allow_unregistered_absolute_paths = false;
+        if let Some(workspace) = context.workspace {
+            return Ok(FileAccessPolicy::for_workspace(workspace));
+        }
+        let sources = scoped_sources(context.db, context.source_scope)?;
+        return Ok(FileAccessPolicy {
+            sources: sources
+                .into_iter()
+                .map(|s| FileAccessRoot {
+                    id: s.id,
+                    root_path: s.root_path,
+                    workspace: false,
+                })
+                .collect(),
+            allow_unregistered_absolute_paths: false,
+        });
     }
+    let mut policy = file_access_policy(context.db, context.source_scope)?;
     if let Some(workspace) = context.workspace {
         policy.sources = FileAccessPolicy::for_workspace(workspace).sources;
     }
@@ -935,6 +949,7 @@ pub struct ToolRegistry {
     file_change_owner: Option<crate::turn_file_changes::FileChangeOwner>,
     workspace: Option<crate::workspace::Workspace>,
     worker_workspace: bool,
+    read_only_worker: bool,
     workspace_rules: Arc<crate::workspace_rules::WorkspaceRuleState>,
 }
 
@@ -977,6 +992,12 @@ impl ToolRegistry {
 
     pub fn workspace(&self) -> Option<&crate::workspace::Workspace> {
         self.workspace.as_ref()
+    }
+
+    pub fn read_only_worker(&self) -> Self {
+        let mut registry = self.plan_mode_filtered();
+        registry.read_only_worker = true;
+        registry
     }
 
     pub fn is_worker_workspace(&self) -> bool {
@@ -1111,6 +1132,7 @@ impl ToolRegistry {
             file_change_owner: self.file_change_owner.clone(),
             workspace: self.workspace.clone(),
             worker_workspace: self.worker_workspace,
+            read_only_worker: self.read_only_worker,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
             ..ToolRegistry::new()
@@ -1163,6 +1185,7 @@ impl ToolRegistry {
             file_change_owner: self.file_change_owner.clone(),
             workspace: self.workspace.clone(),
             worker_workspace: self.worker_workspace,
+            read_only_worker: self.read_only_worker,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
             ..ToolRegistry::new()
@@ -1188,6 +1211,7 @@ impl ToolRegistry {
             file_change_owner: self.file_change_owner.clone(),
             workspace: self.workspace.clone(),
             worker_workspace: self.worker_workspace,
+            read_only_worker: self.read_only_worker,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
             ..ToolRegistry::new()
@@ -1427,6 +1451,13 @@ impl ToolRegistry {
         let tool = prepared.tool;
         let mut parsed_arguments = prepared.arguments;
         let name = tool.name();
+        if self.read_only_worker
+            && !plan_mode_allows_tool(name, &tool.access_profile(&parsed_arguments))
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "Inherited workers can only inspect data. Use an isolated checkout to run {name}."
+            )));
+        }
         if self.worker_workspace
             && !crate::workspace::worker::allowed_invocation(name, &parsed_arguments)
         {
@@ -1453,7 +1484,7 @@ impl ToolRegistry {
         }
         let arguments = parsed_arguments.to_string();
         let call_id = ctx.call_id;
-        let workspace = if self.worker_workspace {
+        let workspace = if self.worker_workspace || self.read_only_worker {
             self.workspace.as_ref()
         } else {
             ctx.workspace.or(self.workspace.as_ref())
@@ -1513,7 +1544,7 @@ impl ToolRegistry {
                 conversation_id: ctx.conversation_id,
                 turn_id: ctx.turn_id,
                 execution_id: ctx.execution_id,
-                tool_registry: if self.worker_workspace {
+                tool_registry: if self.worker_workspace || self.read_only_worker {
                     Some(self)
                 } else {
                     ctx.tool_registry.or(Some(self))

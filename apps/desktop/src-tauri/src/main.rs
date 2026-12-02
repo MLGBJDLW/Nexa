@@ -725,9 +725,12 @@ fn initialize_desktop(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::
             agent_run_recovery.cancelled_runs,
         );
     }
-    if let Err(error) = nexa_core::workspace::worker::recover_staging(db.as_ref()) {
-        log::warn!("Worker staging recovery: {error}");
-    }
+    let staging_db = db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = nexa_core::workspace::worker::recover_staging(&staging_db) {
+            log::warn!("Worker staging recovery: {error}");
+        }
+    });
     match nexa_core::agent::cleanup_orphaned_workspace_isolations(db.as_ref()) {
         Ok(report)
             if report.removed_worktrees > 0
