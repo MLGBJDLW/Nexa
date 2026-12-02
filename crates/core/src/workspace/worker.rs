@@ -7,6 +7,7 @@ use crate::{db::Database, error::CoreError};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 use tempfile::TempDir;
+pub mod paired;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,6 +52,8 @@ pub struct WorkerCandidate {
     pub mode: WorkerIsolationMode,
     pub summary: String,
     pub status: String,
+    #[serde(default)]
+    affected_paths: Option<Vec<String>>,
     source: PathBuf,
 }
 
@@ -188,6 +191,13 @@ impl WorkerIsolationLease {
     }
 
     async fn command(&self, args: &[&str]) -> Result<String, CoreError> {
+        let bytes = self.command_bytes(args).await?;
+        String::from_utf8(bytes)
+            .map(|s| s.trim().to_owned())
+            .map_err(|_| invalid("Git returned non-UTF-8 text"))
+    }
+
+    async fn command_bytes(&self, args: &[&str]) -> Result<Vec<u8>, CoreError> {
         let repo = self.admin.path().join("repo");
         let mut command = vec![
             "--git-dir",
@@ -196,11 +206,32 @@ impl WorkerIsolationLease {
             path_arg(self.work.path())?,
         ];
         command.extend_from_slice(args);
-        git_text(self.work.path(), &command).await
+        git(self.work.path(), &command, None).await
     }
 
     pub fn workspace(&self) -> Result<Workspace, CoreError> {
         Workspace::validate(&[path_arg(self.work.path())?.into()])
+    }
+
+    /// Paths in the worker index relative to the launch snapshot. A non-UTF-8
+    /// name cannot be represented in a JSON grant or file list.
+    pub(crate) async fn staged_paths(&self) -> Result<Option<Vec<String>>, CoreError> {
+        // Disabling rename detection retains both names. NUL framing keeps
+        // whitespace, tabs and newlines in real paths intact.
+        let paths = self
+            .command_bytes(&[
+                "diff",
+                "--cached",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                &self.baseline,
+                "--",
+            ])
+            .await?;
+        Ok(std::str::from_utf8(&paths)
+            .ok()
+            .map(|text| text.split_terminator('\0').map(str::to_owned).collect()))
     }
 
     pub async fn finish(
@@ -236,6 +267,7 @@ impl WorkerIsolationLease {
             "--",
         ])
         .await?;
+        let affected_paths = self.staged_paths().await?;
         let record = WorkerCandidate {
             id: uuid::Uuid::new_v4().to_string(),
             conversation_id: conversation.into(),
@@ -243,6 +275,7 @@ impl WorkerIsolationLease {
             mode: self.mode,
             summary,
             status: "ready".into(),
+            affected_paths,
             source: self.source.clone(),
         };
         tokio::fs::write(
