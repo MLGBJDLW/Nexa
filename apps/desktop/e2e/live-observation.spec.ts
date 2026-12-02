@@ -38,7 +38,11 @@ test.beforeEach(async ({ page, context }) => {
           Object.assign(window,{__capturedMonitor:jpeg});return jpeg;
         }
         case 'test_live_handshake_cmd': Object.assign(window, { __testedDuplex:args.selection }); return null;
-        case 'live_connections_cmd':return [{id:'qwen',name:'Qwen',model:'qwen-vl',isDefault:true,nativeProtocols:['qwenRealtime'],vision:'supported'},{id:'openai',name:'OpenAI',model:'chat',isDefault:false,nativeProtocols:['openAiRealtime'],voiceConversation:true,vision:'supported'},{id:'summary',name:'Summary',model:'deepseek',isDefault:false,nativeProtocols:[],vision:'unsupported'}];
+        case 'live_connections_cmd':{
+          const voice = sessionStorage.getItem('test.workspaceVoice');
+          if (voice) return [JSON.parse(voice)];
+          return [{id:'qwen',name:'Qwen',model:'qwen-vl',isDefault:true,nativeProtocols:['qwenRealtime'],vision:'supported'},{id:'openai',name:'OpenAI',model:'chat',isDefault:false,nativeProtocols:['openAiRealtime'],voiceConversation:true,vision:'supported'},{id:'summary',name:'Summary',model:'deepseek',isDefault:false,nativeProtocols:[],vision:'unsupported'}];
+        }
         case 'live_duplex_preference_cmd':return JSON.parse(localStorage.getItem('test.hostVoiceRoute') ?? 'null');
         case 'save_live_duplex_preference_cmd':localStorage.setItem('test.hostVoiceRoute', JSON.stringify(args.selection));return null;
         case 'start_live_cmd':Object.assign(window, { __liveRequest: args.request });state.starts++;if(state.snapshot.phase==='stopped'){state.snapshot.phase='connecting';state.snapshot.id='live-'+state.starts;}if(delayed)await new Promise<void>(resolve=>{release=resolve;});return structuredClone(state.snapshot);
@@ -353,6 +357,24 @@ for (const recovery of ['retry', 'terminal event'] as const) {
     await expect(page.getByRole('button',{name:'Stop capture'})).toHaveCount(0);
   });
 }
+
+test('Qwen Audio Live starts a standalone voice session with audio and no chat tools', async ({page}) => {
+  await page.addInitScript(() => {
+    const models = ['qwen-audio-4.0-realtime-preview','qwen-audio-3.1-realtime-flash'];
+    sessionStorage.setItem('test.workspaceVoice', JSON.stringify({id:'audio-workspace',name:'Workspace voice',model:models[0],
+      isDefault:true,duplexOnly:true,voiceConversation:true,vision:'unsupported',nativeProtocols:['qwenAudioLive'],
+      duplexModels:{qwenAudioLive:models},audioOnlyModels:models,toolModels:models}));
+  });
+  await page.goto('/live');
+  await expect(page.getByLabel('Live model')).toHaveAttribute('data-value','qwen-audio-4.0-realtime-preview');
+  await selectControl(page.getByLabel('Live model'), 'qwen-audio-3.1-realtime-flash');
+  await expect(page.getByLabel('Visual input')).toBeDisabled();
+  await page.getByRole('button', {name:'Start Live',exact:true}).click();
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
+  const request = await page.evaluate(() => (window as any).__liveRequest);
+  expect(request).toMatchObject({protocol:'qwenAudioLive',nativeModel:'qwen-audio-3.1-realtime-flash',microphone:true,images:false,voiceConversation:true,chatTools:false});
+  expect(request).not.toHaveProperty('conversationId');
+});
 
 test('captures real browser PCM and frames only after ready, then stops and summarizes',async({page,context})=>{
   await context.grantPermissions(['microphone', 'camera', 'clipboard-read', 'clipboard-write']);

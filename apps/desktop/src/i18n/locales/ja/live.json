@@ -1,4 +1,6 @@
 {
+  "standaloneVoice": "単独の音声セッション",
+  "workspaceId": "ワークスペース ID",
   "dedicatedKey": "音声専用キー",
   "localTools": "ローカルツール",
   "audioOnly": "音声のみ",

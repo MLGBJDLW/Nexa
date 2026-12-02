@@ -4,6 +4,7 @@ export const duplexProviders = {
   openAiRealtime: { name: 'OpenAI Realtime', preset: 'openai', model: 'gpt-realtime-2.1' },
   geminiLive: { name: 'Gemini Live', preset: 'google', model: 'gemini-3.8-live' },
   qwenRealtime: { name: 'Qwen Omni Realtime', preset: 'alibaba-model-studio', model: 'qwen3.5-omni-flash-realtime' },
+  qwenAudioLive: { name: 'Qwen Audio 3.1 Live', preset: 'alibaba-model-studio', model: 'qwen-audio-4.0-realtime-preview' },
 } satisfies Record<LiveProtocol, { name: string; preset: string; model: string }>;
 
 export interface DuplexSelection {
@@ -12,7 +13,7 @@ export interface DuplexSelection {
   model: string;
 }
 
-function isLiveProtocol(value: unknown): value is LiveProtocol {
+export function isLiveProtocol(value: unknown): value is LiveProtocol {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(duplexProviders, value);
 }
 
@@ -54,7 +55,9 @@ export async function readDuplexPreference(transport: LiveTransport, requested?:
 export function defaultDuplexSelection(connections: LiveConnection[]): DuplexSelection | null {
   const eligible = connections.flatMap(connection => {
     if (!connection.voiceConversation) return [];
-    const protocol = connection.nativeProtocols.find(value => isLiveProtocol(value) && duplexModels(connection, value).length > 0);
+    const protocols = connection.nativeProtocols.filter(isLiveProtocol);
+    const protocol = protocols.find(value => duplexModels(connection, value).includes(connection.model))
+      ?? protocols.find(value => duplexModels(connection, value).length > 0);
     if (!protocol) return [];
     const models = duplexModels(connection, protocol);
     const model = models.includes(connection.model) ? connection.model : models[0];

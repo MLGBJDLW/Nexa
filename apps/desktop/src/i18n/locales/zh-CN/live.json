@@ -1,4 +1,6 @@
 {
+  "standaloneVoice": "独立语音会话",
+  "workspaceId": "工作空间 ID",
   "dedicatedKey": "专用语音密钥",
   "localTools": "本地工具",
   "audioOnly": "仅音频",

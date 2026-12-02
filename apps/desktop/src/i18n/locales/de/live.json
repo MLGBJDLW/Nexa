@@ -1,4 +1,6 @@
 {
+  "standaloneVoice": "Eigenständiges Sprachgespräch",
+  "workspaceId": "Arbeitsbereich-ID",
   "dedicatedKey": "Eigener Sprachschlüssel",
   "localTools": "Lokale Werkzeuge",
   "audioOnly": "Nur Audio",

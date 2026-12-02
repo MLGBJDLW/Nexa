@@ -786,6 +786,14 @@ test.beforeEach(async ({ page }) => {
         }
         case "live_connections_cmd":
           return JSON.parse(sessionStorage.getItem("nexa-e2e-voice-connections") ?? "[]");
+        case "save_live_voice_account_cmd": {
+          const models = ["qwen-audio-4.0-realtime-preview", "qwen-audio-3.1-realtime-flash"];
+          const account = { id:"voice-workspace", name:"Workspace voice", model:models[0], duplexOnly:true, voiceConversation:true,
+            nativeProtocols:["qwenAudioLive"], duplexModels:{qwenAudioLive:models}, audioOnlyModels:models, toolModels:models };
+          sessionStorage.setItem("nexa-e2e-voice-endpoint", JSON.stringify({protocol:_args.protocol,baseUrl:_args.baseUrl}));
+          sessionStorage.setItem("nexa-e2e-voice-connections", JSON.stringify([account]));
+          return account;
+        }
         case "live_duplex_preference_cmd":
           if (_args.legacy && !sessionStorage.getItem("nexa-e2e-voice-preference")) {
             sessionStorage.setItem("nexa-e2e-voice-preference", JSON.stringify(_args.legacy));
@@ -2634,6 +2642,29 @@ test("duplex settings save the selected connection and model across reloads and 
   expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("nexa-e2e-voice-preference") ?? "null"))).toEqual({
     connectionId: "qwen", protocol: "qwenRealtime", model: "qwen3.5-omni-plus-realtime",
   });
+});
+
+test("Qwen Audio Live saves its regional workspace and foreground model", async ({ page }) => {
+  await page.goto("/settings?tab=providers&duplex=setup");
+  const panel = page.getByTestId("duplex-settings-panel");
+  await selectControl(panel.getByLabel("Voice provider"), "qwenAudioLive");
+  await panel.getByRole("button", {name:"Dedicated voice key"}).click();
+  await panel.locator('input[type="password"]').fill("fixture-key");
+  const add = panel.getByRole("button", {name:"Add", exact:true});
+  await expect(add).toBeDisabled();
+  await selectControl(panel.getByLabel("Qwen workspace endpoint"), "singapore");
+  await panel.getByLabel("Workspace ID").fill("ws-voice");
+  await add.click();
+  await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem("nexa-e2e-voice-endpoint") ?? "null"))).toEqual({
+    protocol:"qwenAudioLive", baseUrl:"https://ws-voice.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+  });
+  await expect(panel.getByLabel("Live model")).toHaveAttribute("data-value", "qwen-audio-4.0-realtime-preview");
+  await selectControl(panel.getByLabel("Live model"), "qwen-audio-3.1-realtime-flash");
+  await expect(panel.getByText("Audio only", {exact:true})).toBeVisible();
+  await panel.getByRole("button", {name:"Save", exact:true}).click();
+  await page.reload();
+  await expect(panel.getByLabel("Voice provider")).toHaveAttribute("data-value", "qwenAudioLive");
+  await expect(panel.getByLabel("Live model")).toHaveAttribute("data-value", "qwen-audio-3.1-realtime-flash");
 });
 
 test("media settings expose truthful policies and keep microphone controls with voice input", async ({ page }) => {

@@ -1,6 +1,6 @@
 import type { ModelChoicesLoader, TurnModelSelection } from '../models/modelChoices';
 import type { DuplexSelection } from './duplexPreference';
-export type LiveProtocol = 'openAiRealtime' | 'geminiLive' | 'qwenRealtime';
+export type LiveProtocol = 'openAiRealtime' | 'geminiLive' | 'qwenRealtime' | 'qwenAudioLive';
 export type LivePhase = 'connecting' | 'listening' | 'analyzing' | 'stopping' | 'stopped' | 'error';
 export interface LiveEntry { id: string; role: string; text: string; atMs: number; complete: boolean }
 export interface LiveMetrics { framesReceived: number; framesSubmitted: number; framesReplaced: number; audioMs: number; lastResponseMs: number | null; omittedEntries: number }

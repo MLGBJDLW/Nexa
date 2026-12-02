@@ -1,4 +1,6 @@
 {
+  "standaloneVoice": "Sesión de voz independiente",
+  "workspaceId": "ID del espacio de trabajo",
   "dedicatedKey": "Clave de voz dedicada",
   "localTools": "Herramientas locales",
   "audioOnly": "Solo audio",

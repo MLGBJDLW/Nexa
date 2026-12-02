@@ -136,7 +136,7 @@ export function useLiveSession(
   }, [syncMicrophone]);
   const interruptPlayback = useCallback((id: string) => {
     const positions = playback.current?.interrupt() ?? [];
-    if (playbackProtocol.current !== 'openAiRealtime') return;
+    if (playbackProtocol.current !== 'openAiRealtime' && playbackProtocol.current !== 'qwenAudioLive') return;
     deferredTruncations.current.push(...positions);
     if (!connected.current) return;
     for (const position of deferredTruncations.current.splice(0)) {

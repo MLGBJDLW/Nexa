@@ -130,6 +130,7 @@ const liveRouter = [
   // These models have text metadata but require a voice session or produce a tool call only.
   { id: 'models/gemini-3.8-live-extended-thinking' },
   { id: 'qwen-audio-3.1-live' },
+  { id: 'qwen-audio-4.0-realtime-preview' },
   { id: 'qwen-audio-3.0-realtime-flash' },
   { id: 'qwen3.5-omni-flash-realtime-2026-03-15' },
   { id: 'scaledown/toolcall:free', architecture: { output_modalities: ['text'] }, endpoints: ['/api/v1/chat/completions'] },

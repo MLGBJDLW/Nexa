@@ -1,4 +1,6 @@
 {
+  "standaloneVoice": "독립 음성 세션",
+  "workspaceId": "작업 공간 ID",
   "dedicatedKey": "음성 전용 키",
   "localTools": "로컬 도구",
   "audioOnly": "오디오 전용",

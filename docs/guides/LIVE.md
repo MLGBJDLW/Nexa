@@ -57,6 +57,16 @@ official workspace. **Test Connection** performs the provider handshake with
 the selected model and tool schema. It sends no recorded audio or video. A
 paired phone uses the desktop's saved voice connection.
 
+For **Qwen Audio 3.1 Live**, choose Beijing or Singapore, enter your Alibaba
+Model Studio workspace ID and use an API key from that workspace. Select
+`qwen-audio-4.0-realtime-preview` for full duplex or
+`qwen-audio-3.1-realtime-flash` for the service's default turn detection.
+In the Live workspace you can talk directly or select a chat to use its
+tools. This service takes microphone audio and bills by connected time.
+[Workspace endpoints](https://help.aliyun.com/en/model-studio/qwen-audio-live-websocket-access) ·
+[Session models](https://help.aliyun.com/en/model-studio/qwen-audio-live-client-events) ·
+[Pricing](https://www.alibabacloud.com/help/zh/model-studio/qwen-audio-3-1-live).
+
 In Chat, select **Start voice chat** once to call with the saved settings. If
 your device asks for microphone access, allow it and wait for the call to
 connect. For a model that supports visual input, you can optionally select a
@@ -114,7 +124,7 @@ enable microphone capture.
 
 | Mode | Execution and requirements |
 | --- | --- |
-| Native realtime | OpenAI Live and Realtime, Gemini Live, and Qwen Omni or Qwen Audio Realtime on a supported provider endpoint |
+| Native realtime | OpenAI Live and Realtime, Gemini Live, Qwen Omni and Qwen Audio Realtime, and Qwen Audio 3.1 Live on a supported provider endpoint |
 | Vision plus transcription | A configured API vision model observes selected frames and streaming transcription supplies speech text |
 | Summary/handoff | The observation and final summary models can be selected separately; a subscription agent can receive the record through Continue in Chat |
 
@@ -128,9 +138,9 @@ WebSocket. The microphone keeps sending PCM during playback. OpenAI Realtime
 and Gemini Live also accept visual context. [OpenAI Live WebSocket](https://developers.openai.com/api/reference/resources/live/primary-websocket)
 and [Gemini Live API](https://ai.google.dev/gemini-api/docs/live).
 
-Qwen Audio 3.1 and 3.0 support voice conversation. Qwen Omni also accepts
+Qwen Audio Realtime 3.1 and 3.0 support voice conversation. Qwen Omni also accepts
 camera or screen frames. Qwen3.8 Omni requires a Beijing or Singapore
-workspace-specific connection. Earlier Omni models and Qwen Audio can also
+workspace-specific connection. Earlier Omni models and Qwen Audio Realtime can also
 use the corresponding regional DashScope endpoint. The chat picker offers
 Qwen models with function calling. The older `qwen3-omni-flash-realtime-2025-09-15`
 remains available for observation through the Live model field. [Qwen Omni WebSocket](https://www.alibabacloud.com/help/en/model-studio/omni-realtime-websocket-access)

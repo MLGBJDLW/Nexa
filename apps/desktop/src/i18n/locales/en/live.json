@@ -1,4 +1,6 @@
 {
+  "standaloneVoice": "Standalone voice session",
+  "workspaceId": "Workspace ID",
   "dedicatedKey": "Dedicated voice key",
   "localTools": "Local tools",
   "audioOnly": "Audio only",
