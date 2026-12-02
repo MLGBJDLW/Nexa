@@ -1,5 +1,7 @@
 //! Account-scoped metadata for OpenAI-compatible model catalogs.
 
+mod alibaba;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -321,9 +323,51 @@ impl OpenAiProvider {
         Ok(url)
     }
 
+    async fn fetch_catalog_response(
+        &self,
+        client: &reqwest::Client,
+        url: &reqwest::Url,
+    ) -> Result<reqwest::Response, CoreError> {
+        let response = self
+            .request_headers(client.get(url.clone()), None)?
+            .send()
+            .await
+            .map_err(|error| {
+                CoreError::Llm(format!(
+                    "Model discovery failed: {}",
+                    super::super::transport::describe_http_error(&error)
+                ))
+            })?;
+        if response.url().origin() != url.origin() {
+            return Err(CoreError::Llm(
+                "Model catalog redirected to another origin".into(),
+            ));
+        }
+        Ok(response)
+    }
+
+    async fn decode_catalog_page<T: serde::de::DeserializeOwned>(
+        &self,
+        response: reqwest::Response,
+    ) -> Result<T, CoreError> {
+        let response = self.check_response(response).await?;
+        response.json().await.map_err(|error| {
+            CoreError::Llm(format!(
+                "Invalid model catalog: {}",
+                super::super::transport::describe_http_error(&error)
+            ))
+        })
+    }
+
     pub(super) async fn discover_model_entries(&self) -> Result<Vec<ModelEntry>, CoreError> {
         tokio::time::timeout(CATALOG_TIMEOUT, async {
             let transport = self.transport.for_request()?;
+            let client = transport.client();
+            if let Some(url) = self.alibaba_catalog_url() {
+                if let Some(rows) = alibaba::list(self, &client, url).await? {
+                    return Ok(rows);
+                }
+            }
             let initial = self.model_catalog_url()?;
             let mut url = initial.clone();
             let mut seen = HashSet::new();
@@ -343,31 +387,9 @@ impl OpenAiProvider {
                 {
                     return Err(CoreError::Llm("Invalid model catalog pagination".into()));
                 }
-                let response = self
-                    .request_headers(transport.client().get(url.clone()), None)?
-                    .send()
-                    .await
-                    .map_err(|error| {
-                        CoreError::Llm(format!(
-                            "Model discovery failed: {}",
-                            super::super::transport::describe_http_error(&error)
-                        ))
-                    })?;
-                let response = self.check_response(response).await?;
-                // A transport redirect must not turn a foreign catalog into
-                // authoritative metadata for the configured endpoint.
-                if response.url().origin() != initial.origin() {
-                    return Err(CoreError::Llm(
-                        "Model catalog redirected to another origin".into(),
-                    ));
-                }
+                let response = self.fetch_catalog_response(&client, &url).await?;
                 let page: ModelsResponse<RawModelEntry> =
-                    response.json().await.map_err(|error| {
-                        CoreError::Llm(format!(
-                            "Invalid model catalog: {}",
-                            super::super::transport::describe_http_error(&error)
-                        ))
-                    })?;
+                    self.decode_catalog_page(response).await?;
                 received += page.data.len();
                 rows.extend(
                     page.data
@@ -469,14 +491,26 @@ pub(super) fn snapshot_from_models(
         );
         return snapshot;
     }
+    let Some(models) = models.filter(|rows| !rows.is_empty()) else {
+        return snapshot;
+    };
     let native_openrouter = find_provider_preset(provider_key, provider.config.base_url.as_deref())
         .is_some_and(|preset| preset.id == "openrouter");
-    for model in models.into_iter().flatten() {
-        let Some(descriptor) = snapshot
-            .descriptors
-            .iter_mut()
-            .find(|descriptor| descriptor.id.eq_ignore_ascii_case(&model.id))
-        else {
+    let mut descriptors: HashMap<_, _> = snapshot
+        .descriptors
+        .iter_mut()
+        .rev()
+        .map(|descriptor| (descriptor.id.to_ascii_lowercase(), descriptor))
+        .collect();
+    let mut entries: HashMap<_, _> = snapshot
+        .models
+        .iter_mut()
+        .rev()
+        .map(|entry| (entry.id.to_ascii_lowercase(), entry))
+        .collect();
+    for model in models {
+        let key = model.id.to_ascii_lowercase();
+        let Some(descriptor) = descriptors.get_mut(&key) else {
             continue;
         };
         // The provider's bare name omits the curated data-use warning on this exact route.
@@ -496,7 +530,9 @@ pub(super) fn snapshot_from_models(
                 descriptor.input_modalities = known_modalities(inputs);
                 // Nexa's GLM gateway chat adapter accepts text and images.
                 // Uploaded video is analyzed locally before the chat turn.
-                if native_openrouter && matches!(descriptor.id.as_str(), "z-ai/glm-5.4" | "~z-ai/glm-latest") {
+                if native_openrouter
+                    && matches!(descriptor.id.as_str(), "z-ai/glm-5.4" | "~z-ai/glm-latest")
+                {
                     descriptor
                         .input_modalities
                         .retain(|m| matches!(m, ModelModality::Text | ModelModality::Image));
@@ -578,11 +614,7 @@ pub(super) fn snapshot_from_models(
                 });
             }
         }
-        if let Some(entry) = snapshot
-            .models
-            .iter_mut()
-            .find(|entry| entry.id.eq_ignore_ascii_case(&model.id))
-        {
+        if let Some(entry) = entries.get_mut(&key) {
             entry.name = descriptor.display_name.clone();
             entry.supports_tools = Some(descriptor.capabilities.tool_calling);
             entry.supports_structured_output = Some(descriptor.capabilities.structured_output);
@@ -749,6 +781,100 @@ mod tests {
             assert_eq!(ids(Some(preset)), ["another-chat"], "{preset}");
         }
         assert_eq!(ids(None).len(), rows.len());
+    }
+
+    #[tokio::test]
+    async fn alibaba_workspace_catalog_pages_keep_regional_models_and_filter_other_operations() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let mut account = provider();
+        account.config.provider_type = ProviderType::AlibabaModelStudio;
+        for region in [
+            "cn-beijing",
+            "ap-southeast-1",
+            "cn-hongkong",
+            "ap-northeast-1",
+            "eu-central-1",
+        ] {
+            let host = format!("https://workspace-example.{region}.maas.aliyuncs.com");
+            account.config.base_url = Some(format!("{host}/compatible-mode/v1"));
+            assert_eq!(
+                account.alibaba_catalog_url().unwrap().as_str(),
+                format!("{host}/api/v1/models")
+            );
+        }
+        account.config.base_url =
+            Some("https://dashscope-us.aliyuncs.com/compatible-mode/v1".into());
+        assert_eq!(
+            account.alibaba_catalog_url().unwrap().as_str(),
+            "https://dashscope-us.aliyuncs.com/api/v1/models"
+        );
+        for base in [
+            "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "https://custom.example/compatible-mode/v1",
+            "https://workspace-example.cn-beijing.maas.aliyuncs.com/other",
+        ] {
+            account.config.base_url = Some(base.into());
+            assert!(account.alibaba_catalog_url().is_none());
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = reqwest::Url::parse(&format!(
+            "http://{}/api/v1/models",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let embedding =
+                serde_json::json!({"model":"workspace-embedding","capabilities":["ME"]});
+            let chat = serde_json::json!({"model":"Tenant/Chat-Vision","capabilities":["TG","VU","Reasoning"],"features":["function-calling"],"model_info":{"context_window":128000},"inference_metadata":{"request_modality":["Text","Image"],"response_modality":["Text"]}});
+            for (page_no, status, models, total) in [
+                (1, "200 OK", vec![embedding], 2),
+                (2, "200 OK", vec![chat.clone()], 2),
+                (1, "403 Forbidden", vec![], 0),
+                (1, "200 OK", vec![chat], 2),
+                (2, "200 OK", vec![], 2),
+                (1, "200 OK", vec![], 0),
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut request = String::new();
+                while !request.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut request).await.unwrap(), 0);
+                }
+                let request = request.to_ascii_lowercase();
+                assert!(request.contains(&format!("page_no={page_no} ")));
+                assert!(request.contains("supports=inference&capabilities=tg"));
+                assert!(request.contains("authorization: bearer catalog-test-key"));
+                let body = serde_json::json!({"success":true,"output":{"page_no":page_no,"total":total,"models":models}}).to_string();
+                let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let client = reqwest::Client::new();
+        let models = alibaba::list(&account, &client, url.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(alibaba::list(&account, &client, url.clone())
+            .await
+            .unwrap()
+            .is_none());
+        assert!(alibaba::list(&account, &client, url.clone()).await.is_err());
+        assert!(alibaba::list(&account, &client, url)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty());
+        server.await.unwrap();
+        assert_eq!(models.len(), 1);
+        let result = snapshot_from_models(&account, Some(&models), None, None);
+        let chat = result
+            .descriptors
+            .iter()
+            .find(|m| m.id == "Tenant/Chat-Vision")
+            .unwrap();
+        assert!(chat.capabilities.vision && chat.capabilities.tool_calling);
+        assert!(chat.capabilities.reasoning.is_some());
+        assert_eq!(chat.limits.context_tokens, Some(128000));
     }
 
     #[test]
