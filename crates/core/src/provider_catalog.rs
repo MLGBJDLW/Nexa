@@ -1733,6 +1733,67 @@ mod tests {
     }
 
     #[test]
+    fn glm54_capacity_is_scoped_to_the_exact_gateway() {
+        for (provider, endpoint, id, context, output) in [
+            (
+                "openrouter",
+                "https://openrouter.ai/api/v1",
+                "z-ai/glm-5.4",
+                1_048_576,
+                943_718,
+            ),
+            (
+                "open_ai",
+                "https://ai-gateway.vercel.sh/v1",
+                "zai/glm-5.4",
+                1_048_576,
+                262_144,
+            ),
+            (
+                "open_ai",
+                "https://api.qnaigc.com/v1",
+                "z-ai/glm-5.4",
+                1_000_000,
+                128_000,
+            ),
+            (
+                "zhipu",
+                "https://open.bigmodel.cn/api/paas/v4",
+                "glm-5.4",
+                1_000_000,
+                131_072,
+            ),
+            (
+                "zhipu",
+                "https://api.z.ai/api/paas/v4",
+                "glm-5.4",
+                1_000_000,
+                131_072,
+            ),
+        ] {
+            assert_eq!(
+                resolve_endpoint_model_context_window(provider, Some(endpoint), id, None)
+                    .capacity_tokens,
+                Some(context),
+                "{endpoint}"
+            );
+            assert_eq!(
+                endpoint_model_output_limit(provider, Some(endpoint), id),
+                Some(output),
+                "{endpoint}"
+            );
+        }
+        assert_eq!(
+            endpoint_model_output_limit(
+                "open_ai",
+                Some("https://private.example/v1"),
+                "z-ai/glm-5.4"
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn openrouter_catalog_uses_openrouter_provider_type() {
         let openrouter = find_provider_preset("openrouter", Some("https://openrouter.ai/api/v1"))
             .expect("openrouter preset should match");

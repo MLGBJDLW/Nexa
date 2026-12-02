@@ -25087,6 +25087,105 @@
     ]
   },
   {
+    "id": "vercel-ai-gateway",
+    "name": "Vercel AI Gateway",
+    "provider": "open_ai",
+    "baseUrl": "https://ai-gateway.vercel.sh/v1",
+    "requiresApiKey": true,
+    "icon": "▲",
+    "description": "Vercel AI Gateway chat models via the OpenAI-compatible gateway",
+    "models": [
+      {
+        "id": "zai/glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "regions": [
+          "us"
+        ],
+        "contextTokens": 1048576,
+        "maxOutputTokens": 262144,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "defaultEnabled": true
+          }
+        },
+        "documentationRef": "https://vercel.com/ai-gateway/models/zai/glm-5.4",
+        "supportedParameters": [
+          "max_tokens",
+          "temperature",
+          "stop",
+          "tools",
+          "tool_choice",
+          "reasoning",
+          "include_reasoning",
+          "response_format",
+          "structured_outputs"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "qiniu-ai",
+    "name": "Qiniu AI",
+    "provider": "open_ai",
+    "baseUrl": "https://api.qnaigc.com/v1",
+    "requiresApiKey": true,
+    "icon": "Q",
+    "description": "Qiniu AI chat models via the OpenAI-compatible gateway",
+    "models": [
+      {
+        "id": "z-ai/glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "regions": [
+          "cn-mainland"
+        ],
+        "contextTokens": 1000000,
+        "maxOutputTokens": 128000,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true
+        },
+        "documentationRef": "https://www.qiniu.com/ai/model/z-ai/glm-5.4"
+      }
+    ]
+  },
+  {
     "id": "anthropic",
     "name": "Anthropic",
     "provider": "anthropic",

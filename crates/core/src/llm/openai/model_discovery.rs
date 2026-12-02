@@ -52,6 +52,18 @@ impl From<RawModelEntry> for ModelEntry {
 }
 
 impl RawModelEntry {
+    fn available_for_gateway_chat(&self, preset_id: Option<&str>) -> bool {
+        match preset_id {
+            Some("vercel-ai-gateway") => {
+                self.fields.get("type").and_then(|v| v.as_str()) == Some("language")
+            }
+            Some("qiniu-ai") => {
+                self.fields.get("service_status").and_then(|v| v.as_str()) == Some("available")
+            }
+            _ => true,
+        }
+    }
+
     fn into_model(mut self, provider: Option<&OpenAiProvider>) -> ModelEntry {
         fn take<T: serde::de::DeserializeOwned>(
             fields: &mut serde_json::Map<String, serde_json::Value>,
@@ -308,6 +320,12 @@ impl OpenAiProvider {
             let mut seen = HashSet::new();
             let mut rows = Vec::new();
             let mut total = None;
+            let preset_id = find_provider_preset(
+                crate::provider_registry::canonical_provider_key(self.config.provider_type),
+                self.config.base_url.as_deref(),
+            )
+            .map(|preset| preset.id.as_str());
+            let mut received = 0;
             loop {
                 if url.origin() != initial.origin()
                     || !url.username().is_empty()
@@ -341,7 +359,13 @@ impl OpenAiProvider {
                             super::super::transport::describe_http_error(&error)
                         ))
                     })?;
-                rows.extend(page.data.into_iter().map(|row| row.into_model(Some(self))));
+                received += page.data.len();
+                rows.extend(
+                    page.data
+                        .into_iter()
+                        .filter(|row| row.available_for_gateway_chat(preset_id))
+                        .map(|row| row.into_model(Some(self))),
+                );
                 total = page.total_count.or(total);
                 let Some(next) = page.links.next.filter(|next| !next.is_empty()) else {
                     break;
@@ -350,7 +374,7 @@ impl OpenAiProvider {
                     .join(&next)
                     .map_err(|_| CoreError::Llm("Invalid model catalog pagination".into()))?;
             }
-            if total.is_some_and(|total| rows.len() < total) {
+            if total.is_some_and(|total| received < total) {
                 return Err(CoreError::Llm("Incomplete model catalog".into()));
             }
             rows.retain(|model| {
@@ -461,6 +485,13 @@ pub(super) fn snapshot_from_models(
         if let Some(architecture) = &model.architecture {
             if let Some(inputs) = &architecture.input_modalities {
                 descriptor.input_modalities = known_modalities(inputs);
+                // Nexa's GLM gateway chat adapter accepts text and images.
+                // Uploaded video is analyzed locally before the chat turn.
+                if native_openrouter && descriptor.id == "z-ai/glm-5.4" {
+                    descriptor
+                        .input_modalities
+                        .retain(|m| matches!(m, ModelModality::Text | ModelModality::Image));
+                }
                 descriptor.capabilities.vision =
                     descriptor.input_modalities.contains(&ModelModality::Image);
                 descriptor.capabilities.audio_input =
@@ -676,6 +707,51 @@ mod tests {
         provider.config.provider_type = ProviderType::Custom;
         provider.config.base_url = Some("https://api.siliconflow.cn/v1".into());
         assert!(provider.model_catalog_url().unwrap().query().is_none());
+    }
+
+    #[test]
+    fn gateway_listings_only_offer_their_available_chat_models() {
+        let rows: Vec<RawModelEntry> = serde_json::from_value(serde_json::json!([
+            {"id":"another-chat", "type":"language", "service_status":"available"},
+            {"id":"offline-chat", "type":"language", "service_status":"unavailable"},
+            {"id":"quality-evaluation", "type":"evaluation"},
+            {"id":"live-audio", "type":"realtime"},
+            {"id":"image-ranker", "type":"reranking"}
+        ]))
+        .unwrap();
+        let ids = |preset| {
+            rows.iter()
+                .filter(|r| r.available_for_gateway_chat(preset))
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(Some("vercel-ai-gateway")),
+            ["another-chat", "offline-chat"]
+        );
+        assert_eq!(ids(Some("qiniu-ai")), ["another-chat"]);
+        assert_eq!(ids(None).len(), rows.len());
+    }
+
+    #[test]
+    fn openrouter_glm54_shows_only_uploads_supported_by_chat() {
+        let rows: ModelsResponse = serde_json::from_value(serde_json::json!({"data":[{
+            "id":"z-ai/glm-5.4", "architecture":{
+                "input_modalities":["text","image","video","file"],"output_modalities":["text"]
+            }
+        }]}))
+        .unwrap();
+        let snapshot = snapshot_from_models(&provider(), Some(&rows.data), None, None);
+        let model = snapshot
+            .descriptors
+            .iter()
+            .find(|m| m.id == "z-ai/glm-5.4")
+            .unwrap();
+        assert_eq!(
+            model.input_modalities,
+            [ModelModality::Text, ModelModality::Image]
+        );
+        assert!(!model.capabilities.video_input);
     }
 
     #[test]
