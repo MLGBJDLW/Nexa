@@ -22,6 +22,9 @@ test('Live Fleet opens from task history, compares candidates and records each d
   await expect(board).toContainText('Older task needs input');
   const candidates = board.getByTestId('fleet-candidate');
   await expect(candidates).toHaveCount(2);
+  await expect(candidates.nth(1)).toContainText('Accept these candidates first');
+  await expect(candidates.nth(1)).toContainText('First version');
+  await expect(candidates.nth(1).getByRole('button', {name:'Apply'})).toBeDisabled();
   await expect(candidates.first().getByRole('link', {name:'Owning conversation'})).toHaveAttribute('href', '/chat/conv-live');
   await expect(candidates.first()).toContainText('Selected by the judge');
   await expect(candidates.first()).toContainText('cargo test · passed');
@@ -41,6 +44,7 @@ test('Live Fleet opens from task history, compares candidates and records each d
   await expect(candidates.first()).toContainText('chunk-a · No linked evidence found');
   await candidates.first().getByRole('button', { name: 'Apply' }).click();
   await expect(candidates).toHaveCount(1);
+  await expect(candidates.first().getByRole('button', {name:'Apply'})).toBeEnabled();
   await candidates.first().getByRole('button', { name: 'Discard' }).click();
   await expect(candidates).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__fleetDecisions)).toEqual([
@@ -49,6 +53,20 @@ test('Live Fleet opens from task history, compares candidates and records each d
   ]);
   await board.getByRole('link', { name: /Prepare board brief/ }).click();
   await expect(page).toHaveURL(/runId=run-live/);
+});
+
+test('Fleet explains missing, stale and failed required checks and allows discard', async ({page}) => {
+  await page.goto('/tasks?view=fleet');
+  await publishFleetCandidates(page, 'conv-live', true);
+  const cards = page.getByTestId('fleet-board').getByTestId('fleet-candidate');
+  const blocked = cards.nth(1);
+  for (const status of ['tests · Stale', 'lint · Failed', 'build · Missing']) await expect(blocked).toContainText(status);
+  await expect(blocked.getByRole('button', {name:'Apply'})).toBeDisabled();
+  await expect(blocked.getByRole('button', {name:'Discard'})).toBeEnabled();
+  await cards.first().getByRole('button', {name:'Apply'}).click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first().getByRole('button', {name:'Apply'})).toBeDisabled();
+  await expect(cards.first()).not.toContainText('Accept these candidates first');
 });
 
 test.beforeEach(async ({ page }) => {

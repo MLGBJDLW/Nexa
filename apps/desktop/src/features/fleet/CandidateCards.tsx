@@ -1,8 +1,8 @@
-import { lazy, Suspense, useRef, useState } from 'react';
+import { lazy, Suspense, useId, useRef, useState } from 'react';
 import { Link, useInRouterContext } from 'react-router';
 import { Check, ChevronDown, FileDiff, FileText, GitBranch, Trophy, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
-import { type CandidateClient, candidateKey, desktopCandidates, type WorkerCandidate } from './fleetData';
+import { type CandidateClient, candidateKey, desktopCandidates, undecided, type WorkerCandidate } from './fleetData';
 const CandidateDocumentReview = lazy(() => import('./CandidateDocumentReview').then(module => ({ default: module.CandidateDocumentReview })));
 
 export function CandidateCards({ candidates, client = desktopCandidates, onDecision }: {
@@ -10,15 +10,29 @@ export function CandidateCards({ candidates, client = desktopCandidates, onDecis
   client?: CandidateClient;
   onDecision: () => void;
 }) {
+  const pending = new Map(candidates.filter(undecided).map(row => [candidateKey(row), row.label || row.id]));
   return <div className="grid min-w-0 grid-cols-1 items-start gap-2 md:[grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr))]">
-    {candidates.map(candidate => <CandidateCard key={candidateKey(candidate) + (candidate.privacyRevision ?? '')} candidate={candidate} client={client} onDecision={onDecision} />)}
+    {candidates.map(candidate => {
+      const prerequisites = (candidate.prerequisiteIds ?? []).flatMap(id => {
+        const label = pending.get(candidateKey({ conversationId: candidate.conversationId, id }));
+        return label ? [label] : [];
+      });
+      return <CandidateCard key={candidateKey(candidate) + (candidate.privacyRevision ?? '')} candidate={candidate} prerequisites={prerequisites} client={client} onDecision={onDecision}/>;
+    })}
   </div>;
 }
 
-function CandidateCard({ candidate, client, onDecision }: { candidate: WorkerCandidate; client: CandidateClient; onDecision: () => void }) {
+function CandidateCard({ candidate, prerequisites, client, onDecision }: { candidate: WorkerCandidate; prerequisites: string[]; client: CandidateClient; onDecision: () => void }) {
   const { t, locale } = useTranslation();
   const canNavigate = useInRouterContext();
+  const blockerDescription = useId();
   const review = candidate.review;
+  const latestGate = new Map<string, string>();
+  for (const check of review?.checks ?? []) {
+    for (const gate of check.gates ?? []) latestGate.set(gate, check.status);
+  }
+  const unmet = (review?.requiredChecks ?? []).filter(gate => latestGate.get(gate) !== 'completed');
+  const blocked = prerequisites.length > 0 || unmet.length > 0;
   const duration = (ms: number) => Intl.NumberFormat(locale, { style: 'unit', unit: 'second', maximumFractionDigits: 2 }).format(ms / 1000);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -44,7 +58,7 @@ function CandidateCard({ candidate, client, onDecision }: { candidate: WorkerCan
     }
   };
   const decide = async (accept: boolean) => {
-    if (busy || decided || !client.decide) return;
+    if (busy || decided || !client.decide || (accept && blocked)) return;
     setBusy(true);
     setError('');
     try {
@@ -75,9 +89,17 @@ function CandidateCard({ candidate, client, onDecision }: { candidate: WorkerCan
       {review.rationale && <p className="whitespace-pre-line break-words text-text-secondary">{review.rationale}</p>}
     </div>}
     <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all text-[11px] leading-5 text-text-secondary">{candidate.summary}</pre>
+    {client.decide && blocked && <div id={blockerDescription} className="space-y-1 break-words text-xs text-warning">
+      {prerequisites.length > 0 && <div><p>{t('taskCenter.prerequisitesFirst')}</p><ul className="list-disc ps-4">{prerequisites.map((label, i) => <li key={i}>{label}</li>)}</ul></div>}
+      {unmet.length > 0 && <div><p>{t('taskCenter.unmetChecks')}</p><ul className="list-disc ps-4">{unmet.map(gate => {
+        const status = latestGate.get(gate);
+        const label = !status ? t('taskCenter.gateMissing') : status === 'stale' ? t('taskCenter.gateStale') : status === 'failed' ? t('taskCenter.gateFailed') : status;
+        return <li key={gate}>{gate} · {label}</li>;
+      })}</ul></div>}
+    </div>}
     <div className="flex flex-wrap items-center gap-1">
       {candidate.canPreview !== false && <button type="button" className={button} aria-expanded={open} onClick={() => void toggleDiff()}><FileDiff size={14}/>{t('taskCenter.changes')}<ChevronDown size={12}/></button>}
-      {client.decide && <><button type="button" className={button + ' text-accent'} disabled={busy || decided} onClick={() => void decide(true)}><Check size={14}/>{t(candidate.status === 'applying' ? 'taskCenter.resume' : 'taskCenter.applyCandidate')}</button>
+      {client.decide && <><button type="button" className={button + ' text-accent'} aria-describedby={blocked ? blockerDescription : undefined} disabled={busy || decided || blocked} onClick={() => void decide(true)}><Check size={14}/>{t(candidate.status === 'applying' ? 'taskCenter.resume' : 'taskCenter.applyCandidate')}</button>
       <button type="button" className={button + ' text-text-secondary'} disabled={busy || decided || candidate.status === 'applying'} onClick={() => void decide(false)}><X size={14}/>{t('taskCenter.discardCandidate')}</button></>}
     </div>
     {open && candidate.canPreview !== false && <div className="min-w-0">

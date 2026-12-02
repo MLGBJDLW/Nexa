@@ -1,4 +1,9 @@
 {
+  "prerequisitesFirst": "先に採用する候補",
+  "unmetChecks": "必要なチェック",
+  "gateMissing": "未実行",
+  "gateStale": "結果が古い",
+  "gateFailed": "失敗",
   "citationLinked": "リンクされた証拠あり",
   "citationUnavailable": "リンクされた証拠なし",
   "judgeAlternate": "代替候補",

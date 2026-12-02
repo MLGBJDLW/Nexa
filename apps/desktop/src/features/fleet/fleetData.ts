@@ -11,6 +11,7 @@ export interface WorkerCandidate {
   mode: 'git_worktree' | 'artifact_staging';
   status: 'ready' | 'applying' | 'accepted' | 'discarded';
   summary: string;
+  prerequisiteIds?: string[];
   canPreview?: boolean;
   privacyRevision?: string;
   review?: {
@@ -19,6 +20,7 @@ export interface WorkerCandidate {
     estimatedCostMicros?: number | null;
     currency?: string | null;
     checks: { tool: string; gates?: string[]; status: string; durationMs?: number | null }[];
+    requiredChecks?: string[];
     verdict?: string | null;
     winner?: boolean | null;
     rationale?: string | null;
@@ -48,7 +50,7 @@ export const desktopCandidates: CandidateClient = {
 };
 
 export const undecided = (candidate: WorkerCandidate) => ['ready', 'applying'].includes(candidate.status);
-export const candidateKey = ({ conversationId, id }: WorkerCandidate) => JSON.stringify([conversationId, id]);
+export const candidateKey = ({ conversationId, id }: Pick<WorkerCandidate, 'conversationId' | 'id'>) => JSON.stringify([conversationId, id]);
 
 export async function loadFleetRuns(status: 'active' | 'attention', projectId?: string | null) {
   const runs: AgentTaskRunListItem[] = [];

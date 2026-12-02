@@ -1,4 +1,9 @@
 {
+  "prerequisitesFirst": "請先採納這些候選",
+  "unmetChecks": "尚未滿足的檢查",
+  "gateMissing": "缺少回執",
+  "gateStale": "回執已過期",
+  "gateFailed": "未通過",
   "citationLinked": "已找到關聯證據",
   "citationUnavailable": "找不到關聯證據",
   "judgeAlternate": "備選方案",

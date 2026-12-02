@@ -1,4 +1,9 @@
 {
+  "prerequisitesFirst": "먼저 채택할 후보",
+  "unmetChecks": "필수 검사",
+  "gateMissing": "결과 없음",
+  "gateStale": "오래된 결과",
+  "gateFailed": "실패",
   "citationLinked": "연결된 근거 찾음",
   "citationUnavailable": "연결된 근거 없음",
   "judgeAlternate": "대안 후보",

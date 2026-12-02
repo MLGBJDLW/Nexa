@@ -1,4 +1,9 @@
 {
+  "prerequisitesFirst": "Сначала примите эти варианты",
+  "unmetChecks": "Обязательные проверки",
+  "gateMissing": "Нет результата",
+  "gateStale": "Результат устарел",
+  "gateFailed": "Сбой",
   "citationLinked": "Связанное свидетельство найдено",
   "citationUnavailable": "Связанное свидетельство не найдено",
   "judgeAlternate": "Альтернативный вариант",

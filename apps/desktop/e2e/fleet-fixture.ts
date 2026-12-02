@@ -1,13 +1,19 @@
 import type { Page } from '@playwright/test';
 
-export async function publishFleetCandidates(page: Page, conversationId: string) {
-  await page.evaluate(id => {
+export async function publishFleetCandidates(page: Page, conversationId: string, blockedChecks = false) {
+  await page.evaluate(({id, blockedChecks}) => {
     const native = (window as any).__TAURI_INTERNALS__;
     const invoke = native.invoke;
     const rows = ['First version', 'Second version'].map((label, index) => ({
       conversationId: id, conversationTitle: 'Owning conversation', id: 'candidate-' + index, label, status: 'ready',
       mode: index === 0 ? 'git_worktree' : 'artifact_staging', summary: 'brief.md | 2 ++\n1 file changed',
-      review: index === 0 ? { durationMs:1340, totalTokens:3180, checks:[{tool:'cargo test',status:'passed'}], winner:true, rationale:'Passed the regression check.' } : null,
+      prerequisiteIds: index === 1 ? ['candidate-0', 'not-in-this-list'] : [],
+      review: index === 0 ? { durationMs:1340, totalTokens:3180, checks:[{tool:'cargo test',status:'passed'}], winner:true, rationale:'Passed the regression check.' } : blockedChecks ? {
+        durationMs: 550, requiredChecks: ['tests', 'lint', 'build', 'office'], checks:[
+          {tool:'run_shell',gates:['tests'],status:'completed'}, {tool:'run_shell',gates:['tests'],status:'stale'},
+          {tool:'run_shell',gates:['lint'],status:'failed'}, {tool:'office_artifact',gates:['office'],status:'completed'},
+        ],
+      } : null,
     }));
     const decisions: unknown[] = [];
     Object.assign(window, { __fleetDecisions: decisions, __fleetEvidenceLinked: true });
@@ -29,5 +35,5 @@ export async function publishFleetCandidates(page: Page, conversationId: string)
       return invoke(cmd, args);
     };
     window.dispatchEvent(new Event('nexa:workspace-changed'));
-  }, conversationId);
+  }, {id: conversationId, blockedChecks});
 }

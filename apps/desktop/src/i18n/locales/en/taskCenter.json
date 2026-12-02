@@ -1,4 +1,9 @@
 {
+  "prerequisitesFirst": "Accept these candidates first",
+  "unmetChecks": "Required checks",
+  "gateMissing": "Missing",
+  "gateStale": "Stale",
+  "gateFailed": "Failed",
   "citationLinked": "Linked evidence found",
   "citationUnavailable": "No linked evidence found",
   "judgeAlternate": "Alternative candidate",

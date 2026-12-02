@@ -1,4 +1,9 @@
 {
+  "prerequisitesFirst": "Aceite primeiro estas propostas",
+  "unmetChecks": "Verificações obrigatórias",
+  "gateMissing": "Ausente",
+  "gateStale": "Desatualizada",
+  "gateFailed": "Falhou",
   "citationLinked": "Evidência vinculada encontrada",
   "citationUnavailable": "Nenhuma evidência vinculada encontrada",
   "judgeAlternate": "Candidato alternativo",

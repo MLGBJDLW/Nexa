@@ -1,4 +1,9 @@
 {
+  "prerequisitesFirst": "Acceptez d’abord ces propositions",
+  "unmetChecks": "Contrôles requis",
+  "gateMissing": "Manquant",
+  "gateStale": "Périmé",
+  "gateFailed": "Échec",
   "citationLinked": "Source liée trouvée",
   "citationUnavailable": "Aucune source liée trouvée",
   "judgeAlternate": "Candidat alternatif",

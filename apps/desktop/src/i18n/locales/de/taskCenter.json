@@ -1,4 +1,9 @@
 {
+  "prerequisitesFirst": "Diese Kandidaten zuerst übernehmen",
+  "unmetChecks": "Erforderliche Prüfungen",
+  "gateMissing": "Fehlt",
+  "gateStale": "Veraltet",
+  "gateFailed": "Fehlgeschlagen",
   "citationLinked": "Verknüpfter Beleg gefunden",
   "citationUnavailable": "Kein verknüpfter Beleg gefunden",
   "judgeAlternate": "Alternativer Vorschlag",
