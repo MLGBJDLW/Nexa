@@ -517,6 +517,7 @@
   "moaBannerSummary": "私有無工具顧問 · 單一執行聚合器 · 會增加 Token 成本",
   "moaIndependent": "獨立於 Nexus",
   "moaWithNexus": "Nexus + MoA",
+  "moaPreset.milestone": "證據里程碑",
   "moaPreset.fastReview": "快速複核",
   "moaPreset.deepResearch": "深度研究",
   "moaPreset.crossModelCodeReview": "程式碼複核",

@@ -206,7 +206,7 @@ function readStoredOrchestrationPolicy(key: string): StoredOrchestrationPolicy {
     const collaborationMode = parsed?.collaborationMode === "mixtureOfAgents"
       ? "mixtureOfAgents"
       : "direct";
-    const moaPreset = ["fastReview", "deepResearch", "crossModelCodeReview", "custom"].includes(
+    const moaPreset = ["fastReview", "milestone", "deepResearch", "crossModelCodeReview", "custom"].includes(
       parsed?.moaPreset ?? "",
     ) ? parsed!.moaPreset as MoaPresetId : "fastReview";
     const orchestrationProfile = ["balanced", "deep", "codeUltra", "researchUltra", "custom"].includes(
@@ -2174,6 +2174,7 @@ export function ChatInput({
               >
                 <option value="direct">{t("chat.moaOff")}</option>
                 <option value="fastReview">{t("chat.moaPreset.fastReview")}</option>
+                <option value="milestone">{t("chat.moaPreset.milestone")}</option>
                 <option value="deepResearch">{t("chat.moaPreset.deepResearch")}</option>
                 <option value="crossModelCodeReview">{t("chat.moaPreset.crossModelCodeReview")}</option>
                 <option value="custom">{t("chat.moaPreset.custom")}</option>

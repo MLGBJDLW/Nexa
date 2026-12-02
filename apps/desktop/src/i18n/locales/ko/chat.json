@@ -517,6 +517,7 @@
   "moaBannerSummary": "Private tool-free advisors · one acting aggregator · additional token cost",
   "moaIndependent": "Independent from Nexus",
   "moaWithNexus": "Nexus + MoA",
+  "moaPreset.milestone": "근거 수집 후 검토",
   "moaPreset.fastReview": "Fast Review",
   "moaPreset.deepResearch": "Deep Research",
   "moaPreset.crossModelCodeReview": "Code Review",
