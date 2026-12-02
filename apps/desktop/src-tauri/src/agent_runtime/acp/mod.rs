@@ -13,6 +13,8 @@ mod terminals;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod worker;
+pub(crate) use worker::available as worker_sandbox_available;
 mod usage;
 pub(crate) use usage::{read_account_usage, AccountUsageSnapshot};
 
@@ -101,6 +103,16 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
         .external
         .as_mut()
         .ok_or_else(|| error("Select an external-agent profile before starting a turn"))?;
+    if request.dependencies.tools.is_worker_workspace()
+        && request
+            .db
+            .verified_acp_models(provider, &binding.launch)?
+            .is_none()
+    {
+        return Err(error(
+            "The worker profile changed after its connection check",
+        ));
+    }
     binding.launch = binding.launch.resolve(
         &request.db,
         request.dependencies.tools.workspace(),
@@ -116,7 +128,12 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
                     roots: vec![binding.launch.working_directory.clone()],
                 }));
     }
-    let mut servers = mcp::selected(&request.db, &binding.launch.mcp_server_ids)?;
+    let is_worker = request.dependencies.tools.is_worker_workspace();
+    let mut servers = if is_worker {
+        Vec::new()
+    } else {
+        mcp::selected(&request.db, &binding.launch.mcp_server_ids)?
+    };
     request.cancellation = request.cancellation.child_token();
     let definitions = if request.config.max_iterations == 0 {
         vec![]
@@ -191,7 +208,7 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
     // hidden upstream state. Only a completed, persisted turn is cached.
     // MCP requests carry no turn identity. Do not retain a process holding a
     // completed turn capability: the next turn gets a fresh bridge and session.
-    if bridge.is_none() && db.chat_worktree(&conversation)?.is_none() {
+    if !is_worker && bridge.is_none() && db.chat_worktree(&conversation)?.is_none() {
         if let Ok(history) = history_fingerprint(&db, &conversation, None) {
             connection.history = history;
             pool::put(key, connection);
@@ -208,12 +225,25 @@ async fn connect(
 ) -> Result<pool::Connected> {
     stage(&request.events, "starting").await?;
     let cache_root = adapter_cache_root(&request.db);
-    let mut wire = Wire::prepare(preset, launch, cache_root.as_deref()).await?;
+    let prepare = || async {
+        if request.dependencies.tools.is_worker_workspace() {
+            let plan = transport::prepare_plan(preset, launch, cache_root.as_deref()).await?;
+            worker::spawn(&plan, launch, cache_root.as_deref())
+        } else {
+            Wire::prepare(preset, launch, cache_root.as_deref()).await
+        }
+    };
+    let mut wire = prepare().await?;
     stage(&request.events, "connecting").await?;
+    let session_cwd = if request.dependencies.tools.is_worker_workspace() {
+        worker::session_cwd(&launch.working_directory)?
+    } else {
+        launch.working_directory.clone()
+    };
     let open = async |wire: &mut Wire| {
         Session::connect_with_mcp(
             wire,
-            &launch.working_directory,
+            &session_cwd,
             servers,
             launch.authentication_method.as_deref(),
         )
@@ -228,7 +258,7 @@ async fn connect(
         })
     {
         drop(wire);
-        wire = Wire::prepare(preset, launch, cache_root.as_deref()).await?;
+        wire = prepare().await?;
         wire.parameterized_models = false;
         session = open(&mut wire).await?;
     }

@@ -8,6 +8,8 @@ pub(super) struct SubagentRouteArgs {
     #[serde(default)]
     pub(super) staged_files: Vec<String>,
     #[serde(default)]
+    pub(super) owned_paths: Vec<String>,
+    #[serde(default)]
     pub(super) agent_config_id: Option<String>,
     #[serde(default)]
     pub(super) provider: Option<String>,
@@ -67,9 +69,6 @@ pub(super) fn resolve_subagent_route(
             ));
         }
         native = crate::agent_runtime::AgentRuntimeKind::from_provider(&selected.provider);
-        if matches!(native, Some(crate::agent_runtime::AgentRuntimeKind::Acp(_))) {
-            return Err(CoreError::InvalidInput("ACP delegation is owned by that external agent; choose an API, Copilot, or Codex worker route.".into()));
-        }
         provider_config = crate::desktop_agent_session::desktop_provider_config(&selected);
         config.provider_type = Some(provider_config.provider_type);
         config.service_tier = selected.service_tier;
@@ -120,6 +119,33 @@ pub(super) fn resolve_subagent_route(
             config.catalog_limits_authoritative = None;
         }
         config.model = Some(model.clone());
+    }
+    if let Some(crate::agent_runtime::AgentRuntimeKind::Acp(provider)) = &native {
+        let id = route.agent_config_id.as_deref().ok_or_else(|| {
+            CoreError::InvalidInput("Select the saved ACP profile by agent_config_id".into())
+        })?;
+        let launch = db.external_agent_launch(id)?;
+        let known = db.verified_acp_models(provider, &launch)?.ok_or_else(|| {
+            CoreError::InvalidInput(
+                "Check this ACP profile's connection in Settings before delegation".into(),
+            )
+        })?;
+        if route.isolation == nexa_core::workspace::worker::WorkerIsolationMode::Inherit
+            || !crate::agent_runtime::acp::worker_sandbox_available(&launch)
+        {
+            return Err(CoreError::InvalidInput(
+                "ACP workers require an isolated checkout and an available OS sandbox".into(),
+            ));
+        }
+        if config
+            .model
+            .as_deref()
+            .is_some_and(|id| id != "@nexa/agent-default" && !known.iter().any(|m| m == id))
+        {
+            return Err(CoreError::InvalidInput(
+                "The selected model was not advertised by this checked ACP profile".into(),
+            ));
+        }
     }
     Ok((config, provider_config, native))
 }
@@ -188,9 +214,29 @@ impl Tool for SubagentModelsTool {
         let mut native_catalogs = HashMap::new();
         for config in context.db.list_agent_configs()? {
             let native = crate::agent_runtime::AgentRuntimeKind::from_provider(&config.provider);
-            let supported = !matches!(native, Some(crate::agent_runtime::AgentRuntimeKind::Acp(_)));
             let mut catalog_error = None;
-            let mut models = if supported && native.is_some() {
+            let acp = matches!(
+                &native,
+                Some(crate::agent_runtime::AgentRuntimeKind::Acp(_))
+            );
+            let acp_models = if acp {
+                let launch = context.db.external_agent_launch(&config.id)?;
+                if crate::agent_runtime::acp::worker_sandbox_available(&launch) {
+                    context.db.verified_acp_models(&config.provider, &launch)?
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let supported = !acp || acp_models.is_some();
+            let mut models = if acp {
+                if !supported {
+                    catalog_error =
+                        Some("Check the ACP connection and configure an OS-isolated launch".into());
+                }
+                acp_models.unwrap_or_default()
+            } else if native.is_some() {
                 if !native_catalogs.contains_key(&config.provider) {
                     native_catalogs.insert(
                         config.provider.clone(),
@@ -237,12 +283,16 @@ impl Tool for SubagentModelsTool {
             } else {
                 Vec::new()
             };
-            if supported && !models.contains(&config.model) {
+            if supported
+                && (!acp || config.model == "@nexa/agent-default")
+                && !models.contains(&config.model)
+            {
                 models.push(config.model.clone());
             }
             routes.push(serde_json::json!({
                 "agentConfigId": config.id, "name": config.name, "provider": config.provider,
                 "defaultModel": config.model, "models": models, "availableForDelegation": supported,
+                "requiresIsolatedWorkspace": acp,
                 "reasoningEffort": config.reasoning_effort, "catalogError": catalog_error,
             }));
         }

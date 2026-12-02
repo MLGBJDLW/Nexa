@@ -67,10 +67,19 @@ pub(super) async fn prepare_subagent_worker(
     // Only an explicit route.model overrides the inherited account/model.
     let model_route_fallback = false;
     let provider = if let Some(kind) = native_runtime.clone() {
-        crate::desktop_agent_session::DesktopAgentBackend::Runtime {
-            kind,
-            external: None,
-        }
+        let external = if matches!(&kind, crate::agent_runtime::AgentRuntimeKind::Acp(_)) {
+            let id = args.route.agent_config_id.as_deref().ok_or_else(|| {
+                CoreError::InvalidInput("ACP workers require a saved profile".into())
+            })?;
+            Some(crate::agent_runtime::ExternalAgentBinding {
+                profile_id: id.into(),
+                launch: db.external_agent_launch(id)?,
+                reasoning_effort: db.get_agent_config(id)?.reasoning_effort,
+            })
+        } else {
+            None
+        };
+        crate::desktop_agent_session::DesktopAgentBackend::Runtime { kind, external }
     } else {
         crate::desktop_agent_session::DesktopAgentBackend::Nexa(
             create_provider(provider_config.clone()).map_err(|error| {

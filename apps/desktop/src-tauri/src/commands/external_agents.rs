@@ -215,10 +215,29 @@ pub async fn probe_external_agent_cmd(
     launch: ExternalAgentLaunch,
     model: Option<String>,
 ) -> Result<Vec<super::subscription_accounts::CopilotModelSummary>, String> {
-    crate::agent_runtime::acp::probe(&provider, &launch, &state.db, model.as_deref())
+    let catalog = crate::agent_runtime::acp::probe(&provider, &launch, &state.db, model.as_deref())
         .await
-        .map_err(|error| error.to_string())
-        .and_then(connected_models)
+        .map_err(|error| error.to_string())?;
+    remember_connected(&state.db, &provider, &launch, &catalog)?;
+    connected_models(catalog)
+}
+
+fn remember_connected(
+    db: &nexa_core::db::Database,
+    provider: &str,
+    launch: &ExternalAgentLaunch,
+    catalog: &crate::agent_runtime::acp::Catalog,
+) -> Result<(), String> {
+    if !catalog.requires_authentication && catalog.setup_error.is_none() {
+        let models = catalog
+            .models
+            .iter()
+            .map(|m| m.id.clone())
+            .collect::<Vec<_>>();
+        db.record_acp_discovery(provider, launch, &models)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 pub(super) fn connected_models(
@@ -258,14 +277,16 @@ pub async fn inspect_external_agent_cmd(
     request_id: Option<String>,
 ) -> Result<crate::agent_runtime::acp::Catalog, String> {
     let operation = SetupOperation::new(request_id)?;
-    operation
+    let catalog = operation
         .run(crate::agent_runtime::acp::probe(
             &provider,
             &launch,
             &state.db,
             model.as_deref(),
         ))
-        .await
+        .await?;
+    remember_connected(&state.db, &provider, &launch, &catalog)?;
+    Ok(catalog)
 }
 
 #[derive(serde::Serialize)]

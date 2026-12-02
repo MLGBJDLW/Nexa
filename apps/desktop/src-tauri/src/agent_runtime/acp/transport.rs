@@ -162,6 +162,7 @@ pub(super) struct Wire {
     queued: VecDeque<Value>,
     next_id: u64,
     pub(super) parameterized_models: bool,
+    pub(super) worker_tmp: Option<tempfile::TempDir>,
 }
 
 impl Drop for Wire {
@@ -313,6 +314,7 @@ impl Wire {
             queued: VecDeque::new(),
             next_id: 1,
             parameterized_models: true,
+            worker_tmp: None,
         })
     }
 

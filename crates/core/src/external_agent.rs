@@ -340,6 +340,57 @@ impl ExternalAgentLaunch {
 }
 
 impl Database {
+    /// Bind discovery to the exact saved executable, account environment and
+    /// adapter version. No credential values are stored in the discovery key.
+    fn acp_discovery_key(
+        provider: &str,
+        launch: &ExternalAgentLaunch,
+    ) -> Result<String, CoreError> {
+        let preset = preset(provider)
+            .ok_or_else(|| CoreError::InvalidInput("Unknown ACP provider".into()))?;
+        let identity = registry::launch_identity(&preset);
+        let digest = blake3::hash(&serde_json::to_vec(&(provider, identity, launch))?);
+        Ok(format!("acp_worker_discovery:{digest}"))
+    }
+
+    pub fn record_acp_discovery(
+        &self,
+        provider: &str,
+        launch: &ExternalAgentLaunch,
+        models: &[String],
+    ) -> Result<(), CoreError> {
+        let key = Self::acp_discovery_key(provider, launch)?;
+        let conn = self.conn();
+        ensure_launch_storage(&conn)?;
+        conn.execute("INSERT INTO app_config(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
+            rusqlite::params![key, serde_json::to_string(models)?])?;
+        Ok(())
+    }
+
+    pub fn verified_acp_models(
+        &self,
+        provider: &str,
+        launch: &ExternalAgentLaunch,
+    ) -> Result<Option<Vec<String>>, CoreError> {
+        let key = Self::acp_discovery_key(provider, launch)?;
+        let conn = self.conn();
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_config')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(None);
+        }
+        let value: Option<String> = conn
+            .query_row("SELECT value FROM app_config WHERE key=?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        value
+            .map(|v| serde_json::from_str(&v).map_err(CoreError::from))
+            .transpose()
+    }
+
     pub fn external_agent_launch(
         &self,
         agent_config_id: &str,
