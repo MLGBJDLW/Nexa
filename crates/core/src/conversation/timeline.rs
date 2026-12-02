@@ -1457,7 +1457,12 @@ impl Database {
             };
             let has_trace = turn.as_ref().is_some_and(|(_, has_trace, _, _)| *has_trace);
             let final_id = if let Some((turn, _, _, _)) = turn.as_ref() {
-                turn.assistant_message_id.clone()
+                if turn.assistant_message_id.is_none() && root.message_id.starts_with("duplex:") {
+                    // The voice provider checkpoints its spoken answer independently of tool receipts.
+                    last_assistant(&transaction, conversation_id, root, next.as_ref())?
+                } else {
+                    turn.assistant_message_id.clone()
+                }
             } else if orphan_page {
                 None
             } else {
