@@ -479,14 +479,22 @@ async fn gpt_live_duplex_with_delegate(host_delegate: bool) {
 
 #[tokio::test]
 async fn qwen_audio_live_workspace_socket_exchanges_pcm_frontend_calls_and_client_tasks() {
+    qwen_audio_live_workspace_calls(true).await;
+    qwen_audio_live_workspace_calls(false).await;
+}
+
+async fn qwen_audio_live_workspace_calls(host_delegation: bool) {
     use crate::llm::ToolDefinition;
     use tokio_tungstenite::tungstenite::Message;
-    struct VoiceTools;
+    struct VoiceTools {
+        host_delegation: bool,
+    }
     #[async_trait]
     impl LiveToolBridge for VoiceTools {
         fn definitions(&self) -> Vec<ToolDefinition> {
             ["lookup_note", "delegate_agent_task"]
                 .into_iter()
+                .filter(|name| *name == "lookup_note" || self.host_delegation)
                 .map(|name| ToolDefinition {
                     name: name.into(),
                     description: name.into(),
@@ -589,7 +597,7 @@ async fn qwen_audio_live_workspace_socket_exchanges_pcm_frontend_calls_and_clien
         replies.sort_by_key(|v| v["type"].as_str().unwrap().to_owned());
         assert_eq!(
             replies[0],
-            json!({"type":"session.commentary.append","delegation_id":"same","content":"delegate_agent_task finished"})
+            json!({"type":"session.commentary.append","delegation_id":"same","content":if host_delegation {"delegate_agent_task finished"} else {"client task finished"}})
         );
         assert_eq!(
             replies[1],
@@ -621,7 +629,7 @@ async fn qwen_audio_live_workspace_socket_exchanges_pcm_frontend_calls_and_clien
             LiveOptions {
                 voice_conversation: true,
                 chat_tools: true,
-                tool_bridge: Some(Arc::new(VoiceTools)),
+                tool_bridge: Some(Arc::new(VoiceTools { host_delegation })),
                 ..Default::default()
             },
         )
@@ -635,6 +643,29 @@ async fn qwen_audio_live_workspace_socket_exchanges_pcm_frontend_calls_and_clien
     manager
         .audio("phone", &opened.id, vec![1, 0, 2, 0])
         .unwrap();
+    if !host_delegation {
+        let pending = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let LiveEventKind::Delegations { pending } = events.recv().await.unwrap().kind {
+                    if !pending.is_empty() {
+                        break pending;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("local client delegation");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].prompt, "Read my note.");
+        manager
+            .resolve_delegation(
+                "phone",
+                &opened.id,
+                pending[0].id.clone(),
+                "client task finished".into(),
+            )
+            .unwrap();
+    }
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let LiveEventKind::OutputAudio { data, .. } = events.recv().await.unwrap().kind {

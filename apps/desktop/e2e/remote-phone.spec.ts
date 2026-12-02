@@ -349,7 +349,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
               isDefault: duplexPreference?.connectionId === 'removed-connection',
               nativeProtocols: [desktopVoice.protocol],
               duplexModels: { [desktopVoice.protocol]: [desktopVoice.model] },
-              ...(sessionRoute && { toolModels: [], audioOnlyModels: [sessionRoute.model] }),
+              ...(sessionRoute && { toolModels: desktopVoice.protocol === 'qwenAudioLive' ? [sessionRoute.model] : [], audioOnlyModels: [sessionRoute.model] }),
               ...(sessionRoute?.handler && { sessionDelegationModels: [sessionRoute.model], sessionDelegationHandler: sessionRoute.handler }),
               voiceConversation: true,
               vision: 'supported',
@@ -488,7 +488,8 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       else duplexPreference = defaults === 'removed' ? { ...desktopVoice, connectionId: 'removed-connection' } : desktopVoice;
     },
     setVoiceAccountsAvailable: (available: boolean) => { voiceAccountsAvailable = available; },
-    selectSessionDelegationModel: (model: string, handler?: 'host' | 'client') => {
+    selectSessionDelegationModel: (model: string, handler?: 'host' | 'client', protocol = 'openAiRealtime') => {
+      desktopVoice.protocol = protocol;
       desktopVoice.model = model;
       sessionRoute = {model, handler};
     },
@@ -1254,6 +1255,29 @@ test("paired chat plays native voice, delegates work and interrupts without endi
   await expect.poll(() => app.counts().audio).toBeGreaterThan(audioPackets + 1);
   expect(app.counts().launches).toHaveLength(launches);
   await control.getByRole('button', {name: 'End voice chat', exact: true}).click();
+});
+
+test('Qwen Audio Live can delegate an utterance to the phone while native tools are available', async ({ page, context }) => {
+  await context.grantPermissions(['microphone']);
+  const app = await fixture(page);
+  app.selectSessionDelegationModel('qwen-audio-3.1-realtime-flash', 'client', 'qwenAudioLive');
+  app.enableDuplex();
+  await page.goto('/phone.html#pair=123456&server=desktop-1');
+  const control = page.getByTestId('chat-duplex-control');
+  await control.getByRole('button', {name:'Start voice chat',exact:true}).click();
+  await expect.poll(() => app.counts().audio).toBeGreaterThan(1);
+  expect(app.counts().actions.find(action => action.method === 'live.start')?.params.request).toMatchObject({
+    protocol:'qwenAudioLive', nativeModel:'qwen-audio-3.1-realtime-flash', chatTools:true, conversationId:'chat-1',
+  });
+  const pending = [{id:'qwen-task',prompt:'Compare the approved notes'}];
+  app.liveEvent({type:'delegations',pending});
+  app.liveEvent({type:'delegations',pending});
+  await expect.poll(() => app.counts().actions.filter(action => action.method === 'chat.start').map(action => action.params.message)).toEqual(['Compare the approved notes']);
+  app.finishRun('Both notes agree.', true);
+  await expect.poll(() => app.counts().actions.filter(action => action.method === 'live.resolveDelegation').map(action => action.params)).toEqual([
+    {sessionId:'live-1',id:'qwen-task',result:'Both notes agree.'},
+  ]);
+  await control.getByRole('button', {name:'End voice chat',exact:true}).click();
 });
 
 test('paired duplex tells the phone to update an older computer when its cached selection is unavailable', async ({ page }) => {

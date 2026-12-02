@@ -86,11 +86,15 @@ impl NativeLiveProtocol {
     }
 
     pub fn supports_function_tools(self, model: &str) -> bool {
-        !self.supports_session_delegation(model)
+        !(self == Self::OpenAiRealtime && OPENAI_LIVE_MODELS.contains(&model))
     }
 
     pub fn supports_session_delegation(self, model: &str) -> bool {
-        self == Self::OpenAiRealtime && OPENAI_LIVE_MODELS.contains(&model)
+        match self {
+            Self::OpenAiRealtime => OPENAI_LIVE_MODELS.contains(&model),
+            Self::QwenAudioLive => QWEN_AUDIO_LIVE_MODELS.contains(&model),
+            _ => false,
+        }
     }
 
     pub fn is_voice_only(self, model: &str) -> bool {

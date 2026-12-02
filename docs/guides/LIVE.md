@@ -64,7 +64,9 @@ Model Studio workspace ID and use an API key from that workspace. Select
 `qwen-audio-4.0-realtime-preview` for full duplex or
 `qwen-audio-3.1-realtime-flash` for the service's default turn detection.
 In the Live workspace you can talk directly or select a chat to use its
-tools. This service takes microphone audio and bills by connected time.
+tools. A spoken task goes to the selected chat. On local Android, the phone
+can start that task while the native voice session continues to handle local
+lookups. This service takes microphone audio and bills by connected time.
 [Workspace endpoints](https://help.aliyun.com/en/model-studio/qwen-audio-live-websocket-access) ·
 [Session models](https://help.aliyun.com/en/model-studio/qwen-audio-live-client-events) ·
 [Pricing](https://www.alibabacloud.com/help/zh/model-studio/qwen-audio-3-1-live).

@@ -310,14 +310,17 @@ pub(super) async fn run_socket(
                                     outbound.push(super::qwen_audio_live::result(&id, "No authorized spoken task is available in this session."));
                                     continue;
                                 }
-                                if host.is_some() {
+                                if definitions.as_ref().is_some_and(|tools| tools.iter().any(|tool| tool.name == "delegate_agent_task")) {
                                     NativeEvent::ToolCall { id, name: "delegate_agent_task".into(), args:serde_json::json!({}) }
                                 } else {
-                                    delegated_revision = speech_revision;
                                     let prompt = session.snapshot().entries.into_iter()
                                         .find(|entry| Some(&entry.id) == speech_id.as_ref())
                                         .map(|entry| entry.text).unwrap_or_default();
-                                    NativeEvent::ToolCall { id, name: super::delegation::TOOL.into(), args:serde_json::json!({"prompt":prompt}) }
+                                    match delegations.request(session, &id, &prompt) {
+                                        Ok(()) => delegated_revision = speech_revision,
+                                        Err(error) => outbound.push(super::qwen_audio_live::result(&id, &error)),
+                                    }
+                                    continue;
                                 }
                             }
                             other => other,
