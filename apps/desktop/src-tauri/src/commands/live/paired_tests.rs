@@ -238,6 +238,19 @@ async fn paired_phone_reads_source_model_choices_without_transferring_credential
     let body: Value = serde_json::from_str(&raw).unwrap();
     let rows = body["result"].as_array().unwrap();
     let source = rows.iter().find(|row| row["id"] == "source").unwrap();
+    assert_eq!(
+        source["sessionDelegationModels"],
+        json!(["gpt-live-1.1", "gpt-live-1"])
+    );
+    assert_eq!(source["sessionDelegationHandler"], "host");
+    assert!(source["toolModels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|model| !source["sessionDelegationModels"]
+            .as_array()
+            .unwrap()
+            .contains(model)));
     assert!(source["duplexModels"]["openAiRealtime"]
         .as_array()
         .unwrap()

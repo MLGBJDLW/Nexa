@@ -261,7 +261,40 @@ fn duplex_decoders_preserve_qwen_hypotheses_and_gemini_turn_boundaries() {
 
 #[tokio::test]
 async fn gpt_live_primary_socket_keeps_audio_duplex_and_drains_before_stop() {
+    for host_delegate in [false, true] {
+        gpt_live_duplex_with_delegate(host_delegate).await;
+    }
+}
+
+async fn gpt_live_duplex_with_delegate(host_delegate: bool) {
     use tokio_tungstenite::tungstenite::Message;
+    struct HostDelegate;
+    #[async_trait]
+    impl LiveToolBridge for HostDelegate {
+        fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+            panic!("GPT Live has no function schemas")
+        }
+        async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
+            panic!("GPT Live has no function calls")
+        }
+        fn delegate_session_task(
+            &self,
+            id: String,
+            speech: String,
+        ) -> Option<futures::future::BoxFuture<'_, Result<String, String>>> {
+            Some(Box::pin(async move {
+                assert_eq!((id.as_str(), speech.as_str()), ("d1", "Wait"));
+                Ok("accepted run-1".into())
+            }))
+        }
+    }
+    let expected = if host_delegate {
+        "accepted run-1".into()
+    } else {
+        "任务已暂停。🐉".repeat(140)
+    };
+    let client_result = expected.clone();
+    let (confirmed, receipt) = tokio::sync::oneshot::channel();
     let config = NativeLiveConfig {
         protocol: NativeLiveProtocol::OpenAiRealtime,
         model: "gpt-live-1.1".into(),
@@ -289,6 +322,7 @@ async fn gpt_live_primary_socket_keeps_audio_duplex_and_drains_before_stop() {
         let setup = events.next().await.unwrap();
         assert_eq!(setup["type"], "session.start");
         assert_eq!(setup["session"]["model"], "gpt-live-1.1");
+        assert!(setup["session"].get("tools").is_none());
         assert_eq!(
             setup["session"]["audio"]["format"],
             json!({"type":"audio/pcm","rate":24000})
@@ -325,16 +359,20 @@ async fn gpt_live_primary_socket_keeps_audio_duplex_and_drains_before_stop() {
                 .await
                 .unwrap();
         }
-        tx.send(message(
-            json!({"type":"session.delegation.created","delegation":{"id":"d1","target":"client"}}),
-        ))
-        .await
-        .unwrap();
-        let result = events.next().await.unwrap();
-        assert_eq!(
-            result,
-            json!({"type":"session.commentary.append","delegation_id":"d1","content":"Job paused."})
-        );
+        for _ in 0..2 {
+            tx.send(message(json!({"type":"session.delegation.created","delegation":{"id":"d1","target":"client","summary":"Do not use the provider rewrite."}}))).await.unwrap();
+        }
+        let mut combined = String::new();
+        while combined.len() < expected.len() {
+            let result = events.next().await.unwrap();
+            assert_eq!(result["type"], "session.commentary.append");
+            assert_eq!(result["delegation_id"], "d1");
+            let part = result["content"].as_str().unwrap();
+            assert!(!part.is_empty() && part.len() <= 500);
+            combined.push_str(part);
+        }
+        assert_eq!(combined, expected);
+        confirmed.send(()).unwrap();
         assert_eq!(events.next().await.unwrap()["type"], "session.close");
         for event in [
             json!({"type":"session.output_transcript.delta","delta":"Listening."}),
@@ -354,6 +392,9 @@ async fn gpt_live_primary_socket_keeps_audio_duplex_and_drains_before_stop() {
             LiveOptions {
                 voice_conversation: true,
                 chat_tools: true,
+                conversation_id: Some("chat".into()),
+                tool_bridge: host_delegate
+                    .then(|| Arc::new(HostDelegate) as Arc<dyn LiveToolBridge>),
                 ..Default::default()
             },
         )
@@ -387,24 +428,30 @@ async fn gpt_live_primary_socket_keeps_audio_duplex_and_drains_before_stop() {
     })
     .await
     .unwrap();
-    until(|| {
-        !manager
+    if !host_delegate {
+        until(|| {
+            !manager
+                .snapshot("phone", &started.id)
+                .unwrap()
+                .pending_delegations
+                .is_empty()
+        })
+        .await;
+        let pending = manager
             .snapshot("phone", &started.id)
             .unwrap()
-            .pending_delegations
-            .is_empty()
-    })
-    .await;
-    let pending = manager
-        .snapshot("phone", &started.id)
+            .pending_delegations;
+        assert_eq!(pending[0].prompt, "Wait");
+        assert!(manager
+            .resolve_delegation("other", &started.id, "d1".into(), "Wrong caller".into())
+            .is_err());
+        manager
+            .resolve_delegation("phone", &started.id, "d1".into(), client_result)
+            .unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(5), receipt)
+        .await
         .unwrap()
-        .pending_delegations;
-    assert_eq!(pending[0].prompt, "Wait");
-    assert!(manager
-        .resolve_delegation("other", &started.id, "d1".into(), "Wrong caller".into())
-        .is_err());
-    manager
-        .resolve_delegation("phone", &started.id, "d1".into(), "Job paused.".into())
         .unwrap();
     until(|| {
         manager
