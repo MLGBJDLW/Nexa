@@ -118,6 +118,37 @@ impl Database {
         require_conversation_scope(&self.conn(), conversation_id, true)
     }
 
+    /// The Fleet pill needs current sibling runs and worker counts, without
+    /// transferring historical tasks, artifacts, or delegated transcripts.
+    pub fn remote_fleet(
+        &self,
+        conversation_id: &str,
+        include_project: bool,
+    ) -> Result<Value, CoreError> {
+        self.require_remote_conversation(conversation_id)?;
+        let conn = self.conn();
+        let mut query = conn.prepare(
+            "SELECT r.id,c.id,r.title,r.status,r.phase,
+                (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id=r.id
+                    AND s.status IN ('queued','running','cancelling'))
+             FROM agent_task_runs r JOIN conversations c ON c.id=r.conversation_id
+             WHERE c.archived_at IS NULL AND c.parent_conversation_id IS NULL
+             AND (c.id=?1 OR (?2 AND c.project_id=(SELECT project_id FROM conversations WHERE id=?1)))
+             AND r.status IN ('running','queued','cancelling','waiting_approval','awaiting_user_input','paused')
+             ORDER BY r.updated_at DESC,r.id DESC"
+        )?;
+        let runs = query
+            .query_map(params![conversation_id, include_project], |row| {
+                Ok(json!({
+                    "id":row.get::<_,String>(0)?, "conversationId":row.get::<_,String>(1)?,
+                    "title":row.get::<_,String>(2)?, "status":row.get::<_,String>(3)?,
+                    "phase":row.get::<_,String>(4)?, "workers":row.get::<_,i64>(5)?
+                }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(json!(runs))
+    }
+
     pub fn remote_conversations(&self, before: Option<&str>) -> Result<Value, CoreError> {
         let conn = self.conn();
         let mut query = conn.prepare(

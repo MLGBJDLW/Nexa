@@ -1,4 +1,5 @@
 {
+  "desktopDecision": "후보 적용 또는 폐기는 원래 데스크톱에서 진행하세요.",
   "title": "Task Center",
   "subtitle": "Manage agent runs as durable work: cancel active jobs, retry failed work, inspect execution graphs, artifacts, memory, and tool risk.",
   "refresh": "Refresh",

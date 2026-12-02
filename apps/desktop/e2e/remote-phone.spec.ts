@@ -20,6 +20,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
   let away = true;
   let socket: WebSocketRoute | null = null;
   let pairCount = 0;
+  let workspaceGranted = false;
   const ticketOrigins: string[] = [];
   let audio = 0;
   let frames = 0;
@@ -137,7 +138,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       pairCount++;
       result = {
         token: "a".repeat(64),
-        device: { id: "phone-1", name: "Phone" },
+        device: { id: "phone-1", name: "Phone", capabilities: workspaceGranted ? ['portable-workspace-v1'] : [] },
         manifest,
       };
     } else {
@@ -145,6 +146,17 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       const { id, method, params } = request.postDataJSON();
       let value: unknown = null;
       switch (method) {
+        case 'chat.fleet':
+          actions.push({ method, params });
+          value = [{ id:'run-1', conversationId:'chat-1', title:'Prepare board brief', status:'running', phase:'tooling', workers:1 }];
+          break;
+        case 'workspace.exchange':
+          actions.push({ method, params });
+          if (!workspaceGranted) throw new Error('Workspace sharing required');
+          if (params.request.action === 'fleetCandidates') value = [{ id:'c1', conversationId:'chat-1', label:'Reviewed draft', mode:'git_worktree', summary:'brief.md | 2 ++', status:'ready', canPreview:true }];
+          if (params.request.action === 'fleetRuns') value = [];
+          if (params.request.action === 'fleetDiff') value = { text:'@@ -1 +1 @@\n+Reviewed copy', truncated:false };
+          break;
         case 'screen.pull':
           value = screenSession ? { sessionId:screenSession, frameId:screenSession, observationId:'current', windowId:12, title:screenSession,
             controlAvailable:true, ...(params?.knownFrameId === screenSession ? {unchanged:true} : {image:{width:1,height:1,mimeType:'image/png',base64:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9ioAAAAASUVORK5CYII='}}) } : {active:false};
@@ -457,6 +469,10 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       );
   };
   return {
+    enableFleet: (workspace: boolean) => {
+      manifest.capabilities.push('chat-fleet-v1', 'portable-workspace-v1');
+      workspaceGranted = workspace;
+    },
     enableDuplex: (defaults: 'saved' | 'removed' | 'unset' | 'legacy' = 'saved') => {
       manifest.capabilities.push('chat-duplex-v1', 'chat-steering-v1');
       if (defaults !== 'legacy') manifest.capabilities.push('chat-duplex-default-v1');
@@ -576,6 +592,29 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
     revoke: () => socket?.close({ code: 1008 }),
   };
 }
+for (const sharing of [true, false]) {
+  test('paired Fleet uses the current device workspace grant ' + sharing, async ({page}) => {
+    const app = await fixture(page);
+    app.enableFleet(sharing);
+    await page.goto('/phone.html#pair=123456&server=desktop-1');
+    await selectControl(page.getByLabel('Conversation', {exact:true}), 'chat-1');
+    await page.getByTestId('mobile-fleet-pill').click();
+    const sheet = page.getByRole('dialog', {name:'Live Fleet'});
+    if (sharing) {
+      await expect(sheet).toContainText('Reviewed draft');
+      await sheet.getByRole('button', {name:'Changes'}).click();
+      await expect(sheet).toContainText('+Reviewed copy');
+      await expect(sheet.getByRole('button', {name:'Apply', exact:true})).toHaveCount(0);
+      await expect(sheet).toContainText('owning desktop');
+    } else {
+      await expect(sheet).toContainText('Prepare board brief');
+      expect(app.counts().actions.filter(item => item.method === 'workspace.exchange')).toHaveLength(0);
+    }
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+  });
+}
+
 test('paired screen follows grant changes and drops control across reconnection', async ({page}) => {
   const app = await fixture(page);
   app.enableScreen();

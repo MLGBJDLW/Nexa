@@ -10,12 +10,14 @@ export interface WorkerCandidate {
   mode: 'git_worktree' | 'artifact_staging';
   status: 'ready' | 'applying' | 'accepted' | 'discarded';
   summary: string;
+  canPreview?: boolean;
+  privacyRevision?: string;
 }
 
 export interface CandidateClient {
   list: (conversationId?: string) => Promise<WorkerCandidate[]>;
   diff: (candidate: WorkerCandidate) => Promise<{ text: string; truncated: boolean }>;
-  decide: (candidate: WorkerCandidate, accept: boolean) => Promise<unknown>;
+  decide?: (candidate: WorkerCandidate, accept: boolean) => Promise<unknown>;
 }
 
 export const desktopCandidates: CandidateClient = {
@@ -43,7 +45,7 @@ export async function loadFleetRuns(status: 'active' | 'attention', projectId?: 
 
 // The host owns the records. Refresh after workspace mutations, completed tools and
 // refocusing the window, with a foreground poll for changes made by a paired client.
-export function useFleetRead<T>(read: () => Promise<T>, revision?: string) {
+export function useFleetRead<T>(read: () => Promise<T>, revision?: string, retainOnError = true) {
   const [snapshot, setSnapshot] = useState<{ read: typeof read; value?: T; error?: string }>();
   const pendingRefresh = useRef<() => void>(() => {});
   const refresh = useCallback(() => { pendingRefresh.current(); }, []);
@@ -59,7 +61,7 @@ export function useFleetRead<T>(read: () => Promise<T>, revision?: string) {
         const value = await read();
         if (active) setSnapshot({ read, value });
       } catch (cause) {
-        if (active) setSnapshot(previous => ({ read, value: previous?.read === read ? previous.value : undefined, error: String(cause) }));
+        if (active) setSnapshot(previous => ({ read, value: retainOnError && previous?.read === read ? previous.value : undefined, error: String(cause) }));
       } finally {
         busy = false;
         if (active && dirty) { dirty = false; void run(); }
@@ -77,7 +79,7 @@ export function useFleetRead<T>(read: () => Promise<T>, revision?: string) {
       window.removeEventListener('nexa:workspace-changed', run);
       document.removeEventListener('visibilitychange', run);
     };
-  }, [read]);
+  }, [read, retainOnError]);
   useEffect(refresh, [read, refresh, revision]);
   return { value: snapshot?.read === read ? snapshot.value : undefined, error: snapshot?.read === read ? snapshot.error : undefined, refresh };
 }

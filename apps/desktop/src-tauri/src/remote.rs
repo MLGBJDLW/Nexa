@@ -593,6 +593,7 @@ impl RemoteHost for DesktopHost {
             "screen-control-v1".into(),
             "chat-schedules-v1".into(),
             "chat-tasks-v1".into(),
+            "chat-fleet-v1".into(),
             "chat-refine-v1".into(),
             "chat-management-v1".into(),
             "chat-search-v1".into(),
@@ -768,6 +769,8 @@ impl RemoteHost for DesktopHost {
                 let selection = model_selection.map(serde_json::from_value).transpose().map_err(|error| error.to_string())?;
                 value(commands::refine_chat_draft_cmd(app.state(), connection_id, selection, draft).await?)
             }
+            Fleet { conversation_id } => state.db_executor.read(move |db| db.remote_fleet(&conversation_id, false))
+                .await.map(|r| r.value).map_err(|e| e.to_string()),
             Tasks { before } => state.db_executor.read(move |db| db.remote_tasks(before))
                 .await.map(|result| result.value).map_err(|e| e.to_string()),
             Conversations { before } => state.db_executor

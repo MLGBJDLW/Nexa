@@ -1,4 +1,5 @@
 import { MobileTasks } from './MobileTasks';
+import { MobileFleet } from './MobileFleet';
 import { MobileMeeting } from './MobileMeeting';
 import { remoteAttachmentsFit } from '../../lib/chatAttachments';
 import { blobFromBase64, DraftAttachment, encodeDraftAttachments } from '../../lib/draftAttachments';
@@ -1354,6 +1355,9 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
         <MobileDialog open={deleteArchivedIds !== null} title={t('chat.deleteAll')} onClose={() => { if (!managing) setDeleteArchivedIds(null); }}><p>{t('chat.archivedConversations')}</p><p className="mobile-section-hint">{t('chat.deleteAllConfirmDesc', { count: deleteArchivedIds?.length ?? 0 })}</p>{error && <div role="alert" className="mobile-error">{errorNotice}</div>}<div className="mobile-confirm-actions"><button disabled={managing} onClick={() => setDeleteArchivedIds(null)}>{t('common.cancel')}</button><button className="mobile-primary" disabled={managing || !deleteArchivedIds?.length} onClick={() => void deleteArchived()}>{t('chat.deleteAll')}</button></div></MobileDialog>
         <MobileDialog open={modelOpen} title={t('remote.model')} onClose={() => setModelOpen(false)}><div className="mobile-model-controls">{providerControls}</div></MobileDialog>
       </> : <>{searchableHistory}{providerControls}</>}
+      {conversationId && client.paired.manifest.capabilities?.includes('chat-fleet-v1') && <MobileFleet key={conversationId}
+        client={client} conversationId={conversationId} revision={[timelineRunId, runStatus, messages.length].join(':')} onChat={id => selectConversation(id)}
+        requests={[...approvals.map(item => ({ id: item.request.id, title: item.request.toolName })), ...interactions.map(item => ({ id: item.interactionId, title: item.title }))]}/>}
       <div ref={contentScroll} className={mobile ? 'native-chat-content' : 'contents'} onScroll={mobile ? event => { const view = event.currentTarget; const gap = view.scrollHeight - view.scrollTop - view.clientHeight; followOutput.current = gap < 80; setAwayFromTail(gap > view.clientHeight); } : undefined}>
       {error && (
         <div
@@ -1387,6 +1391,7 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
       {approvals.map((item) => (
         <section
           key={item.request.id}
+          id={'attention-' + item.request.id}
           className="space-y-3 rounded-2xl border border-amber-400/30 bg-amber-400/5 p-4"
         >
           <h2 className="font-medium">{item.request.toolName}</h2>
@@ -1428,6 +1433,7 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
       {interactions.map((item) => (
         <form
           key={item.interactionId}
+          id={'attention-' + item.interactionId}
           className="space-y-3 rounded-2xl border border-accent/30 p-4"
           onSubmit={(event) => {
             event.preventDefault();

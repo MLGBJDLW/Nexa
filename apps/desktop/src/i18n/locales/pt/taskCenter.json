@@ -1,4 +1,5 @@
 {
+  "desktopDecision": "Aplique ou descarte os candidatos no computador de origem.",
   "title": "Task Center",
   "subtitle": "Manage agent runs as durable work: cancel active jobs, retry failed work, inspect execution graphs, artifacts, memory, and tool risk.",
   "refresh": "Refresh",

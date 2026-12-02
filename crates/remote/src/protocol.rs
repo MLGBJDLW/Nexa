@@ -108,6 +108,8 @@ pub enum RemoteCommand {
     },
     #[serde(rename = "chat.tasks")]
     Tasks { before: Option<[String; 3]> },
+    #[serde(rename = "chat.fleet")]
+    Fleet { conversation_id: String },
     #[serde(rename = "chat.list")]
     Conversations { before: Option<String> },
     #[serde(rename = "chat.search")]

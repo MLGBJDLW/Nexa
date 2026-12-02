@@ -1,4 +1,5 @@
 {
+  "desktopDecision": "候補の採用・破棄は元のデスクトップで行います。",
   "title": "Task Center",
   "subtitle": "Manage agent runs as durable work: cancel active jobs, retry failed work, inspect execution graphs, artifacts, memory, and tool risk.",
   "refresh": "Refresh",

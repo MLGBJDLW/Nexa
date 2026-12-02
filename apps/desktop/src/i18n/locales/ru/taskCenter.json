@@ -1,4 +1,5 @@
 {
+  "desktopDecision": "Принять или отклонить варианты можно на исходном компьютере.",
   "title": "Task Center",
   "subtitle": "Manage agent runs as durable work: cancel active jobs, retry failed work, inspect execution graphs, artifacts, memory, and tool risk.",
   "refresh": "Refresh",
