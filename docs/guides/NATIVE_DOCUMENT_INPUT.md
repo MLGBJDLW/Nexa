@@ -17,9 +17,9 @@ upload or persistent remote file ID is created.
 | Official Gemini generateContent | PDF, up to 1,000 pages | Text and page images |
 | Other compatible endpoints, unlisted models, subscription runtimes | Local extraction | Text, including available local visual descriptions |
 
-These are input semantics, not a claim that a model has inspected or understood
-every page. The attachment's **Automatic file reading** label explains this policy;
-its tooltip distinguishes PDF pages from Office text. It is not a completion receipt.
+The **Automatic file reading** tooltip explains when Nexa sends the original
+attachment and when it extracts the content locally. Models differ in how they
+interpret page images and embedded Office content.
 OpenAI's existing route selection still applies: direct GPT-6 models use Responses;
 the document feature does not silently switch an established model's API or account.
 Copilot, Codex and ACP keep extracted input until their particular runtime/model's
