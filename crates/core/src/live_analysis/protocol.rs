@@ -86,8 +86,11 @@ impl NativeLiveProtocol {
     }
 
     pub fn supports_function_tools(self, model: &str) -> bool {
-        // OpenAI Live uses session delegation, separate from Realtime function calls.
-        self != Self::OpenAiRealtime || !self.is_voice_only(model)
+        !self.supports_session_delegation(model)
+    }
+
+    pub fn supports_session_delegation(self, model: &str) -> bool {
+        self == Self::OpenAiRealtime && OPENAI_LIVE_MODELS.contains(&model)
     }
 
     pub fn is_voice_only(self, model: &str) -> bool {

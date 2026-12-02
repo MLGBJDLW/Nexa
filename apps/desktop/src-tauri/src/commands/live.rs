@@ -47,6 +47,8 @@ pub struct LiveConnection {
     duplex_models: std::collections::BTreeMap<NativeLiveProtocol, Vec<&'static str>>,
     duplex_only: bool,
     tool_models: Vec<&'static str>,
+    session_delegation_models: Vec<&'static str>,
+    session_delegation_handler: &'static str,
     audio_only_models: Vec<&'static str>,
     voice_conversation: bool,
     vision: &'static str,
@@ -108,6 +110,14 @@ fn desktop_voice_definitions(
 
 #[async_trait::async_trait]
 impl LiveToolBridge for DesktopLiveTools {
+    fn delegate_session_task(
+        &self,
+        id: String,
+        speech: String,
+    ) -> Option<futures::future::BoxFuture<'_, Result<String, String>>> {
+        Some(Box::pin(async move { self.delegate(&id, &speech).await }))
+    }
+
     fn definitions(&self) -> Vec<nexa_core::llm::ToolDefinition> {
         let mut defs = self.local.definitions();
         defs.extend(self.direct.definitions());
@@ -268,6 +278,16 @@ fn connection(config: &DbAgentConfig) -> LiveConnection {
         voice_conversation: !duplex_models.is_empty(),
         native_protocols: duplex_models.keys().copied().collect(),
         duplex_only: config.id.starts_with(VOICE_ACCOUNT_PREFIX),
+        session_delegation_handler: "host",
+        session_delegation_models: duplex_models
+            .iter()
+            .flat_map(|(protocol, models)| {
+                models
+                    .iter()
+                    .copied()
+                    .filter(move |model| protocol.supports_session_delegation(model))
+            })
+            .collect(),
         tool_models: duplex_models
             .iter()
             .flat_map(|(protocol, models)| {
@@ -471,7 +491,9 @@ pub async fn start(
     };
     let tool_bridge = match (&input.conversation_id, &route) {
         (Some(conversation), LiveRoute::Native(config))
-            if input.chat_tools && config.protocol.supports_function_tools(&config.model) =>
+            if input.chat_tools
+                && (config.protocol.supports_function_tools(&config.model)
+                    || config.protocol.supports_session_delegation(&config.model)) =>
         {
             let mode = input.agent_mode.unwrap_or(VoiceAgentMode {
                 execution_mode: nexa_core::agent::AgentExecutionMode::Plan,

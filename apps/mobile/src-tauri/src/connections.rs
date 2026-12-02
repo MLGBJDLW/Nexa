@@ -140,9 +140,11 @@ pub async fn live_connections(app: &AppHandle) -> Result<Vec<Value>, String> {
         let catalog = nexa_core::live_analysis::NativeLiveProtocol::duplex_catalog(provider, record.base_url.as_deref(), !record.api_key.trim().is_empty());
         let audio_only: Vec<_> = catalog.iter().flat_map(|(protocol, models)| models.iter().filter(move |model| protocol.is_voice_only(model))).collect();
         let tools: Vec<_> = catalog.iter().flat_map(|(protocol, models)| models.iter().filter(move |model| protocol.supports_function_tools(model))).collect();
+        let delegation: Vec<_> = catalog.iter().flat_map(|(protocol, models)| models.iter().filter(move |model| protocol.supports_session_delegation(model))).collect();
         Some(json!({"id": record.id, "name": record.name, "model": record.model, "isDefault": store.active_id.as_ref() == Some(&record.id),
             "voiceConversation": !catalog.is_empty(), "nativeProtocols": catalog.keys().collect::<Vec<_>>(), "duplexModels": catalog,
-            "audioOnlyModels": audio_only, "toolModels": tools, "vision": "unknown"}))
+            "audioOnlyModels": audio_only, "toolModels": tools, "sessionDelegationModels": delegation,
+            "sessionDelegationHandler": "client", "vision": "unknown"}))
     }).collect())
 }
 

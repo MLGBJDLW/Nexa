@@ -2,10 +2,33 @@
 //! items, VAD turn boundaries, or server-side playback truncation.
 use super::{native, Input, LiveEventKind, LiveOptions, LivePhase, NativeLiveConfig, Session, B64};
 use base64::Engine;
+use futures::{stream::FuturesUnordered, StreamExt};
 use native::{receive, send};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::sync::mpsc;
+
+async fn send_result(
+    socket: &mut native::Socket,
+    id: &str,
+    mut result: &str,
+) -> Result<(), String> {
+    // Each append is limited to 500 tokens. A UTF-8 byte bound also covers
+    // un-tokenized non-Latin results. Preserve all text across ordered appends.
+    loop {
+        let end = result.floor_char_boundary(result.len().min(500));
+        let (part, rest) = result.split_at(end);
+        send(
+            socket,
+            json!({"type":"session.commentary.append","delegation_id":id,"content":part}),
+        )
+        .await?;
+        if rest.is_empty() {
+            return Ok(());
+        }
+        result = rest;
+    }
+}
 
 fn start_packet(config: &NativeLiveConfig, instructions: &str) -> Value {
     json!({
@@ -52,9 +75,11 @@ pub(super) async fn run(
     mut socket: native::Socket,
     mut input: mpsc::Receiver<Input>,
 ) -> Result<(), String> {
+    let chat_attached =
+        options.chat_tools && options.voice_conversation && options.conversation_id.is_some();
     let instructions = format!(
         "Have a spoken conversation in the user's language. {} User's focus: {}",
-        if options.chat_tools {
+        if chat_attached {
             super::delegation::INSTRUCTIONS
         } else {
             ""
@@ -66,6 +91,7 @@ pub(super) async fn run(
     let mut closing = false;
     let mut captions = native::ContinuousCaptions::default();
     let mut delegations = super::delegation::Delegations::default();
+    let mut host_tasks = FuturesUnordered::new();
     let mut user_revision: u64 = 0;
     let mut delegated_revision = 0;
     let mut last_user_end_ms: Option<u64> = None;
@@ -111,10 +137,21 @@ pub(super) async fn run(
                             let after_request = value["offset_ms"].as_u64().zip(last_user_end_ms)
                                 .is_some_and(|(offset, end)| end > offset);
                             let prompt = session.snapshot().entries.into_iter().rev().find(|entry| entry.role == "user");
-                            let outcome = if !options.chat_tools {
+                            let outcome = if !chat_attached {
                                 Err("This voice session has no chat agent attached.".to_string())
                             } else if let Some(entry) = prompt.filter(|_| user_revision != delegated_revision && !after_request) {
-                                let result = delegations.request(session, id, &entry.text);
+                                let host_task = options.tool_bridge.as_ref().and_then(|bridge|
+                                    bridge.delegate_session_task(id.into(), entry.text.clone()));
+                                let result = if let Some(task) = host_task {
+                                    delegations.claim(id, &entry.text, host_tasks.len()).map(|claimed| {
+                                        if claimed {
+                                            let id = id.to_owned();
+                                            host_tasks.push(async move { (id, task.await) });
+                                        }
+                                    })
+                                } else {
+                                    delegations.request(session, id, &entry.text)
+                                };
                                 if result.is_ok() { delegated_revision = user_revision; }
                                 result
                             } else {
@@ -130,15 +167,12 @@ pub(super) async fn run(
                     _ => {}
                 }
             }
+            Some((id, result)) = host_tasks.next(), if !closing && !host_tasks.is_empty() => {
+                send_result(&mut socket, &id, &result.unwrap_or_else(|error| error)).await?;
+            }
             command = input.recv(), if ready && !closing => match command {
                 Some(Input::DelegationResult { id, result }) if session.finish_delegation(&id) => {
-                    // Live accepts at most 500 tokens per context append. A UTF-8 byte
-                    // bound also covers non-Latin speech without a model-specific tokenizer.
-                    let content = if result.len() <= 480 { result } else {
-                        let end = result.floor_char_boundary(420);
-                        format!("{}… (Full result in chat.)", &result[..end])
-                    };
-                    send(&mut socket, json!({"type":"session.commentary.append","delegation_id":id,"content":content})).await?;
+                    send_result(&mut socket, &id, &result).await?;
                 }
                 Some(Input::Audio(pcm)) => send(&mut socket, json!({"type":"session.input_audio.append","audio":B64.encode(&pcm)})).await?,
                 Some(Input::Truncate { item_id, .. }) if item_id == playback_id => {

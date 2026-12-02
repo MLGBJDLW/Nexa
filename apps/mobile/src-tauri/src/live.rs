@@ -80,7 +80,10 @@ async fn start(
         return Err("Voice tools require a bound chat.".into());
     }
     if let Some(chat) = &input.conversation_id {
-        runtime.db.bind_duplex_chat(chat, true).map_err(message)?;
+        runtime
+            .db
+            .require_remote_conversation(chat)
+            .map_err(message)?;
     }
     let saved = selected(app, &input.connection_id, input.model_selection).await?;
     let config = connections::provider_config(&saved)?;
@@ -101,7 +104,9 @@ async fn start(
             return Err("Choose a Live model available on this phone connection.".into());
         }
         if (input.images && protocol.is_voice_only(model))
-            || (input.chat_tools && !protocol.supports_function_tools(model))
+            || (input.chat_tools
+                && !(protocol.supports_function_tools(model)
+                    || protocol.supports_session_delegation(model)))
         {
             return Err("This Live model does not support the selected inputs or tools.".into());
         }
@@ -129,7 +134,7 @@ async fn start(
     let bridge = input
         .conversation_id
         .as_ref()
-        .filter(|_| input.chat_tools)
+        .filter(|_| input.chat_tools && matches!(&route, LiveRoute::Native(config) if config.protocol.supports_function_tools(&config.model)))
         .map(|id| {
             Arc::new(
                 LocalLiveTools::new(Arc::new(runtime.db.clone()), id.clone())
@@ -150,6 +155,12 @@ async fn start(
         },
     )?;
     let id = snapshot.id.clone();
+    if let Some(chat) = &snapshot.conversation_id {
+        if let Err(error) = runtime.db.bind_duplex_chat(chat, true) {
+            manager.fail(OWNER, &id, "The bound chat is no longer available");
+            return Err(message(error));
+        }
+    }
     let rx = manager.subscribe(OWNER, &id)?;
     let app = app.clone();
     let manager = manager.clone();
@@ -236,6 +247,14 @@ pub(crate) async fn mobile_live(
         .map(|s| json!(s)),
         "frame" => manager
             .frame(OWNER, text("sessionId")?, text("mimeType")?, text("data")?)
+            .map(|()| Value::Null),
+        "resolveDelegation" => manager
+            .resolve_delegation(
+                OWNER,
+                text("sessionId")?,
+                text("id")?.into(),
+                text("result")?.into(),
+            )
             .map(|()| Value::Null),
         "snapshot" => manager
             .snapshot(OWNER, text("sessionId")?)

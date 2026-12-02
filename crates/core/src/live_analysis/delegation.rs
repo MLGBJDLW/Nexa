@@ -102,28 +102,15 @@ impl Delegations {
         prompt: &str,
     ) -> Result<(), String> {
         let prompt = prompt.trim();
-        if id.is_empty()
-            || id.len() > 160
-            || prompt.is_empty()
-            || prompt.chars().count() > MAX_PROMPT_CHARS
-        {
-            return Err("Invalid delegated voice request".into());
-        }
-        if self.seen.contains(id) {
+        let pending = session
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending_delegations
+            .len();
+        if !self.claim(id, prompt, pending)? {
             return Ok(());
         }
-        if self.seen.len() >= 1024
-            || session
-                .snapshot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .pending_delegations
-                .len()
-                >= 16
-        {
-            return Err("Duplex chat reached its tool request limit".into());
-        }
-        self.seen.insert(id.into());
         session.update(|s| {
             s.pending_delegations.push(LiveDelegation {
                 id: id.into(),
@@ -134,6 +121,24 @@ impl Delegations {
             }
         });
         Ok(())
+    }
+
+    pub(super) fn claim(&mut self, id: &str, prompt: &str, pending: usize) -> Result<bool, String> {
+        if id.is_empty()
+            || id.len() > 160
+            || prompt.is_empty()
+            || prompt.chars().count() > MAX_PROMPT_CHARS
+        {
+            return Err("Invalid delegated voice request".into());
+        }
+        if self.seen.contains(id) {
+            return Ok(false);
+        }
+        if self.seen.len() >= 1024 || pending >= 16 {
+            return Err("Duplex chat reached its tool request limit".into());
+        }
+        self.seen.insert(id.into());
+        Ok(true)
     }
 }
 

@@ -79,6 +79,15 @@ impl Database {
 #[async_trait]
 pub trait LiveToolBridge: Send + Sync {
     fn definitions(&self) -> Vec<ToolDefinition>;
+    /// A native session-delegation event carries user speech, not a function call.
+    /// Hosts without a durable task launcher use the bound chat client.
+    fn delegate_session_task(
+        &self,
+        _call_id: String,
+        _speech: String,
+    ) -> Option<futures::future::BoxFuture<'_, Result<String, String>>> {
+        None
+    }
     fn background_updates(
         &self,
     ) -> Option<futures::future::BoxFuture<'_, Vec<(String, LiveTaskStatus)>>> {
