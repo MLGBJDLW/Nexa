@@ -338,6 +338,11 @@ pub(super) async fn run_subagent_once(
                     runtime.parent_conversation_id.as_deref().unwrap(),
                     args.name.as_deref().unwrap_or(&call_label),
                     &args.route.owned_paths,
+                    Some(strategies::candidate_review(
+                        &capture,
+                        launch_started,
+                        effective_provider_type,
+                    )),
                 )
                 .await?
         }

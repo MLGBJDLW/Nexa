@@ -363,9 +363,32 @@ impl Tool for SubagentBatchTool {
         let blocked_workers = snapshot.blocked_workers;
         let runs = snapshot.runs;
         let judgement = if strategy == BatchStrategy::Arena {
-            Some(
-                strategies::judge_arena(&self.runtime, &runs, batch_goal.as_deref(), context).await,
-            )
+            let review =
+                strategies::judge_arena(&self.runtime, &runs, batch_goal.as_deref(), context).await;
+            for run in &runs {
+                if let Some(candidate) = &run.candidate {
+                    let verdict = review["verdict"]
+                        .as_str()
+                        .or_else(|| review["status"].as_str())
+                        .unwrap_or("unavailable");
+                    let winner = (verdict == "accepted").then(|| {
+                        review["winnerIds"].as_array().is_some_and(|ids| {
+                            ids.iter().any(|id| id.as_str() == Some(run.id.as_str()))
+                        })
+                    });
+                    nexa_core::workspace::worker::review::record_judgement(
+                        db,
+                        &candidate.conversation_id,
+                        uuid::Uuid::parse_str(&candidate.id)
+                            .map_err(|e| CoreError::Internal(e.to_string()))?,
+                        verdict,
+                        winner,
+                        review["rationale"].as_str(),
+                    )
+                    .await?;
+                }
+            }
+            Some(review)
         } else {
             None
         };

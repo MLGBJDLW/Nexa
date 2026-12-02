@@ -67,16 +67,16 @@ async fn worker_candidates_isolate_dirty_code_and_binary_documents_until_accepte
             std::fs::write(&path, replacement).unwrap();
         }
         assert!(a
-            .finish(&db, &conversation, "wrong shard", &["other".into()])
+            .finish(&db, &conversation, "wrong shard", &["other".into()], None)
             .await
             .is_err());
         let first = a
-            .finish(&db, &conversation, "first", &["review.bin".into()])
+            .finish(&db, &conversation, "first", &["review.bin".into()], None)
             .await
             .unwrap()
             .unwrap();
         let second = b
-            .finish(&db, &conversation, "second", &[])
+            .finish(&db, &conversation, "second", &[], None)
             .await
             .unwrap()
             .unwrap();

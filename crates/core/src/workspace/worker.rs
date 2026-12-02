@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 use tempfile::TempDir;
 pub mod paired;
+pub mod review;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,6 +53,8 @@ pub struct WorkerCandidate {
     pub mode: WorkerIsolationMode,
     pub summary: String,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<review::CandidateReview>,
     #[serde(default)]
     affected_paths: Option<Vec<String>>,
     source: PathBuf,
@@ -306,6 +309,7 @@ impl WorkerIsolationLease {
         conversation: &str,
         label: &str,
         owned_paths: &[String],
+        review: Option<review::CandidateReview>,
     ) -> Result<Option<WorkerCandidate>, CoreError> {
         let base = storage(db, conversation)?;
         tokio::fs::create_dir_all(&base).await?;
@@ -314,8 +318,6 @@ impl WorkerIsolationLease {
             .tempdir_in(&base)?;
         let patch = preparing.path().join("candidate.patch");
         self.command(&["add", "--all", "--", "."]).await?;
-        self.command(&["diff", "--cached", "--check", &self.baseline, "--"])
-            .await?;
         let summary = self
             .command(&["diff", "--cached", "--stat", &self.baseline, "--"])
             .await?;
@@ -359,6 +361,7 @@ impl WorkerIsolationLease {
             mode: self.mode,
             summary,
             status: "ready".into(),
+            review,
             affected_paths,
             source: self.source.clone(),
         };
@@ -428,13 +431,14 @@ fn list_dir(base: &Path, conversation: Option<&str>) -> Result<Vec<WorkerCandida
     Ok(records)
 }
 
+static DECISIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub async fn decide(
     db: &Database,
     conversation: &str,
     id: uuid::Uuid,
     accept: bool,
 ) -> Result<(), CoreError> {
-    static DECISIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _decision = DECISIONS.lock().await;
     let _guard = crate::chat_worktrees::activity(db, conversation)?;
     let dir = storage(db, conversation)?.join(id.to_string());

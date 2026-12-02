@@ -64,6 +64,46 @@ pub(super) fn configure_batch(args: &mut SpawnSubagentBatchArgs) -> Result<(), C
     Ok(())
 }
 
+pub(super) fn candidate_review(
+    capture: &EventCapture,
+    started: Instant,
+    provider: ProviderType,
+) -> nexa_core::workspace::worker::review::CandidateReview {
+    use nexa_core::workspace::worker::review::{CandidateCheck, CandidateReview};
+    let (cost, currency, _) = nexa_core::usage_analytics::usage_cost_metadata(Some(provider));
+    let checks = capture
+        .tool_events
+        .iter()
+        .filter(|event| event["phase"] == "runCompleted")
+        .filter_map(|event| {
+            let run = &event["run"];
+            let tool = run["toolName"].as_str()?;
+            if !matches!(tool, "run_shell" | "office_artifact") || run["providerExecuted"] == true {
+                return None;
+            }
+            let status = if run["isError"] == true {
+                "failed"
+            } else {
+                run["status"].as_str()?
+            };
+            Some(CandidateCheck {
+                tool: tool.into(),
+                status: status.into(),
+                duration_ms: run["durationMs"].as_u64(),
+            })
+        })
+        .collect();
+    CandidateReview {
+        duration_ms: instant_elapsed_ms(started),
+        total_tokens: (capture.usage_total.total_tokens > 0)
+            .then_some(capture.usage_total.total_tokens),
+        estimated_cost_micros: cost,
+        currency: currency.map(str::to_owned),
+        checks,
+        ..Default::default()
+    }
+}
+
 pub(super) async fn judge_arena(
     runtime: &DelegationRuntime,
     runs: &[SubagentRunArtifact],
