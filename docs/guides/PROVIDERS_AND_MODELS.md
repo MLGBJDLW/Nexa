@@ -9,9 +9,22 @@ region and select `glm-5.4`. Both direct connections accept images and inline
 PDF, DOCX and PPTX documents. Existing GLM-5.3 selections remain available.
 [Z.AI migration guide](https://docs.z.ai/guides/overview/migrate-to-glm-new)
 
-For a gateway account, select `z-ai/glm-5.4` on **OpenRouter** or **Qiniu AI**,
-or `zai/glm-5.4` on **Vercel AI Gateway**. Each gateway sets its own output
-limit. [Gateway limits and model IDs](../development/MODEL_CATALOG_EVIDENCE_2026_12_02.md#glm-54-public-api-rollout)
+For a gateway account, select `z-ai/glm-5.4` on **OpenRouter**, **Qiniu AI** or
+**ZenMux**, or `zai/glm-5.4` on **Vercel AI Gateway**. **Baseten** and
+**Friendli Model APIs** use `zai-org/GLM-5.4`. **Verda Inference** uses
+`glm-5-4`. Each service sets its own output limit.
+[Gateway limits and model IDs](../development/MODEL_CATALOG_EVIDENCE_2026_12_02.md#glm-54-public-api-rollout)
+
+With **Tencent TokenHub**, choose your account's billing site and serving region.
+The mainland site serves Guangzhou and Singapore. The international preset uses
+Singapore. The **Tencent Token Plan**, **Volcengine Ark Coding Plan** and **Ark
+Agent Plan** presets take their own subscription keys for interactive AI tools.
+All of these presets use `glm-5.4`. [Tencent Chat API](https://cloud.tencent.com/document/product/1823/130079) · [Tencent Token Plan](https://cloud.tencent.com/document/product/1823/130060) · [Ark Coding Plan](https://docs.volcengine.com/docs/ark/coding-plan-personal-ai-other-tools?lang=zh) · [Ark Agent Plan](https://docs.volcengine.com/docs/ark/agent-plan-personal-model-release?lang=zh)
+
+To use an Alibaba **Qoder** subscription, add the Qoder agent and select the
+model offered by your signed-in account. Alibaba Cloud Model Studio lists
+models separately for each API workspace and region. Refresh that connection's
+model list to see what the account can call. [Qoder launch announcement](https://www.sina.cn/news/detail/5368477856826133.html) · [Model Studio discovery](https://help.aliyun.com/zh/model-studio/list-models)
 
 The catalog keeps provider-specific lifecycle and capability evidence. The latest
 update adds Vertex AI and Bedrock connections, Jev 1.14 and the reviewed

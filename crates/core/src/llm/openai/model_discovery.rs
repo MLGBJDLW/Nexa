@@ -60,6 +60,15 @@ impl RawModelEntry {
             Some("qiniu-ai") => {
                 self.fields.get("service_status").and_then(|v| v.as_str()) == Some("available")
             }
+            Some("friendli") => self.fields.get("mode").and_then(|v| v.as_str()) == Some("chat"),
+            Some("zenmux") => self
+                .fields
+                .get("output_modalities")
+                .and_then(|v| v.as_array())
+                .is_some_and(|outputs| outputs.iter().any(|v| v.as_str() == Some("text"))),
+            Some("tencent-tokenhub-cn" | "tencent-tokenhub-cn-sg" | "tencent-tokenhub-intl") => {
+                self.fields.get("status").and_then(|v| v.as_str()) == Some("online")
+            }
             _ => true,
         }
     }
@@ -712,11 +721,11 @@ mod tests {
     #[test]
     fn gateway_listings_only_offer_their_available_chat_models() {
         let rows: Vec<RawModelEntry> = serde_json::from_value(serde_json::json!([
-            {"id":"another-chat", "type":"language", "service_status":"available"},
-            {"id":"offline-chat", "type":"language", "service_status":"unavailable"},
+            {"id":"another-chat", "type":"language", "service_status":"available", "status":"online", "mode":"chat", "output_modalities":["text","decisions"]},
+            {"id":"offline-chat", "type":"language", "service_status":"unavailable", "status":"offline"},
             {"id":"quality-evaluation", "type":"evaluation"},
             {"id":"live-audio", "type":"realtime"},
-            {"id":"image-ranker", "type":"reranking"}
+            {"id":"image-ranker", "type":"reranking", "mode":"rerank", "output_modalities":["rerank"]}
         ]))
         .unwrap();
         let ids = |preset| {
@@ -730,6 +739,15 @@ mod tests {
             ["another-chat", "offline-chat"]
         );
         assert_eq!(ids(Some("qiniu-ai")), ["another-chat"]);
+        for preset in [
+            "friendli",
+            "zenmux",
+            "tencent-tokenhub-cn",
+            "tencent-tokenhub-cn-sg",
+            "tencent-tokenhub-intl",
+        ] {
+            assert_eq!(ids(Some(preset)), ["another-chat"], "{preset}");
+        }
         assert_eq!(ids(None).len(), rows.len());
     }
 
