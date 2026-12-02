@@ -205,8 +205,11 @@ test('desktop voice conversation plays PCM and truncates only the heard part on 
 test('mute keeps the call open, hang up closes the mic, and restart needs one click', async ({ page }) => {
   await page.goto('/chat');
   const voice = page.getByTestId('chat-duplex-control');
+  const dictation = voice.getByTitle(/Hold the message box to dictate/);
+  await expect(dictation).toBeVisible();
   await voice.getByRole('button', { name: 'Start voice chat', exact: true }).click();
   await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
+  await expect(dictation).toHaveCount(0);
   await voice.getByRole('button', { name: 'Mute microphone', exact: true }).click();
   await expect(voice.getByText('Microphone muted', { exact: true })).toBeVisible();
   const micEnabled = () => page.evaluate(() => (window as any).__live.tracks.find((track: MediaStreamTrack) => track.kind === 'audio')?.enabled);
@@ -221,6 +224,7 @@ test('mute keeps the call open, hang up closes the mic, and restart needs one cl
   await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(prior);
   await voice.getByRole('button', { name: 'End voice chat', exact: true }).click();
   await expect(voice.getByText('Voice chat ended', { exact: true })).toBeVisible();
+  await expect(dictation).toBeVisible();
   expect((await state(page)).tracks.every(track => track === 'ended')).toBe(true);
   await voice.getByRole('button', { name: 'Start voice chat again', exact: true }).click();
   await expect(voice.getByText('Listening', { exact: true })).toBeVisible();

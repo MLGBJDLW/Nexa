@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, useContext, type ReactElement, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AudioLines, LoaderCircle, Mic, MicOff, PhoneOff, Radio, Video, Wrench } from 'lucide-react';
 import { MicrophoneWaveform } from '../../components/voice/MicrophoneWaveform';
 import { useTranslation } from '../../i18n';
@@ -60,7 +60,7 @@ interface VoiceRoute {
 
 const DuplexControls = createContext<{
   call: (className: string, disabled?: boolean, mode?: StartLiveRequest['agentMode']) => ReactNode;
-  mute: ReactNode;
+  mute: ReactElement | null;
   shelf: ReactNode;
 } | null>(null);
 
@@ -176,12 +176,12 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
     onClick={inCall ? () => void end() : () => start(mode)} disabled={inCall ? ending : !!disabledStart || blocked}>
     {inCall ? <PhoneOff size={17} className={live.speaking ? 'motion-safe:animate-pulse' : ''} aria-hidden/> : !route ? <LoaderCircle size={17} className="motion-safe:animate-spin" aria-hidden/> : <AudioLines size={17} aria-hidden/>}
   </button>;
-  const mute = inCall && <button type="button" disabled={live.busy || ending} aria-pressed={live.muted}
+  const mute = inCall ? <button type="button" disabled={live.busy || ending} aria-pressed={live.muted}
     aria-label={t(live.muted ? 'live.unmuteMic' : 'live.muteMic')} title={t(live.muted ? 'live.unmuteMic' : 'live.muteMic')}
     className="inline-flex size-9 shrink-0 items-center justify-center rounded-full text-accent hover:bg-surface-2"
     onClick={() => live.setMicrophoneMuted(!live.muted)}>
     {live.muted ? <MicOff size={17} aria-hidden/> : <Mic size={17} aria-hidden/>}
-  </button>;
+  </button> : null;
   const receipt = live.snapshot?.entries.slice().reverse().find(entry => entry.id.startsWith('tool:'));
   const shelf = <>
       {onObserve && <button type="button" onClick={onObserve} disabled={inCall} className={button}>
@@ -219,7 +219,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
       <VoiceTranscript snapshot={live.snapshot}/>
     </details>}
   </>;
-  return <DuplexControls.Provider value={{call, mute: mute || null, shelf}}>
+  return <DuplexControls.Provider value={{call, mute, shelf}}>
     <div className="contents" data-testid="chat-duplex-control">{children}</div>
   </DuplexControls.Provider>;
 }
