@@ -95,15 +95,17 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
     if request.cancellation.is_cancelled() {
         return Err(CoreError::Cancelled("Stopped by user".into()));
     }
+    let read_only = request.dependencies.tools.is_read_only_worker();
+    let is_worker = request.dependencies.tools.is_worker_workspace() || read_only;
     // ACP plan modes can permit writes and are not Nexa's read-only policy.
-    if request.config.execution_mode == AgentExecutionMode::Plan {
+    if request.config.execution_mode == AgentExecutionMode::Plan && !read_only {
         return Err(error("Nexa Plan mode is unavailable for native ACP agents. Use a direct API agent for a read-only plan."));
     }
     let binding = request
         .external
         .as_mut()
         .ok_or_else(|| error("Select an external-agent profile before starting a turn"))?;
-    if request.dependencies.tools.is_worker_workspace()
+    if is_worker
         && request
             .db
             .verified_acp_models(provider, &binding.launch)?
@@ -113,13 +115,32 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
             "The worker profile changed after its connection check",
         ));
     }
+    // Only scoped host reads cross this boundary. A native adapter can create
+    // scratch files, but its mounted directory contains none of the originals.
+    let scratch = if read_only {
+        Some(
+            tempfile::Builder::new()
+                .prefix("nexa-acp-reader-")
+                .tempdir()?,
+        )
+    } else {
+        None
+    };
+    let sandbox_workspace = scratch
+        .as_ref()
+        .map(|dir| {
+            nexa_core::workspace::Workspace::validate(&[dir.path().to_string_lossy().into_owned()])
+        })
+        .transpose()?;
     binding.launch = binding.launch.resolve(
         &request.db,
-        request.dependencies.tools.workspace(),
+        sandbox_workspace
+            .as_ref()
+            .or_else(|| request.dependencies.tools.workspace()),
         Some(&request.conversation_id),
     )?;
     let binding = binding.clone();
-    if request.dependencies.tools.workspace().is_none() {
+    if !read_only && request.dependencies.tools.workspace().is_none() {
         request.dependencies.tools =
             request
                 .dependencies
@@ -128,7 +149,6 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
                     roots: vec![binding.launch.working_directory.clone()],
                 }));
     }
-    let is_worker = request.dependencies.tools.is_worker_workspace();
     let mut servers = if is_worker {
         Vec::new()
     } else {
@@ -192,7 +212,7 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
                     stage(&request.events, "reusing").await?;
                     connection
                 } else {
-                    connect(request, preset, &binding.launch, servers).await?
+                    connect(request, preset, &binding.launch, servers, is_worker).await?
                 };
                 configure_connection(request, &mut connection).await?;
                 Ok(connection)
@@ -226,11 +246,12 @@ async fn connect(
     preset: &nexa_core::external_agent::ExternalAgentPreset,
     launch: &ExternalAgentLaunch,
     servers: &[nexa_core::mcp::McpServer],
+    is_worker: bool,
 ) -> Result<pool::Connected> {
     stage(&request.events, "starting").await?;
     let cache_root = adapter_cache_root(&request.db);
     let prepare = || async {
-        if request.dependencies.tools.is_worker_workspace() {
+        if is_worker {
             let plan = transport::prepare_plan(preset, launch, cache_root.as_deref()).await?;
             worker::spawn(&plan, launch, cache_root.as_deref())
         } else {
@@ -239,7 +260,7 @@ async fn connect(
     };
     let mut wire = prepare().await?;
     stage(&request.events, "connecting").await?;
-    let session_cwd = if request.dependencies.tools.is_worker_workspace() {
+    let session_cwd = if is_worker {
         worker::session_cwd(&launch.working_directory)?
     } else {
         launch.working_directory.clone()

@@ -130,11 +130,9 @@ pub(super) fn resolve_subagent_route(
                 "Check this ACP profile's connection in Settings before delegation".into(),
             )
         })?;
-        if route.isolation == nexa_core::workspace::worker::WorkerIsolationMode::Inherit
-            || !crate::agent_runtime::acp::worker_sandbox_available(&launch)
-        {
+        if !crate::agent_runtime::acp::worker_sandbox_available(&launch) {
             return Err(CoreError::InvalidInput(
-                "ACP workers require an isolated checkout and an available OS sandbox".into(),
+                "ACP workers require an available OS sandbox".into(),
             ));
         }
         if config

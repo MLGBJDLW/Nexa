@@ -377,7 +377,7 @@ impl Tool for SubagentBatchTool {
                         })
                     });
                     nexa_core::workspace::worker::review::record_judgement(
-                        db,
+                        &db,
                         &candidate.conversation_id,
                         uuid::Uuid::parse_str(&candidate.id)
                             .map_err(|e| CoreError::Internal(e.to_string()))?,

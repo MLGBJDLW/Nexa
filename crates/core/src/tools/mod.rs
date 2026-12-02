@@ -1000,6 +1000,10 @@ impl ToolRegistry {
         registry
     }
 
+    pub fn is_read_only_worker(&self) -> bool {
+        self.read_only_worker
+    }
+
     pub fn is_worker_workspace(&self) -> bool {
         self.worker_workspace
     }
