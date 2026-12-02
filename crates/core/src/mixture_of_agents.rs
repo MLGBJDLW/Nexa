@@ -353,11 +353,13 @@ impl MoaProvider {
         let mut evidence = Vec::new();
         let cadence_matches = match self.preset.fanout {
             MoaFanoutCadence::UserTurn => cached.is_none() || index == 0,
-            MoaFanoutCadence::Milestone => {
+            MoaFanoutCadence::Milestone
+                if cached.is_none() || request.tools.as_ref().is_none_or(Vec::is_empty) =>
+            {
                 evidence = milestone_evidence(&request.messages, self.preset.privacy_filter);
                 !evidence.is_empty()
-                    && (cached.is_none() || request.tools.as_ref().is_none_or(Vec::is_empty))
             }
+            MoaFanoutCadence::Milestone => false,
             MoaFanoutCadence::PerIteration => true,
             MoaFanoutCadence::EveryN { iterations } => {
                 cached.is_none() || index.is_multiple_of(iterations.max(1) as u64)
