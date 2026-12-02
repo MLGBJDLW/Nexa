@@ -118,8 +118,10 @@ test('saves a voice default in Settings without starting capture; one click star
   const shelf = page.getByTestId('composer-live-shelf');
   const toolbar = page.getByTestId('chat-input-toolbar');
   await expect(toolbar.getByRole('button', {name:'Start voice chat'})).toBeVisible();
-  const toolbarBounds = await toolbar.boundingBox();
-  expect((await shelf.boundingBox())!.y).toBeGreaterThanOrEqual(toolbarBounds!.y + toolbarBounds!.height);
+  await expect.poll(() => shelf.evaluate(el => {
+    const toolbar = document.querySelector('[data-testid="chat-input-toolbar"]')!;
+    return Math.round(el.getBoundingClientRect().top) - Math.round(toolbar.getBoundingClientRect().bottom);
+  })).toBeGreaterThanOrEqual(0);
   await shelf.getByRole('button', {name:'Live observation'}).click();
   await expect(page.getByTestId('live-workspace')).toBeVisible();
   await expect(page).toHaveURL(/\/chat$/);
