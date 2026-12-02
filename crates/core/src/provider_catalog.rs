@@ -1749,6 +1749,7 @@ mod tests {
         assert!(ids.contains(&"x-ai/grok-4.6"));
         assert!(ids.contains(&"x-ai/grok-4.5"));
         assert!(ids.contains(&"anthropic/claude-sonnet-5"));
+        assert!(ids.contains(&"z-ai/glm-5.4"));
         assert!(ids.contains(&"z-ai/glm-5.3"));
         assert!(ids.contains(&"z-ai/glm-5.3-flash"));
         assert!(ids.contains(&"z-ai/glm-5.2"));
@@ -1888,7 +1889,14 @@ mod tests {
             .expect("the released GLM-5.3 model should be discoverable");
         assert_eq!(glm53.source, Some(ModelCatalogSource::Official));
         assert_eq!(glm53.status, Some(ModelLifecycleStatus::Active));
-        assert_eq!(glm53.recommended, Some(true));
+        assert_eq!(glm53.recommended, Some(false));
+        let flagship = zhipu.models.first().expect("mainland flagship");
+        assert_eq!(flagship.id, "glm-5.4");
+        assert_eq!(flagship.recommended, Some(true));
+        assert_eq!(
+            model_supports_vision_from_catalog(ProviderType::Zhipu, "glm-5.4"),
+            Some(true)
+        );
         let reasoning = glm53
             .capabilities
             .as_ref()
@@ -1928,7 +1936,7 @@ mod tests {
                 .expect("international Z.ai Model API should have a distinct preset");
         assert_eq!(zhipu_international.id, "zhipu-intl");
         assert_ne!(zhipu_international.id, zhipu.id);
-        for model_id in ["glm-5.3", "glm-5.3-flash"] {
+        for model_id in ["glm-5.4", "glm-5.3", "glm-5.3-flash"] {
             let international_model = zhipu_international
                 .models
                 .iter()

@@ -5736,9 +5736,76 @@
         "maxOutputTokens": 128000
       },
       {
+        "id": "z-ai/glm-5.4",
+        "name": "Z.AI: GLM 5.4",
+        "tagKey": "providers.tagLatest",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "product_ready",
+        "availableToCredential": true,
+        "recommended": false,
+        "regions": [
+          "global"
+        ],
+        "lastVerifiedAt": "2026-12-02",
+        "releaseDate": "2026-12-02",
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 943718,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "effortBudgetExclusive": true,
+            "defaultEffort": "max",
+            "defaultEnabled": true
+          }
+        },
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logit_bias",
+          "logprobs",
+          "max_tokens",
+          "min_p",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "documentationRef": "https://openrouter.ai/z-ai/glm-5.4"
+      },
+      {
         "id": "z-ai/glm-5.3",
         "name": "Z.AI: GLM 5.3",
-        "tagKey": "providers.tagLatest",
         "source": "official",
         "status": "active",
         "access": "public",
@@ -30523,14 +30590,14 @@
     "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
     "requiresApiKey": true,
     "icon": "🔵",
-    "description": "GLM-5.3 flagship and GLM-5.3-Flash multimodal Model APIs, plus GLM-5.2, GLM-5.1, GLM-5, GLM-5V-Turbo, GLM-4.7, GLM-4.6V",
+    "description": "GLM-5.4 multimodal flagship, GLM-5.3 and GLM-5.3-Flash on the mainland Model API",
     "capabilities": {
       "vision": false
     },
     "models": [
       {
-        "id": "glm-5.3",
-        "name": "GLM-5.3",
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
         "tagKey": "providers.tagLatest",
         "source": "official",
         "status": "active",
@@ -30538,6 +30605,52 @@
         "productReadiness": "product_ready",
         "availableToCredential": true,
         "recommended": true,
+        "regions": [
+          "cn-mainland"
+        ],
+        "lastVerifiedAt": "2026-12-02",
+        "releaseDate": "2026-12-02",
+        "inputModalities": [
+          "text",
+          "image",
+          "video",
+          "file"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "capabilities": {
+          "vision": true,
+          "promptCache": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "max",
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "defaultEnabled": true
+          }
+        },
+        "documentationRef": "https://docs.bigmodel.cn/cn/guide/models/glm-5.4"
+      },
+      {
+        "id": "glm-5.3",
+        "name": "GLM-5.3",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "product_ready",
+        "availableToCredential": true,
+        "recommended": false,
         "regions": [
           "cn-mainland"
         ],
@@ -31081,8 +31194,8 @@
     },
     "models": [
       {
-        "id": "glm-5.3",
-        "name": "GLM-5.3",
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
         "tagKey": "providers.tagLatest",
         "source": "official",
         "status": "active",
@@ -31090,6 +31203,52 @@
         "productReadiness": "product_ready",
         "availableToCredential": true,
         "recommended": true,
+        "regions": [
+          "international"
+        ],
+        "lastVerifiedAt": "2026-12-02",
+        "releaseDate": "2026-12-02",
+        "inputModalities": [
+          "text",
+          "image",
+          "video",
+          "file"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "capabilities": {
+          "vision": true,
+          "promptCache": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "max",
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "defaultEnabled": true
+          }
+        },
+        "documentationRef": "https://docs.z.ai/guides/llm/glm-5.4"
+      },
+      {
+        "id": "glm-5.3",
+        "name": "GLM-5.3",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "product_ready",
+        "availableToCredential": true,
+        "recommended": false,
         "regions": [
           "international"
         ],
