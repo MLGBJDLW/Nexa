@@ -427,6 +427,8 @@ export function alibabaWorkspaceRegion(baseUrl: string): string | null {
       ['.cn-hongkong.maas.aliyuncs.com', 'cn-hongkong'],
       ['.cn-beijing.maas.aliyuncs.com', 'cn-beijing'],
       ['.ap-southeast-1.maas.aliyuncs.com', 'ap-southeast-1'],
+      ['.ap-northeast-1.maas.aliyuncs.com', 'ap-northeast-1'],
+      ['.eu-central-1.maas.aliyuncs.com', 'eu-central-1'],
     ]) {
       if (!host.endsWith(suffix)) continue;
       const workspaceId = host.slice(0, -suffix.length);
@@ -444,6 +446,9 @@ export function alibabaWorkspaceRegion(baseUrl: string): string | null {
 export function inferModelCatalogRegion(baseUrl: string | null | undefined): string {
   const value = (baseUrl ?? '').trim().toLowerCase();
   if (!value || value.includes('localhost') || value.includes('127.0.0.1')) return 'local';
+  const workspaceRegion = alibabaWorkspaceRegion(value);
+  if (workspaceRegion) return workspaceRegion;
+  if (value.replace(/\/+$/, '') === 'https://dashscope-us.aliyuncs.com/compatible-mode/v1') return 'us-east-1';
   if (value.includes('dashscope-intl')) return 'ap-southeast-1';
   try {
     const url = new URL(value);

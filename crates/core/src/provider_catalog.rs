@@ -446,6 +446,15 @@ pub(crate) fn alibaba_workspace_region(base_url: &str) -> Option<&'static str> {
     })
 }
 
+pub(crate) fn alibaba_model_catalog_region(base_url: &str) -> Option<&'static str> {
+    match base_url {
+        "https://dashscope.aliyuncs.com/compatible-mode/v1" => Some("cn-beijing"),
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" => Some("ap-southeast-1"),
+        "https://dashscope-us.aliyuncs.com/compatible-mode/v1" => Some("us-east-1"),
+        _ => alibaba_workspace_region(base_url),
+    }
+}
+
 pub fn find_provider_preset(
     provider: &str,
     base_url: Option<&str>,
@@ -827,17 +836,19 @@ fn build_descriptor_snapshot(
         .first()
         .map(|model| model.provider_id.as_str())
         .unwrap_or_else(|| provider.trim());
+    let normalized_base = normalize_base_url(base_url);
     let region = builtin
         .as_ref()
         .and_then(|catalog| catalog.endpoints.iter().find(|item| item.id == endpoint_id))
         .map(|endpoint| endpoint.region.as_str())
+        .or_else(|| alibaba_model_catalog_region(&normalized_base))
         .unwrap_or_else(|| {
-            if normalize_base_url(base_url).contains("dashscope-intl")
-                || normalize_base_url(base_url).contains(".ap-southeast-1.maas.aliyuncs.com")
+            if normalized_base.contains("dashscope-intl")
+                || normalized_base.contains(".ap-southeast-1.maas.aliyuncs.com")
             {
                 "ap-southeast-1"
-            } else if normalize_base_url(base_url).contains("dashscope")
-                || normalize_base_url(base_url).contains(".cn-beijing.maas.aliyuncs.com")
+            } else if normalized_base.contains("dashscope")
+                || normalized_base.contains(".cn-beijing.maas.aliyuncs.com")
             {
                 "cn-beijing"
             } else {
@@ -930,6 +941,9 @@ fn infer_lifecycle(model: &ProviderModelPreset) -> ModelLifecycleStatus {
 
 fn infer_regions(base_url: Option<&str>) -> Vec<String> {
     let base_url = normalize_base_url(base_url);
+    if let Some(region) = alibaba_model_catalog_region(&base_url) {
+        return vec![region.into()];
+    }
     let is_z_ai_international = reqwest::Url::parse(&base_url).ok().is_some_and(|url| {
         url.scheme() == "https" && url.host_str().is_some_and(|host| host == "api.z.ai")
     });

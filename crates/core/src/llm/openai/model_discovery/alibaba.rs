@@ -13,11 +13,7 @@ impl OpenAiProvider {
         }
         let base = self.base_url();
         let mut url = reqwest::Url::parse(base).ok()?;
-        if crate::provider_catalog::alibaba_workspace_region(base).is_none()
-            && url.as_str() != "https://dashscope-us.aliyuncs.com/compatible-mode/v1"
-        {
-            return None;
-        }
+        crate::provider_catalog::alibaba_model_catalog_region(url.as_str())?;
         url.set_path("/api/v1/models");
         Some(url)
     }

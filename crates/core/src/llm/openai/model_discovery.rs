@@ -802,12 +802,17 @@ mod tests {
                 format!("{host}/api/v1/models")
             );
         }
-        account.config.base_url =
-            Some("https://dashscope-us.aliyuncs.com/compatible-mode/v1".into());
-        assert_eq!(
-            account.alibaba_catalog_url().unwrap().as_str(),
-            "https://dashscope-us.aliyuncs.com/api/v1/models"
-        );
+        for host in [
+            "dashscope.aliyuncs.com",
+            "dashscope-intl.aliyuncs.com",
+            "dashscope-us.aliyuncs.com",
+        ] {
+            account.config.base_url = Some(format!("https://{host}/compatible-mode/v1"));
+            assert_eq!(
+                account.alibaba_catalog_url().unwrap().as_str(),
+                format!("https://{host}/api/v1/models")
+            );
+        }
         for base in [
             "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
             "https://custom.example/compatible-mode/v1",
@@ -866,6 +871,9 @@ mod tests {
             .is_empty());
         server.await.unwrap();
         assert_eq!(models.len(), 1);
+        account.config.base_url = Some(
+            "https://workspace-example.ap-northeast-1.maas.aliyuncs.com/compatible-mode/v1".into(),
+        );
         let result = snapshot_from_models(&account, Some(&models), None, None);
         let chat = result
             .descriptors
@@ -875,6 +883,8 @@ mod tests {
         assert!(chat.capabilities.vision && chat.capabilities.tool_calling);
         assert!(chat.capabilities.reasoning.is_some());
         assert_eq!(chat.limits.context_tokens, Some(128000));
+        assert_eq!(chat.regions, ["ap-northeast-1"]);
+        assert_eq!(result.models[0].regions, ["ap-northeast-1"]);
     }
 
     #[test]
