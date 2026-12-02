@@ -2,6 +2,8 @@
 
 mod delegation;
 mod gpt_live;
+mod host;
+pub use host::{forward_live_events, summarize_live_record, terminal_live_event};
 mod incremental;
 mod native;
 mod preference;
