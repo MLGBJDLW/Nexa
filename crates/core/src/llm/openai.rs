@@ -74,6 +74,12 @@ struct OaiRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking_budget: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_budget: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parse_reasoning: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_reasoning: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     preserve_thinking: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     clear_thinking: Option<bool>,
@@ -121,6 +127,14 @@ fn uses_gateway_reasoning(profile_id: &str) -> bool {
         profile_id,
         "openrouter-normalized-reasoning-v1" | "vercel-glm54-reasoning-v1"
     )
+}
+
+fn uses_gateway_replay_details(profile_id: &str) -> bool {
+    uses_gateway_reasoning(profile_id)
+        || matches!(
+            profile_id,
+            "zenmux-glm54-chat-v1" | "openrouter-retained-history-v1"
+        )
 }
 
 fn gateway_reasoning(
@@ -622,7 +636,10 @@ fn is_alibaba_hosted_qwen(model: &str, provider_type: Option<&ProviderType>) -> 
 fn uses_native_glm_wire_format(reasoning_profile_id: &str) -> bool {
     matches!(
         reasoning_profile_id,
-        "zhipu-glm54-model-api-v1" | "zhipu-glm53-model-api-v1" | "alibaba-zhipu-glm53-v1"
+        "zhipu-glm54-model-api-v1"
+            | "zhipu-glm53-model-api-v1"
+            | "alibaba-zhipu-glm53-v1"
+            | "alibaba-zhipu-glm54-v1"
     )
 }
 
@@ -1079,11 +1096,35 @@ fn build_request_body_with_config(
     let native_glm_contract = uses_native_glm_wire_format(&reasoning_profile.id);
     let openrouter_glm53_contract =
         is_openrouter_glm53_profile(&reasoning_profile.id, &request.model);
+    let openrouter_glm = reasoning_profile.id == "openrouter-normalized-reasoning-v1";
+    let openrouter_glm_alias_no_parallel = openrouter_glm
+        && request
+            .model
+            .trim()
+            .eq_ignore_ascii_case("~z-ai/glm-latest")
+        && crate::provider_catalog::find_provider_preset(
+            "openrouter",
+            config.and_then(|cfg| cfg.base_url.as_deref()),
+        )
+        .and_then(|preset| {
+            preset
+                .models
+                .iter()
+                .find(|row| row.id == "~z-ai/glm-latest")
+        })
+        .and_then(|row| row.supported_parameters.as_ref())
+        .is_some_and(|params| !params.iter().any(|field| field == "parallel_tool_calls"));
     let gateway_glm54 = matches!(
         reasoning_profile.id.as_str(),
-        "vercel-glm54-reasoning-v1" | "qiniu-glm54-chat-v1"
-    ) || (reasoning_profile.id == "openrouter-normalized-reasoning-v1"
-        && request.model.trim().eq_ignore_ascii_case("z-ai/glm-5.4"));
+        "vercel-glm54-reasoning-v1"
+            | "qiniu-glm54-chat-v1"
+            | "baseten-glm54-chat-v1"
+            | "verda-glm54-chat-v1"
+            | "tencent-glm54-chat-v1"
+            | "ark-plan-glm54-chat-v1"
+    ) || (openrouter_glm
+        && request.model.trim().eq_ignore_ascii_case("z-ai/glm-5.4"))
+        || openrouter_glm_alias_no_parallel;
     let ling31_contract = reasoning_profile.id == "alibaba-ling31-flash-v1";
     let supports_parallel_tool_calls = !native_glm_contract
         && !openrouter_glm53_contract
@@ -1141,9 +1182,7 @@ fn build_request_body_with_config(
                         }
                         super::provider_turn::ProviderReplayPayload::OpenRouterReasoningDetails(
                             details,
-                        ) if uses_gateway_reasoning(&reasoning_profile.id)
-                            || reasoning_profile.id == "openrouter-retained-history-v1" =>
-                        {
+                        ) if uses_gateway_replay_details(&reasoning_profile.id) => {
                             wire.reasoning_content = None;
                             wire.reasoning_details = Some(serde_json::Value::Array(details.clone()))
                         }
@@ -1151,7 +1190,10 @@ fn build_request_body_with_config(
                     }
                 }
             }
-            if reasoning_profile.id == "vercel-glm54-reasoning-v1" {
+            if matches!(
+                reasoning_profile.id.as_str(),
+                "vercel-glm54-reasoning-v1" | "zenmux-glm54-chat-v1"
+            ) {
                 wire.reasoning = wire.reasoning_content.take();
             }
             wire
@@ -1201,8 +1243,10 @@ fn build_request_body_with_config(
                 requested_reasoning_mode.map(|enabled| OaiThinking {
                     thinking_type: if enabled { "enabled" } else { "disabled" }.to_string(),
                     keep: None,
-                    clear_thinking: (reasoning_profile.id == "zhipu-glm54-model-api-v1"
-                        || (native_glm_contract && replays_reasoning_history))
+                    clear_thinking: (matches!(
+                        reasoning_profile.id.as_str(),
+                        "zhipu-glm54-model-api-v1" | "alibaba-zhipu-glm54-v1"
+                    ) || (native_glm_contract && replays_reasoning_history))
                         .then_some(false),
                 })
             }
@@ -1231,6 +1275,11 @@ fn build_request_body_with_config(
         thinking_budget: (reasoning_profile.budget_field == ReasoningBudgetField::ThinkingBudget)
             .then_some(wire_budget)
             .flatten(),
+        reasoning_budget: (reasoning_profile.budget_field == ReasoningBudgetField::ReasoningBudget)
+            .then_some(wire_budget)
+            .flatten(),
+        parse_reasoning: (reasoning_profile.id == "friendli-glm54-chat-v1").then_some(true),
+        include_reasoning: (reasoning_profile.id == "friendli-glm54-chat-v1").then_some(true),
         preserve_thinking: (reasoning_profile.send_preserve_thinking
             && requested_reasoning_mode != Some(false))
         .then_some(true),
@@ -3570,7 +3619,10 @@ impl LlmProvider for OpenAiProvider {
                 verified_model,
             )));
         }
-        if self.uses_native_openai_catalog() || self.uses_live_capability_catalog() {
+        if self.uses_native_openai_catalog()
+            || self.uses_live_capability_catalog()
+            || self.alibaba_catalog_url().is_some()
+        {
             return Ok(Some(self.cached_catalog_snapshot(verified_model).await));
         }
         Ok(None)
@@ -3782,17 +3834,17 @@ impl LlmProvider for OpenAiProvider {
             &request.model,
         );
         let gateway_details = (self.config.provider_type == ProviderType::OpenRouter
-            || profile.id == "vercel-glm54-reasoning-v1")
-            .then(|| {
-                choice
-                    .message
-                    .reasoning_details
-                    .as_ref()
-                    .and_then(serde_json::Value::as_array)
-                    .cloned()
-            })
-            .flatten()
-            .filter(|details| !details.is_empty());
+            || uses_gateway_replay_details(&profile.id))
+        .then(|| {
+            choice
+                .message
+                .reasoning_details
+                .as_ref()
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+        })
+        .flatten()
+        .filter(|details| !details.is_empty());
         let ark_replay = (profile.reasoning_history_encoding
             == ReasoningHistoryEncoding::ArkEncryptedContent)
             .then(|| choice.message.encrypted_content.clone())
@@ -4027,7 +4079,7 @@ impl LlmProvider for OpenAiProvider {
                 text: String::new(),
             }
         } else if self.config.provider_type == ProviderType::OpenRouter
-            || profile.id == "vercel-glm54-reasoning-v1"
+            || uses_gateway_replay_details(&profile.id)
         {
             SseReplayCapture::OpenRouter(Vec::new())
         } else if profile.reasoning_history_encoding
@@ -8741,6 +8793,16 @@ data: [DONE]
 
         for (provider, model, endpoint) in [
             (
+                ProviderType::AlibabaModelStudio,
+                "ZHIPU/GLM-5.4",
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                ProviderType::AlibabaModelStudio,
+                "ZHIPU/GLM-5.4",
+                "https://workspace123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
                 ProviderType::Zhipu,
                 "glm-5.4",
                 "https://open.bigmodel.cn/api/paas/v4",
@@ -8799,6 +8861,7 @@ data: [DONE]
         let openrouter = (ProviderType::OpenRouter, "https://openrouter.ai/api/v1");
         for ((provider, url), model, supports_stop) in [
             (openrouter, "z-ai/glm-5.4", true),
+            (openrouter, "~z-ai/glm-latest", true),
             (openrouter, "z-ai/glm-5.3", false),
             (openrouter, "z-ai/glm-5.3-flash", false),
             (
@@ -9021,6 +9084,143 @@ data: [DONE]
     }
 
     #[test]
+    fn glm54_hosted_gateways_keep_their_own_controls_and_continuation() {
+        use super::super::provider_turn::{ProviderTurnEnvelope, RouteSnapshot};
+        for (endpoint, model, id) in [
+            (
+                "https://inference.baseten.co/v1",
+                "zai-org/GLM-5.4",
+                "baseten",
+            ),
+            ("https://inference.verda.com/v1", "glm-5-4", "verda"),
+            (
+                "https://api.friendli.ai/serverless/v1",
+                "zai-org/GLM-5.4",
+                "friendli",
+            ),
+            ("https://zenmux.ai/api/v1", "z-ai/glm-5.4", "zenmux"),
+            (
+                "https://tokenhub.tencentmaas.com/v1",
+                "glm-5.4",
+                "tencent-tokenhub-cn",
+            ),
+            (
+                "https://tokenhub-intl.tencentmaas.com/v1",
+                "glm-5.4",
+                "tencent-tokenhub-cn-sg",
+            ),
+            (
+                "https://tokenhub-intl.tencentcloudmaas.com/v1",
+                "glm-5.4",
+                "tencent-tokenhub-intl",
+            ),
+            (
+                "https://tokenhub.tencentmaas.com/plan/v3",
+                "glm-5.4",
+                "tencent-token-plan-cn",
+            ),
+            (
+                "https://tokenhub-intl.tencentcloudmaas.com/plan/v3",
+                "glm-5.4",
+                "tencent-token-plan-intl",
+            ),
+            (
+                "https://ark.cn-beijing.volces.com/api/coding/v3",
+                "glm-5.4",
+                "ark-coding-plan",
+            ),
+            (
+                "https://ark.cn-beijing.volces.com/api/plan/v3",
+                "glm-5.4",
+                "ark-agent-plan",
+            ),
+        ] {
+            let provider = ProviderType::OpenAi;
+            let contract = resolve_model_contract(
+                provider,
+                Some(endpoint),
+                ReasoningApiStyle::OpenAiChatCompletions,
+                model,
+            );
+            let config = endpoint_config(provider, endpoint);
+            let call = ToolCallRequest {
+                id: "id-1".into(),
+                name: "lookup".into(),
+                arguments: "{}".into(),
+                thought_signature: None,
+            };
+            let mut request = endpoint_reasoning_request(model);
+            request.provider_type = Some(provider);
+            request.tools = Some(vec![ToolDefinition {
+                name: "lookup".into(),
+                description: "Lookup".into(),
+                parameters: serde_json::json!({"type":"object"}),
+            }]);
+            let mut assistant = Message::text(Role::Assistant, "");
+            assistant.reasoning_content = Some("Inspect record".into());
+            assistant.tool_calls = Some(vec![call.clone()]);
+            let mut tool = Message::text(Role::Tool, "record");
+            tool.name = Some(call.id.clone());
+            request.messages.extend([assistant, tool]);
+            let encode = |r: &CompletionRequest| {
+                serde_json::to_value(build_request_body_with_config(r, true, Some(&config)))
+                    .unwrap()
+            };
+            let default = encode(&request);
+            assert_eq!(contract.reasoning.key.endpoint_id, id, "{endpoint}");
+            assert_eq!(default["messages"][2]["tool_call_id"], "id-1", "{id}");
+            assert!(
+                default["thinking"].is_null() && default["tool_stream"].is_null(),
+                "{id}"
+            );
+            assert_eq!(
+                default["parallel_tool_calls"].as_bool(),
+                matches!(id, "friendli" | "zenmux").then_some(true),
+                "{id}"
+            );
+            assert_eq!(
+                default["reasoning_effort"].as_str(),
+                (id == "baseten").then_some("high"),
+                "{id}"
+            );
+            if id == "verda" || id == "friendli" || id.starts_with("tencent-") {
+                assert_eq!(
+                    default["messages"][1]["reasoning_content"], "Inspect record",
+                    "{id}"
+                );
+            }
+            if id == "friendli" {
+                assert_eq!(default["parse_reasoning"], true);
+                request.thinking_budget = Some(2_000_000);
+                assert_eq!(encode(&request)["reasoning_budget"], 1_048_576);
+            }
+            if id == "baseten" {
+                request.reasoning_effort = Some(ReasoningEffort::Max);
+                assert_eq!(encode(&request)["reasoning_effort"], "max");
+            }
+            let envelope = ProviderTurnEnvelope::capture(
+                "turn",
+                "sample",
+                RouteSnapshot::from_profile(&contract.reasoning),
+                "",
+                None,
+                Some("Inspect record"),
+                vec![call],
+                true,
+            );
+            assert!(envelope.authorizes_tool_dispatch(), "{id}");
+            let changed = format!("{endpoint}/custom");
+            let unknown = resolve_model_contract(
+                provider,
+                Some(&changed),
+                ReasoningApiStyle::OpenAiChatCompletions,
+                model,
+            );
+            assert_ne!(unknown.reasoning.id, contract.reasoning.id, "{changed}");
+        }
+    }
+
+    #[test]
     fn glm_wire_extras_do_not_leak_to_edited_untrusted_endpoints() {
         let request_for = |provider_type: ProviderType, model: &str| CompletionRequest {
             model: model.to_string(),
@@ -9204,6 +9404,11 @@ data: [DONE]
             (openrouter, "google/gemini-4-hydrogen"),
             (openrouter, "google/gemini-4-argon"),
             (openrouter, "z-ai/glm-5.4"),
+            (openrouter, "~z-ai/glm-latest"),
+            (
+                (ProviderType::OpenAi, "https://zenmux.ai/api/v1"),
+                "z-ai/glm-5.4",
+            ),
             (
                 (ProviderType::OpenAi, "https://ai-gateway.vercel.sh/v1"),
                 "zai/glm-5.4",
