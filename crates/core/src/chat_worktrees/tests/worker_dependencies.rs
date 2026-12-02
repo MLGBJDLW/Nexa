@@ -1,6 +1,9 @@
 use super::fixture;
 use crate::workspace::worker::{decide, preview, WorkerIsolationLease, WorkerIsolationMode};
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
 
 fn checkout(lease: &WorkerIsolationLease) -> PathBuf {
@@ -170,4 +173,93 @@ async fn dependent_shard_rejects_conflicting_and_discarded_prerequisites() {
         WorkerIsolationLease::prepare_with_dependencies(&db, mode, &workspace, &[], &chat, &[id])
             .await;
     assert!(discarded.err().unwrap().to_string().contains("discarded"));
+}
+
+#[tokio::test]
+async fn installed_node_modules_are_private_and_never_enter_candidate_patches() {
+    use crate::workspace::worker::{preview, WorkerIsolationLease, WorkerIsolationMode};
+    let (dir, db, conversation, _, source) = fixture().await;
+    let workspace = db.conversation_workspace(&conversation).unwrap().unwrap();
+    let mode = WorkerIsolationMode::GitWorktree;
+    let plain = WorkerIsolationLease::prepare(&db, mode, &workspace, &[])
+        .await
+        .unwrap();
+    assert!(!Path::new(&plain.workspace().unwrap().roots[0])
+        .join("node_modules")
+        .exists());
+    drop(plain);
+    // An installation excluded only in the source's private Git configuration.
+    std::fs::write(source.join(".git/info/exclude"), "node_modules/\n").unwrap();
+    let app = source.join("packages/app");
+    let modules = source.join("node_modules");
+    let store = modules.join(".pnpm/calculator/node_modules/calculator");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::create_dir_all(app.join("node_modules/local-helper")).unwrap();
+    std::fs::write(source.join("package.json"), "{}").unwrap();
+    std::fs::write(app.join("package.json"), "{}").unwrap();
+    std::fs::write(store.join("index.js"), "module.exports=20").unwrap();
+    std::fs::write(
+        app.join("node_modules/local-helper/index.js"),
+        "module.exports=3",
+    )
+    .unwrap();
+    let external = dir.path().join("unrelated-package");
+    std::fs::create_dir(&external).unwrap();
+    fn directory_link(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        junction::create(target, link).unwrap();
+    }
+    directory_link(&store, &modules.join("calculator"));
+    directory_link(&external, &modules.join("external"));
+    let lease = WorkerIsolationLease::prepare(&db, mode, &workspace, &[])
+        .await
+        .unwrap();
+    let checkout = PathBuf::from(&lease.workspace().unwrap().roots[0]);
+    assert!(!checkout.join("node_modules/external").exists());
+    assert!(
+        std::fs::canonicalize(checkout.join("node_modules/calculator"))
+            .unwrap()
+            .starts_with(std::fs::canonicalize(&checkout).unwrap())
+    );
+    assert!(checkout
+        .join("packages/app/node_modules/local-helper/index.js")
+        .is_file());
+    if let Ok(result) = std::process::Command::new("node")
+        .current_dir(checkout.join("packages/app"))
+        .args(["-p", "require('calculator') + require('local-helper')"])
+        .output()
+    {
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(String::from_utf8(result.stdout).unwrap().trim(), "23");
+    }
+    std::fs::write(
+        checkout.join("node_modules/calculator/index.js"),
+        "module.exports=21",
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(store.join("index.js")).unwrap(),
+        "module.exports=20"
+    );
+    std::fs::write(checkout.join("same.txt"), "updated source\n").unwrap();
+    let candidate = lease
+        .finish(&db, &conversation, "node check", &[], None)
+        .await
+        .unwrap()
+        .unwrap();
+    let diff = preview(
+        &db,
+        &conversation,
+        uuid::Uuid::parse_str(&candidate.id).unwrap(),
+    )
+    .unwrap()
+    .text;
+    assert!(diff.contains("updated source"));
+    assert!(!diff.contains("node_modules"));
 }

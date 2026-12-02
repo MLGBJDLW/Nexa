@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use tempfile::TempDir;
 mod dependencies;
 mod documents;
+mod node_modules;
 pub mod paired;
 pub mod review;
 
@@ -168,7 +169,8 @@ pub struct WorkerIsolationLease {
     mode: WorkerIsolationMode,
     source: PathBuf,
     _owner: std::fs::File,
-    admin: TempDir,
+    admin: std::sync::Arc<TempDir>,
+    installed_modules: Vec<String>,
     work: PathBuf,
     baseline: String,
     prerequisite_ids: Vec<uuid::Uuid>,
@@ -217,7 +219,8 @@ impl WorkerIsolationLease {
             _owner: owner,
             mode,
             source,
-            admin,
+            admin: std::sync::Arc::new(admin),
+            installed_modules: Vec::new(),
             work,
             baseline: String::new(),
             prerequisite_ids: Vec::new(),
@@ -259,6 +262,7 @@ impl WorkerIsolationLease {
                 lease
                     .command(&["read-tree", "--reset", "-u", &lease.baseline])
                     .await?;
+                lease.installed_modules = node_modules::provision(&lease).await?;
             }
             WorkerIsolationMode::ArtifactStaging => {
                 git(
@@ -355,7 +359,14 @@ impl WorkerIsolationLease {
             .prefix(".preparing-")
             .tempdir_in(&base)?;
         let patch = preparing.path().join("candidate.patch");
-        self.command(&["add", "--all", "--", "."]).await?;
+        let exclude = self
+            .installed_modules
+            .iter()
+            .map(|path| format!(":(exclude,literal){path}"))
+            .collect::<Vec<_>>();
+        let mut add = vec!["add", "--all", "--", "."];
+        add.extend(exclude.iter().map(String::as_str));
+        self.command(&add).await?;
         let summary = self
             .command(&["diff", "--cached", "--stat", &self.baseline, "--"])
             .await?;
