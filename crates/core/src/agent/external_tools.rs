@@ -315,9 +315,13 @@ return count"#;
         let (fixture, _, _events) = session(8);
         let mut input = fixture.input;
         input.runtime_provider = "live".into();
-        input.user_prompt = "Edit note.txt in this workspace".into();
+        input.user_prompt =
+            "Edit note.txt and check the working directory in this workspace".into();
+        let mut settings = input.db.load_app_config().unwrap();
+        settings.shell_access_mode = crate::app_settings::ShellAccessMode::Open;
+        input.db.save_app_config(&settings).unwrap();
         input.tools = crate::tools::default_tool_registry()
-            .filtered(&["edit_file".into()])
+            .filtered(&["edit_file".into(), "run_shell".into()])
             .with_workspace_files_only(
                 crate::workspace::Workspace::validate(&[directory.path().to_str().unwrap().into()])
                     .unwrap(),
@@ -327,7 +331,10 @@ return count"#;
         let prompts = Arc::new(AtomicUsize::new(0));
         let count = prompts.clone();
         input.approval = Arc::new(move |request| {
-            assert_eq!(request.tool_name, "edit_file");
+            assert!(matches!(
+                request.tool_name.as_str(),
+                "edit_file" | "run_shell"
+            ));
             let first = count.fetch_add(1, Ordering::SeqCst) == 0;
             Box::pin(async move {
                 if first {
@@ -365,6 +372,22 @@ return count"#;
         );
         assert_eq!(std::fs::read_to_string(&unrelated).unwrap(), "before");
         assert!(prompts.load(Ordering::SeqCst) >= 2);
+        for (id, cwd, denied) in [
+            ("shell-inside", directory.path(), false),
+            ("shell-outside", outside.path(), true),
+        ] {
+            let response = host
+                .execute(ToolCallRequest {
+                    id: id.into(),
+                    name: "run_shell".into(),
+                    arguments: serde_json::json!({"program":"pwd","cwd":cwd}).to_string(),
+                    thought_signature: None,
+                })
+                .await
+                .unwrap()
+                .result;
+            assert_eq!(response.is_error, denied, "{}", response.content);
+        }
     }
 
     #[tokio::test]

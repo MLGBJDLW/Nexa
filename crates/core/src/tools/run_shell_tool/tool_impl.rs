@@ -2384,6 +2384,9 @@ impl Tool for RunShellTool {
             .and_then(|registry| registry.workspace()?.cwd())
             .map(PathBuf::from);
         let workspace = context.workspace.cloned();
+        let workspace_cwd_required = context
+            .tool_registry
+            .is_some_and(|registry| registry.has_strict_workspace());
         let mut file_policy = crate::tools::file_access_policy_for_context(&context)?;
         if workspace.is_none() && !context.source_scope.is_empty() {
             file_policy
@@ -2533,7 +2536,7 @@ impl Tool for RunShellTool {
                         .to_string(),
                 );
             }
-            if shell_access_mode.is_restricted() {
+            if shell_access_mode.is_restricted() || workspace_cwd_required {
                 if sources.is_empty() {
                     return Err("No sources registered. Add a source directory first.".to_string());
                 }
