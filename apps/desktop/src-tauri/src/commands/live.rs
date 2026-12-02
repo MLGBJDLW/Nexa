@@ -294,21 +294,24 @@ fn connection(config: &DbAgentConfig) -> LiveConnection {
 pub async fn connections(app: &AppHandle) -> Result<Vec<LiveConnection>, String> {
     app.state::<AppState>()
         .db_executor
-        .read(|db| {
-            let mut configs = db.list_agent_configs()?;
-            configs.extend(db.dedicated_voice_connections()?);
-            Ok(configs
-                .iter()
-                .filter(|config| {
-                    crate::agent_runtime::AgentRuntimeKind::from_provider(&config.provider)
-                        .is_none()
-                })
-                .map(connection)
-                .collect())
-        })
+        .read(saved_connections)
         .await
         .map(|r| r.value)
         .map_err(|e| e.to_string())
+}
+
+fn saved_connections(
+    db: &nexa_core::db::Database,
+) -> Result<Vec<LiveConnection>, nexa_core::error::CoreError> {
+    let mut configs = db.list_agent_configs()?;
+    configs.extend(db.dedicated_voice_connections()?);
+    Ok(configs
+        .iter()
+        .filter(|config| {
+            crate::agent_runtime::AgentRuntimeKind::from_provider(&config.provider).is_none()
+        })
+        .map(connection)
+        .collect())
 }
 
 async fn config(app: &AppHandle, id: &str) -> Result<DbAgentConfig, String> {
@@ -359,7 +362,13 @@ pub async fn start(
         let remote = owner != "desktop";
         app.state::<AppState>()
             .db_executor
-            .write(move |db| db.bind_duplex_chat(&id, remote))
+            .read(move |db| {
+                if remote {
+                    db.require_remote_conversation(&id)
+                } else {
+                    db.get_conversation(&id).map(|_| ())
+                }
+            })
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -404,13 +413,13 @@ pub async fn start(
         if protocol.is_voice_only(model) && input.images {
             return Err("The selected voice model does not support camera or screen input".into());
         }
-        if input.chat_tools
+        if input.voice_conversation
             && !available
                 .duplex_models
                 .get(&protocol)
                 .is_some_and(|models| models.contains(&model))
         {
-            return Err("Choose a duplex model with support for chat tools".into());
+            return Err("Choose an available duplex model for this connection".into());
         }
         LiveRoute::Native(NativeLiveConfig {
             protocol,
@@ -505,6 +514,14 @@ pub async fn start(
         id: id.clone(),
         armed: true,
     };
+    if let Some(conversation) = input.conversation_id.clone() {
+        let remote = owner != "desktop";
+        app.state::<AppState>()
+            .db_executor
+            .write(move |db| db.bind_duplex_chat(&conversation, remote))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     if input.protocol.is_none() && input.microphone {
         let manager = live.manager.clone();
         let live_id = id.clone();
@@ -941,6 +958,9 @@ pub async fn load_live_record_cmd(
         .map(|r| r.value)
         .map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod paired_tests;
 
 #[cfg(test)]
 mod tests {
