@@ -9,7 +9,7 @@ import threading
 import uuid
 
 MAX_BODY = 8 * 1024 * 1024
-token = sys.stdin.buffer.readline(256).strip().decode("ascii")
+token = sys.stdin.buffer.readline(256).strip()
 if not token:
     sys.exit(1)
 pending = {}
@@ -39,16 +39,19 @@ class Relay(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path != "/mcp" or "Origin" in self.headers or not hmac.compare_digest(
-            self.headers.get("Authorization", ""), "Bearer " + token
+            self.headers.get("Authorization", "").encode("latin-1"), b"Bearer " + token
         ):
             self.send_error(403)
             return
         try:
             size = int(self.headers["Content-Length"])
-            if not 0 < size <= MAX_BODY:
+            if size > MAX_BODY:
+                self.send_error(413)
+                return
+            if size < 1:
                 raise ValueError()
             message = json.loads(self.rfile.read(size))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             self.send_error(400)
             return
         key = uuid.uuid4().hex
@@ -56,10 +59,20 @@ class Relay(http.server.BaseHTTPRequestHandler):
         with lock:
             pending[key] = answer
         try:
+            try:
+                encoded = json.dumps(message, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+            except (ValueError, RecursionError):
+                self.send_error(400)
+                return
+            frame = key.encode("ascii") + b" " + encoded
+            if len(frame) + 1 > MAX_BODY + 1024:
+                self.send_error(413)
+                return
             with output:
-                print(json.dumps({"id": key, "message": message}, separators=(",", ":")), flush=True)
+                sys.stdout.buffer.write(frame + b"\n")
+                sys.stdout.buffer.flush()
             response = answer.get()
-            body = json.dumps(response["body"], separators=(",", ":")).encode() if response["body"] is not None else b""
+            body = json.dumps(response["body"], separators=(",", ":"), ensure_ascii=False).encode("utf-8") if response["body"] is not None else b""
             self.send_response(response["status"])
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))

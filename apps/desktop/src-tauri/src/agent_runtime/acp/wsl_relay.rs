@@ -96,21 +96,23 @@ impl WslRelay {
                     _ = state.cancellation.cancelled() => break,
                     received = frame(&mut reader, &mut buffer), if pending.len() < 16 => {
                         if !matches!(received, Ok(n) if n > 0) || !buffer.ends_with(b"\n") {break;}
-                        let Ok(envelope) = serde_json::from_slice::<Value>(&buffer) else {break;};
+                        let Some((key, body)) = buffer.split_at_checked(32) else {break;};
+                        if !key.iter().all(u8::is_ascii_hexdigit) || body.first() != Some(&b' ') {break;}
+                        let key = String::from_utf8_lossy(key).into_owned();
+                        let request = serde_json::from_slice::<Value>(&body[1..]);
                         buffer.clear();
-                        let (Some(key),Some(request))=(envelope["id"].as_str(),envelope.get("message")) else { break; };
-                        if key.len()!=32 {break;}
-                        let (key,request,state,headers)=(key.to_owned(),request.clone(),state.clone(),headers.clone());
-                        pending.push(tokio::spawn(async move {
+                        let state = state.clone();
+                        let headers = headers.clone();
+                        pending.push(async move {
+                            let Ok(request) = request else {return json!({"id":key,"status":400,"body":null});};
                             let reply = handle(State(state), headers, Json(request)).await;
                             let status = reply.status().as_u16();
                             let body = axum::body::to_bytes(reply.into_body(),usize::MAX).await.ok()
                                 .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok());
                             json!({"id":key,"status":status,"body":body})
-                        }));
+                        });
                     }
-                    Some(result) = pending.next(), if !pending.is_empty() => {
-                        let Ok(reply) = result else { break; };
+                    Some(reply) = pending.next(), if !pending.is_empty() => {
                         let mut bytes = reply.to_string().into_bytes();
                         bytes.push(b'\n');
                         if input.write_all(&bytes).await.is_err() {break;}
