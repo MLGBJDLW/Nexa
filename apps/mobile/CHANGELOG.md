@@ -2,10 +2,10 @@
 
 ## [0.6.5](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.4...nexa-mobile-v0.6.5) (2026-12-02)
 
+### Fixes
 
-### Bug Fixes
-
-* **mobile:** align paired voice instructions with one-tap calls ([#634](https://github.com/MLGBJDLW/Nexa/issues/634)) ([ca26fb6](https://github.com/MLGBJDLW/Nexa/commit/ca26fb6a1a4a8ae6e572dbff1ea9277c5962f047))
+- Save a voice model in Nexa Desktop 0.22.6, then tap **Start voice chat** in a paired **Computer chat** on Android. Changes to the desktop voice model take effect on the next call.
+- Tap **Mute microphone** to keep listening, or use the red **End voice chat** button to hang up. The phone confirms that the microphone is off and offers **Start voice chat again** in the same conversation. [Voice controls](https://github.com/MLGBJDLW/Nexa/pull/632) · [Android guide](https://github.com/MLGBJDLW/Nexa/pull/634)
 
 ## [0.6.4](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.3...nexa-mobile-v0.6.4) (2026-12-01)
 
