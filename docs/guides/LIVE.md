@@ -72,8 +72,9 @@ With a function-capable voice model, the host can search linked knowledge
 sources, retrieve cited evidence, inspect indexed document metadata and list or
 read files inside the bound workspace. The local Android app uses its own
 workspace. On desktop and paired phones, spoken requests can also edit or create
-workspace files, search the web, use memory, inspect the conversation's terminal,
-and use the desktop controls available on that host. The current chat's Plan
+workspace files, run a command in the selected project, search the web, use
+memory, inspect the conversation's terminal, and operate supported desktop
+controls. The current chat's Plan
 mode, tool permissions and Attention Inbox govern these calls. A desktop
 observation can return textual UI state. Share a screen or camera when the
 voice model needs live pixels.
