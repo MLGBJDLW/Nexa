@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, Mutex as AsyncMutex};
 const DIRECT: &[&str] = &[
     "create_file",
     "edit_file",
-    "workspace_rules",
+    "run_shell",
     "manage_user_memory",
     "web_search",
     "computer_observe",
@@ -168,6 +168,9 @@ impl VoiceDirect {
             .value;
         if !tools.contains(name) {
             return Err("This tool is disabled on the host".into());
+        }
+        if name == "run_shell" && workspace.roots.is_empty() {
+            return Err("Choose a project workspace before running a voice shell command.".into());
         }
         let allowed_tools = tools.tool_names();
         let mut current = self.current.lock().await;
