@@ -405,6 +405,12 @@ Stdio is supported by ACP; HTTP/SSE requires the agent's advertised capability.
 Selected connector environment variables/headers are passed to the native agent,
 which owns execution and permissions. Built-in Nexa connectors are not forwarded.
 
+On Windows, an isolated ACP worker uses the configured WSL distribution's
+Bubblewrap and `/usr/bin/python3`. Nexa starts an authenticated loopback
+endpoint in that distribution and forwards MCP requests over a private process
+pipe. HTTP-capable adapters use this endpoint directly. Stdio-only adapters
+use a helper inside the checkout sandbox. Ending the turn closes the endpoint.
+
 The agent’s own ACP tools execute in the external process with its native configuration and
 permission policy. Nexa projects `tool_call` reports with `providerExecuted` and
 does not run them again. ACP permission requests use Nexa's approval UI, bind to

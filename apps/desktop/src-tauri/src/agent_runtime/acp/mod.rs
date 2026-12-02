@@ -160,14 +160,14 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
     } else {
         request.dependencies.tools.definitions()
     };
-    let bridge = if definitions.is_empty() {
+    let mut bridge = if definitions.is_empty() {
         None
     } else {
         Some(host_tools::Bridge::start(definitions, request.cancellation.clone()).await?)
     };
-    if let Some(bridge) = &bridge {
+    if let Some(bridge) = &mut bridge {
         servers.push(if is_worker {
-            bridge.isolated_server()?
+            bridge.isolated_server().await?
         } else {
             bridge.server()?
         });
