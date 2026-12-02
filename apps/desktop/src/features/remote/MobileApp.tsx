@@ -193,6 +193,9 @@ export function MobileApp() {
                   client.close();
                   localStorage.removeItem(STORE);
                   setPaired(null);
+                  setTab('chat');
+                  setDraft('');
+                  setSettings(false);
                   setError('');
                 }}
               >
@@ -265,7 +268,7 @@ export function MobileApp() {
             {t('remote.pairAuthority')}
           </p>
         </main>
-      ) : (
+      ) : connection.phase === 'revoked' ? null : (
         <>
           <nav
             className="mx-auto flex w-full max-w-3xl flex-wrap gap-2 px-4 pt-4"

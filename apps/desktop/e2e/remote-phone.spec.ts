@@ -1448,6 +1448,8 @@ test("revoking the phone releases capture and exposes the pairing recovery actio
       ),
     )
     .toBe(true);
+  await expect(page.getByRole('dialog', { name: 'Live observation' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Start Live', exact: true })).toHaveCount(0);
   await page
     .getByRole("button", { name: "Access revoked", exact: true })
     .click();
