@@ -107,7 +107,7 @@ impl VoiceDirect {
         )));
         let names = DIRECT.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
         let tools = assembler
-            .assemble_available_tool_registry(tools.filtered(&names))
+            .assemble_available_tool_registry(tools.filtered_for_execution(&names))
             .tools;
         Ok(Self {
             tools: if mode.is_plan() {
