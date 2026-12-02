@@ -1027,20 +1027,21 @@ impl WorkflowIr {
                 .and_then(serde_json::Value::as_array)
             {
                 self.project_verification_pending_mutation = false;
-                for gate in &mut self.verification_gates {
-                    let name = match gate.kind {
-                        VerificationGateKind::Tests => "tests",
-                        VerificationGateKind::Lint => "lint",
-                        VerificationGateKind::Typecheck => "typecheck",
-                        VerificationGateKind::Build => "build",
+                for check in checks.iter().filter_map(serde_json::Value::as_str) {
+                    let kind = match check {
+                        "tests" => VerificationGateKind::Tests,
+                        "lint" => VerificationGateKind::Lint,
+                        "typecheck" => VerificationGateKind::Typecheck,
+                        "build" => VerificationGateKind::Build,
                         _ => continue,
                     };
-                    if checks.iter().any(|check| check.as_str() == Some(name)) {
-                        gate.required = true;
-                        gate.passed = None;
-                        gate.detail = Some("Run this check against the combined workspace after candidate promotion.".into());
-                        self.completion_contract.require_verification_gates = true;
-                    }
+                    ensure_required_gate(
+                        &mut self.verification_gates,
+                        check,
+                        kind,
+                        "Run this check against the combined workspace after candidate promotion.",
+                    );
+                    self.completion_contract.require_verification_gates = true;
                 }
                 self.refresh_checkpoint();
             }
@@ -5971,7 +5972,24 @@ mod tests {
         let mut workflow = compile_workflow_ir(&plan(), &profile(), true).unwrap();
         workflow.configure_project_verification_support(support);
         workflow.record_gate("tests", true, "worker verification before promotion");
-        workflow.observe_tool_result("promote","code_review",false,Some(&serde_json::json!({"codeReview":{"status":"accepted","integrationChecks":["tests"]}})),"accepted");
+        let accepted =
+            serde_json::json!({"codeReview":{"status":"accepted","integrationChecks":["tests"]}});
+        let mut mixed_workflow = workflow.clone();
+        mixed_workflow
+            .verification_gates
+            .retain(|g| g.kind != VerificationGateKind::Tests);
+        mixed_workflow.observe_tool_result(
+            "promote",
+            "code_review",
+            false,
+            Some(&accepted),
+            "accepted",
+        );
+        assert!(mixed_workflow
+            .verification_gates
+            .iter()
+            .any(|g| g.kind == VerificationGateKind::Tests && g.required && g.passed.is_none()));
+        workflow.observe_tool_result("promote", "code_review", false, Some(&accepted), "accepted");
         for gate in workflow.verification_gates.iter().filter(|gate| {
             matches!(
                 gate.kind,

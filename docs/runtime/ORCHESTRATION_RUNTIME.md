@@ -200,7 +200,9 @@ default per-advisor reference timeout is 90 seconds; a custom preset can leave
 that deadline to its provider. Partial failures preserve successful advice, and
 unchanged privacy-filtered context reuses advice within the same turn. Usage is
 returned per invocation, so concurrent turns cannot charge each other's calls.
-External CLI/ACP profiles are not converted into HTTP advisor endpoints.
+Signed-in Codex and GitHub Copilot accounts can occupy advisor slots. The host
+opens a separate tool-free request for each slot and returns the advice to the
+aggregator. External ACP profiles use the worker routing path.
 
 ## Workflow IR and Nexus execution
 
@@ -713,8 +715,12 @@ usage. A candidate decision verifies its current owning workspace and checks
 the patch before application. The owning agent can use `code_review candidate`
 and `code_review apply_candidate` through the usual approval policy.
 
-For a sharded batch, declare disjoint `owned_paths` for each writer. For an
-arena, supply a shared goal and independent candidates. The judge compares
+For a sharded batch, declare disjoint `owned_paths` for each writer. A dependent
+worker starts with its predecessors' candidate changes present in its private
+baseline. Fleet checks dependency order at promotion. Declared `required_checks`
+need execution receipts for the candidate's latest edits. After promotion, the
+parent runs the applicable project checks against the combined workspace.
+For an arena, supply a shared goal and independent candidates. The judge compares
 worker evidence. Missing usage or pricing stays unknown. Use the chat Fleet
 panel or the task center to compare results and choose which change to apply.
 
