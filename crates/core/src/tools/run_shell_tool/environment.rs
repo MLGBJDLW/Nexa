@@ -60,9 +60,10 @@ pub(super) fn apply_isolated_process_sandbox(
         requested_worktree_root,
         &worktree_root,
         relative_cwd,
+        worker_root.is_some(),
     )?;
     #[cfg(target_os = "macos")]
-    apply_macos_sandbox(request, &worktree_root)?;
+    apply_macos_sandbox(request, &worktree_root, worker_root.is_some())?;
     request.sandbox.backend = ExecutionBackendKind::Container;
     request.sandbox.network_allowed = false;
     request.sandbox.allowed_programs.clear();
@@ -88,6 +89,7 @@ fn apply_bubblewrap_sandbox(
     requested_worktree_root: &Path,
     canonical_worktree_root: &Path,
     relative_cwd: &Path,
+    delegated: bool,
 ) -> Result<(), CoreError> {
     let host_root = host_path_for_bubblewrap(canonical_worktree_root)?;
     let sandbox_cwd = sandbox_path(relative_cwd);
@@ -108,12 +110,27 @@ fn apply_bubblewrap_sandbox(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut wrapper_args = vec![
-        "--die-with-parent".to_string(),
-        "--unshare-all".to_string(),
-        "--ro-bind".to_string(),
-        "/".to_string(),
-        "/".to_string(),
+    let mut wrapper_args = vec!["--die-with-parent".to_string(), "--unshare-all".to_string()];
+    if delegated {
+        wrapper_args.extend(["--new-session", "--clearenv"].map(str::to_owned));
+        for &path in crate::shell_environment::WORKER_SYSTEM_PATHS {
+            wrapper_args.extend(["--ro-bind-try", path, path].map(str::to_owned));
+        }
+        wrapper_args.extend(
+            [
+                "--setenv",
+                "PATH",
+                "/usr/local/bin:/usr/bin:/bin",
+                "--setenv",
+                "TMPDIR",
+                "/tmp",
+            ]
+            .map(str::to_owned),
+        );
+    } else {
+        wrapper_args.extend(["--ro-bind", "/", "/"].map(str::to_owned));
+    }
+    wrapper_args.extend([
         "--dev".to_string(),
         "/dev".to_string(),
         "--proc".to_string(),
@@ -130,20 +147,27 @@ fn apply_bubblewrap_sandbox(
         "/tmp".to_string(),
         "--".to_string(),
         sandbox_program,
-    ];
+    ]);
     wrapper_args.extend(sandbox_args);
 
     #[cfg(target_os = "windows")]
     {
-        request.program = "wsl.exe".to_string();
+        request.program = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| {
+                CoreError::InvalidInput("Windows system directory is unavailable".into())
+            })?
+            .join("System32/wsl.exe")
+            .to_string_lossy()
+            .into_owned();
         request.args = std::iter::once("--exec".to_string())
-            .chain(std::iter::once("bwrap".to_string()))
+            .chain(std::iter::once("/usr/bin/bwrap".to_string()))
             .chain(wrapper_args)
             .collect();
     }
     #[cfg(target_os = "linux")]
     {
-        request.program = "bwrap".to_string();
+        request.program = "/usr/bin/bwrap".to_string();
         request.args = wrapper_args;
     }
     request.cwd = Some(canonical_worktree_root.display().to_string());
@@ -235,7 +259,42 @@ fn rewrite_argument_into_sandbox(
 fn apply_macos_sandbox(
     request: &mut ExecutionRequest,
     worktree_root: &Path,
+    delegated: bool,
 ) -> Result<(), CoreError> {
+    if delegated {
+        let tmp = worktree_root
+            .parent()
+            .ok_or_else(|| {
+                CoreError::InvalidInput("Worker checkout has no lease directory".into())
+            })?
+            .join("shell-tmp");
+        std::fs::create_dir_all(&tmp)?;
+        let tmp = std::fs::canonicalize(tmp)?;
+        let profile = r#"(version 1) (deny default)
+            (allow process-exec process-fork sysctl-read)
+            (allow signal (target same-sandbox)) (allow process-info* (target same-sandbox))
+            (allow file-read-metadata)
+            (allow file-read* (subpath "/usr") (subpath "/bin") (subpath "/System")
+                (subpath "/Library/Apple") (subpath "/Library/Developer") (subpath "/Applications/Xcode.app/Contents/Developer")
+                (subpath "/opt/homebrew") (literal "/dev/urandom") (literal "/dev/random"))
+            (allow file-read* file-write* (subpath (param "WORK")) (subpath (param "TMP")) (literal "/dev/null"))"#;
+        let original = std::mem::replace(&mut request.program, "/usr/bin/sandbox-exec".into());
+        let args = std::mem::take(&mut request.args);
+        request.args = vec![
+            format!("-DWORK={}", worktree_root.display()),
+            format!("-DTMP={}", tmp.display()),
+            "-p".into(),
+            profile.into(),
+            "/usr/bin/env".into(),
+            "-i".into(),
+            format!("HOME={}", tmp.display()),
+            format!("TMPDIR={}", tmp.display()),
+            "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin".into(),
+            original,
+        ];
+        request.args.extend(args);
+        return Ok(());
+    }
     let escaped_root = worktree_root
         .to_string_lossy()
         .replace('\\', "\\\\")
@@ -325,4 +384,52 @@ fn artifact_from_output(decision: ExecutionDecision, output: RunShellOutput) -> 
         stdout_truncated: output.truncated_stdout,
         stderr_truncated: output.truncated_stderr,
     }
+}
+
+#[cfg(all(
+    test,
+    any(target_os = "windows", target_os = "linux", target_os = "macos")
+))]
+#[tokio::test]
+#[ignore = "requires an installed OS sandbox and Python 3"]
+async fn worker_shell_can_build_in_its_checkout_without_reading_a_sibling() {
+    use crate::{
+        db::Database,
+        tools::{default_tool_registry, ToolExecutionContext},
+        workspace::Workspace,
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    let checkout = fixture.path().join("checkout");
+    std::fs::create_dir(&checkout).unwrap();
+    let sibling = fixture.path().join("parent.txt");
+    std::fs::write(&sibling, "parent fixture").unwrap();
+    #[cfg(windows)]
+    let foreign = windows_path_to_wsl(&sibling).unwrap();
+    #[cfg(not(windows))]
+    let foreign = sibling.display().to_string();
+    let code = format!(
+        "from pathlib import Path\ntry:\n Path({}).read_bytes()\nexcept OSError:\n Path('result.txt').write_text('verified')\nelse:\n raise RuntimeError('unexpected sibling access')\n",
+        serde_json::to_string(&foreign).unwrap()
+    );
+    std::fs::write(checkout.join("check.py"), code).unwrap();
+    let db = Database::open_memory().unwrap();
+    let mut config = db.load_app_config().unwrap();
+    config.shell_access_mode = crate::app_settings::ShellAccessMode::Open;
+    db.save_app_config(&config).unwrap();
+    let registry = default_tool_registry()
+        .with_worker_workspace(Workspace::validate(&[checkout.display().to_string()]).unwrap());
+    let args = serde_json::json!({"program":"python3","args":["check.py"]}).to_string();
+    let result = registry
+        .execute(
+            "run_shell",
+            ToolExecutionContext::new("check", &args, &db, &[]),
+        )
+        .await
+        .unwrap();
+    assert!(!result.is_error, "{}", result.content);
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("result.txt")).unwrap(),
+        "verified"
+    );
+    assert_eq!(std::fs::read_to_string(sibling).unwrap(), "parent fixture");
 }

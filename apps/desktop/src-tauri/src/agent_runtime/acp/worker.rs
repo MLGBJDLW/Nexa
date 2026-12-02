@@ -97,20 +97,17 @@ pub(super) fn spawn(
             "--unshare-all",
             "--share-net",
         ]);
-        for dir in [
-            "/usr",
-            "/bin",
-            "/sbin",
-            "/lib",
-            "/lib64",
-            "/etc/ssl",
-            "/etc/pki",
-            "/etc/alternatives",
-            "/etc/ld.so.cache",
-            "/etc/resolv.conf",
-            "/etc/hosts",
-            "/etc/nsswitch.conf",
-        ] {
+        for dir in nexa_core::shell_environment::WORKER_SYSTEM_PATHS
+            .iter()
+            .copied()
+            .chain([
+                "/etc/ssl",
+                "/etc/pki",
+                "/etc/resolv.conf",
+                "/etc/hosts",
+                "/etc/nsswitch.conf",
+            ])
+        {
             cmd.args(["--ro-bind-try", dir, dir]);
         }
         cmd.args(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]);
