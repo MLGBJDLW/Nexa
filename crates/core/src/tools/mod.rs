@@ -2859,6 +2859,46 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn inherited_workers_keep_their_read_boundary_after_registry_filtering() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("notes.txt"), "original").unwrap();
+        let db = Database::open_memory().unwrap();
+        let registry = default_tool_registry()
+            .with_workspace(Some(
+                crate::workspace::Workspace::validate(&[root.to_string_lossy().into_owned()])
+                    .unwrap(),
+            ))
+            .read_only_worker();
+        let registry = registry.filtered_for_execution(&registry.tool_names());
+        let args = serde_json::json!({"path":"notes.txt","content":"new"}).to_string();
+        let edit = registry
+            .execute(
+                "create_file",
+                ToolExecutionContext::new("write", &args, &db, &[]),
+            )
+            .await;
+        assert!(edit.map_or(true, |r| r.is_error));
+        assert_eq!(
+            std::fs::read_to_string(root.join("notes.txt")).unwrap(),
+            "original"
+        );
+        let context = ToolExecutionContext {
+            workspace: registry.workspace(),
+            tool_registry: Some(&registry),
+            ..ToolExecutionContext::new("read", "{}", &db, &[])
+        };
+        let policy = file_access_policy_for_context(&context).unwrap();
+        assert!(!policy.allow_unregistered_absolute_paths);
+        assert_eq!(policy.sources.len(), 1);
+        assert_eq!(
+            policy.sources[0].root_path,
+            registry.workspace().unwrap().roots[0]
+        );
+    }
+
     #[cfg(feature = "ocr")]
     #[test]
     fn select_tools_includes_ocr_for_image_text_requests() {

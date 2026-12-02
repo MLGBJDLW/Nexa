@@ -260,30 +260,35 @@ pub(crate) async fn git(
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     let mut child = command.spawn()?;
-    let mut stdout = child
+    let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| invalid("Git stdout unavailable"))?
-        .take(32 * 1024 * 1024 + 1);
-    let mut stderr = child
+        .ok_or_else(|| invalid("Git stdout unavailable"))?;
+    let stderr = child
         .stderr
         .take()
-        .ok_or_else(|| invalid("Git stderr unavailable"))?
-        .take(65537);
-    let result = tokio::time::timeout(Duration::from_secs(120), async {
-        let mut output = Vec::new();
-        let mut errors = Vec::new();
-        let (out, err, status) = tokio::join!(
-            stdout.read_to_end(&mut output),
-            stderr.read_to_end(&mut errors),
-            child.wait()
-        );
-        out?;
-        err?;
-        if output.len() > 32 * 1024 * 1024 || errors.len() > 65536 {
+        .ok_or_else(|| invalid("Git stderr unavailable"))?;
+    async fn bounded_output(
+        stream: impl tokio::io::AsyncRead + Unpin,
+        limit: usize,
+    ) -> Result<Vec<u8>, CoreError> {
+        let mut bytes = Vec::new();
+        stream
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        if bytes.len() > limit {
             return Err(invalid("Git output exceeds the worktree operation limit"));
         }
-        if !status?.success() {
+        Ok(bytes)
+    }
+    let result = tokio::time::timeout(Duration::from_secs(120), async {
+        let (output, errors, status) = tokio::try_join!(
+            bounded_output(stdout, 32 * 1024 * 1024),
+            bounded_output(stderr, 65536),
+            async { Ok::<_, CoreError>(child.wait().await?) },
+        )?;
+        if !status.success() {
             return Err(invalid(format!(
                 "Git operation failed: {}",
                 String::from_utf8_lossy(&errors)
