@@ -1543,27 +1543,29 @@ impl ToolRegistry {
                 "Inherited workers can only inspect data. Use an isolated checkout to run {name}."
             )));
         }
-        let reference_scope = if self.worker_workspace
-            && crate::workspace::worker::is_reference_query(name)
-        {
-            let granted = self
-                .staging_references
-                .as_ref()
-                .ok_or_else(|| {
-                    CoreError::InvalidInput("This checkout has no reference sources".into())
-                })?
-                .current(ctx.db, ctx.source_scope)?;
-            if granted.is_empty() {
-                return Err(CoreError::InvalidInput(
-                    "Link a reference source to the parent chat or project before searching".into(),
-                ));
-            }
-            Some(granted)
-        } else {
-            None
-        };
+        let reference_query = crate::workspace::worker::is_reference_query(name);
+        let reads_sources = reference_query
+            || matches!(
+                name,
+                "read_file" | "read_files" | "list_dir" | "search_files" | "glob_files"
+            );
+        let references = self
+            .staging_references
+            .as_ref()
+            .filter(|_| self.worker_workspace && reads_sources);
+        let reference_scope = references
+            .map(|grant| grant.current(ctx.db, ctx.source_scope))
+            .transpose()?;
         if self.worker_workspace
-            && reference_scope.is_none()
+            && reference_query
+            && reference_scope.as_deref().is_none_or(<[String]>::is_empty)
+        {
+            return Err(CoreError::InvalidInput(
+                "Link a reference source to the parent chat or project before searching".into(),
+            ));
+        }
+        if self.worker_workspace
+            && !reference_query
             && !crate::workspace::worker::allowed_invocation(name, &parsed_arguments)
         {
             return Err(CoreError::InvalidInput(format!(
@@ -1660,6 +1662,16 @@ impl ToolRegistry {
                 event_tx: ctx.event_tx,
             })
             .await;
+        // Source links may change while a reader is parsing a large document.
+        // Check before releasing any result text or attached file to the worker.
+        if let (Some(grant), Some(initial)) = (references, &reference_scope) {
+            if grant.current(ctx.db, ctx.source_scope)? != *initial {
+                return Err(CoreError::InvalidInput(
+                    "Reference access changed during this read. Retry with the current sources."
+                        .into(),
+                ));
+            }
+        }
         let needs_error_contract = public_control
             && result
                 .as_ref()
@@ -2852,7 +2864,47 @@ mod tests {
             "candidate"
         );
         assert_eq!(std::fs::read_to_string(&original).unwrap(), "Reference A");
-        db.set_conversation_sources(&chat.id, &[]).unwrap();
+        // Stand in for a document parser that finishes after the user unlinks
+        // the source. Neither its model text nor its artifact may be released.
+        struct UnlinkedDocument;
+        #[async_trait]
+        impl Tool for UnlinkedDocument {
+            fn name(&self) -> &str {
+                "get_document_info"
+            }
+            fn description(&self) -> &str {
+                "Read a document while its source is unlinked"
+            }
+            fn parameters_schema(&self) -> serde_json::Value {
+                serde_json::json!({"type":"object"})
+            }
+            async fn execute(
+                &self,
+                context: ToolExecutionContext<'_>,
+            ) -> Result<ToolResult, CoreError> {
+                context
+                    .db
+                    .set_conversation_sources(context.conversation_id.unwrap(), &[])?;
+                Ok(ToolResult {
+                    call_id: context.call_id.to_owned(),
+                    content: "Reference A".into(),
+                    is_error: false,
+                    artifacts: Some(serde_json::json!({"excerpt":"Reference A"})),
+                })
+            }
+        }
+        let mut slow_reader = ToolRegistry::new()
+            .with_worker_workspace(registry.workspace.clone().unwrap())
+            .with_staging_references(&chat.id, &scope);
+        slow_reader.register(Box::new(UnlinkedDocument));
+        let changed = slow_reader
+            .execute(
+                "get_document_info",
+                ToolExecutionContext::new("slow", "{}", &db, &scope)
+                    .with_conversation_id(Some(&chat.id)),
+            )
+            .await;
+        assert!(changed.is_err_and(|e| e.to_string().contains("access changed")));
         assert!(call("read_file", serde_json::json!({"path":original}))
             .await
             .map_or(true, |r| r.is_error));
