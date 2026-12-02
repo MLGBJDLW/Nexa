@@ -37,6 +37,7 @@ test.beforeEach(async ({ page, context }) => {
           const jpeg=canvas.toDataURL('image/jpeg').split(',')[1];
           Object.assign(window,{__capturedMonitor:jpeg});return jpeg;
         }
+        case 'test_live_handshake_cmd': Object.assign(window, { __testedDuplex:args.selection }); return null;
         case 'live_connections_cmd':return [{id:'qwen',name:'Qwen',model:'qwen-vl',isDefault:true,nativeProtocols:['qwenRealtime'],vision:'supported'},{id:'openai',name:'OpenAI',model:'chat',isDefault:false,nativeProtocols:['openAiRealtime'],voiceConversation:true,vision:'supported'},{id:'summary',name:'Summary',model:'deepseek',isDefault:false,nativeProtocols:[],vision:'unsupported'}];
         case 'live_duplex_preference_cmd':return JSON.parse(localStorage.getItem('test.hostVoiceRoute') ?? 'null');
         case 'save_live_duplex_preference_cmd':localStorage.setItem('test.hostVoiceRoute', JSON.stringify(args.selection));return null;
@@ -102,7 +103,13 @@ const state = (page:import('@playwright/test').Page)=>page.evaluate(()=>{const s
 test('saves a voice default in Settings without starting capture; one click starts after reload', async ({page}) => {
   await page.goto('/settings?tab=providers');
   await page.getByTestId('duplex-settings-panel').getByRole('button', {name:/Duplex voice models/}).click();
-  await page.getByTestId('duplex-model-setup').getByRole('button', {name:'Save',exact:true}).click();
+  const setup = page.getByTestId('duplex-model-setup');
+  await setup.getByRole('button', {name:'Test Connection',exact:true}).click();
+  await expect(setup.getByRole('status')).toHaveText('Connection successful');
+  expect(await page.evaluate(() => (window as unknown as {__testedDuplex:unknown}).__testedDuplex)).toEqual({
+    connectionId:'openai',protocol:'openAiRealtime',model:'gpt-realtime-2.1',
+  });
+  await setup.getByRole('button', {name:'Save',exact:true}).click();
   await expect(page.getByText('Voice settings saved')).toBeVisible();
   await expect(page).toHaveURL(/\/settings/);
   expect((await state(page)).starts).toBe(0);

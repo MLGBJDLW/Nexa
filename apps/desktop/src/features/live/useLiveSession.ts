@@ -262,14 +262,15 @@ export function useLiveSession(
       media.current = pendingMedia; setPreview(pendingMedia);
       let conversationId = request.conversationId;
       const delegate = delegateRef.current;
-      if (request.voiceConversation && delegate && prepareRef.current) {
+      if (request.voiceConversation && prepareRef.current) {
         const controller = new AbortController();
         preparing.current = controller;
         conversationId = await prepareRef.current(controller.signal);
         if (generation.current !== mine) return;
       }
-      const chatTools = Boolean(request.voiceConversation && delegate && transport.resolveDelegation);
-      const handshake = transport.start(chatTools ? { ...request, conversationId, chatTools: true } : request);
+      const legacyDelegate = request.chatTools === undefined && delegate && transport.resolveDelegation;
+      const chatTools = Boolean(request.voiceConversation && (request.chatTools ?? legacyDelegate));
+      const handshake = transport.start(conversationId ? { ...request, conversationId, chatTools } : request);
       const finalizeOpening = handshake.then(async opened => {
         if (conversationId) conversations.current.set(opened.id, conversationId);
         if (generation.current === mine) return;
@@ -289,7 +290,7 @@ export function useLiveSession(
       try { opened = await handshake; await finalizeOpening; }
       finally { opening.current = null; }
       if (generation.current !== mine) return;
-      if (chatTools && delegate) {
+      if (chatTools && legacyDelegate && delegate) {
         delegations.current = new DuplexDelegations((prompt, signal) => (delegateRef.current ?? delegate)(prompt, signal), (id, result) => transport.resolveDelegation!(opened.id, id, result),
           err => Boolean(transport.isTransientError?.(err)), err => setError(message(err)));
       }

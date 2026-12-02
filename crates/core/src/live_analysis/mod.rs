@@ -9,9 +9,11 @@ mod native;
 mod preference;
 mod protocol;
 mod records;
+mod tool_bridge;
 pub use delegation::LiveDelegation;
-pub use preference::DuplexPreference;
+pub use preference::{DuplexPreference, VOICE_ACCOUNT_PREFIX};
 pub use records::LiveRecord;
+pub use tool_bridge::{LiveTaskStatus, LiveToolBridge, LocalLiveTools};
 
 use crate::llm::{CompletionRequest, LlmProvider};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -158,6 +160,7 @@ pub enum LiveRoute {
 }
 
 pub struct LiveOptions {
+    pub tool_bridge: Option<Arc<dyn LiveToolBridge>>,
     pub conversation_id: Option<String>,
     pub voice_conversation: bool,
     pub chat_tools: bool,
@@ -168,6 +171,7 @@ pub struct LiveOptions {
 impl Default for LiveOptions {
     fn default() -> Self {
         Self {
+            tool_bridge: None,
             conversation_id: None,
             voice_conversation: false,
             chat_tools: false,

@@ -44,6 +44,44 @@ impl Captions {
     }
 }
 
+fn start_packet(config: &NativeLiveConfig, instructions: &str) -> Value {
+    json!({
+        "type":"session.start",
+        "session":{
+            "model":config.model,
+            "instructions":instructions,
+            "audio":{"format":{"type":"audio/pcm","rate":24000},"output":{"voice":"marin"}},
+            "delegation":{"type":"client"}
+        }
+    })
+}
+
+pub(super) async fn test_handshake(
+    socket: &mut native::Socket,
+    config: &NativeLiveConfig,
+) -> Result<(), String> {
+    send(socket, start_packet(config, "Voice configuration check")).await?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let packet = receive(socket).await?;
+            match packet["type"].as_str() {
+                Some("session.started") => send(socket, json!({"type":"session.close"})).await?,
+                Some("session.closed") => return Ok(()),
+                Some("error") => {
+                    return Err(config.safe_error(
+                        packet["error"]["message"]
+                            .as_str()
+                            .unwrap_or("Voice configuration failed"),
+                    ))
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .map_err(|_| "GPT-Live did not confirm the handshake")?
+}
+
 pub(super) async fn run(
     session: &Session,
     config: &NativeLiveConfig,
@@ -51,15 +89,16 @@ pub(super) async fn run(
     mut socket: native::Socket,
     mut input: mpsc::Receiver<Input>,
 ) -> Result<(), String> {
-    send(&mut socket, json!({
-        "type":"session.start",
-        "session":{
-            "model":config.model,
-            "instructions":format!("Have a spoken conversation in the user's language. {} User's focus: {}", if options.chat_tools { super::delegation::INSTRUCTIONS } else { "" }, options.purpose),
-            "audio":{"format":{"type":"audio/pcm","rate":24000},"output":{"voice":"marin"}},
-            "delegation":{"type":"client"}
-        }
-    })).await?;
+    let instructions = format!(
+        "Have a spoken conversation in the user's language. {} User's focus: {}",
+        if options.chat_tools {
+            super::delegation::INSTRUCTIONS
+        } else {
+            ""
+        },
+        options.purpose
+    );
+    send(&mut socket, start_packet(config, &instructions)).await?;
     let mut ready = false;
     let mut closing = false;
     let mut captions = Captions::default();

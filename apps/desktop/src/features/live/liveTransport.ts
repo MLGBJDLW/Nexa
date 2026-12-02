@@ -12,9 +12,10 @@ export interface LiveSnapshot {
   metrics: LiveMetrics; error: string | null;
 }
 export interface LiveRecord { snapshot: LiveSnapshot; summary: string | null }
-export interface LiveConnection { id: string; name: string; model: string; isDefault: boolean; nativeProtocols: LiveProtocol[]; duplexModels?: Partial<Record<LiveProtocol, string[]>>; audioOnlyModels?: string[]; voiceConversation?: boolean; vision: 'supported' | 'unsupported' | 'unknown' }
+export interface LiveConnection { id: string; name: string; model: string; isDefault: boolean; nativeProtocols: LiveProtocol[]; duplexModels?: Partial<Record<LiveProtocol, string[]>>; audioOnlyModels?: string[]; toolModels?: string[]; duplexOnly?: boolean; voiceConversation?: boolean; vision: 'supported' | 'unsupported' | 'unknown' }
 export interface StartLiveRequest {
   chatTools?: boolean;
+  agentMode?: { executionMode: 'normal' | 'plan'; powerMode?: 'standard' | 'nexus'; collaborationMode?: 'direct' | 'mixtureOfAgents' };
   conversationId?: string;
   voiceConversation?: boolean;
   modelSelection?: TurnModelSelection | null;
@@ -34,12 +35,14 @@ export type LiveEvent = { sessionId: string; sequence: number } & (
 export interface LiveTransport {
   preferenceKey?: string;
   nativeScreenCapture?: boolean;
+  incrementalMicrophone?: boolean;
   /** Ordered sends that may await acknowledgements concurrently (desktop defaults to one). */
   audioWindow?: number;
   recoverAudio?: () => void;
   connection?(listener: (state: 'connected' | 'reconnecting' | 'closed') => void): () => void;
   isTransientError?(error: unknown): boolean;
   connections(): Promise<LiveConnection[]>;
+  recentChats?(): Promise<{ id: string; title: string }[]>;
   duplexPreference?(): Promise<DuplexSelection | null>;
   models?: ModelChoicesLoader;
   start(request: StartLiveRequest): Promise<LiveSnapshot>;

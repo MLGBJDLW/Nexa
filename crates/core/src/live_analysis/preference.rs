@@ -27,7 +27,141 @@ pub struct DuplexPreference {
     pub model: String,
 }
 
+/// Voice-only accounts never enter the text agent configuration registry.
+pub const VOICE_ACCOUNT_PREFIX: &str = "voice-account:";
+#[derive(Serialize, Deserialize)]
+struct VoiceAccount {
+    protocol: NativeLiveProtocol,
+    base_url: Option<String>,
+    encrypted_key: String,
+}
+
+fn voice_provider(protocol: NativeLiveProtocol) -> &'static str {
+    match protocol {
+        NativeLiveProtocol::OpenAiRealtime => "open_ai",
+        NativeLiveProtocol::GeminiLive => "google",
+        NativeLiveProtocol::QwenRealtime => "alibaba_model_studio",
+    }
+}
+
+fn voice_account_config(
+    id: &str,
+    account: VoiceAccount,
+) -> Result<crate::conversation::AgentConfig, CoreError> {
+    let provider = voice_provider(account.protocol);
+    let key = crate::crypto::decrypt_api_key(&account.encrypted_key)?;
+    let label = match account.protocol {
+        NativeLiveProtocol::OpenAiRealtime => "OpenAI",
+        NativeLiveProtocol::GeminiLive => "Gemini",
+        NativeLiveProtocol::QwenRealtime => "Qwen",
+    };
+    let authority = account
+        .base_url
+        .as_deref()
+        .and_then(|url| url::Url::parse(url).ok())
+        .and_then(|url| url.host_str().map(str::to_owned));
+    let name = authority.map_or_else(
+        || format!("{label} · Voice"),
+        |host| format!("{label} · {host}"),
+    );
+    Ok(serde_json::from_value(serde_json::json!({
+        "id":id,"name":name,"provider":provider,"model":account.protocol.default_model(),"baseUrl":account.base_url,
+        "apiKey":key,"isDefault":false,"createdAt":"","updatedAt":""
+    }))?)
+}
+
+fn voice_config_on(
+    conn: &rusqlite::Connection,
+    id: &str,
+) -> Result<crate::conversation::AgentConfig, CoreError> {
+    if !id.starts_with(VOICE_ACCOUNT_PREFIX) {
+        return crate::conversation::agent_config_on_connection(conn, id);
+    }
+    let value: String =
+        conn.query_row("SELECT value FROM app_config WHERE key=?1", [id], |row| {
+            row.get(0)
+        })?;
+    voice_account_config(id, serde_json::from_str(&value)?)
+}
+
 impl Database {
+    pub fn get_live_connection(
+        &self,
+        id: &str,
+    ) -> Result<crate::conversation::AgentConfig, CoreError> {
+        voice_config_on(&self.conn(), id)
+    }
+
+    pub fn dedicated_voice_connections(
+        &self,
+    ) -> Result<Vec<crate::conversation::AgentConfig>, CoreError> {
+        let conn = self.conn();
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_config')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(vec![]);
+        }
+        let mut stmt = conn.prepare(
+            "SELECT key,value FROM app_config WHERE key GLOB 'voice-account:*' ORDER BY key",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        rows.map(|row| {
+            let (id, data) = row?;
+            voice_account_config(&id, serde_json::from_str(&data)?)
+        })
+        .collect()
+    }
+
+    pub fn save_voice_account(
+        &self,
+        protocol: NativeLiveProtocol,
+        base_url: Option<String>,
+        key: &str,
+    ) -> Result<String, CoreError> {
+        let key = key.trim();
+        if key.is_empty() || key.len() > 8192 || key.chars().any(char::is_control) {
+            return Err(CoreError::InvalidInput(
+                "Enter a valid voice API key".into(),
+            ));
+        }
+        let provider = voice_provider(protocol);
+        let provider_type =
+            crate::provider_registry::provider_type_for_parts(provider, base_url.as_deref());
+        if !NativeLiveProtocol::for_connection(provider_type, base_url.as_deref())
+            .contains(&protocol)
+        {
+            return Err(CoreError::InvalidInput(
+                "Select an official voice provider endpoint".into(),
+            ));
+        }
+        let id = format!(
+            "{VOICE_ACCOUNT_PREFIX}{provider}:{}",
+            blake3::hash(base_url.as_deref().unwrap_or_default().as_bytes()).to_hex()
+        );
+        let value = VoiceAccount {
+            protocol,
+            base_url,
+            encrypted_key: crate::crypto::encrypt_api_key(key)?,
+        };
+        let conn = self.conn();
+        conn.execute_batch(ENSURE_TABLE)?;
+        conn.execute("INSERT INTO app_config(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=datetime('now')",params![id,serde_json::to_string(&value)?])?;
+        Ok(id)
+    }
+
+    pub fn remove_voice_account(&self, id: &str) -> Result<(), CoreError> {
+        if !id.starts_with(VOICE_ACCOUNT_PREFIX) {
+            return Err(CoreError::InvalidInput(
+                "Select a dedicated voice account".into(),
+            ));
+        }
+        self.conn()
+            .execute("DELETE FROM app_config WHERE key=?1", [id])?;
+        Ok(())
+    }
+
     pub fn load_duplex_preference(&self) -> Result<Option<DuplexPreference>, CoreError> {
         let conn = self.conn();
         let exists: bool = conn.query_row(
@@ -67,7 +201,7 @@ impl Database {
     pub fn save_duplex_preference(&self, choice: &DuplexPreference) -> Result<(), CoreError> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let config = crate::conversation::agent_config_on_connection(&tx, &choice.connection_id)?;
+        let config = voice_config_on(&tx, &choice.connection_id)?;
         let provider = crate::provider_registry::provider_type_for_parts(
             &config.provider,
             config.base_url.as_deref(),
@@ -99,6 +233,39 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dedicated_accounts_preserve_authority_and_stay_out_of_text_routes() {
+        let db = Database::open_memory().unwrap();
+        let protocol = NativeLiveProtocol::QwenRealtime;
+        let base =
+            Some("https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1".to_owned());
+        let key = "voice-test-key";
+        assert!(db
+            .save_voice_account(protocol, Some("https://example.org/v1".into()), key)
+            .is_err());
+        let id = db.save_voice_account(protocol, base.clone(), key).unwrap();
+        let choice = DuplexPreference {
+            connection_id: id.clone(),
+            protocol,
+            model: "qwen3.8-omni-flash-realtime".into(),
+        };
+        db.save_duplex_preference(&choice).unwrap();
+        assert!(db.get_agent_config(&id).is_err());
+        let saved = db.dedicated_voice_connections().unwrap().pop().unwrap();
+        assert_eq!(saved.api_key, key);
+        assert_eq!(saved.base_url, base);
+        let raw: String = db
+            .conn()
+            .query_row("SELECT value FROM app_config WHERE key=?1", [&id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(!raw.contains(key));
+        db.remove_voice_account(&id).unwrap();
+        assert_eq!(db.load_duplex_preference().unwrap(), Some(choice));
+        assert!(db.get_live_connection(&id).is_err());
+    }
 
     #[test]
     fn duplex_preference_persists_and_keeps_its_connection_after_removal() {

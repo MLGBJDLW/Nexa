@@ -630,23 +630,35 @@ pub(crate) struct FileAccessRoot {
     workspace: bool,
 }
 
+impl FileAccessPolicy {
+    pub(crate) fn for_workspace(workspace: &crate::workspace::Workspace) -> Self {
+        Self {
+            sources: workspace
+                .roots
+                .iter()
+                .map(|root| FileAccessRoot {
+                    id: root.clone(),
+                    root_path: root.clone(),
+                    workspace: true,
+                })
+                .collect(),
+            allow_unregistered_absolute_paths: false,
+        }
+    }
+}
+
 pub(crate) fn file_access_policy_for_context(
     context: &ToolExecutionContext<'_>,
 ) -> Result<FileAccessPolicy, CoreError> {
     let mut policy = file_access_policy(context.db, context.source_scope)?;
-    if context.tool_registry.is_some_and(|registry| registry.worker_workspace) {
+    if context
+        .tool_registry
+        .is_some_and(|registry| registry.worker_workspace)
+    {
         policy.allow_unregistered_absolute_paths = false;
     }
     if let Some(workspace) = context.workspace {
-        policy.sources = workspace
-            .roots
-            .iter()
-            .map(|root| FileAccessRoot {
-                id: root.clone(),
-                root_path: root.clone(),
-                workspace: true,
-            })
-            .collect();
+        policy.sources = FileAccessPolicy::for_workspace(workspace).sources;
     }
     Ok(policy)
 }
@@ -965,6 +977,10 @@ impl ToolRegistry {
 
     pub fn workspace(&self) -> Option<&crate::workspace::Workspace> {
         self.workspace.as_ref()
+    }
+
+    pub fn is_worker_workspace(&self) -> bool {
+        self.worker_workspace
     }
     /// Create an empty registry.
     pub fn new() -> Self {
@@ -1411,20 +1427,37 @@ impl ToolRegistry {
         let tool = prepared.tool;
         let mut parsed_arguments = prepared.arguments;
         let name = tool.name();
-        if self.worker_workspace && !crate::workspace::worker::allowed_invocation(name, &parsed_arguments) {
-            return Err(CoreError::InvalidInput(format!("Tool {name} is outside the delegated checkout")));
+        if self.worker_workspace
+            && !crate::workspace::worker::allowed_invocation(name, &parsed_arguments)
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "Tool {name} is outside the delegated checkout"
+            )));
         }
         if self.worker_workspace && name == "run_shell" {
-            let root = self.workspace.as_ref().and_then(crate::workspace::Workspace::cwd)
-                .ok_or_else(|| CoreError::InvalidInput("Delegated shell has no workspace".into()))?;
-            if parsed_arguments["program"].as_str().is_none() || parsed_arguments.get("command").is_some() {
-                return Err(CoreError::InvalidInput("Use a program and argument array for isolated checks".into()));
+            let root = self
+                .workspace
+                .as_ref()
+                .and_then(crate::workspace::Workspace::cwd)
+                .ok_or_else(|| {
+                    CoreError::InvalidInput("Delegated shell has no workspace".into())
+                })?;
+            if parsed_arguments["program"].as_str().is_none()
+                || parsed_arguments.get("command").is_some()
+            {
+                return Err(CoreError::InvalidInput(
+                    "Use a program and argument array for isolated checks".into(),
+                ));
             }
             parsed_arguments["_nexaIsolationSandbox"] = serde_json::json!({"worktreeRoot":root});
         }
         let arguments = parsed_arguments.to_string();
         let call_id = ctx.call_id;
-        let workspace = if self.worker_workspace { self.workspace.as_ref() } else { ctx.workspace.or(self.workspace.as_ref()) };
+        let workspace = if self.worker_workspace {
+            self.workspace.as_ref()
+        } else {
+            ctx.workspace.or(self.workspace.as_ref())
+        };
         let rule_targets = crate::workspace_rules::invocation_targets(&parsed_arguments);
         let rules = if let Some(workspace) = workspace.filter(|_| {
             name != "workspace_rules"
@@ -1480,7 +1513,11 @@ impl ToolRegistry {
                 conversation_id: ctx.conversation_id,
                 turn_id: ctx.turn_id,
                 execution_id: ctx.execution_id,
-                tool_registry: if self.worker_workspace { Some(self) } else { ctx.tool_registry.or(Some(self)) },
+                tool_registry: if self.worker_workspace {
+                    Some(self)
+                } else {
+                    ctx.tool_registry.or(Some(self))
+                },
                 cancel_token: ctx.cancel_token,
                 activity_runtime: ctx.activity_runtime,
                 event_tx: ctx.event_tx,

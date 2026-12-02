@@ -1,4 +1,8 @@
 {
+  "dedicatedKey": "专用语音密钥",
+  "localTools": "本地工具",
+  "audioOnly": "仅音频",
+  "workspaceEndpoint": "工作空间网址",
   "allowMicrophone": "请允许 Nexa 使用麦克风，然后再次开始语音对话。",
   "restartVoice": "再次开始语音对话",
   "voiceEnded": "语音对话已结束",

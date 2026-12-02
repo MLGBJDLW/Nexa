@@ -1,4 +1,8 @@
 {
+  "dedicatedKey": "Eigener Sprachschlüssel",
+  "localTools": "Lokale Werkzeuge",
+  "audioOnly": "Nur Audio",
+  "workspaceEndpoint": "Arbeitsbereichs-URL",
   "allowMicrophone": "Erlaube Nexa den Zugriff auf das Mikrofon und starte das Sprachgespräch erneut.",
   "restartVoice": "Sprachgespräch erneut starten",
   "voiceEnded": "Sprachgespräch beendet",

@@ -45,6 +45,8 @@ pub struct LiveConnection {
     is_default: bool,
     native_protocols: Vec<NativeLiveProtocol>,
     duplex_models: std::collections::BTreeMap<NativeLiveProtocol, Vec<&'static str>>,
+    duplex_only: bool,
+    tool_models: Vec<&'static str>,
     audio_only_models: Vec<&'static str>,
     voice_conversation: bool,
     vision: &'static str,
@@ -64,9 +66,143 @@ pub struct StartLiveRequest {
     pub voice_conversation: bool,
     #[serde(default)]
     pub chat_tools: bool,
+    #[serde(default)]
+    pub agent_mode: Option<VoiceAgentMode>,
     pub images: bool,
     pub purpose: String,
     pub interval_seconds: u64,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VoiceAgentMode {
+    execution_mode: nexa_core::agent::AgentExecutionMode,
+    #[serde(default)]
+    power_mode: nexa_core::agent::power_mode::AgentPowerMode,
+    #[serde(default)]
+    collaboration_mode: nexa_core::mixture_of_agents::AgentCollaborationMode,
+}
+
+struct DesktopLiveTools {
+    app: AppHandle,
+    conversation: String,
+    session_key: uuid::Uuid,
+    runs: Mutex<HashMap<String, LiveTaskStatus>>,
+    mode: VoiceAgentMode,
+    local: LocalLiveTools,
+}
+
+fn desktop_voice_definitions(
+    mut definitions: Vec<nexa_core::llm::ToolDefinition>,
+) -> Vec<nexa_core::llm::ToolDefinition> {
+    definitions.push(nexa_core::llm::ToolDefinition {
+            name: "delegate_agent_task".into(),
+            description: "Start a durable task in the current chat agent for the caller's spoken request. Return its run ID immediately. The chat owns approvals and reports the final result.".into(),
+            parameters: serde_json::json!({"type":"object","properties":{"goal":{"type":"string"}},"required":["goal"]}),
+        });
+    definitions
+}
+
+#[async_trait::async_trait]
+impl LiveToolBridge for DesktopLiveTools {
+    fn definitions(&self) -> Vec<nexa_core::llm::ToolDefinition> {
+        desktop_voice_definitions(self.local.definitions())
+    }
+
+    fn background_updates(
+        &self,
+    ) -> Option<futures::future::BoxFuture<'_, Vec<(String, LiveTaskStatus)>>> {
+        let ids: Vec<_> = self
+            .runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        if ids.is_empty() {
+            return None;
+        }
+        Some(Box::pin(async move {
+            let conversation = self.conversation.clone();
+            let result = self
+                .app
+                .state::<AppState>()
+                .db_executor
+                .read(move |db| {
+                    ids.into_iter()
+                        .map(|id| Ok((id.clone(), db.live_task_status(&conversation, &id)?)))
+                        .collect::<Result<Vec<_>, nexa_core::error::CoreError>>()
+                })
+                .await;
+            let Ok(states) = result else {
+                return Vec::new();
+            };
+            let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+            let mut notices = Vec::new();
+            for (id, state) in states.value {
+                let Some(state) = state else {
+                    runs.remove(&id);
+                    continue;
+                };
+                if runs.get(&id) != Some(&state) {
+                    notices.push((id.clone(), state));
+                }
+                if state.terminal() {
+                    runs.remove(&id);
+                } else {
+                    runs.insert(id, state);
+                }
+            }
+            notices
+        }))
+    }
+
+    async fn execute(
+        &self,
+        call_id: &str,
+        name: &str,
+        args: serde_json::Value,
+    ) -> Result<String, String> {
+        if name != "delegate_agent_task" {
+            return self.local.execute(call_id, name, args).await;
+        }
+        let goal = args["goal"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().count() <= 4000)
+            .ok_or("Provide a concise spoken task for the chat agent")?;
+        let id = self.conversation.clone();
+        let chat = self
+            .app
+            .state::<AppState>()
+            .db_executor
+            .read(move |db| db.get_conversation(&id))
+            .await
+            .map_err(|e| e.to_string())?
+            .value;
+        let request = serde_json::from_value(serde_json::json!({
+            "conversationId":self.conversation,"message":goal,"agentConfigId":chat.agent_config_id,
+            "modelSelection":chat.agent_config_id.as_ref().and(chat.model_selection),
+            "idempotencyKey":format!("live-{}-{}", self.session_key, blake3::hash(call_id.as_bytes()).to_hex()),
+            "executionMode":self.mode.execution_mode,"powerMode":self.mode.power_mode,"collaborationMode":self.mode.collaboration_mode
+        })).map_err(|e| e.to_string())?;
+        let handle = super::agent_chat_cmd(
+            self.app.state(),
+            self.app.state(),
+            self.app.state(),
+            self.app.state(),
+            self.app.state(),
+            self.app.state(),
+            self.app.clone(),
+            request,
+        )
+        .await?;
+        self.runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(handle.run_id.clone(), LiveTaskStatus::Running);
+        Ok(serde_json::json!({"status":"accepted","runId":handle.run_id}).to_string())
+    }
 }
 
 fn connection(config: &DbAgentConfig) -> LiveConnection {
@@ -106,6 +242,16 @@ fn connection(config: &DbAgentConfig) -> LiveConnection {
         is_default: config.is_default,
         voice_conversation: !duplex_models.is_empty(),
         native_protocols: duplex_models.keys().copied().collect(),
+        duplex_only: config.id.starts_with(VOICE_ACCOUNT_PREFIX),
+        tool_models: duplex_models
+            .iter()
+            .flat_map(|(protocol, models)| {
+                models
+                    .iter()
+                    .copied()
+                    .filter(move |model| protocol.supports_function_tools(model))
+            })
+            .collect(),
         audio_only_models: duplex_models
             .iter()
             .flat_map(|(protocol, models)| {
@@ -124,8 +270,9 @@ pub async fn connections(app: &AppHandle) -> Result<Vec<LiveConnection>, String>
     app.state::<AppState>()
         .db_executor
         .read(|db| {
-            Ok(db
-                .list_agent_configs()?
+            let mut configs = db.list_agent_configs()?;
+            configs.extend(db.dedicated_voice_connections()?);
+            Ok(configs
                 .iter()
                 .filter(|config| {
                     crate::agent_runtime::AgentRuntimeKind::from_provider(&config.provider)
@@ -191,7 +338,17 @@ pub async fn start(
             .await
             .map_err(|e| e.to_string())?;
     }
-    let saved = config(app, &input.connection_id).await?;
+    let saved = if input.protocol.is_some() {
+        let connection_id = input.connection_id.clone();
+        app.state::<AppState>()
+            .db_executor
+            .read(move |db| db.get_live_connection(&connection_id))
+            .await
+            .map_err(|e| e.to_string())?
+            .value
+    } else {
+        config(app, &input.connection_id).await?
+    };
     let cfg = input
         .model_selection
         .as_ref()
@@ -284,11 +441,36 @@ pub async fn start(
             request: request(&cfg),
         }
     };
+    let tool_bridge = input
+        .conversation_id
+        .as_ref()
+        .filter(|_| input.chat_tools)
+        .and_then(|conversation| match &route {
+            LiveRoute::Native(config) if config.protocol.supports_function_tools(&config.model) => {
+                Some(Arc::new(DesktopLiveTools {
+                    app: app.clone(),
+                    conversation: conversation.clone(),
+                    session_key: uuid::Uuid::new_v4(),
+                    runs: Mutex::new(HashMap::new()),
+                    mode: input.agent_mode.unwrap_or(VoiceAgentMode {
+                        execution_mode: nexa_core::agent::AgentExecutionMode::Plan,
+                        power_mode: Default::default(),
+                        collaboration_mode: Default::default(),
+                    }),
+                    local: LocalLiveTools::new(
+                        app.state::<AppState>().db.clone(),
+                        conversation.clone(),
+                    ),
+                }) as Arc<dyn LiveToolBridge>)
+            }
+            _ => None,
+        });
     let live = app.state::<LiveState>();
     let snapshot = live.manager.start(
         owner,
         route,
         LiveOptions {
+            tool_bridge,
             conversation_id: input.conversation_id.clone(),
             voice_conversation: input.voice_conversation,
             chat_tools: input.chat_tools,
@@ -540,6 +722,71 @@ pub async fn live_duplex_preference_cmd(
         return Ok(Some(saved));
     }
     duplex_preference(&app).await
+}
+
+#[tauri::command]
+pub async fn save_live_voice_account_cmd(
+    app: AppHandle,
+    protocol: NativeLiveProtocol,
+    base_url: Option<String>,
+    key: String,
+) -> Result<LiveConnection, String> {
+    app.state::<AppState>()
+        .db_executor
+        .write(move |db| {
+            let id = db.save_voice_account(protocol, base_url, &key)?;
+            Ok(connection(&db.get_live_connection(&id)?))
+        })
+        .await
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn remove_live_voice_account_cmd(app: AppHandle, id: String) -> Result<(), String> {
+    app.state::<AppState>()
+        .db_executor
+        .write(move |db| db.remove_voice_account(&id))
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn test_live_handshake_cmd(
+    app: AppHandle,
+    selection: DuplexPreference,
+) -> Result<(), String> {
+    let id = selection.connection_id;
+    let saved = app
+        .state::<AppState>()
+        .db_executor
+        .read(move |db| db.get_live_connection(&id))
+        .await
+        .map_err(|e| e.to_string())?
+        .value;
+    if !connection(&saved)
+        .duplex_models
+        .get(&selection.protocol)
+        .is_some_and(|models| models.contains(&selection.model.as_str()))
+    {
+        return Err("Choose an available voice model for this connection".into());
+    }
+    let definitions = desktop_voice_definitions(
+        LocalLiveTools::new(app.state::<AppState>().db.clone(), String::new()).definitions(),
+    );
+    NativeLiveConfig {
+        protocol: selection.protocol,
+        api_key: saved.api_key,
+        model: selection.model,
+        base_url: if selection.protocol == NativeLiveProtocol::QwenRealtime {
+            Some(qwen_live_destination(saved.base_url.as_deref(), None)?)
+        } else {
+            saved.base_url
+        },
+    }
+    .test_handshake(&definitions)
+    .await
 }
 
 #[tauri::command]

@@ -69,7 +69,16 @@ impl Tool for ListDirTool {
         &self,
         context: crate::tools::ToolExecutionContext<'_>,
     ) -> Result<ToolResult, CoreError> {
-        let file_policy = super::file_access_policy_for_context(&context)?;
+        let policy = super::file_access_policy_for_context(&context)?;
+        Self::execute_with_policy(context, policy).await
+    }
+}
+
+impl ListDirTool {
+    pub(crate) async fn execute_with_policy(
+        context: crate::tools::ToolExecutionContext<'_>,
+        file_policy: super::FileAccessPolicy,
+    ) -> Result<ToolResult, CoreError> {
         let crate::tools::ToolExecutionContext {
             call_id, arguments, ..
         } = context;

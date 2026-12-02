@@ -267,11 +267,10 @@ impl NativeLiveConfig {
     }
     pub(super) fn non_blocking_tools(&self) -> bool {
         self.protocol == NativeLiveProtocol::GeminiLive
-            && self
-                .model
-                .trim_start_matches("models/")
-                .trim_end_matches("-extended-thinking")
-                == "gemini-3.8-live"
+            && matches!(
+                self.model.trim_start_matches("models/"),
+                "gemini-3.8-live" | "gemini-3.8-live-extended-thinking"
+            )
     }
     pub(super) fn schedules_tool_results(&self) -> bool {
         self.protocol == NativeLiveProtocol::GeminiLive
@@ -397,9 +396,10 @@ pub(super) fn respond(protocol: NativeLiveProtocol) -> Value {
 }
 
 pub(super) enum NativeEvent {
-    Delegate {
+    ToolCall {
         id: String,
-        prompt: String,
+        name: String,
+        args: Value,
     },
     CancelDelegation(String),
     Ready,
@@ -429,6 +429,10 @@ pub(super) struct Decoder {
     turn: u64,
     generating: bool,
     interrupted: bool,
+    active_response: Option<String>,
+    // Arguments-done is also sent on interruption. Execute only after the
+    // response commits and all of its function call items are known.
+    pending_calls: std::collections::BTreeMap<String, NativeEvent>,
 }
 impl Decoder {
     pub(super) fn new(receive_audio: bool) -> Self {
@@ -436,6 +440,31 @@ impl Decoder {
             receive_audio,
             ..Self::default()
         }
+    }
+
+    fn buffer_call(&mut self, value: &Value) -> Result<(), &'static str> {
+        let id = value["call_id"].as_str().unwrap_or_default();
+        let name = value["name"].as_str().unwrap_or_default();
+        if id.is_empty() || id.len() > 160 || name.is_empty() || name.len() > 128 {
+            return Ok(());
+        }
+        if !self.pending_calls.contains_key(id) && self.pending_calls.len() >= 64 {
+            return Err("The live provider exceeded the tool-call envelope for one response");
+        }
+        let args = value["arguments"]
+            .as_str()
+            .filter(|a| a.len() <= 32 * 1024)
+            .and_then(|a| serde_json::from_str(a).ok())
+            .unwrap_or(Value::Null);
+        self.pending_calls.insert(
+            id.into(),
+            NativeEvent::ToolCall {
+                id: id.into(),
+                name: name.into(),
+                args,
+            },
+        );
+        Ok(())
     }
 
     pub(super) fn parse(
@@ -448,18 +477,24 @@ impl Decoder {
         match protocol {
             NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenRealtime => {
                 match field("type") {
-                    "response.function_call_arguments.done"
-                        if field("name") == super::delegation::TOOL =>
-                    {
-                        let args =
-                            serde_json::from_str::<Value>(field("arguments")).unwrap_or_default();
-                        events.push(NativeEvent::Delegate {
-                            id: field("call_id").into(),
-                            prompt: args["prompt"].as_str().unwrap_or_default().into(),
-                        });
+                    "response.function_call_arguments.done" => {
+                        if value["response_id"]
+                            .as_str()
+                            .zip(self.active_response.as_deref())
+                            .is_none_or(|(a, b)| a == b)
+                        {
+                            if let Err(error) = self.buffer_call(value) {
+                                events.push(NativeEvent::Error(error.into()));
+                            }
+                        }
                     }
                     "session.updated" => events.push(NativeEvent::Ready),
                     "response.created" => {
+                        self.pending_calls.clear();
+                        self.active_response = value
+                            .pointer("/response/id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
                         self.interrupted = false;
                         events.push(NativeEvent::Started);
                     }
@@ -534,6 +569,34 @@ impl Decoder {
                     }
                     "input_audio_buffer.committed" => events.push(NativeEvent::AudioCommitted),
                     "response.done" => {
+                        let status = value.pointer("/response/status").and_then(Value::as_str);
+                        if self
+                            .active_response
+                            .as_deref()
+                            .zip(value.pointer("/response/id").and_then(Value::as_str))
+                            .is_some_and(|(a, b)| a != b)
+                        {
+                            return events;
+                        }
+                        self.active_response = None;
+                        if status == Some("completed") {
+                            if let Some(items) =
+                                value.pointer("/response/output").and_then(Value::as_array)
+                            {
+                                self.pending_calls.clear();
+                                for call in items.iter().filter(|i| {
+                                    i["type"] == "function_call"
+                                        && i["status"].as_str().is_none_or(|s| s == "completed")
+                                }) {
+                                    if let Err(error) = self.buffer_call(call) {
+                                        return vec![NativeEvent::Error(error.into())];
+                                    }
+                                }
+                            }
+                            events.extend(std::mem::take(&mut self.pending_calls).into_values());
+                        } else {
+                            self.pending_calls.clear();
+                        }
                         if matches!(
                             value.pointer("/response/status").and_then(Value::as_str),
                             Some("cancelled" | "incomplete")
@@ -574,13 +637,11 @@ impl Decoder {
                     .pointer("/toolCall/functionCalls")
                     .and_then(Value::as_array)
                 {
-                    for call in calls
-                        .iter()
-                        .filter(|c| c["name"] == super::delegation::TOOL)
-                    {
-                        events.push(NativeEvent::Delegate {
+                    for call in calls {
+                        events.push(NativeEvent::ToolCall {
                             id: call["id"].as_str().unwrap_or_default().into(),
-                            prompt: call["args"]["prompt"].as_str().unwrap_or_default().into(),
+                            name: call["name"].as_str().unwrap_or_default().into(),
+                            args: call["args"].clone(),
                         });
                     }
                 }

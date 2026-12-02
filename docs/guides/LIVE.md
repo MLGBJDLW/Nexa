@@ -50,8 +50,12 @@ existing segmented-file path; their final-only delivery is shown in Settings.
 ## Voice conversation in Chat
 
 On the desktop, go to **Settings → Providers → Duplex voice models**. Choose a
-voice connection and model, then save them as your default. Add a provider API
-key here if needed. A paired phone uses the desktop's default.
+voice connection and model, then save them as your default. **Dedicated voice key**
+stores an encrypted credential for voice independently of the text agent. For
+Qwen, choose the region or enter the HTTPS compatible-mode URL from the
+official workspace. **Test Connection** performs the provider handshake with
+the selected model and tool schema. It sends no recorded audio or video. A
+paired phone uses the desktop's saved voice connection.
 
 In Chat, select **Start voice chat** once to call with the saved settings. If
 your device asks for microphone access, allow it and wait for the call to
@@ -64,6 +68,15 @@ replies can still play. Select **Unmute microphone** to speak again. You can
 review tool approvals and follow background work in the same chat, using its
 selected agent and workspace.
 
+With a function-capable voice model, the host can search linked knowledge
+sources, retrieve cited evidence, inspect indexed document metadata and list or
+read files inside the bound workspace. The local Android app uses its own
+workspace. On desktop and paired phones, voice can also start a durable chat
+task. Its run ID, approval requests and completion belong to the selected
+chat. During the call, the host reports when the run needs attention or
+finishes. File changes and computer control go through the chat agent's normal
+approval path.
+
 Select **End voice chat** to hang up. Nexa stops the microphone, playback, and
 any visual sharing. The chat shows **Voice chat ended** and keeps the transcript
 from the last call. Select **Start voice chat again** to call with the same
@@ -74,8 +87,10 @@ an available connection and model in desktop Settings and save the new default.
 ## Start a Live session
 
 1. Open Live on the desktop or a [paired phone](remote-access.md).
-2. Select an available connection and input mode. Enable only the inputs needed
-   for the observation.
+2. Select an available connection and input mode. For a spoken session with
+   local tools, choose a function-capable native model, then select a chat in
+   **Voice conversation**. Its workspace and linked sources apply to the call.
+   Leave **Observation** selected for ordinary capture.
 3. Grant browser/OS microphone or camera permissions. On Windows desktop,
    select a numbered screen to share that entire monitor, including the desktop
    and switching applications, or select an application window in Nexa's native

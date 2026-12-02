@@ -15,37 +15,68 @@ pub struct LiveDelegation {
 }
 
 pub(super) fn tool_declaration(protocol: NativeLiveProtocol, non_blocking: bool) -> Value {
-    let mut function = json!({
-        "name": TOOL, "description": "Ask the agent in the current Nexa chat to use its tools or run background work.",
-        "parameters": {"type":"object","properties":{"prompt":{"type":"string","description":"A self-contained request in the user's language."}},"required":["prompt"]}
-    });
+    tool_declarations(
+        protocol,
+        non_blocking,
+        &[crate::llm::ToolDefinition {
+            name: TOOL.into(),
+            description:
+                "Ask the agent in the current Nexa chat to use its tools or run background work."
+                    .into(),
+            parameters: json!({"type":"object","properties":{"prompt":{"type":"string","description":"A self-contained request in the user's language."}},"required":["prompt"]}),
+        }],
+    )
+}
+
+pub(super) fn tool_declarations(
+    protocol: NativeLiveProtocol,
+    non_blocking: bool,
+    definitions: &[crate::llm::ToolDefinition],
+) -> Value {
+    let functions = definitions
+        .iter()
+        .map(|definition| {
+            let mut function =
+                json!({"name":definition.name, "description":definition.description});
+            if protocol == NativeLiveProtocol::GeminiLive {
+                function["parametersJsonSchema"] =
+                    crate::llm::google::clean_schema_for_gemini(&definition.parameters);
+                if non_blocking {
+                    function["behavior"] = json!("NON_BLOCKING");
+                }
+                return function;
+            }
+            function["parameters"] = definition.parameters.clone();
+            if protocol == NativeLiveProtocol::QwenRealtime {
+                json!({"type":"function","function":function})
+            } else {
+                function["type"] = json!("function");
+                function
+            }
+        })
+        .collect::<Vec<_>>();
     if protocol == NativeLiveProtocol::GeminiLive {
-        if non_blocking {
-            function["behavior"] = json!("NON_BLOCKING");
-        }
-        json!([{"functionDeclarations":[function]}])
-    } else if protocol == NativeLiveProtocol::QwenRealtime {
-        json!([{"type":"function", "function":function}])
+        json!([{"functionDeclarations":functions}])
     } else {
-        function["type"] = json!("function");
-        json!([function])
+        json!(functions)
     }
 }
 
 pub(super) fn tool_result(
     protocol: NativeLiveProtocol,
+    name: &str,
     id: &str,
     result: &str,
-    non_blocking: bool,
+    schedule: bool,
 ) -> Value {
     if protocol == NativeLiveProtocol::GeminiLive {
-        let mut response = json!({"name":TOOL,"id":id,"response":{"result": result}});
-        if non_blocking {
+        let mut response = json!({"name":name,"id":id,"response":{"result":result}});
+        if schedule {
             response["scheduling"] = json!("WHEN_IDLE");
         }
         json!({"toolResponse":{"functionResponses":[response]}})
     } else {
-        let output = json!({"result":result}).to_string();
+        let output = json!({"result": result}).to_string();
         json!({"type":"conversation.item.create","item":{"type":"function_call_output","call_id":id,"output":output}})
     }
 }

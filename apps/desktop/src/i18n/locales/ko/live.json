@@ -1,4 +1,8 @@
 {
+  "dedicatedKey": "음성 전용 키",
+  "localTools": "로컬 도구",
+  "audioOnly": "오디오 전용",
+  "workspaceEndpoint": "작업 공간 URL",
   "allowMicrophone": "Nexa가 마이크를 사용하도록 허용한 다음 음성 대화를 다시 시작하세요.",
   "restartVoice": "음성 대화 다시 시작",
   "voiceEnded": "음성 대화가 종료되었습니다",

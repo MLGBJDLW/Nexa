@@ -569,7 +569,7 @@ fn convert_messages(
 /// function-calling subset. Runtime validation keeps the stronger local
 /// contract; this provider projection should guide the model without causing a
 /// request-wide 400 for unsupported vocabulary.
-fn clean_schema_for_gemini(value: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn clean_schema_for_gemini(value: &serde_json::Value) -> serde_json::Value {
     let Some(schema) = value.as_object() else {
         return serde_json::json!({ "type": "object", "properties": {} });
     };

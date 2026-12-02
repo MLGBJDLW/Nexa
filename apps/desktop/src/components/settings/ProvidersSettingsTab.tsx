@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { SettingsSurfaceContext } from '../../features/settings/packageSettingsSurfaces';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
@@ -572,6 +573,16 @@ export function ProvidersSettingsTab({
                 selection={voicePreference ?? defaultDuplexSelection(liveConnections) ?? undefined}
                 error={voiceSaveError || liveLookup.error || (!liveLookup.loading && unavailablePreference ? t('live.duplexUnavailable') : '')}
                 savedNotice={voiceSaved ? t('live.duplexSaved') : undefined}
+                onTest={selection => invoke('test_live_handshake_cmd', { selection })}
+                onSaveAccount={async (protocol, baseUrl, key) => {
+                  const saved = await invoke<LiveConnection>('save_live_voice_account_cmd', { protocol, baseUrl, key });
+                  setLiveConnections(current => [...current.filter(item => item.id !== saved.id), saved]);
+                  return saved;
+                }}
+                onRemoveAccount={async id => {
+                  await invoke('remove_live_voice_account_cmd', { id });
+                  setLiveConnections(current => current.filter(item => item.id !== id));
+                }}
                 onUse={saveVoice} onConfigure={configureDuplex}
                 onEdit={() => { setVoiceSaved(false); setVoiceSaveError(''); }} />
               {liveLookup.error && <Button variant="secondary" onClick={() => setLookupRevision(value => value + 1)}>{t('common.retry')}</Button>}

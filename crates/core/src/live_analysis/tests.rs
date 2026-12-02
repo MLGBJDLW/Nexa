@@ -177,6 +177,25 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
 fn duplex_decoders_preserve_qwen_hypotheses_and_gemini_turn_boundaries() {
     use protocol::NativeEvent;
     let mut decoder = protocol::Decoder::new(true);
+    let realtime = NativeLiveProtocol::OpenAiRealtime;
+    decoder.parse(
+        realtime,
+        &json!({"type":"response.created","response":{"id":"cancel-me"}}),
+    );
+    assert!(decoder
+        .parse(
+            realtime,
+            &json!({"type":"response.function_call_arguments.done","response_id":"cancel-me",
+        "call_id":"dont-launch","name":"delegate_agent_task","arguments":"{}"})
+        )
+        .is_empty());
+    let cancelled = decoder.parse(
+        realtime,
+        &json!({"type":"response.done","response":{"id":"cancel-me","status":"cancelled"}}),
+    );
+    assert!(!cancelled
+        .iter()
+        .any(|e| matches!(e, NativeEvent::ToolCall { .. })));
     let qwen = decoder.parse(NativeLiveProtocol::QwenRealtime, &json!({
         "type":"conversation.item.input_audio_transcription.delta","item_id":"u","text":"turn ","stash":"left"
     }));
@@ -519,6 +538,87 @@ async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
             .unwrap()
             .unwrap();
     }
+}
+
+#[tokio::test]
+async fn live_host_reads_scoped_files_on_the_socket_without_a_renderer() {
+    use crate::{conversation::CreateConversationInput, db::Database, workspace::Workspace};
+    use tokio_tungstenite::tungstenite::Message;
+    let db = Arc::new(Database::open_memory().unwrap());
+    let chat = db
+        .create_conversation(&CreateConversationInput {
+            provider: "openai".into(),
+            model: "test".into(),
+            system_prompt: None,
+            collection_context: None,
+            project_id: None,
+            persona_id: None,
+        })
+        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(
+        folder.path().join("note.txt"),
+        "evidence from the workspace",
+    )
+    .unwrap();
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let bridge = Arc::new(LocalLiveTools::new(db, chat.id).with_default_workspace(
+        Workspace::validate(&[folder.path().display().to_string()]).unwrap(),
+    ));
+    assert!(bridge
+        .execute("outside", "read_file", json!({"path":outside.path()}))
+        .await
+        .is_err());
+    assert!(bridge
+        .execute("write", "create_file", json!({"path":"note.txt"}))
+        .await
+        .is_err());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (socket, server) = tokio::join!(
+        tokio_tungstenite::connect_async(format!("ws://{}", listener.local_addr().unwrap())),
+        async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await }
+    );
+    let mut peer = server.unwrap();
+    let manager = LiveSessionManager::default();
+    let snapshot = manager
+        .start(
+            "desktop",
+            LiveRoute::NativeSocket {
+                config: NativeLiveConfig {
+                    protocol: NativeLiveProtocol::GeminiLive,
+                    model: "gemini-3.8-live-extended-thinking".into(),
+                    api_key: "test".into(),
+                    base_url: None,
+                },
+                socket: Box::new(socket.unwrap().0),
+            },
+            LiveOptions {
+                tool_bridge: Some(bridge),
+                voice_conversation: true,
+                chat_tools: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let setup: Value = serde_json::from_str(peer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        let funcs=setup["setup"]["tools"][0]["functionDeclarations"].as_array().unwrap();
+        assert!(funcs.iter().any(|f|f["name"]=="read_file"));
+        assert!(funcs.iter().all(|f| f["behavior"]=="NON_BLOCKING" && f["name"]!="ask_nexa"));
+        for packet in [json!({"setupComplete":{}}), json!({"toolCall":{"functionCalls":[{"id":"read","name":"read_file","args":{"path":"note.txt"}}]}})] {
+            peer.send(Message::Text(packet.to_string().into())).await.unwrap();
+        }
+        let reply: Value = serde_json::from_str(peer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        let result = &reply["toolResponse"]["functionResponses"][0];
+        assert_eq!(result["id"], "read");
+        assert_eq!(result["name"], "read_file");
+        assert!(result.get("scheduling").is_none());
+        assert!(result["response"]["result"].as_str().unwrap().contains("evidence from the workspace"), "{reply}");
+        let state = manager.snapshot("desktop",&snapshot.id).unwrap();
+        assert!(state.pending_delegations.is_empty());
+        assert!(state.entries.iter().any(|e| e.text == "read_file · completed"));
+    }).await.unwrap();
+    manager.stop("desktop", &snapshot.id).await.unwrap();
 }
 
 #[tokio::test]
