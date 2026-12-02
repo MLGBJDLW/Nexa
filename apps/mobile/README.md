@@ -42,14 +42,18 @@ In **Computer chat**, open **Device screen** to view a display or application
 window shared from the paired desktop. Windows users can share the primary
 display in one click or select another monitor. Display sharing is view-only.
 
-In **Computer chat**, choose **Voice conversation** in the composer, select a
-saved voice model and start the call. Allow microphone access when Android
-prompts. Replies play automatically and you can interrupt by speaking. Requests
-for tools and background work go to the current computer chat, where you can
-review approvals and results. Leaving the app or switching computers stops the
-call. For continuous camera or screen observation, choose **Live observation**
-from the conversation menu. The voice conversation control requires a paired
-desktop that supports duplex chat.
+Save the voice connection and model on the paired desktop under **Settings →
+Providers → Duplex voice models**. In **Computer chat** on the phone, tap
+**Start voice chat** and allow microphone access if Android prompts. Replies
+play automatically and you can interrupt by speaking. **Mute microphone** lets
+you keep listening. **End voice chat** closes the microphone, and **Start voice
+chat again** starts another call in the same chat using the desktop preference.
+
+Requests for tools and background work go to the current computer chat, where
+you can review approvals and results. Leaving the app or switching computers
+stops the call. For continuous camera or screen observation, choose **Live
+observation** from the conversation menu. The voice conversation control
+requires a paired desktop that supports duplex chat.
 
 ```sh
 npm ci --prefix apps/desktop
