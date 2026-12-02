@@ -98,7 +98,7 @@ impl Tool for ReadFilesTool {
         &self,
         context: crate::tools::ToolExecutionContext<'_>,
     ) -> Result<ToolResult, CoreError> {
-        let file_policy = super::file_access_policy_for_context(&context)?;
+        let file_policy = super::readable_file_access_policy(&context)?;
         let crate::tools::ToolExecutionContext {
             call_id,
             arguments,

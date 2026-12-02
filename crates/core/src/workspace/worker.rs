@@ -36,6 +36,13 @@ pub fn supports_tool(name: &str) -> bool {
     )
 }
 
+pub fn is_reference_query(name: &str) -> bool {
+    matches!(
+        name,
+        "search_knowledge_base" | "retrieve_evidence" | "get_document_info"
+    )
+}
+
 pub(crate) fn allowed_invocation(name: &str, arguments: &serde_json::Value) -> bool {
     supports_tool(name)
         && (name != "office_artifact"

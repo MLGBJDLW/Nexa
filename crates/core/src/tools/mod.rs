@@ -677,6 +677,32 @@ pub(crate) fn file_access_policy_for_context(
     Ok(policy)
 }
 
+/// Extra source roots are visible only to the plain file readers. Writers,
+/// shell processes and Office actions continue to use the checkout policy.
+pub(crate) fn readable_file_access_policy(
+    context: &ToolExecutionContext<'_>,
+) -> Result<FileAccessPolicy, CoreError> {
+    let mut policy = file_access_policy_for_context(context)?;
+    if let Some(references) = context
+        .tool_registry
+        .and_then(|r| r.staging_references.as_ref())
+    {
+        let ids = references.current(context.db, context.source_scope)?;
+        if !ids.is_empty() {
+            policy
+                .sources
+                .extend(scoped_sources(context.db, &ids)?.into_iter().map(|source| {
+                    FileAccessRoot {
+                        id: source.id,
+                        root_path: source.root_path,
+                        workspace: false,
+                    }
+                }));
+        }
+    }
+    Ok(policy)
+}
+
 pub(crate) fn file_access_policy(
     db: &Database,
     source_scope: &[String],
@@ -939,6 +965,32 @@ pub trait Tool: Send + Sync {
 // Registry
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
+struct StagingReferences {
+    parent: String,
+    sources: Vec<String>,
+}
+
+impl StagingReferences {
+    fn current(
+        &self,
+        db: &Database,
+        invocation_scope: &[String],
+    ) -> Result<Vec<String>, CoreError> {
+        let linked = db.get_effective_conversation_source_scope(&self.parent)?;
+        Ok(self
+            .sources
+            .iter()
+            .filter(|id| {
+                linked.contains(id)
+                    && (invocation_scope.is_empty() || invocation_scope.contains(id))
+                    && uuid::Uuid::parse_str(id).is_ok()
+            })
+            .cloned()
+            .collect())
+    }
+}
+
 /// A collection of tools available to the agent.
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
@@ -950,6 +1002,7 @@ pub struct ToolRegistry {
     workspace: Option<crate::workspace::Workspace>,
     worker_workspace: bool,
     workspace_files_only: bool,
+    staging_references: Option<Arc<StagingReferences>>,
     read_only_worker: bool,
     workspace_rules: Arc<crate::workspace_rules::WorkspaceRuleState>,
 }
@@ -991,6 +1044,16 @@ impl ToolRegistry {
 
     pub fn with_workspace(mut self, workspace: Option<crate::workspace::Workspace>) -> Self {
         self.workspace = workspace;
+        self
+    }
+
+    pub fn with_staging_references(mut self, parent: &str, sources: &[String]) -> Self {
+        if self.worker_workspace {
+            self.staging_references = Some(Arc::new(StagingReferences {
+                parent: parent.into(),
+                sources: sources.to_vec(),
+            }));
+        }
         self
     }
 
@@ -1149,6 +1212,7 @@ impl ToolRegistry {
             workspace: self.workspace.clone(),
             worker_workspace: self.worker_workspace,
             workspace_files_only: self.workspace_files_only,
+            staging_references: self.staging_references.clone(),
             read_only_worker: self.read_only_worker,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
@@ -1203,6 +1267,7 @@ impl ToolRegistry {
             workspace: self.workspace.clone(),
             worker_workspace: self.worker_workspace,
             workspace_files_only: self.workspace_files_only,
+            staging_references: self.staging_references.clone(),
             read_only_worker: self.read_only_worker,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
@@ -1230,6 +1295,7 @@ impl ToolRegistry {
             workspace: self.workspace.clone(),
             worker_workspace: self.worker_workspace,
             workspace_files_only: self.workspace_files_only,
+            staging_references: self.staging_references.clone(),
             read_only_worker: self.read_only_worker,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
@@ -1477,7 +1543,27 @@ impl ToolRegistry {
                 "Inherited workers can only inspect data. Use an isolated checkout to run {name}."
             )));
         }
+        let reference_scope = if self.worker_workspace
+            && crate::workspace::worker::is_reference_query(name)
+        {
+            let granted = self
+                .staging_references
+                .as_ref()
+                .ok_or_else(|| {
+                    CoreError::InvalidInput("This checkout has no reference sources".into())
+                })?
+                .current(ctx.db, ctx.source_scope)?;
+            if granted.is_empty() {
+                return Err(CoreError::InvalidInput(
+                    "Link a reference source to the parent chat or project before searching".into(),
+                ));
+            }
+            Some(granted)
+        } else {
+            None
+        };
         if self.worker_workspace
+            && reference_scope.is_none()
             && !crate::workspace::worker::allowed_invocation(name, &parsed_arguments)
         {
             return Err(CoreError::InvalidInput(format!(
@@ -1540,8 +1626,9 @@ impl ToolRegistry {
                 });
             }
         }
+        let source_scope = reference_scope.as_deref().unwrap_or(ctx.source_scope);
         let mut scope_context =
-            ToolExecutionContext::new(call_id, &arguments, ctx.db, ctx.source_scope)
+            ToolExecutionContext::new(call_id, &arguments, ctx.db, source_scope)
                 .with_conversation_id(ctx.conversation_id)
                 .with_turn_id(ctx.turn_id);
         scope_context.file_change_owner = ctx
@@ -1559,7 +1646,7 @@ impl ToolRegistry {
                 call_id: ctx.call_id,
                 arguments: &arguments,
                 db: ctx.db,
-                source_scope: ctx.source_scope,
+                source_scope,
                 conversation_id: ctx.conversation_id,
                 turn_id: ctx.turn_id,
                 execution_id: ctx.execution_id,
@@ -2663,6 +2750,119 @@ mod tests {
 
     use super::*;
     use crate::approval::ApprovalRisk;
+
+    #[tokio::test]
+    async fn staged_worker_can_consult_only_its_linked_read_only_references() {
+        let db = Database::open_memory().unwrap();
+        let mut config = db.load_app_config().unwrap();
+        config.tool_approval_mode = crate::approval::ToolApprovalMode::AllowAll;
+        db.save_app_config(&config).unwrap();
+        let chat = db
+            .create_conversation(&crate::conversation::CreateConversationInput {
+                provider: "test".into(),
+                model: "test".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        let linked = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let source = |directory: &std::path::Path, title: &str| {
+            let file = directory.join("reference.txt");
+            std::fs::write(&file, title).unwrap();
+            let source = db
+                .add_source(crate::sources::CreateSourceInput {
+                    root_path: directory.to_str().unwrap().into(),
+                    include_globs: vec![],
+                    exclude_globs: vec![],
+                    watch_enabled: false,
+                })
+                .unwrap();
+            let document = uuid::Uuid::new_v4().to_string();
+            db.conn().execute("INSERT INTO documents (id,source_id,path,title,mime_type,file_size,modified_at,content_hash) VALUES (?1,?2,?3,?4,'text/plain',16,'2026-01-01','abc')",
+                rusqlite::params![document,source.id,file.to_str(),title]).unwrap();
+            (source.id, document, file)
+        };
+        let (source_a, doc_a, original) = source(linked.path(), "Reference A");
+        let (source_b, doc_b, hidden) = source(other.path(), "Reference B");
+        db.set_conversation_sources(&chat.id, std::slice::from_ref(&source_a))
+            .unwrap();
+        let scope = [source_a.clone(), source_b];
+        let registry = default_tool_registry()
+            .with_worker_workspace(
+                crate::workspace::Workspace::validate(&[checkout.path().to_str().unwrap().into()])
+                    .unwrap(),
+            )
+            .with_staging_references(&chat.id, &scope);
+        let call = async |name: &str, args: serde_json::Value| {
+            let args = args.to_string();
+            registry
+                .execute(
+                    name,
+                    ToolExecutionContext::new("test", &args, &db, &scope)
+                        .with_conversation_id(Some(&chat.id)),
+                )
+                .await
+        };
+        let read = call("read_file", serde_json::json!({"path":original}))
+            .await
+            .unwrap();
+        assert!(
+            !read.is_error && read.content.contains("Reference A"),
+            "{}",
+            read.content
+        );
+        let blocked = call("read_file", serde_json::json!({"path":hidden})).await;
+        assert!(blocked.map_or(true, |r| r.is_error));
+        let info = call(
+            "get_document_info",
+            serde_json::json!({"document_id":doc_a}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !info.is_error && info.content.contains("Reference A"),
+            "{}",
+            info.content
+        );
+        let hidden_info = call(
+            "get_document_info",
+            serde_json::json!({"document_id":doc_b}),
+        )
+        .await;
+        assert!(hidden_info.map_or(true, |r| r.is_error || !r.content.contains("Reference B")));
+        let blocked = call(
+            "edit_file",
+            serde_json::json!({"path":original,"old_str":"Reference A","new_str":"changed"}),
+        )
+        .await;
+        assert!(blocked.map_or(true, |r| r.is_error));
+        let edit = call(
+            "create_file",
+            serde_json::json!({"path":"draft.txt","content":"candidate"}),
+        )
+        .await
+        .unwrap();
+        assert!(!edit.is_error, "{}", edit.content);
+        assert_eq!(
+            std::fs::read_to_string(checkout.path().join("draft.txt")).unwrap(),
+            "candidate"
+        );
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), "Reference A");
+        db.set_conversation_sources(&chat.id, &[]).unwrap();
+        assert!(call("read_file", serde_json::json!({"path":original}))
+            .await
+            .map_or(true, |r| r.is_error));
+        assert!(call(
+            "search_knowledge_base",
+            serde_json::json!({"query":"Reference","source_ids":[source_a]})
+        )
+        .await
+        .is_err());
+    }
 
     #[test]
     fn tool_error_content_carries_the_actual_correction_contract() {

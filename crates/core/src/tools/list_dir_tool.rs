@@ -69,7 +69,7 @@ impl Tool for ListDirTool {
         &self,
         context: crate::tools::ToolExecutionContext<'_>,
     ) -> Result<ToolResult, CoreError> {
-        let policy = super::file_access_policy_for_context(&context)?;
+        let policy = super::readable_file_access_policy(&context)?;
         Self::execute_with_policy(context, policy).await
     }
 }

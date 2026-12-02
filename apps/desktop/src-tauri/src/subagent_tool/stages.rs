@@ -403,8 +403,21 @@ pub(super) async fn prepare_subagent_worker(
     // workers have a parent approval proxy and a surface capability lease.
     // `conversation_id=None` must never become a shared tenant key.
     effective_allowed_tools.retain(|name| !is_interactive_surface_tool(name));
+    let effective_source_scope =
+        resolve_source_scope(&inherited_source_scope, args.source_ids.as_deref());
     let inherit =
         args.route.isolation == nexa_core::workspace::worker::WorkerIsolationMode::Inherit;
+    if (!args.route.required_checks.is_empty() && inherit)
+        || args.route.required_checks.iter().any(|name| {
+            !matches!(
+                name.as_str(),
+                "tests" | "lint" | "typecheck" | "build" | "office"
+            )
+        })
+    {
+        return Err(subagent_preflight_failure(SubagentPreflightStage::Policy,"invalid_candidate_checks",false,
+            "Select an isolated workspace and choose required_checks from tests, lint, typecheck, build or office."));
+    }
     if inherit {
         let read_only = parent_registry.read_only_worker().tool_names();
         if let Some(names) = &args.allowed_tools {
@@ -419,10 +432,14 @@ pub(super) async fn prepare_subagent_worker(
         }
         effective_allowed_tools.retain(|name| read_only.contains(name));
     } else {
-        effective_allowed_tools.retain(|name| nexa_core::workspace::worker::supports_tool(name));
+        let references = args.route.isolation
+            == nexa_core::workspace::worker::WorkerIsolationMode::ArtifactStaging
+            && !effective_source_scope.is_empty();
+        effective_allowed_tools.retain(|name| {
+            nexa_core::workspace::worker::supports_tool(name)
+                || (references && nexa_core::workspace::worker::is_reference_query(name))
+        });
     }
-    let effective_source_scope =
-        resolve_source_scope(&inherited_source_scope, args.source_ids.as_deref());
     let mut preflight = validate_subagent_preflight(
         args,
         &effective_model_id,

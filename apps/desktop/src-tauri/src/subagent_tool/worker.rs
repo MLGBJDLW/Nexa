@@ -261,7 +261,20 @@ pub(super) async fn run_subagent_once(
     let (tools, request_text) = if let Some(lease) = &lease {
         let workspace = lease.workspace()?;
         let request_text = format!("{request_text}\n\nWork inside your private checkout at {}. Use workspace-relative paths. The host will retain your changes as a candidate for review.", workspace.cwd().unwrap_or_default());
-        (tools.with_worker_workspace(workspace), request_text)
+        let mut tools = tools.with_worker_workspace(workspace);
+        if args.route.isolation == WorkerIsolationMode::ArtifactStaging {
+            let parent = runtime.parent_conversation_id.as_deref().ok_or_else(|| {
+                CoreError::InvalidInput("Staging references require a parent conversation".into())
+            })?;
+            let linked = db.get_effective_conversation_source_scope(parent)?;
+            let references: Vec<_> = effective_source_scope
+                .iter()
+                .filter(|id| linked.contains(id))
+                .cloned()
+                .collect();
+            tools = tools.with_staging_references(parent, &references);
+        }
+        (tools, request_text)
     } else {
         (tools, request_text)
     };
