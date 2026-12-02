@@ -61,6 +61,8 @@ test('Fleet explains missing, stale and failed required checks and allows discar
   const cards = page.getByTestId('fleet-board').getByTestId('fleet-candidate');
   const blocked = cards.nth(1);
   for (const status of ['tests · Stale', 'lint · Failed', 'build · Missing']) await expect(blocked).toContainText(status);
+  await expect(blocked).toContainText('OOXML · research.docx · Failed');
+  await expect(blocked).toContainText('Required package part is missing: word/document.xml');
   await expect(blocked.getByRole('button', {name:'Apply'})).toBeDisabled();
   await expect(blocked.getByRole('button', {name:'Discard'})).toBeEnabled();
   await cards.first().getByRole('button', {name:'Apply'}).click();

@@ -9,9 +9,10 @@ export async function publishFleetCandidates(page: Page, conversationId: string,
       mode: index === 0 ? 'git_worktree' : 'artifact_staging', summary: 'brief.md | 2 ++\n1 file changed',
       prerequisiteIds: index === 1 ? ['candidate-0', 'not-in-this-list'] : [],
       review: index === 0 ? { durationMs:1340, totalTokens:3180, checks:[{tool:'cargo test',status:'passed'}], winner:true, rationale:'Passed the regression check.' } : blockedChecks ? {
-        durationMs: 550, requiredChecks: ['tests', 'lint', 'build', 'office'], checks:[
+        durationMs: 550, requiredChecks: ['tests', 'lint', 'build', 'office', 'OOXML · research.docx'], checks:[
           {tool:'run_shell',gates:['tests'],status:'completed'}, {tool:'run_shell',gates:['tests'],status:'stale'},
           {tool:'run_shell',gates:['lint'],status:'failed'}, {tool:'office_artifact',gates:['office'],status:'completed'},
+          {tool:'OOXML',gates:['OOXML · research.docx'],status:'failed',detail:'package.required_part Required package part is missing: word/document.xml'},
         ],
       } : null,
     }));
