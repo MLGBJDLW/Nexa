@@ -1261,7 +1261,11 @@ test('paired duplex ignores obsolete phone defaults and updates the next call wh
   app.restoreDuplexDefault(true);
   await expect.poll(reads).toBeGreaterThan(previousReads);
   expect(app.counts().stopped).toBe(0);
+  const shelf = control.getByTestId('composer-live-shelf');
+  await expect(shelf.getByText('qwen3.5-omni-flash-realtime', {exact:true})).toBeVisible();
+  await expect(shelf.getByText('gpt-realtime-2.1', {exact:true})).toHaveCount(0);
   await control.getByRole('button', { name: 'End voice chat', exact: true }).click();
+  await expect(shelf.getByText('gpt-realtime-2.1', {exact:true})).toBeVisible();
   await control.getByRole('button', { name: 'Start voice chat again', exact: true }).click();
   await expect.poll(started).toEqual(['qwen', 'voice-openai']);
   await control.getByRole('button', { name: 'End voice chat', exact: true }).click();

@@ -55,6 +55,7 @@ function VoiceTranscript({ snapshot }: { snapshot: LiveSnapshot }) {
 
 interface VoiceRoute {
   choice: DuplexSelection | null;
+  accountName?: string;
   video: boolean;
   tools?: boolean;
   error?: string;
@@ -100,6 +101,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   }), [onDelegate, bindConversation]);
   const live = useLiveSession(transport, delegate, prepare, onFinish);
   const [route, setRoute] = useState<VoiceRoute | null>(null);
+  const [callRoute, setCallRoute] = useState<VoiceRoute | null>(null);
   const [revision, setRevision] = useState(0);
   const [showSetup, setShowSetup] = useState(false);
   const [started, setStarted] = useState(false);
@@ -127,7 +129,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
       const connections = await transport.connections();
       const choice = await resolveDuplexPreference(transport, connections, requestedDuplex, chatConnectionId);
       const connection = connections.find(item => item.id === choice?.connectionId);
-      if (current) setRoute({ choice, video: !!choice && !!connection && !connection.audioOnlyModels?.includes(choice.model), tools: choice && connection?.toolModels ? connection.toolModels.includes(choice.model) : undefined });
+      if (current) setRoute({ choice, accountName: connection?.name, video: !!choice && !!connection && !connection.audioOnlyModels?.includes(choice.model), tools: choice && connection?.toolModels ? connection.toolModels.includes(choice.model) : undefined });
     })().catch(error => { if (current) setRoute({ choice: null, video: false, error: String(error) }); });
     return () => { current = false; };
   }, [transport, requestedDuplex, chatConnectionId, revision]);
@@ -159,6 +161,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   function start(mode?: StartLiveRequest['agentMode']) {
     if (!route?.choice) { setShowSetup(true); return; }
     const { connectionId, protocol, model } = route.choice;
+    setCallRoute(route);
     const video = route.video && visualMenu ? source : 'none';
     setSource('none'); setVisualMenu(false); setShowSetup(false); setEndRequested(false); setStarted(true);
     void live.start({ connectionId, protocol, nativeModel: model, nativeEndpoint: null, microphone: true,
@@ -166,6 +169,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   }
 
   const inCall = live.active || ending;
+  const displayedRoute = inCall ? callRoute : route;
   const ended = started && !inCall && !live.error;
   const status = endRequested ? (ending ? 'stopping' : 'voiceOff') : live.reconnecting || live.busy ? 'connecting'
     : live.speaking ? 'speaking' : live.muted ? 'micMuted' : live.snapshot?.phase ?? 'connecting';
@@ -203,8 +207,8 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
       {!inCall && route?.video && <button type="button" aria-label={t('live.visualInput')} title={t('live.visualInput')}
         aria-expanded={visualMenu} className={button + ' text-text-secondary hover:bg-surface-2'}
         onClick={() => { setVisualMenu(!visualMenu); setSource('none'); }}><Video size={16} aria-hidden/></button>}
-      {route?.choice && <span title={route.choice.model} className="inline-flex min-w-0 max-w-48 items-center gap-1 truncate text-text-tertiary">
-        {route.tools && <Wrench size={12} aria-label={t('chat.contextBreakdownTools')}/>}{onConfigure && !inCall ? <button type="button" onClick={onConfigure} className="truncate hover:underline" title={t('live.voiceSettings')}>{route.choice.model}</button> : <span className="truncate">{route.choice.model}</span>}
+      {displayedRoute?.choice && <span title={[displayedRoute.accountName, displayedRoute.choice.model].filter(Boolean).join(' · ')} className="inline-flex min-w-0 max-w-48 items-center gap-1 truncate text-text-tertiary">
+        {displayedRoute.tools && <Wrench size={12} aria-label={t('chat.contextBreakdownTools')}/>}{onConfigure && !inCall ? <button type="button" onClick={onConfigure} className="truncate hover:underline" title={t('live.voiceSettings')}>{displayedRoute.choice.model}</button> : <span className="truncate">{displayedRoute.choice.model}</span>}
       </span>}
     {showRouteIssue && <div className="flex flex-wrap items-center gap-2 text-sm text-text-secondary">
       <p role={route.error ? 'alert' : 'status'}>{route.error || setupHint || t('live.duplexUnavailable')}</p>
