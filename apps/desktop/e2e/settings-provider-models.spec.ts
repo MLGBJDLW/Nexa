@@ -2215,14 +2215,14 @@ test("settings starts and cancels the official Copilot CLI browser login", async
   await expect(account.getByTestId("copilot-login-pending")).toHaveCount(0);
 });
 
-test("settings selects the public GLM-5.3 flagship route by default", async ({ page }) => {
+test("settings selects the public GLM flagship route by default", async ({ page }) => {
   await page.goto("/settings");
   await page.getByRole("tab", { name: "AI Providers" }).click();
   await page.getByRole("button", { name: "Add Provider" }).click();
 
   await expect(page.getByRole("button", { name: /GLM Coding Plan/ })).toBeVisible();
   const zhipuCard = page.getByRole("button", { name: /^Zhipu \(GLM\)/ });
-  await expect(zhipuCard).toContainText("GLM-5.3 flagship and GLM-5.3-Flash multimodal Model APIs");
+  await expect(zhipuCard).toContainText("GLM-5.4");
   await zhipuCard.click();
 
   const baseUrlField = page
@@ -2235,13 +2235,17 @@ test("settings selects the public GLM-5.3 flagship route by default", async ({ p
 
   const modelField = page.getByTestId("default-model-field");
   const modelSelect = modelField.locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expectNexaValue(modelSelect, "glm-5.3");
+  await expectNexaValue(modelSelect, "glm-5.4");
   await modelSelect.click();
-  const glm53 = page.locator('[role="option"][data-value="glm-5.3"]');
-  await expect(glm53).toBeVisible();
-  await expect(glm53).not.toContainText("Unavailable for this credential");
-  await expect(glm53).toHaveAttribute("data-disabled", "false");
+  for (const id of ["glm-5.4", "glm-5.3", "glm-5.3-flash"]) {
+    const option = page.getByRole("option").and(page.locator(`[data-value="${id}"]`));
+    await expect(option).toBeVisible();
+    await expect(option).toHaveAttribute("data-disabled", "false");
+  }
   await page.keyboard.press("Escape");
+  await selectControl(modelSelect, "glm-5.3");
+  await selectControl(modelSelect, "glm-5.4");
+  await expectNexaValue(modelSelect, "glm-5.4");
 });
 
 test("settings exposes the complete current Qwen3.8 family through QwenCloud international", async ({ page }) => {
