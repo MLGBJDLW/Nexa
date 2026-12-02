@@ -1079,9 +1079,11 @@ fn build_request_body_with_config(
     let native_glm_contract = uses_native_glm_wire_format(&reasoning_profile.id);
     let openrouter_glm53_contract =
         is_openrouter_glm53_profile(&reasoning_profile.id, &request.model);
-    let gateway_glm54 = reasoning_profile.id == "vercel-glm54-reasoning-v1"
-        || (reasoning_profile.id == "openrouter-normalized-reasoning-v1"
-            && request.model.trim().eq_ignore_ascii_case("z-ai/glm-5.4"));
+    let gateway_glm54 = matches!(
+        reasoning_profile.id.as_str(),
+        "vercel-glm54-reasoning-v1" | "qiniu-glm54-chat-v1"
+    ) || (reasoning_profile.id == "openrouter-normalized-reasoning-v1"
+        && request.model.trim().eq_ignore_ascii_case("z-ai/glm-5.4"));
     let ling31_contract = reasoning_profile.id == "alibaba-ling31-flash-v1";
     let supports_parallel_tool_calls = !native_glm_contract
         && !openrouter_glm53_contract
@@ -8942,6 +8944,80 @@ data: [DONE]
             serde_json::json!({"city":"北京"})
         );
         assert_eq!(finish, Some(FinishReason::ToolCalls));
+    }
+
+    #[test]
+    fn qiniu_glm54_uses_gateway_defaults_and_dispatches_only_on_its_verified_route() {
+        use super::super::provider_turn::{ProviderTurnEnvelope, RouteSnapshot};
+        let model = "z-ai/glm-5.4";
+        for (provider, url, authorized) in [
+            (ProviderType::OpenAi, "https://api.qnaigc.com/v1", true),
+            (ProviderType::Custom, "https://api.qnaigc.com/v1/", true),
+            (
+                ProviderType::OpenAi,
+                "https://api.qnaigc.com/proxy/v1",
+                false,
+            ),
+            (
+                ProviderType::OpenAi,
+                "https://api.qnaigc.com.example.net/v1",
+                false,
+            ),
+        ] {
+            let config = endpoint_config(provider, url);
+            let mut request = endpoint_reasoning_request(model);
+            request.provider_type = Some(provider);
+            request.reasoning_effort = Some(ReasoningEffort::High);
+            request.thinking_budget = Some(8192);
+            request.parallel_tool_calls = true;
+            request.tools = Some(vec![ToolDefinition {
+                name: "lookup".into(),
+                description: "Find a record".into(),
+                parameters: serde_json::json!({"type":"object","properties":{}}),
+            }]);
+            let body = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&config),
+            ))
+            .unwrap();
+            assert_eq!(body["tools"][0]["function"]["name"], "lookup");
+            for field in [
+                "reasoning",
+                "reasoning_effort",
+                "thinking",
+                "thinking_budget",
+                "tool_stream",
+                "enable_thinking",
+            ] {
+                assert!(body.get(field).is_none(), "{url}: {field}");
+            }
+            if authorized {
+                assert!(body.get("parallel_tool_calls").is_none());
+            }
+            let contract = resolve_model_contract(
+                provider,
+                Some(url),
+                ReasoningApiStyle::OpenAiChatCompletions,
+                model,
+            );
+            let turn = ProviderTurnEnvelope::capture(
+                "turn",
+                "sample",
+                RouteSnapshot::from_profile(&contract.reasoning),
+                "",
+                None,
+                None,
+                vec![ToolCallRequest {
+                    id: "call-1".into(),
+                    name: "lookup".into(),
+                    arguments: "{}".into(),
+                    thought_signature: None,
+                }],
+                false,
+            );
+            assert_eq!(turn.authorizes_tool_dispatch(), authorized, "{url}");
+        }
     }
 
     #[test]

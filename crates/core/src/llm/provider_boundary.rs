@@ -352,6 +352,7 @@ pub(super) fn endpoint_id(provider: ProviderType, base_url: Option<&str>) -> Str
         "api.meta.ai" if path_is(&url, &["/v1"]) => Some("meta-model-api-public"),
         "openrouter.ai" if path_is(&url, &["/api/v1"]) => Some("openrouter-public"),
         "ai-gateway.vercel.sh" if path_is(&url, &["/v1"]) => Some("vercel-ai-gateway"),
+        "api.qnaigc.com" if path_is(&url, &["/v1"]) => Some("qiniu-ai"),
         "api.deepseek.com" if path_is(&url, &["", "/v1"]) => Some("deepseek-public"),
         "api.deepseek.com" if path_is(&url, &["/anthropic"]) => Some("deepseek-anthropic-public"),
         "api.moonshot.ai" | "api.moonshot.cn" if path_is(&url, &["/v1"]) => Some("moonshot-public"),

@@ -540,6 +540,22 @@ pub fn resolve_reasoning_profile(
 
     let model = model.trim().to_ascii_lowercase();
     if matches!(provider, ProviderType::OpenAi | ProviderType::Custom)
+        && key.endpoint_id == "qiniu-ai"
+        && model == "z-ai/glm-5.4"
+    {
+        // Qiniu documents normal Chat tool calls. Its model card confirms
+        // reasoning but does not specify adjustable effort or replay fields.
+        return profile(
+            key,
+            "qiniu-glm54-chat-v1",
+            ThinkingModeControl::ProviderDefault,
+            ReasoningEffortField::None,
+            ReasoningEffortMapping::Exact,
+            (&[], None),
+            ReasoningBudgetField::None,
+        );
+    }
+    if matches!(provider, ProviderType::OpenAi | ProviderType::Custom)
         && key.endpoint_id == "vercel-ai-gateway"
         && model == "zai/glm-5.4"
     {
