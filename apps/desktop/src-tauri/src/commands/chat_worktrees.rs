@@ -1,6 +1,9 @@
 use super::AppState;
 use nexa_core::chat_worktrees::{self, ChatWorktree};
 
+mod backup;
+pub use backup::*;
+
 #[tauri::command]
 pub async fn list_worker_candidates_cmd(
     state: tauri::State<'_, AppState>,
