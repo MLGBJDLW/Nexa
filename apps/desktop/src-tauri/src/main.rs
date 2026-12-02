@@ -1090,7 +1090,7 @@ fn main() {
             async commands::get_agent_run_event_page_cmd(state, run_id, after_event_seq, durable_high_water),
             async commands::get_run_usage_snapshot_cmd(state, run_id),
             async commands::conversation_git_status_cmd(state, terminal, conversation_id),
-            async commands::list_worker_candidates_cmd(state, conversation_id),
+            async commands::list_worker_candidates_cmd(state, conversation_id, project_id),
             async commands::read_worker_candidate_diff_cmd(state, conversation_id, id),
             async commands::decide_worker_candidate_cmd(state, conversation_id, id, accept),
             async commands::get_chat_worktree_cmd(state, conversation_id),
