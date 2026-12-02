@@ -55,7 +55,9 @@ stores an encrypted credential for voice independently of the text agent. For
 Qwen, choose the region or enter the HTTPS compatible-mode URL from the
 official workspace. **Test Connection** performs the provider handshake with
 the selected model and tool schema. It sends no recorded audio or video. A
-paired phone uses the desktop's saved voice connection.
+paired phone uses connections stored on the desktop. Local Android chat uses
+connections stored on the phone. Both prefer the saved voice choice and can
+automatically match a compatible account when that choice is unavailable.
 
 For **Qwen Audio 3.1 Live**, choose Beijing or Singapore, enter your Alibaba
 Model Studio workspace ID and use an API key from that workspace. Select
@@ -67,7 +69,8 @@ tools. This service takes microphone audio and bills by connected time.
 [Session models](https://help.aliyun.com/en/model-studio/qwen-audio-live-client-events) ·
 [Pricing](https://www.alibabacloud.com/help/zh/model-studio/qwen-audio-3-1-live).
 
-In Chat, select **Start voice chat** once to call with the saved settings. If
+In Chat, an empty message box shows **Start voice chat** in the send button's
+place. Select it once to call with the matched settings. If
 your device asks for microphone access, allow it and wait for the call to
 connect. For a model that supports visual input, you can optionally select a
 camera or screen before starting each call.
