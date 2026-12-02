@@ -326,19 +326,20 @@ fn pointer_pixels(semantic: bool, scale: f64) -> Option<(i32, i32, ScreenPoint, 
     } else {
         // The physical cursor owns the hotspot. Only its perimeter is marked.
         let mut pixels = vec![0; (width * height * 4) as usize];
-        for (i, rgba) in pixels.chunks_exact_mut(4).enumerate() {
+        for (i, rgba) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let x = (i as u32 % width) as f64 + 0.5 - f64::from(width) / 2.0;
             let y = (i as u32 / width) as f64 + 0.5 - f64::from(height) / 2.0;
             let radius = x.hypot(y) / scale;
             let alpha = (1.5 - (radius - 14.5).abs()).clamp(0.0, 1.0);
-            rgba.copy_from_slice(&[red, green, blue, (alpha * 245.0) as u8]);
+            *rgba = [red, green, blue, (alpha * 245.0) as u8];
         }
         ((width as i32 / 2, height as i32 / 2), pixels)
     };
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
-        for channel in 0..3 {
-            pixel[channel] = (u16::from(pixel[channel]) * u16::from(pixel[3]) / 255) as u8;
+        let alpha = u16::from(pixel[3]);
+        for channel in &mut pixel[..3] {
+            *channel = (u16::from(*channel) * alpha / 255) as u8;
         }
     }
     Some((width as i32, height as i32, hotspot, pixels))
