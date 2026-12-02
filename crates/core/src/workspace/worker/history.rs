@@ -330,7 +330,7 @@ pub fn open_backup(
     if record.id != id.to_string()
         || record.conversation_id != conversation
         || record.mode != super::WorkerIsolationMode::ArtifactStaging
-        || record.status != "accepted"
+        || !matches!(record.status.as_str(), "applying" | "accepted")
         || !record.has_backup
         || single_root(&workspace)? != record.source
     {

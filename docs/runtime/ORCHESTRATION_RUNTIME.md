@@ -724,7 +724,8 @@ history. Each changed file is published by a same-directory rename. If the
 host exits during a multi-file save, retrying the decision checks both versions
 of every affected file and resumes from the first unfinished replacement. An
 independent edit pauses recovery and identifies the conflicting file. In the
-chat review panel, expand document history to export a ZIP of the originals.
+chat review panel, expand document history to export a ZIP of the originals,
+including while a partially applied candidate is waiting to resume.
 Its manifest also lists files created by the candidate.
 
 For a sharded batch, declare disjoint `owned_paths` for each writer. A dependent
