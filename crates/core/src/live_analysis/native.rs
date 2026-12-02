@@ -313,9 +313,8 @@ pub(super) async fn run_socket(
                                 if definitions.as_ref().is_some_and(|tools| tools.iter().any(|tool| tool.name == "delegate_agent_task")) {
                                     NativeEvent::ToolCall { id, name: "delegate_agent_task".into(), args:serde_json::json!({}) }
                                 } else {
-                                    let prompt = session.snapshot().entries.into_iter()
-                                        .find(|entry| Some(&entry.id) == speech_id.as_ref())
-                                        .map(|entry| entry.text).unwrap_or_default();
+                                    let prompt = speech_id.as_deref().and_then(|id| session.user_speech(id))
+                                        .map(|(_, text)| text).unwrap_or_default();
                                     match delegations.request(session, &id, &prompt) {
                                         Ok(()) => delegated_revision = speech_revision,
                                         Err(error) => outbound.push(super::qwen_audio_live::result(&id, &error)),
@@ -345,11 +344,7 @@ pub(super) async fn run_socket(
                                         let call_id = id.clone();
                                         let tool_name = name.clone();
                                         let bridge = bridge.clone();
-                                        let speech = {
-                                            let snap = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                                            snap.entries.iter().rev().find(|entry| Some(&entry.id) == speech_id.as_ref() && !entry.text.trim().is_empty())
-                                                .map(|entry| (format!("duplex:{}:{}",snap.id,entry.id), entry.text.clone()))
-                                        };
+                                        let speech = speech_id.as_deref().and_then(|id| session.user_speech(id));
                                         host_calls.push(async move {
                                             let result = futures::future::Abortable::new(bridge.execute_for_speech(&call_id, &tool_name, args, speech), registration).await;
                                             (call_id, tool_name, result)

@@ -231,6 +231,16 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+    fn user_speech(&self, entry_id: &str) -> Option<(String, String)> {
+        let snapshot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = snapshot.entries.iter().rev().find(|entry| {
+            entry.id == entry_id && entry.role == "user" && !entry.text.trim().is_empty()
+        })?;
+        Some((
+            format!("duplex:{}:{}", snapshot.id, entry.id),
+            entry.text.clone(),
+        ))
+    }
     fn touch(&self) {
         *self.touched.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
     }

@@ -136,21 +136,22 @@ pub(super) async fn run(
                             if delegations.has_seen(id) { continue; }
                             let after_request = value["offset_ms"].as_u64().zip(last_user_end_ms)
                                 .is_some_and(|(offset, end)| end > offset);
-                            let prompt = session.snapshot().entries.into_iter().rev().find(|entry| entry.role == "user");
+                            let prompt = session.snapshot.lock().unwrap_or_else(|e| e.into_inner())
+                                .entries.iter().rev().find(|entry| entry.role == "user").map(|entry| entry.text.clone());
                             let outcome = if !chat_attached {
                                 Err("This voice session has no chat agent attached.".to_string())
-                            } else if let Some(entry) = prompt.filter(|_| user_revision != delegated_revision && !after_request) {
+                            } else if let Some(prompt) = prompt.filter(|_| user_revision != delegated_revision && !after_request) {
                                 let host_task = options.tool_bridge.as_ref().and_then(|bridge|
-                                    bridge.delegate_session_task(id.into(), entry.text.clone()));
+                                    bridge.delegate_session_task(id.into(), prompt.clone()));
                                 let result = if let Some(task) = host_task {
-                                    delegations.claim(id, &entry.text, host_tasks.len()).map(|claimed| {
+                                    delegations.claim(id, &prompt, host_tasks.len()).map(|claimed| {
                                         if claimed {
                                             let id = id.to_owned();
                                             host_tasks.push(async move { (id, task.await) });
                                         }
                                     })
                                 } else {
-                                    delegations.request(session, id, &entry.text)
+                                    delegations.request(session, id, &prompt)
                                 };
                                 if result.is_ok() { delegated_revision = user_revision; }
                                 result
