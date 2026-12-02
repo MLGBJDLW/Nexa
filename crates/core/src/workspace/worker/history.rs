@@ -65,13 +65,28 @@ fn zip_error(error: zip::result::ZipError) -> CoreError {
     io::Error::other(error).into()
 }
 
+fn copy_and_hash(
+    input: &mut fs::File,
+    mut write: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<blake3::Hasher> {
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut hash = blake3::Hasher::new();
+    loop {
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(hash);
+        }
+        write(&buffer[..count])?;
+        hash.update(&buffer[..count]);
+    }
+}
+
 /// Stream exact bytes into a private mirror before running git apply, including
 /// unrelated user edits in the same document that a contextual patch can retain.
 fn snapshot(source: &Path, paths: &[String], stage: &Path) -> Result<Vec<Entry>, CoreError> {
     let image = stage.join("result");
     fs::create_dir(&image)?;
     let mut archive = ZipWriter::new(fs::File::create_new(stage.join("originals.zip"))?);
-    let mut buffer = vec![0u8; 64 * 1024];
     let mut entries = Vec::new();
     for name in paths {
         let path = relative(name)?;
@@ -87,17 +102,10 @@ fn snapshot(source: &Path, paths: &[String], stage: &Path) -> Result<Vec<Entry>,
             archive
                 .start_file_from_path(Path::new("files").join(path), options)
                 .map_err(zip_error)?;
-            let mut hash = blake3::Hasher::new();
-            loop {
-                let count = input.read(&mut buffer)?;
-                if count == 0 {
-                    break;
-                }
-                let chunk = &buffer[..count];
+            let hash = copy_and_hash(&mut input, |chunk| {
                 out.write_all(chunk)?;
-                archive.write_all(chunk)?;
-                hash.update(chunk);
-            }
+                archive.write_all(chunk)
+            })?;
             before = Some(file_identity(hash, &permissions));
             out.set_permissions(permissions)?;
         }
@@ -285,12 +293,12 @@ pub(super) fn publish(directory: &Path, source: &Path) -> Result<(), CoreError> 
         }
         let parent = destination_parent(source, path)?;
         let name = Path::new(path.file_name().unwrap());
-        if entry.after.is_none() {
+        let Some(expected) = &entry.after else {
             if !current(entry, source, path)? {
                 cap::remove_file(&parent, name)?;
             }
             continue;
-        }
+        };
         let original = promotion.join("result");
         let mut input = ordinary_file(&original, path)?
             .ok_or_else(|| invalid("Candidate postimage is missing"))?;
@@ -301,7 +309,13 @@ pub(super) fn publish(directory: &Path, source: &Path) -> Result<(), CoreError> 
         let result = (|| -> Result<(), CoreError> {
             preserve_permissions(&out, original.as_ref(), &input)?;
             drop(original);
-            io::copy(&mut input, &mut out)?;
+            let hash = copy_and_hash(&mut input, |chunk| out.write_all(chunk))?;
+            if hash.finalize().to_hex().as_str() != expected.hash {
+                return Err(invalid(format!(
+                    "The saved candidate bytes for {} have changed",
+                    path.display()
+                )));
+            }
             out.sync_all()?;
             drop(out);
             if !current(entry, source, path)? {
@@ -315,10 +329,11 @@ pub(super) fn publish(directory: &Path, source: &Path) -> Result<(), CoreError> 
     Ok(())
 }
 
-pub(super) async fn release_postimages(directory: &Path) -> Result<(), CoreError> {
-    match tokio::fs::remove_dir_all(directory.join("promotion/result")).await {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result.map_err(Into::into),
+pub(super) async fn release_postimages(directory: &Path) {
+    if let Err(error) = tokio::fs::remove_dir_all(directory.join("promotion/result")).await {
+        if error.kind() != io::ErrorKind::NotFound {
+            tracing::warn!(%error, "Could not clear the accepted document staging files");
+        }
     }
 }
 
@@ -393,6 +408,13 @@ mod tests {
         assert!(source.path().join(&paths[2]).exists());
         assert!(!source.path().join(&paths[3]).exists());
         fs::write(source.path().join(&paths[1]), b"old\0bytes").unwrap();
+        fs::write(image.join(&paths[1]), b"partial").unwrap();
+        assert!(publish(candidate.path(), source.path()).is_err());
+        assert_eq!(
+            fs::read(source.path().join(&paths[1])).unwrap(),
+            b"old\0bytes"
+        );
+        fs::write(image.join(&paths[1]), b"new\0bytes").unwrap();
         publish(candidate.path(), source.path()).unwrap();
         publish(candidate.path(), source.path()).unwrap();
         assert!(!source.path().join(&paths[2]).exists());

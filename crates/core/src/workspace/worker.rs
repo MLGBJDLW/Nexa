@@ -589,7 +589,7 @@ async fn decide_inner(
     }
     if record.status == "accepted" && accept {
         if record.has_backup {
-            history::release_postimages(&dir).await?;
+            history::release_postimages(&dir).await;
         }
         return Ok(());
     }
@@ -640,7 +640,8 @@ async fn decide_inner(
                 .map_err(|error| invalid(error.to_string()))??;
             record.status = "accepted".into();
             save_decision(&record_path, &record)?;
-            return history::release_postimages(&dir).await;
+            history::release_postimages(&dir).await;
+            return Ok(());
         }
         let apply = |extra: &'static [&'static str]| {
             apply_patch_at(meta.path(), &record.source, &patch, extra)
