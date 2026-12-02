@@ -38185,5 +38185,430 @@
         }
       }
     ]
+  },
+  {
+    "id": "baseten",
+    "name": "Baseten Model APIs",
+    "provider": "open_ai",
+    "baseUrl": "https://inference.baseten.co/v1",
+    "requiresApiKey": true,
+    "icon": "B",
+    "description": "Baseten hosted language models with a Baseten API key",
+    "models": [
+      {
+        "id": "zai-org/GLM-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://www.baseten.co/resources/changelog/glm-54-available-on-baseten/",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 262144,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "high",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      }
+    ]
+  },
+  {
+    "id": "verda",
+    "name": "Verda Inference",
+    "provider": "open_ai",
+    "baseUrl": "https://inference.verda.com/v1",
+    "requiresApiKey": true,
+    "icon": "V",
+    "description": "Verda serverless inference with a Verda inference key",
+    "models": [
+      {
+        "id": "glm-5-4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://docs.verda.com/inference/models/glm-5-4/",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "high"
+            ],
+            "defaultEffort": "high",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "supportsTools": true
+      }
+    ]
+  },
+  {
+    "id": "friendli",
+    "name": "Friendli Model APIs",
+    "provider": "open_ai",
+    "baseUrl": "https://api.friendli.ai/serverless/v1",
+    "requiresApiKey": true,
+    "icon": "F",
+    "description": "Friendli serverless language models with a Friendli API key",
+    "models": [
+      {
+        "id": "zai-org/GLM-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://friendli.ai/models/zai-org/GLM-5.4",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 1048576,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      }
+    ]
+  },
+  {
+    "id": "zenmux",
+    "name": "ZenMux",
+    "provider": "open_ai",
+    "baseUrl": "https://zenmux.ai/api/v1",
+    "requiresApiKey": true,
+    "icon": "Z",
+    "description": "ZenMux chat models with a ZenMux API key",
+    "models": [
+      {
+        "id": "z-ai/glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://zenmux.ai/z-ai/glm-5.4",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 128000,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        }
+      }
+    ]
+  },
+  {
+    "id": "tencent-tokenhub-cn",
+    "name": "Tencent TokenHub (Guangzhou)",
+    "provider": "open_ai",
+    "baseUrl": "https://tokenhub.tencentmaas.com/v1",
+    "requiresApiKey": true,
+    "icon": "T",
+    "description": "Guangzhou pay-as-you-go endpoint for a mainland Tencent Cloud account",
+    "models": [
+      {
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "regions": [
+          "cn-mainland"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      }
+    ]
+  },
+  {
+    "id": "tencent-tokenhub-cn-sg",
+    "name": "Tencent TokenHub (Singapore, mainland account)",
+    "provider": "open_ai",
+    "baseUrl": "https://tokenhub-intl.tencentmaas.com/v1",
+    "requiresApiKey": true,
+    "icon": "T",
+    "description": "Singapore pay-as-you-go endpoint for a mainland Tencent Cloud account",
+    "models": [
+      {
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "regions": [
+          "singapore"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      }
+    ]
+  },
+  {
+    "id": "tencent-tokenhub-intl",
+    "name": "Tencent Cloud International TokenHub (Singapore)",
+    "provider": "open_ai",
+    "baseUrl": "https://tokenhub-intl.tencentcloudmaas.com/v1",
+    "requiresApiKey": true,
+    "icon": "T",
+    "description": "Singapore pay-as-you-go endpoint for an international Tencent Cloud account",
+    "models": [
+      {
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://www-sg.tencentcloud.com/document/product/1300/80632",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "regions": [
+          "singapore"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      }
+    ]
+  },
+  {
+    "id": "tencent-token-plan-cn",
+    "name": "Tencent General Token Plan (Mainland)",
+    "provider": "open_ai",
+    "baseUrl": "https://tokenhub.tencentmaas.com/plan/v3",
+    "requiresApiKey": true,
+    "icon": "T",
+    "description": "Mainland general Token Plan key for interactive coding and agent tools",
+    "models": [
+      {
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/130060",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "regions": [
+          "cn-mainland"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      }
+    ]
+  },
+  {
+    "id": "tencent-token-plan-intl",
+    "name": "Tencent Token Plan (International)",
+    "provider": "open_ai",
+    "baseUrl": "https://tokenhub-intl.tencentcloudmaas.com/plan/v3",
+    "requiresApiKey": true,
+    "icon": "T",
+    "description": "International Token Plan key for interactive coding and agent tools",
+    "models": [
+      {
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://www-sg.tencentcloud.com/document/product/1300/81315",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "regions": [
+          "singapore"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      }
+    ]
+  },
+  {
+    "id": "ark-coding-plan",
+    "name": "Volcengine Ark Coding Plan",
+    "provider": "open_ai",
+    "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+    "requiresApiKey": true,
+    "icon": "V",
+    "description": "Beijing Coding Plan key for interactive development in compatible AI tools",
+    "models": [
+      {
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "regions": [
+          "cn-mainland"
+        ],
+        "supportsTools": true
+      }
+    ]
+  },
+  {
+    "id": "ark-agent-plan",
+    "name": "Volcengine Ark Agent Plan",
+    "provider": "open_ai",
+    "baseUrl": "https://ark.cn-beijing.volces.com/api/plan/v3",
+    "requiresApiKey": true,
+    "icon": "V",
+    "description": "Beijing Agent Plan key for use in compatible interactive AI tools",
+    "models": [
+      {
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "regions": [
+          "cn-mainland"
+        ],
+        "supportsTools": true
+      }
+    ]
   }
 ]
