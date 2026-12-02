@@ -141,7 +141,7 @@ pub(super) async fn run_socket(
                             NativeEvent::Delegate { id, prompt } => {
                                 if options.chat_tools && !id.is_empty() && id.len() <= 160 {
                                     if let Err(error) = delegations.request(session, &id, &prompt) {
-                                        outbound.push(super::delegation::tool_result(config.protocol, &id, &error, config.non_blocking_tools()));
+                                        outbound.push(super::delegation::tool_result(config.protocol, &id, &error, config.schedules_tool_results()));
                                         needs_tool_response = config.protocol != NativeLiveProtocol::GeminiLive;
                                     }
                                 }
@@ -189,7 +189,7 @@ pub(super) async fn run_socket(
             command = input.recv() => match command {
                 Some(Input::DelegationResult { id, result }) => {
                     if session.finish_delegation(&id) {
-                        outbound.push(super::delegation::tool_result(config.protocol, &id, &result, config.non_blocking_tools()));
+                        outbound.push(super::delegation::tool_result(config.protocol, &id, &result, config.schedules_tool_results()));
                         needs_tool_response = config.protocol != NativeLiveProtocol::GeminiLive;
                         last_progress = Instant::now();
                     }
@@ -249,7 +249,15 @@ pub(super) async fn run_socket(
                 }
             }
         }
-        if needs_tool_response && !responding {
+        if needs_tool_response
+            && !responding
+            && session
+                .snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending_delegations
+                .is_empty()
+        {
             outbound.push(serde_json::json!({"type":"response.create"}));
             responding = true;
             needs_tool_response = false;

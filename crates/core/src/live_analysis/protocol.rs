@@ -41,8 +41,7 @@ impl NativeLiveProtocol {
             .map(|protocol| {
                 let models = match protocol {
                     Self::OpenAiRealtime => {
-                        let mut models = OPENAI_LIVE_MODELS.to_vec();
-                        models.extend([
+                        let mut models = vec![
                             "gpt-realtime-2.1",
                             "gpt-realtime-2.1-mini",
                             "gpt-realtime-2",
@@ -51,7 +50,8 @@ impl NativeLiveProtocol {
                             "gpt-realtime-2025-08-28",
                             "gpt-realtime-mini",
                             "gpt-realtime-mini-2025-12-15",
-                        ]);
+                        ];
+                        models.extend_from_slice(OPENAI_LIVE_MODELS);
                         models
                     }
                     Self::GeminiLive => {
@@ -77,6 +77,11 @@ impl NativeLiveProtocol {
                 (protocol, models)
             })
             .collect()
+    }
+
+    pub fn supports_function_tools(self, model: &str) -> bool {
+        // OpenAI Live uses session delegation, separate from Realtime function calls.
+        self != Self::OpenAiRealtime || !self.is_voice_only(model)
     }
 
     pub fn is_voice_only(self, model: &str) -> bool {
@@ -205,9 +210,9 @@ impl NativeLiveConfig {
                     session["input_audio_transcription"] =
                         json!({"model":"qwen3-asr-flash-realtime"});
                 }
-                if self.model.starts_with("qwen3.5-omni-")
-                    || self.model.starts_with("qwen3.8-omni-")
-                {
+                let omni = self.model.starts_with("qwen3.5-omni-")
+                    || self.model.starts_with("qwen3.8-omni-");
+                if omni {
                     session["audio"] = json!({
                         "input":{"format":{"type":"pcm","sample_rate":16000}},
                         "output":{"format":{"type":"pcm","sample_rate":24000}}
@@ -216,9 +221,13 @@ impl NativeLiveConfig {
                     session["input_audio_format"] = json!("pcm");
                     session["output_audio_format"] = json!("pcm");
                 }
+                if self.model.starts_with("qwen-audio-3.1-") {
+                    session["voice"] = json!("longanqian_v3.1");
+                }
                 if voice {
                     session["modalities"] = json!(["text", "audio"]);
-                    session["turn_detection"] = json!({"type":"server_vad"});
+                    session["turn_detection"] =
+                        json!({"type": if omni { "semantic_vad" } else { "server_vad" }});
                 }
                 json!({"type":"session.update","session":session})
             }
@@ -261,7 +270,12 @@ impl NativeLiveConfig {
             && self
                 .model
                 .trim_start_matches("models/")
-                .starts_with("gemini-3.8-live")
+                .trim_end_matches("-extended-thinking")
+                == "gemini-3.8-live"
+    }
+    pub(super) fn schedules_tool_results(&self) -> bool {
+        self.protocol == NativeLiveProtocol::GeminiLive
+            && self.model.trim_start_matches("models/") == "gemini-3.8-live"
     }
     pub(super) fn safe_error(&self, message: &str) -> String {
         message

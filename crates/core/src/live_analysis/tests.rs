@@ -103,7 +103,14 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
         "NON_BLOCKING"
     );
     assert_eq!(voice["session"]["modalities"], json!(["text", "audio"]));
-    assert_eq!(voice["session"]["turn_detection"]["type"], "server_vad");
+    assert_eq!(voice["session"]["turn_detection"]["type"], "semantic_vad");
+    assert!(google.schedules_tool_results());
+    let extended = NativeLiveConfig {
+        model: "gemini-3.8-live-extended-thinking".into(),
+        ..google
+    };
+    assert!(extended.non_blocking_tools());
+    assert!(!extended.schedules_tool_results());
     assert_eq!(
         voice["session"]["input_audio_transcription"]["model"],
         "qwen3-asr-flash-realtime"
@@ -423,8 +430,11 @@ async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
                 json!({"type":"response.function_call_arguments.done","call_id":"call-1","name":"ask_nexa","arguments":"{\"prompt\":\"Run the job\"}"})
             };
             tx.send(packet(request.clone())).await.unwrap();
-            tx.send(packet(request)).await.unwrap();
+            tx.send(packet(request.clone())).await.unwrap();
             if !gemini {
+                let mut second = request;
+                second["call_id"] = json!("call-2");
+                tx.send(packet(second)).await.unwrap();
                 tx.send(packet(
                     json!({"type":"response.done","response":{"id":"r","status":"completed"}}),
                 ))
@@ -443,6 +453,7 @@ async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
                     result["item"],
                     json!({"type":"function_call_output","call_id":"call-1","output":json!({"result":"The job started."}).to_string()})
                 );
+                assert_eq!(rx.next().await.unwrap()["item"]["call_id"], "call-2");
                 assert_eq!(rx.next().await.unwrap()["type"], "response.create");
             }
         });
@@ -472,7 +483,7 @@ async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
                 .unwrap()
                 .pending_delegations
                 .len()
-                == 1
+                == if gemini { 1 } else { 2 }
         })
         .await;
         manager.audio("desktop", &opened.id, vec![0, 0]).unwrap();
@@ -484,6 +495,25 @@ async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
                 "The job started.".into(),
             )
             .unwrap();
+        if !gemini {
+            until(|| {
+                manager
+                    .snapshot("desktop", &opened.id)
+                    .unwrap()
+                    .pending_delegations
+                    .len()
+                    == 1
+            })
+            .await;
+            manager
+                .resolve_delegation(
+                    "desktop",
+                    &opened.id,
+                    "call-2".into(),
+                    "Second result.".into(),
+                )
+                .unwrap();
+        }
         tokio::time::timeout(Duration::from_secs(5), peer)
             .await
             .unwrap()
@@ -681,7 +711,14 @@ async fn qwen_and_gemini_keep_listening_after_playback_falls_behind() {
             if gemini {
                 assert_eq!(setup["setup"]["model"], format!("models/{model}"));
             } else {
-                assert_eq!(setup["session"]["turn_detection"]["type"], "server_vad");
+                assert_eq!(
+                    setup["session"]["turn_detection"]["type"],
+                    if protocol.is_voice_only(model) {
+                        "server_vad"
+                    } else {
+                        "semantic_vad"
+                    }
+                );
                 assert_eq!(
                     setup["session"].get("input_audio_transcription").is_none(),
                     protocol.is_voice_only(model)
