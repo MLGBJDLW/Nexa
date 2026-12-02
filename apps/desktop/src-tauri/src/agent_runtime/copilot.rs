@@ -133,6 +133,141 @@ impl github_copilot_sdk::tool::ToolHandler for ToolBridge {
     }
 }
 
+async fn connect_model(
+    model_id: &str,
+    cwd: Option<&std::path::Path>,
+) -> Result<(Client, github_copilot_sdk::rpc::Model), CoreError> {
+    let binary =
+        tokio::task::spawn_blocking(crate::commands::subscription_accounts::resolve_copilot_binary)
+            .await
+            .map_err(protocol_error)?
+            .map_err(protocol_error)?;
+    let mut options = client_options(binary)?;
+    if let Some(cwd) = cwd {
+        options = options.with_cwd(cwd);
+    }
+    let client = Client::start(options).await.map_err(sdk_error)?;
+    let models = client.list_models().await.map_err(sdk_error)?;
+    let model = models
+        .into_iter()
+            .filter(crate::commands::subscription_accounts::copilot_model_available)
+            .find(|model| model.id == model_id)
+            .ok_or_else(|| protocol_error("the selected model is not available to this Copilot account; refresh its model list"))?;
+    Ok((client, model))
+}
+
+pub(super) async fn advise(
+    model_id: &str,
+    instructions: &str,
+    prompt: &str,
+    cwd: &std::path::Path,
+    effort: Option<&str>,
+) -> Result<(String, nexa_core::llm::Usage), CoreError> {
+    let (client, model) = connect_model(model_id, Some(cwd)).await?;
+    let mut config = SessionConfig::default()
+        .with_client_name("Nexa")
+        .with_model(&model.id)
+        .with_working_directory(cwd)
+        .with_enable_session_store(false)
+        .with_infinite_sessions(
+            github_copilot_sdk::types::InfiniteSessionConfig::new().with_enabled(false),
+        )
+        .with_available_tools(ToolSet::new().to_vec())
+        .with_tool_search(ToolSearchConfig::new().with_enabled(false))
+        .with_system_message(
+            SystemMessageConfig::new()
+                .with_mode("replace")
+                .with_content(instructions),
+        )
+        .deny_all_permissions();
+    if let Some(effort) = effort {
+        if !crate::commands::subscription_accounts::copilot_reasoning_efforts(&model)
+            .iter()
+            .any(|allowed| allowed == effort)
+        {
+            return Err(protocol_error(
+                "The Copilot advisor does not support this reasoning effort",
+            ));
+        }
+        config = config.with_reasoning_effort(effort);
+    }
+    let session = client.create_session(config).await.map_err(sdk_error)?;
+    let mut events = EventStream::start(session.subscribe())?;
+    session
+        .send(MessageOptions::new(prompt))
+        .await
+        .map_err(sdk_error)?;
+    let mut response = super::copilot_response::Response::default();
+    let mut chunks = std::collections::HashMap::new();
+    let mut answer = None;
+    let mut started = false;
+    let mut usage = nexa_core::llm::Usage::default();
+    loop {
+        let event = events.recv().await?;
+        match event.event_type.as_str() {
+            "user.message" => started = true,
+            "assistant.turn_start" => {
+                started = true;
+                response.ensure_complete()?;
+                response.start(event.data["turnId"].as_str());
+                chunks.clear();
+                answer = None;
+            }
+            "assistant.turn_retry" => {
+                response.retry(event.data["turnId"].as_str().unwrap_or_default())?;
+                chunks.clear();
+                answer = None;
+            }
+            "assistant.message" => {
+                if event.data["toolRequests"]
+                    .as_array()
+                    .is_some_and(|tools| !tools.is_empty())
+                {
+                    return Err(protocol_error("Copilot advisor requested a tool"));
+                }
+                let selected = response.accept(&event.data)?;
+                for settled in response.take_settled() {
+                    chunks.remove(&settled);
+                }
+                let id = event.data["messageId"]
+                    .as_str()
+                    .ok_or_else(|| protocol_error("Copilot message has no id"))?;
+                let content = event.data["content"]
+                    .as_str()
+                    .ok_or_else(|| protocol_error("Copilot message has no text"))?;
+                chunks.insert(id.to_owned(), content.to_owned());
+                answer = selected
+                    .map(|ids| ids.iter().map(|id| chunks[id].as_str()).collect::<String>());
+            }
+            "assistant.usage" => {
+                if model_id != "auto"
+                    && event.data["initiator"].as_str().is_none_or(str::is_empty)
+                    && event.data["model"]
+                        .as_str()
+                        .is_some_and(|id| id != model_id)
+                {
+                    return Err(protocol_error("The Copilot advisor changed model"));
+                }
+                usage = super::advisor::usage(&event.data);
+            }
+            "tool.execution_start" => {
+                return Err(protocol_error("Copilot advisor attempted a tool call"))
+            }
+            "session.error" => return Err(protocol_error("Copilot advisor session failed")),
+            "session.idle" if event.data["aborted"] == true || started || answer.is_some() => {
+                response.ensure_complete()?;
+                if event.data["aborted"] == true {
+                    return Err(protocol_error("Copilot advisor was interrupted"));
+                }
+                break;
+            }
+            _ => {}
+        }
+    }
+    session.disconnect().await.map_err(sdk_error)?;
+    Ok((answer.unwrap_or_default(), usage))
+}
+
 pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, CoreError> {
     let cancellation = request.cancellation.clone();
     let model_id = request
@@ -140,24 +275,7 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
         .model
         .clone()
         .ok_or_else(|| protocol_error("select a Copilot model first"))?;
-    let connect = async {
-        let binary = tokio::task::spawn_blocking(
-            crate::commands::subscription_accounts::resolve_copilot_binary,
-        )
-        .await
-        .map_err(protocol_error)?
-        .map_err(protocol_error)?;
-        let client = Client::start(client_options(binary)?)
-            .await
-            .map_err(sdk_error)?;
-        let models = client.list_models().await.map_err(sdk_error)?;
-        let model = models
-            .into_iter()
-            .filter(crate::commands::subscription_accounts::copilot_model_available)
-            .find(|model| model.id == model_id)
-            .ok_or_else(|| protocol_error("the selected model is not available to this Copilot account; refresh its model list"))?;
-        Ok::<_, CoreError>((client, model))
-    };
+    let connect = connect_model(&model_id, None);
     let (client, model) = tokio::select! {
         _ = cancellation.cancelled() => return Err(CoreError::Cancelled("Stopped during Copilot connection".into())),
         result = tokio::time::timeout(Duration::from_secs(45), connect) => result.map_err(|_| CoreError::TransientLlm("Copilot connection timed out".into()))??,

@@ -155,6 +155,13 @@ impl Wire {
     }
 
     async fn start_for_images(images: bool) -> Result<Self, CoreError> {
+        Self::launch(images, None).await
+    }
+
+    async fn launch(
+        images: bool,
+        advisor_cwd: Option<&std::path::Path>,
+    ) -> Result<Self, CoreError> {
         let binary = tokio::task::spawn_blocking(
             crate::commands::subscription_accounts::resolve_codex_binary,
         )
@@ -162,9 +169,14 @@ impl Wire {
         .map_err(protocol_error)?
         .map_err(protocol_error)?;
         let mut command = tokio::process::Command::new(binary.program);
+        if let Some(cwd) = advisor_cwd {
+            command.current_dir(cwd);
+        }
         command.args(["app-server", "--stdio", "--strict-config"]);
         for (key, value) in static_config() {
-            let value = if images && key == "features.image_generation" {
+            let value = if advisor_cwd.is_some() && key == "features.code_mode_host" {
+                json!(false)
+            } else if images && key == "features.image_generation" {
                 json!(true)
             } else {
                 value
@@ -537,7 +549,10 @@ async fn start_thread(
     let skills = wire
         .request("skills/list", json!({"cwds":[cwd],"forceReload":true}))
         .await?;
-    let overrides = disable_ambient(&config, &skills, &cwd)?;
+    let mut overrides = disable_ambient(&config, &skills, &cwd)?;
+    if tools.is_empty() {
+        overrides.insert("features.code_mode_host".into(), json!(false));
+    }
     drop(config);
     drop(skills);
     let params = |grouped| {
@@ -614,6 +629,78 @@ pub(crate) fn service_tiers(
         };
         Some((tier, id))
     })
+}
+
+pub(super) async fn advise(
+    model_id: &str,
+    instructions: &str,
+    prompt: &str,
+    cwd: &std::path::Path,
+    effort: Option<&str>,
+) -> Result<(String, nexa_core::llm::Usage), CoreError> {
+    let mut wire = Wire::launch(false, Some(cwd)).await?;
+    model(&mut wire, Some(model_id)).await?;
+    let (thread_id, _) = start_thread(
+        &mut wire,
+        model_id,
+        &cwd.to_string_lossy(),
+        instructions,
+        &[],
+    )
+    .await?;
+    let turn = wire.request("turn/start", json!({"threadId":thread_id, "input":user_input(prompt,&[]),
+        "effort":effort,"environments":[],"approvalPolicy":"never","sandboxPolicy":{"type":"readOnly","networkAccess":false}})).await?;
+    let turn_id = turn
+        .pointer("/turn/id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| protocol_error("Missing Codex advisor turn"))?;
+    let mut answer = String::new();
+    let mut usage = nexa_core::llm::Usage::default();
+    loop {
+        let event = wire.receive().await?;
+        let Some(method) = event["method"].as_str() else {
+            continue;
+        };
+        if event.get("id").is_some() {
+            wire.reject(&event).await?;
+            return Err(protocol_error("Codex advisor attempted a host operation"));
+        }
+        let params = &event["params"];
+        if params["threadId"] != thread_id
+            || params["turnId"].as_str().is_some_and(|id| id != turn_id)
+        {
+            continue;
+        }
+        match method {
+            "thread/tokenUsage/updated" => {
+                usage = super::advisor::usage(&params["tokenUsage"]["total"])
+            }
+            "thread/modelRerouted" | "model/rerouted" => {
+                return Err(protocol_error("The Codex advisor changed model"))
+            }
+            "item/started" | "item/completed"
+                if !matches!(
+                    params["item"]["type"].as_str(),
+                    Some("userMessage" | "agentMessage" | "reasoning" | "contextCompaction")
+                ) =>
+            {
+                return Err(protocol_error("Codex advisor attempted a host operation"));
+            }
+            "item/completed"
+                if params["item"]["type"] == "agentMessage"
+                    && params["item"]["phase"] != "commentary" =>
+            {
+                answer = required_string(&params["item"], "text")?;
+            }
+            "turn/completed" if params["turn"]["id"] == turn_id => {
+                if params["turn"]["status"] != "completed" {
+                    return Err(protocol_error("Codex advisor turn was interrupted"));
+                }
+                return Ok((answer, usage));
+            }
+            _ => {}
+        }
+    }
 }
 
 pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, CoreError> {

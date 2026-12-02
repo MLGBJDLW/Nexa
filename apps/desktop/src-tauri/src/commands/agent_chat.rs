@@ -19,7 +19,7 @@ use nexa_core::approval::ToolApprovalMode;
 use nexa_core::conversation::TurnModelRoute;
 use nexa_core::llm::ReasoningEffort;
 use nexa_core::mixture_of_agents::{
-    AgentCollaborationMode, MoaAdvisor, MoaPreset, MoaPresetId, MoaProvider,
+    AgentCollaborationMode, MoaAdvisor, MoaAdvisorModel, MoaPreset, MoaPresetId, MoaProvider,
 };
 use nexa_core::quality_profile::{CustomOrchestrationOptions, OrchestrationProfile};
 use nexa_core::run_event_outbox::AgentRunEventSubmitError;
@@ -84,7 +84,9 @@ fn moa_candidate_configs(
         );
     }
     configs.retain(|config| {
-        !nexa_core::external_agent::is_agent_runtime(&config.provider)
+        (!nexa_core::external_agent::is_agent_runtime(&config.provider)
+            || crate::agent_runtime::advisor::SubscriptionAdvisor::for_provider(&config.provider)
+                .is_some())
             && config.id != aggregator.id
             && !config.model.trim().is_empty()
     });
@@ -113,8 +115,15 @@ fn build_moa_provider(
     let mut advisors = Vec::new();
     for (index, template_slot) in preset.references.iter().cloned().enumerate() {
         let config = &candidates[index % candidates.len()];
-        let Ok(provider) = create_provider(db_config_to_provider_config(config, None)) else {
-            continue;
+        let provider: Arc<dyn MoaAdvisorModel> = if let Some(advisor) =
+            crate::agent_runtime::advisor::SubscriptionAdvisor::for_provider(&config.provider)
+        {
+            Arc::new(advisor)
+        } else {
+            let Ok(api) = create_provider(db_config_to_provider_config(config, None)) else {
+                continue;
+            };
+            Arc::new(api)
         };
         let mut slot = template_slot;
         slot.provider = config.provider.clone();
@@ -133,10 +142,7 @@ fn build_moa_provider(
                 "ultra" => Some(ReasoningEffort::Ultra),
                 _ => None,
             });
-        advisors.push(MoaAdvisor {
-            slot,
-            provider: Arc::from(provider),
-        });
+        advisors.push(MoaAdvisor { slot, provider });
     }
     preset.references = advisors
         .iter()

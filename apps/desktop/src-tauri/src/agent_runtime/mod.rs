@@ -2,6 +2,7 @@
 //! Renderer reload never launches a turn. ACP reuses completed sessions only.
 
 pub(crate) mod acp;
+pub(crate) mod advisor;
 pub(crate) mod codex;
 mod copilot;
 mod copilot_events;

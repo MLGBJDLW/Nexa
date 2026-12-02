@@ -240,9 +240,29 @@ impl MoaPreset {
     }
 }
 
+/// A private advisor receives one filtered request and returns one answer.
+#[async_trait]
+pub trait MoaAdvisorModel: Send + Sync {
+    async fn advise(&self, request: &CompletionRequest) -> Result<CompletionResponse, CoreError>;
+}
+
+#[async_trait]
+impl<T: LlmProvider> MoaAdvisorModel for T {
+    async fn advise(&self, request: &CompletionRequest) -> Result<CompletionResponse, CoreError> {
+        self.complete(request).await
+    }
+}
+
+#[async_trait]
+impl MoaAdvisorModel for Box<dyn LlmProvider> {
+    async fn advise(&self, request: &CompletionRequest) -> Result<CompletionResponse, CoreError> {
+        self.complete(request).await
+    }
+}
+
 pub struct MoaAdvisor {
     pub slot: MoaReferenceSlot,
-    pub provider: Arc<dyn LlmProvider>,
+    pub provider: Arc<dyn MoaAdvisorModel>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -474,9 +494,9 @@ impl MoaProvider {
             // the aggregator's unrelated output ceiling.
             async move {
                 let result = if let Some(seconds) = self.preset.reference_timeout_secs {
-                    tokio::time::timeout(std::time::Duration::from_secs(seconds), advisor.provider.complete(&advisor_request)).await
+                    tokio::time::timeout(std::time::Duration::from_secs(seconds), advisor.provider.advise(&advisor_request)).await
                         .unwrap_or_else(|_| Err(CoreError::Llm("MoA advisor response deadline exceeded".into())))
-                } else { advisor.provider.complete(&advisor_request).await };
+                } else { advisor.provider.advise(&advisor_request).await };
                 (
                     index,
                     advisor.slot.id.clone(),
@@ -1240,7 +1260,7 @@ mod tests {
         }
     }
 
-    fn provider(label: &'static str, fail: bool) -> Arc<dyn LlmProvider> {
+    fn provider(label: &'static str, fail: bool) -> Arc<StubProvider> {
         Arc::new(StubProvider {
             label,
             calls: AtomicUsize::new(0),
