@@ -705,6 +705,9 @@ uses an explicit WSL `--exec` adapter with Bubblewrap. An inherited ACP reader
 starts in an empty scratch directory. Its host bridge supplies scoped reads.
 Writing workers receive a private checkout. The ACP client negotiates the host
 bridge and disables reverse host filesystem and terminal services for workers.
+An isolated worker's `run_shell` uses the checkout, private temporary storage
+and the operating system's toolchain. It has no outbound network. Linked
+sources remain accessible through the scoped read tools.
 
 Inherited workers use read-only dispatch. For Git work, `git_worktree` snapshots
 the current working tree and index into a private checkout. For an ordinary
