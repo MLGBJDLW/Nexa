@@ -102,20 +102,6 @@ pub(crate) fn register_delegation_tools(tools: &mut ToolRegistry, runtime: &Dele
     }
 }
 
-fn native_only_workspace_registry(
-    runtime: Option<&crate::agent_runtime::AgentRuntimeKind>,
-    workspace: Option<&nexa_core::workspace::Workspace>,
-) -> Option<ToolRegistry> {
-    // Codex ACP needs the policy-filtered registry for its nexa-host MCP
-    // bridge. Other native-only profiles keep their existing launch path.
-    match runtime {
-        Some(crate::agent_runtime::AgentRuntimeKind::Acp(provider)) if provider != "codex_acp" => {
-            Some(ToolRegistry::new().with_workspace(workspace.cloned()))
-        }
-        _ => None,
-    }
-}
-
 pub async fn build_desktop_agent_session_dependencies(
     request: DesktopAgentSessionDependencyRequest<'_>,
 ) -> Result<DesktopAgentSessionDependencies, String> {
@@ -164,20 +150,6 @@ pub async fn build_desktop_agent_session_dependencies(
         Default::default()
     });
     let skill_select_ms = elapsed_ms(skill_select_started);
-
-    if let Some(tools) = native_only_workspace_registry(agent_runtime.as_ref(), workspace.as_ref())
-    {
-        return Ok(DesktopAgentSessionDependencies {
-            delegation_runtime: None,
-            tools,
-            selected_skills,
-            auto_loaded_skills,
-            metrics: DesktopAgentDependencyMetrics {
-                skill_select_ms,
-                ..Default::default()
-            },
-        });
-    }
 
     let tool_registry_started = Instant::now();
     let package_assembler = PackageRuntimeAssembler::database_builtin(db);
@@ -573,18 +545,4 @@ pub(crate) fn build_desktop_approval_callback(
             decision
         })
     })
-}
-
-#[cfg(test)]
-mod registry_route_tests {
-    use super::*;
-    use crate::agent_runtime::AgentRuntimeKind;
-
-    #[test]
-    fn codex_chat_routes_use_the_desktop_registry() {
-        for provider in ["openai_codex", "codex_acp"] {
-            let runtime = AgentRuntimeKind::from_provider(provider).unwrap();
-            assert!(native_only_workspace_registry(Some(&runtime), None).is_none());
-        }
-    }
 }

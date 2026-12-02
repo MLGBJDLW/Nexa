@@ -137,6 +137,22 @@ impl Bridge {
             updated_at: String::new(),
         })
     }
+
+    pub(super) fn isolated_server(&self) -> Result<nexa_core::mcp::McpServer> {
+        // A sandboxed process cannot start the desktop executable as a stdio helper.
+        // Only a peer that declares HTTP support receives this connection-scoped token.
+        Ok(nexa_core::mcp::McpServer {
+            transport: "streamable_http".into(),
+            command: None,
+            args: None,
+            env_json: None,
+            url: Some(self.url.clone()),
+            headers_json: Some(
+                json!({"Authorization":format!("Bearer {}",self.state.token)}).to_string(),
+            ),
+            ..self.server()?
+        })
+    }
 }
 
 async fn handle(

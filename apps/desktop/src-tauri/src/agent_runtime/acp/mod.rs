@@ -146,7 +146,11 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
         Some(host_tools::Bridge::start(definitions, request.cancellation.clone()).await?)
     };
     if let Some(bridge) = &bridge {
-        servers.push(bridge.server()?);
+        servers.push(if is_worker {
+            bridge.isolated_server()?
+        } else {
+            bridge.server()?
+        });
     }
     let preset = preset(provider).ok_or_else(|| error("Unknown external agent"))?;
     nexa_core::external_agent::credentials::validate_launch_credentials(&preset, &binding.launch)?;

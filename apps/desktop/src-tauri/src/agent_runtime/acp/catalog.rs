@@ -207,7 +207,14 @@ impl Session {
         servers: &[nexa_core::mcp::McpServer],
         initialized: Initialization,
     ) -> Result<Option<Self>> {
-        let servers = super::mcp::project(servers, &initialized.mcp_capabilities)?;
+        // Isolated workers receive only the optional host bridge. Their own
+        // tools remain available within the checkout if HTTP is unsupported.
+        let servers =
+            if !wire.allows_host_services() && initialized.mcp_capabilities["http"] != true {
+                vec![]
+            } else {
+                super::mcp::project(servers, &initialized.mcp_capabilities)?
+            };
         let response = wire
             .request_response("session/new", json!({"cwd":cwd,"mcpServers":servers}))
             .await?;
