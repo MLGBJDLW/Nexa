@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.7](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.6...nexa-monorepo-v0.22.7) (2026-12-02)
+
+
+### Features
+
+* **agent:** add Fleet workspaces, realtime tools and visible computer control ([#636](https://github.com/MLGBJDLW/Nexa/issues/636)) ([28163e8](https://github.com/MLGBJDLW/Nexa/commit/28163e88c0077d84b5a2f5fadb9d68cd332c3b01))
+
 ## [0.22.6](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.5...nexa-monorepo-v0.22.6) (2026-12-02)
 
 
