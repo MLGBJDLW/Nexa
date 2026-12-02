@@ -84,5 +84,14 @@
   "loadDetails": "Diesen Bereich auswählen, um Details zu laden.",
   "noEvents": "Noch kein Aufgabenverlauf vorhanden.",
   "noExecutionGraph": "Noch kein Ausführungsdiagramm vorhanden.",
-  "noTools": "Keine Werkzeugzugriffe verfügbar."
+  "noTools": "Keine Werkzeugzugriffe verfügbar.",
+  "fleet": "Live-Flotte",
+  "fullBoard": "Gesamtansicht",
+  "candidates": "Vorschläge zur Prüfung",
+  "changes": "Änderungen",
+  "applyCandidate": "Übernehmen",
+  "discardCandidate": "Verwerfen",
+  "fleetEmpty": "Nichts ausstehend",
+  "fixChecks": "Auftrag zur Fehlerbehebung entwerfen",
+  "fixChecksPrompt": "Untersuche die fehlgeschlagenen Prüfungen dieses Pull Requests am angegebenen Commit und behebe die Ursache."
 }

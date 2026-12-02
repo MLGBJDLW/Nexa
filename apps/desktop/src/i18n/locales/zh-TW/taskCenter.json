@@ -84,5 +84,14 @@
   "loadDetails": "點選此區域載入詳細資訊。",
   "noEvents": "暫無任務歷史記錄。",
   "noExecutionGraph": "暫無執行圖記錄。",
-  "noTools": "暫無工具權限資訊。"
+  "noTools": "暫無工具權限資訊。",
+  "fleet": "即時艦隊",
+  "fullBoard": "全螢幕看板",
+  "candidates": "待審閱候選",
+  "changes": "檢視差異",
+  "applyCandidate": "採用",
+  "discardCandidate": "捨棄",
+  "fleetEmpty": "沒有待處理項目",
+  "fixChecks": "草擬檢查修復指令",
+  "fixChecksPrompt": "請調查此提交上失敗的提取要求檢查，並修正其原因。"
 }

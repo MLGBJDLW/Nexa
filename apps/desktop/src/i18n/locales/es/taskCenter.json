@@ -84,5 +84,14 @@
   "loadDetails": "Selecciona esta sección para cargar los detalles.",
   "noEvents": "Aún no hay historial de tareas.",
   "noExecutionGraph": "Aún no hay un gráfico de ejecución.",
-  "noTools": "No hay accesos a herramientas disponibles."
+  "noTools": "No hay accesos a herramientas disponibles.",
+  "fleet": "Flota en vivo",
+  "fullBoard": "Tablero completo",
+  "candidates": "Candidatos para revisión",
+  "changes": "Cambios",
+  "applyCandidate": "Aplicar",
+  "discardCandidate": "Descartar",
+  "fleetEmpty": "Nada pendiente",
+  "fixChecks": "Redactar instrucción de reparación",
+  "fixChecksPrompt": "Investiga las comprobaciones fallidas de esta solicitud de cambios en el commit indicado y corrige la causa."
 }

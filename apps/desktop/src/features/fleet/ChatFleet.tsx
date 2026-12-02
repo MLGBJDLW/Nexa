@@ -1,0 +1,136 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { Link } from 'react-router';
+import { invoke } from '@tauri-apps/api/core';
+import { Activity, ArrowUpRight, ClipboardCheck, GitBranch, Globe, Layers3, MessageCircleQuestion, X } from 'lucide-react';
+import { useTranslation } from '../../i18n';
+import { useAttentionInbox } from '../../lib/useAttentionInbox';
+import { runAppCommand } from '../../lib/appCommands';
+import type { Conversation } from '../../types/conversation';
+import { MobileDialog } from '../remote/MobileChatShell';
+import { CandidateCards } from './CandidateCards';
+import { AttentionRows, FleetLane } from './FleetBoard';
+import { candidateKey, desktopCandidates, loadFleetRuns, undecided, useFleetRead } from './fleetData';
+import './fleet.css';
+
+export interface ChatFleetContext {
+  host: HTMLElement | null;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  conversations: Conversation[];
+  running: ReadonlySet<string>;
+  onBrowser: () => void;
+  readOnly?: boolean;
+}
+
+const presented = new Map<string, number>();
+
+function useFleetPresentation(keys: string, narrow: boolean, open: boolean, setOpen: (value: boolean) => void) {
+  const firstSeen = useRef(new Map<string, number>());
+  useEffect(() => {
+    const now = Date.now();
+    for (const [id, seen] of presented) if (seen < now - 86400000) presented.delete(id);
+    const events: [string, number][] = JSON.parse(keys);
+    const ids = new Set(events.map(([id]) => id));
+    for (const id of firstSeen.current.keys()) if (!ids.has(id)) firstSeen.current.delete(id);
+    let next = Infinity;
+    for (const [id, delay] of events) {
+      const seen = firstSeen.current.get(id) ?? now;
+      firstSeen.current.set(id, seen);
+      if (open) presented.set(id, now);
+      if (!presented.has(id)) next = Math.min(next, seen + delay);
+    }
+    if (narrow || open || !Number.isFinite(next)) return;
+    const timer = window.setTimeout(() => {
+      for (const [id, delay] of events) {
+        if ((firstSeen.current.get(id) ?? now) + delay <= Date.now()) presented.set(id, Date.now());
+      }
+      setOpen(true);
+    }, Math.max(0, next - now));
+    return () => clearTimeout(timer);
+  }, [keys, narrow, open, setOpen]);
+}
+
+export function ChatFleet({ context, conversationId, liveWorkers, revision, fallback, children }: {
+  context: ChatFleetContext;
+  conversationId: string;
+  liveWorkers: number;
+  revision: string;
+  fallback: ReactNode;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const { conversations, host, open, running, setOpen } = context;
+  const projectId = conversations.find(chat => chat.id === conversationId)?.projectId;
+  const projectChats = useMemo(() => new Map(conversations.filter(chat =>
+    chat.id === conversationId || (projectId && chat.projectId === projectId)).map(chat => [chat.id, chat])), [projectId, conversationId, conversations]);
+  const readCandidates = useCallback(() => desktopCandidates.list(projectId ? undefined : conversationId), [projectId, conversationId]);
+  const records = useFleetRead(readCandidates, revision);
+  const readActive = useCallback(() => projectId ? loadFleetRuns('active', projectId) : Promise.resolve([]), [projectId]);
+  const activeRuns = useFleetRead(readActive, revision);
+  const readWorktree = useCallback(() => invoke<{ status: string; branch: string } | null>('get_chat_worktree_cmd', { conversationId }), [conversationId]);
+  const worktree = useFleetRead(readWorktree, revision);
+  const lease = worktree.value && worktree.value.status !== 'archived' ? worktree.value : null;
+  const runChats = new Map([...running].filter(id => id === conversationId || projectChats.has(id)).map(id => [id, projectChats.get(id)?.title || id]));
+  const workerCounts = new Map<string, number>();
+  for (const { run, conversationTitle, subtaskRunning } of activeRuns.value ?? []) {
+    runChats.set(run.conversationId, conversationTitle || run.title);
+    workerCounts.set(run.conversationId, (workerCounts.get(run.conversationId) ?? 0) + subtaskRunning);
+  }
+  workerCounts.set(conversationId, Math.max(liveWorkers, workerCounts.get(conversationId) ?? 0));
+  const runningCount = runChats.size + [...workerCounts.values()].reduce((sum, count) => sum + count, 0);
+  const inProject = (id: string) => id === conversationId || projectChats.has(id) || runChats.has(id);
+  const candidates = (records.value ?? []).filter(candidate => inProject(candidate.conversationId) && undecided(candidate));
+  const attention = useAttentionInbox().filter(item => inProject(item.conversationId));
+  const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 767px)').matches);
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 767px)');
+    const onResize = () => setNarrow(query.matches);
+    query.addEventListener('change', onResize);
+    return () => query.removeEventListener('change', onResize);
+  }, []);
+  const events = JSON.stringify([
+    ...candidates.filter(candidate => candidate.status === 'ready').map(candidate => ['candidate:' + candidateKey(candidate), 0]),
+    ...attention.map(item => [item.conversationId + ':' + item.id, 3000]),
+  ]);
+  useFleetPresentation(events, narrow, open, setOpen);
+  const visible = runningCount >= 2 || !!lease || candidates.length > 0 || attention.length > 0;
+  if (!visible && !open) return fallback;
+  const close = () => setOpen(false);
+  const pill = <button type="button" data-testid="fleet-pill" aria-controls="chat-fleet" aria-expanded={open}
+    onClick={() => setOpen(!open)} className="absolute right-3 top-14 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-full border border-accent/30 bg-surface-1 px-3 py-2 text-xs font-semibold shadow-sm hover:bg-surface-2">
+    <Layers3 size={15} className="text-accent"/>{t('taskCenter.fleet')}
+    {runningCount > 0 && <span className="text-text-secondary">{t('taskCenter.running')} {runningCount}</span>}
+    {candidates.length + attention.length > 0 && <span className="rounded-full bg-accent/10 px-1.5 text-accent">{candidates.length + attention.length}</span>}
+  </button>;
+  if (!open || !host) return pill;
+  const content = <div id="chat-fleet" data-testid="fleet-content" className="min-w-0 space-y-5 p-4">
+    <nav className="flex flex-wrap gap-2 text-xs text-accent">
+      <Link className="inline-flex min-h-8 items-center gap-1" to="/tasks?view=fleet"><ArrowUpRight size={14}/>{t('taskCenter.fullBoard')}</Link>
+      <button className="inline-flex min-h-8 items-center gap-1" onClick={context.onBrowser}><Globe size={14}/>{t('shortcuts.toggleBrowser')}</button>
+      {!context.readOnly && <button className="inline-flex min-h-8 items-center gap-1" onClick={() => { close(); runAppCommand('chat.review'); }}><GitBranch size={14}/>{t('chat.reviewTitle')}</button>}
+    </nav>
+    {records.error && <p role="alert" className="break-words text-xs text-danger">{records.error}</p>}
+    {candidates.length > 0 && <FleetLane title={t('taskCenter.candidates')} icon={<ClipboardCheck size={15}/>} count={candidates.length}>
+      <CandidateCards candidates={candidates} onDecision={records.refresh}/>
+    </FleetLane>}
+    {attention.length > 0 && <FleetLane title={t('taskCenter.waitingUser')} icon={<MessageCircleQuestion size={15}/>} count={attention.length}>
+      <AttentionRows items={attention} onOpen={close}/>
+    </FleetLane>}
+    {runChats.size > 0 && <FleetLane title={t('taskCenter.running')} icon={<Activity size={15}/>} count={runningCount}>
+      {[...runChats].map(([id, title]) => <Link key={id} to={'/chat/' + encodeURIComponent(id)} onClick={close}
+        className="block truncate rounded-lg border border-border px-3 py-2 text-sm hover:bg-surface-2">{title}</Link>)}
+    </FleetLane>}
+    {lease && <button className="flex items-center gap-2 text-xs text-accent" onClick={() => { close(); runAppCommand('chat.worktree'); }}><GitBranch size={14}/>{lease.branch} · {t('chat.worktreeTitle')}</button>}
+    {children}
+  </div>;
+  return <>{pill}{createPortal(narrow
+    ? <MobileDialog title={t('taskCenter.fleet')} onClose={close}>{content}</MobileDialog>
+    : <aside data-testid="fleet-dock" aria-label={t('taskCenter.fleet')} className="flex h-full w-[clamp(380px,32vw,560px)] shrink-0 flex-col border-l border-border bg-surface-0"
+        onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } }}>
+        <header className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">
+          <h2 className="flex items-center gap-2 text-sm font-semibold"><Layers3 size={16} className="text-accent"/>{t('taskCenter.fleet')}</h2>
+          <button className="rounded-md p-2 hover:bg-surface-2" aria-label={t('common.close')} onClick={close}><X size={16}/></button>
+        </header><div className="min-h-0 flex-1 overflow-y-auto">{content}</div>
+      </aside>, host)}</>;
+}

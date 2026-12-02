@@ -56,6 +56,14 @@ export function CodeReviewPanel({ conversationId, onInsert }: {conversationId:st
     }catch(cause){if(current===sequence.current)setError(String(cause));}finally{if(current===sequence.current)setBusy(false);}
   };
   const file=review?.snapshot.files.find(entry=>entry.path===path);
+  const pr = review?.pullRequest;
+  const failedChecks = pr?.checks.filter(check => ['FAILURE', 'ERROR', 'TIMED_OUT', 'STARTUP_FAILURE', 'ACTION_REQUIRED'].includes(check.state.toUpperCase())) ?? [];
+  const insertFailedChecks = () => {
+    if (!pr?.matchesLocalHead || !failedChecks.length) return;
+    const checks = failedChecks.map(check => `- ${check.name} (${check.state})`).join('\n');
+    const marker = `${pr.url} @ ${pr.headSha}\n${checks}`;
+    onInsert({ marker, text: t('taskCenter.fixChecksPrompt') + '\n' + marker });
+  };
   const feedback=(ids:string[])=>{if(review)void run({action:'feedback',review_id:review.id,revision:review.snapshot.revision,ids});};
   const status=(finding:Finding,value:string)=>{if(review)void run({action:'disposition',review_id:review.id,revision:review.snapshot.revision,finding_id:finding.id,status:value});};
   return <div data-testid="code-review-panel" className="space-y-4 text-xs">
@@ -113,6 +121,7 @@ export function CodeReviewPanel({ conversationId, onInsert }: {conversationId:st
           <SafeLink url={review.pullRequest.url}>{review.pullRequest.title}</SafeLink><p className="break-all">{review.pullRequest.state}{review.pullRequest.draft?' · draft':''} · {review.pullRequest.reviewDecision??'—'}</p>
           <p className="break-all font-mono select-text">HEAD: {review.pullRequest.headSha}</p><p className="text-text-tertiary">{t('chat.reviewObserved')}: {new Date(review.pullRequest.observedAt).toLocaleString()}</p>
           {!review.pullRequest.matchesLocalHead&&<p className="text-warning">{t('chat.reviewHeadMismatch')}</p>}{review.pullRequest.partial&&<p className="text-warning">{t('chat.reviewPartial')}</p>}
+          {failedChecks.length > 0 && <Button variant="secondary" disabled={busy || !review.pullRequest.matchesLocalHead} onClick={insertFailedChecks}>{t('taskCenter.fixChecks')}</Button>}
           <details><summary className="cursor-pointer">{t('chat.reviewChecks')} ({review.pullRequest.checks.length})</summary><ul className="mt-2 space-y-1">{review.pullRequest.checks.map((check,index)=><li key={index} className="break-words"><SafeLink url={check.url}>{check.name}</SafeLink> · {check.state}</li>)}</ul></details>
           <details><summary className="cursor-pointer">{t('chat.reviewThreads')} ({review.pullRequest.unresolvedThreads.length})</summary><div className="mt-2 space-y-3">{review.pullRequest.unresolvedThreads.map(thread=><article key={thread.id}><SafeLink url={thread.url}>{thread.path}:{thread.line??'—'}</SafeLink>{thread.outdated&&<span className="text-warning"> · {t('chat.reviewStale')}</span>}<p className="whitespace-pre-wrap break-words text-text-secondary">{thread.body}</p></article>)}</div></details>
         </div>}

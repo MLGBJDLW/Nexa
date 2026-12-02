@@ -84,5 +84,14 @@
   "loadDetails": "このセクションを選択して詳細を読み込みます。",
   "noEvents": "タスク履歴はまだありません。",
   "noExecutionGraph": "実行グラフはまだありません。",
-  "noTools": "利用できるツール権限情報はありません。"
+  "noTools": "利用できるツール権限情報はありません。",
+  "fleet": "ライブフリート",
+  "fullBoard": "全画面ボード",
+  "candidates": "レビュー待ちの候補",
+  "changes": "差分",
+  "applyCandidate": "採用",
+  "discardCandidate": "破棄",
+  "fleetEmpty": "保留中の項目はありません",
+  "fixChecks": "失敗したチェックの修正指示を作成",
+  "fixChecksPrompt": "指定したコミットで失敗したプルリクエストのチェックを調べ、原因を修正してください。"
 }

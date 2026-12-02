@@ -1009,6 +1009,8 @@ export function ChatPage() {
   }, []);
   const [terminalDockRendered, setTerminalDockRendered] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
+  const [fleetHost, setFleetHost] = useState<HTMLDivElement | null>(null);
+  const [fleetConversation, setFleetConversation] = useState<string | null>(null);
   const [subagentView, setSubagentView] = useState<{ conversationId: string; task: SubtaskRunArtifact } | null>(null);
   const subagentDrafts = useRef(new Map<string, string>());
   const [subagentStatuses, setSubagentStatuses] = useState<{ conversationId: string; statuses: Record<string, string> }>({ conversationId: '', statuses: {} });
@@ -1020,8 +1022,15 @@ export function ChatPage() {
   }, [chat.activeId]);
   const [browserStatus, setBrowserStatus] = useState<BrowserDockStatus>({ tabCount: 0, state: 'empty' });
   const [advancedControlsOpened, setAdvancedControlsOpened] = useState(false);
-  const handleToggleBrowser = useCallback(() => { setSubagentView(null); setBrowserOpen((value) => !value); }, []);
-  const handleBrowserOpenChange = useCallback((open: boolean) => { if (open) setSubagentView(null); setBrowserOpen(open); }, []);
+  const handleFleetOpenChange = useCallback((open: boolean) => {
+    if (open) { setSubagentView(null); setBrowserOpen(false); }
+    setFleetConversation(open ? chat.activeId : null);
+  }, [chat.activeId]);
+  const handleToggleBrowser = useCallback(() => { setFleetConversation(null); setSubagentView(null); setBrowserOpen((value) => !value); }, []);
+  const handleBrowserOpenChange = useCallback((open: boolean) => {
+    if (open) { setFleetConversation(null); setSubagentView(null); }
+    setBrowserOpen(open);
+  }, []);
   useAppCommand({ id: 'chat.browser', label: 'shortcuts.toggleBrowser', keywords: 'browser workspace 浏览器', enabled: !!chat.agentConfig && !chat.loadingConfig, run: handleToggleBrowser });
   useAppCommand({ id: 'chat.terminal', label: 'shortcuts.toggleTerminal', keywords: 'terminal shell 终端', enabled: !!chat.agentConfig && !chat.loadingConfig, run: handleToggleTerminal });
   useEffect(() => {
@@ -2079,6 +2088,8 @@ export function ChatPage() {
               />
             </div>
             <TaskBoard
+              fleet={{ host: fleetHost, open: !!chat.activeId && fleetConversation === chat.activeId, setOpen: handleFleetOpenChange,
+                conversations: chat.conversations, running: chat.runningConversationIds, onBrowser: handleToggleBrowser, readOnly: isArchivedConversation }}
               schedules={schedules.byConversation.get(chat.activeId ?? '')}
               onSchedulesRefresh={schedules.refresh}
               conversationId={chat.activeId}
@@ -2089,7 +2100,7 @@ export function ChatPage() {
               taskRun={chat.taskRun}
               taskEvents={chat.taskEvents}
               goal={activeGoalContext}
-              onOpenSubagent={task => { if (chat.activeId) { setBrowserOpen(false); setSubagentView({ conversationId: chat.activeId, task }); } }}
+              onOpenSubagent={task => { if (chat.activeId) { setFleetConversation(null); setBrowserOpen(false); setSubagentView({ conversationId: chat.activeId, task }); } }}
               subagentStatuses={subagentStatuses.conversationId === chat.activeId ? Object.fromEntries(Object.entries(subagentStatuses.statuses).filter(([id, status]) =>
                 !['running', 'queued', 'cancelling'].includes(status) || (subagentView?.conversationId === chat.activeId && id === (subagentView.task.rowId || subagentView.task.lifecycleId || subagentView.task.id)))) : undefined}
             />
@@ -2272,6 +2283,7 @@ export function ChatPage() {
             )}
           </>
       </div>
+      <div ref={setFleetHost} className="contents" />
       {chat.activeId && (
         <BrowserDock
           open={browserOpen}

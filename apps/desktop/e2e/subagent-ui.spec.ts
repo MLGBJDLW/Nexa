@@ -1,6 +1,7 @@
 import { expectDraft } from './draft-editor';
 import { expect, test } from './timeline-test';
 import { RUN_EVENT_FIXTURE_INIT_SCRIPT } from './run-event-fixture';
+import { publishFleetCandidates } from './fleet-fixture';
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript({ content: RUN_EVENT_FIXTURE_INIT_SCRIPT });
@@ -744,6 +745,53 @@ test('marks persisted nonterminal lifecycle state unverified without stale contr
   await expect(chatLog.getByText('Status unverified')).toBeVisible();
   await expect(chatLog.getByText(/worker may still be running/)).toBeVisible();
   await expect(chatLog.getByTestId('subagent-parent-controls')).toHaveCount(0);
+});
+
+test('Fleet reuses the browser and worker dock slot and preserves the parent draft', async ({ page }) => {
+  await page.goto('/chat/conv-subagent-controls');
+  const draft = page.getByTestId('chat-input-textarea');
+  await draft.fill('Keep this unfinished thought');
+  await expect(page.getByTestId('fleet-pill')).toHaveCount(0);
+  await publishFleetCandidates(page, 'conv-subagent-controls');
+  const fleet = page.getByTestId('fleet-dock');
+  await expect(fleet.getByTestId('fleet-candidate')).toHaveCount(2);
+  await fleet.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.evaluate(() => window.dispatchEvent(new Event('nexa:workspace-changed')));
+  await expect(fleet).toHaveCount(0);
+  await page.getByTestId('fleet-pill').click();
+  await fleet.getByTestId('task-board-subtask').getByRole('button').click();
+  await expect(page.getByTestId('subagent-workspace')).toBeVisible();
+  await expect(fleet).toHaveCount(0);
+  await page.getByTestId('fleet-pill').click();
+  await expect(page.getByTestId('subagent-workspace')).toHaveCount(0);
+  await fleet.getByRole('button', { name: 'Toggle Browser Workspace' }).click();
+  await expect(page.getByTestId('browser-dock')).toBeVisible();
+  await expect(fleet).toHaveCount(0);
+  await page.getByTestId('fleet-pill').click();
+  await expect(page.getByTestId('browser-dock')).toHaveCount(0);
+  const bounds = await fleet.boundingBox();
+  expect(bounds!.width).toBeGreaterThanOrEqual(380);
+  expect(bounds!.width).toBeLessThanOrEqual(560);
+  await expectDraft(draft, 'Keep this unfinished thought');
+});
+
+test('390px Fleet leaves a pill on arrival and opens a fitted bottom sheet on request', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/chat/conv-subagent-controls');
+  const draft = page.getByTestId('chat-input-textarea');
+  await expect(draft).toBeVisible();
+  await publishFleetCandidates(page, 'conv-subagent-controls');
+  const pill = page.getByTestId('fleet-pill');
+  await expect(pill).toBeVisible();
+  const sheet = page.getByRole('dialog', { name: 'Live Fleet' });
+  await expect(sheet).toHaveCount(0);
+  await pill.click();
+  await expect(sheet.getByTestId('fleet-candidate')).toHaveCount(2);
+  await expect.poll(async () => Math.round((await sheet.boundingBox())!.y + (await sheet.boundingBox())!.height)).toBe(844);
+  expect((await sheet.boundingBox())!.width).toBeLessThanOrEqual(390);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await expect(pill).toBeFocused();
 });
 
 test('opens the child workspace from the capsule and preserves the parent draft through live controls and late completion', async ({ page }) => {

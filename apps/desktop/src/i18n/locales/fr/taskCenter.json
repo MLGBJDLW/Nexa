@@ -84,5 +84,14 @@
   "loadDetails": "Sélectionnez cette section pour charger les détails.",
   "noEvents": "Aucun historique de tâche pour le moment.",
   "noExecutionGraph": "Aucun graphe d’exécution pour le moment.",
-  "noTools": "Aucun accès aux outils disponible."
+  "noTools": "Aucun accès aux outils disponible.",
+  "fleet": "Flotte en direct",
+  "fullBoard": "Tableau complet",
+  "candidates": "Candidats à examiner",
+  "changes": "Modifications",
+  "applyCandidate": "Appliquer",
+  "discardCandidate": "Écarter",
+  "fleetEmpty": "Rien en attente",
+  "fixChecks": "Rédiger une demande de correction",
+  "fixChecksPrompt": "Examine les contrôles en échec de cette pull request au commit indiqué et corrige leur cause."
 }

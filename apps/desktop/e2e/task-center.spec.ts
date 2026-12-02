@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { publishFleetCandidates } from './fleet-fixture';
 
 async function enableTaskToolsComposer(page: Page) {
   await page.addInitScript(() => {
@@ -9,6 +10,31 @@ async function enableTaskToolsComposer(page: Page) {
       : invoke(cmd, args);
   });
 }
+
+test('Live Fleet opens from task history, compares candidates and records each decision in its owning chat', async ({ page }) => {
+  await page.goto('/tasks');
+  const link = page.getByRole('link', { name: 'Live Fleet' });
+  await expect(link).toBeVisible();
+  await publishFleetCandidates(page, 'conv-live');
+  await link.click();
+  const board = page.getByTestId('fleet-board');
+  await expect(board).toContainText('Prepare board brief');
+  await expect(board).toContainText('Older task needs input');
+  const candidates = board.getByTestId('fleet-candidate');
+  await expect(candidates).toHaveCount(2);
+  await candidates.first().getByRole('button', { name: 'Changes' }).click();
+  await expect(candidates.first()).toContainText('+Board brief');
+  await candidates.first().getByRole('button', { name: 'Apply' }).click();
+  await expect(candidates).toHaveCount(1);
+  await candidates.first().getByRole('button', { name: 'Discard' }).click();
+  await expect(candidates).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__fleetDecisions)).toEqual([
+    { conversationId: 'conv-live', id: 'candidate-0', accept: true },
+    { conversationId: 'conv-live', id: 'candidate-1', accept: false },
+  ]);
+  await board.getByRole('link', { name: /Prepare board brief/ }).click();
+  await expect(page).toHaveURL(/runId=run-live/);
+});
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {

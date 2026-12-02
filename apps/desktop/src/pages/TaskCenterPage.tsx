@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useNavigate, useSearchParams } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import {
   Boxes,
   Brain,
@@ -37,6 +37,7 @@ import {
 } from '../lib/streaming/runReconciliation';
 import { useDeveloperMode } from '../lib/developerMode';
 import { WorkflowRunInspector } from '../features/workflows/WorkflowRunInspector';
+import { FleetBoard } from '../features/fleet/FleetBoard';
 import {
   invalidateTaskCheckpointLoadState,
   resumableCheckpointForTask,
@@ -382,6 +383,23 @@ function artifactDraftFromSaved(artifact: AgentTaskArtifact): ArtifactDraft {
 }
 
 export function TaskCenterPage() {
+  const { t } = useTranslation();
+  const [params] = useSearchParams();
+  const [revision, setRevision] = useState(0);
+  if (params.get('view') !== 'fleet') return <TaskCenterHistory/>;
+  const history = new URLSearchParams(params);
+  history.delete('view');
+  return <div className="flex h-full min-h-0 flex-col bg-surface-0" data-theme-surface="page">
+    <header className="flex flex-wrap items-center gap-3 border-b border-border bg-surface-1 px-5 py-4">
+      <Network size={20} className="text-accent"/><h1 className="mr-auto text-xl font-semibold">{t('taskCenter.fleet')}</h1>
+      <Link className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border px-3 text-sm" to={{ search: history.toString() }}><ClipboardList size={15}/>{t('taskCenter.title')}</Link>
+      <button className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border px-3 text-sm" onClick={() => setRevision(value => value + 1)}><RefreshCw size={15}/>{t('taskCenter.refresh')}</button>
+    </header>
+    <FleetBoard revision={String(revision)}/>
+  </div>;
+}
+
+function TaskCenterHistory() {
   const { t } = useTranslation();
   const [developerMode] = useDeveloperMode();
   const navigate = useNavigate();
@@ -864,6 +882,10 @@ export function TaskCenterPage() {
               </div>
             </div>
           </div>
+          <div className="flex flex-wrap gap-2">
+          <Link to={{ search: new URLSearchParams([...searchParams, ['view', 'fleet']]).toString() }} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-surface-0 px-3 text-sm hover:bg-surface-2">
+            <Network className="h-4 w-4"/>{t('taskCenter.fleet')}
+          </Link>
           <button
             type="button"
             onClick={() => void load()}
@@ -872,6 +894,7 @@ export function TaskCenterPage() {
             <RefreshCw className="h-4 w-4" />
             {copy.refresh}
           </button>
+          </div>
         </div>
         <div className="mt-4 grid gap-2 sm:grid-cols-4">
           {[

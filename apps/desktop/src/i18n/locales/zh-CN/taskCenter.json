@@ -84,5 +84,14 @@
   "loadDetails": "点击此区域加载详细信息。",
   "noEvents": "暂无任务历史记录。",
   "noExecutionGraph": "暂无执行图记录。",
-  "noTools": "暂无工具权限信息。"
+  "noTools": "暂无工具权限信息。",
+  "fleet": "实时舰队",
+  "fullBoard": "全屏看板",
+  "candidates": "待审阅候选",
+  "changes": "查看差异",
+  "applyCandidate": "采纳",
+  "discardCandidate": "舍弃",
+  "fleetEmpty": "暂无待处理项",
+  "fixChecks": "起草检查修复指令",
+  "fixChecksPrompt": "请排查此提交上失败的拉取请求检查，并修复其原因。"
 }
