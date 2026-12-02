@@ -150,6 +150,7 @@ fn apply_bubblewrap_sandbox(
     ]);
     wrapper_args.extend(sandbox_args);
 
+    let bwrap = if delegated { "/usr/bin/bwrap" } else { "bwrap" };
     #[cfg(target_os = "windows")]
     {
         request.program = std::env::var_os("SystemRoot")
@@ -161,13 +162,13 @@ fn apply_bubblewrap_sandbox(
             .to_string_lossy()
             .into_owned();
         request.args = std::iter::once("--exec".to_string())
-            .chain(std::iter::once("/usr/bin/bwrap".to_string()))
+            .chain(std::iter::once(bwrap.to_string()))
             .chain(wrapper_args)
             .collect();
     }
     #[cfg(target_os = "linux")]
     {
-        request.program = "/usr/bin/bwrap".to_string();
+        request.program = bwrap.to_string();
         request.args = wrapper_args;
     }
     request.cwd = Some(canonical_worktree_root.display().to_string());
