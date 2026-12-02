@@ -288,7 +288,61 @@ fn frame_pixels(width: i32, height: i32, edge: u8, accent: [u8; 3]) -> Vec<u8> {
     pixels
 }
 
-pub(super) struct StatusGuard(std::marker::PhantomData<std::rc::Rc<()>>);
+pub(super) struct StatusGuard {
+    scale: f64,
+    marker: Option<FrameSurface>,
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+fn pointer_pixels(semantic: bool, scale: f64) -> Option<(i32, i32, ScreenPoint, Vec<u8>)> {
+    let width = ((if semantic { 24.0 } else { 36.0 }) * scale).round() as u32;
+    let height = ((if semantic { 28.0 } else { 36.0 }) * scale).round() as u32;
+    let [red, green, blue] = accent();
+    let (hotspot, mut pixels) = if semantic {
+        static SHAPE: OnceLock<Option<image::RgbaImage>> = OnceLock::new();
+        let shape = SHAPE
+            .get_or_init(|| {
+                image::load_from_memory(include_bytes!("../../assets/agent-pointer.png"))
+                    .ok()
+                    .map(|im| im.to_rgba8())
+            })
+            .as_ref()?;
+        let mut themed = shape.clone();
+        for pixel in themed.pixels_mut() {
+            if pixel.0 == [0x42, 0xa9, 0x95, 255] {
+                pixel.0 = [red, green, blue, 255];
+            }
+        }
+        let scaled = image::imageops::resize(
+            &themed,
+            width,
+            height,
+            image::imageops::FilterType::Triangle,
+        );
+        (
+            ((3.0 * scale).round() as i32, (2.0 * scale).round() as i32),
+            scaled.into_raw(),
+        )
+    } else {
+        // The physical cursor owns the hotspot. Only its perimeter is marked.
+        let mut pixels = vec![0; (width * height * 4) as usize];
+        for (i, rgba) in pixels.chunks_exact_mut(4).enumerate() {
+            let x = (i as u32 % width) as f64 + 0.5 - f64::from(width) / 2.0;
+            let y = (i as u32 / width) as f64 + 0.5 - f64::from(height) / 2.0;
+            let radius = x.hypot(y) / scale;
+            let alpha = (1.5 - (radius - 14.5).abs()).clamp(0.0, 1.0);
+            rgba.copy_from_slice(&[red, green, blue, (alpha * 245.0) as u8]);
+        }
+        ((width as i32 / 2, height as i32 / 2), pixels)
+    };
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        for channel in 0..3 {
+            pixel[channel] = (u16::from(pixel[channel]) * u16::from(pixel[3]) / 255) as u8;
+        }
+    }
+    Some((width as i32, height as i32, hotspot, pixels))
+}
 
 impl StatusGuard {
     pub(super) fn begin(target: u64) -> Self {
@@ -301,13 +355,30 @@ impl StatusGuard {
                 moved: Mutex::new(None),
             }));
         });
-        Self(std::marker::PhantomData)
+        Self {
+            scale: f64::from(dpi) / 96.0,
+            marker: None,
+            _thread: std::marker::PhantomData,
+        }
+    }
+
+    pub(super) fn show_target(&mut self, point: ScreenPoint, semantic: bool) {
+        if let Some((w, h, hotspot, pixels)) = pointer_pixels(semantic, self.scale) {
+            self.marker = FrameSurface::create_surface(
+                w,
+                h,
+                (point.0 - hotspot.0, point.1 - hotspot.1),
+                &pixels,
+            )
+            .ok();
+        }
     }
 }
 
 impl Drop for StatusGuard {
     fn drop(&mut self) {
         use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SWP_NOSIZE, SWP_NOZORDER};
+        self.marker.take();
         let Some(action) = FEEDBACK.with_borrow_mut(Option::take) else {
             return;
         };
@@ -381,6 +452,11 @@ impl FrameSurface {
             width,
             height,
         };
+        // Full-display captures should also contain only the user's desktop.
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+        };
+        let _ = unsafe { SetWindowDisplayAffinity(handle, WDA_EXCLUDEFROMCAPTURE) };
         window.paint(point, pixels)?;
         Ok(window)
     }
@@ -526,6 +602,21 @@ mod tests {
         let mut point = POINT::default();
         unsafe { GetCursorPos(&mut point) }.unwrap();
         let hit = unsafe { WindowFromPoint(point) };
+        let mut feedback = StatusGuard::begin(foreground.0 as usize as u64);
+        for semantic in [true, false] {
+            feedback.show_target((point.x, point.y), semantic);
+            let marker = feedback
+                .marker
+                .as_ref()
+                .expect("visible pointer feedback")
+                .handle;
+            assert!(unsafe { IsWindowVisible(marker) }.as_bool());
+            assert_eq!(unsafe { GetForegroundWindow() }, foreground);
+            assert_eq!(unsafe { WindowFromPoint(point) }, hit);
+        }
+        let marker = feedback.marker.as_ref().unwrap().handle;
+        drop(feedback);
+        assert!(!unsafe { IsWindow(Some(marker)) }.as_bool());
         set_control_targets(&[foreground.0 as usize as u64]);
         let handles = FRAMES.with(|frames| {
             frames

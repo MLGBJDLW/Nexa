@@ -186,10 +186,10 @@ The banner enters with a short eased slide/scale and uses the shared Nexa logo
 with a flowing orbit and soft accent light. Reduced motion removes those effects.
 The window stays non-activating, with transparency around its rounded surface.
 
-Windows pointer actions move the user's system cursor. Default clicks on a UI
+Windows foreground pointer actions move the system cursor. A static accent ring marks the verified destination before a click. A physical mouse movement can interrupt the approach. The click-through marker disappears when the action ends. Default clicks on a UI
 Automation element resolve its live location and verify the control under that
 point before delivering the button events. An explicitly requested background
-action uses the application's accessibility pattern. The Stop banner and the
+action uses the application's accessibility pattern. For a visible invoked control, a small white arrow with a charcoal outline marks its location while the physical cursor stays with the user. An obscured control receives no on-screen marker. The Stop banner and the
 monitor edges identify the active task.
 
 Four narrow, input-transparent native surfaces illuminate the active monitor's
