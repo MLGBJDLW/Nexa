@@ -56,22 +56,27 @@ async fn worker_candidates_isolate_dirty_code_and_binary_documents_until_accepte
         let workspace = db.conversation_workspace(&conversation).unwrap().unwrap();
         let files = vec!["review.bin".into()];
         let (a, b) = tokio::join!(
-            WorkerIsolationLease::prepare(mode, &workspace, &files),
-            WorkerIsolationLease::prepare(mode, &workspace, &files)
+            WorkerIsolationLease::prepare(&db, mode, &workspace, &files),
+            WorkerIsolationLease::prepare(&db, mode, &workspace, &files)
         );
         let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!(crate::workspace::worker::recover_staging(&db).unwrap(), 0);
         for (lease, replacement) in [(&a, b"one\0"), (&b, b"two\0")] {
             let path = PathBuf::from(lease.workspace().unwrap().cwd().unwrap()).join("review.bin");
             assert_eq!(std::fs::read(&path).unwrap(), b"uncommitted\0bytes");
             std::fs::write(&path, replacement).unwrap();
         }
+        assert!(a
+            .finish(&db, &conversation, "wrong shard", &["other".into()])
+            .await
+            .is_err());
         let first = a
-            .finish(&db, &conversation, "first")
+            .finish(&db, &conversation, "first", &["review.bin".into()])
             .await
             .unwrap()
             .unwrap();
         let second = b
-            .finish(&db, &conversation, "second")
+            .finish(&db, &conversation, "second", &[])
             .await
             .unwrap()
             .unwrap();

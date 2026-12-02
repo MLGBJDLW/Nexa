@@ -3589,6 +3589,7 @@ fn oversized_parent_message_cannot_overrun_worker_handoff_budget() {
 #[test]
 fn test_batch_completion_policy_resolves_quorum_and_deadline() {
     let quorum_args = SpawnSubagentBatchArgs {
+        strategy: BatchStrategy::Parallel,
         tasks: Vec::new(),
         batch_goal: None,
         workflow_template: None,

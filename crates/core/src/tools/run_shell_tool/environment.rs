@@ -24,18 +24,28 @@ pub(super) fn apply_isolated_process_sandbox(
     request: &mut ExecutionRequest,
     requested_worktree_root: &Path,
     cwd: &Path,
+    worker_root: Option<&Path>,
 ) -> Result<(), CoreError> {
     let worktree_root = std::fs::canonicalize(requested_worktree_root)?;
-    let managed_base = std::fs::canonicalize(std::env::temp_dir().join("nexa-code-ultra"))?;
-    let managed_relative = worktree_root.strip_prefix(&managed_base).map_err(|_| {
-        CoreError::InvalidInput(
-            "Code Ultra refused a process sandbox outside its managed worktree root.".to_string(),
-        )
-    })?;
-    if managed_relative.components().count() != 1 {
-        return Err(CoreError::InvalidInput(
-            "Code Ultra process sandbox root must be one direct managed worktree.".to_string(),
-        ));
+    if let Some(grant) = worker_root {
+        if std::fs::canonicalize(grant)? != worktree_root {
+            return Err(CoreError::InvalidInput(
+                "Shell checkout differs from its worker lease".into(),
+            ));
+        }
+    } else {
+        let managed_base = std::fs::canonicalize(std::env::temp_dir().join("nexa-code-ultra"))?;
+        let managed_relative = worktree_root.strip_prefix(&managed_base).map_err(|_| {
+            CoreError::InvalidInput(
+                "Code Ultra refused a process sandbox outside its managed worktree root."
+                    .to_string(),
+            )
+        })?;
+        if managed_relative.components().count() != 1 {
+            return Err(CoreError::InvalidInput(
+                "Code Ultra process sandbox root must be one direct managed worktree.".to_string(),
+            ));
+        }
     }
     let canonical_cwd = std::fs::canonicalize(cwd)?;
     let relative_cwd = canonical_cwd.strip_prefix(&worktree_root).map_err(|_| {
@@ -65,6 +75,7 @@ pub(super) fn apply_isolated_process_sandbox(
     _request: &mut ExecutionRequest,
     _requested_worktree_root: &Path,
     _cwd: &Path,
+    _worker_root: Option<&Path>,
 ) -> Result<(), CoreError> {
     Err(CoreError::InvalidInput(
         "Code Ultra process sandbox is unavailable on this operating system.".into(),

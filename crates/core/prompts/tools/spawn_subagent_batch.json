@@ -4,6 +4,7 @@
   "parameters": {
     "type": "object",
     "properties": {
+      "strategy": {"type":"string","enum":["parallel","sharded","arena"],"description":"Sharded workers own disjoint file or directory paths. Arena compares independent solutions to a shared batch_goal using the existing judge. Both strategies keep candidate changes isolated until review."},
       "tasks": {
         "type": "array",
         "minItems": 1,
@@ -92,6 +93,7 @@
             },
             "isolation": {"type": "string", "enum": ["inherit", "git_worktree", "artifact_staging"], "description": "Use git_worktree for independent code candidates or artifact_staging for document drafts. An isolated worker returns a reviewable patch to Fleet."},
             "staged_files": {"type": "array", "items": {"type": "string"}, "description": "Existing workspace-relative files to seed an artifact_staging worker. New drafts need no seed."},
+            "owned_paths": {"type":"array","items":{"type":"string"},"description":"Workspace-relative file or directory roots this shard may change."},
             "agent_config_id": {
               "type": "string",
               "description": "Saved provider/account configuration ID from list_subagent_models. Omit routing fields to inherit the current endpoint, account, model and reasoning settings, including supported Codex and Copilot runtimes. Do not discover or pick an alternate route unless requested. ACP runtimes own their native delegation."

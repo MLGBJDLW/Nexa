@@ -642,6 +642,8 @@ struct BatchSubagentTaskArgs {
 #[derive(Debug, Deserialize)]
 struct SpawnSubagentBatchArgs {
     #[serde(default)]
+    strategy: BatchStrategy,
+    #[serde(default)]
     tasks: Vec<BatchSubagentTaskArgs>,
     #[serde(default)]
     batch_goal: Option<String>,
@@ -659,6 +661,15 @@ struct SpawnSubagentBatchArgs {
     deadline_ms: Option<u64>,
     #[serde(default)]
     cancel_remaining: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum BatchStrategy {
+    #[default]
+    Parallel,
+    Sharded,
+    Arena,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1227,6 +1238,7 @@ mod preflight;
 mod request;
 mod routing;
 mod stages;
+mod strategies;
 mod tools;
 mod worker;
 

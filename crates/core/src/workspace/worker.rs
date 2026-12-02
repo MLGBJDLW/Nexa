@@ -97,28 +97,94 @@ fn relative(path: &str) -> Result<&Path, CoreError> {
     Ok(path)
 }
 
+fn staging_root(db: &Database) -> Result<PathBuf, CoreError> {
+    Ok(db
+        .db_path()
+        .and_then(Path::parent)
+        .ok_or_else(|| invalid("Worker staging needs a saved database"))?
+        .join("workspaces")
+        .join("staging"))
+}
+
+/// A live writer holds an OS lock outside its tool-visible checkout. An
+/// interrupted process releases that lock even when its destructor never runs.
+pub fn recover_staging(db: &Database) -> Result<usize, CoreError> {
+    let root = staging_root(db)?;
+    if !root.is_dir() {
+        return Ok(0);
+    }
+    let base = std::fs::canonicalize(&root)?;
+    if std::fs::symlink_metadata(&root)?.file_type().is_symlink() {
+        return Err(invalid("Worker staging cannot be a link"));
+    }
+    let mut count = 0;
+    for entry in std::fs::read_dir(&base)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !entry.file_type()?.is_dir()
+            || !entry.file_name().to_string_lossy().starts_with("lease-")
+            || std::fs::canonicalize(&path)? != path
+            || !path.join("checkout").is_dir()
+        {
+            continue;
+        }
+        let Ok(owner) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path.join("owner.lock"))
+        else {
+            continue;
+        };
+        if owner.try_lock().is_err() {
+            continue;
+        }
+        drop(owner);
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => count += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(count)
+}
+
 pub struct WorkerIsolationLease {
     mode: WorkerIsolationMode,
     source: PathBuf,
+    _owner: std::fs::File,
     admin: TempDir,
-    work: TempDir,
+    work: PathBuf,
     baseline: String,
 }
 
 impl WorkerIsolationLease {
     pub async fn prepare(
+        db: &Database,
         mode: WorkerIsolationMode,
         workspace: &Workspace,
         files: &[String],
     ) -> Result<Self, CoreError> {
         let source = single_root(workspace)?;
-        let admin = tempfile::tempdir()?;
-        let sandbox_root = std::env::temp_dir().join("nexa-code-ultra");
-        std::fs::create_dir_all(&sandbox_root)?;
-        let work = tempfile::Builder::new()
-            .prefix("worker-")
-            .tempdir_in(&sandbox_root)?;
+        let staging = staging_root(db)?;
+        std::fs::create_dir_all(&staging)?;
+        if std::fs::canonicalize(&staging)?.starts_with(&source) {
+            return Err(invalid("Choose a workspace outside Nexa's staging storage"));
+        }
+        if std::fs::symlink_metadata(&staging)?
+            .file_type()
+            .is_symlink()
+        {
+            return Err(invalid("Worker staging cannot be a link"));
+        }
+        let admin = tempfile::Builder::new()
+            .prefix("lease-")
+            .tempdir_in(&staging)?;
+        let owner = std::fs::File::create_new(admin.path().join("owner.lock"))?;
+        owner.try_lock().map_err(|e| invalid(e.to_string()))?;
+        let work = admin.path().join("checkout");
+        std::fs::create_dir(&work)?;
         let mut lease = Self {
+            _owner: owner,
             mode,
             source,
             admin,
@@ -177,7 +243,7 @@ impl WorkerIsolationLease {
                             "Staged input must be a file in the selected workspace",
                         ));
                     }
-                    let target = lease.work.path().join(file);
+                    let target = lease.work.as_path().join(file);
                     tokio::fs::create_dir_all(target.parent().unwrap()).await?;
                     tokio::fs::copy(input, target).await?;
                 }
@@ -203,14 +269,14 @@ impl WorkerIsolationLease {
             "--git-dir",
             path_arg(&repo)?,
             "--work-tree",
-            path_arg(self.work.path())?,
+            path_arg(self.work.as_path())?,
         ];
         command.extend_from_slice(args);
-        git(self.work.path(), &command, None).await
+        git(self.work.as_path(), &command, None).await
     }
 
     pub fn workspace(&self) -> Result<Workspace, CoreError> {
-        Workspace::validate(&[path_arg(self.work.path())?.into()])
+        Workspace::validate(&[path_arg(self.work.as_path())?.into()])
     }
 
     /// Paths in the worker index relative to the launch snapshot. A non-UTF-8
@@ -239,6 +305,7 @@ impl WorkerIsolationLease {
         db: &Database,
         conversation: &str,
         label: &str,
+        owned_paths: &[String],
     ) -> Result<Option<WorkerCandidate>, CoreError> {
         let base = storage(db, conversation)?;
         tokio::fs::create_dir_all(&base).await?;
@@ -268,6 +335,23 @@ impl WorkerIsolationLease {
         ])
         .await?;
         let affected_paths = self.staged_paths().await?;
+        if !owned_paths.is_empty() {
+            let owners = owned_paths
+                .iter()
+                .map(|p| relative(p))
+                .collect::<Result<Vec<_>, _>>()?;
+            let paths = affected_paths
+                .as_ref()
+                .ok_or_else(|| invalid("Cannot verify ownership of a non-UTF-8 path"))?;
+            if let Some(path) = paths
+                .iter()
+                .find(|p| !owners.iter().any(|owner| Path::new(p).starts_with(owner)))
+            {
+                return Err(invalid(format!(
+                    "Shard modified a path outside its assignment: {path}"
+                )));
+            }
+        }
         let record = WorkerCandidate {
             id: uuid::Uuid::new_v4().to_string(),
             conversation_id: conversation.into(),

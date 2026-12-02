@@ -250,6 +250,7 @@ pub(super) async fn run_subagent_once(
         }
         Some(
             WorkerIsolationLease::prepare(
+                &db,
                 args.route.isolation,
                 workspace,
                 &args.route.staged_files,
@@ -336,6 +337,7 @@ pub(super) async fn run_subagent_once(
                     &db,
                     runtime.parent_conversation_id.as_deref().unwrap(),
                     args.name.as_deref().unwrap_or(&call_label),
+                    &args.route.owned_paths,
                 )
                 .await?
         }

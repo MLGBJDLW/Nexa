@@ -145,6 +145,8 @@ impl Tool for SubagentBatchTool {
                 args.parallel_group.as_deref(),
             );
         }
+        strategies::configure_batch(&mut args)?;
+        let strategy = args.strategy;
         let batch_goal = args.batch_goal.clone();
         let workflow_template_id = args.workflow_template.clone();
         let workflow_template_label = workflow_template.map(|template| template.label);
@@ -360,6 +362,13 @@ impl Tool for SubagentBatchTool {
         let workflow_outcome = snapshot.outcome;
         let blocked_workers = snapshot.blocked_workers;
         let runs = snapshot.runs;
+        let judgement = if strategy == BatchStrategy::Arena {
+            Some(
+                strategies::judge_arena(&self.runtime, &runs, batch_goal.as_deref(), context).await,
+            )
+        } else {
+            None
+        };
         let budget_after = self.runtime.budget.snapshot().await;
         let completed_runs = runs.iter().filter(|run| !run.is_error).count();
         let failed_runs = runs.len().saturating_sub(completed_runs);
@@ -369,6 +378,9 @@ impl Tool for SubagentBatchTool {
         }
         if let Some(template_label) = workflow_template_label {
             content.push_str(&format!(" using {template_label}"));
+        }
+        if let Some(review) = &judgement {
+            content.push_str(&format!("\nArena review: {review}"));
         }
         if pending_at_policy_completion > 0 {
             content.push_str(&format!(
@@ -391,6 +403,8 @@ impl Tool for SubagentBatchTool {
             artifacts: Some(serde_json::json!({
                 "kind": "subagent_batch_result",
                 "batchId": &batch_id,
+                "strategy": strategy,
+                "judgement": judgement,
                 "cursor": cursor,
                 "lifecycleWorkers": lifecycle_workers,
                 "batchGoal": batch_goal,
