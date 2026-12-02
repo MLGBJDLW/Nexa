@@ -719,6 +719,10 @@ pub fn infer_tool_access_profile(
             ApprovalRisk::Low,
             "Reads local files or directories for source-scoped inspection.",
         ),
+        "code_review" if args["action"] == "apply_candidate" => (
+            "filesystem", true, true, false, false, true, ApprovalRisk::High,
+            "Applies a reviewed worker patch to the selected workspace.",
+        ),
         "code_review" => (
             "code_review", true, args.get("action").and_then(|value| value.as_str()) == Some("add_finding"), false, false, false,
             ApprovalRisk::Low, "Reads the selected local diff and persists version-bound review findings; does not edit files or publish remote changes.",

@@ -11,6 +11,7 @@ pub struct CodeReviewTool;
 #[serde(deny_unknown_fields)]
 struct Args {
     action: String,
+    candidate_id: Option<uuid::Uuid>,
     review_id: Option<String>,
     revision: Option<String>,
     path: Option<String>,
@@ -20,8 +21,14 @@ struct Args {
 }
 impl Args {
     fn validate(&self) -> Result<(), CoreError> {
+        let needs_candidate = matches!(self.action.as_str(), "candidate" | "apply_candidate");
+        if needs_candidate != self.candidate_id.is_some() {
+            return Err(CoreError::InvalidInput(
+                "Use candidate_id only when inspecting or applying one candidate".into(),
+            ));
+        }
         let valid = match self.action.as_str() {
-            "snapshot" => {
+            "snapshot" | "candidates" | "candidate" | "apply_candidate" => {
                 self.review_id.is_none()
                     && self.revision.is_none()
                     && self.path.is_none()
@@ -73,7 +80,21 @@ impl Tool for CodeReviewTool {
         &[ToolCategory::FileSystem]
     }
     fn is_read_only(&self, args: &Value) -> bool {
-        args["action"] != "add_finding"
+        !matches!(
+            args["action"].as_str(),
+            Some("add_finding" | "apply_candidate")
+        )
+    }
+    fn requires_confirmation(&self, args: &Value) -> bool {
+        args["action"] == "apply_candidate"
+    }
+    fn confirmation_message(&self, args: &Value) -> Option<String> {
+        (args["action"] == "apply_candidate").then(|| {
+            format!(
+                "Apply candidate {} to this conversation's working files?",
+                args["candidate_id"].as_str().unwrap_or_default()
+            )
+        })
     }
     fn is_concurrency_safe(&self, _: &Value) -> bool {
         false
@@ -96,7 +117,22 @@ impl Tool for CodeReviewTool {
                     .into(),
             ));
         }
-        let value = if args.action == "add_finding" {
+        let value = if args.action == "candidates" {
+            let rows = crate::workspace::worker::list(context.db, Some(conversation))?;
+            json!(rows.into_iter().filter(|row| matches!(row.status.as_str(), "ready" | "applying"))
+                .map(|row| json!({"id":row.id,"label":row.label,"status":row.status,"mode":row.mode,"summary":row.summary,"review":row.review})).collect::<Vec<_>>())
+        } else if let Some(id) = args.candidate_id {
+            if args.action == "apply_candidate" {
+                crate::workspace::worker::decide(context.db, conversation, id, true).await?;
+                json!({"candidateId":id,"status":"accepted","next":"Run the owning project's integration checks on the combined changes."})
+            } else {
+                json!(crate::workspace::worker::preview(
+                    context.db,
+                    conversation,
+                    id
+                )?)
+            }
+        } else if args.action == "add_finding" {
             code_review::add(
                 context.db,
                 conversation,

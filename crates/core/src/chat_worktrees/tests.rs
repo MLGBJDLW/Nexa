@@ -83,7 +83,24 @@ async fn worker_candidates_isolate_dirty_code_and_binary_documents_until_accepte
         assert_eq!(std::fs::read(&target).unwrap(), b"uncommitted\0bytes");
         assert_eq!(list(&db, Some(&conversation)).unwrap().len(), 2);
         let first_id = uuid::Uuid::parse_str(&first.id).unwrap();
-        decide(&db, &conversation, first_id, true).await.unwrap();
+        use crate::tools::{code_review_tool::CodeReviewTool, ToolExecutionContext, ToolRegistry};
+        let mut parent = ToolRegistry::new().with_workspace(Some(workspace.clone()));
+        parent.register(Box::new(CodeReviewTool));
+        let args = json!({"action":"apply_candidate","candidate_id":first_id});
+        assert!(parent.requires_confirmation("code_review", &args));
+        let body = args.to_string();
+        let request = || {
+            ToolExecutionContext::new("promote", &body, &db, &[])
+                .with_conversation_id(Some(&conversation))
+        };
+        let inherited = parent
+            .read_only_worker()
+            .execute("code_review", request())
+            .await;
+        assert!(inherited.map_or(true, |result| result.is_error));
+        assert_eq!(std::fs::read(&target).unwrap(), b"uncommitted\0bytes");
+        let accepted = parent.execute("code_review", request()).await.unwrap();
+        assert!(!accepted.is_error, "{}", accepted.content);
         decide(&db, &conversation, first_id, true).await.unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"one\0");
         assert!(decide(
