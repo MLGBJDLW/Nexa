@@ -30,9 +30,9 @@ function SafeLink({ url, children }: {url:string|null;children:React.ReactNode})
   return <a className="text-accent hover:underline" href={url} target="_blank" rel="noreferrer">{children}</a>;
 }
 
-function AcceptedDocumentHistory({ conversationId }: { conversationId: string }) {
+function DocumentChangeHistory({ conversationId, initiallyOpen }: { conversationId: string; initiallyOpen: boolean }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyOpen);
   const [rows, setRows] = useState<WorkerCandidate[] | null>(null);
   const [loadError, setLoadError] = useState('');
   const [exportError, setExportError] = useState('');
@@ -45,7 +45,8 @@ function AcceptedDocumentHistory({ conversationId }: { conversationId: string })
     setLoadError('');
     void desktopCandidates.list(conversationId).then(candidates => {
       if (active) setRows(candidates.filter(candidate => candidate.conversationId === conversationId
-        && candidate.mode === 'artifact_staging' && candidate.status === 'accepted'));
+        && candidate.mode === 'artifact_staging'
+        && (candidate.status === 'accepted' || (candidate.status === 'applying' && candidate.hasBackup === true))));
     }).catch(error => { if (active) setLoadError(String(error)); });
     return () => { active = false; };
   }, [conversationId, open]);
@@ -61,14 +62,14 @@ function AcceptedDocumentHistory({ conversationId }: { conversationId: string })
     finally { setExporting(false); }
   }
 
-  return <details className="rounded border border-border p-2" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary className="cursor-pointer font-medium">{t('chat.acceptedDocuments')}</summary>
+  return <details open={open} className="rounded border border-border p-2" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer font-medium">{t('chat.documentChangeHistory')}</summary>
     {open && <div className="mt-2 space-y-2">
       {loadError ? <p role="alert" className="break-words text-danger">{loadError}</p>
         : rows === null ? <p role="status">{t('common.loading')}</p>
-        : !rows.length ? <p className="text-text-secondary">{t('chat.noAcceptedDocuments')}</p>
+        : !rows.length ? <p className="text-text-secondary">{t('chat.noDocumentChanges')}</p>
         : <ul className="max-h-72 space-y-2 overflow-y-auto">{rows.map(candidate => <li key={candidate.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
-          <span className="min-w-0 break-words">{candidate.label || candidate.id}</span>
+          <span className="min-w-0 break-words">{candidate.label || candidate.id} <span className={candidate.status === 'applying' ? 'text-warning' : 'text-text-secondary'}>· {t(candidate.status === 'applying' ? 'chat.documentApplying' : 'chat.reviewStatus_accepted')}</span></span>
           {candidate.hasBackup === true && <Button size="sm" variant="secondary" disabled={exporting} onClick={() => void exportBackup(candidate.id)}>{t('chat.saveOriginalBackup')}</Button>}
         </li>)}</ul>}
       {exportError && <p role="alert" className="break-words text-danger">{exportError}</p>}
@@ -77,7 +78,7 @@ function AcceptedDocumentHistory({ conversationId }: { conversationId: string })
   </details>;
 }
 
-export function CodeReviewPanel({ conversationId, onInsert }: {conversationId:string;onInsert:(packet:Packet)=>void}) {
+export function CodeReviewPanel({ conversationId, onInsert, documentHistoryOpen = false }: {conversationId:string;onInsert:(packet:Packet)=>void;documentHistoryOpen?:boolean}) {
   const { t }=useTranslation();
   const modeLabel=(value:string)=>t(value==='branch'?'chat.reviewMode_branch':value==='staged'?'chat.reviewMode_staged':value==='unstaged'?'chat.reviewMode_unstaged':'chat.reviewMode_worktree');
   const statusLabel=(value:string)=>t(value==='accepted'?'chat.reviewStatus_accepted':value==='resolved'?'chat.reviewStatus_resolved':value==='dismissed'?'chat.reviewStatus_dismissed':'chat.reviewStatus_open');
@@ -117,7 +118,7 @@ export function CodeReviewPanel({ conversationId, onInsert }: {conversationId:st
   const status=(finding:Finding,value:string)=>{if(review)void run({action:'disposition',review_id:review.id,revision:review.snapshot.revision,finding_id:finding.id,status:value});};
   return <div data-testid="code-review-panel" className="space-y-4 text-xs">
     <p className="leading-5 text-text-secondary">{t('chat.reviewHelp')}</p>
-    <AcceptedDocumentHistory key={conversationId} conversationId={conversationId}/>
+    <DocumentChangeHistory key={conversationId} conversationId={conversationId} initiallyOpen={documentHistoryOpen}/>
     {error&&<p role="alert" className="break-words text-danger">{error}</p>}
     <div className="flex flex-wrap items-end gap-2">
       <label className="min-w-36 flex-1 space-y-1">{t('chat.reviewComparison')}<NexaSelect aria-label={t('chat.reviewComparison')} className={selectStyle} disabled={busy} value={mode} onChange={event=>setMode(event.target.value)}>{['worktree','staged','unstaged','branch'].map(value=><option key={value} value={value}>{modeLabel(value)}</option>)}</NexaSelect></label>

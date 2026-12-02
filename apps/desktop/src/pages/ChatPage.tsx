@@ -2226,6 +2226,9 @@ export function ChatPage() {
               isStreaming={chat.isStreaming}
               disabled={!chat.agentConfig || chat.loadingMsgs}
               conversationId={chat.activeId ?? undefined}
+              onCloseDocumentHistory={pendingChatAction === 'documentHistory' && conversationId === chat.activeId
+                ? () => { void navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: { ...location.state, pendingChatAction: undefined } }); }
+                : undefined}
               projectId={chat.activeConversation?.projectId ?? initialProjectId}
               agentId={selectedAgentConfig?.id ?? chat.agentConfig?.id}
               draftModel={selectedAgentConfig?.model}

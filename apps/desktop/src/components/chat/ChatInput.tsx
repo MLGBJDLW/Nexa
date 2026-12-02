@@ -101,6 +101,7 @@ interface ChatInputProps {
   isStreaming: boolean;
   disabled: boolean;
   conversationId?: string;
+  onCloseDocumentHistory?: () => void;
   projectId?: string | null;
   agentRuntime?: 'api' | 'subscription' | 'acp';
   agentId?: string;
@@ -403,6 +404,7 @@ export function ChatInput({
   isStreaming,
   disabled,
   conversationId,
+  onCloseDocumentHistory,
   projectId,
   agentRuntime = 'api',
   agentId,
@@ -444,6 +446,7 @@ export function ChatInput({
   const [mcpContentOpen, setMcpContentOpen] = useState(false);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const closeReview = () => { setReviewOpen(false); onCloseDocumentHistory?.(); };
   useEffect(() => { setMcpContentOpen(false); }, [draftKey]);
   const [moaPickerOpen, setMoaPickerOpen] = useState(false);
   const [qualityPickerOpen, setQualityPickerOpen] = useState(false);
@@ -2472,11 +2475,11 @@ export function ChatInput({
       <Modal open={worktreeOpen} onClose={() => setWorktreeOpen(false)} title={t('chat.worktreeTitle')}>
         {worktreeOpen && conversationId && <ChatWorktreePanel conversationId={conversationId} />}
       </Modal>
-      <Modal open={reviewOpen} onClose={() => setReviewOpen(false)} title={t('chat.reviewTitle')} surfaceClassName="bg-surface-2 !w-[min(94vw,64rem)]">
-        {reviewOpen && conversationId && <CodeReviewPanel key={conversationId} conversationId={conversationId} onInsert={packet => {
+      <Modal open={reviewOpen || Boolean(onCloseDocumentHistory)} onClose={closeReview} title={t('chat.reviewTitle')} surfaceClassName="bg-surface-2 !w-[min(94vw,64rem)]">
+        {(reviewOpen || onCloseDocumentHistory) && conversationId && <CodeReviewPanel key={conversationId} conversationId={conversationId} documentHistoryOpen={Boolean(onCloseDocumentHistory)} onInsert={packet => {
           const current = readChatInputDraft(draftKey).value;
           const next = current.includes(packet.marker) ? current : current ? `${current}\n\n${packet.text}` : packet.text;
-          resetInputHistoryNavigation(); setValue(next); persistDraft(next); setReviewOpen(false);
+          resetInputHistoryNavigation(); setValue(next); persistDraft(next); closeReview();
           requestAnimationFrame(() => editorRef.current?.focus());
         }} />}
       </Modal>

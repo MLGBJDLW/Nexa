@@ -11,6 +11,29 @@ async function enableTaskToolsComposer(page: Page) {
   });
 }
 
+test('Fleet opens the owning chat’s original backups for an interrupted document', async ({ page }) => {
+  await enableTaskToolsComposer(page);
+  await page.goto('/tasks?view=fleet');
+  await page.evaluate(() => {
+    const native = (window as any).__TAURI_INTERNALS__;
+    const invoke = native.invoke;
+    native.invoke = async (command: string, args: any) => {
+      if (command === 'list_sources' || command === 'get_conversation_sources_cmd') return [];
+      if (command === 'list_worker_candidates_cmd') return [{ id: 'recovery', label: 'Interrupted document', conversationId: 'conv-live', mode: 'artifact_staging', status: 'applying', hasBackup: true }];
+      if (command === 'code_review_cmd') return args.request.action === 'list' ? [] : null;
+      return invoke(command, args);
+    };
+    window.dispatchEvent(new CustomEvent('nexa:workspace-changed'));
+  });
+  await page.getByRole('link', { name: 'Review original file backups' }).click();
+  await expect(page).toHaveURL(/\/chat\/conv-live$/);
+  const panel = page.getByTestId('code-review-panel');
+  await expect(panel.getByRole('listitem')).toContainText('Interrupted document');
+  await expect(panel.getByRole('button', { name: 'Save original file backup…' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+});
+
 test('Live Fleet opens from task history, compares candidates and records each decision in its owning chat', async ({ page }) => {
   await page.goto('/tasks');
   const link = page.getByRole('link', { name: 'Live Fleet' });

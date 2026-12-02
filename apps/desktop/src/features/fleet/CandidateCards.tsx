@@ -99,6 +99,8 @@ function CandidateCard({ candidate, prerequisites, client, onDecision }: { candi
       })}</ul></div>}
     </div>}
     <div className="flex flex-wrap items-center gap-1">
+      {canNavigate && client === desktopCandidates && candidate.mode === 'artifact_staging' && candidate.status === 'applying' && candidate.hasBackup &&
+        <Link className={button + ' text-accent'} to={'/chat/' + encodeURIComponent(candidate.conversationId)} state={{ pendingChatAction: 'documentHistory' }}>{t('chat.reviewDocumentBackups')}</Link>}
       {candidate.canPreview !== false && <button type="button" className={button} aria-expanded={open} onClick={() => void toggleDiff()}><FileDiff size={14}/>{t('taskCenter.changes')}<ChevronDown size={12}/></button>}
       {client.decide && <><button type="button" className={button + ' text-accent'} aria-describedby={blocked ? blockerDescription : undefined} disabled={busy || decided || blocked} onClick={() => void decide(true)}><Check size={14}/>{t(candidate.status === 'applying' ? 'taskCenter.resume' : 'taskCenter.applyCandidate')}</button>
       <button type="button" className={button + ' text-text-secondary'} disabled={busy || decided || candidate.status === 'applying'} onClick={() => void decide(false)}><X size={14}/>{t('taskCenter.discardCandidate')}</button></>}

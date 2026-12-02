@@ -1102,7 +1102,7 @@ test('a projectless workspace error opens provider settings for recovery', async
 });
 
 
-test('review exports original files only for accepted documents in this chat', async ({ page }) => {
+test('review exports original files for accepted and interrupted document changes in this chat', async ({ page }) => {
   await page.goto('/chat/conv-active');
   const input = page.getByTestId('chat-input-textarea');
   await input.waitFor();
@@ -1117,6 +1117,8 @@ test('review exports original files only for accepted documents in this chat', a
       if (command === 'list_worker_candidates_cmd') {
         calls.push({ command, args });
         return [accepted, { ...accepted, id: 'b', label: 'Created presentation', hasBackup: false },
+          { ...accepted, id: 'f', label: 'Interrupted report', status: 'applying' },
+          { ...accepted, id: 'g', label: 'Started report', status: 'applying', hasBackup: false },
           { ...accepted, id: 'c', label: 'Pending report', status: 'ready' },
           { ...accepted, id: 'd', label: 'Code patch', mode: 'git_worktree' },
           { ...accepted, id: 'e', label: 'Other chat', conversationId: 'another' }];
@@ -1135,11 +1137,13 @@ test('review exports original files only for accepted documents in this chat', a
   await expect(panel).toBeVisible();
   const calls = () => page.evaluate(() => (window as unknown as { backupCalls: unknown[] }).backupCalls);
   expect(await calls()).toHaveLength(0);
-  await panel.getByText('Accepted document changes', { exact: true }).click();
+  await panel.getByText('Document change history', { exact: true }).click();
   await expect(panel.getByText('Created presentation')).toBeVisible();
-  await expect(panel.getByText(/Pending report|Code patch|Other chat/)).toHaveCount(0);
-  const save = panel.getByRole('button', { name: 'Save original file backup…' });
-  await expect(save).toHaveCount(1);
+  await expect(panel.getByText(/Pending report|Code patch|Other chat|Started report/)).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Save original file backup…' })).toHaveCount(2);
+  const interrupted = panel.getByRole('listitem').filter({ hasText: 'Interrupted report' });
+  await expect(interrupted).toContainText('Applying');
+  const save = interrupted.getByRole('button', { name: 'Save original file backup…' });
   await save.click();
   await expect(save).toBeEnabled();
   await expect(panel.getByRole('alert')).toHaveCount(0);
@@ -1147,7 +1151,7 @@ test('review exports original files only for accepted documents in this chat', a
   await expect(panel).toContainText('Backup saved to D:/reports/originals.zip');
   expect(await calls()).toEqual([
     { command: 'list_worker_candidates_cmd', args: { conversationId: 'conv-active', projectId: null } },
-    ...Array(2).fill({ command: 'export_worker_candidate_backup_cmd', args: { conversationId: 'conv-active', id: 'a' } }),
+    ...Array(2).fill({ command: 'export_worker_candidate_backup_cmd', args: { conversationId: 'conv-active', id: 'f' } }),
   ]);
 });
 
