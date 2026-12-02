@@ -69,6 +69,9 @@ pub(super) fn tool_result(
     result: &str,
     schedule: bool,
 ) -> Value {
+    if protocol == NativeLiveProtocol::QwenAudioLive {
+        return super::qwen_audio_live::result(id, result);
+    }
     if protocol == NativeLiveProtocol::GeminiLive {
         let mut response = json!({"name":name,"id":id,"response":{"result":result}});
         if schedule {

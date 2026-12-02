@@ -71,7 +71,10 @@ async fn start(
     if !input.images && !input.microphone {
         return Err("Enable a capture source first.".into());
     }
-    if input.voice_conversation != input.conversation_id.is_some()
+    let standalone_voice = input.protocol == Some(NativeLiveProtocol::QwenAudioLive)
+        && input.conversation_id.is_none()
+        && !input.chat_tools;
+    if (!standalone_voice && input.voice_conversation != input.conversation_id.is_some())
         || (input.chat_tools && !input.voice_conversation)
     {
         return Err("Voice tools require a bound chat.".into());
@@ -102,14 +105,10 @@ async fn start(
         {
             return Err("This Live model does not support the selected inputs or tools.".into());
         }
-        if protocol == NativeLiveProtocol::QwenRealtime && !input.microphone {
+        if protocol.requires_microphone() && !input.microphone {
             return Err("Qwen Live requires a microphone.".into());
         }
-        let base_url = if protocol == NativeLiveProtocol::QwenRealtime {
-            Some(qwen_live_destination(saved.base_url.as_deref(), None)?)
-        } else {
-            saved.base_url
-        };
+        let base_url = protocol.connection_endpoint(saved.base_url.as_deref(), None)?;
         LiveRoute::Native(NativeLiveConfig {
             protocol,
             model: model.into(),

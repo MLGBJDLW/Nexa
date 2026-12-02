@@ -162,7 +162,10 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
         "wss://workspace.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime?key=secret",
         "wss://user@workspace.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime",
     ] {
-        assert!(protocol::qwen_endpoint(url).is_err(), "{url}");
+        assert!(
+            protocol::verified_qwen_endpoint(NativeLiveProtocol::QwenRealtime, url).is_err(),
+            "{url}"
+        );
     }
     let events = protocol::Decoder::default().parse(
         NativeLiveProtocol::QwenRealtime,
@@ -398,6 +401,183 @@ async fn gpt_live_primary_socket_keeps_audio_duplex_and_drains_before_stop() {
 }
 
 #[tokio::test]
+async fn qwen_audio_live_workspace_socket_exchanges_pcm_frontend_calls_and_client_tasks() {
+    use crate::llm::ToolDefinition;
+    use tokio_tungstenite::tungstenite::Message;
+    struct VoiceTools;
+    #[async_trait]
+    impl LiveToolBridge for VoiceTools {
+        fn definitions(&self) -> Vec<ToolDefinition> {
+            ["lookup_note", "delegate_agent_task"]
+                .into_iter()
+                .map(|name| ToolDefinition {
+                    name: name.into(),
+                    description: name.into(),
+                    parameters: json!({"type":"object","properties":{}}),
+                })
+                .collect()
+        }
+        async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
+            unreachable!()
+        }
+        async fn execute_for_speech(
+            &self,
+            _: &str,
+            name: &str,
+            _: Value,
+            speech: Option<(String, String)>,
+        ) -> Result<String, String> {
+            assert_eq!(speech.unwrap().1, "Read my note.");
+            Ok(format!("{name} finished"))
+        }
+    }
+    let protocol = NativeLiveProtocol::QwenAudioLive;
+    let config = |model: &str, region: &str| NativeLiveConfig {
+        protocol,
+        model: model.into(),
+        api_key: "fixture-key".into(),
+        base_url: protocol
+            .connection_endpoint(
+                Some(&format!(
+                    "https://workspace.{region}.maas.aliyuncs.com/compatible-mode/v1"
+                )),
+                None,
+            )
+            .unwrap(),
+    };
+    let preview = config("qwen-audio-4.0-realtime-preview", "cn-beijing");
+    let flash = config("qwen-audio-3.1-realtime-flash", "ap-southeast-1");
+    for (cfg, region) in [(&preview, "cn-beijing"), (&flash, "ap-southeast-1")] {
+        let request = cfg.request().unwrap();
+        assert_eq!(request.uri().to_string(),format!("wss://workspace.{region}.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-3.1-live"));
+        assert_eq!(request.headers()["Authorization"], "Bearer fixture-key");
+        let setup = cfg.setup("test", true, false);
+        assert_eq!(setup["session"]["model"], cfg.model);
+        assert!(setup["session"]["tools"].is_null());
+    }
+    assert!(flash.setup("test", true, false)["session"]["turn_detection"].is_null());
+    assert!(protocol
+        .connection_endpoint(
+            Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
+            None
+        )
+        .is_err());
+    assert!(protocol
+        .connection_endpoint(
+            Some("https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"),
+            Some("wss://other.cn-beijing.maas.aliyuncs.com/api-ws/v1/live")
+        )
+        .is_err());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (client, server) = tokio::join!(
+        tokio_tungstenite::connect_async(format!("ws://{}", listener.local_addr().unwrap())),
+        async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await }
+    );
+    let (mut tx, rx) = server.unwrap().split();
+    let peer = tokio::spawn(async move {
+        let mut events =
+            rx.map(|m| serde_json::from_str::<Value>(m.unwrap().to_text().unwrap()).unwrap());
+        let packet = |value: Value| Message::Text(value.to_string().into());
+        tx.send(packet(json!({"type":"session.created"})))
+            .await
+            .unwrap();
+        let setup = events.next().await.unwrap();
+        assert_eq!(setup["type"], "session.update");
+        assert!(setup["event_id"].as_str().is_some());
+        let session = &setup["session"];
+        assert_eq!(session["turn_detection"]["type"], "duplex");
+        assert_eq!(session["delegation"]["type"], "client");
+        assert_eq!(session["input_audio_format"], "pcm");
+        assert_eq!(session["output_audio_format"], "pcm");
+        assert_eq!(session["tools"][0]["name"], "lookup_note");
+        tx.send(packet(json!({"type":"session.updated"})))
+            .await
+            .unwrap();
+        assert_eq!(
+            events.next().await.unwrap(),
+            json!({"type":"session.input_audio.append","audio":"AQACAA=="})
+        );
+        let call = json!({"type":"session.event","event":{"type":"response.output_item.added","item":{"type":"function_call","name":"lookup_note","call_id":"same","arguments":"{}","status":"completed"}}});
+        let task = json!({"type":"session.delegation.created","delegation_id":"same","offset_ms":400,"summary":"An untrusted rewrite."});
+        for value in [
+            json!({"type":"session.input_transcript.delta","delta":"Read my note.","end_ms":300}),
+            call.clone(),
+            call,
+            task.clone(),
+            task,
+        ] {
+            tx.send(packet(value)).await.unwrap();
+        }
+        let mut replies = [events.next().await.unwrap(), events.next().await.unwrap()];
+        replies.sort_by_key(|v| v["type"].as_str().unwrap().to_owned());
+        assert_eq!(
+            replies[0],
+            json!({"type":"session.commentary.append","delegation_id":"same","content":"delegate_agent_task finished"})
+        );
+        assert_eq!(
+            replies[1],
+            json!({"type":"session.item.create","item":{"type":"function_call_output","call_id":"same","output":"lookup_note finished"}})
+        );
+        tx.send(packet(json!({"type":"session.output_audio.delta","delta":"AwAEAA==","start_ms":400,"end_ms":420}))).await.unwrap();
+        let close = events.next().await.unwrap();
+        assert_eq!(close["type"], "session.close");
+        assert!(close["event_id"].is_string());
+        tx.send(packet(
+            json!({"type":"session.output_transcript.delta","delta":"Done."}),
+        ))
+        .await
+        .unwrap();
+        tx.send(packet(
+            json!({"type":"session.closed","reason":"close_requested"}),
+        ))
+        .await
+        .unwrap();
+    });
+    let manager = LiveSessionManager::default();
+    let opened = manager
+        .start(
+            "phone",
+            LiveRoute::NativeSocket {
+                config: preview,
+                socket: Box::new(client.unwrap().0),
+            },
+            LiveOptions {
+                voice_conversation: true,
+                chat_tools: true,
+                tool_bridge: Some(Arc::new(VoiceTools)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut events = manager.subscribe("phone", &opened.id).unwrap();
+    until(|| manager.input_state("phone", &opened.id).unwrap().1 == LivePhase::Listening).await;
+    assert_eq!(protocol.sample_rate(), 16000);
+    assert!(manager
+        .frame("phone", &opened.id, "image/png", &png(1))
+        .is_err());
+    manager
+        .audio("phone", &opened.id, vec![1, 0, 2, 0])
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let LiveEventKind::OutputAudio { data, .. } = events.recv().await.unwrap().kind {
+                assert_eq!(data, "AwAEAA==");
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let ended = manager.stop("phone", &opened.id).await.unwrap();
+    assert_eq!(ended.phase, LivePhase::Stopped);
+    assert!(ended
+        .entries
+        .iter()
+        .any(|e| e.text == "Done." && e.complete));
+    peer.await.unwrap();
+}
+
+#[tokio::test]
 async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
     use tokio_tungstenite::tungstenite::Message;
     for protocol in [
@@ -424,7 +604,9 @@ async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
             }
             let setup = rx.next().await.unwrap();
             let declaration = match protocol {
-                NativeLiveProtocol::OpenAiRealtime => &setup["session"]["tools"][0],
+                NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenAudioLive => {
+                    &setup["session"]["tools"][0]
+                }
                 NativeLiveProtocol::QwenRealtime => &setup["session"]["tools"][0]["function"],
                 NativeLiveProtocol::GeminiLive => {
                     &setup["setup"]["tools"][0]["functionDeclarations"][0]

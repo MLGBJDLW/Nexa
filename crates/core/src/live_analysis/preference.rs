@@ -40,7 +40,9 @@ fn voice_provider(protocol: NativeLiveProtocol) -> &'static str {
     match protocol {
         NativeLiveProtocol::OpenAiRealtime => "open_ai",
         NativeLiveProtocol::GeminiLive => "google",
-        NativeLiveProtocol::QwenRealtime => "alibaba_model_studio",
+        NativeLiveProtocol::QwenRealtime | NativeLiveProtocol::QwenAudioLive => {
+            "alibaba_model_studio"
+        }
     }
 }
 
@@ -53,7 +55,7 @@ fn voice_account_config(
     let label = match account.protocol {
         NativeLiveProtocol::OpenAiRealtime => "OpenAI",
         NativeLiveProtocol::GeminiLive => "Gemini",
-        NativeLiveProtocol::QwenRealtime => "Qwen",
+        NativeLiveProtocol::QwenRealtime | NativeLiveProtocol::QwenAudioLive => "Qwen",
     };
     let authority = account
         .base_url

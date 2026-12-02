@@ -392,8 +392,8 @@ pub async fn start(
                 "This connection does not provide the selected native Live protocol".into(),
             );
         }
-        if protocol == NativeLiveProtocol::QwenRealtime && !input.microphone {
-            return Err("Qwen native Live requires microphone input before video frames".into());
+        if protocol.requires_microphone() && !input.microphone {
+            return Err("Qwen native Live requires microphone input".into());
         }
         let model = input
             .native_model
@@ -416,14 +416,8 @@ pub async fn start(
             protocol,
             model: model.into(),
             api_key: cfg.api_key,
-            base_url: if protocol == NativeLiveProtocol::QwenRealtime {
-                Some(qwen_live_destination(
-                    cfg.base_url.as_deref(),
-                    input.native_endpoint.as_deref(),
-                )?)
-            } else {
-                cfg.base_url
-            },
+            base_url: protocol
+                .connection_endpoint(cfg.base_url.as_deref(), input.native_endpoint.as_deref())?,
         })
     } else {
         if input.images && available.vision == "unsupported" {
@@ -807,11 +801,9 @@ pub async fn test_live_handshake_cmd(
         protocol: selection.protocol,
         api_key: saved.api_key,
         model: selection.model,
-        base_url: if selection.protocol == NativeLiveProtocol::QwenRealtime {
-            Some(qwen_live_destination(saved.base_url.as_deref(), None)?)
-        } else {
-            saved.base_url
-        },
+        base_url: selection
+            .protocol
+            .connection_endpoint(saved.base_url.as_deref(), None)?,
     }
     .test_handshake(&definitions)
     .await

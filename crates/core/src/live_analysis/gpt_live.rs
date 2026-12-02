@@ -1,48 +1,11 @@
 //! The OpenAI Live primary socket is a continuous audio stream without response
 //! items, VAD turn boundaries, or server-side playback truncation.
-use super::{
-    native, Input, LiveEventKind, LiveOptions, LivePhase, NativeLiveConfig, Session, B64,
-    MAX_ENTRY_CHARS,
-};
+use super::{native, Input, LiveEventKind, LiveOptions, LivePhase, NativeLiveConfig, Session, B64};
 use base64::Engine;
 use native::{receive, send};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::sync::mpsc;
-
-#[derive(Default)]
-struct Captions {
-    role: &'static str,
-    id: String,
-    chars: usize,
-    sequence: u64,
-}
-
-impl Captions {
-    fn finish(&self, session: &Session) {
-        if !self.id.is_empty() {
-            session.entry(&self.id, self.role, "", true, true);
-        }
-    }
-
-    fn append(&mut self, session: &Session, role: &'static str, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        let len = text.chars().count();
-        // Provider transcript fragments have no turn or transcript-done events.
-        // Preserve delivery order across overlapping speakers and bounded entries.
-        if self.role != role || self.chars + len > MAX_ENTRY_CHARS {
-            self.finish(session);
-            self.sequence += 1;
-            self.id = format!("live-caption-{}", self.sequence);
-            self.role = role;
-            self.chars = 0;
-        }
-        session.entry(&self.id, role, text, true, false);
-        self.chars += len;
-    }
-}
 
 fn start_packet(config: &NativeLiveConfig, instructions: &str) -> Value {
     json!({
@@ -101,7 +64,7 @@ pub(super) async fn run(
     send(&mut socket, start_packet(config, &instructions)).await?;
     let mut ready = false;
     let mut closing = false;
-    let mut captions = Captions::default();
+    let mut captions = native::ContinuousCaptions::default();
     let mut delegations = super::delegation::Delegations::default();
     let mut user_revision: u64 = 0;
     let mut delegated_revision = 0;

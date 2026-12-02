@@ -13,6 +13,40 @@ use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
 };
 
+#[derive(Default)]
+pub(super) struct ContinuousCaptions {
+    role: &'static str,
+    id: String,
+    chars: usize,
+    sequence: u64,
+}
+
+impl ContinuousCaptions {
+    pub(super) fn finish(&self, session: &Session) {
+        if !self.id.is_empty() {
+            session.entry(&self.id, self.role, "", true, true);
+        }
+    }
+
+    pub(super) fn append(&mut self, session: &Session, role: &'static str, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let len = text.chars().count();
+        // Provider transcript fragments have no turn or transcript-done events.
+        // Preserve delivery order across overlapping speakers and bounded entries.
+        if self.role != role || self.chars + len > super::MAX_ENTRY_CHARS {
+            self.finish(session);
+            self.sequence += 1;
+            self.id = format!("live-caption-{}", self.sequence);
+            self.role = role;
+            self.chars = 0;
+        }
+        session.entry(&self.id, role, text, true, false);
+        self.chars += len;
+    }
+}
+
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 pub(super) async fn run(
@@ -60,7 +94,7 @@ async fn handshake(
 ) -> Result<(), String> {
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut setup = Some(setup);
-        if config.protocol != NativeLiveProtocol::QwenRealtime {
+        if !config.protocol.requires_microphone() {
             send(socket, setup.take().unwrap()).await?;
         }
         loop {
@@ -127,6 +161,26 @@ impl NativeLiveConfig {
             )
             .await?;
         }
+        if self.protocol == NativeLiveProtocol::QwenAudioLive {
+            send(&mut socket, super::qwen_audio_live::close()).await?;
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let value = receive(&mut socket).await?;
+                    if value["type"] == "session.closed" {
+                        return Ok::<_, String>(());
+                    }
+                    if value["type"] == "error" {
+                        return Err(self.safe_error(
+                            value["error"]["message"]
+                                .as_str()
+                                .unwrap_or("Live provider refused closure"),
+                        ));
+                    }
+                }
+            })
+            .await
+            .map_err(|_| "Qwen Audio Live did not confirm session closure")??;
+        }
         let _ = tokio::time::timeout(Duration::from_secs(2), socket.close(None)).await;
         Ok(())
     }
@@ -191,11 +245,26 @@ pub(super) async fn run_socket(
     let cancel_prefix = format!("cancel_{control_id}_");
     let truncate_prefix = format!("truncate_{control_id}_");
     let mut active_response_id: Option<String> = None;
+    let qwen_live = config.protocol == NativeLiveProtocol::QwenAudioLive;
+    let response_control = matches!(
+        config.protocol,
+        NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenRealtime
+    );
+    let mut captions = ContinuousCaptions::default();
+    let mut speech_revision = 0u64;
+    let mut delegated_revision = 0u64;
+    let mut last_user_end_ms = None;
+    let mut closing = false;
+    let mut qwen_audio_epoch = 0u64;
     let mut active_audio_item: Option<String> = None;
     let mut muted_item: Option<String> = None;
     loop {
         let mut outbound = Vec::new();
         tokio::select! {
+            _ = session.cancel.cancelled(), if qwen_live && !closing => {
+                closing = true;
+                outbound.push(super::qwen_audio_live::close());
+            }
             message = source.next() => {
                 let message = message.ok_or("Live connection ended; reconnect to continue")?.map_err(|_| "Live provider connection was interrupted")?;
                 if let Message::Ping(bytes) = message { sink.send(Message::Pong(bytes)).await.map_err(|_| "Live connection closed")?; continue; }
@@ -213,6 +282,46 @@ pub(super) async fn run_socket(
                         }
                     }
                     for event in decoder.parse(config.protocol, &value) {
+                        let event = match event {
+                            NativeEvent::Closed(reason) => {
+                                captions.finish(session);
+                                if let Some(reason) = reason {
+                                    session.entry("provider:closed", "notice", reason, false, true);
+                                }
+                                return Ok(());
+                            }
+                            NativeEvent::ContinuousCaption {role,text,end_ms} => {
+                                captions.append(session, role, &text);
+                                if role == "user" && !text.trim().is_empty() {
+                                    speech_id = Some(captions.id.clone());
+                                    speech_revision += 1;
+                                    last_user_end_ms = end_ms;
+                                }
+                                continue;
+                            }
+                            _ if closing => continue,
+                            NativeEvent::ClientTask {id,offset_ms} => {
+                                // Provider summaries are context, not authority. Use the same user
+                                // speech and scoped bridge as a foreground delegation function.
+                                if seen_calls.contains(&id) || delegations.has_seen(&id) {continue;}
+                                let after_request = last_user_end_ms.zip(offset_ms).is_some_and(|(end,offset)| end > offset);
+                                if !options.chat_tools || speech_revision == delegated_revision || after_request {
+                                    seen_calls.insert(id.clone());
+                                    outbound.push(super::qwen_audio_live::result(&id, "No authorized spoken task is available in this session."));
+                                    continue;
+                                }
+                                if host.is_some() {
+                                    NativeEvent::ToolCall { id, name: "delegate_agent_task".into(), args:serde_json::json!({}) }
+                                } else {
+                                    delegated_revision = speech_revision;
+                                    let prompt = session.snapshot().entries.into_iter()
+                                        .find(|entry| Some(&entry.id) == speech_id.as_ref())
+                                        .map(|entry| entry.text).unwrap_or_default();
+                                    NativeEvent::ToolCall { id, name: super::delegation::TOOL.into(), args:serde_json::json!({"prompt":prompt}) }
+                                }
+                            }
+                            other => other,
+                        };
                         match event {
                             NativeEvent::ToolCall { id, name, args } => {
                                 if !options.chat_tools || id.is_empty() || id.len() > 160 || name.len() > 128 { continue; }
@@ -220,11 +329,14 @@ pub(super) async fn run_socket(
                                     if !seen_calls.insert(id.clone()) { continue; }
                                     if !definitions.as_ref().is_some_and(|defs| defs.iter().any(|def| def.name == name)) {
                                         Some("This tool is unavailable in the current voice session".into())
+                                    } else if qwen_live && name == "delegate_agent_task" && speech_revision == delegated_revision {
+                                        Some("No new spoken request is available for this task.".into())
                                     } else if active_calls.len() >= 16 {
                                         Some("Too many pending voice tools; wait for their results".into())
                                     } else if !args.is_object() || args.to_string().len() > 32 * 1024 {
                                         Some("Invalid voice tool arguments".into())
                                     } else {
+                                        if qwen_live && name == "delegate_agent_task" { delegated_revision = speech_revision; }
                                         let (abort, registration) = futures::future::AbortHandle::new_pair();
                                         active_calls.insert(id.clone(), abort);
                                         let call_id = id.clone();
@@ -248,7 +360,7 @@ pub(super) async fn run_socket(
                                 };
                                 if let Some(error) = error {
                                     outbound.push(super::delegation::tool_result(config.protocol, &name, &id, &error, config.schedules_tool_results()));
-                                    needs_tool_response = config.protocol != NativeLiveProtocol::GeminiLive;
+                                    needs_tool_response = response_control;
                                 }
                             }
                             NativeEvent::CancelDelegation(id) => {
@@ -270,6 +382,7 @@ pub(super) async fn run_socket(
                                 session.phase(LivePhase::Analyzing, None);
                             }
                             NativeEvent::OutputAudio { item_id, content_index, data } => {
+                                let item_id = if qwen_live {format!("continuous-audio-{qwen_audio_epoch}")} else {item_id};
                                 last_progress = Instant::now();
                                 if voice && muted_item.as_deref() != Some(&item_id) {
                                     if active_audio_item.as_deref() != Some(&item_id) { active_audio_item = Some(item_id.clone()); }
@@ -291,50 +404,56 @@ pub(super) async fn run_socket(
                             NativeEvent::TurnComplete => { responding = false; session.response_time(response_started); session.phase(LivePhase::Listening, None); }
                             NativeEvent::Error(error) => return Err(config.safe_error(&error)),
                             NativeEvent::Notice(notice) => session.entry("provider:go-away", "notice", notice, false, true),
-                            NativeEvent::Ready => {}
+                            NativeEvent::Ready | NativeEvent::Closed(_) | NativeEvent::ContinuousCaption { .. } | NativeEvent::ClientTask { .. } => {}
                         }
                     }
                 }
             }
-            Some(updates) = progress.next(), if !progress.is_empty() => {
+            Some(updates) = progress.next(), if !closing && !progress.is_empty() => {
                 for (id, state) in updates {
                     let state: super::LiveTaskStatus = state;
                     let notice = format!("Background task {id} is {}. The chat contains the task details.", state.description());
                     session.entry(&format!("run:{id}"), "notice", &notice, false, true);
                     let mut packet = protocol::text(config.protocol, &notice);
-                    if config.protocol != NativeLiveProtocol::GeminiLive {
+                    if qwen_live {
+                        packet = serde_json::json!({"type":"session.commentary.append","content":notice});
+                    } else if response_control {
                         packet["item"]["role"] = serde_json::json!("system");
                         needs_tool_response = true;
                     }
                     outbound.push(packet);
                 }
             }
-            Some((id, name, completed)) = host_calls.next(), if !host_calls.is_empty() => {
+            Some((id, name, completed)) = host_calls.next(), if !closing && !host_calls.is_empty() => {
                 active_calls.remove(&id);
                 if let Ok(result) = completed {
                     let receipt = if result.is_ok() { "completed" } else { "failed" };
                     session.entry(&format!("tool:{id}"), "notice", &format!("{name} · {receipt}"), false, true);
                     let result = result.unwrap_or_else(|error| error);
                     outbound.push(super::delegation::tool_result(config.protocol, &name, &id, &result, config.schedules_tool_results()));
-                    needs_tool_response = config.protocol != NativeLiveProtocol::GeminiLive;
+                    needs_tool_response = response_control;
                     last_progress = Instant::now();
                 }
             }
-            command = input.recv() => match command {
+            command = input.recv(), if !closing => match command {
                 Some(Input::DelegationResult { id, result }) => {
                     if session.finish_delegation(&id) {
                         outbound.push(super::delegation::tool_result(config.protocol, super::delegation::TOOL, &id, &result, config.schedules_tool_results()));
-                        needs_tool_response = config.protocol != NativeLiveProtocol::GeminiLive;
+                        needs_tool_response = response_control;
                         last_progress = Instant::now();
                     }
                 }
                 Some(Input::Audio(pcm)) => { pending_audio_bytes = pending_audio_bytes.saturating_add(pcm.len()).min(3200); outbound.push(protocol::audio(config.protocol, &pcm)); }
                 Some(Input::Truncate { item_id, content_index, audio_end_ms, playback_overrun }) => {
+                    if qwen_live && active_audio_item.as_deref() == Some(&item_id) {
+                        qwen_audio_epoch += 1;
+                        active_audio_item = None;
+                    }
                     if playback_overrun && responding && active_audio_item.as_deref() == Some(&item_id) {
                         muted_item = active_audio_item.take();
                         // Gemini uses automatic activity detection. Keep receiving the turn and
                         // let genuine user speech interrupt it; activityStart is manual-VAD only.
-                        if config.protocol != NativeLiveProtocol::GeminiLive {
+                        if response_control {
                             let id = format!("{cancel_prefix}{}", uuid::Uuid::new_v4().simple());
                             let mut cancel = serde_json::json!({"type":"response.cancel","event_id":id});
                             if config.protocol == NativeLiveProtocol::OpenAiRealtime {
@@ -358,11 +477,14 @@ pub(super) async fn run_socket(
                 }
                 None => return Ok(()),
             },
-            _ = ticker.tick() => {
+            _ = ticker.tick(), if !closing => {
                 if progress.is_empty() {
                     if let Some(poll) = host.and_then(|bridge| bridge.background_updates()) { progress.push(poll); }
                 }
-                if session.expired() { return Ok(()); }
+                if session.expired() {
+                    if qwen_live { session.cancel.cancel(); continue; }
+                    return Ok(());
+                }
                 if active_calls.is_empty() && (responding || awaiting_commit) && last_progress.elapsed() > Duration::from_secs(60)
                     && session.snapshot.lock().unwrap_or_else(|e| e.into_inner()).pending_delegations.is_empty()
                 { return Err("The live model did not finish its response; reconnect to continue".into()); }
@@ -370,7 +492,7 @@ pub(super) async fn run_socket(
                     let frame = frames.borrow_and_update().clone();
                     if let Some(frame) = frame.filter(|frame| frame.sequence > frame_sequence && (config.protocol != NativeLiveProtocol::QwenRealtime || pending_audio_bytes >= 3200)) {
                         let id = format!("frame_{}", uuid::Uuid::new_v4().simple());
-                        outbound.push(protocol::frame(config.protocol, &frame, &id));
+                        outbound.extend(protocol::frame(config.protocol, &frame, &id));
                         if config.protocol == NativeLiveProtocol::OpenAiRealtime {
                             if let Some(previous) = previous_frame_id.replace(id) { outbound.push(serde_json::json!({"type":"conversation.item.delete","item_id":previous})); }
                         }
@@ -402,7 +524,7 @@ pub(super) async fn run_socket(
             response_started = Instant::now();
             last_progress = response_started;
         } else if needs_response && !responding && !voice {
-            outbound.push(protocol::respond(config.protocol));
+            outbound.extend(protocol::respond(config.protocol));
             responding = true;
             needs_response = false;
             response_started = Instant::now();
