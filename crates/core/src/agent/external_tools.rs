@@ -388,6 +388,26 @@ return count"#;
                 .result;
             assert_eq!(response.is_error, denied, "{}", response.content);
         }
+        let mut input = host.input;
+        input.tools = input
+            .tools
+            .with_workspace_files_only(crate::workspace::Workspace { roots: vec![] });
+        let without_workspace = ExternalToolSession::new(input).unwrap();
+        let response = without_workspace
+            .execute(ToolCallRequest {
+                id: "shell-after-project-removal".into(),
+                name: "run_shell".into(),
+                arguments: serde_json::json!({"program":"pwd","cwd":directory.path()}).to_string(),
+                thought_signature: None,
+            })
+            .await
+            .unwrap()
+            .result;
+        assert!(
+            response.is_error && response.content.contains("No sources registered"),
+            "{}",
+            response.content
+        );
     }
 
     #[tokio::test]
