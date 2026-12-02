@@ -128,7 +128,13 @@ pub async fn live_connections(app: &AppHandle) -> Result<Vec<Value>, String> {
     let _guard = STORE.lock().await;
     let store = load(app).await?;
     let mut records = store.connections.values().collect::<Vec<_>>();
-    records.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    records.sort_by_key(|record| {
+        (
+            Some(&record.id) != store.active_id.as_ref(),
+            &record.name,
+            &record.id,
+        )
+    });
     Ok(records.into_iter().filter_map(|record| {
         let provider = nexa_core::provider_registry::provider_type_from_key(&record.provider)?;
         let catalog = nexa_core::live_analysis::NativeLiveProtocol::duplex_catalog(provider, record.base_url.as_deref(), !record.api_key.trim().is_empty());

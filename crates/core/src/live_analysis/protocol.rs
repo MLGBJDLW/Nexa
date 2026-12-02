@@ -105,14 +105,18 @@ impl NativeLiveProtocol {
         if is_openai_public_endpoint(provider, base_url) {
             result.push(Self::OpenAiRealtime);
         }
-        if is_google_public_endpoint(provider, base_url) {
+        if is_gemini_live_endpoint(provider, base_url) {
             result.push(Self::GeminiLive);
         }
-        if matches!(
+        let qwen_account = matches!(
             provider,
             crate::llm::ProviderType::Qwen | crate::llm::ProviderType::AlibabaModelStudio
-        ) && qwen_connection_socket(base_url).is_some()
-        {
+        );
+        let compatible_account = matches!(
+            provider,
+            crate::llm::ProviderType::OpenAi | crate::llm::ProviderType::Custom
+        ) && base_url.is_some_and(|url| !url.trim().is_empty());
+        if (qwen_account || compatible_account) && qwen_connection_socket(base_url).is_some() {
             result.push(Self::QwenRealtime);
             if base_url
                 .and_then(crate::provider_catalog::alibaba_workspace_region)
@@ -212,7 +216,7 @@ impl NativeLiveConfig {
                 .unwrap()
             }
             NativeLiveProtocol::GeminiLive => {
-                if !crate::llm::provider_boundary::is_google_public_endpoint(
+                if !crate::llm::provider_boundary::is_gemini_live_endpoint(
                     crate::llm::ProviderType::Google,
                     self.base_url.as_deref(),
                 ) {

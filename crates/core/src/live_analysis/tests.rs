@@ -125,6 +125,36 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
     );
     let workspace_models = NativeLiveProtocol::duplex_catalog(provider, Some(workspace), true);
     assert!(workspace_models[&qwen.protocol].contains(&"qwen3.8-omni-flash-realtime"));
+    // Mobile and desktop can save the same first-party key under a compatible
+    // chat adapter. Resolve it by its exact HTTPS origin and documented path.
+    for adapter in [
+        crate::llm::ProviderType::OpenAi,
+        crate::llm::ProviderType::Custom,
+    ] {
+        assert_eq!(
+            NativeLiveProtocol::duplex_catalog(adapter, Some(workspace), true),
+            workspace_models
+        );
+        let compatible = "https://generativelanguage.googleapis.com/v1beta/openai/";
+        let google_models = NativeLiveProtocol::duplex_catalog(adapter, Some(compatible), true);
+        assert!(google_models[&NativeLiveProtocol::GeminiLive].contains(&"gemini-3.8-live"));
+        assert!(NativeLiveConfig {
+            protocol: NativeLiveProtocol::GeminiLive,
+            base_url: Some(compatible.into()),
+            model: "gemini-3.8-live".into(),
+            api_key: "mobile-fixture".into()
+        }
+        .request()
+        .is_ok());
+        for rejected in [
+            "https://generativelanguage.googleapis.com/other",
+            "https://workspace.cn-hongkong.maas.aliyuncs.com/compatible-mode/v1",
+            "https://generativelanguage.googleapis.com.example.org/v1beta/openai",
+            "https://proxy.example/v1",
+        ] {
+            assert!(NativeLiveProtocol::duplex_catalog(adapter, Some(rejected), true).is_empty());
+        }
+    }
     assert!(
         !NativeLiveProtocol::duplex_catalog(provider, None, true)[&qwen.protocol]
             .contains(&"qwen3.8-omni-flash-realtime")
