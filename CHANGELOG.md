@@ -7,6 +7,16 @@
 
 * **agent:** add Fleet workspaces, realtime tools and visible computer control ([#636](https://github.com/MLGBJDLW/Nexa/issues/636)) ([28163e8](https://github.com/MLGBJDLW/Nexa/commit/28163e88c0077d84b5a2f5fadb9d68cd332c3b01))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 28163e88c0077d84b5a2f5fadb9d68cd332c3b01 -->
+
+### What's Changed
+* feat(agent): add Fleet workspaces, realtime tools and visible computer control by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/636
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.6...nexa-monorepo-v0.22.7
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.6](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.5...nexa-monorepo-v0.22.6) (2026-12-02)
 
 
