@@ -1,22 +1,26 @@
-import { useState } from 'react';
-import { Check, ChevronDown, FileDiff, FileText, GitBranch, X } from 'lucide-react';
+import { lazy, Suspense, useState } from 'react';
+import { Check, ChevronDown, FileDiff, FileText, GitBranch, Trophy, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { type CandidateClient, candidateKey, desktopCandidates, type WorkerCandidate } from './fleetData';
+const CandidateDocumentReview = lazy(() => import('./CandidateDocumentReview').then(module => ({ default: module.CandidateDocumentReview })));
 
 export function CandidateCards({ candidates, client = desktopCandidates, onDecision }: {
   candidates: WorkerCandidate[];
   client?: CandidateClient;
   onDecision: () => void;
 }) {
-  return <div className="grid min-w-0 gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr))]">
+  return <div className="grid min-w-0 grid-cols-1 items-start gap-2 md:[grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr))]">
     {candidates.map(candidate => <CandidateCard key={candidateKey(candidate) + (candidate.privacyRevision ?? '')} candidate={candidate} client={client} onDecision={onDecision} />)}
   </div>;
 }
 
 function CandidateCard({ candidate, client, onDecision }: { candidate: WorkerCandidate; client: CandidateClient; onDecision: () => void }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const review = candidate.review;
+  const duration = (ms: number) => Intl.NumberFormat(locale, { style: 'unit', unit: 'second', maximumFractionDigits: 2 }).format(ms / 1000);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [decided, setDecided] = useState(false);
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [diff, setDiff] = useState<Awaited<ReturnType<CandidateClient['diff']>>>();
   const [error, setError] = useState('');
@@ -30,11 +34,12 @@ function CandidateCard({ candidate, client, onDecision }: { candidate: WorkerCan
     finally { setLoadingDiff(false); }
   };
   const decide = async (accept: boolean) => {
-    if (busy || !client.decide) return;
+    if (busy || decided || !client.decide) return;
     setBusy(true);
     setError('');
     try {
       await client.decide(candidate, accept);
+      setDecided(true);
       onDecision();
       window.dispatchEvent(new CustomEvent('nexa:workspace-changed', { detail: { conversationId: candidate.conversationId } }));
     } catch (cause) { setError(String(cause)); }
@@ -42,18 +47,37 @@ function CandidateCard({ candidate, client, onDecision }: { candidate: WorkerCan
   };
   const Icon = candidate.mode === 'git_worktree' ? GitBranch : FileText;
   const button = 'inline-flex min-h-8 items-center gap-1 rounded-md px-2 text-xs font-medium hover:bg-surface-2 disabled:opacity-50';
-  return <article data-testid="fleet-candidate" className="min-w-0 space-y-2 rounded-lg border border-border bg-surface-1 p-3">
+  return <article data-testid="fleet-candidate" className={'min-w-0 space-y-2 rounded-lg border border-border bg-surface-1 p-3' + (open ? ' md:col-span-full' : '')}>
     <h3 className="flex items-start gap-2 break-words text-sm font-semibold"><Icon size={15} className="mt-0.5 shrink-0 text-accent"/>{candidate.label || t('taskCenter.candidates')}</h3>
+    {review && <div className="space-y-2 text-xs">
+      <div className="flex flex-wrap gap-x-3 gap-y-1 text-text-secondary">
+        <span>{t('evidence.duration')} {duration(review.durationMs)}</span>
+        {review.totalTokens != null && <span>{t('usage.tokens')} {review.totalTokens.toLocaleString(locale)}</span>}
+        {review.estimatedCostMicros != null && <span>{t('usage.estimatedCost')} {review.currency} {(review.estimatedCostMicros / 1_000_000).toLocaleString(locale, {maximumFractionDigits: 6})}</span>}
+      </div>
+      {review.checks.length > 0 && <ul className="space-y-1 border-l-2 border-border pl-2">{review.checks.map((check, index) => <li key={index} className="break-words">
+        <code>{check.tool}</code> · {check.status}{check.durationMs != null && ' · ' + duration(check.durationMs)}
+      </li>)}</ul>}
+      {review.winner === true && <p className="flex items-center gap-1.5 font-medium text-accent"><Trophy size={14}/>{t('taskCenter.judgeWinner')}</p>}
+      {review.winner === false && <p className="text-text-secondary">{t('taskCenter.judgeAlternate')}</p>}
+      {review.verdict && <p className="break-words font-medium">{review.verdict}</p>}
+      {review.rationale && <p className="whitespace-pre-line break-words text-text-secondary">{review.rationale}</p>}
+    </div>}
     <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all text-[11px] leading-5 text-text-secondary">{candidate.summary}</pre>
     <div className="flex flex-wrap items-center gap-1">
       {candidate.canPreview !== false && <button type="button" className={button} aria-expanded={open} onClick={() => void toggleDiff()}><FileDiff size={14}/>{t('taskCenter.changes')}<ChevronDown size={12}/></button>}
-      {client.decide && <><button type="button" className={button + ' text-accent'} disabled={busy} onClick={() => void decide(true)}><Check size={14}/>{t(candidate.status === 'applying' ? 'taskCenter.resume' : 'taskCenter.applyCandidate')}</button>
-      <button type="button" className={button + ' text-text-secondary'} disabled={busy || candidate.status === 'applying'} onClick={() => void decide(false)}><X size={14}/>{t('taskCenter.discardCandidate')}</button></>}
+      {client.decide && <><button type="button" className={button + ' text-accent'} disabled={busy || decided} onClick={() => void decide(true)}><Check size={14}/>{t(candidate.status === 'applying' ? 'taskCenter.resume' : 'taskCenter.applyCandidate')}</button>
+      <button type="button" className={button + ' text-text-secondary'} disabled={busy || decided || candidate.status === 'applying'} onClick={() => void decide(false)}><X size={14}/>{t('taskCenter.discardCandidate')}</button></>}
     </div>
     {open && candidate.canPreview !== false && <div className="min-w-0">
       {loadingDiff && <p role="status" className="text-xs">{t('common.loading')}</p>}
-      {diff && <><pre className="max-h-72 overflow-auto rounded bg-surface-0 p-2 font-mono text-[11px] leading-5 select-text">{diff.text}</pre>
-        {diff.truncated && <p className="mt-1 text-xs text-warning">{t('chat.reviewPartial')}</p>}</>}
+      {diff && <div className="space-y-2">
+        {diff.documents && <Suspense fallback={<p className="text-xs" role="status">{t('common.loading')}</p>}>
+          {diff.documents.items.map(doc => <CandidateDocumentReview key={doc.path} document={doc}/>)}
+        </Suspense>}
+        <pre className="max-h-72 overflow-auto rounded bg-surface-0 p-2 font-mono text-[11px] leading-5 select-text">{diff.text}</pre>
+        {(diff.truncated || diff.documents?.partial) && <p className="mt-1 text-xs text-warning">{t('chat.reviewPartial')}</p>}
+      </div>}
     </div>}
     {error && <p role="alert" className="break-words text-xs text-danger">{error}</p>}
   </article>;

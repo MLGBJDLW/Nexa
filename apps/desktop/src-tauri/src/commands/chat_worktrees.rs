@@ -5,10 +5,15 @@ use nexa_core::chat_worktrees::{self, ChatWorktree};
 pub async fn list_worker_candidates_cmd(
     state: tauri::State<'_, AppState>,
     conversation_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<Vec<nexa_core::workspace::worker::WorkerCandidate>, String> {
     let db = state.db.clone();
     tokio::task::spawn_blocking(move || {
-        nexa_core::workspace::worker::list(&db, conversation_id.as_deref())
+        if conversation_id.is_some() {
+            nexa_core::workspace::worker::list(&db, conversation_id.as_deref())
+        } else {
+            nexa_core::workspace::worker::list_pending(&db, project_id.as_deref())
+        }
     })
     .await
     .map_err(|error| error.to_string())?

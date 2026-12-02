@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { listAgentTaskRunSummaries } from '../../lib/api';
+import { listAgentTaskRunSummaries, type StructuredPreview } from '../../lib/api';
 import type { AgentTaskRunListItem, AgentTaskRunPageCursor } from '../../types/conversation';
 
 export interface WorkerCandidate {
@@ -12,16 +12,35 @@ export interface WorkerCandidate {
   summary: string;
   canPreview?: boolean;
   privacyRevision?: string;
+  review?: {
+    durationMs: number;
+    totalTokens?: number | null;
+    estimatedCostMicros?: number | null;
+    currency?: string | null;
+    checks: { tool: string; status: string; durationMs?: number | null }[];
+    verdict?: string | null;
+    winner?: boolean | null;
+    rationale?: string | null;
+  } | null;
 }
 
 export interface CandidateClient {
-  list: (conversationId?: string) => Promise<WorkerCandidate[]>;
-  diff: (candidate: WorkerCandidate) => Promise<{ text: string; truncated: boolean }>;
+  list: (conversationId?: string, projectId?: string | null) => Promise<WorkerCandidate[]>;
+  diff: (candidate: WorkerCandidate) => Promise<{ text: string; truncated: boolean; documents?: { items: CandidateDocument[]; partial: boolean } }>;
   decide?: (candidate: WorkerCandidate, accept: boolean) => Promise<unknown>;
 }
 
+export interface CandidateDocument {
+  path: string;
+  before: StructuredPreview | null;
+  after: StructuredPreview | null;
+  removed: string[];
+  added: string[];
+  partial: boolean;
+}
+
 export const desktopCandidates: CandidateClient = {
-  list: conversationId => invoke('list_worker_candidates_cmd', { conversationId: conversationId ?? null }),
+  list: (conversationId, projectId) => invoke('list_worker_candidates_cmd', { conversationId: conversationId ?? null, projectId: projectId ?? null }),
   diff: ({ conversationId, id }) => invoke('read_worker_candidate_diff_cmd', { conversationId, id }),
   decide: ({ conversationId, id }, accept) => invoke('decide_worker_candidate_cmd', { conversationId, id, accept }),
 };

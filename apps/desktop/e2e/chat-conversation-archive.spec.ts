@@ -1117,7 +1117,7 @@ test('review preserves drafts, deduplicates selected feedback and keeps old find
       if(request.action==='feedback')return {marker:'[nexa-review:packet-one]',text:'[nexa-review:packet-one]\nFix the selected current finding.'};
       if(request.action==='get'&&review&&state.__reviewChanged){review.snapshot.revision='c'.repeat(64);review.findings=review.findings.map((finding:any)=>({...finding,stale: finding.status!=='resolved'}));}
       if(request.action==='disposition')review.findings=review.findings.map((finding:any)=>({...finding,status:request.status,stale:false}));
-      if(request.action==='attach_pr')review.pullRequest={url:request.url,title:'Correct the parser',headSha:'d'.repeat(40),state:'OPEN',draft:false,reviewDecision:null,observedAt:'2026-10-03T03:01:00Z',matchesLocalHead:false,partial:true,checks:[{name:'Rust tests',state:'SUCCESS',url:null}],unresolvedThreads:[{id:'thread-one',path:'代码.txt',line:2,outdated:true,body:'Please check the changed branch.',url:null}]};
+      if(request.action==='attach_pr')review.pullRequest={url:request.url,title:'Correct the parser',headSha:'d'.repeat(40),state:'OPEN',draft:false,reviewDecision:null,observedAt:'2026-10-03T03:01:00Z',matchesLocalHead:request.url.endsWith('/2'),partial:true,checks:[{name:'Rust tests',state:'FAILURE',url:null}],unresolvedThreads:[{id:'thread-one',path:'代码.txt',line:2,outdated:true,body:'Please check the changed branch.',url:null}]};
       return structuredClone(review);
     };
   });
@@ -1138,10 +1138,14 @@ test('review preserves drafts, deduplicates selected feedback and keeps old find
   await expect(panel.getByRole('button',{name:'Accept',exact:true})).toBeDisabled();
   await panel.getByRole('textbox',{name:'GitHub PR URL',exact:true}).fill('https://github.com/example/repo/pull/1');
   await panel.getByRole('button',{name:'Read / refresh PR',exact:true}).click(); await expect(panel).toContainText('The PR head differs from this local review.');
+  await expect(panel.getByRole('button',{name:'Draft fix for failed checks'})).toBeDisabled();
   await panel.getByText('Checks at this SHA (1)',{exact:true}).click(); await expect(panel).toContainText('Rust tests');
   await page.screenshot({path:testInfo.outputPath('code-review.png')});
   await panel.getByRole('button',{name:'Verified fixed',exact:true}).click(); await expect(panel).toContainText('Resolved');
-  await page.keyboard.press('Escape'); await expectDraft(input, /^Keep this draft/);
+  await panel.getByRole('textbox',{name:'GitHub PR URL',exact:true}).fill('https://github.com/example/repo/pull/2');
+  await panel.getByRole('button',{name:'Read / refresh PR',exact:true}).click();
+  await panel.getByRole('button',{name:'Draft fix for failed checks'}).click();
+  await expectDraft(input, /^Keep this draft[\s\S]*https:\/\/github\.com\/example\/repo\/pull\/2 @ d{40}\n- Rust tests \(FAILURE\)$/);
   await input.fill('/review');await page.keyboard.press('Enter');await expect(panel).toBeVisible();
   expect(await page.evaluate(()=>(window as unknown as {__reviewActions:string[]}).__reviewActions)).not.toContain('publish');
 });

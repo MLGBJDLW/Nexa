@@ -60,27 +60,15 @@ pub fn preview(db: &Database, conversation: &str, id: uuid::Uuid) -> Result<Valu
         .into_iter()
         .find(|row| row.id == id.to_string() && matches!(row.status.as_str(), "ready" | "applying"))
         .ok_or_else(|| invalid("Candidate unavailable"))?;
-    let CandidateDiff { text, truncated, .. } = super::preview(db, conversation, id)?;
+    let dir = super::storage(db, conversation)?.join(id.to_string());
+    let CandidateDiff {
+        text, truncated, ..
+    } = super::preview_patch(&dir)?;
     if !files_visible(db, &record)? {
         return Err(invalid("Open this candidate on the owning desktop"));
     }
     let rules = db.load_privacy_config()?.redact_patterns;
-    // Encoded binary patch data cannot be inspected or redacted as text.
-    let mut binary = false;
-    let lines: Vec<_> = text
-        .lines()
-        .filter(|line| {
-            if line.starts_with("diff --git ") {
-                binary = false;
-            }
-            if *line == "GIT binary patch" {
-                binary = true;
-                return true;
-            }
-            !binary
-        })
-        .collect();
-    Ok(json!({ "text": redact_content(&lines.join("\n"), &rules), "truncated": truncated }))
+    Ok(json!({ "text": redact_content(&text, &rules), "truncated": truncated }))
 }
 
 #[cfg(test)]

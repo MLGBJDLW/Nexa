@@ -14,6 +14,7 @@ import { candidateKey, desktopCandidates, loadFleetRuns, undecided, useFleetRead
 import './fleet.css';
 
 export interface ChatFleetContext {
+  projectId?: string | null;
   host: HTMLElement | null;
   open: boolean;
   setOpen: (open: boolean) => void;
@@ -23,13 +24,12 @@ export interface ChatFleetContext {
   readOnly?: boolean;
 }
 
-const presented = new Map<string, number>();
+const presented = new Set<string>();
 
 function useFleetPresentation(keys: string, narrow: boolean, open: boolean, setOpen: (value: boolean) => void) {
   const firstSeen = useRef(new Map<string, number>());
   useEffect(() => {
     const now = Date.now();
-    for (const [id, seen] of presented) if (seen < now - 86400000) presented.delete(id);
     const events: [string, number][] = JSON.parse(keys);
     const ids = new Set(events.map(([id]) => id));
     for (const id of firstSeen.current.keys()) if (!ids.has(id)) firstSeen.current.delete(id);
@@ -37,13 +37,13 @@ function useFleetPresentation(keys: string, narrow: boolean, open: boolean, setO
     for (const [id, delay] of events) {
       const seen = firstSeen.current.get(id) ?? now;
       firstSeen.current.set(id, seen);
-      if (open) presented.set(id, now);
+      if (open) presented.add(id);
       if (!presented.has(id)) next = Math.min(next, seen + delay);
     }
     if (narrow || open || !Number.isFinite(next)) return;
     const timer = window.setTimeout(() => {
       for (const [id, delay] of events) {
-        if ((firstSeen.current.get(id) ?? now) + delay <= Date.now()) presented.set(id, Date.now());
+        if ((firstSeen.current.get(id) ?? now) + delay <= Date.now()) presented.add(id);
       }
       setOpen(true);
     }, Math.max(0, next - now));
@@ -51,36 +51,42 @@ function useFleetPresentation(keys: string, narrow: boolean, open: boolean, setO
   }, [keys, narrow, open, setOpen]);
 }
 
-export function ChatFleet({ context, conversationId, liveWorkers, revision, fallback, children }: {
+export function ChatFleet({ context, conversationId, liveWorkers, isolated, revision, fallback, children }: {
   context: ChatFleetContext;
   conversationId: string;
   liveWorkers: number;
+  isolated: boolean;
   revision: string;
   fallback: ReactNode;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
   const { conversations, host, open, running, setOpen } = context;
-  const projectId = conversations.find(chat => chat.id === conversationId)?.projectId;
+  const projectId = context.projectId ?? conversations.find(chat => chat.id === conversationId)?.projectId;
   const projectChats = useMemo(() => new Map(conversations.filter(chat =>
     chat.id === conversationId || (projectId && chat.projectId === projectId)).map(chat => [chat.id, chat])), [projectId, conversationId, conversations]);
-  const readCandidates = useCallback(() => desktopCandidates.list(projectId ? undefined : conversationId), [projectId, conversationId]);
+  const readCandidates = useCallback(() => desktopCandidates.list(projectId ? undefined : conversationId, projectId), [projectId, conversationId]);
   const records = useFleetRead(readCandidates, revision);
-  const readActive = useCallback(() => projectId ? loadFleetRuns('active', projectId) : Promise.resolve([]), [projectId]);
+  const readActive = useCallback(async () => {
+    if (!projectId) return { active: [], waiting: [] };
+    const [active, waiting] = await Promise.all([loadFleetRuns('active', projectId), loadFleetRuns('attention', projectId)]);
+    return { active, waiting };
+  }, [projectId]);
   const activeRuns = useFleetRead(readActive, revision);
   const readWorktree = useCallback(() => invoke<{ status: string; branch: string } | null>('get_chat_worktree_cmd', { conversationId }), [conversationId]);
   const worktree = useFleetRead(readWorktree, revision);
   const lease = worktree.value && worktree.value.status !== 'archived' ? worktree.value : null;
   const runChats = new Map([...running].filter(id => id === conversationId || projectChats.has(id)).map(id => [id, projectChats.get(id)?.title || id]));
   const workerCounts = new Map<string, number>();
-  for (const { run, conversationTitle, subtaskRunning } of activeRuns.value ?? []) {
+  for (const { run, conversationTitle, subtaskRunning } of activeRuns.value?.active ?? []) {
     runChats.set(run.conversationId, conversationTitle || run.title);
     workerCounts.set(run.conversationId, (workerCounts.get(run.conversationId) ?? 0) + subtaskRunning);
   }
   workerCounts.set(conversationId, Math.max(liveWorkers, workerCounts.get(conversationId) ?? 0));
   const runningCount = runChats.size + [...workerCounts.values()].reduce((sum, count) => sum + count, 0);
-  const inProject = (id: string) => id === conversationId || projectChats.has(id) || runChats.has(id);
-  const candidates = (records.value ?? []).filter(candidate => inProject(candidate.conversationId) && undecided(candidate));
+  const waitingChats = new Set(activeRuns.value?.waiting.map(item => item.run.conversationId));
+  const inProject = (id: string) => id === conversationId || projectChats.has(id) || runChats.has(id) || waitingChats.has(id);
+  const candidates = (records.value ?? []).filter(undecided);
   const attention = useAttentionInbox().filter(item => inProject(item.conversationId));
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 767px)').matches);
   useEffect(() => {
@@ -94,7 +100,7 @@ export function ChatFleet({ context, conversationId, liveWorkers, revision, fall
     ...attention.map(item => [item.conversationId + ':' + item.id, 3000]),
   ]);
   useFleetPresentation(events, narrow, open, setOpen);
-  const visible = runningCount >= 2 || !!lease || candidates.length > 0 || attention.length > 0;
+  const visible = runningCount >= 2 || isolated || !!lease || candidates.length > 0 || attention.length > 0;
   if (!visible && !open) return fallback;
   const close = () => setOpen(false);
   const pill = <button type="button" data-testid="fleet-pill" aria-controls="chat-fleet" aria-expanded={open}

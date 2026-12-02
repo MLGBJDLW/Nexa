@@ -755,6 +755,10 @@ test('Fleet reuses the browser and worker dock slot and preserves the parent dra
   await publishFleetCandidates(page, 'conv-subagent-controls');
   const fleet = page.getByTestId('fleet-dock');
   await expect(fleet.getByTestId('fleet-candidate')).toHaveCount(2);
+  const firstCard = await fleet.getByTestId('fleet-candidate').first().boundingBox();
+  const secondCard = await fleet.getByTestId('fleet-candidate').nth(1).boundingBox();
+  expect(secondCard!.x).toBeGreaterThan(firstCard!.x);
+  expect(secondCard!.y).toBe(firstCard!.y);
   await fleet.getByRole('button', { name: 'Close', exact: true }).click();
   await page.evaluate(() => window.dispatchEvent(new Event('nexa:workspace-changed')));
   await expect(fleet).toHaveCount(0);

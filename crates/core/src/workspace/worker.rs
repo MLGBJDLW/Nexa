@@ -7,6 +7,7 @@ use crate::{db::Database, error::CoreError};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 use tempfile::TempDir;
+mod documents;
 pub mod paired;
 pub mod review;
 
@@ -354,6 +355,12 @@ impl WorkerIsolationLease {
                 )));
             }
         }
+        documents::capture(
+            self,
+            affected_paths.as_deref().unwrap_or_default(),
+            preparing.path(),
+        )
+        .await?;
         let record = WorkerCandidate {
             id: uuid::Uuid::new_v4().to_string(),
             conversation_id: conversation.into(),
@@ -376,11 +383,18 @@ impl WorkerIsolationLease {
 }
 
 pub fn list(db: &Database, conversation: Option<&str>) -> Result<Vec<WorkerCandidate>, CoreError> {
-    let dir = storage(db, conversation.unwrap_or_default())?;
     if let Some(id) = conversation {
         db.get_conversation(id)?;
-        return list_dir(&dir, Some(id));
+        return list_dir(&storage(db, id)?, Some(id));
     }
+    list_pending(db, None)
+}
+
+pub fn list_pending(
+    db: &Database,
+    project: Option<&str>,
+) -> Result<Vec<WorkerCandidate>, CoreError> {
+    let dir = storage(db, "")?;
     let mut records = Vec::new();
     let entries = match std::fs::read_dir(dir.parent().unwrap()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(records),
@@ -392,7 +406,12 @@ pub fn list(db: &Database, conversation: Option<&str>) -> Result<Vec<WorkerCandi
             let candidates = list_dir(&entry.path(), None)?;
             if let Some(first) = candidates.first() {
                 if storage(db, &first.conversation_id)? == entry.path()
-                    && db.get_conversation(&first.conversation_id).is_ok()
+                    && db
+                        .get_conversation(&first.conversation_id)
+                        .is_ok_and(|chat| {
+                            project
+                                .is_none_or(|project| chat.project_id.as_deref() == Some(project))
+                        })
                 {
                     records.extend(
                         candidates
@@ -500,6 +519,10 @@ pub async fn decide(
     record.status = "discarded".into();
     save_decision(&record_path, &record)?;
     tokio::fs::remove_file(dir.join("candidate.patch")).await?;
+    match tokio::fs::remove_file(dir.join("documents.json")).await {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        result => result?,
+    }
     Ok(())
 }
 
@@ -514,6 +537,8 @@ fn save_decision(path: &Path, record: &WorkerCandidate) -> Result<(), CoreError>
 pub struct CandidateDiff {
     pub text: String,
     pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub documents: Option<serde_json::Value>,
 }
 
 pub fn preview(
@@ -521,9 +546,15 @@ pub fn preview(
     conversation: &str,
     id: uuid::Uuid,
 ) -> Result<CandidateDiff, CoreError> {
-    use std::io::Read;
     db.get_conversation(conversation)?;
     let dir = storage(db, conversation)?.join(id.to_string());
+    let mut diff = preview_patch(&dir)?;
+    diff.documents = documents::read(&dir)?;
+    Ok(diff)
+}
+
+fn preview_patch(dir: &Path) -> Result<CandidateDiff, CoreError> {
+    use std::io::Read;
     let file = std::fs::File::open(dir.join("candidate.patch"))?;
     // Bound only the displayed text. The complete binary patch is retained
     // for application and recovery regardless of preview length.
@@ -532,8 +563,25 @@ pub fn preview(
     file.take(PREVIEW as u64 + 1).read_to_end(&mut bytes)?;
     let truncated = bytes.len() > PREVIEW;
     bytes.truncate(PREVIEW);
+    let display = String::from_utf8_lossy(&bytes);
+    let mut binary = false;
+    let text = display
+        .lines()
+        .filter(|line| {
+            if line.starts_with("diff --git ") {
+                binary = false;
+            }
+            if *line == "GIT binary patch" {
+                binary = true;
+                return true;
+            }
+            !binary
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     Ok(CandidateDiff {
-        text: String::from_utf8_lossy(&bytes).into_owned(),
+        text,
         truncated,
+        documents: None,
     })
 }

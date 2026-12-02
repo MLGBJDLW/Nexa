@@ -1,4 +1,8 @@
 {
+  "judgeAlternate": "代替候補",
+  "original": "元の版",
+  "candidateVersion": "候補版",
+  "judgeWinner": "審査で選出",
   "desktopDecision": "候補の採用・破棄は元のデスクトップで行います。",
   "title": "Task Center",
   "subtitle": "Manage agent runs as durable work: cancel active jobs, retry failed work, inspect execution graphs, artifacts, memory, and tool risk.",

@@ -61,6 +61,7 @@ export interface VerificationArtifact {
 }
 
 export interface SubtaskRunArtifact {
+  isolation?: string | null;
   id: string;
   label: string;
   role?: string | null;
@@ -279,6 +280,7 @@ function normalizeSubtaskRun(
   return {
     id,
     label: compactTaskLabel(label),
+    isolation: asText(input?.isolation) ?? asText(record.isolation) ?? asText(run?.isolation),
     role,
     status,
     phase: asText(record.phase),
@@ -371,6 +373,7 @@ function mergeSubtaskArtifacts(
           ...previous,
           ...subtask,
           role: subtask.role ?? previous.role,
+          isolation: subtask.isolation ?? previous.isolation,
           task: subtask.task ?? previous.task,
           result: subtask.result ?? previous.result,
           errorMessage: subtask.errorMessage ?? previous.errorMessage,

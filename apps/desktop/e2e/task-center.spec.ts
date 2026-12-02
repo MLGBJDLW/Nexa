@@ -22,8 +22,15 @@ test('Live Fleet opens from task history, compares candidates and records each d
   await expect(board).toContainText('Older task needs input');
   const candidates = board.getByTestId('fleet-candidate');
   await expect(candidates).toHaveCount(2);
+  await expect(candidates.first()).toContainText('Selected by the judge');
+  await expect(candidates.first()).toContainText('cargo test · passed');
+  await expect(candidates.first()).toContainText('3,180');
+  await expect(candidates.nth(1)).not.toContainText('Tokens');
   await candidates.first().getByRole('button', { name: 'Changes' }).click();
   await expect(candidates.first()).toContainText('+Board brief');
+  await expect(candidates.first()).toContainText('Updated executive summary');
+  await candidates.first().getByRole('button', {name:'Original', exact:true}).click();
+  await expect(candidates.first()).toContainText('Prior executive summary');
   await candidates.first().getByRole('button', { name: 'Apply' }).click();
   await expect(candidates).toHaveCount(1);
   await candidates.first().getByRole('button', { name: 'Discard' }).click();

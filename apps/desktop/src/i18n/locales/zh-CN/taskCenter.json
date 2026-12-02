@@ -1,4 +1,8 @@
 {
+  "judgeAlternate": "备选方案",
+  "original": "原版",
+  "candidateVersion": "候选版",
+  "judgeWinner": "评审选中",
   "desktopDecision": "请在所属桌面端采纳或舍弃候选方案。",
   "title": "任务中心",
   "subtitle": "把 agent run 当成可管理任务：取消运行中任务，重试失败工作，并查看执行图、产物、项目记忆和工具风险。",

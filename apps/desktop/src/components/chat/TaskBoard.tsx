@@ -89,6 +89,7 @@ export const TaskBoard = memo(function TaskBoard({
   ) : null;
   if (!fleet || !conversationId) return fallback;
   return <ChatFleet context={fleet} conversationId={conversationId} fallback={fallback}
+    isolated={workers.some(worker => worker.runtimeState === 'live' && ['git_worktree', 'artifact_staging'].includes(worker.isolation ?? ''))}
     revision={[taskRun?.updatedAt, messages.length, toolCalls.filter(call => call.status !== 'running').length].join(':')}
     liveWorkers={workers.filter(worker => worker.runtimeState === 'live' && ['running', 'queued', 'cancelling'].includes(worker.status)).length}>
     {workers.length > 0 && <section className="space-y-2"><h2 className="text-sm font-semibold">{t('chat.subtasksLabel')}</h2>

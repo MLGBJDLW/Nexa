@@ -1,4 +1,8 @@
 {
+  "judgeAlternate": "Candidato alternativo",
+  "original": "Original",
+  "candidateVersion": "Candidato",
+  "judgeWinner": "Escolhido pelo avaliador",
   "desktopDecision": "Aplique ou descarte os candidatos no computador de origem.",
   "title": "Task Center",
   "subtitle": "Manage agent runs as durable work: cancel active jobs, retry failed work, inspect execution graphs, artifacts, memory, and tool risk.",

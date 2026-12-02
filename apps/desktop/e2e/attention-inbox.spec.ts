@@ -7,7 +7,7 @@ test.beforeEach(async ({ page }) => {
     const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
     const conversations = ['alpha', 'beta'].map(id => ({
       id, title: `${id} chat`, provider: 'open_ai', model: 'gpt-4.1', systemPrompt: '',
-      projectId: null, personaId: null, initialAutoTitlePending: false, archivedAt: null, createdAt: now, updatedAt: now,
+      projectId: location.search.includes('fleet') ? 'fleet-project' : null, personaId: null, initialAutoTitlePending: false, archivedAt: null, createdAt: now, updatedAt: now,
     }));
     const callbacks = new Map<number, (event: unknown) => void>();
     const listeners = new Map<number, { event: string; handler: number }>();
@@ -70,6 +70,22 @@ test.beforeEach(async ({ page }) => {
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: (_event: string, id: number) => listeners.delete(id) },
     });
   });
+});
+
+test('Fleet waits for unhandled project attention and respects dismissal for that request', async ({ page }) => {
+  await page.goto('/chat/beta?fleet');
+  await expect(page.getByTestId('chat-input-textarea')).toBeVisible();
+  await page.clock.install();
+  await page.evaluate(() => (window as any).__ATTENTION_TEST__.request());
+  await expect(page.getByTestId('fleet-pill')).toBeVisible();
+  await page.clock.fastForward(2500);
+  const dock = page.getByTestId('fleet-dock');
+  await expect(dock).toHaveCount(0);
+  await page.clock.fastForward(550);
+  await expect(dock).toContainText('Run the requested verification command.');
+  await dock.getByRole('button', {name:'Close', exact:true}).click();
+  await page.clock.fastForward(11000);
+  await expect(dock).toHaveCount(0);
 });
 
 test('background approval remains discoverable across routes, and failed submission can be retried', async ({ page }) => {

@@ -53,7 +53,7 @@ fn read_chunk(db: &Database, chunk_id: &str) -> Result<(String, String, String),
 }
 
 /// Simple line-based comparison. Returns (common, only_a, only_b) line sets.
-fn compare_lines(text_a: &str, text_b: &str) -> (usize, Vec<String>, Vec<String>) {
+pub(crate) fn compare_lines(text_a: &str, text_b: &str) -> (usize, Vec<String>, Vec<String>) {
     let lines_a: Vec<&str> = text_a.lines().collect();
     let lines_b: Vec<&str> = text_b.lines().collect();
 

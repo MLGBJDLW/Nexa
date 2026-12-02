@@ -2089,7 +2089,7 @@ export function ChatPage() {
             </div>
             <TaskBoard
               fleet={{ host: fleetHost, open: !!chat.activeId && fleetConversation === chat.activeId, setOpen: handleFleetOpenChange,
-                conversations: chat.conversations, running: chat.runningConversationIds, onBrowser: handleToggleBrowser, readOnly: isArchivedConversation }}
+                projectId: chat.activeConversation?.projectId, conversations: chat.conversations, running: chat.runningConversationIds, onBrowser: handleToggleBrowser, readOnly: isArchivedConversation }}
               schedules={schedules.byConversation.get(chat.activeId ?? '')}
               onSchedulesRefresh={schedules.refresh}
               conversationId={chat.activeId}
