@@ -652,7 +652,7 @@ pub(crate) fn file_access_policy_for_context(
 ) -> Result<FileAccessPolicy, CoreError> {
     if context
         .tool_registry
-        .is_some_and(|r| r.worker_workspace || r.read_only_worker)
+        .is_some_and(|r| r.has_strict_workspace())
     {
         if let Some(workspace) = context.workspace {
             return Ok(FileAccessPolicy::for_workspace(workspace));
@@ -949,6 +949,7 @@ pub struct ToolRegistry {
     file_change_owner: Option<crate::turn_file_changes::FileChangeOwner>,
     workspace: Option<crate::workspace::Workspace>,
     worker_workspace: bool,
+    workspace_files_only: bool,
     read_only_worker: bool,
     workspace_rules: Arc<crate::workspace_rules::WorkspaceRuleState>,
 }
@@ -975,6 +976,17 @@ impl ToolRegistry {
     ) -> Self {
         self.web_account_keys = Some(keys);
         self
+    }
+
+    /// Scope file operations to this workspace even if the normal desktop profile uses broad file access.
+    pub fn with_workspace_files_only(mut self, workspace: crate::workspace::Workspace) -> Self {
+        self.workspace_files_only = true;
+        self.workspace = Some(workspace);
+        self
+    }
+
+    fn has_strict_workspace(&self) -> bool {
+        self.worker_workspace || self.read_only_worker || self.workspace_files_only
     }
 
     pub fn with_workspace(mut self, workspace: Option<crate::workspace::Workspace>) -> Self {
@@ -1136,6 +1148,7 @@ impl ToolRegistry {
             file_change_owner: self.file_change_owner.clone(),
             workspace: self.workspace.clone(),
             worker_workspace: self.worker_workspace,
+            workspace_files_only: self.workspace_files_only,
             read_only_worker: self.read_only_worker,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
@@ -1189,6 +1202,7 @@ impl ToolRegistry {
             file_change_owner: self.file_change_owner.clone(),
             workspace: self.workspace.clone(),
             worker_workspace: self.worker_workspace,
+            workspace_files_only: self.workspace_files_only,
             read_only_worker: self.read_only_worker,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
@@ -1215,6 +1229,7 @@ impl ToolRegistry {
             file_change_owner: self.file_change_owner.clone(),
             workspace: self.workspace.clone(),
             worker_workspace: self.worker_workspace,
+            workspace_files_only: self.workspace_files_only,
             read_only_worker: self.read_only_worker,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
@@ -1488,7 +1503,7 @@ impl ToolRegistry {
         }
         let arguments = parsed_arguments.to_string();
         let call_id = ctx.call_id;
-        let workspace = if self.worker_workspace || self.read_only_worker {
+        let workspace = if self.has_strict_workspace() {
             self.workspace.as_ref()
         } else {
             ctx.workspace.or(self.workspace.as_ref())
@@ -1548,7 +1563,7 @@ impl ToolRegistry {
                 conversation_id: ctx.conversation_id,
                 turn_id: ctx.turn_id,
                 execution_id: ctx.execution_id,
-                tool_registry: if self.worker_workspace || self.read_only_worker {
+                tool_registry: if self.has_strict_workspace() {
                     Some(self)
                 } else {
                     ctx.tool_registry.or(Some(self))

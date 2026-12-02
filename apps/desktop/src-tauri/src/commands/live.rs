@@ -83,7 +83,10 @@ pub struct VoiceAgentMode {
     collaboration_mode: nexa_core::mixture_of_agents::AgentCollaborationMode,
 }
 
+mod direct;
+
 struct DesktopLiveTools {
+    direct: direct::VoiceDirect,
     app: AppHandle,
     conversation: String,
     session_key: uuid::Uuid,
@@ -97,8 +100,8 @@ fn desktop_voice_definitions(
 ) -> Vec<nexa_core::llm::ToolDefinition> {
     definitions.push(nexa_core::llm::ToolDefinition {
             name: "delegate_agent_task".into(),
-            description: "Start a durable task in the current chat agent for the caller's spoken request. Return its run ID immediately. The chat owns approvals and reports the final result.".into(),
-            parameters: serde_json::json!({"type":"object","properties":{"goal":{"type":"string"}},"required":["goal"]}),
+            description: "Start a durable task for the caller's latest spoken request in this chat. The host supplies the transcript and returns a run ID. The chat handles approvals.".into(),
+            parameters: serde_json::json!({"type":"object","properties":{}}),
         });
     definitions
 }
@@ -106,7 +109,9 @@ fn desktop_voice_definitions(
 #[async_trait::async_trait]
 impl LiveToolBridge for DesktopLiveTools {
     fn definitions(&self) -> Vec<nexa_core::llm::ToolDefinition> {
-        desktop_voice_definitions(self.local.definitions())
+        let mut defs = self.local.definitions();
+        defs.extend(self.direct.definitions());
+        desktop_voice_definitions(defs)
     }
 
     fn background_updates(
@@ -157,20 +162,40 @@ impl LiveToolBridge for DesktopLiveTools {
         }))
     }
 
+    async fn execute_for_speech(
+        &self,
+        call_id: &str,
+        name: &str,
+        args: serde_json::Value,
+        speech: Option<(String, String)>,
+    ) -> Result<String, String> {
+        if self.direct.contains(name) {
+            self.direct.execute(self, call_id, name, args, speech).await
+        } else if name == "delegate_agent_task" {
+            let (_, prompt) =
+                speech.ok_or("Please speak the task before delegating it to the chat agent")?;
+            self.delegate(call_id, &prompt).await
+        } else {
+            self.execute(call_id, name, args).await
+        }
+    }
+
     async fn execute(
         &self,
         call_id: &str,
         name: &str,
         args: serde_json::Value,
     ) -> Result<String, String> {
-        if name != "delegate_agent_task" {
-            return self.local.execute(call_id, name, args).await;
+        self.local.execute(call_id, name, args).await
+    }
+}
+
+impl DesktopLiveTools {
+    async fn delegate(&self, call_id: &str, speech: &str) -> Result<String, String> {
+        let goal = speech.trim();
+        if goal.is_empty() {
+            return Err("The spoken task is empty".into());
         }
-        let goal = args["goal"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && s.chars().count() <= 4000)
-            .ok_or("Provide a concise spoken task for the chat agent")?;
         let id = self.conversation.clone();
         let chat = self
             .app
@@ -441,30 +466,30 @@ pub async fn start(
             request: request(&cfg),
         }
     };
-    let tool_bridge = input
-        .conversation_id
-        .as_ref()
-        .filter(|_| input.chat_tools)
-        .and_then(|conversation| match &route {
-            LiveRoute::Native(config) if config.protocol.supports_function_tools(&config.model) => {
-                Some(Arc::new(DesktopLiveTools {
-                    app: app.clone(),
-                    conversation: conversation.clone(),
-                    session_key: uuid::Uuid::new_v4(),
-                    runs: Mutex::new(HashMap::new()),
-                    mode: input.agent_mode.unwrap_or(VoiceAgentMode {
-                        execution_mode: nexa_core::agent::AgentExecutionMode::Plan,
-                        power_mode: Default::default(),
-                        collaboration_mode: Default::default(),
-                    }),
-                    local: LocalLiveTools::new(
-                        app.state::<AppState>().db.clone(),
-                        conversation.clone(),
-                    ),
-                }) as Arc<dyn LiveToolBridge>)
-            }
-            _ => None,
-        });
+    let tool_bridge = match (&input.conversation_id, &route) {
+        (Some(conversation), LiveRoute::Native(config))
+            if input.chat_tools && config.protocol.supports_function_tools(&config.model) =>
+        {
+            let mode = input.agent_mode.unwrap_or(VoiceAgentMode {
+                execution_mode: nexa_core::agent::AgentExecutionMode::Plan,
+                power_mode: Default::default(),
+                collaboration_mode: Default::default(),
+            });
+            Some(Arc::new(DesktopLiveTools {
+                direct: direct::VoiceDirect::new(app, mode.execution_mode)?,
+                app: app.clone(),
+                conversation: conversation.clone(),
+                session_key: uuid::Uuid::new_v4(),
+                runs: Mutex::new(HashMap::new()),
+                mode,
+                local: LocalLiveTools::new(
+                    app.state::<AppState>().db.clone(),
+                    conversation.clone(),
+                ),
+            }) as Arc<dyn LiveToolBridge>)
+        }
+        _ => None,
+    };
     let live = app.state::<LiveState>();
     let snapshot = live.manager.start(
         owner,
@@ -772,9 +797,12 @@ pub async fn test_live_handshake_cmd(
     {
         return Err("Choose an available voice model for this connection".into());
     }
-    let definitions = desktop_voice_definitions(
-        LocalLiveTools::new(app.state::<AppState>().db.clone(), String::new()).definitions(),
+    let mut definitions =
+        LocalLiveTools::new(app.state::<AppState>().db.clone(), String::new()).definitions();
+    definitions.extend(
+        direct::VoiceDirect::new(&app, nexa_core::agent::AgentExecutionMode::Normal)?.definitions(),
     );
+    let definitions = desktop_voice_definitions(definitions);
     NativeLiveConfig {
         protocol: selection.protocol,
         api_key: saved.api_key,

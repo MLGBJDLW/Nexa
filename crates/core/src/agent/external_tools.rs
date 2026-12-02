@@ -305,6 +305,69 @@ return count"#;
     }
 
     #[tokio::test]
+    async fn voice_edits_need_approval_and_stay_in_the_bound_workspace() {
+        let directory = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let local = directory.path().join("note.txt");
+        let unrelated = outside.path().join("other.txt");
+        std::fs::write(&local, "before").unwrap();
+        std::fs::write(&unrelated, "before").unwrap();
+        let (fixture, _, _events) = session(8);
+        let mut input = fixture.input;
+        input.runtime_provider = "live".into();
+        input.user_prompt = "Edit note.txt in this workspace".into();
+        input.tools = crate::tools::default_tool_registry()
+            .filtered(&["edit_file".into()])
+            .with_workspace_files_only(
+                crate::workspace::Workspace::validate(&[directory.path().to_str().unwrap().into()])
+                    .unwrap(),
+            );
+        input.config.require_tool_confirmation = true;
+        input.config.tool_approval_mode = crate::approval::ToolApprovalMode::Ask;
+        let prompts = Arc::new(AtomicUsize::new(0));
+        let count = prompts.clone();
+        input.approval = Arc::new(move |request| {
+            assert_eq!(request.tool_name, "edit_file");
+            let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+            Box::pin(async move {
+                if first {
+                    crate::approval::ApprovalDecision::Deny
+                } else {
+                    crate::approval::ApprovalDecision::AllowOnce
+                }
+            })
+        });
+        let host = ExternalToolSession::new(input).unwrap();
+        let call = |id: &str, path: &std::path::Path| ToolCallRequest {
+            id: id.into(),
+            name: "edit_file".into(),
+            arguments: serde_json::json!({"path":path,"old_str":"before","new_str":"after"})
+                .to_string(),
+            thought_signature: None,
+        };
+        assert!(
+            host.execute(call("denied", &local))
+                .await
+                .unwrap()
+                .result
+                .is_error
+        );
+        assert_eq!(std::fs::read_to_string(&local).unwrap(), "before");
+        let approved = host.execute(call("approved", &local)).await.unwrap().result;
+        assert!(!approved.is_error, "{}", approved.content);
+        assert_eq!(std::fs::read_to_string(&local).unwrap(), "after");
+        assert!(
+            host.execute(call("outside", &unrelated))
+                .await
+                .unwrap()
+                .result
+                .is_error
+        );
+        assert_eq!(std::fs::read_to_string(&unrelated).unwrap(), "before");
+        assert!(prompts.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[tokio::test]
     async fn codex_host_callbacks_read_edit_and_verify_the_selected_workspace() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().to_str().unwrap();

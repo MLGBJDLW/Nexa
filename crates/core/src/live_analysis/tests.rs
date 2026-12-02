@@ -1422,6 +1422,15 @@ fn duplex_transcript_survives_disconnect_and_repeated_stop_in_the_bound_chat() {
         error: None,
     };
     db.save_duplex_transcript("phone", &snapshot).unwrap();
+    let anchor = db
+        .get_messages(&chat)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.role == crate::llm::Role::User)
+        .unwrap();
+    let launch = db.create_live_tool_turn(&anchor, "voice-1").unwrap();
+    assert_eq!(launch.user_message_id, anchor.id);
+    assert!(db.create_live_tool_turn(&anchor, "voice-1").unwrap().reused);
     snapshot.entries[1].text = "Hello back".into();
     snapshot.entries[1].complete = true;
     db.save_duplex_transcript("phone", &snapshot).unwrap();

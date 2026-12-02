@@ -85,6 +85,15 @@ pub trait LiveToolBridge: Send + Sync {
         None
     }
     async fn execute(&self, call_id: &str, name: &str, arguments: Value) -> Result<String, String>;
+    async fn execute_for_speech(
+        &self,
+        call_id: &str,
+        name: &str,
+        arguments: Value,
+        _speech: Option<(String, String)>,
+    ) -> Result<String, String> {
+        self.execute(call_id, name, arguments).await
+    }
 }
 
 /// Both native hosts use the existing retrieval and filesystem tools. Resolve the
@@ -97,6 +106,15 @@ pub struct LocalLiveTools {
 }
 
 impl LocalLiveTools {
+    fn enabled_registry(
+        db: &Database,
+        tools: ToolRegistry,
+    ) -> Result<ToolRegistry, crate::error::CoreError> {
+        crate::package_host::PackageRuntimeAssembler::database_builtin(db)
+            .map(|assembler| assembler.assemble_available_tool_registry(tools).tools)
+            .map_err(|e| crate::error::CoreError::Internal(e.to_string()))
+    }
+
     pub fn new(db: Arc<Database>, conversation: String) -> Self {
         let mut registry = ToolRegistry::new();
         registry.register(Box::new(SearchTool));
@@ -121,30 +139,36 @@ impl LocalLiveTools {
 #[async_trait]
 impl LiveToolBridge for LocalLiveTools {
     fn definitions(&self) -> Vec<ToolDefinition> {
-        self.registry.definitions()
+        Self::enabled_registry(&self.db, self.registry.clone())
+            .map(|tools| tools.definitions())
+            .unwrap_or_default()
     }
 
     async fn execute(&self, call_id: &str, name: &str, mut args: Value) -> Result<String, String> {
-        let tool = self
-            .registry
+        let db = self.db.clone();
+        let conversation = self.conversation.clone();
+        let default_workspace = self.default_workspace.clone();
+        let registry = self.registry.clone();
+        let (scope, workspace, registry) = tokio::task::spawn_blocking(move || {
+            let scope = db.get_effective_conversation_source_scope(&conversation)?;
+            let workspace = db
+                .conversation_workspace(&conversation)?
+                .unwrap_or(default_workspace);
+            Ok::<_, crate::error::CoreError>((
+                scope,
+                workspace,
+                Self::enabled_registry(&db, registry)?,
+            ))
+        })
+        .await
+        .map_err(|_| "Unable to resolve the voice workspace")?
+        .map_err(|e| e.to_string())?;
+        let tool = registry
             .get(name)
             .ok_or("This tool is unavailable in the current voice session")?;
         if tool.requires_confirmation(&args) {
             return Err("Use the chat agent for this call so it can request approval.".into());
         }
-        let db = self.db.clone();
-        let conversation = self.conversation.clone();
-        let default_workspace = self.default_workspace.clone();
-        let (scope, workspace) = tokio::task::spawn_blocking(move || {
-            let scope = db.get_effective_conversation_source_scope(&conversation)?;
-            let workspace = db
-                .conversation_workspace(&conversation)?
-                .unwrap_or(default_workspace);
-            Ok::<_, crate::error::CoreError>((scope, workspace))
-        })
-        .await
-        .map_err(|_| "Unable to resolve the voice workspace")?
-        .map_err(|e| e.to_string())?;
         if name == "read_file" {
             // This lane returns text only. Raw image egress requires the agent approval flow.
             let params = args.as_object_mut().ok_or("Expected file arguments")?;
@@ -179,22 +203,29 @@ impl LiveToolBridge for LocalLiveTools {
             _ => tool.execute(context).await,
         }
         .map_err(|_| "Unable to complete the scoped Live tool call")?;
-        let db = self.db.clone();
-        tokio::task::spawn_blocking(move || {
-            let (content, _) = db
-                .preview_chat_disclosure(&result.content)
-                .map_err(|_| "Unable to apply the chat privacy settings")?;
-            let content: String = content
-                .chars()
-                .take(super::delegation::MAX_RESULT_CHARS)
-                .collect();
-            if result.is_error {
-                Err(content)
-            } else {
-                Ok(content)
-            }
-        })
-        .await
-        .map_err(|_| "Unable to prepare the voice result")?
+        live_tool_text_result(self.db.clone(), result).await
     }
+}
+
+/// Apply the conversation disclosure policy and the native voice result budget before egress.
+pub async fn live_tool_text_result(
+    db: Arc<Database>,
+    result: crate::tools::ToolResult,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let (content, _) = db
+            .preview_chat_disclosure(&result.content)
+            .map_err(|_| "Unable to apply the chat privacy settings")?;
+        let content: String = content
+            .chars()
+            .take(super::delegation::MAX_RESULT_CHARS)
+            .collect();
+        if result.is_error {
+            Err(content)
+        } else {
+            Ok(content)
+        }
+    })
+    .await
+    .map_err(|_| "Unable to prepare the voice result")?
 }

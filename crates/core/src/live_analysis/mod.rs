@@ -13,7 +13,7 @@ mod tool_bridge;
 pub use delegation::LiveDelegation;
 pub use preference::{DuplexPreference, VOICE_ACCOUNT_PREFIX};
 pub use records::LiveRecord;
-pub use tool_bridge::{LiveTaskStatus, LiveToolBridge, LocalLiveTools};
+pub use tool_bridge::{live_tool_text_result, LiveTaskStatus, LiveToolBridge, LocalLiveTools};
 
 use crate::llm::{CompletionRequest, LlmProvider};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};

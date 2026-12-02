@@ -71,11 +71,15 @@ selected agent and workspace.
 With a function-capable voice model, the host can search linked knowledge
 sources, retrieve cited evidence, inspect indexed document metadata and list or
 read files inside the bound workspace. The local Android app uses its own
-workspace. On desktop and paired phones, voice can also start a durable chat
-task. Its run ID, approval requests and completion belong to the selected
-chat. During the call, the host reports when the run needs attention or
-finishes. File changes and computer control go through the chat agent's normal
-approval path.
+workspace. On desktop and paired phones, spoken requests can also edit or create
+workspace files, search the web, use memory, inspect the conversation's terminal,
+and use the desktop controls available on that host. The current chat's Plan
+mode, tool permissions and Attention Inbox govern these calls. A desktop
+observation can return textual UI state. Share a screen or camera when the
+voice model needs live pixels.
+
+For longer requests, voice can start the selected chat agent and announce its
+run ID, approval requests and completion while you continue speaking.
 
 Select **End voice chat** to hang up. Nexa stops the microphone, playback, and
 any visual sharing. The chat shows **Voice chat ended** and keeps the transcript

@@ -177,6 +177,7 @@ pub(super) async fn run_socket(
     let mut host_calls = futures::stream::FuturesUnordered::new();
     let mut progress = futures::stream::FuturesUnordered::new();
     let mut active_calls = HashMap::new();
+    let mut speech_id: Option<String> = None;
     let mut seen_calls = HashSet::new();
     let mut response_started = Instant::now();
     let mut last_progress = response_started;
@@ -229,8 +230,13 @@ pub(super) async fn run_socket(
                                         let call_id = id.clone();
                                         let tool_name = name.clone();
                                         let bridge = bridge.clone();
+                                        let speech = {
+                                            let snap = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                                            snap.entries.iter().rev().find(|entry| Some(&entry.id) == speech_id.as_ref() && !entry.text.trim().is_empty())
+                                                .map(|entry| (format!("duplex:{}:{}",snap.id,entry.id), entry.text.clone()))
+                                        };
                                         host_calls.push(async move {
-                                            let result = futures::future::Abortable::new(bridge.execute(&call_id, &tool_name, args), registration).await;
+                                            let result = futures::future::Abortable::new(bridge.execute_for_speech(&call_id, &tool_name, args, speech), registration).await;
                                             (call_id, tool_name, result)
                                         }.boxed());
                                         None
@@ -251,6 +257,7 @@ pub(super) async fn run_socket(
                             }
                             NativeEvent::Entry { id, role, text, append, complete } => {
                                 if role == "assistant" { last_progress = Instant::now(); }
+                                if role == "user" { speech_id = Some(id.clone()); }
                                 session.entry(&id, role, &text, append, complete);
                             }
                             NativeEvent::Started => {
@@ -270,6 +277,7 @@ pub(super) async fn run_socket(
                                 }
                             }
                             NativeEvent::Interrupted => {
+                                speech_id = None;
                                 if voice {
                                     session.update(|_| LiveEventKind::PlaybackInterrupted);
                                     if responding && muted_item.is_none() && config.protocol == NativeLiveProtocol::QwenRealtime && !config.protocol.is_voice_only(&config.model) {
