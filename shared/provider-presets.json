@@ -11049,6 +11049,7 @@
         "supportedParameters": [
           "frequency_penalty",
           "include_reasoning",
+          "logprobs",
           "max_tokens",
           "presence_penalty",
           "reasoning",
@@ -11061,10 +11062,11 @@
           "tool_choice",
           "tools",
           "top_k",
+          "top_logprobs",
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
         "documentationRef": "https://openrouter.ai/z-ai/glm-5",
         "maxOutputTokens": 131072
       },
@@ -13331,10 +13333,10 @@
           "verbosity"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
-        "documentationRef": "https://openrouter.ai/api/v1/models",
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://openrouter.ai/openai/gpt-5-image-mini",
         "maxOutputTokens": 128000,
-        "status": "deprecated",
+        "status": "removed",
         "deprecationDate": "2026-12-01",
         "recommended": false
       },
@@ -14517,11 +14519,12 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-28",
-        "documentationRef": "https://openrouter.ai/api/v1/models/moonshotai/kimi-k2-0905/endpoints",
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://openrouter.ai/moonshotai/kimi-k2-0905",
         "maxOutputTokens": 98304,
-        "status": "active",
-        "recommended": false
+        "status": "deprecated",
+        "recommended": false,
+        "deprecationDate": "2026-12-31"
       },
       {
         "id": "qwen/qwen3-30b-a3b-thinking-2507",
@@ -16005,7 +16008,7 @@
       },
       {
         "id": "google/gemini-2.5-flash",
-        "status": "deprecated",
+        "status": "removed",
         "deprecationDate": "2026-12-01",
         "name": "Google: Gemini 2.5 Flash",
         "tagKey": "providers.tagFast",
@@ -16048,13 +16051,14 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-26",
+        "lastVerifiedAt": "2026-12-02",
         "documentationRef": "https://openrouter.ai/google/gemini-2.5-flash",
-        "maxOutputTokens": 65535
+        "maxOutputTokens": 65535,
+        "recommended": false
       },
       {
         "id": "google/gemini-2.5-pro",
-        "status": "deprecated",
+        "status": "removed",
         "deprecationDate": "2026-12-01",
         "name": "Google: Gemini 2.5 Pro",
         "tagKey": "providers.tagBest",
@@ -16096,9 +16100,10 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-26",
+        "lastVerifiedAt": "2026-12-02",
         "documentationRef": "https://openrouter.ai/google/gemini-2.5-pro",
-        "maxOutputTokens": 65536
+        "maxOutputTokens": 65536,
+        "recommended": false
       },
       {
         "id": "openai/o3-pro",
@@ -18053,9 +18058,12 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-02",
         "documentationRef": "https://openrouter.ai/microsoft/phi-4",
-        "maxOutputTokens": 14745
+        "maxOutputTokens": 14745,
+        "status": "deprecated",
+        "deprecationDate": "2026-12-31",
+        "recommended": false
       },
       {
         "id": "sao10k/l3.1-70b-hanami-x1",
@@ -18970,9 +18978,9 @@
           "top_p"
         ],
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
         "deprecationDate": "2026-12-01",
         "documentationRef": "https://openrouter.ai/sao10k/l3.1-euryale-70b",
         "maxOutputTokens": 16384
@@ -19083,7 +19091,6 @@
           "logit_bias",
           "logprobs",
           "max_tokens",
-          "min_p",
           "presence_penalty",
           "repetition_penalty",
           "response_format",
@@ -19096,10 +19103,9 @@
           "top_p"
         ],
         "source": "official",
-        "status": "deprecated",
+        "status": "active",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-01",
-        "deprecationDate": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
         "documentationRef": "https://openrouter.ai/sao10k/l3-lunaris-8b",
         "maxOutputTokens": 7372
       },
@@ -22841,6 +22847,60 @@
         ]
       },
       {
+        "id": "amazon/ergo-1.0",
+        "name": "Amazon Ergo",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "releaseDate": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://openrouter.ai/api/v1/models/amazon/ergo-1.0/endpoints",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logit_bias",
+          "logprobs",
+          "max_tokens",
+          "min_p",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
         "id": "stepfun/step-5",
         "name": "StepFun: Step 5",
         "source": "official",
@@ -22848,7 +22908,7 @@
         "access": "public",
         "recommended": false,
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
         "documentationRef": "https://openrouter.ai/api/v1/models/stepfun/step-5/endpoints",
         "contextTokens": 1000000,
         "maxOutputTokens": 64000,
@@ -22878,7 +22938,22 @@
           "top_p"
         ],
         "capabilities": {
-          "vision": true
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "defaultEffort": "max"
+          }
         }
       },
       {
@@ -24752,7 +24827,7 @@
         "access": "public",
         "recommended": false,
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
         "documentationRef": "https://openrouter.ai/api/v1/models/inclusionai/ling-3.2-air/endpoints",
         "contextTokens": 262144,
         "maxOutputTokens": 32768,
@@ -24782,7 +24857,15 @@
           "top_p"
         ],
         "capabilities": {
-          "vision": true
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
         }
       },
       {
@@ -27499,6 +27582,54 @@
         }
       },
       {
+        "id": "global.amazon.ergo-1.0",
+        "name": "Amazon Ergo 1.0 (Global)",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "recommended": false,
+        "releaseDate": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": false
+        }
+      },
+      {
+        "id": "us.amazon.ergo-1.0",
+        "name": "Amazon Ergo 1.0 (US)",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "recommended": false,
+        "releaseDate": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": false
+        }
+      },
+      {
         "id": "global.amazon.nova-2-lite-v1:0",
         "name": "Amazon Nova 2 Lite (Global)",
         "source": "official",
@@ -30163,7 +30294,12 @@
         "aliases": [
           "codestral-latest"
         ],
-        "lastVerifiedAt": "2026-11-19"
+        "lastVerifiedAt": "2026-12-02",
+        "source": "official",
+        "status": "deprecated",
+        "deprecationDate": "2026-12-31",
+        "recommended": false,
+        "documentationRef": "https://docs.mistral.ai/models"
       },
       {
         "id": "magistral-medium-2509",
