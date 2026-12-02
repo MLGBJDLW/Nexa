@@ -13,6 +13,7 @@ export interface WorkerCandidate {
   summary: string;
   prerequisiteIds?: string[];
   canPreview?: boolean;
+  hasBackup?: boolean;
   privacyRevision?: string;
   review?: {
     durationMs: number;

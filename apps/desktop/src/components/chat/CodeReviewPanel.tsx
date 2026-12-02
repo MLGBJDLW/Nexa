@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from '../../i18n';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
+import { desktopCandidates, type WorkerCandidate } from '../../features/fleet/fleetData';
 
 interface ReviewFile { path:string; patch:string; truncated:boolean; binary:boolean }
 interface Finding { id:string; anchor:{revision:string;path:string;side:string;line:number}; priority:number; title:string; body:string; status:string; stale:boolean }
@@ -28,6 +29,54 @@ function SafeLink({ url, children }: {url:string|null;children:React.ReactNode})
   if (!url || !/^https:\/\//i.test(url)) return <span>{children}</span>;
   return <a className="text-accent hover:underline" href={url} target="_blank" rel="noreferrer">{children}</a>;
 }
+
+function AcceptedDocumentHistory({ conversationId }: { conversationId: string }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [rows, setRows] = useState<WorkerCandidate[] | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [exportError, setExportError] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const [savedPath, setSavedPath] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setRows(null);
+    setLoadError('');
+    void desktopCandidates.list(conversationId).then(candidates => {
+      if (active) setRows(candidates.filter(candidate => candidate.conversationId === conversationId
+        && candidate.mode === 'artifact_staging' && candidate.status === 'accepted'));
+    }).catch(error => { if (active) setLoadError(String(error)); });
+    return () => { active = false; };
+  }, [conversationId, open]);
+
+  async function exportBackup(id: string) {
+    setExporting(true);
+    setExportError('');
+    setSavedPath('');
+    try {
+      const path = await invoke<string | null>('export_worker_candidate_backup_cmd', { conversationId, id });
+      if (path) setSavedPath(path);
+    } catch (error) { setExportError(String(error)); }
+    finally { setExporting(false); }
+  }
+
+  return <details className="rounded border border-border p-2" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer font-medium">{t('chat.acceptedDocuments')}</summary>
+    {open && <div className="mt-2 space-y-2">
+      {loadError ? <p role="alert" className="break-words text-danger">{loadError}</p>
+        : rows === null ? <p role="status">{t('common.loading')}</p>
+        : !rows.length ? <p className="text-text-secondary">{t('chat.noAcceptedDocuments')}</p>
+        : <ul className="max-h-72 space-y-2 overflow-y-auto">{rows.map(candidate => <li key={candidate.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
+          <span className="min-w-0 break-words">{candidate.label || candidate.id}</span>
+          {candidate.hasBackup === true && <Button size="sm" variant="secondary" disabled={exporting} onClick={() => void exportBackup(candidate.id)}>{t('chat.saveOriginalBackup')}</Button>}
+        </li>)}</ul>}
+      {exportError && <p role="alert" className="break-words text-danger">{exportError}</p>}
+      {savedPath && <p role="status" className="break-all select-text">{t('chat.originalBackupSaved', { path: savedPath })}</p>}
+    </div>}
+  </details>;
+}
+
 export function CodeReviewPanel({ conversationId, onInsert }: {conversationId:string;onInsert:(packet:Packet)=>void}) {
   const { t }=useTranslation();
   const modeLabel=(value:string)=>t(value==='branch'?'chat.reviewMode_branch':value==='staged'?'chat.reviewMode_staged':value==='unstaged'?'chat.reviewMode_unstaged':'chat.reviewMode_worktree');
@@ -68,6 +117,7 @@ export function CodeReviewPanel({ conversationId, onInsert }: {conversationId:st
   const status=(finding:Finding,value:string)=>{if(review)void run({action:'disposition',review_id:review.id,revision:review.snapshot.revision,finding_id:finding.id,status:value});};
   return <div data-testid="code-review-panel" className="space-y-4 text-xs">
     <p className="leading-5 text-text-secondary">{t('chat.reviewHelp')}</p>
+    <AcceptedDocumentHistory key={conversationId} conversationId={conversationId}/>
     {error&&<p role="alert" className="break-words text-danger">{error}</p>}
     <div className="flex flex-wrap items-end gap-2">
       <label className="min-w-36 flex-1 space-y-1">{t('chat.reviewComparison')}<NexaSelect aria-label={t('chat.reviewComparison')} className={selectStyle} disabled={busy} value={mode} onChange={event=>setMode(event.target.value)}>{['worktree','staged','unstaged','branch'].map(value=><option key={value} value={value}>{modeLabel(value)}</option>)}</NexaSelect></label>

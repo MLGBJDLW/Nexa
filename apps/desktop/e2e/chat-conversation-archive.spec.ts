@@ -1102,6 +1102,55 @@ test('a projectless workspace error opens provider settings for recovery', async
 });
 
 
+test('review exports original files only for accepted documents in this chat', async ({ page }) => {
+  await page.goto('/chat/conv-active');
+  const input = page.getByTestId('chat-input-textarea');
+  await input.waitFor();
+  await page.evaluate(() => {
+    const calls: { command: string; args: unknown }[] = [];
+    const state = Object.assign(window, { backupCalls: calls }) as typeof window & {
+      __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
+    };
+    const original = state.__TAURI_INTERNALS__.invoke;
+    const accepted = { id: 'a', label: 'Annual report', conversationId: 'conv-active', mode: 'artifact_staging', status: 'accepted', hasBackup: true };
+    state.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === 'list_worker_candidates_cmd') {
+        calls.push({ command, args });
+        return [accepted, { ...accepted, id: 'b', label: 'Created presentation', hasBackup: false },
+          { ...accepted, id: 'c', label: 'Pending report', status: 'ready' },
+          { ...accepted, id: 'd', label: 'Code patch', mode: 'git_worktree' },
+          { ...accepted, id: 'e', label: 'Other chat', conversationId: 'another' }];
+      }
+      if (command === 'export_worker_candidate_backup_cmd') {
+        calls.push({ command, args });
+        return calls.filter(call => call.command === command).length === 1 ? null : 'D:/reports/originals.zip';
+      }
+      if (command === 'code_review_cmd') return (args?.request as { action: string }).action === 'list' ? [] : null;
+      return original(command, args);
+    };
+  });
+  await input.fill('/review');
+  await input.press('Enter');
+  const panel = page.getByTestId('code-review-panel');
+  await expect(panel).toBeVisible();
+  const calls = () => page.evaluate(() => (window as unknown as { backupCalls: unknown[] }).backupCalls);
+  expect(await calls()).toHaveLength(0);
+  await panel.getByText('Accepted document changes', { exact: true }).click();
+  await expect(panel.getByText('Created presentation')).toBeVisible();
+  await expect(panel.getByText(/Pending report|Code patch|Other chat/)).toHaveCount(0);
+  const save = panel.getByRole('button', { name: 'Save original file backup…' });
+  await expect(save).toHaveCount(1);
+  await save.click();
+  await expect(save).toBeEnabled();
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+  await save.click();
+  await expect(panel).toContainText('Backup saved to D:/reports/originals.zip');
+  expect(await calls()).toEqual([
+    { command: 'list_worker_candidates_cmd', args: { conversationId: 'conv-active', projectId: null } },
+    ...Array(2).fill({ command: 'export_worker_candidate_backup_cmd', args: { conversationId: 'conv-active', id: 'a' } }),
+  ]);
+});
+
 test('review preserves drafts, deduplicates selected feedback and keeps old findings stale', async ({ page }, testInfo) => {
   await page.goto('/chat/conv-active'); await page.getByTestId('chat-input-textarea').waitFor();
   await page.evaluate(() => {
