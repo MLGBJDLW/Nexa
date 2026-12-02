@@ -5752,8 +5752,7 @@
         "releaseDate": "2026-12-02",
         "inputModalities": [
           "text",
-          "image",
-          "video"
+          "image"
         ],
         "outputModalities": [
           "text"
@@ -30613,7 +30612,6 @@
         "inputModalities": [
           "text",
           "image",
-          "video",
           "file"
         ],
         "outputModalities": [
@@ -31211,7 +31209,6 @@
         "inputModalities": [
           "text",
           "image",
-          "video",
           "file"
         ],
         "outputModalities": [
