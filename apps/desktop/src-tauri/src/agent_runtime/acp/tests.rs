@@ -646,6 +646,17 @@ fn client_wire(root: &std::path::Path, mode: &str) -> Wire {
 }
 
 #[tokio::test]
+async fn isolated_worker_negotiates_no_host_files_or_terminals() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut wire = client_wire(directory.path(), "sandboxed_worker");
+    wire.worker_tmp = Some(tempfile::tempdir().unwrap());
+    assert!(!wire.allows_host_services());
+    Session::connect(&mut wire, directory.path().to_str().unwrap())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn user_permission_does_not_block_concurrent_filesystem_requests() {
     let directory = tempfile::tempdir().unwrap();
     let (mut request, mut rx, _, _) = super::super::tests::fixture(

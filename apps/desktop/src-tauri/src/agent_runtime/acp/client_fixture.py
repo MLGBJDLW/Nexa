@@ -39,7 +39,9 @@ for line in sys.stdin:
     method = message.get("method")
     if method == "initialize":
         caps = message["params"]["clientCapabilities"]
-        assert caps["terminal"] and caps["fs"]["readTextFile"] and caps["fs"]["writeTextFile"]
+        services = mode != "sandboxed_worker"
+        assert caps["terminal"] == caps["fs"]["readTextFile"] == caps["fs"]["writeTextFile"] == services
+        assert caps["auth"]["terminal"] == services
         reply(message, {"protocolVersion": 1, "agentCapabilities": {"mcpCapabilities": {"http": True, "sse": True}}})
     elif method == "session/new":
         assert pathlib.Path(message["params"]["cwd"]) == root

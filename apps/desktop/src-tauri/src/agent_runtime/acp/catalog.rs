@@ -127,7 +127,7 @@ impl Session {
         servers: &[nexa_core::mcp::McpServer],
         authentication_method: Option<&str>,
     ) -> Result<Self> {
-        let initialized = Self::initialize_with_services(wire, true).await?;
+        let initialized = Self::initialize_with_services(wire, wire.allows_host_services()).await?;
         Self::create_authenticated(wire, cwd, servers, initialized, authentication_method).await?
             .ok_or_else(|| error("The external agent requires authentication. Open its Settings profile and choose a sign-in method."))
     }
@@ -144,7 +144,7 @@ impl Session {
         let initialized = wire.request("initialize", json!({
             "protocolVersion":1,
             "clientInfo":{"name":"nexa","version":env!("CARGO_PKG_VERSION")},
-            "clientCapabilities":{"_meta":{"parameterizedModelPicker":parameterized_models},"fs":{"readTextFile":native_services,"writeTextFile":native_services},"terminal":native_services,"auth":{"terminal":true},"session":{"compaction":{},"notices":{}}}
+            "clientCapabilities":{"_meta":{"parameterizedModelPicker":parameterized_models},"fs":{"readTextFile":native_services,"writeTextFile":native_services},"terminal":native_services,"auth":{"terminal":wire.allows_host_services()},"session":{"compaction":{},"notices":{}}}
         })).await?;
         if initialized["protocolVersion"] != 1 {
             return Err(error(

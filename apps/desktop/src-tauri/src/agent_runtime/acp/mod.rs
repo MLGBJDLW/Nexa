@@ -802,7 +802,7 @@ async fn drive(
                     pending_services.push(Box::pin(async move {
                         (message["id"].clone(), permission.await)
                     }));
-                } else if client::is_service(method) {
+                } else if client::is_service(method) && wire.allows_host_services() {
                     if message["params"]["sessionId"] != session.id {
                         wire.write(json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32602,"message":"ACP client request belongs to a different session"}})).await?;
                         continue;

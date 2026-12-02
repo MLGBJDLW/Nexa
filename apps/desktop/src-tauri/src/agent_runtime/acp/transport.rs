@@ -228,6 +228,10 @@ pub(super) fn command_from_plan(
 }
 
 impl Wire {
+    pub(super) fn allows_host_services(&self) -> bool {
+        self.worker_tmp.is_none()
+    }
+
     pub(super) async fn prepare(
         preset: &ExternalAgentPreset,
         launch: &ExternalAgentLaunch,
