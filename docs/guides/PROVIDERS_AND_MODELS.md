@@ -9,6 +9,15 @@ region and select `glm-5.4`. Both direct connections accept images and inline
 PDF, DOCX and PPTX documents. Existing GLM-5.3 selections remain available.
 [Z.AI migration guide](https://docs.z.ai/guides/overview/migrate-to-glm-new)
 
+For **Alibaba Cloud Model Studio in Beijing**, activate the Zhipu service in
+the Model Studio console, add the Beijing connection, then select
+`ZHIPU/GLM-5.4`. Use the Beijing workspace's API key. Alibaba recommends
+`https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` and
+also supports the existing Beijing DashScope endpoint. This service offers
+multi-image input, streaming tool calls and low, high or max reasoning effort.
+It also lists `ZHIPU/GLM-5.3-FlashX` and `ZHIPU/GLM-5.3-Flash`.
+[Beijing Zhipu activation and API guide](https://help.aliyun.com/zh/model-studio/glm-zhipu)
+
 For a gateway account, select `z-ai/glm-5.4` on **OpenRouter**, **Qiniu AI** or
 **ZenMux**, or `zai/glm-5.4` on **Vercel AI Gateway**. **Baseten** and
 **Friendli Model APIs** use `zai-org/GLM-5.4`. **Verda Inference** uses
@@ -28,11 +37,12 @@ All of these presets use `glm-5.4`. [Tencent Chat API](https://cloud.tencent.com
 To use an Alibaba **Qoder** subscription, add the Qoder agent and select the
 model offered by your signed-in account. Alibaba Cloud Model Studio lists
 models separately for each API workspace and region. Refresh that connection's
-model list to see what the account can call. Enter your workspace's
+model list to see which IDs its regional catalog advertises. The console
+shows whether the workspace has inference permission for each model. Enter your workspace's
 `/compatible-mode/v1` base URL for Beijing, Singapore, Hong Kong, Tokyo or
 Frankfurt, or the regional DashScope endpoint for Virginia. Nexa uses the
 same host and key to read the paginated model list and preserves the returned
-model IDs, including their case. [Qoder launch announcement](https://www.sina.cn/news/detail/5368477856826133.html) · [Model Studio discovery](https://help.aliyun.com/zh/model-studio/list-models)
+model IDs, including their case. [Qoder launch announcement](https://www.sina.cn/news/detail/5368477856826133.html) · [Model Studio discovery](https://help.aliyun.com/zh/model-studio/list-models) · [Workspace inference permissions](https://help.aliyun.com/zh/model-studio/list-model-permissions)
 
 The catalog keeps provider-specific lifecycle and capability evidence. The latest
 update adds Vertex AI and Bedrock connections, Jev 1.14 and the reviewed
