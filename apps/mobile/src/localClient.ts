@@ -19,7 +19,7 @@ export class LocalClient implements RemoteChatClient {
   readonly exportFile = (path: string) => invoke('mobile_files', { action: 'share', relativePath: path });
   readonly approvalModeAvailable = true;
   readonly resumeAvailable = true;
-  readonly paired: PairedRemote = { token: '', device: { id: 'phone', name: 'Phone' }, manifest: { serverId: 'local-phone', endpoints: [], reconnectGraceSeconds: 0, capabilities: ['chat-search-v1', 'chat-archive-search-v1', 'chat-steering-v1', 'chat-schedules-v1', 'chat-tasks-v1', 'chat-refine-v1'] } };
+  readonly paired: PairedRemote = { token: '', device: { id: 'phone', name: 'Phone' }, manifest: { serverId: 'local-phone', endpoints: [], reconnectGraceSeconds: 0, capabilities: ['chat-search-v1', 'chat-archive-search-v1', 'chat-steering-v1', 'chat-schedules-v1', 'chat-tasks-v1', 'chat-refine-v1', 'chat-duplex-v1'] } };
   state: RemoteConnection = { phase: 'connected', endpoint: null };
   private listeners = new Set<(event: RemoteEnvelope) => void>();
   private unlisteners: UnlistenFn[] = [];
@@ -59,7 +59,8 @@ export class LocalClient implements RemoteChatClient {
       case 'chat.restore': return local('restore', { conversationId: params.conversationId });
       case 'chat.deleteArchived': return local('deleteArchived', { conversationId: params.conversationId });
       case 'chat.delete': return local('delete', { conversationId: params.conversationId });
-      case 'chat.create': return local('create', { connectionId:params.connectionId, modelSelection:params.modelSelection });
+      case 'chat.create': return local('create', { connectionId:params.connectionId, modelSelection:params.modelSelection, forDuplex:params.forDuplex });
+      case 'chat.discardEmpty': return local('discardEmpty', {conversationId:params.conversationId});
       case 'chat.read':
         return local('messages',{conversationId:params.conversationId,beforeOrder:params.beforeOrder});
       case 'files.preview': return invoke('mobile_files', {action:'preview',relativePath:params.path,verifyContentHash:params.verifyContentHash,startLine:params.startLine,focusSlide:params.focusSlide});
@@ -70,6 +71,10 @@ export class LocalClient implements RemoteChatClient {
         return local('start',{conversationId:params.conversationId,message:params.message,requestId:params.idempotencyKey,options:params});
       case 'chat.stop': return local('stop', {conversationId:params.conversationId});
       case 'chat.steer': return local('steer', params);
+      case 'chat.canContinue': {
+        const state = await local<{checkpoint?: {id: string}; run: Run | null}>('currentRun', {conversationId: params.conversationId});
+        return !!state.checkpoint && state.run?.id === params.runId;
+      }
       case 'chat.continue': {
         const state = await local<{ checkpoint?: { id:string }; run:Run | null }>('currentRun',{conversationId:params.conversationId});
         if (!state.checkpoint) throw new Error('There is no paused task to resume.');

@@ -141,7 +141,7 @@ pub struct LocalRuntime {
     pub(crate) arm_lock: Mutex<()>,
     pub db: Database,
     pub db_executor: DatabaseExecutor,
-    workspace: Workspace,
+    pub(crate) workspace: Workspace,
     skills: ManageSkillTool,
     outboxes: AgentRunEventOutboxes,
     // Admission and foreground-service transitions are serialized. Execution is per conversation.
@@ -954,13 +954,15 @@ impl LocalRuntime {
     pub fn create(
         &self,
         connection: &nexa_core::connection_sync::SharedModelConnection,
+        duplex_owner: Option<&str>,
     ) -> Result<Value, String> {
         serde_json::to_value(
             self.db
-                .create_routed_conversation(
+                .create_remote_routed_conversation(
                     &connection.provider,
                     &connection.id,
                     &TurnModelSelection::from(connection),
+                    duplex_owner,
                 )
                 .map_err(err)?,
         )
