@@ -469,7 +469,7 @@ fn finish(
     }
 }
 
-async fn snapshot_tree(root: &Path, index: &Path) -> Result<String, CoreError> {
+pub(crate) async fn snapshot_tree(root: &Path, index: &Path) -> Result<String, CoreError> {
     git(root, &["read-tree", "HEAD"], Some(index)).await?;
     git(root, &["add", "--all", "--", "."], Some(index)).await?;
     String::from_utf8(git(root, &["write-tree"], Some(index)).await?)

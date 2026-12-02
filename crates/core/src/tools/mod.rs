@@ -634,6 +634,9 @@ pub(crate) fn file_access_policy_for_context(
     context: &ToolExecutionContext<'_>,
 ) -> Result<FileAccessPolicy, CoreError> {
     let mut policy = file_access_policy(context.db, context.source_scope)?;
+    if context.tool_registry.is_some_and(|registry| registry.worker_workspace) {
+        policy.allow_unregistered_absolute_paths = false;
+    }
     if let Some(workspace) = context.workspace {
         policy.sources = workspace
             .roots
@@ -919,6 +922,7 @@ pub struct ToolRegistry {
     web_account_keys: Option<Arc<dyn crate::web_search::providers::deepseek::AccountKeys>>,
     file_change_owner: Option<crate::turn_file_changes::FileChangeOwner>,
     workspace: Option<crate::workspace::Workspace>,
+    worker_workspace: bool,
     workspace_rules: Arc<crate::workspace_rules::WorkspaceRuleState>,
 }
 
@@ -948,6 +952,14 @@ impl ToolRegistry {
 
     pub fn with_workspace(mut self, workspace: Option<crate::workspace::Workspace>) -> Self {
         self.workspace = workspace;
+        self
+    }
+
+    /// The controller owns the file boundary even when the user's usual shell
+    /// access is open. Re-filtering a worker must preserve that boundary.
+    pub fn with_worker_workspace(mut self, workspace: crate::workspace::Workspace) -> Self {
+        self.worker_workspace = true;
+        self.workspace = Some(workspace);
         self
     }
 
@@ -1082,6 +1094,7 @@ impl ToolRegistry {
         let mut registry = ToolRegistry {
             file_change_owner: self.file_change_owner.clone(),
             workspace: self.workspace.clone(),
+            worker_workspace: self.worker_workspace,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
             ..ToolRegistry::new()
@@ -1133,6 +1146,7 @@ impl ToolRegistry {
         let mut registry = ToolRegistry {
             file_change_owner: self.file_change_owner.clone(),
             workspace: self.workspace.clone(),
+            worker_workspace: self.worker_workspace,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
             ..ToolRegistry::new()
@@ -1157,6 +1171,7 @@ impl ToolRegistry {
         let mut registry = ToolRegistry {
             file_change_owner: self.file_change_owner.clone(),
             workspace: self.workspace.clone(),
+            worker_workspace: self.worker_workspace,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
             ..ToolRegistry::new()
@@ -1394,11 +1409,22 @@ impl ToolRegistry {
             Err(result) => return Ok(result),
         };
         let tool = prepared.tool;
-        let parsed_arguments = prepared.arguments;
-        let arguments = parsed_arguments.to_string();
+        let mut parsed_arguments = prepared.arguments;
         let name = tool.name();
+        if self.worker_workspace && !crate::workspace::worker::allowed_invocation(name, &parsed_arguments) {
+            return Err(CoreError::InvalidInput(format!("Tool {name} is outside the delegated checkout")));
+        }
+        if self.worker_workspace && name == "run_shell" {
+            let root = self.workspace.as_ref().and_then(crate::workspace::Workspace::cwd)
+                .ok_or_else(|| CoreError::InvalidInput("Delegated shell has no workspace".into()))?;
+            if parsed_arguments["program"].as_str().is_none() || parsed_arguments.get("command").is_some() {
+                return Err(CoreError::InvalidInput("Use a program and argument array for isolated checks".into()));
+            }
+            parsed_arguments["_nexaIsolationSandbox"] = serde_json::json!({"worktreeRoot":root});
+        }
+        let arguments = parsed_arguments.to_string();
         let call_id = ctx.call_id;
-        let workspace = ctx.workspace.or(self.workspace.as_ref());
+        let workspace = if self.worker_workspace { self.workspace.as_ref() } else { ctx.workspace.or(self.workspace.as_ref()) };
         let rule_targets = crate::workspace_rules::invocation_targets(&parsed_arguments);
         let rules = if let Some(workspace) = workspace.filter(|_| {
             name != "workspace_rules"
@@ -1442,7 +1468,7 @@ impl ToolRegistry {
         let file_changes = crate::turn_file_changes::FileChangeScope::from_context(&scope_context);
         let result = tool
             .execute(ToolExecutionContext {
-                workspace: ctx.workspace.or(self.workspace.as_ref()),
+                workspace,
                 file_change_owner: ctx
                     .file_change_owner
                     .clone()
@@ -1454,7 +1480,7 @@ impl ToolRegistry {
                 conversation_id: ctx.conversation_id,
                 turn_id: ctx.turn_id,
                 execution_id: ctx.execution_id,
-                tool_registry: ctx.tool_registry.or(Some(self)),
+                tool_registry: if self.worker_workspace { Some(self) } else { ctx.tool_registry.or(Some(self)) },
                 cancel_token: ctx.cancel_token,
                 activity_runtime: ctx.activity_runtime,
                 event_tx: ctx.event_tx,

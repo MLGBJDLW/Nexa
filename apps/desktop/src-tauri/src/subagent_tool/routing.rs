@@ -4,6 +4,10 @@ use super::*;
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub(super) struct SubagentRouteArgs {
     #[serde(default)]
+    pub(super) isolation: nexa_core::workspace::worker::WorkerIsolationMode,
+    #[serde(default)]
+    pub(super) staged_files: Vec<String>,
+    #[serde(default)]
     pub(super) agent_config_id: Option<String>,
     #[serde(default)]
     pub(super) provider: Option<String>,

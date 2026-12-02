@@ -1,0 +1,418 @@
+//! A private checkout for a delegated writer. Only its reviewed patch crosses
+//! back into the conversation workspace. Git metadata stays outside the folder
+//! exposed to tools, including for a document staged from a non-Git folder.
+use super::Workspace;
+use crate::chat_worktrees::{git, git_text, snapshot_tree};
+use crate::{db::Database, error::CoreError};
+use serde::{Deserialize, Serialize};
+use std::path::{Component, Path, PathBuf};
+use tempfile::TempDir;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerIsolationMode {
+    #[default]
+    Inherit,
+    GitWorktree,
+    ArtifactStaging,
+}
+
+pub fn supports_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file"
+            | "read_files"
+            | "list_dir"
+            | "search_files"
+            | "glob_files"
+            | "create_file"
+            | "edit_file"
+            | "workspace_rules"
+            | "office_artifact"
+            | "run_shell"
+    )
+}
+
+pub(crate) fn allowed_invocation(name: &str, arguments: &serde_json::Value) -> bool {
+    supports_tool(name)
+        && (name != "office_artifact"
+            || matches!(
+                arguments["action"].as_str(),
+                Some("capabilities" | "inspect" | "assess" | "execute" | "decide")
+            ))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerCandidate {
+    pub id: String,
+    pub conversation_id: String,
+    pub label: String,
+    pub mode: WorkerIsolationMode,
+    pub summary: String,
+    pub status: String,
+    source: PathBuf,
+}
+
+fn invalid(text: impl Into<String>) -> CoreError {
+    CoreError::InvalidInput(text.into())
+}
+
+fn storage(db: &Database, conversation: &str) -> Result<PathBuf, CoreError> {
+    let base = db
+        .db_path()
+        .and_then(Path::parent)
+        .ok_or_else(|| invalid("Worker candidates require a saved database"))?;
+    Ok(base
+        .join("worker-candidates")
+        .join(blake3::hash(conversation.as_bytes()).to_hex().as_str()))
+}
+
+fn single_root(workspace: &Workspace) -> Result<PathBuf, CoreError> {
+    let [root] = workspace.roots.as_slice() else {
+        return Err(invalid(
+            "Select one workspace folder for the delegated writer",
+        ));
+    };
+    Ok(std::fs::canonicalize(root)?)
+}
+
+fn path_arg(path: &Path) -> Result<&str, CoreError> {
+    path.to_str()
+        .ok_or_else(|| invalid("Git requires a UTF-8 workspace path"))
+}
+
+fn relative(path: &str) -> Result<&Path, CoreError> {
+    let path = Path::new(path);
+    if path.as_os_str().is_empty()
+        || !path.components().all(
+            |part| matches!(part, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")),
+        )
+    {
+        return Err(invalid("Stage files using relative workspace paths"));
+    }
+    Ok(path)
+}
+
+pub struct WorkerIsolationLease {
+    mode: WorkerIsolationMode,
+    source: PathBuf,
+    admin: TempDir,
+    work: TempDir,
+    baseline: String,
+}
+
+impl WorkerIsolationLease {
+    pub async fn prepare(
+        mode: WorkerIsolationMode,
+        workspace: &Workspace,
+        files: &[String],
+    ) -> Result<Self, CoreError> {
+        let source = single_root(workspace)?;
+        let admin = tempfile::tempdir()?;
+        let sandbox_root = std::env::temp_dir().join("nexa-code-ultra");
+        std::fs::create_dir_all(&sandbox_root)?;
+        let work = tempfile::Builder::new()
+            .prefix("worker-")
+            .tempdir_in(&sandbox_root)?;
+        let mut lease = Self {
+            mode,
+            source,
+            admin,
+            work,
+            baseline: String::new(),
+        };
+        let repo = lease.admin.path().join("repo");
+        match mode {
+            WorkerIsolationMode::Inherit => {
+                return Err(invalid("Inherited workers do not allocate a checkout"))
+            }
+            WorkerIsolationMode::GitWorktree => {
+                let root = git_text(&lease.source, &["rev-parse", "--show-toplevel"]).await?;
+                if std::fs::canonicalize(root)? != lease.source {
+                    return Err(invalid(
+                        "Select the Git repository root as the worker workspace",
+                    ));
+                }
+                // Take the working tree (including uncommitted edits) without
+                // modifying the user's real index or any branch.
+                lease.baseline =
+                    snapshot_tree(&lease.source, &lease.admin.path().join("snapshot-index"))
+                        .await?;
+                git(
+                    &lease.source,
+                    &[
+                        "clone",
+                        "--bare",
+                        "--shared",
+                        "--no-tags",
+                        "--",
+                        ".",
+                        path_arg(&repo)?,
+                    ],
+                    None,
+                )
+                .await?;
+                lease
+                    .command(&["read-tree", "--reset", "-u", &lease.baseline])
+                    .await?;
+            }
+            WorkerIsolationMode::ArtifactStaging => {
+                git(
+                    lease.admin.path(),
+                    &["init", "--bare", path_arg(&repo)?],
+                    None,
+                )
+                .await?;
+                for file in files {
+                    let file = relative(file)?;
+                    let input = tokio::fs::canonicalize(lease.source.join(file)).await?;
+                    if !input.starts_with(&lease.source)
+                        || !tokio::fs::metadata(&input).await?.is_file()
+                    {
+                        return Err(invalid(
+                            "Staged input must be a file in the selected workspace",
+                        ));
+                    }
+                    let target = lease.work.path().join(file);
+                    tokio::fs::create_dir_all(target.parent().unwrap()).await?;
+                    tokio::fs::copy(input, target).await?;
+                }
+                lease
+                    .command(&["add", "--force", "--all", "--", "."])
+                    .await?;
+                lease.baseline = lease.command(&["write-tree"]).await?;
+            }
+        }
+        Ok(lease)
+    }
+
+    async fn command(&self, args: &[&str]) -> Result<String, CoreError> {
+        let repo = self.admin.path().join("repo");
+        let mut command = vec![
+            "--git-dir",
+            path_arg(&repo)?,
+            "--work-tree",
+            path_arg(self.work.path())?,
+        ];
+        command.extend_from_slice(args);
+        git_text(self.work.path(), &command).await
+    }
+
+    pub fn workspace(&self) -> Result<Workspace, CoreError> {
+        Workspace::validate(&[path_arg(self.work.path())?.into()])
+    }
+
+    pub async fn finish(
+        &self,
+        db: &Database,
+        conversation: &str,
+        label: &str,
+    ) -> Result<Option<WorkerCandidate>, CoreError> {
+        let base = storage(db, conversation)?;
+        tokio::fs::create_dir_all(&base).await?;
+        let preparing = tempfile::Builder::new()
+            .prefix(".preparing-")
+            .tempdir_in(&base)?;
+        let patch = preparing.path().join("candidate.patch");
+        self.command(&["add", "--all", "--", "."]).await?;
+        self.command(&["diff", "--cached", "--check", &self.baseline, "--"])
+            .await?;
+        let summary = self
+            .command(&["diff", "--cached", "--stat", &self.baseline, "--"])
+            .await?;
+        if summary.is_empty() {
+            return Ok(None);
+        }
+        self.command(&[
+            "diff",
+            "--cached",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--full-index",
+            "--binary",
+            &format!("--output={}", path_arg(&patch)?),
+            &self.baseline,
+            "--",
+        ])
+        .await?;
+        let record = WorkerCandidate {
+            id: uuid::Uuid::new_v4().to_string(),
+            conversation_id: conversation.into(),
+            label: label.into(),
+            mode: self.mode,
+            summary,
+            status: "ready".into(),
+            source: self.source.clone(),
+        };
+        tokio::fs::write(
+            preparing.path().join("record.json"),
+            serde_json::to_vec(&record)?,
+        )
+        .await?;
+        tokio::fs::rename(preparing.path(), base.join(&record.id)).await?;
+        Ok(Some(record))
+    }
+}
+
+pub fn list(db: &Database, conversation: Option<&str>) -> Result<Vec<WorkerCandidate>, CoreError> {
+    let dir = storage(db, conversation.unwrap_or_default())?;
+    if let Some(id) = conversation {
+        db.get_conversation(id)?;
+        return list_dir(&dir, Some(id));
+    }
+    let mut records = Vec::new();
+    let entries = match std::fs::read_dir(dir.parent().unwrap()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(records),
+        result => result?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            let candidates = list_dir(&entry.path(), None)?;
+            if let Some(first) = candidates.first() {
+                if storage(db, &first.conversation_id)? == entry.path()
+                    && db.get_conversation(&first.conversation_id).is_ok()
+                {
+                    records.extend(
+                        candidates
+                            .into_iter()
+                            .filter(|c| matches!(c.status.as_str(), "ready" | "applying")),
+                    );
+                }
+            }
+        }
+    }
+    Ok(records)
+}
+
+fn list_dir(base: &Path, conversation: Option<&str>) -> Result<Vec<WorkerCandidate>, CoreError> {
+    let entries = match std::fs::read_dir(base) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        result => result?,
+    };
+    let mut records = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir()
+            || uuid::Uuid::parse_str(&entry.file_name().to_string_lossy()).is_err()
+        {
+            continue;
+        }
+        let record: WorkerCandidate =
+            serde_json::from_slice(&std::fs::read(entry.path().join("record.json"))?)?;
+        if entry.file_name() == record.id.as_str()
+            && conversation.is_none_or(|id| id == record.conversation_id)
+        {
+            records.push(record);
+        }
+    }
+    records.sort_by(|a, b| a.label.cmp(&b.label).then_with(|| a.id.cmp(&b.id)));
+    Ok(records)
+}
+
+pub async fn decide(
+    db: &Database,
+    conversation: &str,
+    id: uuid::Uuid,
+    accept: bool,
+) -> Result<(), CoreError> {
+    static DECISIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _decision = DECISIONS.lock().await;
+    let _guard = crate::chat_worktrees::activity(db, conversation)?;
+    let dir = storage(db, conversation)?.join(id.to_string());
+    let record_path = dir.join("record.json");
+    let mut record: WorkerCandidate =
+        serde_json::from_slice(&tokio::fs::read(&record_path).await?)?;
+    if record.id != id.to_string() || record.conversation_id != conversation {
+        return Err(invalid("Candidate ownership changed"));
+    }
+    if record.status == "accepted" && accept {
+        return Ok(());
+    }
+    if accept {
+        let workspace = db
+            .conversation_workspace(conversation)?
+            .ok_or_else(|| invalid("The conversation workspace is unavailable"))?;
+        if single_root(&workspace)? != record.source {
+            return Err(invalid("The workspace changed since the worker started"));
+        }
+        let meta = tempfile::tempdir()?;
+        git(meta.path(), &["init", "--bare", "."], None).await?;
+        let patch = dir.join("candidate.patch");
+        let apply = |extra: &'static [&'static str]| {
+            let meta = meta.path();
+            let root = record.source.as_path();
+            let patch = patch.as_path();
+            async move {
+                let mut args = vec![
+                    "--git-dir",
+                    path_arg(meta)?,
+                    "--work-tree",
+                    path_arg(root)?,
+                    "apply",
+                    "--binary",
+                    "--whitespace=nowarn",
+                ];
+                args.extend_from_slice(extra);
+                args.extend(["--", path_arg(patch)?]);
+                git(root, &args, None).await.map(|_| ())
+            }
+        };
+        let already_applied =
+            record.status == "applying" && apply(&["--check", "--reverse"]).await.is_ok();
+        if !already_applied {
+            if !matches!(record.status.as_str(), "ready" | "applying") {
+                return Err(invalid("Candidate has already been decided"));
+            }
+            apply(&["--check"]).await?;
+            record.status = "applying".into();
+            save_decision(&record_path, &record)?;
+            apply(&[]).await?;
+        }
+        record.status = "accepted".into();
+        return save_decision(&record_path, &record);
+    }
+    if record.status != "ready" {
+        return Err(invalid("Candidate has already been decided"));
+    }
+    record.status = "discarded".into();
+    save_decision(&record_path, &record)?;
+    tokio::fs::remove_file(dir.join("candidate.patch")).await?;
+    Ok(())
+}
+
+fn save_decision(path: &Path, record: &WorkerCandidate) -> Result<(), CoreError> {
+    let file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    serde_json::to_writer(file.as_file(), record)?;
+    file.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct CandidateDiff {
+    pub text: String,
+    pub truncated: bool,
+}
+
+pub fn preview(
+    db: &Database,
+    conversation: &str,
+    id: uuid::Uuid,
+) -> Result<CandidateDiff, CoreError> {
+    use std::io::Read;
+    db.get_conversation(conversation)?;
+    let dir = storage(db, conversation)?.join(id.to_string());
+    let file = std::fs::File::open(dir.join("candidate.patch"))?;
+    // Bound only the displayed text. The complete binary patch is retained
+    // for application and recovery regardless of preview length.
+    const PREVIEW: usize = 64 * 1024;
+    let mut bytes = Vec::new();
+    file.take(PREVIEW as u64 + 1).read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > PREVIEW;
+    bytes.truncate(PREVIEW);
+    Ok(CandidateDiff {
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+        truncated,
+    })
+}

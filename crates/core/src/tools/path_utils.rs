@@ -110,6 +110,11 @@ fn canonicalize_with_optional_missing(path: &Path, allow_missing: bool) -> Resul
             return Ok(rebuilt);
         }
 
+        // A dangling link is an existing directory entry with an unresolved
+        // destination. Treating it as a missing suffix could escape the root.
+        if std::fs::symlink_metadata(&ancestor).is_ok() {
+            return Err(format!("Cannot resolve path '{}'.", ancestor.display()));
+        }
         let file_name = ancestor
             .file_name()
             .ok_or_else(|| format!("Invalid path '{}'.", path.display()))?;

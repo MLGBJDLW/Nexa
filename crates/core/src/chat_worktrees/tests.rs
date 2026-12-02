@@ -40,6 +40,60 @@ async fn fixture() -> (tempfile::TempDir, Database, String, String, PathBuf) {
 }
 
 #[tokio::test]
+async fn worker_candidates_isolate_dirty_code_and_binary_documents_until_accepted() {
+    use crate::workspace::worker::{decide, list, WorkerIsolationLease, WorkerIsolationMode};
+    for mode in [
+        WorkerIsolationMode::GitWorktree,
+        WorkerIsolationMode::ArtifactStaging,
+    ] {
+        let (_dir, db, conversation, _, root) = fixture().await;
+        if mode == WorkerIsolationMode::ArtifactStaging {
+            // Exercise the ordinary-folder path without any Git ancestor.
+            std::fs::rename(root.join(".git"), _dir.path().join("original-git")).unwrap();
+        }
+        let target = root.join("review.bin");
+        std::fs::write(&target, b"uncommitted\0bytes").unwrap();
+        let workspace = db.conversation_workspace(&conversation).unwrap().unwrap();
+        let files = vec!["review.bin".into()];
+        let (a, b) = tokio::join!(
+            WorkerIsolationLease::prepare(mode, &workspace, &files),
+            WorkerIsolationLease::prepare(mode, &workspace, &files)
+        );
+        let (a, b) = (a.unwrap(), b.unwrap());
+        for (lease, replacement) in [(&a, b"one\0"), (&b, b"two\0")] {
+            let path = PathBuf::from(lease.workspace().unwrap().cwd().unwrap()).join("review.bin");
+            assert_eq!(std::fs::read(&path).unwrap(), b"uncommitted\0bytes");
+            std::fs::write(&path, replacement).unwrap();
+        }
+        let first = a
+            .finish(&db, &conversation, "first")
+            .await
+            .unwrap()
+            .unwrap();
+        let second = b
+            .finish(&db, &conversation, "second")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"uncommitted\0bytes");
+        assert_eq!(list(&db, Some(&conversation)).unwrap().len(), 2);
+        let first_id = uuid::Uuid::parse_str(&first.id).unwrap();
+        decide(&db, &conversation, first_id, true).await.unwrap();
+        decide(&db, &conversation, first_id, true).await.unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"one\0");
+        assert!(decide(
+            &db,
+            &conversation,
+            uuid::Uuid::parse_str(&second.id).unwrap(),
+            true
+        )
+        .await
+        .is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"one\0");
+    }
+}
+
+#[tokio::test]
 async fn two_chats_survive_restart_and_archive_preserves_working_and_staged_versions() {
     let (_dir, db, first, second, source) = fixture().await;
     // The source is deliberately dirty: creation starts at the selected commit.

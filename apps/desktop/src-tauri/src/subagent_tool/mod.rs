@@ -847,6 +847,8 @@ struct SubagentSessionSnapshot {
 #[serde(rename_all = "camelCase")]
 struct SubagentRunArtifact {
     #[serde(skip_serializing_if = "Option::is_none")]
+    candidate: Option<nexa_core::workspace::worker::WorkerCandidate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     runtime_identity: Option<SubagentRuntimeIdentity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recovery_required: Option<nexa_core::error::AgentRecoveryRequirement>,
@@ -929,6 +931,7 @@ fn subtask_input_payload(
         "role": &args.role,
         "modelPolicy": &args.model_policy,
         "requestedRoute": &args.route,
+        "isolation": args.route.isolation,
         "context": &args.context,
         "expectedOutput": &args.expected_output,
         "acceptanceCriteria": &args.acceptance_criteria,

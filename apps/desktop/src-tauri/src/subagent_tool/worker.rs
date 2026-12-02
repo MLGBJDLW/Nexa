@@ -234,6 +234,36 @@ pub(super) async fn run_subagent_once(
         source_scope_applied,
         ..
     } = prepared;
+    use nexa_core::workspace::worker::{WorkerIsolationLease, WorkerIsolationMode};
+    let lease = if args.route.isolation == WorkerIsolationMode::Inherit {
+        None
+    } else {
+        let workspace = tools.workspace().ok_or_else(|| {
+            CoreError::InvalidInput(
+                "Select a project workspace before launching an isolated worker".into(),
+            )
+        })?;
+        if runtime.parent_conversation_id.is_none() {
+            return Err(CoreError::InvalidInput(
+                "An isolated worker requires a parent conversation".into(),
+            ));
+        }
+        Some(
+            WorkerIsolationLease::prepare(
+                args.route.isolation,
+                workspace,
+                &args.route.staged_files,
+            )
+            .await?,
+        )
+    };
+    let (tools, request_text) = if let Some(lease) = &lease {
+        let workspace = lease.workspace()?;
+        let request_text = format!("{request_text}\n\nWork inside your private checkout at {}. Use workspace-relative paths. The host will retain your changes as a candidate for review.", workspace.cwd().unwrap_or_default());
+        (tools.with_worker_workspace(workspace), request_text)
+    } else {
+        (tools, request_text)
+    };
     let verification_workspace = tools.workspace().cloned();
     let parent_turn = parent_task_run_id
         .as_deref()
@@ -296,9 +326,25 @@ pub(super) async fn run_subagent_once(
     } else {
         None
     };
+    let candidate = match lease {
+        Some(lease)
+            if final_message.is_ok()
+                && capture.finish_reason.as_deref() != Some("max_iterations") =>
+        {
+            lease
+                .finish(
+                    &db,
+                    runtime.parent_conversation_id.as_deref().unwrap(),
+                    args.name.as_deref().unwrap_or(&call_label),
+                )
+                .await?
+        }
+        _ => None,
+    };
     let run = settle_subagent_artifact(
         &runtime,
         SubagentSettlementInput {
+            candidate,
             verification_source: source_before
                 .filter(|before| !before.pending && source_after.as_ref() == Some(before)),
             worker_id,
@@ -517,6 +563,7 @@ pub(super) fn failed_subagent_run_artifact(
     error: &CoreError,
 ) -> SubagentRunArtifact {
     SubagentRunArtifact {
+        candidate: None,
         runtime_identity: None,
         recovery_required: error.recovery_requirement(),
         verification_source: None,

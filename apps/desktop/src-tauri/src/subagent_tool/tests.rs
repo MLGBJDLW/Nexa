@@ -133,6 +133,7 @@ async fn tool_budget_handoff_retains_observed_route_and_is_not_success() {
     let run = settle_subagent_artifact(
         &runtime,
         SubagentSettlementInput {
+            candidate: None,
             verification_source: None,
             worker_id: None,
             call_label: "budget".into(),
@@ -233,6 +234,7 @@ async fn interrupted_worker_handoff_uses_latest_receipts_without_claiming_task_c
     let run = settle_subagent_artifact(
         &runtime,
         SubagentSettlementInput {
+            candidate: None,
             verification_source: None,
             worker_id: None,
             call_label: "partial".into(),

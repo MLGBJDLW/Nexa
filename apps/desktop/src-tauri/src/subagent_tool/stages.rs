@@ -396,6 +396,9 @@ pub(super) async fn prepare_subagent_worker(
     // workers have a parent approval proxy and a surface capability lease.
     // `conversation_id=None` must never become a shared tenant key.
     effective_allowed_tools.retain(|name| !is_interactive_surface_tool(name));
+    if args.route.isolation != nexa_core::workspace::worker::WorkerIsolationMode::Inherit {
+        effective_allowed_tools.retain(|name| nexa_core::workspace::worker::supports_tool(name));
+    }
     let effective_source_scope =
         resolve_source_scope(&inherited_source_scope, args.source_ids.as_deref());
     let mut preflight = validate_subagent_preflight(
@@ -734,6 +737,7 @@ pub(super) async fn admit_subagent_worker(
 }
 
 pub(super) struct SubagentSettlementInput {
+    pub(super) candidate: Option<nexa_core::workspace::worker::WorkerCandidate>,
     pub(super) verification_source:
         Option<nexa_core::workflow_verification::VerificationSourceState>,
     pub(super) worker_id: Option<String>,
@@ -1084,6 +1088,7 @@ pub(super) fn settle_subagent_artifact(
     };
     let args = input.args;
     let run = SubagentRunArtifact {
+        candidate: input.candidate,
         runtime_identity: capture.runtime_identity,
         recovery_required,
         verification_source: if failure_status.is_none() {
