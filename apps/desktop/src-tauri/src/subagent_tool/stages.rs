@@ -642,7 +642,8 @@ pub(super) async fn prepare_subagent_worker(
         context_snapshot_artifact,
         effective_model_budgets,
         subtask_input,
-        source_scope_applied: !inherited_source_scope.is_empty()
+        source_scope_applied: !inherit
+            || !inherited_source_scope.is_empty()
             || args
                 .source_ids
                 .as_deref()
