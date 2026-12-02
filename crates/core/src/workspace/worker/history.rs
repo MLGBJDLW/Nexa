@@ -153,7 +153,13 @@ pub(super) async fn prepare(
         serde_json::to_writer(&mut journal, &entries)?;
         journal.flush()?;
         journal.sync_all()?;
-        fs::rename(stage.path(), destination)?;
+        drop(journal);
+        fs::rename(stage.path(), destination).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("Could not publish the document recovery journal: {error}"),
+            )
+        })?;
         Ok(())
     })
     .await
