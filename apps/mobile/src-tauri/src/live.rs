@@ -1,5 +1,6 @@
 //! Android owns its capture sessions and resolves credentials only inside the native host.
 use super::{connections, RuntimeSlot};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use nexa_core::{
     connection_sync::SharedModelConnection,
     conversation::TurnModelSelection,
@@ -209,18 +210,15 @@ async fn start(
 #[tauri::command]
 pub(crate) fn mobile_live_audio(
     manager: State<'_, LiveSessionManager>,
-    request: tauri::ipc::Request<'_>,
+    session_id: String,
+    pcm: String,
 ) -> Result<(), String> {
-    let id = request
-        .headers()
-        .get("x-nexa-live-session")
-        .and_then(|value| value.to_str().ok())
-        .ok_or("Missing Live session header")?;
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err("Expected raw Live PCM".into());
-    };
-    validate_pcm(bytes)?;
-    manager.audio(OWNER, id, bytes.clone())
+    // Android WebView uses Tauri's JSON postMessage transport for command bodies.
+    if pcm.len() > MAX_AUDIO_BYTES.div_ceil(3) * 4 {
+        return Err("Live audio packet exceeds the PCM limit".into());
+    }
+    let bytes = B64.decode(pcm).map_err(|_| "Invalid Base64 Live PCM")?;
+    manager.audio(OWNER, &session_id, bytes)
 }
 
 #[tauri::command]

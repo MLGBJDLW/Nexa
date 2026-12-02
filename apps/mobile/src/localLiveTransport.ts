@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { LiveEvent, LiveTransport } from '../../desktop/src/features/live/liveTransport';
+import { encodeLiveAudio, type LiveEvent, type LiveTransport } from '../../desktop/src/features/live/liveTransport';
 import type { LocalClient } from './localClient';
 
 const live = <T,>(action: string, input: unknown = {}) => invoke<T>('mobile_live', {action, input});
@@ -15,7 +15,7 @@ export function localLiveTransport(client: LocalClient): LiveTransport {
     start: request => live('start', request),
     snapshot: sessionId => live('snapshot', {sessionId}),
     frame: (sessionId, mimeType, data) => live('frame', {sessionId, mimeType, data}),
-    audio: (sessionId, data) => invoke('mobile_live_audio', data, {headers: {'x-nexa-live-session': sessionId}}),
+    audio: (sessionId, data) => invoke('mobile_live_audio', {sessionId, pcm: encodeLiveAudio(data)}),
     truncatePlayback: (sessionId, position) => live('truncate', {sessionId, ...position}),
     resolveDelegation: (sessionId, id, result) => live('resolveDelegation', {sessionId, id, result}),
     stop: sessionId => live('stop', {sessionId}),

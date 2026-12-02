@@ -58,7 +58,13 @@ export async function renderMobileDuplex() {
   }
   const localMethods:Record<string,string> = { connections:'connections.list',list:'chat.list',messages:'chat.read',events:'chat.resume',currentRun:'currentRun',start:'chat.start',stop:'chat.stop' };
   mockIPC(async (command, raw) => {
-    if (command === 'mobile_live_audio') {audio++;return null;}
+    if (command === 'mobile_live_audio') {
+      const packet = JSON.parse(JSON.stringify(raw)) as {sessionId?:string;pcm?:string};
+      if (!packet.sessionId || typeof packet.pcm !== 'string' || !atob(packet.pcm).length) {
+        throw new Error('Android postMessage requires a JSON PCM packet');
+      }
+      audio++;return null;
+    }
     const {action,input,method,params} = raw as {action:string;input:Record<string,unknown>;method:string;params:Record<string,unknown>};
     if (command === 'mobile_remote') {
       if (action === 'audio') {audio++;return null;}
