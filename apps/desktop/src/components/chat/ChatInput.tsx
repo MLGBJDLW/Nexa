@@ -1797,9 +1797,9 @@ export function ChatInput({
   ) : null;
 
   const hasDraft = Boolean(value.trim() || attachments.length || activeSlashCommand);
-  const stopAction = isStreaming && !hasDraft;
+  const stopAction = isStreaming && (!hasDraft || attachments.length > 0);
   const resumeAction = !hasDraft && !isStreaming && !!onResume;
-  const callAction = duplexAvailable && !hasDraft && !isStreaming && !onResume;
+  const callAction = duplexAvailable && (duplexActive || !sendLocked) && !hasDraft && !isStreaming && !onResume;
   const agentMode = {executionMode: effectivePlanModeEnabled ? 'plan' as const : 'normal' as const,
     powerMode: nativeAgent ? 'standard' as const : powerMode,
     collaborationMode: agentRuntime === 'api' ? collaborationMode : 'direct' as const};

@@ -378,7 +378,7 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
     return () => { current = false; };
   }, [client, conversationId, runStatus, timelineRunId]);
   const resumeAction = !hasDraft && !running && runStatus === 'paused' && !!verifiedPause && verifiedPause === timelineRunId;
-  const stopAction = running && !hasDraft;
+  const stopAction = running && !submittingSteer;
   const duplexEnabled = !!liveTransport && !archivePreview && client.paired.manifest.capabilities?.includes('chat-duplex-v1');
   const callAction = duplexEnabled && !hasDraft && !running && !resumeAction;
   const dictationControls = useRef<DictationControls>(null);
