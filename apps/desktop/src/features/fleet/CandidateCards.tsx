@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useRef, useState } from 'react';
 import { Link, useInRouterContext } from 'react-router';
 import { Check, ChevronDown, FileDiff, FileText, GitBranch, Trophy, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
@@ -26,14 +26,22 @@ function CandidateCard({ candidate, client, onDecision }: { candidate: WorkerCan
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [diff, setDiff] = useState<Awaited<ReturnType<CandidateClient['diff']>>>();
   const [error, setError] = useState('');
+  const diffRequest = useRef(0);
   const toggleDiff = async () => {
+    const request = ++diffRequest.current;
     setOpen(!open);
-    if (open || diff || loadingDiff) return;
-    setLoadingDiff(true);
+    setLoadingDiff(!open);
+    setDiff(undefined);
     setError('');
-    try { setDiff(await client.diff(candidate)); }
-    catch (cause) { setError(String(cause)); }
-    finally { setLoadingDiff(false); }
+    if (open) return;
+    try {
+      const result = await client.diff(candidate);
+      if (request === diffRequest.current) setDiff(result);
+    } catch (cause) {
+      if (request === diffRequest.current) setError(String(cause));
+    } finally {
+      if (request === diffRequest.current) setLoadingDiff(false);
+    }
   };
   const decide = async (accept: boolean) => {
     if (busy || decided || !client.decide) return;

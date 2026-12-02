@@ -172,6 +172,8 @@ pub struct WorkerIsolationLease {
     work: PathBuf,
     baseline: String,
     prerequisite_ids: Vec<uuid::Uuid>,
+    document_sources: Vec<String>,
+    document_chunks: Option<Vec<String>>,
 }
 
 impl WorkerIsolationLease {
@@ -218,6 +220,8 @@ impl WorkerIsolationLease {
             work,
             baseline: String::new(),
             prerequisite_ids: Vec::new(),
+            document_sources: Vec::new(),
+            document_chunks: None,
         };
         let repo = lease.admin.path().join("repo");
         match mode {
@@ -307,6 +311,13 @@ impl WorkerIsolationLease {
         Workspace::validate(&[path_arg(self.work.as_path())?.into()])
     }
 
+    /// Maximum evidence scope at launch. Readers recheck active links before
+    /// reporting that a citation resolves to a current indexed chunk.
+    pub fn set_document_evidence(&mut self, sources: Vec<String>, chunks: Option<Vec<String>>) {
+        self.document_sources = sources;
+        self.document_chunks = chunks;
+    }
+
     /// Paths in the worker index relative to the launch snapshot. A non-UTF-8
     /// name cannot be represented in a JSON grant or file list.
     pub(crate) async fn staged_paths(&self) -> Result<Option<Vec<String>>, CoreError> {
@@ -381,6 +392,8 @@ impl WorkerIsolationLease {
         }
         documents::capture(
             self,
+            db,
+            conversation,
             affected_paths.as_deref().unwrap_or_default(),
             preparing.path(),
         )
@@ -426,8 +439,28 @@ pub fn list_pending(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(records),
         result => result?,
     };
+    // Fleet polls the current project's lanes. Skip other projects' records
+    // before touching their manifests, including historical and binary candidates.
+    let project_folders = if let Some(project) = project {
+        let connection = db.conn();
+        let mut chats = connection.prepare("SELECT id FROM conversations WHERE project_id = ?1")?;
+        let rows = chats.query_map([project], |row| row.get::<_, String>(0))?;
+        let mut folders = std::collections::HashSet::new();
+        for row in rows {
+            folders.insert(storage(db, &row?)?);
+        }
+        Some(folders)
+    } else {
+        None
+    };
     for entry in entries {
         let entry = entry?;
+        if project_folders
+            .as_ref()
+            .is_some_and(|folders| !folders.contains(&entry.path()))
+        {
+            continue;
+        }
         if entry.file_type()?.is_dir() {
             let candidates = list_dir(&entry.path(), None)?;
             let Some(first) = candidates.first() else {
@@ -594,7 +627,7 @@ pub fn preview(
     db.get_conversation(conversation)?;
     let dir = storage(db, conversation)?.join(id.to_string());
     let mut diff = preview_patch(&dir)?;
-    diff.documents = documents::read(&dir)?;
+    diff.documents = documents::read(db, conversation, &dir)?;
     Ok(diff)
 }
 

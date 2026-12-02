@@ -5,6 +5,7 @@ use crate::preview::{
 };
 use serde_json::{json, Value};
 use std::{io::Cursor, path::Path};
+mod citations;
 
 const MAX_BLOB: usize = 8 * 1024 * 1024;
 const MAX_SIDE: usize = 384 * 1024;
@@ -123,6 +124,8 @@ async fn version(lease: &WorkerIsolationLease, object: String, mime: &str) -> Op
 
 pub(super) async fn capture(
     lease: &WorkerIsolationLease,
+    db: &crate::db::Database,
+    conversation: &str,
     paths: &[String],
     directory: &Path,
 ) -> Result<(), crate::error::CoreError> {
@@ -163,7 +166,12 @@ pub(super) async fn capture(
                 .map(|line| line.chars().take(280).collect::<String>())
                 .collect::<Vec<_>>()
         };
-        let incomplete = before.as_ref().is_none_or(|v| v.partial)
+        let (citations, truncated_citations) = match &after {
+            Some(version) => citations::capture(db, conversation, lease, &version.text)?,
+            None => (Value::Null, false),
+        };
+        let incomplete = truncated_citations
+            || before.as_ref().is_none_or(|v| v.partial)
             || after.as_ref().is_none_or(|v| v.partial)
             || [removed.as_slice(), added.as_slice()].iter().any(|lines| {
                 lines.len() > 20
@@ -173,7 +181,7 @@ pub(super) async fn capture(
                         .any(|line| line.chars().nth(280).is_some())
             });
         docs.push(json!({ "path":path, "before":before.map(|version| version.preview), "after":after.map(|version| version.preview),
-            "removed":excerpt(&removed), "added":excerpt(&added), "partial":incomplete }));
+            "removed":excerpt(&removed), "added":excerpt(&added), "partial":incomplete, "citationSnapshot":citations }));
     }
     if !docs.is_empty() {
         let bytes = serde_json::to_vec(&json!({"items":docs,"partial":partial}))?;
@@ -184,7 +192,11 @@ pub(super) async fn capture(
     Ok(())
 }
 
-pub(super) fn read(directory: &Path) -> Result<Option<Value>, crate::error::CoreError> {
+pub(super) fn read(
+    db: &crate::db::Database,
+    conversation: &str,
+    directory: &Path,
+) -> Result<Option<Value>, crate::error::CoreError> {
     use std::io::Read;
     let file = match std::fs::File::open(directory.join("documents.json")) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -195,7 +207,9 @@ pub(super) fn read(directory: &Path) -> Result<Option<Value>, crate::error::Core
     if data.len() > MAX_SIDECAR {
         return Ok(None);
     }
-    Ok(Some(serde_json::from_slice(&data)?))
+    let mut result = serde_json::from_slice(&data)?;
+    citations::review(db, conversation, &mut result)?;
+    Ok(Some(result))
 }
 
 #[cfg(test)]
@@ -209,6 +223,7 @@ mod tests {
         },
     };
     use std::io::Write;
+    use uuid::Uuid;
     fn docx(path: &Path, text: &str) {
         let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
         zip.start_file(
@@ -277,5 +292,90 @@ mod tests {
         assert_eq!(docs["items"][0]["added"][0], "Revised draft");
         assert_eq!(docs["items"][0]["after"]["type"], "document");
         assert!(!result.text.contains("literal "));
+    }
+
+    #[tokio::test]
+    async fn office_citations_match_only_current_authorized_chunks_and_recheck_revocation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("reports");
+        std::fs::create_dir(&root).unwrap();
+        let db = Database::new(temp.path().join("db.sqlite")).unwrap();
+        let chat = db
+            .create_conversation(
+                &serde_json::from_value(json!({"provider":"test","model":"test"})).unwrap(),
+            )
+            .unwrap();
+        let evidence = |name: &str| {
+            let dir = temp.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let source = db
+                .add_source(crate::sources::CreateSourceInput {
+                    root_path: dir.to_str().unwrap().into(),
+                    include_globs: vec![],
+                    exclude_globs: vec![],
+                    watch_enabled: false,
+                })
+                .unwrap()
+                .id;
+            let document = Uuid::new_v4().to_string();
+            let chunk = Uuid::new_v4().to_string();
+            let connection = db.conn();
+            connection.execute("INSERT INTO documents(id,source_id,path,title,mime_type,file_size,modified_at,content_hash)
+                VALUES (?1,?2,?3,?4,'text/plain',1,'2026-01-01','hash')", rusqlite::params![document, source, dir.join("e.txt").to_str(), name]).unwrap();
+            connection.execute("INSERT INTO chunks(id,document_id,chunk_index,content,start_offset,end_offset,line_start,line_end,content_hash)
+                VALUES (?1,?2,0,'private-source-excerpt',0,4,1,1,'hash')", rusqlite::params![chunk,document]).unwrap();
+            (source, chunk)
+        };
+        let (authorized, chunk) = evidence("Authorized");
+        let (linked, narrowed_out) = evidence("Narrowed");
+        let (other, outside) = evidence("Unlinked");
+        let unknown = Uuid::new_v4().to_string();
+        db.set_conversation_sources(&chat.id, &[authorized.clone(), linked.clone()])
+            .unwrap();
+        let workspace = Workspace::validate(&[root.to_str().unwrap().into()]).unwrap();
+        let mut lease = WorkerIsolationLease::prepare(
+            &db,
+            WorkerIsolationMode::ArtifactStaging,
+            &workspace,
+            &[],
+        )
+        .await
+        .unwrap();
+        lease.set_document_evidence(vec![authorized.clone()], None);
+        let name = "Research.docx";
+        docx(&lease.work.join(name), &format!("[cite:{chunk}|see evidence] [cite:{outside}] [cite:{unknown}] [cite:{narrowed_out}] [cite:{chunk}]"));
+        let candidate = lease
+            .finish(&db, &chat.id, "Research", &[], None)
+            .await
+            .unwrap()
+            .unwrap();
+        let read = || {
+            let docs = preview(&db, &chat.id, candidate.id.parse().unwrap())
+                .unwrap()
+                .documents
+                .unwrap();
+            assert!(!docs.to_string().contains("private-source-excerpt"));
+            assert!(docs["items"][0].get("citationSnapshot").is_none());
+            docs["items"][0]["citations"].clone()
+        };
+        let rows = read();
+        assert_eq!(rows.as_array().unwrap().len(), 4);
+        assert_eq!(rows[0], json!({"id":chunk,"available":true}));
+        for index in 1..4 {
+            assert_eq!(rows[index]["available"], false);
+        }
+        db.set_conversation_sources(&chat.id, &[other, linked])
+            .unwrap();
+        assert!(read()
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["available"] == false));
+        db.set_conversation_sources(&chat.id, std::slice::from_ref(&authorized))
+            .unwrap();
+        db.conn()
+            .execute("DELETE FROM chunks WHERE id=?1", [&chunk])
+            .unwrap();
+        assert_eq!(read()[0]["available"], false);
     }
 }

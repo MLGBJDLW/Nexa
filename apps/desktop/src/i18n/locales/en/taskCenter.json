@@ -1,4 +1,6 @@
 {
+  "citationLinked": "Linked evidence found",
+  "citationUnavailable": "No linked evidence found",
   "judgeAlternate": "Alternative candidate",
   "original": "Original",
   "candidateVersion": "Candidate",

@@ -235,7 +235,7 @@ pub(super) async fn run_subagent_once(
         ..
     } = prepared;
     use nexa_core::workspace::worker::{WorkerIsolationLease, WorkerIsolationMode};
-    let lease = if args.route.isolation == WorkerIsolationMode::Inherit {
+    let mut lease = if args.route.isolation == WorkerIsolationMode::Inherit {
         None
     } else {
         let workspace = tools.workspace().ok_or_else(|| {
@@ -258,11 +258,12 @@ pub(super) async fn run_subagent_once(
             .await?,
         )
     };
-    let (tools, request_text) = if let Some(lease) = &lease {
+    let (tools, request_text) = if let Some(lease) = lease.as_mut() {
         let workspace = lease.workspace()?;
         let request_text = format!("{request_text}\n\nWork inside your private checkout at {}. Use workspace-relative paths. The host will retain your changes as a candidate for review.", workspace.cwd().unwrap_or_default());
         let mut tools = tools.with_worker_workspace(workspace);
-        if args.route.isolation == WorkerIsolationMode::ArtifactStaging {
+        let staging = args.route.isolation == WorkerIsolationMode::ArtifactStaging;
+        if staging || !evidence_handoff.is_empty() {
             let parent = runtime.parent_conversation_id.as_deref().ok_or_else(|| {
                 CoreError::InvalidInput("Staging references require a parent conversation".into())
             })?;
@@ -272,7 +273,16 @@ pub(super) async fn run_subagent_once(
                 .filter(|id| linked.contains(id))
                 .cloned()
                 .collect();
-            tools = tools.with_staging_references(parent, &references);
+            if staging {
+                tools = tools.with_staging_references(parent, &references);
+            }
+            let handed_off = (!staging).then(|| {
+                evidence_handoff
+                    .iter()
+                    .map(|item| item.chunk_id.clone())
+                    .collect()
+            });
+            lease.set_document_evidence(references, handed_off);
         }
         (tools, request_text)
     } else {

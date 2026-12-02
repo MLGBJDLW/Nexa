@@ -30,8 +30,15 @@ test('Live Fleet opens from task history, compares candidates and records each d
   await candidates.first().getByRole('button', { name: 'Changes' }).click();
   await expect(candidates.first()).toContainText('+Board brief');
   await expect(candidates.first()).toContainText('Updated executive summary');
+  await expect(candidates.first()).toContainText('chunk-a · Linked evidence found');
+  await expect(candidates.first()).toContainText('chunk-b · No linked evidence found');
   await candidates.first().getByRole('button', {name:'Original', exact:true}).click();
   await expect(candidates.first()).toContainText('Prior executive summary');
+  const changes = candidates.first().getByRole('button', { name: 'Changes' });
+  await changes.click();
+  await page.evaluate(() => { (window as any).__fleetEvidenceLinked = false; });
+  await changes.click();
+  await expect(candidates.first()).toContainText('chunk-a · No linked evidence found');
   await candidates.first().getByRole('button', { name: 'Apply' }).click();
   await expect(candidates).toHaveCount(1);
   await candidates.first().getByRole('button', { name: 'Discard' }).click();

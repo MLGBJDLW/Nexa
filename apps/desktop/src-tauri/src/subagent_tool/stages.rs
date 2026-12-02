@@ -403,10 +403,17 @@ pub(super) async fn prepare_subagent_worker(
     // workers have a parent approval proxy and a surface capability lease.
     // `conversation_id=None` must never become a shared tenant key.
     effective_allowed_tools.retain(|name| !is_interactive_surface_tool(name));
-    let effective_source_scope =
+    let mut effective_source_scope =
         resolve_source_scope(&inherited_source_scope, args.source_ids.as_deref());
     let inherit =
         args.route.isolation == nexa_core::workspace::worker::WorkerIsolationMode::Inherit;
+    if !inherit && !effective_source_scope.is_empty() {
+        let parent = runtime.parent_conversation_id.as_deref().ok_or_else(|| {
+            CoreError::InvalidInput("An isolated worker requires a parent conversation".into())
+        })?;
+        let linked = db.get_effective_conversation_source_scope(parent)?;
+        effective_source_scope.retain(|id| linked.contains(id));
+    }
     if (!args.route.required_checks.is_empty() && inherit)
         || args.route.required_checks.iter().any(|name| {
             !matches!(
@@ -467,7 +474,7 @@ pub(super) async fn prepare_subagent_worker(
     let evidence_handoff = build_evidence_handoff(
         db,
         args.evidence_chunk_ids.as_deref(),
-        (!inherited_source_scope.is_empty() || args.source_ids.is_some())
+        (!inherit || !inherited_source_scope.is_empty() || args.source_ids.is_some())
             .then_some(effective_source_scope.as_slice()),
     )?;
     let skill_select_started = Instant::now();

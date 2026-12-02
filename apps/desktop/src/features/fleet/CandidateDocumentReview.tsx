@@ -11,6 +11,13 @@ export function CandidateDocumentReview({ document }: { document: CandidateDocum
   const view = document[side];
   return <section className="min-w-0 space-y-2 rounded-md border border-border bg-surface-0 p-2" aria-label={document.path}>
     <h4 className="break-all text-xs font-semibold">{document.path}</h4>
+    {side === 'after' && !!document.citations?.length && <div className="space-y-1 text-xs">
+      <h5 className="font-medium">{t('taskCenter.citations')}</h5>
+      <ul className="max-h-32 overflow-y-auto">{document.citations.map(citation => <li key={citation.id} className="break-all">
+        <code>{citation.id}</code>{' · '}<span className={citation.available ? 'text-success' : 'text-warning'}>
+          {t(citation.available ? 'taskCenter.citationLinked' : 'taskCenter.citationUnavailable')}</span>
+      </li>)}</ul>
+    </div>}
     {(document.removed.length > 0 || document.added.length > 0) && <div className="max-h-36 overflow-auto font-mono text-[11px] leading-5">
       {document.removed.map((line, i) => <p key={'r' + i} className="whitespace-pre-wrap break-words text-danger">− {line}</p>)}
       {document.added.map((line, i) => <p key={'a' + i} className="whitespace-pre-wrap break-words text-success">+ {line}</p>)}

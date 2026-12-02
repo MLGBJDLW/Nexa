@@ -38,6 +38,7 @@ export interface CandidateDocument {
   removed: string[];
   added: string[];
   partial: boolean;
+  citations?: { id: string; available: boolean }[];
 }
 
 export const desktopCandidates: CandidateClient = {

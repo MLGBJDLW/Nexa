@@ -1,4 +1,6 @@
 {
+  "citationLinked": "リンクされた証拠あり",
+  "citationUnavailable": "リンクされた証拠なし",
   "judgeAlternate": "代替候補",
   "original": "元の版",
   "candidateVersion": "候補版",

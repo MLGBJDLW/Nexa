@@ -1,4 +1,6 @@
 {
+  "citationLinked": "已找到關聯證據",
+  "citationUnavailable": "找不到關聯證據",
   "judgeAlternate": "備選方案",
   "original": "原始版本",
   "candidateVersion": "候選版本",

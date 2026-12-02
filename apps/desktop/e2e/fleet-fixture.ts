@@ -10,13 +10,13 @@ export async function publishFleetCandidates(page: Page, conversationId: string)
       review: index === 0 ? { durationMs:1340, totalTokens:3180, checks:[{tool:'cargo test',status:'passed'}], winner:true, rationale:'Passed the regression check.' } : null,
     }));
     const decisions: unknown[] = [];
-    Object.assign(window, { __fleetDecisions: decisions });
+    Object.assign(window, { __fleetDecisions: decisions, __fleetEvidenceLinked: true });
     native.invoke = async (cmd: string, args: Record<string, unknown>) => {
       if (cmd === 'list_worker_candidates_cmd') return rows.filter(row => (!args.conversationId || row.conversationId === args.conversationId) && row.status === 'ready');
       if (cmd === 'read_worker_candidate_diff_cmd') {
         const document = (text: string) => ({type:'document',assets:[],blocks:[{type:'paragraph',runs:[{text}]}]});
         return { text: '@@ -1 +1 @@\n-old title\n+Board brief', truncated: false, documents: {partial:false,items:[
-          {path:'brief.docx', before:document('Prior executive summary'), after:document('Updated executive summary'), removed:[], added:[], partial:false},
+          {path:'brief.docx', before:document('Prior executive summary'), after:document('Updated executive summary'), removed:[], added:[], partial:false, citations:[{id:'chunk-a', available:(window as any).__fleetEvidenceLinked},{id:'chunk-b', available:false}]},
         ]}};
       }
       if (cmd === 'decide_worker_candidate_cmd') {
