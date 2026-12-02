@@ -309,8 +309,12 @@ async fn mobile_local(
         }
         "fleet" => {
             let id = string("conversationId")?;
-            state.db_executor.read(move |db| db.remote_fleet(&id, true)).await
-                .map(|result| result.value).map_err(|e| e.to_string())
+            state
+                .db_executor
+                .read(move |db| db.remote_fleet(&id, true))
+                .await
+                .map(|result| result.value)
+                .map_err(|e| e.to_string())
         }
         "tasks" => {
             let today = input["scheduledToday"].as_bool().unwrap_or(false);
