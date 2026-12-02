@@ -68,15 +68,35 @@ pub(super) fn candidate_review(
     capture: &EventCapture,
     started: Instant,
     provider: ProviderType,
+    required_checks: &[String],
 ) -> nexa_core::workspace::worker::review::CandidateReview {
     use nexa_core::workspace::worker::review::{CandidateCheck, CandidateReview};
     let (cost, currency, _) = nexa_core::usage_analytics::usage_cost_metadata(Some(provider));
-    let checks = capture
+    let completed = capture
         .tool_events
         .iter()
         .filter(|event| event["phase"] == "runCompleted")
-        .filter_map(|event| {
-            let run = &event["run"];
+        .map(|event| &event["run"])
+        .collect::<Vec<_>>();
+    let last_write = completed
+        .iter()
+        .rposition(|run| match run["toolName"].as_str() {
+            Some("edit_file" | "create_file") => true,
+            Some("office_artifact") => run["arguments"]
+                .as_str()
+                .and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
+                .is_some_and(|v| matches!(v["action"].as_str(), Some("execute" | "decide"))),
+            Some("run_shell") => nexa_core::workflow_ir::WorkflowIr::command_verification_receipt(
+                false,
+                run.get("artifacts"),
+            )
+            .is_none(),
+            _ => false,
+        });
+    let checks = completed
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, run)| {
             let tool = run["toolName"].as_str()?;
             if !matches!(tool, "run_shell" | "office_artifact") || run["providerExecuted"] == true {
                 return None;
@@ -86,9 +106,40 @@ pub(super) fn candidate_review(
             } else {
                 run["status"].as_str()?
             };
+            let (gates, status) = if tool == "run_shell" {
+                let (gates, passed, _) =
+                    nexa_core::workflow_ir::WorkflowIr::command_verification_receipt(
+                        status != "completed",
+                        run.get("artifacts"),
+                    )?;
+                (
+                    gates.into_iter().map(str::to_owned).collect(),
+                    if passed { "completed" } else { "failed" },
+                )
+            } else {
+                let arguments =
+                    serde_json::from_str::<serde_json::Value>(run["arguments"].as_str()?).ok()?;
+                if arguments["action"] != "assess" {
+                    return None;
+                }
+                let assessment = &run["artifacts"];
+                let ready = status == "completed"
+                    && assessment["ready"] == true
+                    && assessment["blockers"].as_array().is_none_or(Vec::is_empty);
+                (
+                    vec!["office".to_string()],
+                    if ready { "completed" } else { "failed" },
+                )
+            };
             Some(CandidateCheck {
                 tool: tool.into(),
-                status: status.into(),
+                gates,
+                status: if last_write.is_some_and(|write| index < write) {
+                    "stale"
+                } else {
+                    status
+                }
+                .into(),
                 duration_ms: run["durationMs"].as_u64(),
             })
         })
@@ -100,6 +151,7 @@ pub(super) fn candidate_review(
         estimated_cost_micros: cost,
         currency: currency.map(str::to_owned),
         checks,
+        required_checks: required_checks.to_vec(),
         ..Default::default()
     }
 }

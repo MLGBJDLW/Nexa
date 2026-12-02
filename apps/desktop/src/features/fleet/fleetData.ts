@@ -18,7 +18,7 @@ export interface WorkerCandidate {
     totalTokens?: number | null;
     estimatedCostMicros?: number | null;
     currency?: string | null;
-    checks: { tool: string; status: string; durationMs?: number | null }[];
+    checks: { tool: string; gates?: string[]; status: string; durationMs?: number | null }[];
     verdict?: string | null;
     winner?: boolean | null;
     rationale?: string | null;

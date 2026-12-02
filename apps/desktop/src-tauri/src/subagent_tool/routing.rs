@@ -10,6 +10,8 @@ pub(super) struct SubagentRouteArgs {
     #[serde(default)]
     pub(super) owned_paths: Vec<String>,
     #[serde(default)]
+    pub(super) required_checks: Vec<String>,
+    #[serde(default)]
     pub(super) agent_config_id: Option<String>,
     #[serde(default)]
     pub(super) provider: Option<String>,

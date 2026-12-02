@@ -59,7 +59,7 @@ function CandidateCard({ candidate, client, onDecision }: { candidate: WorkerCan
         {review.estimatedCostMicros != null && <span>{t('usage.estimatedCost')} {review.currency} {(review.estimatedCostMicros / 1_000_000).toLocaleString(locale, {maximumFractionDigits: 6})}</span>}
       </div>
       {review.checks.length > 0 && <ul className="space-y-1 border-l-2 border-border pl-2">{review.checks.map((check, index) => <li key={index} className="break-words">
-        <code>{check.tool}</code> · {check.status}{check.durationMs != null && ' · ' + duration(check.durationMs)}
+        <code>{check.gates?.length ? check.gates.join(' + ') : check.tool}</code> · {check.status}{check.durationMs != null && ' · ' + duration(check.durationMs)}
       </li>)}</ul>}
       {review.winner === true && <p className="flex items-center gap-1.5 font-medium text-accent"><Trophy size={14}/>{t('taskCenter.judgeWinner')}</p>}
       {review.winner === false && <p className="text-text-secondary">{t('taskCenter.judgeAlternate')}</p>}

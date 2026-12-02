@@ -355,6 +355,7 @@ pub(super) async fn run_subagent_once(
                         &capture,
                         launch_started,
                         effective_provider_type,
+                        &args.route.required_checks,
                     )),
                 )
                 .await?

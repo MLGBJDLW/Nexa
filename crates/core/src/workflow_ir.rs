@@ -1614,12 +1614,22 @@ impl WorkflowIr {
         is_error: bool,
         artifacts: Option<&serde_json::Value>,
     ) {
-        let Some(execution) = artifacts.and_then(|value| value.get("execution")) else {
-            return;
-        };
-        let Some(program) = execution.get("program").and_then(serde_json::Value::as_str) else {
-            return;
-        };
+        if let Some((gates, passed, detail)) =
+            Self::command_verification_receipt(is_error, artifacts)
+        {
+            for gate in gates {
+                self.record_gate(gate, passed, &detail);
+            }
+        }
+    }
+
+    /// Gate labels and exit state come from the shell's host-owned execution receipt.
+    pub fn command_verification_receipt(
+        is_error: bool,
+        artifacts: Option<&serde_json::Value>,
+    ) -> Option<(Vec<&'static str>, bool, String)> {
+        let execution = artifacts?.get("execution")?;
+        let program = execution.get("program")?.as_str()?;
         let args = execution
             .get("args")
             .and_then(serde_json::Value::as_array)
@@ -1639,7 +1649,7 @@ impl WorkflowIr {
             .trim_end_matches(".cmd")
             .to_ascii_lowercase();
         if program.contains('/') || program.contains('\\') {
-            return;
+            return None;
         }
         let informational_only = args.iter().any(|argument| {
             matches!(
@@ -1653,7 +1663,7 @@ impl WorkflowIr {
             )
         });
         if informational_only {
-            return;
+            return None;
         }
         let first = args.first().map(String::as_str);
         let second = args.get(1).map(String::as_str);
@@ -1728,17 +1738,17 @@ impl WorkflowIr {
             .unwrap_or(false);
         let passed = !is_error && exit_code == Some(0) && !timed_out;
         let command = format!("{} {}", program_name, args.join(" "));
-        for gate_id in gate_ids {
-            self.record_gate(
-                gate_id,
+        (!gate_ids.is_empty()).then(|| {
+            (
+                gate_ids,
                 passed,
                 format!(
                     "Runtime command `{}` exited {:?}.",
                     command.trim(),
                     exit_code
                 ),
-            );
-        }
+            )
+        })
     }
 
     pub fn start_node(&mut self, node_id: &str) -> Result<(), String> {

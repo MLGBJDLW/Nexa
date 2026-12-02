@@ -483,6 +483,9 @@ pub async fn decide(
         return Ok(());
     }
     if accept {
+        if let Some(review) = &record.review {
+            review.verify_required_checks()?;
+        }
         let workspace = db
             .conversation_workspace(conversation)?
             .ok_or_else(|| invalid("The conversation workspace is unavailable"))?;
