@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.6](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.5...nexa-mobile-v0.6.6) (2026-12-02)
+
+
+### Features
+
+* **agent:** add Fleet workspaces, realtime tools and visible computer control ([#636](https://github.com/MLGBJDLW/Nexa/issues/636)) ([28163e8](https://github.com/MLGBJDLW/Nexa/commit/28163e88c0077d84b5a2f5fadb9d68cd332c3b01))
+
 ## [0.6.5](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.4...nexa-mobile-v0.6.5) (2026-12-02)
 
 ### Fixes
