@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.22.6](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.5...nexa-monorepo-v0.22.6) (2026-12-02)
+
+
+### Bug Fixes
+
+* **voice:** remember duplex settings and make call controls explicit ([#632](https://github.com/MLGBJDLW/Nexa/issues/632)) ([7dd5505](https://github.com/MLGBJDLW/Nexa/commit/7dd55052c4739f467ef7ae04a4763122d5c2630e))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 7dd55052c4739f467ef7ae04a4763122d5c2630e -->
+
+### What's Changed
+* fix(voice): remember duplex settings and make call controls explicit by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/632
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.5...nexa-monorepo-v0.22.6
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.5](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.4...nexa-monorepo-v0.22.5) (2026-12-01)
 
 ### Improvements
