@@ -9,7 +9,9 @@ use std::path::{Component, Path, PathBuf};
 use tempfile::TempDir;
 mod dependencies;
 mod documents;
+mod history;
 mod node_modules;
+pub use history::open_backup;
 pub mod paired;
 pub mod review;
 
@@ -65,6 +67,8 @@ pub struct WorkerCandidate {
     pub mode: WorkerIsolationMode,
     pub summary: String,
     pub status: String,
+    #[serde(default)]
+    pub has_backup: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<review::CandidateReview>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -425,6 +429,7 @@ impl WorkerIsolationLease {
             mode: self.mode,
             summary,
             status: "ready".into(),
+            has_backup: false,
             review,
             prerequisite_ids: self.prerequisite_ids.clone(),
             affected_paths,
@@ -532,7 +537,42 @@ fn list_dir(base: &Path, conversation: Option<&str>) -> Result<Vec<WorkerCandida
 
 static DECISIONS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
+async fn apply_patch_at(
+    meta: &Path,
+    root: &Path,
+    patch: &Path,
+    extra: &[&str],
+) -> Result<(), CoreError> {
+    let mut args = vec![
+        "--git-dir",
+        path_arg(meta)?,
+        "--work-tree",
+        path_arg(root)?,
+        "apply",
+        "--binary",
+        "--whitespace=nowarn",
+    ];
+    args.extend_from_slice(extra);
+    args.extend(["--", path_arg(patch)?]);
+    git(root, &args, None).await.map(|_| ())
+}
+
 pub async fn decide(
+    db: &Database,
+    conversation: &str,
+    id: uuid::Uuid,
+    accept: bool,
+) -> Result<(), CoreError> {
+    // A confirmed promotion owns its lock until the filesystem and the durable
+    // receipt agree, even when its originating window closes during the save.
+    let db = db.clone();
+    let conversation = conversation.to_owned();
+    tokio::spawn(async move { decide_inner(&db, &conversation, id, accept).await })
+        .await
+        .map_err(|error| invalid(error.to_string()))?
+}
+
+async fn decide_inner(
     db: &Database,
     conversation: &str,
     id: uuid::Uuid,
@@ -548,9 +588,15 @@ pub async fn decide(
         return Err(invalid("Candidate ownership changed"));
     }
     if record.status == "accepted" && accept {
+        if record.has_backup {
+            history::release_postimages(&dir).await?;
+        }
         return Ok(());
     }
     if accept {
+        if !matches!(record.status.as_str(), "ready" | "applying") {
+            return Err(invalid("Candidate has already been decided"));
+        }
         if let Some(review) = &record.review {
             review.verify_required_checks()?;
         }
@@ -577,31 +623,31 @@ pub async fn decide(
         let meta = tempfile::tempdir()?;
         git(meta.path(), &["init", "--bare", "."], None).await?;
         let patch = dir.join("candidate.patch");
-        let apply = |extra: &'static [&'static str]| {
-            let meta = meta.path();
-            let root = record.source.as_path();
-            let patch = patch.as_path();
-            async move {
-                let mut args = vec![
-                    "--git-dir",
-                    path_arg(meta)?,
-                    "--work-tree",
-                    path_arg(root)?,
-                    "apply",
-                    "--binary",
-                    "--whitespace=nowarn",
-                ];
-                args.extend_from_slice(extra);
-                args.extend(["--", path_arg(patch)?]);
-                git(root, &args, None).await.map(|_| ())
+        if record.mode == WorkerIsolationMode::ArtifactStaging
+            && (record.has_backup || (record.status == "ready" && record.affected_paths.is_some()))
+        {
+            if record.status == "ready" {
+                apply_patch_at(meta.path(), &record.source, &patch, &["--check"]).await?;
+                history::prepare(&dir, meta.path(), &record).await?;
+                record.has_backup = true;
+                record.status = "applying".into();
+                save_decision(&record_path, &record)?;
             }
+            let directory = dir.clone();
+            let source = record.source.clone();
+            tokio::task::spawn_blocking(move || history::publish(&directory, &source))
+                .await
+                .map_err(|error| invalid(error.to_string()))??;
+            record.status = "accepted".into();
+            save_decision(&record_path, &record)?;
+            return history::release_postimages(&dir).await;
+        }
+        let apply = |extra: &'static [&'static str]| {
+            apply_patch_at(meta.path(), &record.source, &patch, extra)
         };
         let already_applied =
             record.status == "applying" && apply(&["--check", "--reverse"]).await.is_ok();
         if !already_applied {
-            if !matches!(record.status.as_str(), "ready" | "applying") {
-                return Err(invalid("Candidate has already been decided"));
-            }
             apply(&["--check"]).await?;
             record.status = "applying".into();
             save_decision(&record_path, &record)?;
@@ -626,6 +672,7 @@ pub async fn decide(
 fn save_decision(path: &Path, record: &WorkerCandidate) -> Result<(), CoreError> {
     let file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     serde_json::to_writer(file.as_file(), record)?;
+    file.as_file().sync_all()?;
     file.persist(path).map_err(|e| e.error)?;
     Ok(())
 }

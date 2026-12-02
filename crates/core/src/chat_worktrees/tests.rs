@@ -64,7 +64,7 @@ async fn worker_candidates_isolate_dirty_code_and_binary_documents_until_accepte
         WorkerIsolationMode::GitWorktree,
         WorkerIsolationMode::ArtifactStaging,
     ] {
-        let (_dir, db, conversation, _, root) = fixture().await;
+        let (_dir, db, conversation, other_conversation, root) = fixture().await;
         if mode == WorkerIsolationMode::ArtifactStaging {
             // Exercise the ordinary-folder path without any Git ancestor.
             std::fs::rename(root.join(".git"), _dir.path().join("original-git")).unwrap();
@@ -121,6 +121,20 @@ async fn worker_candidates_isolate_dirty_code_and_binary_documents_until_accepte
         assert!(!accepted.is_error, "{}", accepted.content);
         decide(&db, &conversation, first_id, true).await.unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"one\0");
+        if mode == WorkerIsolationMode::ArtifactStaging {
+            use crate::workspace::worker::open_backup;
+            use std::io::Read;
+            let backup = open_backup(&db, &conversation, first_id).unwrap();
+            let mut archive = zip::ZipArchive::new(backup).unwrap();
+            let mut original = Vec::new();
+            archive
+                .by_name("files/review.bin")
+                .unwrap()
+                .read_to_end(&mut original)
+                .unwrap();
+            assert_eq!(original, b"uncommitted\0bytes");
+            assert!(open_backup(&db, &other_conversation, first_id).is_err());
+        }
         assert!(decide(
             &db,
             &conversation,

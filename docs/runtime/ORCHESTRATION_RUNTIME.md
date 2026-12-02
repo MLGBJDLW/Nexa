@@ -719,6 +719,14 @@ usage. A candidate decision verifies its current owning workspace and checks
 the patch before application. The owning agent can use `code_review candidate`
 and `code_review apply_candidate` through the usual approval policy.
 
+Accepting a document candidate stores the original bytes in its conversation
+history. Each changed file is published by a same-directory rename. If the
+host exits during a multi-file save, retrying the decision checks both versions
+of every affected file and resumes from the first unfinished replacement. An
+independent edit pauses recovery and identifies the conflicting file. In the
+chat review panel, expand document history to export a ZIP of the originals.
+Its manifest also lists files created by the candidate.
+
 For a sharded batch, declare disjoint `owned_paths` for each writer. A dependent
 worker starts with its predecessors' candidate changes present in its private
 baseline. Fleet checks dependency order at promotion. Declared `required_checks`
