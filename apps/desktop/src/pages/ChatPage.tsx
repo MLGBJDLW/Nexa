@@ -2195,7 +2195,7 @@ export function ChatPage() {
               {!chat.activeId && initialProjectId && !routeState?.startConversation && <ProjectConversationStart projectId={initialProjectId} />}
               <LiveExternalAgentProgress livePreviewId={chat.livePreviewId} active={chat.isStreaming} />
               <ChatDuplexControl transport={desktopLiveTransport} conversationId={chat.activeId} requestedDuplex={routeState?.duplex}
-                onConfigure={protocol => navigate(`/settings?tab=providers&duplex=${protocol}`, { state: { duplexChatId: chat.activeId } })}
+                onConfigure={() => navigate('/settings?tab=providers&duplex=setup', { state: { duplexChatId: chat.activeId } })}
                 onDelegate={delegateVoiceTask} ensureConversation={(signal, bind) => chat.ensureVoiceConversation(signal, id => {
                   promoteVoiceChatDraft(initialProjectId, id);
                   promotedVoiceDraft.current = id;

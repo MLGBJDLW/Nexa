@@ -3,6 +3,7 @@ import "@fontsource-variable/inter";
 import "./index.css";
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { relaunch } from '@tauri-apps/plugin-process';
+import { legacyDuplexPreference } from './features/live/duplexPreference';
 
 let nativeStartupFailed = false;
 async function start() {
@@ -13,6 +14,10 @@ async function start() {
     } catch (error) {
       nativeStartupFailed = true;
       throw error;
+    }
+    if (legacyDuplexPreference('desktop')) {
+      const { readDesktopDuplexPreference } = await import('./features/live/desktopLiveTransport');
+      await readDesktopDuplexPreference().catch(error => console.warn('Could not migrate voice settings', error));
     }
   }
   const { mountApp } = await import('./bootstrap');

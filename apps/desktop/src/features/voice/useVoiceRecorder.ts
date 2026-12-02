@@ -372,18 +372,25 @@ export function useVoiceRecorder(deviceId?: string | null): UseVoiceRecorderRetu
   const pauseRecording = useCallback(async () => {
     if (!recordingRef.current || pausedRef.current) return;
     pausedRef.current = true;
+    const generation = captureGenerationRef.current;
+    streamRef.current?.getAudioTracks().forEach(track => { track.enabled = false; });
     accumulatedDurationMsRef.current += Date.now() - activeSegmentStartedAtRef.current;
     activeSegmentStartedAtRef.current = 0;
     updateDuration();
     await flushWorklet({ pauseAfter: true });
+    if (captureGenerationRef.current !== generation || !recordingRef.current) return;
     await audioCtxRef.current?.suspend();
+    if (captureGenerationRef.current !== generation || !recordingRef.current) return;
     setIsPaused(true);
     setCaptureState('paused');
   }, [flushWorklet, updateDuration]);
 
   const resumeRecording = useCallback(async () => {
     if (!recordingRef.current || !pausedRef.current) return;
+    const generation = captureGenerationRef.current;
     await audioCtxRef.current?.resume();
+    if (captureGenerationRef.current !== generation || !recordingRef.current) return;
+    streamRef.current?.getAudioTracks().forEach(track => { track.enabled = true; });
     workletRef.current?.port.postMessage({ type: 'resume' });
     pausedRef.current = false;
     activeSegmentStartedAtRef.current = Date.now();

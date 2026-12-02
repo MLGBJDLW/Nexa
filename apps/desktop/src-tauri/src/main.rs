@@ -1335,6 +1335,8 @@ fn main() {
             async commands::cancel_voice_audio_spool_cmd(session_id, state),
             async commands::start_realtime_transcription_cmd(app_handle, app_state, realtime_state, live_capture),
             async commands::live_connections_cmd(app),
+            async commands::live_duplex_preference_cmd(app, legacy),
+            async commands::save_live_duplex_preference_cmd(app, selection),
             async commands::model_choices::model_choices_cmd(app, connection_id),
             async commands::external_agents::get_external_agent_launch_cmd(state, agent_config_id),
             commands::external_agents::get_external_agent_registry_cmd,

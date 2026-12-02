@@ -590,6 +590,54 @@ pub async fn summarize(
 pub async fn live_connections_cmd(app: AppHandle) -> Result<Vec<LiveConnection>, String> {
     connections(&app).await
 }
+
+pub async fn duplex_preference(app: &AppHandle) -> Result<Option<DuplexPreference>, String> {
+    app.state::<AppState>()
+        .db_executor
+        .read(|db| db.load_duplex_preference())
+        .await
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn live_duplex_preference_cmd(
+    app: AppHandle,
+    legacy: Option<DuplexPreference>,
+) -> Result<Option<DuplexPreference>, String> {
+    if let Some(legacy) = legacy {
+        let (saved, imported) = app
+            .state::<AppState>()
+            .db_executor
+            .write(move |db| db.import_legacy_duplex_preference(&legacy))
+            .await
+            .map(|r| r.value)
+            .map_err(|e| e.to_string())?;
+        if imported {
+            if let Some(remote) = app.try_state::<crate::remote::RemoteState>() {
+                remote.publish_duplex_preference_changed();
+            }
+        }
+        return Ok(Some(saved));
+    }
+    duplex_preference(&app).await
+}
+
+#[tauri::command]
+pub async fn save_live_duplex_preference_cmd(
+    app: AppHandle,
+    selection: DuplexPreference,
+) -> Result<(), String> {
+    app.state::<AppState>()
+        .db_executor
+        .write(move |db| db.save_duplex_preference(&selection))
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(remote) = app.try_state::<crate::remote::RemoteState>() {
+        remote.publish_duplex_preference_changed();
+    }
+    Ok(())
+}
 #[tauri::command]
 pub async fn start_live_cmd(
     app: AppHandle,

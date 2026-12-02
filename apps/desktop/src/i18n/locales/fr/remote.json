@@ -1,4 +1,6 @@
 {
+  "duplexUpdateComputer": "Mettez Nexa à jour sur l’ordinateur associé pour choisir un modèle vocal par défaut pour ce téléphone, puis reconnectez-vous.",
+  "duplexSetupOnComputer": "Sur l’ordinateur associé, ouvrez {settingsPath} et choisissez le modèle par défaut pour les conversations vocales. Réessayez ensuite sur ce téléphone.",
   "routePolicyHint": "L’adresse de l’ordinateur a changé. Reconnectez-vous au réseau d’origine pour actualiser cette page ou scannez le code QR actuel sur l’ordinateur.",
   "pocketRefreshHint": "L’ajout d’un chemin exclu ou la modification d’une règle de masquage active supprime les anciens lots hors ligne. Enregistrez à nouveau la collection depuis l’ordinateur associé pour lire les passages autorisés.",
   "pocketPackProtected": "Les règles de confidentialité de ce téléphone excluent tous les passages de la collection.",

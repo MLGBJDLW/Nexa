@@ -4,9 +4,11 @@ mod delegation;
 mod gpt_live;
 mod incremental;
 mod native;
+mod preference;
 mod protocol;
 mod records;
 pub use delegation::LiveDelegation;
+pub use preference::DuplexPreference;
 pub use records::LiveRecord;
 
 use crate::llm::{CompletionRequest, LlmProvider};

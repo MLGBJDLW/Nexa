@@ -196,6 +196,8 @@ pub enum RemoteCommand {
     },
     #[serde(rename = "live.connections")]
     LiveConnections,
+    #[serde(rename = "live.duplexPreference")]
+    LiveDuplexPreference,
     #[serde(rename = "live.start")]
     LiveStart { request: Value },
     #[serde(rename = "live.snapshot")]

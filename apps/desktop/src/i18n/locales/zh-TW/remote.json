@@ -1,4 +1,6 @@
 {
+  "duplexUpdateComputer": "請在已配對的電腦上更新 Nexa，選擇這支手機的預設語音模型，然後重新連線。",
+  "duplexSetupOnComputer": "在配對的電腦上開啟「{settingsPath}」，選擇語音對話的預設模型，再回到手機重試。",
   "routePolicyHint": "電腦的連線位址已變更。請重新連線至原網路以重新整理此頁，或掃描電腦上目前的 QR 碼。",
   "pocketRefreshHint": "新增路徑排除項目或變更生效的遮蔽規則後，此手機會撤銷先前的離線資料包。請從已配對的電腦重新儲存集合，以閱讀允許顯示的段落。",
   "pocketPackProtected": "此手機的隱私規則已排除此集合中的所有段落。",

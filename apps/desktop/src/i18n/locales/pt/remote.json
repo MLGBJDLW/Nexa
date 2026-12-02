@@ -1,4 +1,6 @@
 {
+  "duplexUpdateComputer": "Atualize o Nexa no computador pareado para escolher um modelo de voz padrão para este telefone. Depois, conecte-se novamente.",
+  "duplexSetupOnComputer": "No computador emparelhado, abra {settingsPath} e escolha o modelo padrão para conversas por voz. Depois, tente novamente neste telefone.",
   "routePolicyHint": "O endereço do computador mudou. Volte a ligar-se à rede original para atualizar esta página ou leia o código QR atual no computador.",
   "pocketRefreshHint": "Adicionar uma exclusão de caminho ou alterar uma regra de ocultação ativa remove os pacotes offline anteriores. Salve a coleção novamente a partir do computador pareado para ler os trechos permitidos.",
   "pocketPackProtected": "As regras de privacidade deste telefone excluem todos os trechos da coleção.",

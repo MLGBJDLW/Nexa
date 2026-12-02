@@ -575,6 +575,15 @@ async fn authenticated_phone_routes_keep_origin_scope_and_revocation_on_real_soc
             .status(),
         403
     );
+    let preference = json!({"method":"live.duplexPreference"});
+    let unpaired = client
+        .post(format!("{origin}/api/rpc"))
+        .header("Origin", &origin)
+        .json(&preference)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unpaired.status(), 401);
     let code = server.pairing().code;
     let nonce = uuid::Uuid::new_v4().to_string();
     let paired: Value = client
@@ -606,6 +615,13 @@ async fn authenticated_phone_routes_keep_origin_scope_and_revocation_on_real_soc
     );
     assert_eq!(rpc(json!({"method":"chat.start","params":{"conversationId":"chat","connectionId":"model","message":"hello","idempotencyKey":"bad"}})).send().await.unwrap().status(),400);
     assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+    let voice = rpc(preference.clone()).send().await.unwrap();
+    assert_eq!(voice.status(), 200);
+    assert_eq!(voice.headers()["cache-control"], "no-store");
+    assert_eq!(
+        voice.json::<Value>().await.unwrap()["result"]["owner"],
+        owner
+    );
     assert_eq!(
         rpc(json!({"method":"connections.list"}))
             .send()
@@ -665,6 +681,7 @@ async fn authenticated_phone_routes_keep_origin_scope_and_revocation_on_real_soc
     .await
     .unwrap();
     assert_eq!(u16::from(closed), 1008);
+    assert_eq!(rpc(preference).send().await.unwrap().status(), 401);
     assert_eq!(
         rpc(json!({"method":"connections.list"}))
             .send()

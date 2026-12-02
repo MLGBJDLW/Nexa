@@ -1,4 +1,5 @@
 import type { ModelChoicesLoader, TurnModelSelection } from '../models/modelChoices';
+import type { DuplexSelection } from './duplexPreference';
 export type LiveProtocol = 'openAiRealtime' | 'geminiLive' | 'qwenRealtime';
 export type LivePhase = 'connecting' | 'listening' | 'analyzing' | 'stopping' | 'stopped' | 'error';
 export interface LiveEntry { id: string; role: string; text: string; atMs: number; complete: boolean }
@@ -39,6 +40,7 @@ export interface LiveTransport {
   connection?(listener: (state: 'connected' | 'reconnecting' | 'closed') => void): () => void;
   isTransientError?(error: unknown): boolean;
   connections(): Promise<LiveConnection[]>;
+  duplexPreference?(): Promise<DuplexSelection | null>;
   models?: ModelChoicesLoader;
   start(request: StartLiveRequest): Promise<LiveSnapshot>;
   snapshot(sessionId: string): Promise<LiveSnapshot>;
