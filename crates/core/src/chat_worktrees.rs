@@ -267,6 +267,15 @@ pub(crate) async fn git(
     args: &[&str],
     index: Option<&Path>,
 ) -> Result<Vec<u8>, CoreError> {
+    git_output(cwd, args, index, None).await
+}
+
+pub(crate) async fn git_output(
+    cwd: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+    file: Option<std::fs::File>,
+) -> Result<Vec<u8>, CoreError> {
     let mut command = Command::new("git");
     command
         .current_dir(cwd)
@@ -293,7 +302,7 @@ pub(crate) async fn git(
         .env("GIT_COMMITTER_NAME", "Nexa worktree snapshot")
         .env("GIT_COMMITTER_EMAIL", "nexa@localhost")
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
+        .stdout(file.map_or_else(std::process::Stdio::piped, std::process::Stdio::from))
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     if let Some(index) = index {
@@ -308,10 +317,7 @@ pub(crate) async fn git(
             CoreError::from(error)
         }
     })?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| invalid("Git stdout unavailable"))?;
+    let stdout = child.stdout.take();
     let stderr = child
         .stderr
         .take()
@@ -332,7 +338,12 @@ pub(crate) async fn git(
     }
     let result = tokio::time::timeout(Duration::from_secs(120), async {
         let (output, errors, status) = tokio::try_join!(
-            bounded_output(stdout, 32 * 1024 * 1024),
+            async {
+                match stdout {
+                    Some(pipe) => bounded_output(pipe, 32 * 1024 * 1024).await,
+                    None => Ok(Vec::new()),
+                }
+            },
             bounded_output(stderr, 65536),
             async { Ok::<_, CoreError>(child.wait().await?) },
         )?;

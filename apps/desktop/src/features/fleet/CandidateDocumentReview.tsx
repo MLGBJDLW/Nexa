@@ -27,6 +27,10 @@ export function CandidateDocumentReview({ document }: { document: CandidateDocum
         className="rounded border border-border px-2 py-1 text-xs aria-pressed:border-accent aria-pressed:text-accent disabled:opacity-40">
         {t(key === 'before' ? 'taskCenter.original' : 'taskCenter.candidateVersion')}</button>)}
     </div>
+    {document.thumbnails?.[side] && <figure className="space-y-1">
+      <img src={document.thumbnails[side] ?? undefined} alt={document.path} className="max-h-40 max-w-full object-contain"/>
+      <figcaption className="text-xs text-text-secondary">{t('taskCenter.packagePreview')}</figcaption>
+    </figure>}
     <div className="max-h-72 overflow-auto text-xs"><StructuredPreviewRenderer preview={view} labels={createPreviewLabels(t)} onMouseUp={() => {}} onOpenWebLink={openWebLink}/></div></>}
     {document.partial && <p className="text-xs text-warning">{t('chat.reviewPartial')}</p>}
   </section>;

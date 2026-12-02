@@ -6,11 +6,23 @@ use crate::preview::{
 use serde_json::{json, Value};
 use std::{io::Cursor, path::Path};
 mod citations;
+mod validation;
+pub(super) use validation::validate;
 
 const MAX_BLOB: usize = 8 * 1024 * 1024;
 const MAX_SIDE: usize = 384 * 1024;
 const MAX_DOCUMENTS: usize = 4;
 pub(super) const MAX_SIDECAR: usize = 4 * 1024 * 1024;
+pub(super) fn is_office(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["docx", "xlsx", "pptx"]
+                .iter()
+                .any(|name| ext.eq_ignore_ascii_case(name))
+        })
+}
 
 fn block_text(block: &PreviewBlock, lines: &mut Vec<String>) {
     let text = |runs: &[crate::preview::model::PreviewRun]| {
@@ -67,6 +79,47 @@ struct Version {
     preview: StructuredPreview,
     text: String,
     partial: bool,
+    thumbnail: Option<String>,
+}
+
+fn embedded_thumbnail(bytes: &[u8]) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::io::Read;
+    const LIMIT: u64 = 64 * 1024;
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+    for name in [
+        "docProps/thumbnail.jpeg",
+        "docProps/thumbnail.jpg",
+        "docProps/thumbnail.png",
+    ] {
+        let Ok(entry) = archive.by_name(name) else {
+            continue;
+        };
+        if entry.size() > LIMIT {
+            continue;
+        }
+        let mut image_bytes = Vec::new();
+        entry.take(LIMIT + 1).read_to_end(&mut image_bytes).ok()?;
+        if image_bytes.len() as u64 > LIMIT {
+            continue;
+        }
+        let format = image::guess_format(&image_bytes).ok()?;
+        if !matches!(format, image::ImageFormat::Jpeg | image::ImageFormat::Png) {
+            continue;
+        }
+        let (width, height) = image::ImageReader::with_format(Cursor::new(&image_bytes), format)
+            .into_dimensions()
+            .ok()?;
+        if width > 2048 || height > 2048 {
+            continue;
+        }
+        return Some(format!(
+            "data:{};base64,{}",
+            format.to_mime_type(),
+            STANDARD.encode(image_bytes)
+        ));
+    }
+    None
 }
 
 async fn version(lease: &WorkerIsolationLease, object: String, mime: &str) -> Option<Version> {
@@ -86,6 +139,7 @@ async fn version(lease: &WorkerIsolationLease, object: String, mime: &str) -> Op
     let mime = mime.to_owned();
     tokio::task::spawn_blocking(move || {
         let hash = blake3::hash(&bytes).to_hex().to_string();
+        let thumbnail = embedded_thumbnail(&bytes);
         let options = PreviewBuildOptions {
             inline_embedded_images: true,
             ..Default::default()
@@ -113,6 +167,7 @@ async fn version(lease: &WorkerIsolationLease, object: String, mime: &str) -> Op
         }
         let text = comparison_text(&preview);
         Some(Version {
+            thumbnail,
             preview,
             text,
             partial,
@@ -133,13 +188,7 @@ pub(super) async fn capture(
     let mut partial = false;
     for path in paths {
         let path_ref = Path::new(path);
-        if !path_ref
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| {
-                ["docx", "xlsx", "pptx"].contains(&ext.to_ascii_lowercase().as_str())
-            })
-        {
+        if !is_office(path) {
             continue;
         }
         if docs.len() == MAX_DOCUMENTS {
@@ -180,7 +229,8 @@ pub(super) async fn capture(
                         .take(20)
                         .any(|line| line.chars().nth(280).is_some())
             });
-        docs.push(json!({ "path":path, "before":before.map(|version| version.preview), "after":after.map(|version| version.preview),
+        docs.push(json!({ "path":path, "thumbnails":{"before":before.as_ref().and_then(|v| v.thumbnail.as_ref()),"after":after.as_ref().and_then(|v| v.thumbnail.as_ref())},
+            "before":before.map(|version| version.preview), "after":after.map(|version| version.preview),
             "removed":excerpt(&removed), "added":excerpt(&added), "partial":incomplete, "citationSnapshot":citations }));
     }
     if !docs.is_empty() {
@@ -226,6 +276,17 @@ mod tests {
     use uuid::Uuid;
     fn docx(path: &Path, text: &str) {
         let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let options = zip::write::FileOptions::<()>::default();
+        zip.start_file("[Content_Types].xml", options).unwrap();
+        zip.write_all(br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/></Types>"#).unwrap();
+        zip.start_file("_rels/.rels", options).unwrap();
+        zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#).unwrap();
+        let mut thumbnail = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 3)
+            .write_to(&mut thumbnail, image::ImageFormat::Png)
+            .unwrap();
+        zip.start_file("docProps/thumbnail.png", options).unwrap();
+        zip.write_all(&thumbnail.into_inner()).unwrap();
         zip.start_file(
             "word/document.xml",
             zip::write::FileOptions::<()>::default(),
@@ -275,6 +336,12 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        let validation = candidate.review.as_ref().unwrap();
+        assert!(
+            validation.verify_required_checks().is_ok(),
+            "{validation:?}"
+        );
+        assert_eq!(validation.checks[0].gates, vec!["OOXML · Brief.docx"]);
         drop(lease);
         docx(&root.join(name), "An unrelated subsequent edit");
         let result = preview(&db, &chat.id, candidate.id.parse().unwrap()).unwrap();
@@ -291,7 +358,87 @@ mod tests {
         assert_eq!(docs["items"][0]["removed"][0], "Earlier draft");
         assert_eq!(docs["items"][0]["added"][0], "Revised draft");
         assert_eq!(docs["items"][0]["after"]["type"], "document");
+        assert!(docs["items"][0]["thumbnails"]["after"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
         assert!(!result.text.contains("literal "));
+    }
+
+    #[tokio::test]
+    async fn automatic_office_checks_include_each_package_beyond_the_preview_and_block_bad_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("reports");
+        std::fs::create_dir(&root).unwrap();
+        let db = Database::new(temp.path().join("nexa.db")).unwrap();
+        let project = db
+            .create_project(
+                &serde_json::from_value(json!({"name":"QA","workspaceRoots":[root]})).unwrap(),
+            )
+            .unwrap();
+        let chat = db
+            .create_conversation(
+                &serde_json::from_value(
+                    json!({"provider":"test","model":"test","projectId":project.id}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let workspace = db.conversation_workspace(&chat.id).unwrap().unwrap();
+        docx(&root.join("removed.docx"), "Removed");
+        let lease = WorkerIsolationLease::prepare(
+            &db,
+            WorkerIsolationMode::ArtifactStaging,
+            &workspace,
+            &["removed.docx".into()],
+        )
+        .await
+        .unwrap();
+        std::fs::remove_file(lease.work.join("removed.docx")).unwrap();
+        for index in 0..4 {
+            docx(&lease.work.join(format!("{index}.docx")), "Valid");
+        }
+        for (name, main, xml) in [
+            ("book.xlsx", "xl/workbook.xml", "<workbook xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><sheets/></workbook>"),
+            ("deck.pptx", "ppt/presentation.xml", "<p:presentation xmlns:p='http://schemas.openxmlformats.org/presentationml/2006/main'><p:sldIdLst/></p:presentation>"),
+        ] {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(lease.work.join(name)).unwrap());
+            let options = zip::write::FileOptions::<()>::default();
+            zip.start_file("[Content_Types].xml", options).unwrap();
+            zip.write_all(br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>"#).unwrap();
+            zip.start_file("_rels/.rels", options).unwrap();
+            write!(zip, r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="{main}"/></Relationships>"#).unwrap();
+            zip.start_file(main, options).unwrap();
+            zip.write_all(xml.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        std::fs::write(lease.work.join("z.xlsx"), b"corrupt workbook").unwrap();
+        std::fs::write(lease.work.join("slides.pptx"), b"corrupt slides").unwrap();
+        let candidate = lease
+            .finish(&db, &chat.id, "Automatic checks", &[], None)
+            .await
+            .unwrap()
+            .unwrap();
+        let review = candidate.review.unwrap();
+        assert_eq!(review.required_checks.len(), 8);
+        assert_eq!(
+            review
+                .checks
+                .iter()
+                .filter(|c| c.status == "completed")
+                .count(),
+            6
+        );
+        for check in review.checks.iter().filter(|c| c.status == "failed") {
+            assert!(check.detail.as_deref().unwrap().contains("zip.invalid"));
+        }
+        assert!(
+            super::super::decide(&db, &chat.id, candidate.id.parse().unwrap(), true)
+                .await
+                .is_err()
+        );
+        assert!(root.join("removed.docx").is_file());
+        assert!(!root.join("0.docx").exists());
     }
 
     #[tokio::test]

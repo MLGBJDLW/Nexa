@@ -1,4 +1,5 @@
 {
+  "packagePreview": "文書に埋め込まれたプレビュー",
   "prerequisitesFirst": "先に採用する候補",
   "unmetChecks": "必要なチェック",
   "gateMissing": "未実行",

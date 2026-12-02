@@ -173,6 +173,7 @@ pub struct WorkerIsolationLease {
     baseline: String,
     prerequisite_ids: Vec<uuid::Uuid>,
     document_sources: Vec<String>,
+    started_at: std::time::Instant,
     document_chunks: Option<Vec<String>>,
 }
 
@@ -221,6 +222,7 @@ impl WorkerIsolationLease {
             baseline: String::new(),
             prerequisite_ids: Vec::new(),
             document_sources: Vec::new(),
+            started_at: std::time::Instant::now(),
             document_chunks: None,
         };
         let repo = lease.admin.path().join("repo");
@@ -345,7 +347,7 @@ impl WorkerIsolationLease {
         conversation: &str,
         label: &str,
         owned_paths: &[String],
-        review: Option<review::CandidateReview>,
+        mut review: Option<review::CandidateReview>,
     ) -> Result<Option<WorkerCandidate>, CoreError> {
         let base = storage(db, conversation)?;
         tokio::fs::create_dir_all(&base).await?;
@@ -389,6 +391,12 @@ impl WorkerIsolationLease {
                     "Shard modified a path outside its assignment: {path}"
                 )));
             }
+        }
+        if affected_paths
+            .as_ref()
+            .is_none_or(|paths| paths.iter().any(|p| documents::is_office(p)))
+        {
+            documents::validate(self, db, &mut review).await?;
         }
         documents::capture(
             self,

@@ -20,7 +20,7 @@ export interface WorkerCandidate {
     totalTokens?: number | null;
     estimatedCostMicros?: number | null;
     currency?: string | null;
-    checks: { tool: string; gates?: string[]; status: string; durationMs?: number | null }[];
+    checks: { tool: string; gates?: string[]; status: string; durationMs?: number | null; detail?: string | null }[];
     requiredChecks?: string[];
     verdict?: string | null;
     winner?: boolean | null;
@@ -41,6 +41,7 @@ export interface CandidateDocument {
   removed: string[];
   added: string[];
   partial: boolean;
+  thumbnails?: Partial<Record<'before' | 'after', string | null>>;
   citations?: { id: string; available: boolean }[];
 }
 

@@ -238,6 +238,72 @@ pub async fn field_workbook(
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
+/// Run the built-in OPC package validator on host-owned snapshots. Python
+/// isolated mode excludes user-site libraries and the candidate checkout.
+pub(crate) async fn validate_candidate_packages(
+    app_data: &Path,
+    directory: &Path,
+    files: &[String],
+) -> Result<Vec<PackageValidation>, CoreError> {
+    let python = find_existing_python(app_data).ok_or_else(|| {
+        CoreError::InvalidInput(
+            "Prepare the Office Python runtime to validate this candidate.".into(),
+        )
+    })?;
+    for (name, contents) in [
+        (
+            "office_artifact_runtime.py",
+            include_str!("../assets/skills/doc-script-editor/scripts/office_artifact_runtime.py"),
+        ),
+        (
+            "xlsx_formula_inventory.py",
+            include_str!("../assets/skills/doc-script-editor/scripts/xlsx_formula_inventory.py"),
+        ),
+    ] {
+        tokio::fs::write(directory.join(name), contents).await?;
+    }
+    let args = vec![
+        "-I".into(),
+        "-B".into(),
+        "-S".into(),
+        "-c".into(),
+        include_str!("office_candidate_validation.py").into(),
+        directory.to_string_lossy().into_owned(),
+    ];
+    let output = run_python_with_input(
+        &python,
+        &args,
+        directory,
+        &serde_json::to_string(files)?,
+        Duration::from_secs(120),
+        None,
+    )
+    .await?;
+    if !output.status.success() {
+        return Err(CoreError::Internal(format!(
+            "Office package validator failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+                .chars()
+                .take(220)
+                .collect::<String>()
+        )));
+    }
+    let results: Vec<PackageValidation> = serde_json::from_slice(&output.stdout)?;
+    if results.len() != files.len() {
+        return Err(CoreError::Internal(
+            "Office validator returned an incomplete result".into(),
+        ));
+    }
+    Ok(results)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PackageValidation {
+    pub passed: bool,
+    pub detail: String,
+    pub duration_ms: u64,
+}
+
 pub async fn execute_office_artifact_engine(
     app_data_dir: &Path,
     workspace_root: &Path,

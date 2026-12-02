@@ -132,6 +132,7 @@ pub(super) fn candidate_review(
                 )
             };
             Some(CandidateCheck {
+                detail: None,
                 tool: tool.into(),
                 gates,
                 status: if last_write.is_some_and(|write| index < write) {

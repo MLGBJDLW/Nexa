@@ -10,6 +10,8 @@ pub struct CandidateCheck {
     pub gates: Vec<String>,
     pub status: String,
     pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -88,6 +90,7 @@ mod tests {
                 gates: vec!["tests".into()],
                 status: status.into(),
                 duration_ms: None,
+                detail: None,
             });
             assert_eq!(
                 review.verify_required_checks().is_ok(),

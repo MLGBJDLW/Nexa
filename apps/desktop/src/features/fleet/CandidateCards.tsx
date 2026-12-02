@@ -82,6 +82,7 @@ function CandidateCard({ candidate, prerequisites, client, onDecision }: { candi
       </div>
       {review.checks.length > 0 && <ul className="space-y-1 border-l-2 border-border pl-2">{review.checks.map((check, index) => <li key={index} className="break-words">
         <code>{check.gates?.length ? check.gates.join(' + ') : check.tool}</code> · {check.status}{check.durationMs != null && ' · ' + duration(check.durationMs)}
+        {check.detail && <p className="break-words text-text-secondary">{check.detail}</p>}
       </li>)}</ul>}
       {review.winner === true && <p className="flex items-center gap-1.5 font-medium text-accent"><Trophy size={14}/>{t('taskCenter.judgeWinner')}</p>}
       {review.winner === false && <p className="text-text-secondary">{t('taskCenter.judgeAlternate')}</p>}
