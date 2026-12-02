@@ -12,7 +12,7 @@
 
 ### GLM-5.4 public API rollout
 
-The December 2 recheck adds five endpoint-specific chat records. Static validation at 11:26 UTC passed for **99 endpoints and 1,583 model records**, including **1,092 chat records**. The table records the limits exposed on each route. A routed request can receive a smaller output allowance from its selected backend.
+The December 2 recheck adds 16 endpoint-specific GLM-5.4 chat records. The first five are listed below. Eleven further routes were verified against the platforms' current API guides, response payloads and plan tables. Static validation at 12:14 UTC passed for **110 endpoints and 1,594 model records**. A routed request can receive a smaller output allowance from its selected backend.
 
 | Service | Chat model ID | Context tokens | Maximum output tokens | Inputs Nexa sends | Primary source |
 | --- | --- | ---: | ---: | --- | --- |
@@ -27,6 +27,24 @@ The direct APIs accept PDF, DOCX and PPTX through Nexa's document adapter. Their
 OpenRouter returned seven serving backends. PrimeIntellect and Z.AI list 131,072 output tokens, Baseten lists 262,144, and Inferact vLLM, Modal, Friendli and Crusoe list 943,718. Vercel's inventory exposes low, high and max reasoning and includes `stop`. Qiniu documents reasoning and leaves the model-specific effort levels unspecified, so Nexa uses the provider default. Account discovery can return other available chat models on each gateway. The anonymous Vercel list contained 324 language rows and the Qiniu list marked 90 of 94 rows available. Verification used public inventories and provider documentation. Account entitlements and paid inference were outside this check. [OpenRouter endpoints](https://openrouter.ai/api/v1/models/z-ai/glm-5.4/endpoints) · [Vercel inventory](https://ai-gateway.vercel.sh/v1/models) · [Qiniu model card](https://www.qiniu.com/ai/model/z-ai/glm-5.4)
 
 The Bedrock availability table, Mistral catalog, Alibaba Model Studio public catalogs and the public DeepInfra and Novita model lists did not identify this model on their standard routes. SiliconFlow's chat model API required authentication. These checks establish the scope of the published presets. [Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/models-endpoint-availability.html) · [Mistral](https://docs.mistral.ai/models) · [Alibaba mainland](https://help.aliyun.com/zh/model-studio/models) · [Alibaba international](https://www.alibabacloud.com/help/en/model-studio/models) · [DeepInfra](https://api.deepinfra.com/models/list) · [Novita](https://api.novita.ai/v3/openai/models) · [SiliconFlow](https://api.siliconflow.cn/v1/models?sub_type=chat)
+
+### Additional GLM-5.4 providers and account types
+
+| Provider and account | Chat endpoint | Model ID | Context / maximum output | Primary evidence |
+| --- | --- | --- | --- | --- |
+| Tencent TokenHub, mainland account in Guangzhou | `https://tokenhub.tencentmaas.com/v1` | `glm-5.4` | 1M / 128K | [Chat compatibility](https://cloud.tencent.com/document/product/1823/130079) · [Model capabilities](https://cloud.tencent.com/document/product/1823/130051) |
+| Tencent TokenHub, mainland account in Singapore | `https://tokenhub-intl.tencentmaas.com/v1` | `glm-5.4` | 1M / 128K | [Regional endpoints](https://cloud.tencent.com/document/product/1823/130079) · [Regional rate cards](https://cloud.tencent.com/document/product/1823/130055) |
+| Tencent Cloud International, Singapore | `https://tokenhub-intl.tencentcloudmaas.com/v1` | `glm-5.4` | 1M / 128K | [International Chat API](https://www-sg.tencentcloud.com/document/product/1300/80632) |
+| Tencent general Token Plan, mainland / international | `https://tokenhub.tencentmaas.com/plan/v3` · `https://tokenhub-intl.tencentcloudmaas.com/plan/v3` | `glm-5.4` | Plan-specific account access | [Mainland model table](https://cloud.tencent.com/document/product/1823/130060) · [International model table](https://www-sg.tencentcloud.com/document/product/1300/81315) |
+| Volcengine Ark Coding Plan / Agent Plan | `https://ark.cn-beijing.volces.com/api/coding/v3` · `https://ark.cn-beijing.volces.com/api/plan/v3` | `glm-5.4` | 1024K / 128K | [Coding Plan](https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh) · [Agent Plan](https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh) |
+| Baseten Model APIs | `https://inference.baseten.co/v1` | `zai-org/GLM-5.4` | 1,048,576 / 262,144 | [Model API limits](https://docs.baseten.co/inference/model-apis/overview) · [Request example](https://www.baseten.co/resources/changelog/glm-54-available-on-baseten/) |
+| Friendli Model APIs | `https://api.friendli.ai/serverless/v1` | `zai-org/GLM-5.4` | 1,048,576 / 1,048,576 | [Serving inventory](https://api.friendli.ai/serverless/v1/models) · [Model card](https://friendli.ai/models/zai-org/GLM-5.4) |
+| Verda Inference | `https://inference.verda.com/v1` | `glm-5-4` | 1,048,576 / 131,072 | [API request and tool history](https://docs.verda.com/inference/models/glm-5-4/) |
+| ZenMux | `https://zenmux.ai/api/v1` | `z-ai/glm-5.4` | 1,000,000 / 128,000 | [Serving inventory](https://zenmux.ai/api/v1/models) · [Model card](https://zenmux.ai/z-ai/glm-5.4) |
+
+The Tencent and Volcengine plan endpoints require separate subscription keys for interactive AI tools. The Tencent GLM-5.4 entry appears in both current mainland pay-as-you-go regional price tables. Its account model list requires authentication and supplies an `online` status for available models. [Tencent account model discovery](https://cloud.tencent.com/document/product/1823/130078)
+
+On a 390px touch viewport, the local Android settings interface selected and saved every GLM-5.4 preset with its expected provider, exact model ID and base URL. Verification used a test credential and captured the settings IPC payload. None of these checks invoked paid inference.
 
 ## Realtime
 
