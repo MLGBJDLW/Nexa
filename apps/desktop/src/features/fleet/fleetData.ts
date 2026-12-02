@@ -6,6 +6,7 @@ import type { AgentTaskRunListItem, AgentTaskRunPageCursor } from '../../types/c
 export interface WorkerCandidate {
   id: string;
   conversationId: string;
+  conversationTitle?: string | null;
   label: string;
   mode: 'git_worktree' | 'artifact_staging';
   status: 'ready' | 'applying' | 'accepted' | 'discarded';

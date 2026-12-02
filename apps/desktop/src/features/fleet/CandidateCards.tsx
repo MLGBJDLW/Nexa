@@ -1,4 +1,5 @@
 import { lazy, Suspense, useState } from 'react';
+import { Link, useInRouterContext } from 'react-router';
 import { Check, ChevronDown, FileDiff, FileText, GitBranch, Trophy, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { type CandidateClient, candidateKey, desktopCandidates, type WorkerCandidate } from './fleetData';
@@ -16,6 +17,7 @@ export function CandidateCards({ candidates, client = desktopCandidates, onDecis
 
 function CandidateCard({ candidate, client, onDecision }: { candidate: WorkerCandidate; client: CandidateClient; onDecision: () => void }) {
   const { t, locale } = useTranslation();
+  const canNavigate = useInRouterContext();
   const review = candidate.review;
   const duration = (ms: number) => Intl.NumberFormat(locale, { style: 'unit', unit: 'second', maximumFractionDigits: 2 }).format(ms / 1000);
   const [open, setOpen] = useState(false);
@@ -49,6 +51,7 @@ function CandidateCard({ candidate, client, onDecision }: { candidate: WorkerCan
   const button = 'inline-flex min-h-8 items-center gap-1 rounded-md px-2 text-xs font-medium hover:bg-surface-2 disabled:opacity-50';
   return <article data-testid="fleet-candidate" className={'min-w-0 space-y-2 rounded-lg border border-border bg-surface-1 p-3' + (open ? ' md:col-span-full' : '')}>
     <h3 className="flex items-start gap-2 break-words text-sm font-semibold"><Icon size={15} className="mt-0.5 shrink-0 text-accent"/>{candidate.label || t('taskCenter.candidates')}</h3>
+    {canNavigate && candidate.conversationTitle && <Link className="block truncate text-xs text-accent hover:underline" to={'/chat/' + encodeURIComponent(candidate.conversationId)}>{candidate.conversationTitle}</Link>}
     {review && <div className="space-y-2 text-xs">
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-text-secondary">
         <span>{t('evidence.duration')} {duration(review.durationMs)}</span>

@@ -50,6 +50,8 @@ pub(crate) fn allowed_invocation(name: &str, arguments: &serde_json::Value) -> b
 pub struct WorkerCandidate {
     pub id: String,
     pub conversation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_title: Option<String>,
     pub label: String,
     pub mode: WorkerIsolationMode,
     pub summary: String,
@@ -364,6 +366,7 @@ impl WorkerIsolationLease {
         let record = WorkerCandidate {
             id: uuid::Uuid::new_v4().to_string(),
             conversation_id: conversation.into(),
+            conversation_title: None,
             label: label.into(),
             mode: self.mode,
             summary,
@@ -404,21 +407,23 @@ pub fn list_pending(
         let entry = entry?;
         if entry.file_type()?.is_dir() {
             let candidates = list_dir(&entry.path(), None)?;
-            if let Some(first) = candidates.first() {
-                if storage(db, &first.conversation_id)? == entry.path()
-                    && db
-                        .get_conversation(&first.conversation_id)
-                        .is_ok_and(|chat| {
-                            project
-                                .is_none_or(|project| chat.project_id.as_deref() == Some(project))
-                        })
-                {
-                    records.extend(
-                        candidates
-                            .into_iter()
-                            .filter(|c| matches!(c.status.as_str(), "ready" | "applying")),
-                    );
-                }
+            let Some(first) = candidates.first() else {
+                continue;
+            };
+            if storage(db, &first.conversation_id)? != entry.path() {
+                continue;
+            }
+            let Ok(chat) = db.get_conversation(&first.conversation_id) else {
+                continue;
+            };
+            if project.is_some_and(|project| chat.project_id.as_deref() != Some(project)) {
+                continue;
+            }
+            for mut candidate in candidates.into_iter().filter(|c| {
+                c.conversation_id == chat.id && matches!(c.status.as_str(), "ready" | "applying")
+            }) {
+                candidate.conversation_title = Some(chat.title.clone());
+                records.push(candidate);
             }
         }
     }

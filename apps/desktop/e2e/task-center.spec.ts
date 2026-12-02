@@ -22,6 +22,7 @@ test('Live Fleet opens from task history, compares candidates and records each d
   await expect(board).toContainText('Older task needs input');
   const candidates = board.getByTestId('fleet-candidate');
   await expect(candidates).toHaveCount(2);
+  await expect(candidates.first().getByRole('link', {name:'Owning conversation'})).toHaveAttribute('href', '/chat/conv-live');
   await expect(candidates.first()).toContainText('Selected by the judge');
   await expect(candidates.first()).toContainText('cargo test · passed');
   await expect(candidates.first()).toContainText('3,180');

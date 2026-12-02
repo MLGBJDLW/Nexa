@@ -5,7 +5,7 @@ export async function publishFleetCandidates(page: Page, conversationId: string)
     const native = (window as any).__TAURI_INTERNALS__;
     const invoke = native.invoke;
     const rows = ['First version', 'Second version'].map((label, index) => ({
-      conversationId: id, id: 'candidate-' + index, label, status: 'ready',
+      conversationId: id, conversationTitle: 'Owning conversation', id: 'candidate-' + index, label, status: 'ready',
       mode: index === 0 ? 'git_worktree' : 'artifact_staging', summary: 'brief.md | 2 ++\n1 file changed',
       review: index === 0 ? { durationMs:1340, totalTokens:3180, checks:[{tool:'cargo test',status:'passed'}], winner:true, rationale:'Passed the regression check.' } : null,
     }));
