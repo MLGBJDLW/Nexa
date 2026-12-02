@@ -783,6 +783,8 @@
     node.style.transform = at(point);
     return at;
   };
+  // The painted arrow tip and every native dispatch share this CSS-pixel hotspot.
+  const cursorHotspot = { x: 3, y: 2 };
   const feedbackParent = (el, doc) => el?.closest('dialog[open], [popover]') || doc.fullscreenElement || doc.documentElement;
   const pulseAt = (el, point) => {
     const ownerDocument = el.ownerDocument || document;
@@ -879,22 +881,29 @@
         const cursor = document.createElement('div');
         cursor.dataset.nexaAgentCursor = '';
         cursor.setAttribute('aria-hidden', 'true');
-        cursor.style.cssText = 'all:initial;position:fixed;pointer-events:none;z-index:2147483647;left:0;top:0;width:20px;height:27px;transform-origin:0 0;filter:drop-shadow(0 1px 2px #0009);';
+        cursor.inert = true;
+        cursor.style.cssText = 'all:initial;position:fixed;pointer-events:none;z-index:2147483647;left:0;top:0;width:24px;height:28px;transform-origin:0 0;filter:drop-shadow(0 1px 1px #0006);';
         cursor.style.setProperty('pointer-events', 'none', 'important');
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('viewBox', '0 0 20 27');
+        svg.setAttribute('viewBox', '0 0 24 28');
+        svg.setAttribute('focusable', 'false');
         svg.style.cssText = 'display:block;width:100%;height:100%;pointer-events:none';
         const tip = document.createElementNS(svg.namespaceURI, 'path');
-        tip.setAttribute('d', 'M1 1.5 18.5 15l-8 .8 3.8 8-3.8 1.7-3.6-8L1 23Z');
-        tip.setAttribute('fill', pointerAppearance.accent);
-        tip.setAttribute('stroke', 'white');
+        tip.setAttribute('d', 'M3 2 Q2 1.6 2 3 L3 24 Q3.2 26 5 24.8 L10.5 19.3 L18.5 18.5 Q20.6 18.2 19.1 16.5 L4.4 2.7 Q3.6 2 3 2 Z');
+        tip.setAttribute('fill', '#fff');
+        tip.setAttribute('stroke', '#25272b');
         tip.setAttribute('stroke-linejoin', 'round');
         tip.setAttribute('stroke-width', '1.5');
-        svg.appendChild(tip);
+        const accent = document.createElementNS(svg.namespaceURI, 'path');
+        accent.setAttribute('d', 'M5.5 9 L6 15');
+        accent.setAttribute('stroke', pointerAppearance.accent);
+        accent.setAttribute('stroke-width', '2');
+        accent.setAttribute('stroke-linecap', 'round');
+        svg.append(tip, accent);
         cursor.appendChild(svg);
         current.cursor = trackFeedback(cursor);
         feedbackParent(element?.ownerDocument === document ? element : null, document).appendChild(cursor);
-        const at = positionFeedback(cursor, svg, point, 1, 1.5);
+        const at = positionFeedback(cursor, svg, point, cursorHotspot.x, cursorHotspot.y);
         if (input.action === 'drag' && element) {
           const events = current.dragEvents = new AbortController();
           const owner = element.ownerDocument.defaultView;
@@ -904,7 +913,7 @@
             if (event.type === 'pointerdown' && event.button === 0) pointerId = event.pointerId;
             if (pointerId === null || event.pointerId !== pointerId) return;
             const point = viewportBoundsOf(element, false, { x: event.clientX, y: event.clientY, width: 0, height: 0 });
-            positionFeedback(cursor, svg, point, 1, 1.5);
+            positionFeedback(cursor, svg, point, cursorHotspot.x, cursorHotspot.y);
             lastCursorPoint = point;
             if (event.type === 'pointerup' || event.type === 'pointercancel') events.abort();
           };
@@ -992,7 +1001,7 @@
         presentation.animation?.cancel();
         presentation.status = 'arrived';
       }
-      positionFeedback(presentation.cursor, presentation.cursor.firstElementChild, visiblePoint, 1, 1.5);
+      positionFeedback(presentation.cursor, presentation.cursor.firstElementChild, visiblePoint, cursorHotspot.x, cursorHotspot.y);
       lastCursorPoint = visiblePoint;
     }
     return {
