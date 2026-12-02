@@ -259,7 +259,13 @@ pub(crate) async fn git(
     }
     #[cfg(windows)]
     command.creation_flags(0x08000000);
-    let mut child = command.spawn()?;
+    let mut child = command.spawn().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound && cwd.is_dir() {
+            invalid("Git was not found. Install Git on the desktop host to prepare or apply workspace changes.")
+        } else {
+            CoreError::from(error)
+        }
+    })?;
     let stdout = child
         .stdout
         .take()

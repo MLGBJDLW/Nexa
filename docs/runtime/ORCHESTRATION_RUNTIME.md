@@ -712,7 +712,8 @@ sources remain accessible through the scoped read tools.
 Inherited workers use read-only dispatch. For Git work, `git_worktree` snapshots
 the current working tree and index into a private checkout. For an ordinary
 folder, `artifact_staging` seeds the private workspace with the relative files in
-`staged_files`. Completed work produces a binary patch. Fleet shows the diff,
+`staged_files`. Both modes use Git on the desktop host to build and check a
+binary patch. The ordinary source folder needs no repository. Fleet shows the diff,
 available Office comparisons, recorded check results, elapsed time and reported
 usage. A candidate decision verifies its current owning workspace and checks
 the patch before application. The owning agent can use `code_review candidate`
