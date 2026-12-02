@@ -539,6 +539,29 @@ pub fn resolve_reasoning_profile(
     }
 
     let model = model.trim().to_ascii_lowercase();
+    if matches!(provider, ProviderType::OpenAi | ProviderType::Custom)
+        && key.endpoint_id == "vercel-ai-gateway"
+        && model == "zai/glm-5.4"
+    {
+        let mut value = profile(
+            key,
+            "vercel-glm54-reasoning-v1",
+            ThinkingModeControl::AlwaysOn,
+            ReasoningEffortField::NestedReasoning,
+            ReasoningEffortMapping::Exact,
+            (
+                &[
+                    ReasoningEffort::Low,
+                    ReasoningEffort::High,
+                    ReasoningEffort::Max,
+                ],
+                Some(ReasoningEffort::Max),
+            ),
+            ReasoningBudgetField::None,
+        );
+        value.preserve_reasoning_history = true;
+        return value;
+    }
     if (provider == ProviderType::OpenAi && is_openai_public_endpoint(provider, base_url))
         || (provider == ProviderType::AzureOpenAi && is_azure_openai_endpoint(provider, base_url))
     {
@@ -1236,13 +1259,17 @@ pub fn resolve_reasoning_profile(
         }
         if !matches!(
             model.as_str(),
-            "glm-5.3" | "glm-5.3-flash" | "glm-5.3-flashx" | "glm-5.3-flashx-legal"
+            "glm-5.4" | "glm-5.3" | "glm-5.3-flash" | "glm-5.3-flashx" | "glm-5.3-flashx-legal"
         ) {
             return ReasoningProfile::unsupported(key);
         }
         let mut value = profile(
             key,
-            "zhipu-glm53-model-api-v1",
+            if model == "glm-5.4" {
+                "zhipu-glm54-model-api-v1"
+            } else {
+                "zhipu-glm53-model-api-v1"
+            },
             ThinkingModeControl::AlwaysOnThinkingType,
             ReasoningEffortField::TopLevel,
             ReasoningEffortMapping::Exact,
@@ -1257,7 +1284,7 @@ pub fn resolve_reasoning_profile(
             ReasoningBudgetField::None,
         );
         value.preserve_reasoning_history = true;
-        value.omit_temperature_when_reasoning = true;
+        value.omit_temperature_when_reasoning = model != "glm-5.4";
         return value;
     }
 

@@ -283,6 +283,13 @@ pub(crate) fn native_semantics(
         (ProviderType::OpenAi, ReasoningApiStyle::OpenAiChatCompletions) => {
             pdf && official_endpoint(base, "api.openai.com", &["", "/v1"])
         }
+        (ProviderType::Zhipu, ReasoningApiStyle::OpenAiChatCompletions) => {
+            // The Model API accepts inline file_data. Rendering of a page or
+            // embedded Office image is not guaranteed by this contract.
+            return (model.trim().eq_ignore_ascii_case("glm-5.4")
+                && super::provider_boundary::is_zhipu_model_api_endpoint(provider, base))
+            .then_some("native document supplied inline for analysis");
+        }
         (ProviderType::Anthropic, ReasoningApiStyle::AnthropicMessages) => {
             pdf && doc.pages.is_some_and(|p| p <= 100)
                 && official_endpoint(base, "api.anthropic.com", &["", "/v1"])
@@ -649,6 +656,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn glm54_inline_documents_require_the_model_api_and_keep_the_extracted_fallback() {
+        let api = ReasoningApiStyle::OpenAiChatCompletions;
+        for mime in [DOCX, PPTX] {
+            let mut request = office_request(mime);
+            request.model = "glm-5.4".into();
+            for host in [
+                "https://api.z.ai/api/paas/v4",
+                "https://open.bigmodel.cn/api/paas/v4",
+            ] {
+                let projected = project_request(&request, ProviderType::Zhipu, Some(host), api);
+                assert!(projected.messages[0].has_documents());
+            }
+            for host in [
+                "https://api.z.ai.example.net/api/paas/v4",
+                "https://api.z.ai/api/coding/paas/v4",
+            ] {
+                let projected = project_request(&request, ProviderType::Zhipu, Some(host), api);
+                assert!(!projected.messages[0].has_documents());
+                assert!(projected.messages[0]
+                    .text_content()
+                    .contains("fixture unique fallback"));
+            }
+        }
+    }
+
+    #[test]
     fn native_documents_are_not_durable_or_debug_binary_payloads() {
         let request = office_request(DOCX);
         let ContentPart::Document { document } = &request.messages[0].parts[1] else {
@@ -870,6 +903,11 @@ pub(crate) mod tests {
     fn native_document_pdf_routes_and_page_limits_are_distinct_from_office() {
         let mut request = pdf_request();
         for (provider, model, api) in [
+            (
+                ProviderType::Zhipu,
+                "glm-5.4",
+                ReasoningApiStyle::OpenAiChatCompletions,
+            ),
             (
                 ProviderType::OpenAi,
                 "gpt-6-sol",

@@ -24,7 +24,7 @@ fn provider_metadata(provider: ProviderType) -> ProviderMetadata {
         ProviderType::LmStudio => ("lmStudio", ""),
         ProviderType::Strata => ("strata", ""),
         ProviderType::AzureOpenAi => ("azureOpenAi", ""),
-        ProviderType::Zhipu => ("zhipu", ""),
+        ProviderType::Zhipu => ("zhipu", super::transport::default_endpoint(provider)),
         ProviderType::Moonshot => ("moonshot", "https://api.moonshot.ai/v1"),
         ProviderType::Qwen => ("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
         ProviderType::AlibabaModelStudio => (
@@ -351,6 +351,7 @@ pub(super) fn endpoint_id(provider: ProviderType, base_url: Option<&str>) -> Str
         "api.mistral.ai" if path_is(&url, &["/v1"]) => Some("mistral-public"),
         "api.meta.ai" if path_is(&url, &["/v1"]) => Some("meta-model-api-public"),
         "openrouter.ai" if path_is(&url, &["/api/v1"]) => Some("openrouter-public"),
+        "ai-gateway.vercel.sh" if path_is(&url, &["/v1"]) => Some("vercel-ai-gateway"),
         "api.deepseek.com" if path_is(&url, &["", "/v1"]) => Some("deepseek-public"),
         "api.deepseek.com" if path_is(&url, &["/anthropic"]) => Some("deepseek-anthropic-public"),
         "api.moonshot.ai" | "api.moonshot.cn" if path_is(&url, &["/v1"]) => Some("moonshot-public"),
