@@ -487,7 +487,7 @@ pub(super) fn snapshot_from_models(
                 descriptor.input_modalities = known_modalities(inputs);
                 // Nexa's GLM gateway chat adapter accepts text and images.
                 // Uploaded video is analyzed locally before the chat turn.
-                if native_openrouter && descriptor.id == "z-ai/glm-5.4" {
+                if native_openrouter && matches!(descriptor.id.as_str(), "z-ai/glm-5.4" | "~z-ai/glm-latest") {
                     descriptor
                         .input_modalities
                         .retain(|m| matches!(m, ModelModality::Text | ModelModality::Image));
