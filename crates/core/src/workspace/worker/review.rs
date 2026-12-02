@@ -54,7 +54,7 @@ pub async fn record_judgement(
     winner: Option<bool>,
     rationale: Option<&str>,
 ) -> Result<(), CoreError> {
-    let _decision = DECISIONS.lock().await;
+    let _decision = DECISIONS.write().await;
     let path = storage(db, conversation)?
         .join(id.to_string())
         .join("record.json");

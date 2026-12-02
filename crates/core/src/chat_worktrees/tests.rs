@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+mod worker_dependencies;
 
 async fn fixture() -> (tempfile::TempDir, Database, String, String, PathBuf) {
     let dir = tempfile::tempdir().unwrap();

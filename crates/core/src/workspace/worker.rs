@@ -7,6 +7,7 @@ use crate::{db::Database, error::CoreError};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 use tempfile::TempDir;
+mod dependencies;
 mod documents;
 pub mod paired;
 pub mod review;
@@ -65,6 +66,8 @@ pub struct WorkerCandidate {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<review::CandidateReview>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prerequisite_ids: Vec<uuid::Uuid>,
     #[serde(default)]
     affected_paths: Option<Vec<String>>,
     source: PathBuf,
@@ -168,10 +171,21 @@ pub struct WorkerIsolationLease {
     admin: TempDir,
     work: PathBuf,
     baseline: String,
+    prerequisite_ids: Vec<uuid::Uuid>,
 }
 
 impl WorkerIsolationLease {
     pub async fn prepare(
+        db: &Database,
+        mode: WorkerIsolationMode,
+        workspace: &Workspace,
+        files: &[String],
+    ) -> Result<Self, CoreError> {
+        let _decision = DECISIONS.read().await;
+        Self::snapshot(db, mode, workspace, files).await
+    }
+
+    async fn snapshot(
         db: &Database,
         mode: WorkerIsolationMode,
         workspace: &Workspace,
@@ -203,6 +217,7 @@ impl WorkerIsolationLease {
             admin,
             work,
             baseline: String::new(),
+            prerequisite_ids: Vec::new(),
         };
         let repo = lease.admin.path().join("repo");
         match mode {
@@ -379,6 +394,7 @@ impl WorkerIsolationLease {
             summary,
             status: "ready".into(),
             review,
+            prerequisite_ids: self.prerequisite_ids.clone(),
             affected_paths,
             source: self.source.clone(),
         };
@@ -462,7 +478,7 @@ fn list_dir(base: &Path, conversation: Option<&str>) -> Result<Vec<WorkerCandida
     Ok(records)
 }
 
-static DECISIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static DECISIONS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 pub async fn decide(
     db: &Database,
@@ -470,7 +486,7 @@ pub async fn decide(
     id: uuid::Uuid,
     accept: bool,
 ) -> Result<(), CoreError> {
-    let _decision = DECISIONS.lock().await;
+    let _decision = DECISIONS.write().await;
     let _guard = crate::chat_worktrees::activity(db, conversation)?;
     let dir = storage(db, conversation)?.join(id.to_string());
     let record_path = dir.join("record.json");
@@ -491,6 +507,20 @@ pub async fn decide(
             .ok_or_else(|| invalid("The conversation workspace is unavailable"))?;
         if single_root(&workspace)? != record.source {
             return Err(invalid("The workspace changed since the worker started"));
+        }
+        let base = storage(db, conversation)?;
+        for (prerequisite, dependency) in dependencies::ordered(
+            &base,
+            conversation,
+            &record.source,
+            &record.prerequisite_ids,
+        )? {
+            if dependency.status != "accepted" {
+                return Err(invalid(format!(
+                    "Accept prerequisite {} ({prerequisite}) first; its status is {}",
+                    dependency.label, dependency.status
+                )));
+            }
         }
         let meta = tempfile::tempdir()?;
         git(meta.path(), &["init", "--bare", "."], None).await?;

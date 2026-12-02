@@ -1114,6 +1114,44 @@ fn successful_stage_result(id: &str, result: &str) -> SubagentRunArtifact {
 }
 
 #[tokio::test]
+async fn dependency_candidates_come_from_successful_settlement_and_survive_read_only_stages() {
+    let runtime = test_runtime();
+    runtime.register_batch("candidates", 2);
+    let id = uuid::Uuid::new_v4();
+    let claimed_id = uuid::Uuid::new_v4().to_string();
+    let mut first = successful_stage_result("one", &claimed_id);
+    first.candidate = Some(
+        serde_json::from_value(serde_json::json!({
+            "id":id, "label":"one", "mode":"git_worktree", "status":"ready",
+            "summary":"one file", "conversationId":"chat", "source":"project"
+        }))
+        .unwrap(),
+    );
+    runtime.record_batch_result("candidates", 0, first);
+    let gate = |index| BatchDependencyGate {
+        batch_id: "candidates".into(),
+        indices: vec![index],
+    };
+    let results = runtime
+        .wait_for_dependencies(&gate(0), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(results[0].candidate_ids, vec![id]);
+    let handoff = WorkflowStageHandoff {
+        results,
+        ..Default::default()
+    };
+    let mut second = successful_stage_result("two", &claimed_id);
+    second.predecessor_results = handoff.evidence();
+    runtime.record_batch_result("candidates", 1, second);
+    let results = runtime
+        .wait_for_dependencies(&gate(1), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(results[0].candidate_ids, vec![id]);
+}
+
+#[tokio::test]
 async fn workflow_dependencies_wait_without_slots_and_propagate_failures_and_cancellation() {
     let runtime = test_runtime();
     runtime.register_batch("stages", 3);

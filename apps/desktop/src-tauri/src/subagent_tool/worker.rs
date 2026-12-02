@@ -243,17 +243,17 @@ pub(super) async fn run_subagent_once(
                 "Select a project workspace before launching an isolated worker".into(),
             )
         })?;
-        if runtime.parent_conversation_id.is_none() {
-            return Err(CoreError::InvalidInput(
-                "An isolated worker requires a parent conversation".into(),
-            ));
-        }
+        let conversation = runtime.parent_conversation_id.as_deref().ok_or_else(|| {
+            CoreError::InvalidInput("An isolated worker requires a parent conversation".into())
+        })?;
         Some(
-            WorkerIsolationLease::prepare(
+            WorkerIsolationLease::prepare_with_dependencies(
                 &db,
                 args.route.isolation,
                 workspace,
                 &args.route.staged_files,
+                conversation,
+                &args.stage_handoff.candidate_ids(),
             )
             .await?,
         )
