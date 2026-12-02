@@ -2894,7 +2894,12 @@ fn windows_control_smoke(
             .map_err(|error| format!("establish fixture focus: {error:?}"))?;
             observed.snapshot = focused
                 .capture
-                .ok_or("fixture focus had no fresh capture")?
+                .ok_or_else(|| {
+                    format!(
+                        "fixture focus had no fresh capture: {:?}",
+                        focused.observation_error
+                    )
+                })?
                 .snapshot;
             if !observed.snapshot.focused {
                 return Err("fixture lost foreground before the no-op check".into());
@@ -2925,7 +2930,12 @@ fn windows_control_smoke(
                     "already-focused window claimed dispatched input: {receipt}"
                 ));
             }
-            capture = outcome.capture.ok_or("focus no-op had no fresh capture")?;
+            capture = outcome.capture.ok_or_else(|| {
+                format!(
+                    "focus no-op had no fresh capture: {:?}",
+                    outcome.observation_error
+                )
+            })?;
             eprintln!(
                 "Already-focused native window: no dispatched input in shared and legacy receipts"
             );
