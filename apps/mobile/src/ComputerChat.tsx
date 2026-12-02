@@ -22,10 +22,9 @@ export default function ComputerChat({ client, presentation }: { client: NativeC
   }, []);
   const footer = <>{presentation.drawerFooter}
     {supportsRemoteScreen(client.paired.manifest.capabilities) && <button onClick={() => setPanel('screen')}>{t('remote.screenTitle')}</button>}
-    <button onClick={() => setPanel('live')}>{t('live.title')}</button>
   </>;
   return <RemotePreviewProvider client={client}>
-    <RemoteChat client={client} liveTransport={panel ? undefined : transport} mobile={{...presentation, drawerFooter:footer}} initialDraft={draft} onDraftConsumed={() => setDraft('')}/>
+    <RemoteChat client={client} liveTransport={transport} onObserve={() => setPanel('live')} mobile={{...presentation, drawerFooter:footer}} initialDraft={draft} onDraftConsumed={() => setDraft('')}/>
     <MobileDialog open={panel !== null} title={t(panel === 'screen' ? 'remote.screenTitle' : 'live.title')} onClose={() => setPanel(null)}>
       {panel === 'screen' && <RemoteScreen client={client} onClose={() => setPanel(null)}/>}
       {panel === 'live' && <Suspense fallback={<p>{t('common.loading')}</p>}><LiveWorkspace transport={transport} onSendToChat={text => {setDraft(text);setPanel(null);}}/></Suspense>}

@@ -2195,6 +2195,7 @@ export function ChatPage() {
               {!chat.activeId && initialProjectId && !routeState?.startConversation && <ProjectConversationStart projectId={initialProjectId} />}
               <LiveExternalAgentProgress livePreviewId={chat.livePreviewId} active={chat.isStreaming} />
               <ChatDuplexControl transport={desktopLiveTransport} conversationId={chat.activeId} requestedDuplex={routeState?.duplex}
+                onObserve={() => window.dispatchEvent(new Event('nexa:open-live-observation'))}
                 onConfigure={() => navigate('/settings?tab=providers&duplex=setup', { state: { duplexChatId: chat.activeId } })}
                 onDelegate={delegateVoiceTask} ensureConversation={(signal, bind) => chat.ensureVoiceConversation(signal, id => {
                   promoteVoiceChatDraft(initialProjectId, id);
@@ -2202,8 +2203,10 @@ export function ChatPage() {
                   bind(id);
                 })}
                 onFinish={conversationId => { void chat.reloadMessages({ conversationId }); }}
-                disabled={chat.loadingConfig || chat.loadingMsgs || !chat.agentConfig} onActiveChange={setDuplexActive}/>
+                disabled={chat.loadingConfig || chat.loadingMsgs || !chat.agentConfig} onActiveChange={setDuplexActive}>
               <ChatInput
+              duplexAvailable
+              duplexActive={duplexActive}
               voiceSendRef={voiceSendRef}
               agentRuntime={selectedAgentConfig && findProviderPreset(selectedAgentConfig)?.runtime === 'acp' ? 'acp' : manualCompactionAvailable ? 'api' : 'subscription'}
               onSend={handleComposerSend}
@@ -2261,6 +2264,7 @@ export function ChatPage() {
               onBranchCheckpoint={handleCheckpointBranch}
               placement={centerComposer ? 'center' : 'bottom'}
               />
+              </ChatDuplexControl>
             </motion.div>
             )}
             {chat.activeId && !isArchivedConversation && (

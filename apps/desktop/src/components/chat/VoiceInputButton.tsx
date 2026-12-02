@@ -11,6 +11,7 @@ import { VoiceRecordingDock } from '../voice/VoiceRecordingDock';
 interface VoiceInputButtonProps {
   onDictationEvent: (event: VoiceDictationEvent) => void;
   disabled?: boolean;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 export interface VoiceInputButtonHandle {
@@ -21,7 +22,7 @@ export interface VoiceInputButtonHandle {
 }
 
 export const VoiceInputButton = forwardRef<VoiceInputButtonHandle, VoiceInputButtonProps>(
-function VoiceInputButton({ onDictationEvent, disabled }, ref) {
+function VoiceInputButton({ onDictationEvent, disabled, onBusyChange }, ref) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
   const voiceRuntime = useVoiceInputRuntime();
@@ -51,6 +52,10 @@ function VoiceInputButton({ onDictationEvent, disabled }, ref) {
     analyser,
   } =
     voiceRuntime;
+  useLayoutEffect(() => {
+    onBusyChange?.(busy || isRecording);
+    return () => onBusyChange?.(false);
+  }, [busy, isRecording, onBusyChange]);
   const heldCapture = useRef<'starting' | 'recording' | null>(null);
   const lastPublishedPartialRef = useRef('');
   const captureGenerationRef = useRef(0);

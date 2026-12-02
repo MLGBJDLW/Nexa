@@ -353,5 +353,5 @@ export function useLiveSession(
       }
     }
   }, [transport, fail, stop, stopSession, syncMicrophone, t]);
-  return { snapshot, setSnapshot, busy, error, setError, preview, previewImage, start, stop, reconnecting, speaking, muted, setMicrophoneMuted, playbackOverrun, active: busy || Boolean(snapshot && !liveEnded(snapshot.phase)) };
+  return { snapshot, setSnapshot, busy, error, setError, preview, previewImage, start, stop, reconnecting, speaking, muted, analyser: voice.analyser, setMicrophoneMuted, playbackOverrun, active: busy || Boolean(snapshot && !liveEnded(snapshot.phase)) };
 }

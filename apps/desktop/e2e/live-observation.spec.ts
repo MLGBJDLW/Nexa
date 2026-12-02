@@ -108,6 +108,16 @@ test('saves a voice default in Settings without starting capture; one click star
   expect((await state(page)).starts).toBe(0);
   await page.goto('/chat');
   await page.reload();
+  const shelf = page.getByTestId('composer-live-shelf');
+  const toolbar = page.getByTestId('chat-input-toolbar');
+  await expect(toolbar.getByRole('button', {name:'Start voice chat'})).toBeVisible();
+  const toolbarBounds = await toolbar.boundingBox();
+  expect((await shelf.boundingBox())!.y).toBeGreaterThanOrEqual(toolbarBounds!.y + toolbarBounds!.height);
+  await shelf.getByRole('button', {name:'Live observation'}).click();
+  await expect(page.getByTestId('live-workspace')).toBeVisible();
+  await expect(page).toHaveURL(/\/chat$/);
+  await page.getByRole('region', {name:'Live observation'}).getByRole('button', {name:'Close', exact:true}).click();
+  await expect(page.getByTestId('live-workspace')).toHaveCount(0);
   await expect(page.getByTestId('duplex-model-setup')).toHaveCount(0);
   await page.getByRole('button', {name:'Start voice chat', exact:true}).click();
   await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
@@ -147,6 +157,7 @@ test('desktop voice conversation plays PCM and truncates only the heard part on 
     emit({type:'entry',entry:{id:'spoken',role:'user',text:'Check the records.',complete:true,atMs:500}});
     emit({type:'delegations',pending:[{id:'call1',prompt:'Check the records.'}]});
   });
+  await page.getByTestId('composer-live-shelf').locator('summary').click();
   await expect(page.getByRole('log', {name:'Transcript'})).toContainText('Check the records.');
   await expect.poll(() => page.evaluate(() => (window as any).__voiceAgentRequest)).toMatchObject({conversationId:'voice-chat',message:'Check the records.',agentConfigId:'openai'});
   await expect.poll(() => page.evaluate(() => (window as any).__voiceToolResult)).toMatchObject({id:'call1',result:'The background check found two records.'});

@@ -5,6 +5,7 @@ import { useTranslation } from '../../i18n';
 import { LiveWorkspace } from '../live/LiveWorkspace';
 import { RemoteClient, remoteRouteHeaders, type PairedRemote, type RemoteConnection } from './remoteClient';
 import { remoteLiveTransport } from './remoteLiveTransport';
+import { MobileDialog } from './MobileChatShell';
 import { RemoteChat } from './RemoteChat';
 import { RemoteScreen, supportsRemoteScreen } from './RemoteScreen';
 import { remoteButton, remoteField } from './remoteUi';
@@ -283,20 +284,14 @@ export function MobileApp() {
             ))}
           </nav>
           <RemotePreviewProvider client={client}>
-          {tab === 'screen' ? <div className="mx-auto w-full max-w-4xl p-3"><RemoteScreen client={client} onClose={() => setTab('chat')}/></div> : tab === 'chat' ? (
-            <RemoteChat client={client} liveTransport={liveTransport ?? undefined} initialDraft={draft} onDraftConsumed={draftConsumed} />
-          ) : (
-            liveTransport && (
-              <LiveWorkspace
-                key={liveTransport.preferenceKey}
-                transport={liveTransport}
-                onSendToChat={(text) => {
-                  setDraft(text);
-                  setTab('chat');
-                }}
-              />
-            )
-          )}
+          {tab === 'screen' ? <div className="mx-auto w-full max-w-4xl p-3"><RemoteScreen client={client} onClose={() => setTab('chat')}/></div> : <>
+            <RemoteChat client={client} liveTransport={tab === 'chat' ? liveTransport ?? undefined : undefined}
+              onObserve={() => setTab('live')} initialDraft={draft} onDraftConsumed={draftConsumed} />
+            <MobileDialog open={tab === 'live'} title={t('live.title')} onClose={() => setTab('chat')}>
+              {tab === 'live' && liveTransport && <LiveWorkspace key={liveTransport.preferenceKey} transport={liveTransport}
+                onSendToChat={text => { setDraft(text); setTab('chat'); }}/>}
+            </MobileDialog>
+          </>}
           </RemotePreviewProvider>
         </>
       )}

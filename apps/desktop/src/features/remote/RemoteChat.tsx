@@ -12,7 +12,7 @@ import { ConversationHistorySearch, type HistoryHit, type HistoryPage } from '..
 import { modelTokensPerSecond } from '../../lib/contextUsage';
 import { useGenerationMetrics } from '../../lib/useGenerationMetrics';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ListChecks, Trash2, ArrowLeft, ArrowUp, ChevronDown, CircleStop, CornerDownRight, FolderOpen, Loader2, Plus, Send, Shield, ShieldCheck, SquarePen } from "lucide-react";
+import { ListChecks, Trash2, ArrowLeft, ArrowUp, ChevronDown, CircleStop, CornerDownRight, FolderOpen, Loader2, Play, Plus, Send, Shield, ShieldCheck, SquarePen } from "lucide-react";
 import { MobileConversationRow } from './MobileConversationRow';
 import { MobileSchedules } from './MobileSchedules';
 import { CalendarClock } from 'lucide-react';
@@ -28,7 +28,7 @@ import { ConnectionModelPicker } from '../models/ConnectionModelPicker';
 import type { TurnModelSelection } from '../models/modelChoices';
 import { readChatModelDraft, resolveChatModel, type ChatConnection as Connection, type ChatConversation as Conversation, type ChatModelRoute } from './remoteChatModel';
 import { RemoteVoiceInput } from './RemoteVoiceInput';
-import { ChatDuplexControl } from '../live/ChatDuplexControl';
+import { ComposerDuplexProvider, DuplexCallButton, DuplexMicrophone, DuplexShelf } from '../live/ChatDuplexControl';
 import type { LiveTransport } from '../live/liveTransport';
 import { useHoldToDictate, type DictationControls } from '../voice/useHoldToDictate';
 import { NativeDictationInput } from './NativeDictationInput';
@@ -96,6 +96,8 @@ interface Interaction {
 interface RemoteChatProps {
   client: RemoteChatClient;
   liveTransport?: LiveTransport;
+  onObserve?: () => void;
+  onConfigureDuplex?: () => void;
   initialDraft: string;
   onDraftConsumed: () => void;
   emptyState?: ReactNode;
@@ -106,7 +108,7 @@ export function RemoteChat(props: RemoteChatProps) {
   return <RemoteChatSession key={props.client.paired.manifest.serverId} {...props} />;
 }
 
-function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsumed, emptyState, mobile }: RemoteChatProps) {
+function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex, initialDraft, onDraftConsumed, emptyState, mobile }: RemoteChatProps) {
   const { t, locale } = useTranslation();
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const speechGeneration = useRef(0);
@@ -361,6 +363,23 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
   const canSteer = running && !!timelineRunId && runStatus !== 'cancelling' &&
     client.paired.manifest.capabilities?.includes('chat-steering-v1');
   const submittingSteer = canSteer && !!draft.trim() && !attachments.length;
+  const {executionMode, powerMode, collaborationMode} = composerSettings;
+  const agentMode = {executionMode, powerMode, collaborationMode};
+  const hasDraft = Boolean(draft.trim() || attachments.length);
+  const [verifiedPause, setVerifiedPause] = useState('');
+  useEffect(() => {
+    let current = true;
+    setVerifiedPause('');
+    if (client.resumeAvailable && runStatus === 'paused' && timelineRunId && conversationId) {
+      void client.rpc<boolean>('chat.canContinue', {conversationId, runId: timelineRunId})
+        .then(ready => { if (current && ready) setVerifiedPause(timelineRunId); }).catch(() => {});
+    }
+    return () => { current = false; };
+  }, [client, conversationId, runStatus, timelineRunId]);
+  const resumeAction = !hasDraft && !running && runStatus === 'paused' && !!verifiedPause && verifiedPause === timelineRunId;
+  const stopAction = running && !hasDraft;
+  const duplexEnabled = !!liveTransport && !archivePreview && client.paired.manifest.capabilities?.includes('chat-duplex-v1');
+  const callAction = duplexEnabled && !hasDraft && !running && !resumeAction;
   const dictationControls = useRef<DictationControls>(null);
   useEffect(() => {
     if (!voiceShortcut || conversationId || !dictationControls.current) return;
@@ -1362,7 +1381,7 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
             {generationTps.toFixed(1)} tok/s
           </span>}
           {running && progress && progress !== t('remote.runRunning') && <span className="min-w-0 flex-1 truncate text-text-tertiary">{progress}</span>}
-          {runStatus === 'paused' && client.resumeAvailable && <button className={remoteButton} onClick={() => void act('chat.continue', { conversationId, connectionId, modelSelection, ...composerSettings })}>{t('chat.resumeTask')}</button>}
+
         </div>
       )}
       {approvals.map((item) => (
@@ -1525,6 +1544,14 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
         </div>
       )}
       </div>
+      <ComposerDuplexProvider options={duplexEnabled && liveTransport ? {
+        transport: liveTransport, conversationId: conversationId || null, onObserve, onConfigure: onConfigureDuplex,
+        setupHint: onConfigureDuplex ? undefined : client.paired.manifest.capabilities?.includes('chat-duplex-default-v1')
+          ? t('remote.duplexSetupOnComputer', { settingsPath: [t('settings.title'), t('settings.aiProviders'), t('live.duplexModels')].join(' → ') })
+          : t('remote.duplexUpdateComputer'),
+        ensureConversation: ensureDuplexConversation, onDelegate: delegateVoice, disabled: dictating || sending,
+        onActiveChange: setDuplexActive, onFinish: id => { if (id === selectedConversation.current) refreshRef.current(); },
+      } : undefined}>
       <form
         data-testid="remote-composer"
         className={mobile ? "remote-composer native-composer" : "remote-composer sticky bottom-3 z-20 mt-auto rounded-2xl border border-border p-3"}
@@ -1553,15 +1580,6 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
           }}><Slash size={14}/>{command.name}</button>)}
         </div>}
         {followups && <div className="remote-followups" data-testid="followup-suggestions" aria-label={t('chat.followupSuggestions')}>{followups.items.map(item => <button key={item.prompt} type="button" title={item.prompt} onClick={() => { setDraft(item.prompt); draftRef.current = item.prompt; followOutput.current = true; void send(item.prompt); }}>{item.label}<ArrowUp size={13}/></button>)}</div>}
-        {liveTransport && !archivePreview && client.paired.manifest.capabilities?.includes('chat-duplex-v1') &&
-          <ChatDuplexControl transport={liveTransport} conversationId={conversationId || null}
-            setupHint={client.paired.manifest.capabilities?.includes('chat-duplex-default-v1')
-              ? t('remote.duplexSetupOnComputer', {
-                  settingsPath: [t('settings.title'), t('settings.aiProviders'), t('live.duplexModels')].join(' → '),
-                })
-              : t('remote.duplexUpdateComputer')}
-            ensureConversation={ensureDuplexConversation} onDelegate={delegateVoice} disabled={dictating || sending}
-            onActiveChange={setDuplexActive} onFinish={id => { if (id === selectedConversation.current) refreshRef.current(); }}/>}
         <div className="flex min-w-0 items-start">
         <MarkdownDraftEditor {...(mobile ? {} : holdHandlers)} editorRef={composerInput} draftKey={conversationId}
           label={t("remote.message")}
@@ -1595,7 +1613,7 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
             </select>
           </label>}
           {mobile && <><button type="button" ref={optionsTrigger} className="mobile-icon-button native-plus" aria-controls="remote-composer-options" aria-expanded={optionsOpen} aria-label={client.composerOptionsAvailable === false ? t('remote.mobileFiles') : t('remote.addAttachments')} onClick={() => client.composerOptionsAvailable === false ? mobile.onFiles() : setOptionsOpen(value => !value)}>{client.composerOptionsAvailable === false ? <FolderOpen size={20}/> : <Plus size={20}/>}</button><button type="button" className="mobile-model-chip" onClick={() => client.modelPickerAvailable === false ? mobile.onConfigure() : setModelOpen(true)}>{modelSelection?.model || connections.find(item => item.id === connectionId)?.model || t('remote.model')}<ChevronDown size={13}/></button><span className="native-composer-spacer"/></>}
-          {client.nativeSpeech && <NativeDictationInput controls={dictationControls} key={conversationId} speech={client.nativeSpeech} disabled={sending || duplexActive} onBusy={setDictating} onEvent={event => {
+          <DuplexMicrophone>{client.nativeSpeech && <NativeDictationInput controls={dictationControls} key={conversationId} speech={client.nativeSpeech} disabled={sending || duplexActive} onBusy={setDictating} onEvent={event => {
             const projected = applyVoiceDictationEvent(draftRef.current, voiceDraft.current, event);
             voiceDraft.current = projected.session; draftRef.current = projected.draft; setDraft(projected.draft);
           }}/>}
@@ -1603,18 +1621,23 @@ function RemoteChatSession({ client, liveTransport, initialDraft, onDraftConsume
             const projected = applyVoiceDictationEvent(draftRef.current, voiceDraft.current, event);
             voiceDraft.current = projected.session; draftRef.current = projected.draft; setDraft(projected.draft);
           }} />}
-          <button
-            type={running && !submittingSteer ? "button" : "submit"}
-            className={mobile ? `native-send composer-submit ${running && !submittingSteer ? 'is-stopping' : ''}` : `${remoteButton} composer-submit !border-accent !bg-accent text-white`}
-            aria-label={t(submittingSteer ? "chat.steeringMessage" : running ? "remote.stop" : "remote.send")}
-            onClick={running && !submittingSteer ? () => void act("chat.stop", { conversationId }) : undefined}
-            disabled={submittingSteer ? sending || dictating : !running && (sending || dictating || !connectionId || (!draft.trim() && !attachments.length))}
-          >
-            <span className="composer-submit-icon" key={submittingSteer ? 'steer' : running ? 'stop' : sending ? 'sending' : 'send'}>{submittingSteer ? <CornerDownRight size={20}/> : running ? <CircleStop size={20}/> : sending ? <Loader2 size={18} className="animate-spin"/> : mobile ? <ArrowUp size={20}/> : <Send size={16}/>}</span>
-            <span className={mobile ? "sr-only" : undefined}>{t(submittingSteer ? "chat.steeringMessage" : running ? "remote.stop" : "remote.send")}</span>
-          </button>
+          </DuplexMicrophone>
+          {callAction ? <DuplexCallButton mode={agentMode} className={mobile ? 'native-send' : remoteButton + ' rounded-full !border-accent !bg-accent text-white'}/> :
+            <button type={stopAction || resumeAction ? 'button' : 'submit'}
+              className={mobile ? 'native-send composer-submit' : remoteButton + ' composer-submit !border-accent !bg-accent text-white'}
+              aria-label={t(stopAction ? 'remote.stop' : resumeAction ? 'chat.resumeTask' : running ? 'chat.steeringMessage' : 'remote.send')}
+              onClick={stopAction ? () => void act('chat.stop', {conversationId}) : resumeAction
+                ? () => void act('chat.continue', {conversationId, connectionId, modelSelection, ...composerSettings}) : undefined}
+              disabled={!stopAction && (sending || dictating || !connectionId || (!resumeAction && (!hasDraft || running && !submittingSteer)))}>
+              <span className="composer-submit-icon">{stopAction ? <CircleStop size={20}/> : resumeAction ? <Play size={20}/> : running ? <CornerDownRight size={20}/> :
+                sending ? <Loader2 size={18} className="animate-spin"/> : mobile ? <ArrowUp size={20}/> : <Send size={16}/>}</span>
+              {!mobile && t(stopAction ? 'remote.stop' : resumeAction ? 'chat.resumeTask' : running ? 'chat.steeringMessage' : 'remote.send')}
+            </button>}
         </div>
+        {!mobile && <DuplexShelf mode={agentMode} secondaryCall={!callAction}/>}
       </form>
+      {mobile && <DuplexShelf mode={agentMode} secondaryCall={!callAction}/>}
+      </ComposerDuplexProvider>
       {mobile && <p className="native-chat-caption">{draftProject ? t('project.newConversationHint', { name: draftProject.name }) : mobile.caption}</p>}
     </main>
   );

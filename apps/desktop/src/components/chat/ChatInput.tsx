@@ -1,3 +1,4 @@
+import { DuplexCallButton, DuplexMicrophone, DuplexShelf } from '../../features/live/ChatDuplexControl';
 import { useImageEditor } from './ImageEditContext';
 import { DraftImage } from './DraftImage';
 import { blobFromBase64, DraftAttachment, encodeDraftAttachments } from '../../lib/draftAttachments';
@@ -10,7 +11,7 @@ import {
   NexaSelect,
 } from "../ui/overlay";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { ArrowUp, Square, Paperclip, X, FileText, Workflow, ClipboardList, ChevronDown, ArchiveRestore, Loader2, Command, BrainCircuit, Sparkles, CircleDollarSign, Timer, Users, ShieldCheck, TriangleAlert, Ellipsis } from "lucide-react";
+import { ArrowUp, CornerDownRight, Square, Paperclip, X, FileText, Workflow, ClipboardList, ChevronDown, ArchiveRestore, Loader2, Command, BrainCircuit, Sparkles, CircleDollarSign, Timer, Users, ShieldCheck, TriangleAlert, Ellipsis } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation, type TranslationKey } from "../../i18n";
 import type { ArtifactPayload, Conversation, ImageAttachment, VisionTurnOverride } from "../../types/conversation";
@@ -87,6 +88,8 @@ export interface ChatInputSendOptions {
 }
 
 interface ChatInputProps {
+  duplexAvailable?: boolean;
+  duplexActive?: boolean;
   voiceSendRef?: Ref<(prompt: string) => Promise<boolean>>;
   onSend: (
     message: string,
@@ -391,6 +394,8 @@ function isCaretAtInputHistoryBoundary(
 }
 
 export function ChatInput({
+  duplexAvailable = false,
+  duplexActive = false,
   voiceSendRef,
   onSend,
   onStop,
@@ -480,6 +485,7 @@ export function ChatInput({
   const [sendPending, setSendPending] = useState(false);
   const editorRef = useRef<DraftEditorHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [dictating, setDictating] = useState(false);
   const voiceInputRef = useRef<VoiceInputButtonHandle>(null);
   const slashOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const slashListRef = useRef<HTMLDivElement>(null);
@@ -508,7 +514,7 @@ export function ChatInput({
   const visionDecisionRequired = hasImageAttachments && visionPolicyMode === 'ask' && visionTurnOverride === null;
   const inputLocked = disabled || loadedDraftKey !== draftKey;
   const holdToDictate = useHoldToDictate({
-    enabled: !inputLocked,
+    enabled: !inputLocked && !duplexActive,
     pointerTypes: ['mouse'],
     onStart: () => voiceInputRef.current?.startHold(),
     onFinish: () => voiceInputRef.current?.finishHold(),
@@ -704,6 +710,20 @@ export function ChatInput({
       setTimeout(() => editorRef.current?.focus(), 0);
     }
   }, [persistDraft, prefillKey, prefillText, resetInputHistoryNavigation]);
+
+  useEffect(() => {
+    const appendLiveRecord = (event: Event) => {
+      const record = (event as CustomEvent<unknown>).detail;
+      if (typeof record !== 'string' || !record.trim()) return;
+      const next = [readChatInputDraft(draftKey).value, record].filter(Boolean).join('\n\n');
+      resetInputHistoryNavigation();
+      setValue(next);
+      persistDraft(next);
+      requestAnimationFrame(() => editorRef.current?.focus());
+    };
+    window.addEventListener('nexa:live-handoff', appendLiveRecord);
+    return () => window.removeEventListener('nexa:live-handoff', appendLiveRecord);
+  }, [draftKey, persistDraft, resetInputHistoryNavigation]);
 
   const applyInputHistoryValue = useCallback((nextValue: string, cursor: "start" | "end" | number) => {
     setValue(nextValue);
@@ -1776,6 +1796,15 @@ export function ChatInput({
     </div>
   ) : null;
 
+  const hasDraft = Boolean(value.trim() || attachments.length || activeSlashCommand);
+  const stopAction = isStreaming && !hasDraft;
+  const resumeAction = !hasDraft && !isStreaming && !!onResume;
+  const callAction = duplexAvailable && !hasDraft && !isStreaming && !onResume;
+  const agentMode = {executionMode: effectivePlanModeEnabled ? 'plan' as const : 'normal' as const,
+    powerMode: nativeAgent ? 'standard' as const : powerMode,
+    collaborationMode: agentRuntime === 'api' ? collaborationMode : 'direct' as const};
+  const primaryLabel = stopAction ? t('chat.stop') : resumeAction ? t('chat.resumeTask') : t(isStreaming ? 'chat.steeringMessage' : 'chat.send');
+  const primaryClass = 'flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-text-primary text-surface-0 transition-colors hover:bg-text-secondary focus-visible:ring-2 focus-visible:ring-accent disabled:bg-surface-2 disabled:text-text-tertiary';
   return (
     <NexaPopover
       open={slashMenuOpen}
@@ -2276,34 +2305,25 @@ export function ChatInput({
           </div>
 
           <ScreenCaptureButton draftKey={draftKey} disabled={attachmentLocked} onCapture={addAttachmentFromDataUrl} />
-          <VoiceInputButton
+          <DuplexMicrophone><VoiceInputButton
             ref={voiceInputRef}
             onDictationEvent={handleVoiceDictationEvent}
+            onBusyChange={setDictating}
             disabled={inputLocked}
-          />
+          /></DuplexMicrophone>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              onClick={isStreaming && (!value.trim() || attachments.length > 0) ? onStop : () => void handleSend()}
-              disabled={!(isStreaming && (!value.trim() || attachments.length > 0)) && (
-                sendLocked ||
-                (isStreaming
-                  ? !value.trim() || attachments.length > 0
-                  : !onResume && !value.trim() && attachments.length === 0 && !activeSlashCommand))
-              }
-              data-testid={isStreaming && (!value.trim() || attachments.length > 0) ? "chat-stop" : "chat-send"}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-text-primary/10 bg-text-primary text-surface-0 shadow-[0_8px_20px_rgba(0,0,0,0.22)] transition-[background-color,border-color,color,box-shadow,transform] duration-fast ease-out cursor-pointer hover:-translate-y-0.5 hover:bg-text-secondary hover:shadow-[0_10px_24px_rgba(0,0,0,0.28)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/35 disabled:pointer-events-none disabled:translate-y-0 disabled:border-border disabled:bg-surface-2 disabled:text-text-tertiary disabled:shadow-none"
-              title={!isStreaming && onResume && !value.trim() && attachments.length === 0 && !activeSlashCommand ? t('chat.resumeTask') : undefined}
-              aria-label={isStreaming ? t(!value.trim() || attachments.length > 0 ? "chat.stop" : "chat.steeringMessage") : onResume && !value.trim() && attachments.length === 0 && !activeSlashCommand ? t('chat.resumeTask') : t("chat.send")}
-            >
-              <span className="composer-submit-icon" key={isStreaming && (!value.trim() || attachments.length > 0) ? "stop" : "send"}>{isStreaming && (!value.trim() || attachments.length > 0) ? <Square className="h-3.5 w-3.5"/> : sendPending ? <Loader2 className="h-4 w-4 animate-spin" /> : !isStreaming && onResume && !value.trim() && attachments.length === 0 && !activeSlashCommand
-                ? <Play className="h-3.5 w-3.5" fill="currentColor" strokeWidth={1.8} />
-                : <ArrowUp className="h-4 w-4" strokeWidth={2.4} />}</span>
-            </button>
-          </div>
+          {callAction ? <DuplexCallButton className={primaryClass} disabled={dictating} mode={agentMode}/> :
+            <button type="button" onClick={stopAction ? onStop : () => void handleSend()}
+              disabled={!stopAction && (sendLocked || (!hasDraft && !resumeAction) || (isStreaming && attachments.length > 0))}
+              data-testid={stopAction ? 'chat-stop' : 'chat-send'} className={primaryClass}
+              title={primaryLabel} aria-label={primaryLabel}>
+              <span className="composer-submit-icon" key={primaryLabel}>{stopAction ? <Square size={14}/> : sendPending ? <Loader2 size={16} className="animate-spin"/> :
+                resumeAction ? <Play size={14}/> : isStreaming ? <CornerDownRight size={16}/> : <ArrowUp size={16} strokeWidth={2.4}/>}</span>
+            </button>}
         </div>
         </div>
       </div>
+      <DuplexShelf secondaryCall={!callAction} disabled={dictating} mode={agentMode}/>
       <AnimatePresence>
         {nexusActivationVisible && (
           <motion.div

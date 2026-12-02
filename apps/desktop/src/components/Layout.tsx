@@ -39,8 +39,17 @@ const PersistentLivePage = lazy(() => import('../pages/LivePage').then(module =>
 function LiveSessionHost() {
   const location = useLocation();
   const [visited, setVisited] = useState(location.pathname === '/live');
-  useEffect(() => { if (location.pathname === '/live') setVisited(true); }, [location.pathname]);
-  return visited ? <Suspense fallback={null}><PersistentLivePage/></Suspense> : null;
+  const [inline, setInline] = useState(false);
+  useEffect(() => {
+    if (location.pathname === '/live') setVisited(true);
+    setInline(false);
+  }, [location.pathname]);
+  useEffect(() => {
+    const open = () => { setVisited(true); setInline(true); };
+    window.addEventListener('nexa:open-live-observation', open);
+    return () => window.removeEventListener('nexa:open-live-observation', open);
+  }, []);
+  return visited ? <Suspense fallback={null}><PersistentLivePage inline={inline} onClose={() => setInline(false)}/></Suspense> : null;
 }
 
 function useAppVersion() {
