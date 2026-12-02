@@ -21,6 +21,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
   let socket: WebSocketRoute | null = null;
   let pairCount = 0;
   let workspaceGranted = false;
+  let idleWorktree = false;
   const ticketOrigins: string[] = [];
   let audio = 0;
   let frames = 0;
@@ -153,8 +154,9 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
         case 'workspace.exchange':
           actions.push({ method, params });
           if (!workspaceGranted) throw new Error('Workspace sharing required');
-          if (params.request.action === 'fleetCandidates') value = [{ id:'c1', conversationId:'chat-1', label:'Reviewed draft', mode:'git_worktree', summary:'brief.md | 2 ++', status:'ready', canPreview:true }];
+          if (params.request.action === 'fleetCandidates') value = idleWorktree ? [] : [{ id:'c1', conversationId:'chat-1', label:'Reviewed draft', mode:'git_worktree', summary:'brief.md | 2 ++', status:'ready', canPreview:true }];
           if (params.request.action === 'fleetRuns') value = [];
+          if (params.request.action === 'fleetWorktrees') value = idleWorktree ? [{conversationId:'chat-2',title:'Idle design chat'}] : [];
           if (params.request.action === 'fleetDiff') value = { text:'@@ -1 +1 @@\n+Reviewed copy', truncated:false };
           break;
         case 'screen.pull':
@@ -469,9 +471,11 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       );
   };
   return {
-    enableFleet: (workspace: boolean) => {
-      manifest.capabilities.push('chat-fleet-v1', 'portable-workspace-v1');
+    enableFleet: (workspace: boolean, showIdleWorktree = false) => {
+      manifest.capabilities.push('chat-fleet-v1', 'chat-fleet-worktrees-v1', 'portable-workspace-v1');
       workspaceGranted = workspace;
+      idleWorktree = showIdleWorktree;
+      if (idleWorktree) conversations.push({id:'chat-2',title:'Idle design chat',model:'qwen-vl'});
     },
     enableDuplex: (defaults: 'saved' | 'removed' | 'unset' | 'legacy' = 'saved') => {
       manifest.capabilities.push('chat-duplex-v1', 'chat-steering-v1');
@@ -614,6 +618,18 @@ for (const sharing of [true, false]) {
     await expect(sheet).toHaveCount(0);
   });
 }
+
+test('paired Fleet opens the owner of an idle bound worktree', async ({page}) => {
+  const app = await fixture(page);
+  app.enableFleet(true, true);
+  await page.goto('/phone.html#pair=123456&server=desktop-1');
+  const chats = page.getByLabel('Conversation', {exact:true});
+  await selectControl(chats, 'chat-1');
+  await expect(page.getByRole('dialog', {name:'Live Fleet'})).toHaveCount(0);
+  await page.getByTestId('mobile-fleet-pill').click();
+  await page.getByRole('dialog', {name:'Live Fleet'}).getByRole('button', {name:'Idle design chat'}).click();
+  await expect(chats).toHaveValue('chat-2');
+});
 
 test('paired screen follows grant changes and drops control across reconnection', async ({page}) => {
   const app = await fixture(page);

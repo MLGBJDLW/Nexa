@@ -8,6 +8,7 @@ import type { RemoteChatClient } from './remoteClient';
 import '../fleet/fleet.css';
 
 type Run = { id: string; conversationId: string; title: string; status: string; phase: string; workers: number };
+type Binding = { conversationId: string; title: string };
 type Props = {
   client: RemoteChatClient;
   conversationId: string;
@@ -35,18 +36,22 @@ function MobileFleetContent({ client, conversationId, revision, requests, onChat
   const sharing = client.paired.device.capabilities?.includes('portable-workspace-v1') && client.paired.manifest.capabilities?.includes('portable-workspace-v1');
   const exchange = useCallback(<T,>(action: string, id?: string) => client.rpc<T>('workspace.exchange', { request: { action, conversationId, ...(id ? { id } : {}) } }), [client, conversationId]);
   const readRuns = useCallback(() => sharing ? exchange<Run[]>('fleetRuns') : client.rpc<Run[]>('chat.fleet', { conversationId }), [client, conversationId, exchange, sharing]);
+  const hasSharedWorktrees = sharing && client.paired.manifest.capabilities?.includes('chat-fleet-worktrees-v1');
+  const readBindings = useCallback(() => hasSharedWorktrees ? exchange<Binding[]>('fleetWorktrees') : Promise.resolve([]), [exchange, hasSharedWorktrees]);
   const candidates = useMemo<CandidateClient>(() => ({
     list: () => sharing ? exchange<WorkerCandidate[]>('fleetCandidates') : Promise.resolve([]),
     diff: candidate => exchange('fleetDiff', candidate.id),
   }), [exchange, sharing]);
   const runs = useFleetRead(readRuns, revision, false);
+  const bindings = useFleetRead(readBindings, revision, false);
   const review = useFleetRead(candidates.list, revision, false);
   const waiting = (runs.value ?? []).filter(run => ['waiting_approval', 'awaiting_user_input', 'paused'].includes(run.status) || ['approval', 'awaiting_user_input', 'paused'].includes(run.phase));
   const active = (runs.value ?? []).filter(run => !waiting.includes(run));
   const count = new Set(active.map(run => run.conversationId)).size + active.reduce((sum, run) => sum + run.workers, 0);
   const waitingRuns = waiting.filter(run => run.conversationId !== conversationId || requests.length === 0);
   const pending = requests.length + waitingRuns.length + (review.value?.length ?? 0);
-  if (count < 2 && !pending && !open) return null;
+  const leases = bindings.value ?? [];
+  if (count < 2 && !pending && !leases.length && !open) return null;
   const openRun = (run: Run) => { setOpen(false); onChat(run.conversationId); };
   return <>
     <button className="mobile-plan-chip mx-3 my-1 inline-flex w-fit items-center gap-2 self-end rounded-full border border-accent/30 bg-surface-1 px-3 py-2 text-xs font-semibold" data-testid="mobile-fleet-pill" aria-expanded={open} onClick={() => setOpen(true)}>
@@ -54,7 +59,7 @@ function MobileFleetContent({ client, conversationId, revision, requests, onChat
     </button>
     {open && <MobileDialog title={t('taskCenter.fleet')} onClose={() => setOpen(false)}>
       <div id="mobile-fleet" className="space-y-3 px-4 pb-4">
-      {(runs.error || review.error) && <p role="alert" className="mobile-error">{runs.error || review.error}</p>}
+      {(runs.error || review.error || bindings.error) && <p role="alert" className="mobile-error">{runs.error || review.error || bindings.error}</p>}
       {(review.value?.length ?? 0) > 0 && <section className="space-y-2 py-2"><h3 className="font-semibold">{t('taskCenter.candidates')}</h3>
         <p className="mobile-section-hint">{t('taskCenter.desktopDecision')}</p>
         <CandidateCards candidates={review.value!} client={candidates} onDecision={review.refresh}/>
@@ -70,6 +75,9 @@ function MobileFleetContent({ client, conversationId, revision, requests, onChat
         {active.map(run => <button key={run.id} className="mobile-task-row" onClick={() => openRun(run)}>
           <span><strong>{run.title}</strong>{run.workers > 0 && <small>{t('chat.subtasksRunningCount', { count: String(run.workers) })}</small>}</span>
         </button>)}
+      </section>}
+      {leases.length > 0 && <section className="space-y-2 py-2"><h3 className="font-semibold">{t('chat.worktreeTitle')}</h3>
+        {leases.map(lease => <button key={lease.conversationId} className="mobile-task-row" onClick={() => { setOpen(false); onChat(lease.conversationId); }}>{lease.title || t('chat.worktreeTitle')}</button>)}
       </section>}
       </div>
     </MobileDialog>}

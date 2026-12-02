@@ -6,6 +6,28 @@ use crate::{
 };
 use serde_json::{json, Value};
 
+pub fn worktrees(db: &Database, conversation: &str) -> Result<Value, CoreError> {
+    let _privacy = db.privacy_policy_guard();
+    db.require_remote_conversation(conversation)?;
+    let project: Option<String> = db.conn().query_row(
+        "SELECT CASE WHEN archived_at IS NULL THEN project_id END FROM conversations WHERE id=?1",
+        [conversation],
+        |row| row.get(0),
+    )?;
+    let Some(project) = project else {
+        return Ok(json!([]));
+    };
+    let rules = db.load_privacy_config()?.redact_patterns;
+    let rows = db
+        .project_worktree_bindings(&project)?
+        .into_iter()
+        .map(|row| {
+            json!({"conversationId":row.conversation_id,"title":redact_content(&row.title, &rules)})
+        })
+        .collect::<Vec<_>>();
+    Ok(json!(rows))
+}
+
 fn files_visible(db: &Database, candidate: &WorkerCandidate) -> Result<bool, CoreError> {
     let Some(paths) = &candidate.affected_paths else {
         return Ok(false);

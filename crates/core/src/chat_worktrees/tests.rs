@@ -49,6 +49,10 @@ async fn project_worktree_bindings_include_idle_owners_and_exclude_archived_work
     assert_eq!(bindings.len(), 1);
     assert_eq!(bindings[0].conversation_id, second);
     assert_eq!(bindings[0].branch, owner.branch);
+    assert_eq!(
+        crate::workspace::worker::paired::worktrees(&db, &first).unwrap(),
+        json!([{"conversationId":second,"title":bindings[0].title}])
+    );
     assert!(db
         .project_worktree_bindings("another-project")
         .unwrap()

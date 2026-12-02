@@ -594,6 +594,7 @@ impl RemoteHost for DesktopHost {
             "chat-schedules-v1".into(),
             "chat-tasks-v1".into(),
             "chat-fleet-v1".into(),
+            "chat-fleet-worktrees-v1".into(),
             "chat-refine-v1".into(),
             "chat-management-v1".into(),
             "chat-search-v1".into(),

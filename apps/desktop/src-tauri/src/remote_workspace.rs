@@ -20,6 +20,9 @@ enum Request {
     FleetRuns {
         conversation_id: String,
     },
+    FleetWorktrees {
+        conversation_id: String,
+    },
     FleetDiff {
         conversation_id: String,
         id: Uuid,
@@ -284,6 +287,7 @@ pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Val
             | Request::ChatScope { .. }
             | Request::FleetCandidates { .. }
             | Request::FleetRuns { .. }
+            | Request::FleetWorktrees { .. }
             | Request::FleetDiff { .. }
             | Request::Assets
     );
@@ -294,6 +298,9 @@ pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Val
                 nexa_core::workspace::worker::paired::list(db, &conversation_id)?
             }
             FleetRuns { conversation_id } => db.remote_fleet(&conversation_id, true)?,
+            FleetWorktrees { conversation_id } => {
+                nexa_core::workspace::worker::paired::worktrees(db, &conversation_id)?
+            }
             FleetDiff {
                 conversation_id,
                 id,
