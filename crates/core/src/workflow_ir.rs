@@ -1021,6 +1021,30 @@ impl WorkflowIr {
                 source_stable,
             );
         }
+        if tool_name == "code_review" && !is_error {
+            if let Some(checks) = artifacts
+                .and_then(|a| a.pointer("/codeReview/integrationChecks"))
+                .and_then(serde_json::Value::as_array)
+            {
+                self.project_verification_pending_mutation = false;
+                for gate in &mut self.verification_gates {
+                    let name = match gate.kind {
+                        VerificationGateKind::Tests => "tests",
+                        VerificationGateKind::Lint => "lint",
+                        VerificationGateKind::Typecheck => "typecheck",
+                        VerificationGateKind::Build => "build",
+                        _ => continue,
+                    };
+                    if checks.iter().any(|check| check.as_str() == Some(name)) {
+                        gate.required = true;
+                        gate.passed = None;
+                        gate.detail = Some("Run this check against the combined workspace after candidate promotion.".into());
+                        self.completion_contract.require_verification_gates = true;
+                    }
+                }
+                self.refresh_checkpoint();
+            }
+        }
         if tool_name == "run_shell" && source_stable {
             self.record_executed_verification(is_error, artifacts);
         }
@@ -5936,6 +5960,8 @@ mod tests {
 
         let mut workflow = compile_workflow_ir(&plan(), &profile(), true).unwrap();
         workflow.configure_project_verification_support(support);
+        workflow.record_gate("tests", true, "worker verification before promotion");
+        workflow.observe_tool_result("promote","code_review",false,Some(&serde_json::json!({"codeReview":{"status":"accepted","integrationChecks":["tests"]}})),"accepted");
         for gate in workflow.verification_gates.iter().filter(|gate| {
             matches!(
                 gate.kind,

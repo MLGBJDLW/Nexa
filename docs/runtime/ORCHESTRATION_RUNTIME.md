@@ -189,8 +189,9 @@ On an eligible cadence it:
 6. Aggregates normalized usage while retaining per-slot model and reasoning
    settings.
 
-The built-in presets (`Fast Review`, `Deep Research`, and `Cross-model Code
-Review`) are shortcuts over this contract. `Custom` remains bounded by the same
+The built-in presets include `Fast Review`, `Deep Research`, `Cross-model Code
+Review` and `Milestone`. Milestone waits for the turn's first inspected evidence.
+It can request a second review on an answer-only pass when the evidence changes. `Custom` remains bounded by the same
 fan-out, cadence, privacy, and token-reserve controls.
 
 Concurrency limits queue all selected advisors rather than dropping later slots.
@@ -696,8 +697,26 @@ estimated reservation as actual usage or exhaust a sibling's admission budget.
 Subscription workers use the existing provider runtime with a hidden,
 parent-owned conversation and their own turn IDs. Their provider transcripts
 cannot overwrite the parent transcript; deleting the parent also deletes its
-child conversations. ACP agents retain their external runtime's delegation
-ownership. Host delegation does not invent an API credential for them.
+child conversations. Checked ACP profiles use their own saved launch configuration
+and advertised model IDs. Linux uses Bubblewrap, macOS uses Seatbelt, and Windows
+uses an explicit WSL `--exec` adapter with Bubblewrap. An inherited ACP reader
+starts in an empty scratch directory. Its host bridge supplies scoped reads.
+Writing workers receive a private checkout. The ACP client negotiates the host
+bridge and disables reverse host filesystem and terminal services for workers.
+
+Inherited workers use read-only dispatch. For Git work, `git_worktree` snapshots
+the current working tree and index into a private checkout. For an ordinary
+folder, `artifact_staging` seeds the private workspace with the relative files in
+`staged_files`. Completed work produces a binary patch. Fleet shows the diff,
+available Office comparisons, recorded check results, elapsed time and reported
+usage. A candidate decision verifies its current owning workspace and checks
+the patch before application. The owning agent can use `code_review candidate`
+and `code_review apply_candidate` through the usual approval policy.
+
+For a sharded batch, declare disjoint `owned_paths` for each writer. For an
+arena, supply a shared goal and independent candidates. The judge compares
+worker evidence. Missing usage or pricing stays unknown. Use the chat Fleet
+panel or the task center to compare results and choose which change to apply.
 
 Before a native runtime publishes a final answer, exact pending desktop targets
 are checked. The same runtime receives bounded repair guidance to capture those

@@ -124,7 +124,28 @@ impl Tool for CodeReviewTool {
         } else if let Some(id) = args.candidate_id {
             if args.action == "apply_candidate" {
                 crate::workspace::worker::decide(context.db, conversation, id, true).await?;
-                json!({"candidateId":id,"status":"accepted","next":"Run the owning project's integration checks on the combined changes."})
+                let roots = selected
+                    .roots
+                    .iter()
+                    .map(std::path::PathBuf::from)
+                    .collect::<Vec<_>>();
+                let support = tokio::task::spawn_blocking(move || {
+                    crate::workflow_ir::detect_project_verification_support(&roots)
+                })
+                .await
+                .map_err(|error| {
+                    CoreError::Internal(format!("Cannot inspect integration checks: {error}"))
+                })?;
+                let checks = [
+                    ("tests", support.tests),
+                    ("lint", support.lint),
+                    ("typecheck", support.typecheck),
+                    ("build", support.build),
+                ]
+                .into_iter()
+                .filter_map(|(name, enabled)| enabled.then_some(name))
+                .collect::<Vec<_>>();
+                json!({"candidateId":id,"status":"accepted","integrationChecks":checks,"next":"Run the listed checks on the combined workspace with run_shell and report the resulting receipts."})
             } else {
                 json!(crate::workspace::worker::preview(
                     context.db,
