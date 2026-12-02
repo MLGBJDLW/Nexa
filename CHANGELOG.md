@@ -2,6 +2,19 @@
 
 ## [0.22.7](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.6...nexa-monorepo-v0.22.7) (2026-12-02)
 
+### Highlights
+
+- Run independent agents in private Git checkouts or ordinary document folders. Compare candidate patches, Office revisions and evidence references in Fleet. Shards inherit earlier changes, and the owner can apply them after their checks pass.
+- Restore the original bytes of adopted documents from chat review history. Office candidates are checked for broken packages before adoption, and interrupted saves can resume without overwriting a subsequent edit.
+- Use the Milestone review preset to consult advisors after gathering evidence. Signed-in Codex and GitHub Copilot accounts can provide tool-free second opinions.
+- Use the voice button or type in the same conversation. Native realtime models can read scoped files, request approval for local actions and delegate longer tasks while the call continues.
+- Delegate spoken tasks from GPT-Live in chat or a bound Live workspace. Session delegation and local function calls use their respective provider capabilities.
+- Connect a Beijing or Singapore Model Studio workspace to Qwen Audio 3.1 Live, with separate handling for spoken replies, local functions and background delegations.
+- Follow the agent's drawn pointer in the built-in browser. On Windows, a visible destination marker identifies foreground clicks, and physical intervention interrupts the action.
+- Discover newly available models and current realtime capabilities in the provider picker. Retired routes remain identifiable in existing configurations.
+- Select `ZHIPU/GLM-5.4` with an activated Beijing Alibaba Model Studio account. Refresh a workspace connection to discover its available models, declared tool and image support and token limits.
+- Use GLM-5.4 on mainland and international Model API connections. Send multiple images and inline documents, stream tool calls and retain reasoning across tool results. Regional Tencent accounts, Volcengine Ark plans, OpenRouter, Vercel AI Gateway, Qiniu, Baseten, Friendli, Verda and ZenMux have their own presets and limits.
+
 
 ### Features
 
