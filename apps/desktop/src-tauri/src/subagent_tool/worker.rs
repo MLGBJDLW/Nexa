@@ -234,6 +234,60 @@ pub(super) async fn run_subagent_once(
         source_scope_applied,
         ..
     } = prepared;
+    use nexa_core::workspace::worker::{WorkerIsolationLease, WorkerIsolationMode};
+    let mut lease = if args.route.isolation == WorkerIsolationMode::Inherit {
+        None
+    } else {
+        let workspace = tools.workspace().ok_or_else(|| {
+            CoreError::InvalidInput(
+                "Select a project workspace before launching an isolated worker".into(),
+            )
+        })?;
+        let conversation = runtime.parent_conversation_id.as_deref().ok_or_else(|| {
+            CoreError::InvalidInput("An isolated worker requires a parent conversation".into())
+        })?;
+        Some(
+            WorkerIsolationLease::prepare_with_dependencies(
+                &db,
+                args.route.isolation,
+                workspace,
+                &args.route.staged_files,
+                conversation,
+                &args.stage_handoff.candidate_ids(),
+            )
+            .await?,
+        )
+    };
+    let (tools, request_text) = if let Some(lease) = lease.as_mut() {
+        let workspace = lease.workspace()?;
+        let request_text = format!("{request_text}\n\nWork inside your private checkout at {}. Use workspace-relative paths. The host will retain your changes as a candidate for review.", workspace.cwd().unwrap_or_default());
+        let mut tools = tools.with_worker_workspace(workspace);
+        let staging = args.route.isolation == WorkerIsolationMode::ArtifactStaging;
+        if staging || !evidence_handoff.is_empty() {
+            let parent = runtime.parent_conversation_id.as_deref().ok_or_else(|| {
+                CoreError::InvalidInput("Staging references require a parent conversation".into())
+            })?;
+            let linked = db.get_effective_conversation_source_scope(parent)?;
+            let references: Vec<_> = effective_source_scope
+                .iter()
+                .filter(|id| linked.contains(id))
+                .cloned()
+                .collect();
+            if staging {
+                tools = tools.with_staging_references(parent, &references);
+            }
+            let handed_off = (!staging).then(|| {
+                evidence_handoff
+                    .iter()
+                    .map(|item| item.chunk_id.clone())
+                    .collect()
+            });
+            lease.set_document_evidence(references, handed_off);
+        }
+        (tools, request_text)
+    } else {
+        (tools, request_text)
+    };
     let verification_workspace = tools.workspace().cloned();
     let parent_turn = parent_task_run_id
         .as_deref()
@@ -296,9 +350,32 @@ pub(super) async fn run_subagent_once(
     } else {
         None
     };
+    let candidate = match lease {
+        Some(lease)
+            if final_message.is_ok()
+                && capture.finish_reason.as_deref() != Some("max_iterations") =>
+        {
+            lease
+                .finish(
+                    &db,
+                    runtime.parent_conversation_id.as_deref().unwrap(),
+                    args.name.as_deref().unwrap_or(&call_label),
+                    &args.route.owned_paths,
+                    Some(strategies::candidate_review(
+                        &capture,
+                        launch_started,
+                        effective_provider_type,
+                        &args.route.required_checks,
+                    )),
+                )
+                .await?
+        }
+        _ => None,
+    };
     let run = settle_subagent_artifact(
         &runtime,
         SubagentSettlementInput {
+            candidate,
             verification_source: source_before
                 .filter(|before| !before.pending && source_after.as_ref() == Some(before)),
             worker_id,
@@ -517,6 +594,7 @@ pub(super) fn failed_subagent_run_artifact(
     error: &CoreError,
 ) -> SubagentRunArtifact {
     SubagentRunArtifact {
+        candidate: None,
         runtime_identity: None,
         recovery_required: error.recovery_requirement(),
         verification_source: None,

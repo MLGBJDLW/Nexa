@@ -1102,6 +1102,59 @@ test('a projectless workspace error opens provider settings for recovery', async
 });
 
 
+test('review exports original files for accepted and interrupted document changes in this chat', async ({ page }) => {
+  await page.goto('/chat/conv-active');
+  const input = page.getByTestId('chat-input-textarea');
+  await input.waitFor();
+  await page.evaluate(() => {
+    const calls: { command: string; args: unknown }[] = [];
+    const state = Object.assign(window, { backupCalls: calls }) as typeof window & {
+      __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
+    };
+    const original = state.__TAURI_INTERNALS__.invoke;
+    const accepted = { id: 'a', label: 'Annual report', conversationId: 'conv-active', mode: 'artifact_staging', status: 'accepted', hasBackup: true };
+    state.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === 'list_worker_candidates_cmd') {
+        calls.push({ command, args });
+        return [accepted, { ...accepted, id: 'b', label: 'Created presentation', hasBackup: false },
+          { ...accepted, id: 'f', label: 'Interrupted report', status: 'applying' },
+          { ...accepted, id: 'g', label: 'Started report', status: 'applying', hasBackup: false },
+          { ...accepted, id: 'c', label: 'Pending report', status: 'ready' },
+          { ...accepted, id: 'd', label: 'Code patch', mode: 'git_worktree' },
+          { ...accepted, id: 'e', label: 'Other chat', conversationId: 'another' }];
+      }
+      if (command === 'export_worker_candidate_backup_cmd') {
+        calls.push({ command, args });
+        return calls.filter(call => call.command === command).length === 1 ? null : 'D:/reports/originals.zip';
+      }
+      if (command === 'code_review_cmd') return (args?.request as { action: string }).action === 'list' ? [] : null;
+      return original(command, args);
+    };
+  });
+  await input.fill('/review');
+  await input.press('Enter');
+  const panel = page.getByTestId('code-review-panel');
+  await expect(panel).toBeVisible();
+  const calls = () => page.evaluate(() => (window as unknown as { backupCalls: unknown[] }).backupCalls);
+  expect(await calls()).toHaveLength(0);
+  await panel.getByText('Document change history', { exact: true }).click();
+  await expect(panel.getByText('Created presentation')).toBeVisible();
+  await expect(panel.getByText(/Pending report|Code patch|Other chat|Started report/)).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Save original file backup…' })).toHaveCount(2);
+  const interrupted = panel.getByRole('listitem').filter({ hasText: 'Interrupted report' });
+  await expect(interrupted).toContainText('Applying');
+  const save = interrupted.getByRole('button', { name: 'Save original file backup…' });
+  await save.click();
+  await expect(save).toBeEnabled();
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+  await save.click();
+  await expect(panel).toContainText('Backup saved to D:/reports/originals.zip');
+  expect(await calls()).toEqual([
+    { command: 'list_worker_candidates_cmd', args: { conversationId: 'conv-active', projectId: null } },
+    ...Array(2).fill({ command: 'export_worker_candidate_backup_cmd', args: { conversationId: 'conv-active', id: 'f' } }),
+  ]);
+});
+
 test('review preserves drafts, deduplicates selected feedback and keeps old findings stale', async ({ page }, testInfo) => {
   await page.goto('/chat/conv-active'); await page.getByTestId('chat-input-textarea').waitFor();
   await page.evaluate(() => {
@@ -1117,7 +1170,7 @@ test('review preserves drafts, deduplicates selected feedback and keeps old find
       if(request.action==='feedback')return {marker:'[nexa-review:packet-one]',text:'[nexa-review:packet-one]\nFix the selected current finding.'};
       if(request.action==='get'&&review&&state.__reviewChanged){review.snapshot.revision='c'.repeat(64);review.findings=review.findings.map((finding:any)=>({...finding,stale: finding.status!=='resolved'}));}
       if(request.action==='disposition')review.findings=review.findings.map((finding:any)=>({...finding,status:request.status,stale:false}));
-      if(request.action==='attach_pr')review.pullRequest={url:request.url,title:'Correct the parser',headSha:'d'.repeat(40),state:'OPEN',draft:false,reviewDecision:null,observedAt:'2026-10-03T03:01:00Z',matchesLocalHead:false,partial:true,checks:[{name:'Rust tests',state:'SUCCESS',url:null}],unresolvedThreads:[{id:'thread-one',path:'代码.txt',line:2,outdated:true,body:'Please check the changed branch.',url:null}]};
+      if(request.action==='attach_pr')review.pullRequest={url:request.url,title:'Correct the parser',headSha:'d'.repeat(40),state:'OPEN',draft:false,reviewDecision:null,observedAt:'2026-10-03T03:01:00Z',matchesLocalHead:request.url.endsWith('/2'),partial:true,checks:[{name:'Rust tests',state:'FAILURE',url:null}],unresolvedThreads:[{id:'thread-one',path:'代码.txt',line:2,outdated:true,body:'Please check the changed branch.',url:null}]};
       return structuredClone(review);
     };
   });
@@ -1138,10 +1191,14 @@ test('review preserves drafts, deduplicates selected feedback and keeps old find
   await expect(panel.getByRole('button',{name:'Accept',exact:true})).toBeDisabled();
   await panel.getByRole('textbox',{name:'GitHub PR URL',exact:true}).fill('https://github.com/example/repo/pull/1');
   await panel.getByRole('button',{name:'Read / refresh PR',exact:true}).click(); await expect(panel).toContainText('The PR head differs from this local review.');
+  await expect(panel.getByRole('button',{name:'Draft fix for failed checks'})).toBeDisabled();
   await panel.getByText('Checks at this SHA (1)',{exact:true}).click(); await expect(panel).toContainText('Rust tests');
   await page.screenshot({path:testInfo.outputPath('code-review.png')});
   await panel.getByRole('button',{name:'Verified fixed',exact:true}).click(); await expect(panel).toContainText('Resolved');
-  await page.keyboard.press('Escape'); await expectDraft(input, /^Keep this draft/);
+  await panel.getByRole('textbox',{name:'GitHub PR URL',exact:true}).fill('https://github.com/example/repo/pull/2');
+  await panel.getByRole('button',{name:'Read / refresh PR',exact:true}).click();
+  await panel.getByRole('button',{name:'Draft fix for failed checks'}).click();
+  await expectDraft(input, /^Keep this draft[\s\S]*https:\/\/github\.com\/example\/repo\/pull\/2 @ d{40}\n- Rust tests \(FAILURE\)$/);
   await input.fill('/review');await page.keyboard.press('Enter');await expect(panel).toBeVisible();
   expect(await page.evaluate(()=>(window as unknown as {__reviewActions:string[]}).__reviewActions)).not.toContain('publish');
 });

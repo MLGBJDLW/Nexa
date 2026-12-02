@@ -2772,6 +2772,50 @@ impl Database {
         idempotency_key: &str,
         interaction_response: Option<&SubmitInteractionResponse>,
     ) -> Result<AgentTurnLaunchRecord, CoreError> {
+        self.create_agent_turn_with_message_anchor(
+            message,
+            title,
+            route,
+            idempotency_key,
+            interaction_response,
+            false,
+        )
+    }
+
+    /// The transcript checkpoint and the first direct tool can arrive in either order.
+    /// Reuse their shared, host-stamped message identity within this conversation.
+    pub fn create_live_tool_turn(
+        &self,
+        message: &ConversationMessage,
+        key: &str,
+    ) -> Result<AgentTurnLaunchRecord, CoreError> {
+        if message.role != Role::User || !message.id.starts_with("duplex:") {
+            return Err(CoreError::InvalidInput(
+                "Invalid duplex transcript anchor".into(),
+            ));
+        }
+        self.create_agent_turn_with_message_anchor(
+            message,
+            "Live voice tools",
+            TurnModelRoute::RunOnly {
+                provider: Some("live"),
+                model: None,
+            },
+            key,
+            None,
+            true,
+        )
+    }
+
+    fn create_agent_turn_with_message_anchor(
+        &self,
+        message: &ConversationMessage,
+        title: &str,
+        route: TurnModelRoute<'_>,
+        idempotency_key: &str,
+        interaction_response: Option<&SubmitInteractionResponse>,
+        reuse_duplex: bool,
+    ) -> Result<AgentTurnLaunchRecord, CoreError> {
         let (provider, model) = route.provider_model();
         let idempotency_key = idempotency_key.trim();
         if idempotency_key.is_empty() {
@@ -2884,14 +2928,22 @@ impl Database {
             });
         }
 
-        let user_message_sort_order = tx.query_row(
-            "SELECT COALESCE(MAX(sort_order), -1) + 1
+        let existing_order = if reuse_duplex {
+            tx.query_row("SELECT sort_order FROM messages WHERE id = ?1 AND conversation_id = ?2 AND role = 'user'", rusqlite::params![&message.id, &message.conversation_id], |row| row.get::<_, i64>(0)).optional()?
+        } else {
+            None
+        };
+        let user_message_sort_order = if let Some(order) = existing_order {
+            order
+        } else {
+            let next = tx.query_row(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1
              FROM messages WHERE conversation_id = ?1",
-            rusqlite::params![&message.conversation_id],
-            |row| row.get::<_, i64>(0),
-        )?;
+                rusqlite::params![&message.conversation_id],
+                |row| row.get::<_, i64>(0),
+            )?;
 
-        tx.execute(
+            tx.execute(
             "INSERT INTO messages (id, conversation_id, role, content, tool_call_id, tool_calls_json, artifacts_json, token_count, sort_order, thinking, image_attachments_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             rusqlite::params![
@@ -2903,11 +2955,13 @@ impl Database {
                 &tool_calls_json,
                 &artifacts_json,
                 message.token_count,
-                user_message_sort_order,
+                next,
                 &message.thinking,
                 images.store(&tx)?,
             ],
         )?;
+            next
+        };
         route.update_conversation(&tx, &message.conversation_id)?;
         let inserted_turn = tx.execute(
             "INSERT INTO conversation_turns

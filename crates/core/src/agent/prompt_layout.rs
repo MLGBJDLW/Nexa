@@ -772,6 +772,7 @@ mod tests {
         for (provider, model) in [
             (ProviderType::DeepSeek, "deepseek-chat"),
             (ProviderType::Zhipu, "glm-5.3"),
+            (ProviderType::Zhipu, "glm-5.4"),
         ] {
             let layout = PromptLayout::for_request(Some(provider), Some(model));
             assert!(

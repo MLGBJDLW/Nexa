@@ -1,4 +1,17 @@
 {
+  "packagePreview": "文書に埋め込まれたプレビュー",
+  "prerequisitesFirst": "先に採用する候補",
+  "unmetChecks": "必要なチェック",
+  "gateMissing": "未実行",
+  "gateStale": "結果が古い",
+  "gateFailed": "失敗",
+  "citationLinked": "リンクされた証拠あり",
+  "citationUnavailable": "リンクされた証拠なし",
+  "judgeAlternate": "代替候補",
+  "original": "元の版",
+  "candidateVersion": "候補版",
+  "judgeWinner": "審査で選出",
+  "desktopDecision": "候補の採用・破棄は元のデスクトップで行います。",
   "title": "Task Center",
   "subtitle": "Manage agent runs as durable work: cancel active jobs, retry failed work, inspect execution graphs, artifacts, memory, and tool risk.",
   "refresh": "Refresh",
@@ -84,5 +97,14 @@
   "loadDetails": "このセクションを選択して詳細を読み込みます。",
   "noEvents": "タスク履歴はまだありません。",
   "noExecutionGraph": "実行グラフはまだありません。",
-  "noTools": "利用できるツール権限情報はありません。"
+  "noTools": "利用できるツール権限情報はありません。",
+  "fleet": "ライブフリート",
+  "fullBoard": "全画面ボード",
+  "candidates": "レビュー待ちの候補",
+  "changes": "差分",
+  "applyCandidate": "採用",
+  "discardCandidate": "破棄",
+  "fleetEmpty": "保留中の項目はありません",
+  "fixChecks": "失敗したチェックの修正指示を作成",
+  "fixChecksPrompt": "指定したコミットで失敗したプルリクエストのチェックを調べ、原因を修正してください。"
 }

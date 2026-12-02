@@ -74,6 +74,12 @@ struct OaiRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking_budget: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_budget: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parse_reasoning: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_reasoning: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     preserve_thinking: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     clear_thinking: Option<bool>,
@@ -116,11 +122,26 @@ struct OaiReasoning {
     max_tokens: Option<u32>,
 }
 
-fn openrouter_reasoning(
+fn uses_gateway_reasoning(profile_id: &str) -> bool {
+    matches!(
+        profile_id,
+        "openrouter-normalized-reasoning-v1" | "vercel-glm54-reasoning-v1"
+    )
+}
+
+fn uses_gateway_replay_details(profile_id: &str) -> bool {
+    uses_gateway_reasoning(profile_id)
+        || matches!(
+            profile_id,
+            "zenmux-glm54-chat-v1" | "openrouter-retained-history-v1"
+        )
+}
+
+fn gateway_reasoning(
     request: &CompletionRequest,
     profile: &super::reasoning_profile::ReasoningProfile,
 ) -> Option<OaiReasoning> {
-    if profile.id != "openrouter-normalized-reasoning-v1" {
+    if !uses_gateway_reasoning(&profile.id) {
         return None;
     }
     let enabled = profile
@@ -166,6 +187,8 @@ struct OaiMessage {
     tool_call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_details: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -610,10 +633,13 @@ fn is_alibaba_hosted_qwen(model: &str, provider_type: Option<&ProviderType>) -> 
     model_lower.starts_with("qwen") || model_lower.starts_with("qwq")
 }
 
-fn is_native_glm53_profile(reasoning_profile_id: &str) -> bool {
+fn uses_native_glm_wire_format(reasoning_profile_id: &str) -> bool {
     matches!(
         reasoning_profile_id,
-        "zhipu-glm53-model-api-v1" | "alibaba-zhipu-glm53-v1"
+        "zhipu-glm54-model-api-v1"
+            | "zhipu-glm53-model-api-v1"
+            | "alibaba-zhipu-glm53-v1"
+            | "alibaba-zhipu-glm54-v1"
     )
 }
 
@@ -627,13 +653,13 @@ fn is_openrouter_glm53_profile(reasoning_profile_id: &str, model: &str) -> bool 
 
 fn provider_stop_sequences(
     stop: Option<Vec<String>>,
-    native_glm53_profile: bool,
+    native_glm_profile: bool,
     openrouter_glm53_profile: bool,
 ) -> Option<Vec<String>> {
     if openrouter_glm53_profile {
         return None;
     }
-    if native_glm53_profile {
+    if native_glm_profile {
         return stop.and_then(|values| values.into_iter().next().map(|value| vec![value]));
     }
     stop
@@ -869,6 +895,7 @@ fn convert_message(
         tool_calls: None,
         tool_call_id: None,
         reasoning_content: None,
+        reasoning: None,
         reasoning_details: None,
         encrypted_content: None,
     };
@@ -1066,12 +1093,42 @@ fn build_request_body_with_config(
                     .as_deref()
                     .is_some_and(|reasoning| !reasoning.trim().is_empty())
         });
-    let native_glm53_contract = is_native_glm53_profile(&reasoning_profile.id);
+    let native_glm_contract = uses_native_glm_wire_format(&reasoning_profile.id);
     let openrouter_glm53_contract =
         is_openrouter_glm53_profile(&reasoning_profile.id, &request.model);
-    let any_glm53_contract = native_glm53_contract || openrouter_glm53_contract;
+    let openrouter_glm = reasoning_profile.id == "openrouter-normalized-reasoning-v1";
+    let openrouter_glm_alias_no_parallel = openrouter_glm
+        && request
+            .model
+            .trim()
+            .eq_ignore_ascii_case("~z-ai/glm-latest")
+        && crate::provider_catalog::find_provider_preset(
+            "openrouter",
+            config.and_then(|cfg| cfg.base_url.as_deref()),
+        )
+        .and_then(|preset| {
+            preset
+                .models
+                .iter()
+                .find(|row| row.id == "~z-ai/glm-latest")
+        })
+        .and_then(|row| row.supported_parameters.as_ref())
+        .is_some_and(|params| !params.iter().any(|field| field == "parallel_tool_calls"));
+    let gateway_glm54 = matches!(
+        reasoning_profile.id.as_str(),
+        "vercel-glm54-reasoning-v1"
+            | "qiniu-glm54-chat-v1"
+            | "baseten-glm54-chat-v1"
+            | "verda-glm54-chat-v1"
+            | "tencent-glm54-chat-v1"
+            | "ark-plan-glm54-chat-v1"
+    ) || (openrouter_glm
+        && request.model.trim().eq_ignore_ascii_case("z-ai/glm-5.4"))
+        || openrouter_glm_alias_no_parallel;
     let ling31_contract = reasoning_profile.id == "alibaba-ling31-flash-v1";
-    let supports_parallel_tool_calls = !any_glm53_contract
+    let supports_parallel_tool_calls = !native_glm_contract
+        && !openrouter_glm53_contract
+        && !gateway_glm54
         && !ling31_contract
         && reasoning_profile.id != "alibaba-moonshot-kimi-k31-pro-v1"
         && reasoning_profile.id != "alibaba-minimax-m31-flash-v1";
@@ -1125,17 +1182,19 @@ fn build_request_body_with_config(
                         }
                         super::provider_turn::ProviderReplayPayload::OpenRouterReasoningDetails(
                             details,
-                        ) if matches!(
-                            reasoning_profile.id.as_str(),
-                            "openrouter-normalized-reasoning-v1" | "openrouter-retained-history-v1"
-                        ) =>
-                        {
+                        ) if uses_gateway_replay_details(&reasoning_profile.id) => {
                             wire.reasoning_content = None;
                             wire.reasoning_details = Some(serde_json::Value::Array(details.clone()))
                         }
                         _ => {}
                     }
                 }
+            }
+            if matches!(
+                reasoning_profile.id.as_str(),
+                "vercel-glm54-reasoning-v1" | "zenmux-glm54-chat-v1"
+            ) {
+                wire.reasoning = wire.reasoning_content.take();
             }
             wire
         })
@@ -1178,13 +1237,16 @@ fn build_request_body_with_config(
         reasoning_effort: (reasoning_profile.effort_field == ReasoningEffortField::TopLevel)
             .then_some(wire_effort.clone())
             .flatten(),
-        reasoning: openrouter_reasoning(request, reasoning_profile),
+        reasoning: gateway_reasoning(request, reasoning_profile),
         thinking: match reasoning_profile.mode_control {
             ThinkingModeControl::ThinkingType | ThinkingModeControl::AlwaysOnThinkingType => {
                 requested_reasoning_mode.map(|enabled| OaiThinking {
                     thinking_type: if enabled { "enabled" } else { "disabled" }.to_string(),
                     keep: None,
-                    clear_thinking: (native_glm53_contract && replays_reasoning_history)
+                    clear_thinking: (matches!(
+                        reasoning_profile.id.as_str(),
+                        "zhipu-glm54-model-api-v1" | "alibaba-zhipu-glm54-v1"
+                    ) || (native_glm_contract && replays_reasoning_history))
                         .then_some(false),
                 })
             }
@@ -1213,6 +1275,11 @@ fn build_request_body_with_config(
         thinking_budget: (reasoning_profile.budget_field == ReasoningBudgetField::ThinkingBudget)
             .then_some(wire_budget)
             .flatten(),
+        reasoning_budget: (reasoning_profile.budget_field == ReasoningBudgetField::ReasoningBudget)
+            .then_some(wire_budget)
+            .flatten(),
+        parse_reasoning: (reasoning_profile.id == "friendli-glm54-chat-v1").then_some(true),
+        include_reasoning: (reasoning_profile.id == "friendli-glm54-chat-v1").then_some(true),
         preserve_thinking: (reasoning_profile.send_preserve_thinking
             && requested_reasoning_mode != Some(false))
         .then_some(true),
@@ -1223,7 +1290,7 @@ fn build_request_body_with_config(
             .tools
             .as_ref()
             .map(|t| convert_tools(t, contract.tool_schema == ToolSchemaDialect::Moonshot)),
-        tool_stream: ((native_glm53_contract || ling31_contract)
+        tool_stream: ((native_glm_contract || ling31_contract)
             && stream
             && request
                 .tools
@@ -1247,7 +1314,7 @@ fn build_request_body_with_config(
         } else {
             provider_stop_sequences(
                 request.stop.clone(),
-                native_glm53_contract,
+                native_glm_contract,
                 openrouter_glm53_contract,
             )
         },
@@ -1556,7 +1623,7 @@ fn build_responses_request_with_tools(
             ReasoningApiStyle::OpenAiChatCompletions,
             &request.model,
         );
-        if let Some(reasoning) = openrouter_reasoning(request, &profile) {
+        if let Some(reasoning) = gateway_reasoning(request, &profile) {
             body["reasoning"] = serde_json::to_value(reasoning)?;
         }
     } else if dialect == super::native_search::NativeSearchDialect::DeepSeekResponses {
@@ -3552,7 +3619,10 @@ impl LlmProvider for OpenAiProvider {
                 verified_model,
             )));
         }
-        if self.uses_native_openai_catalog() || self.uses_live_capability_catalog() {
+        if self.uses_native_openai_catalog()
+            || self.uses_live_capability_catalog()
+            || self.alibaba_catalog_url().is_some()
+        {
             return Ok(Some(self.cached_catalog_snapshot(verified_model).await));
         }
         Ok(None)
@@ -3757,24 +3827,25 @@ impl LlmProvider for OpenAiProvider {
             })
             .unwrap_or_default();
 
-        let openrouter_reasoning_details = (self.config.provider_type == ProviderType::OpenRouter)
-            .then(|| {
-                choice
-                    .message
-                    .reasoning_details
-                    .as_ref()
-                    .and_then(serde_json::Value::as_array)
-                    .cloned()
-            })
-            .flatten()
-            .filter(|details| !details.is_empty());
-        let ark_replay = (resolve_reasoning_profile(
+        let profile = resolve_reasoning_profile(
             self.config.provider_type,
             self.config.base_url.as_deref(),
             ReasoningApiStyle::OpenAiChatCompletions,
             &request.model,
-        )
-        .reasoning_history_encoding
+        );
+        let gateway_details = (self.config.provider_type == ProviderType::OpenRouter
+            || uses_gateway_replay_details(&profile.id))
+        .then(|| {
+            choice
+                .message
+                .reasoning_details
+                .as_ref()
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+        })
+        .flatten()
+        .filter(|details| !details.is_empty());
+        let ark_replay = (profile.reasoning_history_encoding
             == ReasoningHistoryEncoding::ArkEncryptedContent)
             .then(|| choice.message.encrypted_content.clone())
             .flatten()
@@ -3815,7 +3886,7 @@ impl LlmProvider for OpenAiProvider {
             finish_reason,
             usage,
             thinking,
-            provider_replay: openrouter_reasoning_details
+            provider_replay: gateway_details
                 .map(super::provider_turn::ProviderReplayPayload::OpenRouterReasoningDetails)
                 .or(ark_replay)
                 .or(copilot_replay),
@@ -3996,20 +4067,22 @@ impl LlmProvider for OpenAiProvider {
             .config
             .streaming
             .stream_idle_timeout_for_model(&request.model);
+        let profile = resolve_reasoning_profile(
+            self.config.provider_type,
+            self.config.base_url.as_deref(),
+            ReasoningApiStyle::OpenAiChatCompletions,
+            &request.model,
+        );
         let replay = if self.copilot_model.is_some() {
             SseReplayCapture::Copilot {
                 opaque: None,
                 text: String::new(),
             }
-        } else if self.config.provider_type == ProviderType::OpenRouter {
+        } else if self.config.provider_type == ProviderType::OpenRouter
+            || uses_gateway_replay_details(&profile.id)
+        {
             SseReplayCapture::OpenRouter(Vec::new())
-        } else if resolve_reasoning_profile(
-            self.config.provider_type,
-            self.config.base_url.as_deref(),
-            ReasoningApiStyle::OpenAiChatCompletions,
-            &request.model,
-        )
-        .reasoning_history_encoding
+        } else if profile.reasoning_history_encoding
             == ReasoningHistoryEncoding::ArkEncryptedContent
         {
             SseReplayCapture::Ark(None)
@@ -8687,7 +8760,7 @@ data: [DONE]
     }
 
     #[test]
-    fn glm53_trusted_routes_gate_wire_extras_and_preserve_thinking() {
+    fn glm_trusted_routes_gate_wire_extras_and_preserve_thinking() {
         let assistant = Message::from(crate::llm::MessageData {
             role: Role::Assistant,
             parts: vec![ContentPart::Text {
@@ -8719,6 +8792,26 @@ data: [DONE]
         };
 
         for (provider, model, endpoint) in [
+            (
+                ProviderType::AlibabaModelStudio,
+                "ZHIPU/GLM-5.4",
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                ProviderType::AlibabaModelStudio,
+                "ZHIPU/GLM-5.4",
+                "https://workspace123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                ProviderType::Zhipu,
+                "glm-5.4",
+                "https://open.bigmodel.cn/api/paas/v4",
+            ),
+            (
+                ProviderType::Zhipu,
+                "glm-5.4",
+                "https://api.z.ai/api/paas/v4",
+            ),
             (
                 ProviderType::Zhipu,
                 "glm-5.3",
@@ -8765,9 +8858,20 @@ data: [DONE]
             assert_eq!(body["stop"], serde_json::json!(["first"]), "{model}");
         }
 
-        for model in ["z-ai/glm-5.3", "z-ai/glm-5.3-flash"] {
-            let request = request_for(ProviderType::OpenRouter, model);
-            let config = endpoint_config(ProviderType::OpenRouter, "https://openrouter.ai/api/v1");
+        let openrouter = (ProviderType::OpenRouter, "https://openrouter.ai/api/v1");
+        for ((provider, url), model, supports_stop) in [
+            (openrouter, "z-ai/glm-5.4", true),
+            (openrouter, "~z-ai/glm-latest", true),
+            (openrouter, "z-ai/glm-5.3", false),
+            (openrouter, "z-ai/glm-5.3-flash", false),
+            (
+                (ProviderType::OpenAi, "https://ai-gateway.vercel.sh/v1"),
+                "zai/glm-5.4",
+                true,
+            ),
+        ] {
+            let request = request_for(provider, model);
+            let config = endpoint_config(provider, url);
             let body = serde_json::to_value(build_request_body_with_config(
                 &request,
                 true,
@@ -8778,12 +8882,346 @@ data: [DONE]
             assert!(body.get("thinking").is_none(), "{model}");
             assert!(body.get("tool_stream").is_none(), "{model}");
             assert!(body.get("parallel_tool_calls").is_none(), "{model}");
-            assert!(body.get("stop").is_none(), "{model}");
+            if provider == ProviderType::OpenAi {
+                assert_eq!(body["messages"][1]["reasoning"], "full prior reasoning");
+                assert!(body["messages"][1].get("reasoning_content").is_none());
+            }
+            if supports_stop {
+                assert_eq!(body["stop"], serde_json::json!(["first", "second"]));
+            } else {
+                assert!(body.get("stop").is_none(), "{model}");
+            }
         }
     }
 
     #[test]
-    fn glm53_wire_extras_do_not_leak_to_edited_untrusted_endpoints() {
+    fn glm54_model_api_accepts_multiple_images_and_replays_the_tool_turn() {
+        let mut user = Message::text(Role::User, "Compare the two images.");
+        for data in ["AQID", "BAUG"] {
+            user.parts.push(ContentPart::Image {
+                media_type: "image/png".into(),
+                data: data.into(),
+            });
+        }
+        let mut request = CompletionRequest {
+            model: "glm-5.4".into(),
+            provider_type: Some(ProviderType::Zhipu),
+            messages: vec![user],
+            temperature: Some(1.0),
+            reasoning_enabled: Some(false),
+            reasoning_effort: Some(ReasoningEffort::High),
+            ..CompletionRequest::default()
+        };
+        let config = endpoint_config(ProviderType::Zhipu, "https://api.z.ai/api/paas/v4");
+        let body = |request: &CompletionRequest| {
+            serde_json::to_value(build_request_body_with_config(request, true, Some(&config)))
+                .unwrap()
+        };
+        let first = body(&request);
+        assert_eq!(
+            first["thinking"],
+            serde_json::json!({"type":"enabled","clear_thinking":false})
+        );
+        assert_eq!(first["reasoning_effort"], "high");
+        assert_eq!(first["temperature"], 1.0);
+        assert!(first.get("tool_stream").is_none());
+        assert_eq!(
+            first["messages"][0]["content"],
+            serde_json::json!([
+                {"type":"text","text":"Compare the two images."},
+                {"type":"image_url","image_url":{"url":"data:image/png;base64,AQID"}},
+                {"type":"image_url","image_url":{"url":"data:image/png;base64,BAUG"}}
+            ])
+        );
+
+        let mut assistant = Message::text(Role::Assistant, "");
+        assistant.reasoning_content = Some("Compare the workspace annotations.".into());
+        assistant.tool_calls = Some(vec![ToolCallRequest {
+            id: "compare-1".into(),
+            name: "read_file".into(),
+            arguments: r#"{"path":"notes.txt"}"#.into(),
+            thought_signature: None,
+        }]);
+        let mut tool = Message::text(Role::Tool, "Both annotations agree.");
+        tool.name = Some("compare-1".into());
+        request.messages.extend([assistant, tool]);
+        let next = body(&request);
+        assert_eq!(
+            next["messages"][1]["reasoning_content"],
+            "Compare the workspace annotations."
+        );
+        assert_eq!(next["messages"][1]["tool_calls"][0]["id"], "compare-1");
+        assert_eq!(next["messages"][2]["tool_call_id"], "compare-1");
+    }
+
+    #[tokio::test]
+    async fn glm54_stream_keeps_reasoning_and_split_tool_arguments() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let body = read_json_request(&mut socket).await.unwrap();
+            assert_eq!(body["model"], "glm-5.4");
+            assert_eq!(body["stream"], true);
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await.unwrap();
+            for choice in [
+                serde_json::json!({"delta":{"reasoning_content":"Check the forecast."}}),
+                serde_json::json!({"delta":{"tool_calls":[{"index":0,"id":"forecast-1","type":"function","function":{"name":"weather","arguments":"{\"city\":\""}}]}}),
+                serde_json::json!({"delta":{"tool_calls":[{"index":0,"function":{"arguments":"北京\"}"}}]},"finish_reason":"tool_calls"}),
+            ] {
+                let event = serde_json::json!({"choices":[choice]});
+                socket
+                    .write_all(format!("data: {event}\n\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            socket.write_all(b"data: [DONE]\n\n").await.unwrap();
+        });
+        let provider = OpenAiProvider::new(endpoint_config(ProviderType::Zhipu, &url)).unwrap();
+        let request = CompletionRequest {
+            model: "glm-5.4".into(),
+            provider_type: Some(ProviderType::Zhipu),
+            messages: vec![Message::text(Role::User, "Weather in Beijing?")],
+            ..CompletionRequest::default()
+        };
+        let mut events = provider.stream_events(&request).await.unwrap();
+        let mut reasoning = String::new();
+        let mut arguments = String::new();
+        let mut finish = None;
+        while let Some(event) = events.next().await {
+            let ProviderStreamEvent::Chunk { chunk } = event else {
+                panic!("unexpected event {event:?}")
+            };
+            reasoning.push_str(chunk.thinking_delta.as_deref().unwrap_or_default());
+            if let Some(call) = chunk.tool_call_delta {
+                arguments.push_str(&call.arguments_delta);
+            }
+            if chunk.finish_reason.is_some() {
+                finish = chunk.finish_reason;
+            }
+        }
+        server.await.unwrap();
+        assert_eq!(reasoning, "Check the forecast.");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&arguments).unwrap(),
+            serde_json::json!({"city":"北京"})
+        );
+        assert_eq!(finish, Some(FinishReason::ToolCalls));
+    }
+
+    #[test]
+    fn qiniu_glm54_uses_gateway_defaults_and_dispatches_only_on_its_verified_route() {
+        use super::super::provider_turn::{ProviderTurnEnvelope, RouteSnapshot};
+        let model = "z-ai/glm-5.4";
+        for (provider, url, authorized) in [
+            (ProviderType::OpenAi, "https://api.qnaigc.com/v1", true),
+            (ProviderType::Custom, "https://api.qnaigc.com/v1/", true),
+            (
+                ProviderType::OpenAi,
+                "https://api.qnaigc.com/proxy/v1",
+                false,
+            ),
+            (
+                ProviderType::OpenAi,
+                "https://api.qnaigc.com.example.net/v1",
+                false,
+            ),
+        ] {
+            let config = endpoint_config(provider, url);
+            let mut request = endpoint_reasoning_request(model);
+            request.provider_type = Some(provider);
+            request.reasoning_effort = Some(ReasoningEffort::High);
+            request.thinking_budget = Some(8192);
+            request.parallel_tool_calls = true;
+            request.tools = Some(vec![ToolDefinition {
+                name: "lookup".into(),
+                description: "Find a record".into(),
+                parameters: serde_json::json!({"type":"object","properties":{}}),
+            }]);
+            let body = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&config),
+            ))
+            .unwrap();
+            assert_eq!(body["tools"][0]["function"]["name"], "lookup");
+            for field in [
+                "reasoning",
+                "reasoning_effort",
+                "thinking",
+                "thinking_budget",
+                "tool_stream",
+                "enable_thinking",
+            ] {
+                assert!(body.get(field).is_none(), "{url}: {field}");
+            }
+            if authorized {
+                assert!(body.get("parallel_tool_calls").is_none());
+            }
+            let contract = resolve_model_contract(
+                provider,
+                Some(url),
+                ReasoningApiStyle::OpenAiChatCompletions,
+                model,
+            );
+            let turn = ProviderTurnEnvelope::capture(
+                "turn",
+                "sample",
+                RouteSnapshot::from_profile(&contract.reasoning),
+                "",
+                None,
+                None,
+                vec![ToolCallRequest {
+                    id: "call-1".into(),
+                    name: "lookup".into(),
+                    arguments: "{}".into(),
+                    thought_signature: None,
+                }],
+                false,
+            );
+            assert_eq!(turn.authorizes_tool_dispatch(), authorized, "{url}");
+        }
+    }
+
+    #[test]
+    fn glm54_hosted_gateways_keep_their_own_controls_and_continuation() {
+        use super::super::provider_turn::{ProviderTurnEnvelope, RouteSnapshot};
+        for (endpoint, model, id) in [
+            (
+                "https://inference.baseten.co/v1",
+                "zai-org/GLM-5.4",
+                "baseten",
+            ),
+            ("https://inference.verda.com/v1", "glm-5-4", "verda"),
+            (
+                "https://api.friendli.ai/serverless/v1",
+                "zai-org/GLM-5.4",
+                "friendli",
+            ),
+            ("https://zenmux.ai/api/v1", "z-ai/glm-5.4", "zenmux"),
+            (
+                "https://tokenhub.tencentmaas.com/v1",
+                "glm-5.4",
+                "tencent-tokenhub-cn",
+            ),
+            (
+                "https://tokenhub-intl.tencentmaas.com/v1",
+                "glm-5.4",
+                "tencent-tokenhub-cn-sg",
+            ),
+            (
+                "https://tokenhub-intl.tencentcloudmaas.com/v1",
+                "glm-5.4",
+                "tencent-tokenhub-intl",
+            ),
+            (
+                "https://tokenhub.tencentmaas.com/plan/v3",
+                "glm-5.4",
+                "tencent-token-plan-cn",
+            ),
+            (
+                "https://tokenhub-intl.tencentcloudmaas.com/plan/v3",
+                "glm-5.4",
+                "tencent-token-plan-intl",
+            ),
+            (
+                "https://ark.cn-beijing.volces.com/api/coding/v3",
+                "glm-5.4",
+                "ark-coding-plan",
+            ),
+            (
+                "https://ark.cn-beijing.volces.com/api/plan/v3",
+                "glm-5.4",
+                "ark-agent-plan",
+            ),
+        ] {
+            let provider = ProviderType::OpenAi;
+            let contract = resolve_model_contract(
+                provider,
+                Some(endpoint),
+                ReasoningApiStyle::OpenAiChatCompletions,
+                model,
+            );
+            let config = endpoint_config(provider, endpoint);
+            let call = ToolCallRequest {
+                id: "id-1".into(),
+                name: "lookup".into(),
+                arguments: "{}".into(),
+                thought_signature: None,
+            };
+            let mut request = endpoint_reasoning_request(model);
+            request.provider_type = Some(provider);
+            request.tools = Some(vec![ToolDefinition {
+                name: "lookup".into(),
+                description: "Lookup".into(),
+                parameters: serde_json::json!({"type":"object"}),
+            }]);
+            let mut assistant = Message::text(Role::Assistant, "");
+            assistant.reasoning_content = Some("Inspect record".into());
+            assistant.tool_calls = Some(vec![call.clone()]);
+            let mut tool = Message::text(Role::Tool, "record");
+            tool.name = Some(call.id.clone());
+            request.messages.extend([assistant, tool]);
+            let encode = |r: &CompletionRequest| {
+                serde_json::to_value(build_request_body_with_config(r, true, Some(&config)))
+                    .unwrap()
+            };
+            let default = encode(&request);
+            assert_eq!(contract.reasoning.key.endpoint_id, id, "{endpoint}");
+            assert_eq!(default["messages"][2]["tool_call_id"], "id-1", "{id}");
+            assert!(
+                default["thinking"].is_null() && default["tool_stream"].is_null(),
+                "{id}"
+            );
+            assert_eq!(
+                default["parallel_tool_calls"].as_bool(),
+                matches!(id, "friendli" | "zenmux").then_some(true),
+                "{id}"
+            );
+            assert_eq!(
+                default["reasoning_effort"].as_str(),
+                (id == "baseten").then_some("high"),
+                "{id}"
+            );
+            if id == "verda" || id == "friendli" || id.starts_with("tencent-") {
+                assert_eq!(
+                    default["messages"][1]["reasoning_content"], "Inspect record",
+                    "{id}"
+                );
+            }
+            if id == "friendli" {
+                assert_eq!(default["parse_reasoning"], true);
+                request.thinking_budget = Some(2_000_000);
+                assert_eq!(encode(&request)["reasoning_budget"], 1_048_576);
+            }
+            if id == "baseten" {
+                request.reasoning_effort = Some(ReasoningEffort::Max);
+                assert_eq!(encode(&request)["reasoning_effort"], "max");
+            }
+            let envelope = ProviderTurnEnvelope::capture(
+                "turn",
+                "sample",
+                RouteSnapshot::from_profile(&contract.reasoning),
+                "",
+                None,
+                Some("Inspect record"),
+                vec![call],
+                true,
+            );
+            assert!(envelope.authorizes_tool_dispatch(), "{id}");
+            let changed = format!("{endpoint}/custom");
+            let unknown = resolve_model_contract(
+                provider,
+                Some(&changed),
+                ReasoningApiStyle::OpenAiChatCompletions,
+                model,
+            );
+            assert_ne!(unknown.reasoning.id, contract.reasoning.id, "{changed}");
+        }
+    }
+
+    #[test]
+    fn glm_wire_extras_do_not_leak_to_edited_untrusted_endpoints() {
         let request_for = |provider_type: ProviderType, model: &str| CompletionRequest {
             model: model.to_string(),
             messages: vec![Message::text(Role::User, "hello")],
@@ -8805,6 +9243,16 @@ data: [DONE]
         };
 
         for (provider, model, endpoint) in [
+            (
+                ProviderType::Zhipu,
+                "glm-5.4",
+                "https://api.z.ai.example.com/api/paas/v4",
+            ),
+            (
+                ProviderType::OpenAi,
+                "zai/glm-5.4",
+                "https://ai-gateway.vercel.sh.example.com/v1",
+            ),
             (
                 ProviderType::Zhipu,
                 "glm-5.3",
@@ -8947,14 +9395,32 @@ data: [DONE]
     }
 
     #[test]
-    fn openrouter_models_replay_raw_reasoning_details_without_text_rewrite() {
-        for model in [
-            "moonshotai/kimi-k3",
-            "future/newly-discovered-reasoner",
-            "google/gemini-4-carbon",
-            "google/gemini-4-hydrogen",
-            "google/gemini-4-argon",
+    fn gateways_replay_raw_reasoning_details_without_text_rewrite() {
+        let openrouter = (ProviderType::OpenRouter, "https://openrouter.ai/api/v1");
+        for ((provider, url), model) in [
+            (openrouter, "moonshotai/kimi-k3"),
+            (openrouter, "future/newly-discovered-reasoner"),
+            (openrouter, "google/gemini-4-carbon"),
+            (openrouter, "google/gemini-4-hydrogen"),
+            (openrouter, "google/gemini-4-argon"),
+            (openrouter, "z-ai/glm-5.4"),
+            (openrouter, "~z-ai/glm-latest"),
+            (
+                (ProviderType::OpenAi, "https://zenmux.ai/api/v1"),
+                "z-ai/glm-5.4",
+            ),
+            (
+                (ProviderType::OpenAi, "https://ai-gateway.vercel.sh/v1"),
+                "zai/glm-5.4",
+            ),
         ] {
+            let config = endpoint_config(provider, url);
+            let profile = resolve_reasoning_profile(
+                provider,
+                Some(url),
+                ReasoningApiStyle::OpenAiChatCompletions,
+                model,
+            );
             let details = vec![
                 serde_json::json!({"type": "reasoning.text", "text": "inspect"}),
                 serde_json::json!({"type": "reasoning.summary", "summary": "act"}),
@@ -8973,7 +9439,7 @@ data: [DONE]
             super::super::provider_turn::ProviderTurnEnvelope::capture_with_replay_payload(
                 "turn-item",
                 "sample",
-                super::super::provider_turn::RouteSnapshot::from_profile(&resolve_reasoning_profile(ProviderType::OpenRouter,None,ReasoningApiStyle::OpenAiChatCompletions,model)),
+                super::super::provider_turn::RouteSnapshot::from_profile(&profile),
                 "",
                 Some("display only"),
                 None,
@@ -8999,13 +9465,18 @@ data: [DONE]
                 thinking_budget: None,
                 reasoning_enabled: Some(true),
                 reasoning_effort: Some(ReasoningEffort::Low),
-                provider_type: Some(ProviderType::OpenRouter),
+                provider_type: Some(provider),
                 service_tier: None,
                 routing_session_id: None,
                 parallel_tool_calls: true,
             };
 
-            let body = serde_json::to_value(build_request_body(&request, false)).unwrap();
+            let body = serde_json::to_value(build_request_body_with_config(
+                &request,
+                false,
+                Some(&config),
+            ))
+            .unwrap();
             assert_eq!(
                 body["messages"][0]["reasoning_details"],
                 serde_json::Value::Array(details)

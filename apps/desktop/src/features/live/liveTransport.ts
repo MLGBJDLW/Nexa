@@ -1,6 +1,6 @@
 import type { ModelChoicesLoader, TurnModelSelection } from '../models/modelChoices';
 import type { DuplexSelection } from './duplexPreference';
-export type LiveProtocol = 'openAiRealtime' | 'geminiLive' | 'qwenRealtime';
+export type LiveProtocol = 'openAiRealtime' | 'geminiLive' | 'qwenRealtime' | 'qwenAudioLive';
 export type LivePhase = 'connecting' | 'listening' | 'analyzing' | 'stopping' | 'stopped' | 'error';
 export interface LiveEntry { id: string; role: string; text: string; atMs: number; complete: boolean }
 export interface LiveMetrics { framesReceived: number; framesSubmitted: number; framesReplaced: number; audioMs: number; lastResponseMs: number | null; omittedEntries: number }
@@ -12,9 +12,20 @@ export interface LiveSnapshot {
   metrics: LiveMetrics; error: string | null;
 }
 export interface LiveRecord { snapshot: LiveSnapshot; summary: string | null }
-export interface LiveConnection { id: string; name: string; model: string; isDefault: boolean; nativeProtocols: LiveProtocol[]; duplexModels?: Partial<Record<LiveProtocol, string[]>>; audioOnlyModels?: string[]; voiceConversation?: boolean; vision: 'supported' | 'unsupported' | 'unknown' }
+export interface LiveConnection {
+  id: string; name: string; model: string; isDefault: boolean;
+  nativeProtocols: LiveProtocol[];
+  duplexModels?: Partial<Record<LiveProtocol, string[]>>;
+  audioOnlyModels?: string[];
+  toolModels?: string[];
+  sessionDelegationModels?: string[];
+  sessionDelegationHandler?: 'host' | 'client';
+  duplexOnly?: boolean; voiceConversation?: boolean;
+  vision: 'supported' | 'unsupported' | 'unknown';
+}
 export interface StartLiveRequest {
   chatTools?: boolean;
+  agentMode?: { executionMode: 'normal' | 'plan'; powerMode?: 'standard' | 'nexus'; collaborationMode?: 'direct' | 'mixtureOfAgents' };
   conversationId?: string;
   voiceConversation?: boolean;
   modelSelection?: TurnModelSelection | null;
@@ -23,7 +34,7 @@ export interface StartLiveRequest {
 }
 export interface LiveRecordRef { id: string; startedAt: string; model: string }
 export interface LiveDelegation { id: string; prompt: string }
-export type DuplexDelegate = (prompt: string, signal: AbortSignal) => Promise<string>;
+export type DuplexDelegate = (prompt: string, signal: AbortSignal, callId: string) => Promise<string>;
 export type LiveEvent = { sessionId: string; sequence: number } & (
   { type: 'delegations'; pending: LiveDelegation[] } |
   { type: 'outputAudio'; itemId: string; contentIndex: number; data: string } |
@@ -34,12 +45,15 @@ export type LiveEvent = { sessionId: string; sequence: number } & (
 export interface LiveTransport {
   preferenceKey?: string;
   nativeScreenCapture?: boolean;
+  incrementalMicrophone?: boolean;
   /** Ordered sends that may await acknowledgements concurrently (desktop defaults to one). */
   audioWindow?: number;
   recoverAudio?: () => void;
   connection?(listener: (state: 'connected' | 'reconnecting' | 'closed') => void): () => void;
   isTransientError?(error: unknown): boolean;
   connections(): Promise<LiveConnection[]>;
+  recentChats?(): Promise<{ id: string; title: string }[]>;
+  startBoundTask?(conversationId: string, sessionId: string, callId: string, prompt: string, signal: AbortSignal): Promise<string>;
   duplexPreference?(): Promise<DuplexSelection | null>;
   models?: ModelChoicesLoader;
   start(request: StartLiveRequest): Promise<LiveSnapshot>;

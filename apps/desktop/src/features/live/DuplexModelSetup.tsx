@@ -9,7 +9,7 @@ export { duplexProviders, type DuplexSelection } from './duplexPreference';
 
 const field = 'min-h-10 w-full min-w-0 rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm text-text-primary';
 
-export function DuplexModelSetup({ connections, selection, onUse, onConfigure, disabled = false, initiallyExpanded = false, initialProtocol, error, onEdit, savedNotice }: {
+export function DuplexModelSetup({ connections, selection, onUse, onConfigure, disabled = false, initiallyExpanded = false, initialProtocol, error, onEdit, savedNotice, onTest, onSaveAccount, onRemoveAccount }: {
   connections: LiveConnection[];
   selection?: DuplexSelection;
   onUse: (selection: DuplexSelection) => void;
@@ -18,6 +18,9 @@ export function DuplexModelSetup({ connections, selection, onUse, onConfigure, d
   initiallyExpanded?: boolean;
   initialProtocol?: LiveProtocol;
   onEdit?: () => void;
+  onTest?: (choice: DuplexSelection) => Promise<void>;
+  onSaveAccount?: (protocol: LiveProtocol, baseUrl: string | null, key: string) => Promise<LiveConnection>;
+  onRemoveAccount?: (id: string) => Promise<void>;
   savedNotice?: string;
   error?: string;
 }) {
@@ -31,6 +34,19 @@ export function DuplexModelSetup({ connections, selection, onUse, onConfigure, d
     }
   }, [initiallyExpanded]);
   const [chosenProtocol, setProtocol] = useState<LiveProtocol | undefined>(initialProtocol);
+  const [adding, setAdding] = useState(false);
+  const [secret, setSecret] = useState('');
+  const [region, setRegion] = useState('beijing');
+  const [workspaceUrl, setWorkspaceUrl] = useState('');
+  const [workspaceId, setWorkspaceId] = useState('');
+  const [pending, setPending] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [issue, setIssue] = useState('');
+  const clearFeedback = () => { setFeedback(''); setIssue(''); onEdit?.(); };
+  async function check(action: () => Promise<void>) {
+    clearFeedback(); setPending(true);
+    try { await action(); } catch (failure) { setIssue(String(failure)); } finally { setPending(false); }
+  }
   const [chosenId, setId] = useState('');
   const [chosenModel, setModel] = useState('');
   const activeId = selection?.connectionId;
@@ -49,28 +65,59 @@ export function DuplexModelSetup({ connections, selection, onUse, onConfigure, d
   const connection = eligible.find(c => c.id === chosenId) ?? eligible.find(c => c.isDefault) ?? eligible[0];
   const models = connection ? duplexModels(connection, protocol) : [duplexProviders[protocol].model];
   const model = models.includes(chosenModel) ? chosenModel : models[0];
+  const workspaceIdValid = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(workspaceId.trim());
+  const regionHost = region === 'singapore' ? 'ap-southeast-1' : 'cn-beijing';
   const activeSummary = selection && acceptsDuplexSelection(connections, selection)
     ? `${duplexProviders[selection.protocol].name} · ${selection.model}`
     : t('live.duplexUnavailable');
-  const form = <fieldset disabled={disabled} data-testid="duplex-model-setup" className="min-w-0 space-y-3 border-t border-border p-4 text-text-primary">
+  const form = <fieldset disabled={disabled || pending} data-testid="duplex-model-setup" className="min-w-0 space-y-3 border-t border-border p-4 text-text-primary">
     <legend className="sr-only">{t('live.duplexModels')}</legend>
     {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     <div className="grid min-w-0 gap-3 sm:grid-cols-2">
       <label className="min-w-0 space-y-1 text-xs text-text-secondary"><span>{t('live.duplexProvider')}</span>
-        <NexaSelect className={field} value={protocol} onChange={event => { onEdit?.(); setProtocol(event.target.value as LiveProtocol); setModel(''); setId(''); }}>
+        <NexaSelect className={field} value={protocol} onChange={event => { clearFeedback(); setSecret(''); setRegion('beijing'); setWorkspaceId(''); setProtocol(event.target.value as LiveProtocol); setModel(''); setId(''); }}>
           {protocols.map(p => <option key={p} value={p}>{duplexProviders[p].name}</option>)}
         </NexaSelect>
       </label>
       {connection && <label className="min-w-0 space-y-1 text-xs text-text-secondary"><span>{t('live.savedConnection')}</span>
-        <NexaSelect className={field} value={connection.id} onChange={event => { onEdit?.(); setId(event.target.value); setModel(''); }}>
+        <NexaSelect className={field} value={connection.id} onChange={event => { clearFeedback(); setId(event.target.value); setModel(''); }}>
           {eligible.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
         </NexaSelect>
       </label>}
     </div>
     {connection && models.length > 1 ? <label className="block space-y-1 text-xs text-text-secondary"><span>{t('live.model')}</span>
-      <NexaSelect className={field} value={model} onChange={event => { onEdit?.(); setModel(event.target.value); }}>
+      <NexaSelect className={field} value={model} onChange={event => { clearFeedback(); setModel(event.target.value); }}>
         {models.map(id => <option key={id} value={id}>{id}</option>)}
       </NexaSelect></label> : <p className="break-all text-sm text-text-secondary">{model}</p>}
+    {connection && <div className="flex flex-wrap gap-2 text-xs text-text-secondary">
+      {connection.toolModels?.includes(model) && <span className="rounded bg-surface-1 px-2 py-1">{t('live.localTools')}</span>}
+      <span className="rounded bg-surface-1 px-2 py-1">{t(connection.audioOnlyModels?.includes(model) ? 'live.audioOnly' : 'live.visualInput')}</span>
+    </div>}
+    {onSaveAccount && <div className="space-y-2">
+      <button type="button" aria-expanded={adding} className="min-h-10 rounded-lg border border-border px-3 text-sm" onClick={() => { clearFeedback(); setSecret(''); setAdding(value => !value); }}>{t('live.dedicatedKey')}</button>
+      {adding && <div className="grid gap-2">
+        <label className="grid gap-1 text-xs">{t('settings.apiKey')}<input className={field} type="password" autoComplete="new-password" value={secret} onChange={e => setSecret(e.target.value)}/></label>
+        {(protocol === 'qwenRealtime' || protocol === 'qwenAudioLive') && <label className="grid gap-1 text-xs">{t('live.endpoint')}<NexaSelect className={field} value={region} onChange={e => setRegion(e.target.value)}>
+          <option value="beijing">cn-beijing</option><option value="singapore">ap-southeast-1</option>{protocol === 'qwenRealtime' && <option value="workspace">{t('live.workspaceEndpoint')}</option>}
+        </NexaSelect></label>}
+        {protocol === 'qwenRealtime' && region === 'workspace' && <input className={field} type="url" aria-label={t('live.workspaceEndpoint')} placeholder="https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1" value={workspaceUrl} onChange={e => setWorkspaceUrl(e.target.value)}/>}
+        {protocol === 'qwenAudioLive' && <label className="grid gap-1 text-xs">{t('live.workspaceId')}<input className={field} value={workspaceId} placeholder="ws-…" autoCapitalize="none" spellCheck={false} onChange={e => setWorkspaceId(e.target.value)}/></label>}
+        <button type="button" className="min-h-10 justify-self-start rounded-lg border border-border px-3" disabled={!secret.trim() || (protocol === 'qwenAudioLive' && !workspaceIdValid) || (protocol === 'qwenRealtime' && region === 'workspace' && !workspaceUrl.trim())}
+          onClick={() => void check(async () => {
+            let base: string | null = null;
+            if (protocol === 'qwenAudioLive') base = `https://${workspaceId.trim()}.${regionHost}.maas.aliyuncs.com/compatible-mode/v1`;
+            if (protocol === 'qwenRealtime') base = region === 'workspace' ? workspaceUrl.trim()
+              : region === 'beijing' ? 'https://dashscope.aliyuncs.com/compatible-mode/v1' : 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1';
+            const saved = await onSaveAccount(protocol, base, secret);
+            setId(saved.id); setModel(''); setSecret(''); setAdding(false);
+          })}>{t('common.add')}</button>
+      </div>}
+    </div>}
+    {connection && onTest && <button type="button" className="mr-2 min-h-10 rounded-lg border border-border px-3 text-sm"
+      onClick={() => void check(async () => { await onTest({ connectionId:connection.id, protocol, model }); setFeedback(t('settings.connectionSuccess')); })}>{t('settings.testConnection')}</button>}
+    {connection?.duplexOnly && onRemoveAccount && <button type="button" className="mr-2 min-h-10 px-3 text-sm" onClick={() => void check(async () => { await onRemoveAccount(connection.id); setId(''); })}>{t('common.remove')}</button>}
+    {feedback && <p role="status" className="text-xs text-text-secondary">{feedback}</p>}
+    {issue && <p role="alert" className="text-sm text-danger">{issue}</p>}
     {connection && model
       ? <button type="button" className="min-h-10 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-white" onClick={() => onUse({connectionId:connection.id, protocol, model})}>{t('common.save')}</button>
       : <div className="space-y-2"><p className="text-xs text-text-secondary">{t('live.duplexNeedsKey')}</p>
@@ -80,7 +127,7 @@ export function DuplexModelSetup({ connections, selection, onUse, onConfigure, d
   return <div ref={panel} className="rounded-lg border border-border bg-surface-2" data-testid="duplex-settings-panel">
     <SpeechSettingsHeader icon={<Headphones size={18} />} title={t('live.duplexModels')}
       summary={activeSummary} expanded={expanded}
-      onToggle={() => setExpanded(value => !value)} />
+      onToggle={() => { setSecret(''); setAdding(false); setExpanded(value => !value); }} />
     {expanded && form}
   </div>;
 }

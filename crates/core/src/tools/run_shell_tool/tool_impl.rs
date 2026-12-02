@@ -2378,7 +2378,15 @@ impl Tool for RunShellTool {
         let file_change_scope = crate::turn_file_changes::FileChangeScope::from_context(&context);
         let process_owner = process_conversation_id(&context).map(str::to_owned);
         let native_cancel = context.cancel_token.cloned().unwrap_or_default();
+        let worker_root = context
+            .tool_registry
+            .filter(|registry| registry.is_worker_workspace())
+            .and_then(|registry| registry.workspace()?.cwd())
+            .map(PathBuf::from);
         let workspace = context.workspace.cloned();
+        let workspace_cwd_required = context
+            .tool_registry
+            .is_some_and(|registry| registry.has_strict_workspace());
         let mut file_policy = crate::tools::file_access_policy_for_context(&context)?;
         if workspace.is_none() && !context.source_scope.is_empty() {
             file_policy
@@ -2528,7 +2536,7 @@ impl Tool for RunShellTool {
                         .to_string(),
                 );
             }
-            if shell_access_mode.is_restricted() {
+            if shell_access_mode.is_restricted() || workspace_cwd_required {
                 if sources.is_empty() {
                     return Err("No sources registered. Add a source directory first.".to_string());
                 }
@@ -2644,6 +2652,7 @@ impl Tool for RunShellTool {
                 &mut execution_request,
                 Path::new(&isolation.worktree_root),
                 &cwd_path,
+                worker_root.as_deref(),
             )?;
         }
         let execution = if tracking_paths.is_empty() {

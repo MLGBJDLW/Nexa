@@ -186,11 +186,16 @@ The banner enters with a short eased slide/scale and uses the shared Nexa logo
 with a flowing orbit and soft accent light. Reduced motion removes those effects.
 The window stays non-activating, with transparency around its rounded surface.
 
-Windows pointer actions move the user's system cursor. Default clicks on a UI
-Automation element resolve its live location and verify the control under that
-point before delivering the button events. An explicitly requested background
-action uses the application's accessibility pattern. The Stop banner and the
-monitor edges identify the active task.
+Choose pointer delivery according to what the target needs.
+
+| Target and action | What moves | When to use it |
+| --- | --- | --- |
+| Built-in browser, ordinary page interaction | Nexa draws a white arrow with a charcoal outline and theme-colored mark inside the tab. The physical pointer stays with the user. | Use the default for links, forms and browser drags. Check the receipt for the actual delivery route. |
+| Windows control with a UI Automation action | Explicit background delivery invokes the control. A visible control gets the same drawn arrow at its location. An obscured control leaves the Stop banner as the activity indicator. | Choose this for a button or checkbox when the user wants to keep using the physical mouse. |
+| Windows foreground window | The system pointer approaches the verified location. A static, click-through ring marks the destination and disappears when the action ends. Physical intervention can stop the approach. | Use foreground delivery for hover-sensitive controls, native drags or a coordinate-based click. It is the default for native clicks. |
+
+Before a native click on an observed element, Nexa resolves its live location
+and verifies the control under that point. The next observation checks the result.
 
 Four narrow, input-transparent native surfaces illuminate the active monitor's
 edges using the theme accent. They share the banner's ownership and lifecycle,

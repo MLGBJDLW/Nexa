@@ -251,20 +251,19 @@ function testGlm53AndDeepSeekCurrentModelsExposeOfficialCapabilities(): void {
     endpointId: `text:${zhipu.id}`,
     apiStyle: 'openai_chat',
   });
-  const model = models.find(candidate => candidate.id === 'glm-5.3');
-  assert(model, 'the released GLM-5.3 model should be discoverable');
-  assertEqual(model.descriptor.lifecycle, 'active', 'the ordinary GLM-5.3 Model API is live');
-  assertEqual(model.descriptor.productReadiness, 'product_ready', 'GLM-5.3 is product ready');
-  assertEqual(model.descriptor.availableToCredential, true, 'GLM-5.3 is available to credentials');
-  assertEqual(model.descriptor.limits.contextTokens, 1_000_000, 'GLM-5.3 context should be official');
-  assertEqual(model.descriptor.limits.maxOutputTokens, 131_072, 'GLM-5.3 output limit should be official');
-  assertEqual(selectImplicitDefault(models)?.id, 'glm-5.3', 'GLM-5.3 should be the implicit Zhipu default');
-  const rawReasoning = model.capabilities?.reasoning as {
-    mode?: string;
-    defaultEffort?: string;
-  } | null | undefined;
-  assertEqual(rawReasoning?.mode, 'always', 'GLM-5.3 reasoning cannot be disabled');
-  assertEqual(rawReasoning?.defaultEffort, 'max', 'GLM-5.3 should default to max effort');
+  assertEqual(selectImplicitDefault(models)?.id, 'glm-5.4', 'New Model API connections should select GLM-5.4');
+  for (const id of ['glm-5.4', 'glm-5.3']) {
+    const model = models.find(candidate => candidate.id === id);
+    assert(model, id + ' should be discoverable');
+    assertEqual(model.descriptor.lifecycle, 'active', id + ' is active');
+    assertEqual(model.descriptor.productReadiness, 'product_ready', id + ' is product ready');
+    assertEqual(model.descriptor.availableToCredential, true, id + ' Model API availability');
+    assertEqual(model.descriptor.limits.contextTokens, 1_000_000, id + ' official context');
+    assertEqual(model.descriptor.limits.maxOutputTokens, 131_072, id + ' official output limit');
+    const reasoning = model.capabilities?.reasoning as {mode?: string; defaultEffort?: string} | undefined;
+    assertEqual(reasoning?.mode, 'always', id + ' mandatory reasoning');
+    assertEqual(reasoning?.defaultEffort, 'max', id + ' default effort');
+  }
 
   const directFlash = models.find(candidate => candidate.id === 'glm-5.3-flash');
   assert(directFlash, 'the direct GLM-5.3-Flash model should be listed');
@@ -298,6 +297,7 @@ function testGlm53AndDeepSeekCurrentModelsExposeOfficialCapabilities(): void {
     apiStyle: 'openai_chat',
   });
   for (const [id, expectedVision] of [
+    ['glm-5.4', true],
     ['glm-5.3', false],
     ['glm-5.3-flash', true],
   ] as const) {
@@ -307,11 +307,8 @@ function testGlm53AndDeepSeekCurrentModelsExposeOfficialCapabilities(): void {
     assertEqual(candidate.descriptor.limits.contextTokens, 1_000_000, `${id} international context`);
     assertEqual(candidate.descriptor.limits.maxOutputTokens, 131_072, `${id} international output`);
     assertEqual(candidate.descriptor.capabilities.vision, expectedVision, `${id} international vision`);
-    assert(
-      !candidate.descriptor.inputModalities.includes('video')
-        && !candidate.descriptor.inputModalities.includes('file'),
-      `${id} must stop at Nexa current wire modalities`,
-    );
+    assert(!candidate.descriptor.inputModalities.includes('video'), `${id} native video upload`);
+    assertEqual(candidate.descriptor.inputModalities.includes('file'), id === 'glm-5.4', `${id} inline document support`);
   }
 
   const openrouter = findPreset('openrouter', 'https://openrouter.ai/api/v1');
@@ -323,6 +320,7 @@ function testGlm53AndDeepSeekCurrentModelsExposeOfficialCapabilities(): void {
     apiStyle: 'openai_chat',
   });
   for (const [id, expectedVision, expectedOutput] of [
+    ['z-ai/glm-5.4', true, 943_718],
     ['z-ai/glm-5.3', false, 943_718],
     ['z-ai/glm-5.3-flash', true, 131_072],
   ] as const) {

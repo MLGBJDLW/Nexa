@@ -7,7 +7,7 @@ import type {
 export type AgentExecutionMode = 'normal' | 'plan';
 export type AgentPowerMode = 'standard' | 'nexus';
 export type AgentCollaborationMode = 'direct' | 'mixtureOfAgents';
-export type MoaPresetId = 'fastReview' | 'deepResearch' | 'crossModelCodeReview' | 'custom';
+export type MoaPresetId = 'fastReview' | 'milestone' | 'deepResearch' | 'crossModelCodeReview' | 'custom';
 export type OrchestrationProfile = 'balanced' | 'deep' | 'codeUltra' | 'researchUltra' | 'custom';
 
 export interface CustomOrchestrationOptions {

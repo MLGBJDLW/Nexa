@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from '../../i18n';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
+import { desktopCandidates, type WorkerCandidate } from '../../features/fleet/fleetData';
 
 interface ReviewFile { path:string; patch:string; truncated:boolean; binary:boolean }
 interface Finding { id:string; anchor:{revision:string;path:string;side:string;line:number}; priority:number; title:string; body:string; status:string; stale:boolean }
@@ -28,7 +29,56 @@ function SafeLink({ url, children }: {url:string|null;children:React.ReactNode})
   if (!url || !/^https:\/\//i.test(url)) return <span>{children}</span>;
   return <a className="text-accent hover:underline" href={url} target="_blank" rel="noreferrer">{children}</a>;
 }
-export function CodeReviewPanel({ conversationId, onInsert }: {conversationId:string;onInsert:(packet:Packet)=>void}) {
+
+function DocumentChangeHistory({ conversationId, initiallyOpen }: { conversationId: string; initiallyOpen: boolean }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(initiallyOpen);
+  const [rows, setRows] = useState<WorkerCandidate[] | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [exportError, setExportError] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const [savedPath, setSavedPath] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setRows(null);
+    setLoadError('');
+    void desktopCandidates.list(conversationId).then(candidates => {
+      if (active) setRows(candidates.filter(candidate => candidate.conversationId === conversationId
+        && candidate.mode === 'artifact_staging'
+        && (candidate.status === 'accepted' || (candidate.status === 'applying' && candidate.hasBackup === true))));
+    }).catch(error => { if (active) setLoadError(String(error)); });
+    return () => { active = false; };
+  }, [conversationId, open]);
+
+  async function exportBackup(id: string) {
+    setExporting(true);
+    setExportError('');
+    setSavedPath('');
+    try {
+      const path = await invoke<string | null>('export_worker_candidate_backup_cmd', { conversationId, id });
+      if (path) setSavedPath(path);
+    } catch (error) { setExportError(String(error)); }
+    finally { setExporting(false); }
+  }
+
+  return <details open={open} className="rounded border border-border p-2" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer font-medium">{t('chat.documentChangeHistory')}</summary>
+    {open && <div className="mt-2 space-y-2">
+      {loadError ? <p role="alert" className="break-words text-danger">{loadError}</p>
+        : rows === null ? <p role="status">{t('common.loading')}</p>
+        : !rows.length ? <p className="text-text-secondary">{t('chat.noDocumentChanges')}</p>
+        : <ul className="max-h-72 space-y-2 overflow-y-auto">{rows.map(candidate => <li key={candidate.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
+          <span className="min-w-0 break-words">{candidate.label || candidate.id} <span className={candidate.status === 'applying' ? 'text-warning' : 'text-text-secondary'}>· {t(candidate.status === 'applying' ? 'chat.documentApplying' : 'chat.reviewStatus_accepted')}</span></span>
+          {candidate.hasBackup === true && <Button size="sm" variant="secondary" disabled={exporting} onClick={() => void exportBackup(candidate.id)}>{t('chat.saveOriginalBackup')}</Button>}
+        </li>)}</ul>}
+      {exportError && <p role="alert" className="break-words text-danger">{exportError}</p>}
+      {savedPath && <p role="status" className="break-all select-text">{t('chat.originalBackupSaved', { path: savedPath })}</p>}
+    </div>}
+  </details>;
+}
+
+export function CodeReviewPanel({ conversationId, onInsert, documentHistoryOpen = false }: {conversationId:string;onInsert:(packet:Packet)=>void;documentHistoryOpen?:boolean}) {
   const { t }=useTranslation();
   const modeLabel=(value:string)=>t(value==='branch'?'chat.reviewMode_branch':value==='staged'?'chat.reviewMode_staged':value==='unstaged'?'chat.reviewMode_unstaged':'chat.reviewMode_worktree');
   const statusLabel=(value:string)=>t(value==='accepted'?'chat.reviewStatus_accepted':value==='resolved'?'chat.reviewStatus_resolved':value==='dismissed'?'chat.reviewStatus_dismissed':'chat.reviewStatus_open');
@@ -56,10 +106,19 @@ export function CodeReviewPanel({ conversationId, onInsert }: {conversationId:st
     }catch(cause){if(current===sequence.current)setError(String(cause));}finally{if(current===sequence.current)setBusy(false);}
   };
   const file=review?.snapshot.files.find(entry=>entry.path===path);
+  const pr = review?.pullRequest;
+  const failedChecks = pr?.checks.filter(check => ['FAILURE', 'ERROR', 'TIMED_OUT', 'STARTUP_FAILURE', 'ACTION_REQUIRED'].includes(check.state.toUpperCase())) ?? [];
+  const insertFailedChecks = () => {
+    if (!pr?.matchesLocalHead || !failedChecks.length) return;
+    const checks = failedChecks.map(check => `- ${check.name} (${check.state})`).join('\n');
+    const marker = `${pr.url} @ ${pr.headSha}\n${checks}`;
+    onInsert({ marker, text: t('taskCenter.fixChecksPrompt') + '\n' + marker });
+  };
   const feedback=(ids:string[])=>{if(review)void run({action:'feedback',review_id:review.id,revision:review.snapshot.revision,ids});};
   const status=(finding:Finding,value:string)=>{if(review)void run({action:'disposition',review_id:review.id,revision:review.snapshot.revision,finding_id:finding.id,status:value});};
   return <div data-testid="code-review-panel" className="space-y-4 text-xs">
     <p className="leading-5 text-text-secondary">{t('chat.reviewHelp')}</p>
+    <DocumentChangeHistory key={conversationId} conversationId={conversationId} initiallyOpen={documentHistoryOpen}/>
     {error&&<p role="alert" className="break-words text-danger">{error}</p>}
     <div className="flex flex-wrap items-end gap-2">
       <label className="min-w-36 flex-1 space-y-1">{t('chat.reviewComparison')}<NexaSelect aria-label={t('chat.reviewComparison')} className={selectStyle} disabled={busy} value={mode} onChange={event=>setMode(event.target.value)}>{['worktree','staged','unstaged','branch'].map(value=><option key={value} value={value}>{modeLabel(value)}</option>)}</NexaSelect></label>
@@ -113,6 +172,7 @@ export function CodeReviewPanel({ conversationId, onInsert }: {conversationId:st
           <SafeLink url={review.pullRequest.url}>{review.pullRequest.title}</SafeLink><p className="break-all">{review.pullRequest.state}{review.pullRequest.draft?' · draft':''} · {review.pullRequest.reviewDecision??'—'}</p>
           <p className="break-all font-mono select-text">HEAD: {review.pullRequest.headSha}</p><p className="text-text-tertiary">{t('chat.reviewObserved')}: {new Date(review.pullRequest.observedAt).toLocaleString()}</p>
           {!review.pullRequest.matchesLocalHead&&<p className="text-warning">{t('chat.reviewHeadMismatch')}</p>}{review.pullRequest.partial&&<p className="text-warning">{t('chat.reviewPartial')}</p>}
+          {failedChecks.length > 0 && <Button variant="secondary" disabled={busy || !review.pullRequest.matchesLocalHead} onClick={insertFailedChecks}>{t('taskCenter.fixChecks')}</Button>}
           <details><summary className="cursor-pointer">{t('chat.reviewChecks')} ({review.pullRequest.checks.length})</summary><ul className="mt-2 space-y-1">{review.pullRequest.checks.map((check,index)=><li key={index} className="break-words"><SafeLink url={check.url}>{check.name}</SafeLink> · {check.state}</li>)}</ul></details>
           <details><summary className="cursor-pointer">{t('chat.reviewThreads')} ({review.pullRequest.unresolvedThreads.length})</summary><div className="mt-2 space-y-3">{review.pullRequest.unresolvedThreads.map(thread=><article key={thread.id}><SafeLink url={thread.url}>{thread.path}:{thread.line??'—'}</SafeLink>{thread.outdated&&<span className="text-warning"> · {t('chat.reviewStale')}</span>}<p className="whitespace-pre-wrap break-words text-text-secondary">{thread.body}</p></article>)}</div></details>
         </div>}

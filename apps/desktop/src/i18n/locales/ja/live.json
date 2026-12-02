@@ -1,4 +1,10 @@
 {
+  "standaloneVoice": "単独の音声セッション",
+  "workspaceId": "ワークスペース ID",
+  "dedicatedKey": "音声専用キー",
+  "localTools": "ローカルツール",
+  "audioOnly": "音声のみ",
+  "workspaceEndpoint": "ワークスペース URL",
   "allowMicrophone": "Nexa にマイクの使用を許可してから、音声会話をもう一度開始してください。",
   "restartVoice": "音声会話をもう一度開始",
   "voiceEnded": "音声会話が終了しました",

@@ -1,4 +1,10 @@
 {
+  "standaloneVoice": "Standalone voice session",
+  "workspaceId": "Workspace ID",
+  "dedicatedKey": "Dedicated voice key",
+  "localTools": "Local tools",
+  "audioOnly": "Audio only",
+  "workspaceEndpoint": "Workspace URL",
   "allowMicrophone": "Allow Nexa to use the microphone, then start voice chat again.",
   "restartVoice": "Start voice chat again",
   "voiceEnded": "Voice chat ended",

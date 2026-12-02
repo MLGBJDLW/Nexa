@@ -24,7 +24,7 @@ fn provider_metadata(provider: ProviderType) -> ProviderMetadata {
         ProviderType::LmStudio => ("lmStudio", ""),
         ProviderType::Strata => ("strata", ""),
         ProviderType::AzureOpenAi => ("azureOpenAi", ""),
-        ProviderType::Zhipu => ("zhipu", ""),
+        ProviderType::Zhipu => ("zhipu", super::transport::default_endpoint(provider)),
         ProviderType::Moonshot => ("moonshot", "https://api.moonshot.ai/v1"),
         ProviderType::Qwen => ("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
         ProviderType::AlibabaModelStudio => (
@@ -192,6 +192,25 @@ pub(crate) fn is_google_public_endpoint(provider: ProviderType, base_url: Option
         )
 }
 
+/// Google issues the same Gemini key for its native and OpenAI-compatible
+/// chat routes. An explicit first-party route can be saved under either label.
+pub(crate) fn is_gemini_live_endpoint(provider: ProviderType, base_url: Option<&str>) -> bool {
+    if is_google_public_endpoint(provider, base_url) {
+        return true;
+    }
+    base_url.is_some()
+        && matches!(
+            provider,
+            ProviderType::Google | ProviderType::OpenAi | ProviderType::Custom
+        )
+        && endpoint_matches(
+            provider,
+            base_url,
+            &["generativelanguage.googleapis.com"],
+            &["/v1beta", "/v1beta/openai"],
+        )
+}
+
 pub(crate) fn is_bedrock_endpoint(provider: ProviderType, base_url: Option<&str>) -> bool {
     if provider != ProviderType::Bedrock {
         return false;
@@ -332,6 +351,27 @@ pub(super) fn endpoint_id(provider: ProviderType, base_url: Option<&str>) -> Str
         "api.mistral.ai" if path_is(&url, &["/v1"]) => Some("mistral-public"),
         "api.meta.ai" if path_is(&url, &["/v1"]) => Some("meta-model-api-public"),
         "openrouter.ai" if path_is(&url, &["/api/v1"]) => Some("openrouter-public"),
+        "ai-gateway.vercel.sh" if path_is(&url, &["/v1"]) => Some("vercel-ai-gateway"),
+        "api.qnaigc.com" if path_is(&url, &["/v1"]) => Some("qiniu-ai"),
+        "inference.baseten.co" if path_is(&url, &["/v1"]) => Some("baseten"),
+        "inference.verda.com" if path_is(&url, &["/v1"]) => Some("verda"),
+        "api.friendli.ai" if path_is(&url, &["/serverless/v1"]) => Some("friendli"),
+        "zenmux.ai" if path_is(&url, &["/api/v1"]) => Some("zenmux"),
+        "tokenhub.tencentmaas.com" if path_is(&url, &["/v1"]) => Some("tencent-tokenhub-cn"),
+        "tokenhub-intl.tencentmaas.com" if path_is(&url, &["/v1"]) => {
+            Some("tencent-tokenhub-cn-sg")
+        }
+        "tokenhub-intl.tencentcloudmaas.com" if path_is(&url, &["/v1"]) => {
+            Some("tencent-tokenhub-intl")
+        }
+        "tokenhub.tencentmaas.com" if path_is(&url, &["/plan/v3"]) => Some("tencent-token-plan-cn"),
+        "tokenhub-intl.tencentcloudmaas.com" if path_is(&url, &["/plan/v3"]) => {
+            Some("tencent-token-plan-intl")
+        }
+        "ark.cn-beijing.volces.com" if path_is(&url, &["/api/coding/v3"]) => {
+            Some("ark-coding-plan")
+        }
+        "ark.cn-beijing.volces.com" if path_is(&url, &["/api/plan/v3"]) => Some("ark-agent-plan"),
         "api.deepseek.com" if path_is(&url, &["", "/v1"]) => Some("deepseek-public"),
         "api.deepseek.com" if path_is(&url, &["/anthropic"]) => Some("deepseek-anthropic-public"),
         "api.moonshot.ai" | "api.moonshot.cn" if path_is(&url, &["/v1"]) => Some("moonshot-public"),

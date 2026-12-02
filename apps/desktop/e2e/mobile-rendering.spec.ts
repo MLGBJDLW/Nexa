@@ -208,6 +208,37 @@ for (const width of [320, 360, 412, 720]) test(`mobile markdown and charts fit $
 });
 
 
+test('a short sent message keeps its bubble compact and its copy button touchable', async ({page, context}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.setViewportSize({width:390, height:800});
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&composer&media');
+  const draft = page.getByRole('textbox', {name:'Message', exact:true});
+  await draft.fill('好');
+  await page.getByRole('button', {name:'Send', exact:true}).click();
+  const message = page.locator('article.remote-message-user').filter({hasText:'好'}).last();
+  const copy = message.getByRole('button', {name:'Copy', exact:true});
+  await expect(copy).toBeVisible();
+  for (const width of [390, 320]) {
+    await page.setViewportSize({width,height:800});
+    const bounds = await message.evaluate(row => {
+      const bubble = (row.querySelector('.remote-user-bubble') ?? row).getBoundingClientRect();
+      const content = row.querySelector('.user-markdown')!.getBoundingClientRect();
+      const controls = row.querySelector('.remote-user-actions')!.getBoundingClientRect();
+      return { width:bubble.width, height:bubble.height, textHeight:content.height,
+        edge:row.getBoundingClientRect().right - bubble.right, sameRow:Math.abs(controls.y - bubble.y) };
+    });
+    expect(bounds.width, JSON.stringify(bounds)).toBeLessThan(60);
+    expect(bounds.height - bounds.textHeight).toBeLessThanOrEqual(24);
+    expect(bounds.edge).toBeLessThanOrEqual(1);
+    expect(bounds.sameRow).toBeLessThan(8);
+    const hit = await copy.boundingBox();
+    expect(hit!.width).toBeGreaterThanOrEqual(44);
+    expect(hit!.height).toBeGreaterThanOrEqual(44);
+  }
+  await copy.click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('好');
+});
+
 test('phone image and camera attachments appear in chat and survive reloading history', async ({page}) => {
   await page.setViewportSize({width:360,height:780});
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&composer&media');

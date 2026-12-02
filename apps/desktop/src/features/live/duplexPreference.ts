@@ -4,6 +4,7 @@ export const duplexProviders = {
   openAiRealtime: { name: 'OpenAI Realtime', preset: 'openai', model: 'gpt-realtime-2.1' },
   geminiLive: { name: 'Gemini Live', preset: 'google', model: 'gemini-3.8-live' },
   qwenRealtime: { name: 'Qwen Omni Realtime', preset: 'alibaba-model-studio', model: 'qwen3.5-omni-flash-realtime' },
+  qwenAudioLive: { name: 'Qwen Audio 3.1 Live', preset: 'alibaba-model-studio', model: 'qwen-audio-4.0-realtime-preview' },
 } satisfies Record<LiveProtocol, { name: string; preset: string; model: string }>;
 
 export interface DuplexSelection {
@@ -12,12 +13,20 @@ export interface DuplexSelection {
   model: string;
 }
 
-function isLiveProtocol(value: unknown): value is LiveProtocol {
+export function isLiveProtocol(value: unknown): value is LiveProtocol {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(duplexProviders, value);
 }
 
 export function supportsDuplex(connection: LiveConnection, protocol: LiveProtocol) {
   return connection.voiceConversation && connection.nativeProtocols.includes(protocol);
+}
+
+export function sessionDelegationHandler(connection: LiveConnection, protocol: LiveProtocol | '', model: string) {
+  if (protocol !== 'openAiRealtime' && protocol !== 'qwenAudioLive') return undefined;
+  // Older desktops expose the GPT-Live models without the separate capability list.
+  const supported = connection.sessionDelegationModels?.includes(model)
+    ?? (protocol === 'openAiRealtime' && (model === 'gpt-live-1' || model === 'gpt-live-1.1'));
+  return supported ? connection.sessionDelegationHandler ?? 'client' : undefined;
 }
 
 export function duplexModels(connection: LiveConnection, protocol: LiveProtocol) {
@@ -51,21 +60,34 @@ export async function readDuplexPreference(transport: LiveTransport, requested?:
   return requested ?? legacyDuplexPreference(transport.preferenceKey);
 }
 
-export function defaultDuplexSelection(connections: LiveConnection[]): DuplexSelection | null {
+export function defaultDuplexSelection(connections: LiveConnection[], chatConnectionId?: string | null): DuplexSelection | null {
   const eligible = connections.flatMap(connection => {
     if (!connection.voiceConversation) return [];
-    const protocol = connection.nativeProtocols.find(value => isLiveProtocol(value) && duplexModels(connection, value).length > 0);
+    const protocols = connection.nativeProtocols.filter(isLiveProtocol);
+    const protocol = protocols.find(value => duplexModels(connection, value).includes(connection.model))
+      ?? protocols.find(value => duplexModels(connection, value).length > 0);
     if (!protocol) return [];
     const models = duplexModels(connection, protocol);
     const model = models.includes(connection.model) ? connection.model : models[0];
-    return [{ isDefault: connection.isDefault, selection: { connectionId: connection.id, protocol, model } }];
+    return [{ connection, selection: { connectionId: connection.id, protocol, model } }];
   });
-  const connection = eligible.find(item => item.isDefault) ?? (eligible.length === 1 ? eligible[0] : null);
-  return connection?.selection ?? null;
+  const preferred = eligible.find(item => item.connection.id === chatConnectionId)
+    ?? eligible.find(item => item.connection.isDefault);
+  if (preferred) return preferred.selection;
+  if (chatConnectionId === undefined && eligible.length !== 1) return null;
+  return (eligible.find(item => item.connection.duplexOnly) ?? eligible[0])?.selection ?? null;
 }
 
-export async function resolveDuplexPreference(transport: LiveTransport, connections: LiveConnection[], requested?: DuplexSelection): Promise<DuplexSelection | null> {
+export async function resolveDuplexPreference(transport: LiveTransport, connections: LiveConnection[], requested?: DuplexSelection, chatConnectionId?: string | null): Promise<DuplexSelection | null> {
   const saved = await readDuplexPreference(transport, requested);
-  if (saved) return acceptsDuplexSelection(connections, saved) ? saved : null;
-  return defaultDuplexSelection(connections);
+  if (saved) {
+    if (acceptsDuplexSelection(connections, saved)) return saved;
+    if (chatConnectionId === undefined) return null;
+    const account = connections.find(connection => connection.id === saved.connectionId);
+    if (account && isLiveProtocol(saved.protocol) && supportsDuplex(account, saved.protocol)) {
+      const model = duplexModels(account, saved.protocol)[0];
+      if (model) return { ...saved, model };
+    }
+  }
+  return defaultDuplexSelection(connections, chatConnectionId);
 }

@@ -82,10 +82,20 @@ impl Tool for FileTool {
         &self,
         context: crate::tools::ToolExecutionContext<'_>,
     ) -> Result<ToolResult, CoreError> {
+        let policy = super::readable_file_access_policy(&context)?;
+        Self::execute_with_policy(context, policy).await
+    }
+}
+
+impl FileTool {
+    pub(crate) async fn execute_with_policy(
+        context: crate::tools::ToolExecutionContext<'_>,
+        file_policy: super::FileAccessPolicy,
+    ) -> Result<ToolResult, CoreError> {
         let value: serde_json::Value = serde_json::from_str(context.arguments)
             .map_err(|e| CoreError::InvalidInput(format!("Invalid read_file arguments: {e}")))?;
         if let Some(error) =
-            super::file_tool_contract::argument_error(self.name(), context.call_id, &value)
+            super::file_tool_contract::argument_error("read_file", context.call_id, &value)
         {
             return Ok(error);
         }
@@ -95,7 +105,6 @@ impl Tool for FileTool {
             && !value.as_object().is_some_and(|args| {
                 args.contains_key("start_line") || args.contains_key("max_lines")
             });
-        let file_policy = super::file_access_policy_for_context(&context)?;
         let crate::tools::ToolExecutionContext {
             call_id,
             arguments,

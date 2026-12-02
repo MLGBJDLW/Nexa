@@ -5,6 +5,17 @@ use std::path::{Path, PathBuf};
 pub mod bundled_tools;
 pub mod wsl_process;
 
+/// Read-only system tools and their loaders for isolated Linux and WSL workers.
+pub const WORKER_SYSTEM_PATHS: &[&str] = &[
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/etc/alternatives",
+    "/etc/ld.so.cache",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellProfile {

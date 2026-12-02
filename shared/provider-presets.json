@@ -5736,9 +5736,75 @@
         "maxOutputTokens": 128000
       },
       {
+        "id": "z-ai/glm-5.4",
+        "name": "Z.AI: GLM 5.4",
+        "tagKey": "providers.tagLatest",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "product_ready",
+        "availableToCredential": true,
+        "recommended": false,
+        "regions": [
+          "global"
+        ],
+        "lastVerifiedAt": "2026-12-02",
+        "releaseDate": "2026-12-02",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 943718,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "effortBudgetExclusive": true,
+            "defaultEffort": "max",
+            "defaultEnabled": true
+          }
+        },
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logit_bias",
+          "logprobs",
+          "max_tokens",
+          "min_p",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "documentationRef": "https://openrouter.ai/z-ai/glm-5.4"
+      },
+      {
         "id": "z-ai/glm-5.3",
         "name": "Z.AI: GLM 5.3",
-        "tagKey": "providers.tagLatest",
         "source": "official",
         "status": "active",
         "access": "public",
@@ -11049,6 +11115,7 @@
         "supportedParameters": [
           "frequency_penalty",
           "include_reasoning",
+          "logprobs",
           "max_tokens",
           "presence_penalty",
           "reasoning",
@@ -11061,10 +11128,11 @@
           "tool_choice",
           "tools",
           "top_k",
+          "top_logprobs",
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
         "documentationRef": "https://openrouter.ai/z-ai/glm-5",
         "maxOutputTokens": 131072
       },
@@ -13331,10 +13399,10 @@
           "verbosity"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
-        "documentationRef": "https://openrouter.ai/api/v1/models",
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://openrouter.ai/openai/gpt-5-image-mini",
         "maxOutputTokens": 128000,
-        "status": "deprecated",
+        "status": "removed",
         "deprecationDate": "2026-12-01",
         "recommended": false
       },
@@ -14517,11 +14585,12 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-28",
-        "documentationRef": "https://openrouter.ai/api/v1/models/moonshotai/kimi-k2-0905/endpoints",
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://openrouter.ai/moonshotai/kimi-k2-0905",
         "maxOutputTokens": 98304,
-        "status": "active",
-        "recommended": false
+        "status": "deprecated",
+        "recommended": false,
+        "deprecationDate": "2026-12-31"
       },
       {
         "id": "qwen/qwen3-30b-a3b-thinking-2507",
@@ -16005,7 +16074,7 @@
       },
       {
         "id": "google/gemini-2.5-flash",
-        "status": "deprecated",
+        "status": "removed",
         "deprecationDate": "2026-12-01",
         "name": "Google: Gemini 2.5 Flash",
         "tagKey": "providers.tagFast",
@@ -16048,13 +16117,14 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-26",
+        "lastVerifiedAt": "2026-12-02",
         "documentationRef": "https://openrouter.ai/google/gemini-2.5-flash",
-        "maxOutputTokens": 65535
+        "maxOutputTokens": 65535,
+        "recommended": false
       },
       {
         "id": "google/gemini-2.5-pro",
-        "status": "deprecated",
+        "status": "removed",
         "deprecationDate": "2026-12-01",
         "name": "Google: Gemini 2.5 Pro",
         "tagKey": "providers.tagBest",
@@ -16096,9 +16166,10 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-26",
+        "lastVerifiedAt": "2026-12-02",
         "documentationRef": "https://openrouter.ai/google/gemini-2.5-pro",
-        "maxOutputTokens": 65536
+        "maxOutputTokens": 65536,
+        "recommended": false
       },
       {
         "id": "openai/o3-pro",
@@ -18053,9 +18124,12 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-02",
         "documentationRef": "https://openrouter.ai/microsoft/phi-4",
-        "maxOutputTokens": 14745
+        "maxOutputTokens": 14745,
+        "status": "deprecated",
+        "deprecationDate": "2026-12-31",
+        "recommended": false
       },
       {
         "id": "sao10k/l3.1-70b-hanami-x1",
@@ -18970,9 +19044,9 @@
           "top_p"
         ],
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
         "deprecationDate": "2026-12-01",
         "documentationRef": "https://openrouter.ai/sao10k/l3.1-euryale-70b",
         "maxOutputTokens": 16384
@@ -19083,7 +19157,6 @@
           "logit_bias",
           "logprobs",
           "max_tokens",
-          "min_p",
           "presence_penalty",
           "repetition_penalty",
           "response_format",
@@ -19096,10 +19169,9 @@
           "top_p"
         ],
         "source": "official",
-        "status": "deprecated",
+        "status": "active",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-01",
-        "deprecationDate": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
         "documentationRef": "https://openrouter.ai/sao10k/l3-lunaris-8b",
         "maxOutputTokens": 7372
       },
@@ -20736,7 +20808,8 @@
         "recommended": false,
         "contextTokens": 1048576,
         "inputModalities": [
-          "text"
+          "text",
+          "image"
         ],
         "outputModalities": [
           "text"
@@ -20750,7 +20823,6 @@
           "logprobs",
           "max_tokens",
           "min_p",
-          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -20767,11 +20839,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-30",
+        "lastVerifiedAt": "2026-12-02",
         "documentationRef": "https://openrouter.ai/~z-ai/glm-latest",
         "maxOutputTokens": 131072,
         "capabilities": {
-          "vision": false,
+          "vision": true,
           "reasoning": {
             "mode": "always",
             "effortLevels": [
@@ -22841,6 +22913,60 @@
         ]
       },
       {
+        "id": "amazon/ergo-1.0",
+        "name": "Amazon Ergo",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "releaseDate": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://openrouter.ai/api/v1/models/amazon/ergo-1.0/endpoints",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logit_bias",
+          "logprobs",
+          "max_tokens",
+          "min_p",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
         "id": "stepfun/step-5",
         "name": "StepFun: Step 5",
         "source": "official",
@@ -22848,7 +22974,7 @@
         "access": "public",
         "recommended": false,
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
         "documentationRef": "https://openrouter.ai/api/v1/models/stepfun/step-5/endpoints",
         "contextTokens": 1000000,
         "maxOutputTokens": 64000,
@@ -22878,7 +23004,22 @@
           "top_p"
         ],
         "capabilities": {
-          "vision": true
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "defaultEffort": "max"
+          }
         }
       },
       {
@@ -24752,7 +24893,7 @@
         "access": "public",
         "recommended": false,
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
         "documentationRef": "https://openrouter.ai/api/v1/models/inclusionai/ling-3.2-air/endpoints",
         "contextTokens": 262144,
         "maxOutputTokens": 32768,
@@ -24782,7 +24923,15 @@
           "top_p"
         ],
         "capabilities": {
-          "vision": true
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
         }
       },
       {
@@ -24934,6 +25083,105 @@
             "defaultEnabled": true
           }
         }
+      }
+    ]
+  },
+  {
+    "id": "vercel-ai-gateway",
+    "name": "Vercel AI Gateway",
+    "provider": "open_ai",
+    "baseUrl": "https://ai-gateway.vercel.sh/v1",
+    "requiresApiKey": true,
+    "icon": "▲",
+    "description": "Vercel AI Gateway chat models via the OpenAI-compatible gateway",
+    "models": [
+      {
+        "id": "zai/glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "regions": [
+          "us"
+        ],
+        "contextTokens": 1048576,
+        "maxOutputTokens": 262144,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "defaultEnabled": true
+          }
+        },
+        "documentationRef": "https://vercel.com/ai-gateway/models/zai/glm-5.4",
+        "supportedParameters": [
+          "max_tokens",
+          "temperature",
+          "stop",
+          "tools",
+          "tool_choice",
+          "reasoning",
+          "include_reasoning",
+          "response_format",
+          "structured_outputs"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "qiniu-ai",
+    "name": "Qiniu AI",
+    "provider": "open_ai",
+    "baseUrl": "https://api.qnaigc.com/v1",
+    "requiresApiKey": true,
+    "icon": "Q",
+    "description": "Qiniu AI chat models via the OpenAI-compatible gateway",
+    "models": [
+      {
+        "id": "z-ai/glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "regions": [
+          "cn-mainland"
+        ],
+        "contextTokens": 1000000,
+        "maxOutputTokens": 128000,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true
+        },
+        "documentationRef": "https://www.qiniu.com/ai/model/z-ai/glm-5.4"
       }
     ]
   },
@@ -27496,6 +27744,54 @@
               "enabled": false
             }
           }
+        }
+      },
+      {
+        "id": "global.amazon.ergo-1.0",
+        "name": "Amazon Ergo 1.0 (Global)",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "recommended": false,
+        "releaseDate": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": false
+        }
+      },
+      {
+        "id": "us.amazon.ergo-1.0",
+        "name": "Amazon Ergo 1.0 (US)",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "recommended": false,
+        "releaseDate": "2026-12-01",
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": false
         }
       },
       {
@@ -30163,7 +30459,12 @@
         "aliases": [
           "codestral-latest"
         ],
-        "lastVerifiedAt": "2026-11-19"
+        "lastVerifiedAt": "2026-12-02",
+        "source": "official",
+        "status": "deprecated",
+        "deprecationDate": "2026-12-31",
+        "recommended": false,
+        "documentationRef": "https://docs.mistral.ai/models"
       },
       {
         "id": "magistral-medium-2509",
@@ -30387,14 +30688,14 @@
     "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
     "requiresApiKey": true,
     "icon": "🔵",
-    "description": "GLM-5.3 flagship and GLM-5.3-Flash multimodal Model APIs, plus GLM-5.2, GLM-5.1, GLM-5, GLM-5V-Turbo, GLM-4.7, GLM-4.6V",
+    "description": "GLM-5.4 multimodal flagship, GLM-5.3 and GLM-5.3-Flash on the mainland Model API",
     "capabilities": {
       "vision": false
     },
     "models": [
       {
-        "id": "glm-5.3",
-        "name": "GLM-5.3",
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
         "tagKey": "providers.tagLatest",
         "source": "official",
         "status": "active",
@@ -30402,6 +30703,51 @@
         "productReadiness": "product_ready",
         "availableToCredential": true,
         "recommended": true,
+        "regions": [
+          "cn-mainland"
+        ],
+        "lastVerifiedAt": "2026-12-02",
+        "releaseDate": "2026-12-02",
+        "inputModalities": [
+          "text",
+          "image",
+          "file"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "capabilities": {
+          "vision": true,
+          "promptCache": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "max",
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "defaultEnabled": true
+          }
+        },
+        "documentationRef": "https://docs.bigmodel.cn/cn/guide/models/glm-5.4"
+      },
+      {
+        "id": "glm-5.3",
+        "name": "GLM-5.3",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "product_ready",
+        "availableToCredential": true,
+        "recommended": false,
         "regions": [
           "cn-mainland"
         ],
@@ -30945,8 +31291,8 @@
     },
     "models": [
       {
-        "id": "glm-5.3",
-        "name": "GLM-5.3",
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
         "tagKey": "providers.tagLatest",
         "source": "official",
         "status": "active",
@@ -30954,6 +31300,51 @@
         "productReadiness": "product_ready",
         "availableToCredential": true,
         "recommended": true,
+        "regions": [
+          "international"
+        ],
+        "lastVerifiedAt": "2026-12-02",
+        "releaseDate": "2026-12-02",
+        "inputModalities": [
+          "text",
+          "image",
+          "file"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "capabilities": {
+          "vision": true,
+          "promptCache": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "max",
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "defaultEnabled": true
+          }
+        },
+        "documentationRef": "https://docs.z.ai/guides/llm/glm-5.4"
+      },
+      {
+        "id": "glm-5.3",
+        "name": "GLM-5.3",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "product_ready",
+        "availableToCredential": true,
+        "recommended": false,
         "regions": [
           "international"
         ],
@@ -35299,13 +35690,60 @@
         }
       },
       {
+        "id": "ZHIPU/GLM-5.4",
+        "name": "GLM-5.4 (Zhipu Direct)",
+        "tagKey": "providers.tagLatest",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "product_ready",
+        "recommended": false,
+        "regions": [
+          "cn-beijing"
+        ],
+        "lastVerifiedAt": "2026-12-02",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
+        "capabilities": {
+          "vision": true,
+          "promptCache": true,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "max",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
         "id": "ZHIPU/GLM-5.3-FlashX",
         "name": "GLM 5.3 FlashX",
         "source": "official",
         "status": "active",
+        "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-09-30",
+        "regions": [
+          "cn-beijing"
+        ],
+        "lastVerifiedAt": "2026-12-02",
         "contextTokens": 1048576,
         "maxOutputTokens": 131072,
         "inputModalities": [
@@ -35674,7 +36112,6 @@
       {
         "id": "ZHIPU/GLM-5.3",
         "name": "Zhipu Direct: GLM-5.3",
-        "tagKey": "providers.tagLatest",
         "source": "official",
         "status": "active",
         "access": "account_enablement",
@@ -37792,6 +38229,431 @@
         "capabilities": {
           "vision": false
         }
+      }
+    ]
+  },
+  {
+    "id": "baseten",
+    "name": "Baseten Model APIs",
+    "provider": "open_ai",
+    "baseUrl": "https://inference.baseten.co/v1",
+    "requiresApiKey": true,
+    "icon": "B",
+    "description": "Baseten hosted language models with a Baseten API key",
+    "models": [
+      {
+        "id": "zai-org/GLM-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://www.baseten.co/resources/changelog/glm-54-available-on-baseten/",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 262144,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "high",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      }
+    ]
+  },
+  {
+    "id": "verda",
+    "name": "Verda Inference",
+    "provider": "open_ai",
+    "baseUrl": "https://inference.verda.com/v1",
+    "requiresApiKey": true,
+    "icon": "V",
+    "description": "Verda serverless inference with a Verda inference key",
+    "models": [
+      {
+        "id": "glm-5-4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://docs.verda.com/inference/models/glm-5-4/",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "high"
+            ],
+            "defaultEffort": "high",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "supportsTools": true
+      }
+    ]
+  },
+  {
+    "id": "friendli",
+    "name": "Friendli Model APIs",
+    "provider": "open_ai",
+    "baseUrl": "https://api.friendli.ai/serverless/v1",
+    "requiresApiKey": true,
+    "icon": "F",
+    "description": "Friendli serverless language models with a Friendli API key",
+    "models": [
+      {
+        "id": "zai-org/GLM-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://friendli.ai/models/zai-org/GLM-5.4",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 1048576,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      }
+    ]
+  },
+  {
+    "id": "zenmux",
+    "name": "ZenMux",
+    "provider": "open_ai",
+    "baseUrl": "https://zenmux.ai/api/v1",
+    "requiresApiKey": true,
+    "icon": "Z",
+    "description": "ZenMux chat models with a ZenMux API key",
+    "models": [
+      {
+        "id": "z-ai/glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://zenmux.ai/z-ai/glm-5.4",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 128000,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        }
+      }
+    ]
+  },
+  {
+    "id": "tencent-tokenhub-cn",
+    "name": "Tencent TokenHub (Guangzhou)",
+    "provider": "open_ai",
+    "baseUrl": "https://tokenhub.tencentmaas.com/v1",
+    "requiresApiKey": true,
+    "icon": "T",
+    "description": "Guangzhou pay-as-you-go endpoint for a mainland Tencent Cloud account",
+    "models": [
+      {
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "regions": [
+          "cn-mainland"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      }
+    ]
+  },
+  {
+    "id": "tencent-tokenhub-cn-sg",
+    "name": "Tencent TokenHub (Singapore, mainland account)",
+    "provider": "open_ai",
+    "baseUrl": "https://tokenhub-intl.tencentmaas.com/v1",
+    "requiresApiKey": true,
+    "icon": "T",
+    "description": "Singapore pay-as-you-go endpoint for a mainland Tencent Cloud account",
+    "models": [
+      {
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "regions": [
+          "singapore"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      }
+    ]
+  },
+  {
+    "id": "tencent-tokenhub-intl",
+    "name": "Tencent Cloud International TokenHub (Singapore)",
+    "provider": "open_ai",
+    "baseUrl": "https://tokenhub-intl.tencentcloudmaas.com/v1",
+    "requiresApiKey": true,
+    "icon": "T",
+    "description": "Singapore pay-as-you-go endpoint for an international Tencent Cloud account",
+    "models": [
+      {
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://www-sg.tencentcloud.com/document/product/1300/80632",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "regions": [
+          "singapore"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      }
+    ]
+  },
+  {
+    "id": "tencent-token-plan-cn",
+    "name": "Tencent General Token Plan (Mainland)",
+    "provider": "open_ai",
+    "baseUrl": "https://tokenhub.tencentmaas.com/plan/v3",
+    "requiresApiKey": true,
+    "icon": "T",
+    "description": "Mainland general Token Plan key for interactive coding and agent tools",
+    "models": [
+      {
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/130060",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "regions": [
+          "cn-mainland"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      }
+    ]
+  },
+  {
+    "id": "tencent-token-plan-intl",
+    "name": "Tencent Token Plan (International)",
+    "provider": "open_ai",
+    "baseUrl": "https://tokenhub-intl.tencentcloudmaas.com/plan/v3",
+    "requiresApiKey": true,
+    "icon": "T",
+    "description": "International Token Plan key for interactive coding and agent tools",
+    "models": [
+      {
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://www-sg.tencentcloud.com/document/product/1300/81315",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "regions": [
+          "singapore"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true
+      }
+    ]
+  },
+  {
+    "id": "ark-coding-plan",
+    "name": "Volcengine Ark Coding Plan",
+    "provider": "open_ai",
+    "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+    "requiresApiKey": true,
+    "icon": "V",
+    "description": "Beijing Coding Plan key for interactive development in compatible AI tools",
+    "models": [
+      {
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "regions": [
+          "cn-mainland"
+        ],
+        "supportsTools": true
+      }
+    ]
+  },
+  {
+    "id": "ark-agent-plan",
+    "name": "Volcengine Ark Agent Plan",
+    "provider": "open_ai",
+    "baseUrl": "https://ark.cn-beijing.volces.com/api/plan/v3",
+    "requiresApiKey": true,
+    "icon": "V",
+    "description": "Beijing Agent Plan key for use in compatible interactive AI tools",
+    "models": [
+      {
+        "id": "glm-5.4",
+        "name": "GLM-5.4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "product_ready",
+        "recommended": true,
+        "lastVerifiedAt": "2026-12-02",
+        "documentationRef": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "capabilities": {
+          "vision": true
+        },
+        "regions": [
+          "cn-mainland"
+        ],
+        "supportsTools": true
       }
     ]
   }

@@ -1,4 +1,17 @@
 {
+  "packagePreview": "Embedded document preview",
+  "prerequisitesFirst": "Accept these candidates first",
+  "unmetChecks": "Required checks",
+  "gateMissing": "Missing",
+  "gateStale": "Stale",
+  "gateFailed": "Failed",
+  "citationLinked": "Linked evidence found",
+  "citationUnavailable": "No linked evidence found",
+  "judgeAlternate": "Alternative candidate",
+  "original": "Original",
+  "candidateVersion": "Candidate",
+  "judgeWinner": "Selected by the judge",
+  "desktopDecision": "Apply or discard candidates on the owning desktop.",
   "title": "Task Center",
   "subtitle": "Manage agent runs as durable work: cancel active jobs, retry failed work, inspect execution graphs, artifacts, memory, and tool risk.",
   "refresh": "Refresh",
@@ -84,5 +97,14 @@
   "loadDetails": "Select this section to load details.",
   "noEvents": "No task history recorded yet.",
   "noExecutionGraph": "No execution graph recorded yet.",
-  "noTools": "No tool access entries available."
+  "noTools": "No tool access entries available.",
+  "fleet": "Live Fleet",
+  "fullBoard": "Full board",
+  "candidates": "Candidates for review",
+  "changes": "Changes",
+  "applyCandidate": "Apply",
+  "discardCandidate": "Discard",
+  "fleetEmpty": "Nothing pending",
+  "fixChecks": "Draft fix for failed checks",
+  "fixChecksPrompt": "Investigate these failed pull request checks at the recorded commit and fix the cause."
 }

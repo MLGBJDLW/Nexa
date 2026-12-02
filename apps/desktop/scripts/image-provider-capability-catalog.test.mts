@@ -120,15 +120,15 @@ test('OpenRouter image sunsets preserve exact selections and never point free at
   const items = JSON.parse(readFileSync(new URL('../../../shared/image-provider-presets.json', import.meta.url), 'utf8'));
   const catalogs = extractImageProviderPresets({ providerCatalogs: [{ id: 'imageProviders', items }] } as unknown as CapabilityPackageView, []);
   const router = catalogs.find(preset => preset.id === 'openrouter-images')!;
-  for (const [id, deadline] of [
-    ['openai/gpt-image-1-mini', '2026-12-01'],
-    ['openai/gpt-5-image-mini', '2026-12-01'],
-    ['openai/gpt-5-image', '2026-12-11'],
-    ['openai/gpt-image-2', '2027-02-10'],
+  for (const [id, lifecycle, deadline] of [
+    ['openai/gpt-image-1-mini', 'removed', '2026-12-01'],
+    ['openai/gpt-5-image-mini', 'removed', '2026-12-01'],
+    ['openai/gpt-5-image', 'deprecated', '2026-12-11'],
+    ['openai/gpt-image-2', 'deprecated', '2027-02-10'],
   ]) {
     const model = router.models.find(row => row.id === id)!;
     assert.equal(model.descriptor.id, id);
-    assert.equal(model.descriptor.lifecycle, 'deprecated');
+    assert.equal(model.descriptor.lifecycle, lifecycle);
     assert.equal(model.descriptor.deprecationDate, deadline);
     assert.equal(model.descriptor.replacementModelId, null);
     assert.equal(model.descriptor.recommended, false);

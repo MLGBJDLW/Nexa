@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+mod worker_dependencies;
 
 async fn fixture() -> (tempfile::TempDir, Database, String, String, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
@@ -37,6 +38,117 @@ async fn fixture() -> (tempfile::TempDir, Database, String, String, PathBuf) {
         )
         .unwrap();
     (dir, db, first.id, second.id, source)
+}
+
+#[tokio::test]
+async fn project_worktree_bindings_include_idle_owners_and_exclude_archived_worktrees() {
+    let (_dir, db, first, second, _) = fixture().await;
+    let project = db.get_conversation(&first).unwrap().project_id.unwrap();
+    let owner = create(&db, &second, "HEAD").await.unwrap();
+    let bindings = db.project_worktree_bindings(&project).unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].conversation_id, second);
+    assert_eq!(bindings[0].branch, owner.branch);
+    assert_eq!(
+        crate::workspace::worker::paired::worktrees(&db, &first).unwrap(),
+        json!([{"conversationId":second,"title":bindings[0].title}])
+    );
+    assert!(db
+        .project_worktree_bindings("another-project")
+        .unwrap()
+        .is_empty());
+    archive(&db, &second).await.unwrap();
+    assert!(db.project_worktree_bindings(&project).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn worker_candidates_isolate_dirty_code_and_binary_documents_until_accepted() {
+    use crate::workspace::worker::{decide, list, WorkerIsolationLease, WorkerIsolationMode};
+    for mode in [
+        WorkerIsolationMode::GitWorktree,
+        WorkerIsolationMode::ArtifactStaging,
+    ] {
+        let (_dir, db, conversation, other_conversation, root) = fixture().await;
+        if mode == WorkerIsolationMode::ArtifactStaging {
+            // Exercise the ordinary-folder path without any Git ancestor.
+            std::fs::rename(root.join(".git"), _dir.path().join("original-git")).unwrap();
+        }
+        let target = root.join("review.bin");
+        std::fs::write(&target, b"uncommitted\0bytes").unwrap();
+        let workspace = db.conversation_workspace(&conversation).unwrap().unwrap();
+        let files = vec!["review.bin".into()];
+        let (a, b) = tokio::join!(
+            WorkerIsolationLease::prepare(&db, mode, &workspace, &files),
+            WorkerIsolationLease::prepare(&db, mode, &workspace, &files)
+        );
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!(crate::workspace::worker::recover_staging(&db).unwrap(), 0);
+        for (lease, replacement) in [(&a, b"one\0"), (&b, b"two\0")] {
+            let path = PathBuf::from(lease.workspace().unwrap().cwd().unwrap()).join("review.bin");
+            assert_eq!(std::fs::read(&path).unwrap(), b"uncommitted\0bytes");
+            std::fs::write(&path, replacement).unwrap();
+        }
+        assert!(a
+            .finish(&db, &conversation, "wrong shard", &["other".into()], None)
+            .await
+            .is_err());
+        let first = a
+            .finish(&db, &conversation, "first", &["review.bin".into()], None)
+            .await
+            .unwrap()
+            .unwrap();
+        let second = b
+            .finish(&db, &conversation, "second", &[], None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"uncommitted\0bytes");
+        assert_eq!(list(&db, Some(&conversation)).unwrap().len(), 2);
+        let first_id = uuid::Uuid::parse_str(&first.id).unwrap();
+        use crate::tools::{code_review_tool::CodeReviewTool, ToolExecutionContext, ToolRegistry};
+        let mut parent = ToolRegistry::new().with_workspace(Some(workspace.clone()));
+        parent.register(Box::new(CodeReviewTool));
+        let args = json!({"action":"apply_candidate","candidate_id":first_id});
+        assert!(parent.requires_confirmation("code_review", &args));
+        let body = args.to_string();
+        let request = || {
+            ToolExecutionContext::new("promote", &body, &db, &[])
+                .with_conversation_id(Some(&conversation))
+        };
+        let inherited = parent
+            .read_only_worker()
+            .execute("code_review", request())
+            .await;
+        assert!(inherited.map_or(true, |result| result.is_error));
+        assert_eq!(std::fs::read(&target).unwrap(), b"uncommitted\0bytes");
+        let accepted = parent.execute("code_review", request()).await.unwrap();
+        assert!(!accepted.is_error, "{}", accepted.content);
+        decide(&db, &conversation, first_id, true).await.unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"one\0");
+        if mode == WorkerIsolationMode::ArtifactStaging {
+            use crate::workspace::worker::open_backup;
+            use std::io::Read;
+            let backup = open_backup(&db, &conversation, first_id).unwrap();
+            let mut archive = zip::ZipArchive::new(backup).unwrap();
+            let mut original = Vec::new();
+            archive
+                .by_name("files/review.bin")
+                .unwrap()
+                .read_to_end(&mut original)
+                .unwrap();
+            assert_eq!(original, b"uncommitted\0bytes");
+            assert!(open_backup(&db, &other_conversation, first_id).is_err());
+        }
+        assert!(decide(
+            &db,
+            &conversation,
+            uuid::Uuid::parse_str(&second.id).unwrap(),
+            true
+        )
+        .await
+        .is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"one\0");
+    }
 }
 
 #[tokio::test]

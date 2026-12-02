@@ -1,4 +1,10 @@
 {
+  "standaloneVoice": "Sessão de voz independente",
+  "workspaceId": "ID do espaço de trabalho",
+  "dedicatedKey": "Chave de voz dedicada",
+  "localTools": "Ferramentas locais",
+  "audioOnly": "Apenas áudio",
+  "workspaceEndpoint": "URL do espaço de trabalho",
   "allowMicrophone": "Permita que o Nexa use o microfone e inicie a conversa por voz novamente.",
   "restartVoice": "Iniciar conversa por voz novamente",
   "voiceEnded": "Conversa por voz encerrada",

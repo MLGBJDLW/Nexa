@@ -725,6 +725,12 @@ fn initialize_desktop(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::
             agent_run_recovery.cancelled_runs,
         );
     }
+    let staging_db = db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = nexa_core::workspace::worker::recover_staging(&staging_db) {
+            log::warn!("Worker staging recovery: {error}");
+        }
+    });
     match nexa_core::agent::cleanup_orphaned_workspace_isolations(db.as_ref()) {
         Ok(report)
             if report.removed_worktrees > 0
@@ -1084,7 +1090,12 @@ fn main() {
             async commands::get_agent_run_event_page_cmd(state, run_id, after_event_seq, durable_high_water),
             async commands::get_run_usage_snapshot_cmd(state, run_id),
             async commands::conversation_git_status_cmd(state, terminal, conversation_id),
+            async commands::list_worker_candidates_cmd(state, conversation_id, project_id),
+            async commands::export_worker_candidate_backup_cmd(app, state, conversation_id, id),
+            async commands::read_worker_candidate_diff_cmd(state, conversation_id, id),
+            async commands::decide_worker_candidate_cmd(state, conversation_id, id, accept),
             async commands::get_chat_worktree_cmd(state, conversation_id),
+            async commands::list_project_worktree_bindings_cmd(state, project_id),
             async commands::code_review_cmd(state, conversation_id, request),
             async commands::change_chat_worktree_cmd(state, conversation_id, action, start_ref),
             async commands::conversation_git_diff_cmd(state, terminal, conversation_id, source_id, path, staged),
@@ -1335,6 +1346,9 @@ fn main() {
             async commands::cancel_voice_audio_spool_cmd(session_id, state),
             async commands::start_realtime_transcription_cmd(app_handle, app_state, realtime_state, live_capture),
             async commands::live_connections_cmd(app),
+            async commands::save_live_voice_account_cmd(app, protocol, base_url, key),
+            async commands::remove_live_voice_account_cmd(app, id),
+            async commands::test_live_handshake_cmd(app, selection),
             async commands::live_duplex_preference_cmd(app, legacy),
             async commands::save_live_duplex_preference_cmd(app, selection),
             async commands::model_choices::model_choices_cmd(app, connection_id),

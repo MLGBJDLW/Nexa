@@ -2,6 +2,49 @@
 
 [Documentation](../README.md) / [Category overview](README.md)
 
+To use GLM-5.4, add a connection in **Settings → AI Providers** on desktop or
+**Model connections** on Android. Choose **Zhipu (GLM)** for mainland China or
+**Z.ai (International)** for the international Model API, enter a key from that
+region and select `glm-5.4`. Both direct connections accept images and inline
+PDF, DOCX and PPTX documents. Existing GLM-5.3 selections remain available.
+[Z.AI migration guide](https://docs.z.ai/guides/overview/migrate-to-glm-new)
+
+For **Alibaba Cloud Model Studio in Beijing**, activate the Zhipu service in
+the Model Studio console, add the Beijing connection, then select
+`ZHIPU/GLM-5.4`. Use the Beijing workspace's API key. Alibaba recommends
+`https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` and
+also supports the existing Beijing DashScope endpoint. This service offers
+multi-image input, streaming tool calls and low, high or max reasoning effort.
+Its context window is 1,048,576 tokens, with up to 131,072 output tokens.
+It also lists `ZHIPU/GLM-5.3-FlashX` and `ZHIPU/GLM-5.3-Flash`.
+[Beijing Zhipu activation and API guide](https://help.aliyun.com/zh/model-studio/glm-zhipu) · [Beijing model limits](https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu)
+
+For a gateway account, select `z-ai/glm-5.4` on **OpenRouter**, **Qiniu AI** or
+**ZenMux**, or `zai/glm-5.4` on **Vercel AI Gateway**. **Baseten** and
+**Friendli Model APIs** use `zai-org/GLM-5.4`. **Verda Inference** uses
+`glm-5-4`. Each service sets its own output limit.
+[Gateway limits and model IDs](../development/MODEL_CATALOG_EVIDENCE_2026_12_02.md#glm-54-public-api-rollout)
+
+Qiniu uses the same endpoint for pay-as-you-go and Token Plan. Enter the key
+for the billing account you intend to use. The subscription console lists
+the models included in that plan. [Qiniu subscription access](https://www.qiniu.com/ai/tokenplan) · [Qiniu model card](https://www.qiniu.com/ai/model/z-ai/glm-5.4)
+
+With **Tencent TokenHub**, choose your account's billing site and serving region.
+The mainland site serves Guangzhou and Singapore. The international preset uses
+Singapore. The **Tencent Token Plan**, **Volcengine Ark Coding Plan** and **Ark
+Agent Plan** presets take their own subscription keys for interactive AI tools.
+All of these presets use `glm-5.4`. [Tencent Chat API](https://cloud.tencent.com/document/product/1823/130079) · [Tencent Token Plan](https://cloud.tencent.com/document/product/1823/130060) · [Ark Coding Plan](https://docs.volcengine.com/docs/ark/coding-plan-personal-ai-other-tools?lang=zh) · [Ark Agent Plan](https://docs.volcengine.com/docs/ark/agent-plan-personal-model-release?lang=zh)
+
+To use an Alibaba **Qoder** subscription, add the Qoder agent and select the
+model offered by your signed-in account. Alibaba Cloud Model Studio lists
+models separately for each API workspace and region. Refresh that connection's
+model list to see which IDs its regional catalog advertises. The console
+shows whether the workspace has inference permission for each model. Enter your workspace's
+`/compatible-mode/v1` base URL for Beijing, Singapore, Hong Kong, Tokyo or
+Frankfurt, or the regional DashScope endpoint for Virginia. Nexa uses the
+same host and key to read the paginated model list and preserves the returned
+model IDs, including their case. [Qoder launch announcement](https://www.sina.cn/news/detail/5368477856826133.html) · [Model Studio discovery](https://help.aliyun.com/zh/model-studio/list-models) · [Workspace inference permissions](https://help.aliyun.com/zh/model-studio/list-model-permissions)
+
 The catalog keeps provider-specific lifecycle and capability evidence. The latest
 update adds Vertex AI and Bedrock connections, Jev 1.14 and the reviewed
 OpenRouter Decisions models, Meta Muse Image generation and raster Recraft

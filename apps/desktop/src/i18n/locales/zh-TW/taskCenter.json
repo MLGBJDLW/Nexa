@@ -1,4 +1,17 @@
 {
+  "packagePreview": "文件內嵌預覽圖",
+  "prerequisitesFirst": "請先採納這些候選",
+  "unmetChecks": "尚未滿足的檢查",
+  "gateMissing": "缺少回執",
+  "gateStale": "回執已過期",
+  "gateFailed": "未通過",
+  "citationLinked": "已找到關聯證據",
+  "citationUnavailable": "找不到關聯證據",
+  "judgeAlternate": "備選方案",
+  "original": "原始版本",
+  "candidateVersion": "候選版本",
+  "judgeWinner": "評審選定",
+  "desktopDecision": "請在所屬桌面端採用或捨棄候選方案。",
   "title": "任務中心",
   "subtitle": "把 agent run 当成可管理任务：取消运行中任务，重试失败工作，并查看执行图、产物、项目记忆和工具风险。",
   "refresh": "刷新",
@@ -84,5 +97,14 @@
   "loadDetails": "點選此區域載入詳細資訊。",
   "noEvents": "暫無任務歷史記錄。",
   "noExecutionGraph": "暫無執行圖記錄。",
-  "noTools": "暫無工具權限資訊。"
+  "noTools": "暫無工具權限資訊。",
+  "fleet": "即時艦隊",
+  "fullBoard": "全螢幕看板",
+  "candidates": "待審閱候選",
+  "changes": "檢視差異",
+  "applyCandidate": "採用",
+  "discardCandidate": "捨棄",
+  "fleetEmpty": "沒有待處理項目",
+  "fixChecks": "草擬檢查修復指令",
+  "fixChecksPrompt": "請調查此提交上失敗的提取要求檢查，並修正其原因。"
 }

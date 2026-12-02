@@ -50,10 +50,29 @@ existing segmented-file path; their final-only delivery is shown in Settings.
 ## Voice conversation in Chat
 
 On the desktop, go to **Settings → Providers → Duplex voice models**. Choose a
-voice connection and model, then save them as your default. Add a provider API
-key here if needed. A paired phone uses the desktop's default.
+voice connection and model, then save them as your default. **Dedicated voice key**
+stores an encrypted credential for voice independently of the text agent. For
+Qwen, choose the region or enter the HTTPS compatible-mode URL from the
+official workspace. **Test Connection** performs the provider handshake with
+the selected model and tool schema. It sends no recorded audio or video. A
+paired phone uses connections stored on the desktop. Local Android chat uses
+connections stored on the phone. Both prefer the saved voice choice and can
+automatically match a compatible account when that choice is unavailable.
 
-In Chat, select **Start voice chat** once to call with the saved settings. If
+For **Qwen Audio 3.1 Live**, choose Beijing or Singapore, enter your Alibaba
+Model Studio workspace ID and use an API key from that workspace. Select
+`qwen-audio-4.0-realtime-preview` for full duplex or
+`qwen-audio-3.1-realtime-flash` for the service's default turn detection.
+In the Live workspace you can talk directly or select a chat to use its
+tools. A spoken task goes to the selected chat. On local Android, the phone
+can start that task while the native voice session continues to handle local
+lookups. This service takes microphone audio and bills by connected time.
+[Workspace endpoints](https://help.aliyun.com/en/model-studio/qwen-audio-live-websocket-access) ·
+[Session models](https://help.aliyun.com/en/model-studio/qwen-audio-live-client-events) ·
+[Pricing](https://www.alibabacloud.com/help/zh/model-studio/qwen-audio-3-1-live).
+
+In Chat, an empty message box shows **Start voice chat** in the send button's
+place. Select it once to call with the matched settings. If
 your device asks for microphone access, allow it and wait for the call to
 connect. For a model that supports visual input, you can optionally select a
 camera or screen before starting each call.
@@ -63,6 +82,20 @@ microphone** pauses your microphone input while the call stays connected and
 replies can still play. Select **Unmute microphone** to speak again. You can
 review tool approvals and follow background work in the same chat, using its
 selected agent and workspace.
+
+With a function-capable voice model, the host can search linked knowledge
+sources, retrieve cited evidence, inspect indexed document metadata and list or
+read files inside the bound workspace. The local Android app uses its own
+workspace. On desktop and paired phones, spoken requests can also edit or create
+workspace files, run a command in the selected project, search the web, use
+memory, inspect the conversation's terminal, and operate supported desktop
+controls. The current chat's Plan
+mode, tool permissions and Attention Inbox govern these calls. A desktop
+observation can return textual UI state. Share a screen or camera when the
+voice model needs live pixels.
+
+For longer requests, voice can start the selected chat agent and announce its
+run ID, approval requests and completion while you continue speaking.
 
 Select **End voice chat** to hang up. Nexa stops the microphone, playback, and
 any visual sharing. The chat shows **Voice chat ended** and keeps the transcript
@@ -74,8 +107,10 @@ an available connection and model in desktop Settings and save the new default.
 ## Start a Live session
 
 1. Open Live on the desktop or a [paired phone](remote-access.md).
-2. Select an available connection and input mode. Enable only the inputs needed
-   for the observation.
+2. Select an available connection and input mode. For a spoken session with
+   local tools, choose a function-capable native model, then select a chat in
+   **Voice conversation**. Its workspace and linked sources apply to the call.
+   Leave **Observation** selected for ordinary capture.
 3. Grant browser/OS microphone or camera permissions. On Windows desktop,
    select a numbered screen to share that entire monitor, including the desktop
    and switching applications, or select an application window in Nexa's native
@@ -94,7 +129,7 @@ enable microphone capture.
 
 | Mode | Execution and requirements |
 | --- | --- |
-| Native realtime | OpenAI Live and Realtime, Gemini Live, and Qwen Omni or Qwen Audio Realtime on a supported provider endpoint |
+| Native realtime | OpenAI Live and Realtime, Gemini Live, Qwen Omni and Qwen Audio Realtime, and Qwen Audio 3.1 Live on a supported provider endpoint |
 | Vision plus transcription | A configured API vision model observes selected frames and streaming transcription supplies speech text |
 | Summary/handoff | The observation and final summary models can be selected separately; a subscription agent can receive the record through Continue in Chat |
 
@@ -104,13 +139,19 @@ the session opens. Desktop and paired phones use the same server-side connection
 Subscription-agent logins use their own [execution path](SUBSCRIPTION_AGENTS.md).
 
 GPT-Live-1.1 and GPT-Live-1 listen while speaking over an audio-only primary
-WebSocket. The microphone keeps sending PCM during playback. OpenAI Realtime
+WebSocket. When a chat is attached, a spoken request can start a task in that
+chat through the service's session delegation. The desktop host runs the task
+even when you start it in the Live workspace. Local Android chat and older
+paired desktops can also return a task result through the chat composer.
+[OpenAI session delegation](https://developers.openai.com/api/docs/guides/live-delegation)
+
+The microphone keeps sending PCM during playback. OpenAI Realtime
 and Gemini Live also accept visual context. [OpenAI Live WebSocket](https://developers.openai.com/api/reference/resources/live/primary-websocket)
 and [Gemini Live API](https://ai.google.dev/gemini-api/docs/live).
 
-Qwen Audio 3.1 and 3.0 support voice conversation. Qwen Omni also accepts
+Qwen Audio Realtime 3.1 and 3.0 support voice conversation. Qwen Omni also accepts
 camera or screen frames. Qwen3.8 Omni requires a Beijing or Singapore
-workspace-specific connection. Earlier Omni models and Qwen Audio can also
+workspace-specific connection. Earlier Omni models and Qwen Audio Realtime can also
 use the corresponding regional DashScope endpoint. The chat picker offers
 Qwen models with function calling. The older `qwen3-omni-flash-realtime-2025-09-15`
 remains available for observation through the Live model field. [Qwen Omni WebSocket](https://www.alibabacloud.com/help/en/model-studio/omni-realtime-websocket-access)

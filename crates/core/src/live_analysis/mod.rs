@@ -2,14 +2,19 @@
 
 mod delegation;
 mod gpt_live;
+mod host;
+pub use host::{forward_live_events, summarize_live_record, terminal_live_event};
 mod incremental;
 mod native;
 mod preference;
 mod protocol;
+mod qwen_audio_live;
 mod records;
+mod tool_bridge;
 pub use delegation::LiveDelegation;
-pub use preference::DuplexPreference;
+pub use preference::{DuplexPreference, VOICE_ACCOUNT_PREFIX};
 pub use records::LiveRecord;
+pub use tool_bridge::{live_tool_text_result, LiveTaskStatus, LiveToolBridge, LocalLiveTools};
 
 use crate::llm::{CompletionRequest, LlmProvider};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -44,6 +49,7 @@ pub enum LiveMode {
     OpenAiRealtime,
     GeminiLive,
     QwenRealtime,
+    QwenAudioLive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +162,7 @@ pub enum LiveRoute {
 }
 
 pub struct LiveOptions {
+    pub tool_bridge: Option<Arc<dyn LiveToolBridge>>,
     pub conversation_id: Option<String>,
     pub voice_conversation: bool,
     pub chat_tools: bool,
@@ -166,6 +173,7 @@ pub struct LiveOptions {
 impl Default for LiveOptions {
     fn default() -> Self {
         Self {
+            tool_bridge: None,
             conversation_id: None,
             voice_conversation: false,
             chat_tools: false,
@@ -222,6 +230,16 @@ impl Session {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+    fn user_speech(&self, entry_id: &str) -> Option<(String, String)> {
+        let snapshot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = snapshot.entries.iter().rev().find(|entry| {
+            entry.id == entry_id && entry.role == "user" && !entry.text.trim().is_empty()
+        })?;
+        Some((
+            format!("duplex:{}:{}", snapshot.id, entry.id),
+            entry.text.clone(),
+        ))
     }
     fn touch(&self) {
         *self.touched.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
@@ -366,10 +384,14 @@ impl LiveSessionManager {
         };
         let audio_only = match mode {
             LiveMode::OpenAiRealtime => NativeLiveProtocol::OpenAiRealtime.is_voice_only(&model),
+            LiveMode::QwenAudioLive => true,
             LiveMode::QwenRealtime => NativeLiveProtocol::QwenRealtime.is_voice_only(&model),
             _ => false,
         };
-        if audio_only && mode == LiveMode::OpenAiRealtime && !options.voice_conversation {
+        if audio_only
+            && matches!(mode, LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive)
+            && !options.voice_conversation
+        {
             return Err(
                 "This voice model requires a conversation with microphone input only".into(),
             );
@@ -458,12 +480,16 @@ impl LiveSessionManager {
             };
             let result = match completed {
                 Some(result) => result,
-                // A GPT-Live primary socket must send session.close and receive
+                // Continuous audio sockets must send session.close and receive
                 // session.closed. Give the transport time to drain its final events.
-                None if audio_only && mode == LiveMode::OpenAiRealtime => {
+                None if audio_only
+                    && matches!(mode, LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive) =>
+                {
                     tokio::time::timeout(LIVE_CLOSE_TIMEOUT, work)
                         .await
-                        .unwrap_or_else(|_| Err("GPT-Live did not confirm session closure".into()))
+                        .unwrap_or_else(|_| {
+                            Err("Live provider did not confirm session closure".into())
+                        })
                 }
                 None => Ok(()),
             };
@@ -615,7 +641,8 @@ impl LiveSessionManager {
             .unwrap_or_else(|e| e.into_inner())
             .voice_conversation;
         if !voice
-            || (!playback_overrun && mode != LiveMode::OpenAiRealtime)
+            || (!playback_overrun
+                && !matches!(mode, LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive))
             || phase.is_terminal()
             || item_id.is_empty()
             || item_id.len() > 160
@@ -681,7 +708,9 @@ impl LiveSessionManager {
         if !phase.is_terminal() {
             session.phase(LivePhase::Stopping, None);
             session.cancel.cancel();
-            let wait = if session.audio_only && mode == LiveMode::OpenAiRealtime {
+            let wait = if session.audio_only
+                && matches!(mode, LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive)
+            {
                 LIVE_CLOSE_TIMEOUT + Duration::from_secs(1)
             } else {
                 Duration::from_secs(3)

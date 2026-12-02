@@ -21,6 +21,7 @@ export const phoneSpeech: NativeSpeech = {
 export interface NativeHost extends PairedRemote { id: string; endpoint: string }
 export const hostLabel = (host: NativeHost) => { if (host.manifest.hostName) return host.manifest.hostName; try { return new URL(host.endpoint).hostname; } catch { return host.device.name; } };
 export class NativeClient implements RemoteChatClient {
+  get resumeAvailable() { return this.paired.manifest.capabilities?.includes('chat-continue-v1') ?? false; }
   get archivedDeletionAvailable() { return this.paired.manifest.capabilities?.includes("chat-delete-archived-v1") ?? false; }
   get conversationManagementAvailable() { return this.paired.manifest.capabilities?.includes("chat-management-v1") ?? false; }
   readonly nativeSpeech = phoneSpeech;

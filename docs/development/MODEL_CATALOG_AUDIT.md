@@ -2,6 +2,10 @@
 
 [Development guides](README.md) · [Documentation home](../README.md)
 
+The December 2 inventory covers 99 endpoint presets, the five publicly documented GLM-5.4 routes, model retirements and
+the native realtime protocols. It also records the two subscription models
+exercised through the advisor runtime. [December 2 catalog evidence](MODEL_CATALOG_EVIDENCE_2026_12_02.md)
+
 ## November 28 hosted chat verification
 
 OpenRouter's chat inventory and both exact Novita endpoint listings agree on the return of Kimi K2 0711 and 0905. Both accept tools and advertise a 98,304-token output limit. The 0711 route has a 131,072-token context and the 0905 route has a 262,144-token context. Both are available for explicit selection. For the other updated routes, the inventory's limits matched a serving endpoint and its parameter changes matched the serving endpoints' combined list. [Chat inventory](https://openrouter.ai/api/v1/models) · [0711](https://openrouter.ai/api/v1/models/moonshotai/kimi-k2/endpoints) · [0905](https://openrouter.ai/api/v1/models/moonshotai/kimi-k2-0905/endpoints)

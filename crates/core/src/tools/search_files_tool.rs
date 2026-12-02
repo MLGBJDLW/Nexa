@@ -172,7 +172,7 @@ impl Tool for SearchFilesTool {
         &self,
         context: crate::tools::ToolExecutionContext<'_>,
     ) -> Result<ToolResult, CoreError> {
-        let file_policy = super::file_access_policy_for_context(&context)?;
+        let file_policy = super::readable_file_access_policy(&context)?;
         let args: SearchFilesArgs = serde_json::from_str(context.arguments)
             .map_err(|e| CoreError::InvalidInput(format!("Invalid search_files arguments: {e}")))?;
         let cancel = context

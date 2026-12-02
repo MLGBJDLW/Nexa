@@ -110,7 +110,7 @@ export default defineConfig({
         "recording dock exposes responsive",
         "Claude Sonnet 5.5",
         "current Qwen3.8 Token Plan",
-        "public GLM-5.3 flagship",
+        "public GLM flagship",
         "Meta Model API",
         "Codex subscription account",
         "Codex device-code",

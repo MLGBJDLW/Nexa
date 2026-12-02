@@ -136,7 +136,7 @@ export function useLiveSession(
   }, [syncMicrophone]);
   const interruptPlayback = useCallback((id: string) => {
     const positions = playback.current?.interrupt() ?? [];
-    if (playbackProtocol.current !== 'openAiRealtime') return;
+    if (playbackProtocol.current !== 'openAiRealtime' && playbackProtocol.current !== 'qwenAudioLive') return;
     deferredTruncations.current.push(...positions);
     if (!connected.current) return;
     for (const position of deferredTruncations.current.splice(0)) {
@@ -211,7 +211,7 @@ export function useLiveSession(
       delegations.current?.reconcile(snapshot.pendingDelegations ?? [], connected.current);
     }
   }, [snapshot, reconnecting]);
-  const start = useCallback(async (request: StartLiveRequest, source: LiveVideoSource) => {
+  const start = useCallback(async (request: StartLiveRequest, source: LiveVideoSource, clientSessionDelegation = false) => {
     if (active.current || starting.current || opening.current) return;
     starting.current = true;
     const mine = ++generation.current;
@@ -262,14 +262,17 @@ export function useLiveSession(
       media.current = pendingMedia; setPreview(pendingMedia);
       let conversationId = request.conversationId;
       const delegate = delegateRef.current;
-      if (request.voiceConversation && delegate && prepareRef.current) {
+      if (request.voiceConversation && prepareRef.current) {
         const controller = new AbortController();
         preparing.current = controller;
         conversationId = await prepareRef.current(controller.signal);
         if (generation.current !== mine) return;
       }
-      const chatTools = Boolean(request.voiceConversation && delegate && transport.resolveDelegation);
-      const handshake = transport.start(chatTools ? { ...request, conversationId, chatTools: true } : request);
+      const boundChat = conversationId;
+      const startBoundTask = boundChat ? transport.startBoundTask : undefined;
+      const clientHandlesTasks = (clientSessionDelegation || request.chatTools === undefined) && (delegate || startBoundTask) && transport.resolveDelegation;
+      const chatTools = Boolean(request.voiceConversation && (request.chatTools ?? clientHandlesTasks));
+      const handshake = transport.start(conversationId ? { ...request, conversationId, chatTools } : request);
       const finalizeOpening = handshake.then(async opened => {
         if (conversationId) conversations.current.set(opened.id, conversationId);
         if (generation.current === mine) return;
@@ -289,8 +292,13 @@ export function useLiveSession(
       try { opened = await handshake; await finalizeOpening; }
       finally { opening.current = null; }
       if (generation.current !== mine) return;
-      if (chatTools && delegate) {
-        delegations.current = new DuplexDelegations((prompt, signal) => (delegateRef.current ?? delegate)(prompt, signal), (id, result) => transport.resolveDelegation!(opened.id, id, result),
+      const dispatch: DuplexDelegate | undefined = delegate
+        ? (prompt, signal, id) => (delegateRef.current ?? delegate)(prompt, signal, id)
+        : boundChat && startBoundTask
+          ? (prompt, signal, id) => startBoundTask(boundChat, opened.id, id, prompt, signal)
+          : undefined;
+      if (chatTools && clientHandlesTasks && dispatch) {
+        delegations.current = new DuplexDelegations(dispatch, (id, result) => transport.resolveDelegation!(opened.id, id, result),
           err => Boolean(transport.isTransientError?.(err)), err => setError(message(err)));
       }
       active.current = opened.id; eventSequence.current = opened.sequence; setSnapshot(opened);
@@ -353,5 +361,5 @@ export function useLiveSession(
       }
     }
   }, [transport, fail, stop, stopSession, syncMicrophone, t]);
-  return { snapshot, setSnapshot, busy, error, setError, preview, previewImage, start, stop, reconnecting, speaking, muted, setMicrophoneMuted, playbackOverrun, active: busy || Boolean(snapshot && !liveEnded(snapshot.phase)) };
+  return { snapshot, setSnapshot, busy, error, setError, preview, previewImage, start, stop, reconnecting, speaking, muted, analyser: voice.analyser, setMicrophoneMuted, playbackOverrun, active: busy || Boolean(snapshot && !liveEnded(snapshot.phase)) };
 }

@@ -630,20 +630,75 @@ pub(crate) struct FileAccessRoot {
     workspace: bool,
 }
 
+impl FileAccessPolicy {
+    pub(crate) fn for_workspace(workspace: &crate::workspace::Workspace) -> Self {
+        Self {
+            sources: workspace
+                .roots
+                .iter()
+                .map(|root| FileAccessRoot {
+                    id: root.clone(),
+                    root_path: root.clone(),
+                    workspace: true,
+                })
+                .collect(),
+            allow_unregistered_absolute_paths: false,
+        }
+    }
+}
+
 pub(crate) fn file_access_policy_for_context(
     context: &ToolExecutionContext<'_>,
 ) -> Result<FileAccessPolicy, CoreError> {
+    if context
+        .tool_registry
+        .is_some_and(|r| r.has_strict_workspace())
+    {
+        if let Some(workspace) = context.workspace {
+            return Ok(FileAccessPolicy::for_workspace(workspace));
+        }
+        let sources = scoped_sources(context.db, context.source_scope)?;
+        return Ok(FileAccessPolicy {
+            sources: sources
+                .into_iter()
+                .map(|s| FileAccessRoot {
+                    id: s.id,
+                    root_path: s.root_path,
+                    workspace: false,
+                })
+                .collect(),
+            allow_unregistered_absolute_paths: false,
+        });
+    }
     let mut policy = file_access_policy(context.db, context.source_scope)?;
     if let Some(workspace) = context.workspace {
-        policy.sources = workspace
-            .roots
-            .iter()
-            .map(|root| FileAccessRoot {
-                id: root.clone(),
-                root_path: root.clone(),
-                workspace: true,
-            })
-            .collect();
+        policy.sources = FileAccessPolicy::for_workspace(workspace).sources;
+    }
+    Ok(policy)
+}
+
+/// Extra source roots are visible only to the plain file readers. Writers,
+/// shell processes and Office actions continue to use the checkout policy.
+pub(crate) fn readable_file_access_policy(
+    context: &ToolExecutionContext<'_>,
+) -> Result<FileAccessPolicy, CoreError> {
+    let mut policy = file_access_policy_for_context(context)?;
+    if let Some(references) = context
+        .tool_registry
+        .and_then(|r| r.staging_references.as_ref())
+    {
+        let ids = references.current(context.db, context.source_scope)?;
+        if !ids.is_empty() {
+            policy
+                .sources
+                .extend(scoped_sources(context.db, &ids)?.into_iter().map(|source| {
+                    FileAccessRoot {
+                        id: source.id,
+                        root_path: source.root_path,
+                        workspace: false,
+                    }
+                }));
+        }
     }
     Ok(policy)
 }
@@ -910,6 +965,32 @@ pub trait Tool: Send + Sync {
 // Registry
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
+struct StagingReferences {
+    parent: String,
+    sources: Vec<String>,
+}
+
+impl StagingReferences {
+    fn current(
+        &self,
+        db: &Database,
+        invocation_scope: &[String],
+    ) -> Result<Vec<String>, CoreError> {
+        let linked = db.get_effective_conversation_source_scope(&self.parent)?;
+        Ok(self
+            .sources
+            .iter()
+            .filter(|id| {
+                linked.contains(id)
+                    && (invocation_scope.is_empty() || invocation_scope.contains(id))
+                    && uuid::Uuid::parse_str(id).is_ok()
+            })
+            .cloned()
+            .collect())
+    }
+}
+
 /// A collection of tools available to the agent.
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
@@ -919,6 +1000,10 @@ pub struct ToolRegistry {
     web_account_keys: Option<Arc<dyn crate::web_search::providers::deepseek::AccountKeys>>,
     file_change_owner: Option<crate::turn_file_changes::FileChangeOwner>,
     workspace: Option<crate::workspace::Workspace>,
+    worker_workspace: bool,
+    workspace_files_only: bool,
+    staging_references: Option<Arc<StagingReferences>>,
+    read_only_worker: bool,
     workspace_rules: Arc<crate::workspace_rules::WorkspaceRuleState>,
 }
 
@@ -946,13 +1031,56 @@ impl ToolRegistry {
         self
     }
 
+    /// Scope file operations to this workspace even if the normal desktop profile uses broad file access.
+    pub fn with_workspace_files_only(mut self, workspace: crate::workspace::Workspace) -> Self {
+        self.workspace_files_only = true;
+        self.workspace = Some(workspace);
+        self
+    }
+
+    fn has_strict_workspace(&self) -> bool {
+        self.worker_workspace || self.read_only_worker || self.workspace_files_only
+    }
+
     pub fn with_workspace(mut self, workspace: Option<crate::workspace::Workspace>) -> Self {
         self.workspace = workspace;
         self
     }
 
+    pub fn with_staging_references(mut self, parent: &str, sources: &[String]) -> Self {
+        if self.worker_workspace {
+            self.staging_references = Some(Arc::new(StagingReferences {
+                parent: parent.into(),
+                sources: sources.to_vec(),
+            }));
+        }
+        self
+    }
+
+    /// The controller owns the file boundary even when the user's usual shell
+    /// access is open. Re-filtering a worker must preserve that boundary.
+    pub fn with_worker_workspace(mut self, workspace: crate::workspace::Workspace) -> Self {
+        self.worker_workspace = true;
+        self.workspace = Some(workspace);
+        self
+    }
+
     pub fn workspace(&self) -> Option<&crate::workspace::Workspace> {
         self.workspace.as_ref()
+    }
+
+    pub fn read_only_worker(&self) -> Self {
+        let mut registry = self.plan_mode_filtered();
+        registry.read_only_worker = true;
+        registry
+    }
+
+    pub fn is_read_only_worker(&self) -> bool {
+        self.read_only_worker
+    }
+
+    pub fn is_worker_workspace(&self) -> bool {
+        self.worker_workspace
     }
     /// Create an empty registry.
     pub fn new() -> Self {
@@ -1082,6 +1210,10 @@ impl ToolRegistry {
         let mut registry = ToolRegistry {
             file_change_owner: self.file_change_owner.clone(),
             workspace: self.workspace.clone(),
+            worker_workspace: self.worker_workspace,
+            workspace_files_only: self.workspace_files_only,
+            staging_references: self.staging_references.clone(),
+            read_only_worker: self.read_only_worker,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
             ..ToolRegistry::new()
@@ -1133,6 +1265,10 @@ impl ToolRegistry {
         let mut registry = ToolRegistry {
             file_change_owner: self.file_change_owner.clone(),
             workspace: self.workspace.clone(),
+            worker_workspace: self.worker_workspace,
+            workspace_files_only: self.workspace_files_only,
+            staging_references: self.staging_references.clone(),
+            read_only_worker: self.read_only_worker,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
             ..ToolRegistry::new()
@@ -1157,6 +1293,10 @@ impl ToolRegistry {
         let mut registry = ToolRegistry {
             file_change_owner: self.file_change_owner.clone(),
             workspace: self.workspace.clone(),
+            worker_workspace: self.worker_workspace,
+            workspace_files_only: self.workspace_files_only,
+            staging_references: self.staging_references.clone(),
+            read_only_worker: self.read_only_worker,
             workspace_rules: Arc::clone(&self.workspace_rules),
             web_account_keys: self.web_account_keys.clone(),
             ..ToolRegistry::new()
@@ -1394,11 +1534,68 @@ impl ToolRegistry {
             Err(result) => return Ok(result),
         };
         let tool = prepared.tool;
-        let parsed_arguments = prepared.arguments;
-        let arguments = parsed_arguments.to_string();
+        let mut parsed_arguments = prepared.arguments;
         let name = tool.name();
+        if self.read_only_worker
+            && !plan_mode_allows_tool(name, &tool.access_profile(&parsed_arguments))
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "Inherited workers can only inspect data. Use an isolated checkout to run {name}."
+            )));
+        }
+        let reference_query = crate::workspace::worker::is_reference_query(name);
+        let reads_sources = reference_query
+            || matches!(
+                name,
+                "read_file" | "read_files" | "list_dir" | "search_files" | "glob_files"
+            );
+        let references = self
+            .staging_references
+            .as_ref()
+            .filter(|_| self.worker_workspace && reads_sources);
+        let reference_scope = references
+            .map(|grant| grant.current(ctx.db, ctx.source_scope))
+            .transpose()?;
+        if self.worker_workspace
+            && reference_query
+            && reference_scope.as_deref().is_none_or(<[String]>::is_empty)
+        {
+            return Err(CoreError::InvalidInput(
+                "Link a reference source to the parent chat or project before searching".into(),
+            ));
+        }
+        if self.worker_workspace
+            && !reference_query
+            && !crate::workspace::worker::allowed_invocation(name, &parsed_arguments)
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "Tool {name} is outside the delegated checkout"
+            )));
+        }
+        if self.worker_workspace && name == "run_shell" {
+            let root = self
+                .workspace
+                .as_ref()
+                .and_then(crate::workspace::Workspace::cwd)
+                .ok_or_else(|| {
+                    CoreError::InvalidInput("Delegated shell has no workspace".into())
+                })?;
+            if parsed_arguments["program"].as_str().is_none()
+                || parsed_arguments.get("command").is_some()
+            {
+                return Err(CoreError::InvalidInput(
+                    "Use a program and argument array for isolated checks".into(),
+                ));
+            }
+            parsed_arguments["_nexaIsolationSandbox"] = serde_json::json!({"worktreeRoot":root});
+        }
+        let arguments = parsed_arguments.to_string();
         let call_id = ctx.call_id;
-        let workspace = ctx.workspace.or(self.workspace.as_ref());
+        let workspace = if self.has_strict_workspace() {
+            self.workspace.as_ref()
+        } else {
+            ctx.workspace.or(self.workspace.as_ref())
+        };
         let rule_targets = crate::workspace_rules::invocation_targets(&parsed_arguments);
         let rules = if let Some(workspace) = workspace.filter(|_| {
             name != "workspace_rules"
@@ -1431,8 +1628,9 @@ impl ToolRegistry {
                 });
             }
         }
+        let source_scope = reference_scope.as_deref().unwrap_or(ctx.source_scope);
         let mut scope_context =
-            ToolExecutionContext::new(call_id, &arguments, ctx.db, ctx.source_scope)
+            ToolExecutionContext::new(call_id, &arguments, ctx.db, source_scope)
                 .with_conversation_id(ctx.conversation_id)
                 .with_turn_id(ctx.turn_id);
         scope_context.file_change_owner = ctx
@@ -1442,7 +1640,7 @@ impl ToolRegistry {
         let file_changes = crate::turn_file_changes::FileChangeScope::from_context(&scope_context);
         let result = tool
             .execute(ToolExecutionContext {
-                workspace: ctx.workspace.or(self.workspace.as_ref()),
+                workspace,
                 file_change_owner: ctx
                     .file_change_owner
                     .clone()
@@ -1450,16 +1648,30 @@ impl ToolRegistry {
                 call_id: ctx.call_id,
                 arguments: &arguments,
                 db: ctx.db,
-                source_scope: ctx.source_scope,
+                source_scope,
                 conversation_id: ctx.conversation_id,
                 turn_id: ctx.turn_id,
                 execution_id: ctx.execution_id,
-                tool_registry: ctx.tool_registry.or(Some(self)),
+                tool_registry: if self.has_strict_workspace() {
+                    Some(self)
+                } else {
+                    ctx.tool_registry.or(Some(self))
+                },
                 cancel_token: ctx.cancel_token,
                 activity_runtime: ctx.activity_runtime,
                 event_tx: ctx.event_tx,
             })
             .await;
+        // Source links may change while a reader is parsing a large document.
+        // Check before releasing any result text or attached file to the worker.
+        if let (Some(grant), Some(initial)) = (references, &reference_scope) {
+            if grant.current(ctx.db, ctx.source_scope)? != *initial {
+                return Err(CoreError::InvalidInput(
+                    "Reference access changed during this read. Retry with the current sources."
+                        .into(),
+                ));
+            }
+        }
         let needs_error_contract = public_control
             && result
                 .as_ref()
@@ -2551,6 +2763,159 @@ mod tests {
     use super::*;
     use crate::approval::ApprovalRisk;
 
+    #[tokio::test]
+    async fn staged_worker_can_consult_only_its_linked_read_only_references() {
+        let db = Database::open_memory().unwrap();
+        let mut config = db.load_app_config().unwrap();
+        config.tool_approval_mode = crate::approval::ToolApprovalMode::AllowAll;
+        db.save_app_config(&config).unwrap();
+        let chat = db
+            .create_conversation(&crate::conversation::CreateConversationInput {
+                provider: "test".into(),
+                model: "test".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        let linked = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let source = |directory: &std::path::Path, title: &str| {
+            let file = directory.join("reference.txt");
+            std::fs::write(&file, title).unwrap();
+            let source = db
+                .add_source(crate::sources::CreateSourceInput {
+                    root_path: directory.to_str().unwrap().into(),
+                    include_globs: vec![],
+                    exclude_globs: vec![],
+                    watch_enabled: false,
+                })
+                .unwrap();
+            let document = uuid::Uuid::new_v4().to_string();
+            db.conn().execute("INSERT INTO documents (id,source_id,path,title,mime_type,file_size,modified_at,content_hash) VALUES (?1,?2,?3,?4,'text/plain',16,'2026-01-01','abc')",
+                rusqlite::params![document,source.id,file.to_str(),title]).unwrap();
+            (source.id, document, file)
+        };
+        let (source_a, doc_a, original) = source(linked.path(), "Reference A");
+        let (source_b, doc_b, hidden) = source(other.path(), "Reference B");
+        db.set_conversation_sources(&chat.id, std::slice::from_ref(&source_a))
+            .unwrap();
+        let scope = [source_a.clone(), source_b];
+        let registry = default_tool_registry()
+            .with_worker_workspace(
+                crate::workspace::Workspace::validate(&[checkout.path().to_str().unwrap().into()])
+                    .unwrap(),
+            )
+            .with_staging_references(&chat.id, &scope);
+        let call = async |name: &str, args: serde_json::Value| {
+            let args = args.to_string();
+            registry
+                .execute(
+                    name,
+                    ToolExecutionContext::new("test", &args, &db, &scope)
+                        .with_conversation_id(Some(&chat.id)),
+                )
+                .await
+        };
+        let read = call("read_file", serde_json::json!({"path":original}))
+            .await
+            .unwrap();
+        assert!(
+            !read.is_error && read.content.contains("Reference A"),
+            "{}",
+            read.content
+        );
+        let blocked = call("read_file", serde_json::json!({"path":hidden})).await;
+        assert!(blocked.map_or(true, |r| r.is_error));
+        let info = call(
+            "get_document_info",
+            serde_json::json!({"document_id":doc_a}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !info.is_error && info.content.contains("Reference A"),
+            "{}",
+            info.content
+        );
+        let hidden_info = call(
+            "get_document_info",
+            serde_json::json!({"document_id":doc_b}),
+        )
+        .await;
+        assert!(hidden_info.map_or(true, |r| r.is_error || !r.content.contains("Reference B")));
+        let blocked = call(
+            "edit_file",
+            serde_json::json!({"path":original,"old_str":"Reference A","new_str":"changed"}),
+        )
+        .await;
+        assert!(blocked.map_or(true, |r| r.is_error));
+        let edit = call(
+            "create_file",
+            serde_json::json!({"path":"draft.txt","content":"candidate"}),
+        )
+        .await
+        .unwrap();
+        assert!(!edit.is_error, "{}", edit.content);
+        assert_eq!(
+            std::fs::read_to_string(checkout.path().join("draft.txt")).unwrap(),
+            "candidate"
+        );
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), "Reference A");
+        // Stand in for a document parser that finishes after the user unlinks
+        // the source. Neither its model text nor its artifact may be released.
+        struct UnlinkedDocument;
+        #[async_trait]
+        impl Tool for UnlinkedDocument {
+            fn name(&self) -> &str {
+                "get_document_info"
+            }
+            fn description(&self) -> &str {
+                "Read a document while its source is unlinked"
+            }
+            fn parameters_schema(&self) -> serde_json::Value {
+                serde_json::json!({"type":"object"})
+            }
+            async fn execute(
+                &self,
+                context: ToolExecutionContext<'_>,
+            ) -> Result<ToolResult, CoreError> {
+                context
+                    .db
+                    .set_conversation_sources(context.conversation_id.unwrap(), &[])?;
+                Ok(ToolResult {
+                    call_id: context.call_id.to_owned(),
+                    content: "Reference A".into(),
+                    is_error: false,
+                    artifacts: Some(serde_json::json!({"excerpt":"Reference A"})),
+                })
+            }
+        }
+        let mut slow_reader = ToolRegistry::new()
+            .with_worker_workspace(registry.workspace.clone().unwrap())
+            .with_staging_references(&chat.id, &scope);
+        slow_reader.register(Box::new(UnlinkedDocument));
+        let changed = slow_reader
+            .execute(
+                "get_document_info",
+                ToolExecutionContext::new("slow", "{}", &db, &scope)
+                    .with_conversation_id(Some(&chat.id)),
+            )
+            .await;
+        assert!(changed.is_err_and(|e| e.to_string().contains("access changed")));
+        assert!(call("read_file", serde_json::json!({"path":original}))
+            .await
+            .map_or(true, |r| r.is_error));
+        assert!(call(
+            "search_knowledge_base",
+            serde_json::json!({"query":"Reference","source_ids":[source_a]})
+        )
+        .await
+        .is_err());
+    }
+
     #[test]
     fn tool_error_content_carries_the_actual_correction_contract() {
         let result = structured_tool_error_result(
@@ -2762,6 +3127,46 @@ mod tests {
         assert_eq!(
             names.iter().any(|name| name == "computer_observe"),
             cfg!(all(target_os = "windows", feature = "desktop-control"))
+        );
+    }
+
+    #[tokio::test]
+    async fn inherited_workers_keep_their_read_boundary_after_registry_filtering() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("notes.txt"), "original").unwrap();
+        let db = Database::open_memory().unwrap();
+        let registry = default_tool_registry()
+            .with_workspace(Some(
+                crate::workspace::Workspace::validate(&[root.to_string_lossy().into_owned()])
+                    .unwrap(),
+            ))
+            .read_only_worker();
+        let registry = registry.filtered_for_execution(&registry.tool_names());
+        let args = serde_json::json!({"path":"notes.txt","content":"new"}).to_string();
+        let edit = registry
+            .execute(
+                "create_file",
+                ToolExecutionContext::new("write", &args, &db, &[]),
+            )
+            .await;
+        assert!(edit.map_or(true, |r| r.is_error));
+        assert_eq!(
+            std::fs::read_to_string(root.join("notes.txt")).unwrap(),
+            "original"
+        );
+        let context = ToolExecutionContext {
+            workspace: registry.workspace(),
+            tool_registry: Some(&registry),
+            ..ToolExecutionContext::new("read", "{}", &db, &[])
+        };
+        let policy = file_access_policy_for_context(&context).unwrap();
+        assert!(!policy.allow_unregistered_absolute_paths);
+        assert_eq!(policy.sources.len(), 1);
+        assert_eq!(
+            policy.sources[0].root_path,
+            registry.workspace().unwrap().roots[0]
         );
     }
 

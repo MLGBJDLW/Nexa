@@ -50,9 +50,10 @@ test('November 26 lifecycle changes respect route and announcement scope', () =>
   assert.equal(model('openrouter', '~unbiased/pareto-latest').status, 'deprecated');
   for (const id of ['gemini-2.5-flash', 'gemini-2.5-pro']) {
     const routed = model('openrouter', 'google/' + id);
-    assert.equal(routed.status, 'deprecated');
+    assert.equal(routed.status, 'removed');
     assert.equal(routed.deprecationDate, '2026-12-01');
     assert.equal(routed.replacementModelId, undefined);
+    assert.equal(model('google', id).status, 'deprecated');
     assert.ok(model('google', id).replacementModelId);
   }
 });

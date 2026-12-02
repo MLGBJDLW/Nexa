@@ -11,6 +11,7 @@ pub(super) struct WorkflowDependencyResult {
     pub worker_id: String,
     pub result: String,
     pub source_scope: Vec<String>,
+    pub candidate_ids: Vec<uuid::Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -19,6 +20,8 @@ pub(super) struct WorkflowDependencyEvidence {
     worker_id: String,
     content_digest: String,
     result_chars: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    candidate_ids: Vec<uuid::Uuid>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -29,6 +32,10 @@ pub(super) struct WorkflowStageHandoff {
 }
 
 impl WorkflowStageHandoff {
+    pub fn candidate_ids(&self) -> Vec<uuid::Uuid> {
+        unique_candidate_ids(self.results.iter().flat_map(|item| &item.candidate_ids))
+    }
+
     pub fn evidence(&self) -> Vec<WorkflowDependencyEvidence> {
         self.results
             .iter()
@@ -36,9 +43,15 @@ impl WorkflowStageHandoff {
                 worker_id: result.worker_id.clone(),
                 content_digest: blake3::hash(result.result.as_bytes()).to_hex().to_string(),
                 result_chars: result.result.chars().count(),
+                candidate_ids: result.candidate_ids.clone(),
             })
             .collect()
     }
+}
+
+fn unique_candidate_ids<'a>(ids: impl Iterator<Item = &'a uuid::Uuid>) -> Vec<uuid::Uuid> {
+    let mut seen = std::collections::HashSet::new();
+    ids.copied().filter(|id| seen.insert(*id)).collect()
 }
 
 impl DelegationRuntime {
@@ -64,10 +77,22 @@ impl DelegationRuntime {
                 if run.is_error || !matches!(run.status.as_str(), "done" | "completed") {
                     return Err(CoreError::Agent(format!("dependency_failed: prerequisite {} did not succeed; this stage was not executed", run.id)));
                 }
+                // Only host settlement can issue these IDs. A stage with no
+                // changes still passes through its prerequisites to successors.
+                let candidate_ids = match &run.candidate {
+                    Some(candidate) => vec![uuid::Uuid::parse_str(&candidate.id)
+                        .map_err(|_| CoreError::Internal("Invalid settled candidate ID".into()))?],
+                    None => unique_candidate_ids(
+                        run.predecessor_results
+                            .iter()
+                            .flat_map(|result| &result.candidate_ids),
+                    ),
+                };
                 results.push(WorkflowDependencyResult {
                     worker_id: run.id.clone(),
                     result: run.result.clone(),
                     source_scope: run.effective_source_scope.clone(),
+                    candidate_ids,
                 });
             }
         }

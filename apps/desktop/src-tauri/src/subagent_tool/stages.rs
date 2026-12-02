@@ -67,10 +67,19 @@ pub(super) async fn prepare_subagent_worker(
     // Only an explicit route.model overrides the inherited account/model.
     let model_route_fallback = false;
     let provider = if let Some(kind) = native_runtime.clone() {
-        crate::desktop_agent_session::DesktopAgentBackend::Runtime {
-            kind,
-            external: None,
-        }
+        let external = if matches!(&kind, crate::agent_runtime::AgentRuntimeKind::Acp(_)) {
+            let id = args.route.agent_config_id.as_deref().ok_or_else(|| {
+                CoreError::InvalidInput("ACP workers require a saved profile".into())
+            })?;
+            Some(crate::agent_runtime::ExternalAgentBinding {
+                profile_id: id.into(),
+                launch: db.external_agent_launch(id)?,
+                reasoning_effort: db.get_agent_config(id)?.reasoning_effort,
+            })
+        } else {
+            None
+        };
+        crate::desktop_agent_session::DesktopAgentBackend::Runtime { kind, external }
     } else {
         crate::desktop_agent_session::DesktopAgentBackend::Nexa(
             create_provider(provider_config.clone()).map_err(|error| {
@@ -373,17 +382,15 @@ pub(super) async fn prepare_subagent_worker(
                 role_profile,
             ));
     }
-    let available_tool_names = runtime
-        .get_tool_registry()
-        .map_err(|error| {
-            subagent_preflight_failure(
-                SubagentPreflightStage::Policy,
-                "tool_registry_unavailable",
-                false,
-                error.to_string(),
-            )
-        })?
-        .tool_names();
+    let parent_registry = runtime.get_tool_registry().map_err(|error| {
+        subagent_preflight_failure(
+            SubagentPreflightStage::Policy,
+            "tool_registry_unavailable",
+            false,
+            error.to_string(),
+        )
+    })?;
+    let available_tool_names = parent_registry.tool_names();
     let baseline_allowed_tools =
         normalize_allowed_tools(runtime.allowed_tools.as_deref(), &available_tool_names);
     let mut effective_allowed_tools = resolve_allowed_tools_for_role(
@@ -396,8 +403,50 @@ pub(super) async fn prepare_subagent_worker(
     // workers have a parent approval proxy and a surface capability lease.
     // `conversation_id=None` must never become a shared tenant key.
     effective_allowed_tools.retain(|name| !is_interactive_surface_tool(name));
-    let effective_source_scope =
+    let mut effective_source_scope =
         resolve_source_scope(&inherited_source_scope, args.source_ids.as_deref());
+    let inherit =
+        args.route.isolation == nexa_core::workspace::worker::WorkerIsolationMode::Inherit;
+    if !inherit && !effective_source_scope.is_empty() {
+        let parent = runtime.parent_conversation_id.as_deref().ok_or_else(|| {
+            CoreError::InvalidInput("An isolated worker requires a parent conversation".into())
+        })?;
+        let linked = db.get_effective_conversation_source_scope(parent)?;
+        effective_source_scope.retain(|id| linked.contains(id));
+    }
+    if (!args.route.required_checks.is_empty() && inherit)
+        || args.route.required_checks.iter().any(|name| {
+            !matches!(
+                name.as_str(),
+                "tests" | "lint" | "typecheck" | "build" | "office"
+            )
+        })
+    {
+        return Err(subagent_preflight_failure(SubagentPreflightStage::Policy,"invalid_candidate_checks",false,
+            "Select an isolated workspace and choose required_checks from tests, lint, typecheck, build or office."));
+    }
+    if inherit {
+        let read_only = parent_registry.read_only_worker().tool_names();
+        if let Some(names) = &args.allowed_tools {
+            if let Some(denied) = names
+                .iter()
+                .find(|n| effective_allowed_tools.contains(n) && !read_only.contains(n))
+            {
+                return Err(subagent_preflight_failure(SubagentPreflightStage::Policy,
+                    "worker_isolation_required", false,
+                    format!("Inherited workers are read-only. Select git_worktree or artifact_staging to request {denied}.")));
+            }
+        }
+        effective_allowed_tools.retain(|name| read_only.contains(name));
+    } else {
+        let references = args.route.isolation
+            == nexa_core::workspace::worker::WorkerIsolationMode::ArtifactStaging
+            && !effective_source_scope.is_empty();
+        effective_allowed_tools.retain(|name| {
+            nexa_core::workspace::worker::supports_tool(name)
+                || (references && nexa_core::workspace::worker::is_reference_query(name))
+        });
+    }
     let mut preflight = validate_subagent_preflight(
         args,
         &effective_model_id,
@@ -425,7 +474,7 @@ pub(super) async fn prepare_subagent_worker(
     let evidence_handoff = build_evidence_handoff(
         db,
         args.evidence_chunk_ids.as_deref(),
-        (!inherited_source_scope.is_empty() || args.source_ids.is_some())
+        (!inherit || !inherited_source_scope.is_empty() || args.source_ids.is_some())
             .then_some(effective_source_scope.as_slice()),
     )?;
     let skill_select_started = Instant::now();
@@ -457,6 +506,11 @@ pub(super) async fn prepare_subagent_worker(
                 error.to_string(),
             )
         })?;
+    let tools = if inherit {
+        tools.read_only_worker()
+    } else {
+        tools
+    };
     let tool_registry_ms = instant_elapsed_ms(tool_registry_started);
     let request_build_started = Instant::now();
     // Adjudication shares worker ownership/budgets, not its prose response
@@ -588,7 +642,8 @@ pub(super) async fn prepare_subagent_worker(
         context_snapshot_artifact,
         effective_model_budgets,
         subtask_input,
-        source_scope_applied: !inherited_source_scope.is_empty()
+        source_scope_applied: !inherit
+            || !inherited_source_scope.is_empty()
             || args
                 .source_ids
                 .as_deref()
@@ -734,6 +789,7 @@ pub(super) async fn admit_subagent_worker(
 }
 
 pub(super) struct SubagentSettlementInput {
+    pub(super) candidate: Option<nexa_core::workspace::worker::WorkerCandidate>,
     pub(super) verification_source:
         Option<nexa_core::workflow_verification::VerificationSourceState>,
     pub(super) worker_id: Option<String>,
@@ -1084,6 +1140,7 @@ pub(super) fn settle_subagent_artifact(
     };
     let args = input.args;
     let run = SubagentRunArtifact {
+        candidate: input.candidate,
         runtime_identity: capture.runtime_identity,
         recovery_required,
         verification_source: if failure_status.is_none() {

@@ -228,7 +228,7 @@ test('Tab cursor yields to nested capture scopes and is removed on cancellation'
 });
 
 test('WebView click coordinates and painted hotspot agree inside a zoomed modal after scrolling', async ({ page }, testInfo) => {
-  await page.setViewportSize({ width: 760, height: 540 });
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setContent(`<style>html{zoom:1.25} body{height:1800px} dialog{position:fixed;margin:0;inset:64px auto auto 94px;transform:translate(18px,12px) scale(1.1);transform-origin:0 0} button{width:116px;height:52px}</style>
     <dialog><button id="target">Confirm</button><button>Nearby</button></dialog>
@@ -246,9 +246,16 @@ test('WebView click coordinates and painted hotspot agree inside a zoomed modal 
     const prepared = bridge.prepareNativePointer(input);
     const tip = document.querySelector<SVGPathElement>('[data-nexa-agent-cursor] path')!;
     const painted = tip.getPointAtLength(0).matrixTransform(tip.getScreenCTM()!);
-    return { x: prepared.bounds.x + prepared.bounds.width / 2, y: prepared.bounds.y + prepared.bounds.height / 2, painted: { x: painted.x, y: painted.y }, scroll: scrollY };
+    return { x: prepared.bounds.x + prepared.bounds.width / 2, y: prepared.bounds.y + prepared.bounds.height / 2, painted: { x: painted.x, y: painted.y }, scroll: scrollY,
+      hit: document.elementFromPoint(painted.x, painted.y)?.id,
+      focused: document.activeElement?.id,
+      physicalCursor: getComputedStyle(document.querySelector('#target')!).cursor,
+    };
   }, input);
   expect(geometry.scroll).toBeGreaterThan(0);
+  expect(geometry.hit).toBe('target');
+  expect(geometry.focused).toBe('target');
+  expect(geometry.physicalCursor).not.toBe('none');
   const paintedPixels = await page.screenshot({ clip });
   expect(paintedPixels.equals(baseline)).toBe(false);
   await testInfo.attach('pixels-next-to-arrow-tip.png', { body: paintedPixels, contentType: 'image/png' });

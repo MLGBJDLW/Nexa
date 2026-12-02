@@ -162,6 +162,7 @@ pub(super) struct Wire {
     queued: VecDeque<Value>,
     next_id: u64,
     pub(super) parameterized_models: bool,
+    pub(super) worker_tmp: Option<tempfile::TempDir>,
 }
 
 impl Drop for Wire {
@@ -227,6 +228,10 @@ pub(super) fn command_from_plan(
 }
 
 impl Wire {
+    pub(super) fn allows_host_services(&self) -> bool {
+        self.worker_tmp.is_none()
+    }
+
     pub(super) async fn prepare(
         preset: &ExternalAgentPreset,
         launch: &ExternalAgentLaunch,
@@ -313,6 +318,7 @@ impl Wire {
             queued: VecDeque::new(),
             next_id: 1,
             parameterized_models: true,
+            worker_tmp: None,
         })
     }
 

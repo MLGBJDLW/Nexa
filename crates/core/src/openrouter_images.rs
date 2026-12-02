@@ -250,8 +250,6 @@ mod tests {
     #[test]
     fn image_refresh_preserves_sunset_metadata_without_rewriting_the_request_route() {
         for (id, date) in [
-            ("openai/gpt-image-1-mini", "2026-12-01"),
-            ("openai/gpt-5-image-mini", "2026-12-01"),
             ("openai/gpt-5-image", "2026-12-11"),
             ("openai/gpt-image-2", "2027-02-10"),
         ] {
@@ -275,6 +273,8 @@ mod tests {
     #[test]
     fn retired_image_models_cannot_serialize_requests_from_stale_or_fallback_catalogs() {
         for id in [
+            "openai/gpt-image-1-mini",
+            "openai/gpt-5-image-mini",
             "microsoft/mai-image-2.5",
             "microsoft/mai-image-2.5-pro",
             "recraft/recraft-v4.1-flash-v2:free",

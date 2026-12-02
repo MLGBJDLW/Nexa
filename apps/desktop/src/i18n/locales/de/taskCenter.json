@@ -1,4 +1,17 @@
 {
+  "packagePreview": "Eingebettete Dokumentvorschau",
+  "prerequisitesFirst": "Diese Kandidaten zuerst übernehmen",
+  "unmetChecks": "Erforderliche Prüfungen",
+  "gateMissing": "Fehlt",
+  "gateStale": "Veraltet",
+  "gateFailed": "Fehlgeschlagen",
+  "citationLinked": "Verknüpfter Beleg gefunden",
+  "citationUnavailable": "Kein verknüpfter Beleg gefunden",
+  "judgeAlternate": "Alternativer Vorschlag",
+  "original": "Original",
+  "candidateVersion": "Vorschlag",
+  "judgeWinner": "Von der Bewertung ausgewählt",
+  "desktopDecision": "Vorschläge am zugehörigen Desktop übernehmen oder verwerfen.",
   "title": "Task Center",
   "subtitle": "Manage agent runs as durable work: cancel active jobs, retry failed work, inspect execution graphs, artifacts, memory, and tool risk.",
   "refresh": "Refresh",
@@ -84,5 +97,14 @@
   "loadDetails": "Diesen Bereich auswählen, um Details zu laden.",
   "noEvents": "Noch kein Aufgabenverlauf vorhanden.",
   "noExecutionGraph": "Noch kein Ausführungsdiagramm vorhanden.",
-  "noTools": "Keine Werkzeugzugriffe verfügbar."
+  "noTools": "Keine Werkzeugzugriffe verfügbar.",
+  "fleet": "Live-Flotte",
+  "fullBoard": "Gesamtansicht",
+  "candidates": "Vorschläge zur Prüfung",
+  "changes": "Änderungen",
+  "applyCandidate": "Übernehmen",
+  "discardCandidate": "Verwerfen",
+  "fleetEmpty": "Nichts ausstehend",
+  "fixChecks": "Auftrag zur Fehlerbehebung entwerfen",
+  "fixChecksPrompt": "Untersuche die fehlgeschlagenen Prüfungen dieses Pull Requests am angegebenen Commit und behebe die Ursache."
 }

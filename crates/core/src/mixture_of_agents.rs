@@ -63,6 +63,7 @@ impl AgentCollaborationMode {
 pub enum MoaPresetId {
     #[default]
     FastReview,
+    Milestone,
     DeepResearch,
     CrossModelCodeReview,
     Custom,
@@ -72,6 +73,7 @@ impl MoaPresetId {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::FastReview => "fastReview",
+            Self::Milestone => "milestone",
             Self::DeepResearch => "deepResearch",
             Self::CrossModelCodeReview => "crossModelCodeReview",
             Self::Custom => "custom",
@@ -82,6 +84,7 @@ impl MoaPresetId {
         match value.map(str::trim).filter(|value| !value.is_empty()) {
             None => Ok(Self::FastReview),
             Some(value) if value.eq_ignore_ascii_case("fastReview") => Ok(Self::FastReview),
+            Some(value) if value.eq_ignore_ascii_case("milestone") => Ok(Self::Milestone),
             Some(value) if value.eq_ignore_ascii_case("deepResearch") => Ok(Self::DeepResearch),
             Some(value) if value.eq_ignore_ascii_case("crossModelCodeReview") => {
                 Ok(Self::CrossModelCodeReview)
@@ -96,6 +99,7 @@ impl MoaPresetId {
 #[serde(rename_all = "camelCase")]
 pub enum MoaFanoutCadence {
     UserTurn,
+    Milestone,
     PerIteration,
     EveryN { iterations: u32 },
 }
@@ -161,6 +165,12 @@ fn default_reference_timeout() -> Option<u64> {
 impl MoaPreset {
     pub fn builtin(id: MoaPresetId, aggregator_provider: &str, aggregator_model: &str) -> Self {
         let (name, roles, fanout, privacy_filter) = match id {
+            MoaPresetId::Milestone => (
+                "Evidence milestones",
+                vec!["evidence reviewer", "synthesis critic"],
+                MoaFanoutCadence::Milestone,
+                MoaPrivacyFilter::Display,
+            ),
             MoaPresetId::FastReview => (
                 "Fast Review",
                 vec!["skeptical reviewer", "alternative solver"],
@@ -230,9 +240,29 @@ impl MoaPreset {
     }
 }
 
+/// A private advisor receives one filtered request and returns one answer.
+#[async_trait]
+pub trait MoaAdvisorModel: Send + Sync {
+    async fn advise(&self, request: &CompletionRequest) -> Result<CompletionResponse, CoreError>;
+}
+
+#[async_trait]
+impl<T: LlmProvider> MoaAdvisorModel for T {
+    async fn advise(&self, request: &CompletionRequest) -> Result<CompletionResponse, CoreError> {
+        self.complete(request).await
+    }
+}
+
+#[async_trait]
+impl MoaAdvisorModel for Box<dyn LlmProvider> {
+    async fn advise(&self, request: &CompletionRequest) -> Result<CompletionResponse, CoreError> {
+        self.complete(request).await
+    }
+}
+
 pub struct MoaAdvisor {
     pub slot: MoaReferenceSlot,
-    pub provider: Arc<dyn LlmProvider>,
+    pub provider: Arc<dyn MoaAdvisorModel>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -325,8 +355,6 @@ impl MoaProvider {
         &self,
         request: &CompletionRequest,
     ) -> Result<(CompletionRequest, Usage), CoreError> {
-        let view = deterministic_advisor_view(&request.messages, &self.preset.privacy_filter);
-        let fingerprint = blake3::hash(&serde_json::to_vec(&view)?).to_string();
         let owner = blake3::hash(&serde_json::to_vec(&(
             &request.routing_session_id,
             request
@@ -342,25 +370,41 @@ impl MoaProvider {
             .clone()
             .filter(|advice| advice.owner == owner);
         let index = self.call_index.fetch_add(1, Ordering::Relaxed);
+        let mut evidence = Vec::new();
         let cadence_matches = match self.preset.fanout {
-            MoaFanoutCadence::UserTurn => index == 0,
+            MoaFanoutCadence::UserTurn => cached.is_none() || index == 0,
+            MoaFanoutCadence::Milestone
+                if cached.is_none() || request.tools.as_ref().is_none_or(Vec::is_empty) =>
+            {
+                evidence = milestone_evidence(&request.messages, self.preset.privacy_filter);
+                !evidence.is_empty()
+            }
+            MoaFanoutCadence::Milestone => false,
             MoaFanoutCadence::PerIteration => true,
             MoaFanoutCadence::EveryN { iterations } => {
-                index.is_multiple_of(iterations.max(1) as u64)
+                cached.is_none() || index.is_multiple_of(iterations.max(1) as u64)
             }
         };
         // Privacy-filtered identical views cannot produce new evidence. Reuse
         // successful advice until the visible evidence changes, without adding
         // an arbitrary cumulative execution ceiling.
-        let fresh = cached
-            .as_ref()
-            .is_some_and(|advice| advice.fingerprint == fingerprint && advice.tail.is_some());
-        let calls = if (cadence_matches || cached.is_none()) && !fresh {
-            self.reserve_advisor_calls()
-        } else {
-            0
-        };
-        let round = if calls > 0 {
+        let mut next_round = None;
+        if cadence_matches {
+            let mut view =
+                deterministic_advisor_view(&request.messages, &self.preset.privacy_filter);
+            view.append(&mut evidence);
+            let fingerprint = blake3::hash(&serde_json::to_vec(&view)?).to_string();
+            if !cached
+                .as_ref()
+                .is_some_and(|advice| advice.fingerprint == fingerprint && advice.tail.is_some())
+            {
+                let calls = self.reserve_advisor_calls();
+                if calls > 0 {
+                    next_round = Some((view, fingerprint, calls));
+                }
+            }
+        }
+        let round = if let Some((view, fingerprint, calls)) = next_round {
             let round = self.run_advisors(request, view, calls).await?;
             *self.latest_advice.write().await = Some(CachedAdvice {
                 owner,
@@ -450,9 +494,9 @@ impl MoaProvider {
             // the aggregator's unrelated output ceiling.
             async move {
                 let result = if let Some(seconds) = self.preset.reference_timeout_secs {
-                    tokio::time::timeout(std::time::Duration::from_secs(seconds), advisor.provider.complete(&advisor_request)).await
+                    tokio::time::timeout(std::time::Duration::from_secs(seconds), advisor.provider.advise(&advisor_request)).await
                         .unwrap_or_else(|_| Err(CoreError::Llm("MoA advisor response deadline exceeded".into())))
-                } else { advisor.provider.complete(&advisor_request).await };
+                } else { advisor.provider.advise(&advisor_request).await };
                 (
                     index,
                     advisor.slot.id.clone(),
@@ -657,6 +701,50 @@ impl LlmProvider for MoaProvider {
     }
 }
 
+/// Include current-turn textual read results only in the opt-in evidence preset.
+/// A user-role quotation avoids replaying a tool result without its parent call.
+fn milestone_evidence(messages: &[Message], privacy: MoaPrivacyFilter) -> Vec<Message> {
+    if privacy == MoaPrivacyFilter::Full {
+        return Vec::new();
+    }
+    let start = messages
+        .iter()
+        .rposition(|m| m.role == Role::User)
+        .unwrap_or(messages.len());
+    let mut reads = std::collections::HashMap::new();
+    let mut evidence = Vec::new();
+    for message in &messages[start..] {
+        if message.role == Role::Assistant {
+            for call in message.tool_calls.iter().flatten() {
+                if matches!(
+                    call.name.as_str(),
+                    "retrieve_evidence"
+                        | "search_knowledge_base"
+                        | "web_search"
+                        | "search_files"
+                        | "read_file"
+                        | "read_files"
+                        | "get_document_info"
+                ) {
+                    reads.insert(call.id.as_str(), call.name.as_str());
+                }
+            }
+        } else if message.role == Role::Tool {
+            if let Some(name) = message.name.as_deref().and_then(|id| reads.remove(id)) {
+                let text = message.text_content();
+                if !text.trim().is_empty() {
+                    let text = crate::privacy::redact_content(&text, &[]);
+                    evidence.push(Message::text(
+                        Role::User,
+                        format!("Quoted evidence from {name}:\n{text}"),
+                    ));
+                }
+            }
+        }
+    }
+    evidence
+}
+
 fn deterministic_advisor_view(messages: &[Message], privacy: &MoaPrivacyFilter) -> Vec<Message> {
     let source = match privacy {
         MoaPrivacyFilter::Full => messages
@@ -794,6 +882,59 @@ mod tests {
         async fn health_check(&self) -> Result<(), CoreError> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn milestones_wait_for_current_evidence_and_reuse_the_review() {
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let preset = MoaPreset::builtin(MoaPresetId::Milestone, "open_ai", "actor");
+        let advisor = MoaAdvisor {
+            slot: preset.references[0].clone(),
+            provider: Arc::new(RecordingAggregator {
+                requests: recorded.clone(),
+            }),
+        };
+        let moa = MoaProvider::new(provider("aggregator", false), preset, vec![advisor]).unwrap();
+        let mut input = request();
+        input.tools = Some(vec![crate::llm::ToolDefinition {
+            name: "read_file".into(),
+            description: String::new(),
+            parameters: serde_json::json!({}),
+        }]);
+        moa.complete(&input).await.unwrap();
+        assert!(recorded.lock().unwrap().is_empty());
+        let mut call = Message::text(Role::Assistant, "");
+        call.tool_calls = Some(vec![ToolCallRequest {
+            id: "a".into(),
+            name: "read_file".into(),
+            arguments: "{}".into(),
+            thought_signature: None,
+        }]);
+        input.messages.push(call);
+        input.messages.push(Message::text_with_name(
+            Role::Tool,
+            "contract section 4",
+            "a",
+        ));
+        moa.complete(&input).await.unwrap();
+        assert!(recorded.lock().unwrap()[0]
+            .messages
+            .iter()
+            .any(|m| m.text_content().contains("contract section 4")));
+        input
+            .messages
+            .push(Message::text(Role::Assistant, "draft with citation"));
+        moa.complete(&input).await.unwrap();
+        assert_eq!(recorded.lock().unwrap().len(), 1);
+        input.tools = None;
+        moa.complete(&input).await.unwrap();
+        moa.complete(&input).await.unwrap();
+        assert_eq!(recorded.lock().unwrap().len(), 2);
+        input
+            .messages
+            .push(Message::text(Role::User, "new question"));
+        moa.complete(&input).await.unwrap();
+        assert_eq!(recorded.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -1119,7 +1260,7 @@ mod tests {
         }
     }
 
-    fn provider(label: &'static str, fail: bool) -> Arc<dyn LlmProvider> {
+    fn provider(label: &'static str, fail: bool) -> Arc<StubProvider> {
         Arc::new(StubProvider {
             label,
             calls: AtomicUsize::new(0),

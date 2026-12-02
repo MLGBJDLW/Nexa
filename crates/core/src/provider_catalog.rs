@@ -433,6 +433,8 @@ pub(crate) fn alibaba_workspace_region(base_url: &str) -> Option<&'static str> {
         (".cn-beijing.maas.aliyuncs.com", "cn-beijing"),
         (".ap-southeast-1.maas.aliyuncs.com", "ap-southeast-1"),
         (".cn-hongkong.maas.aliyuncs.com", "cn-hongkong"),
+        (".ap-northeast-1.maas.aliyuncs.com", "ap-northeast-1"),
+        (".eu-central-1.maas.aliyuncs.com", "eu-central-1"),
     ]
     .into_iter()
     .find_map(|(suffix, region)| {
@@ -442,6 +444,15 @@ pub(crate) fn alibaba_workspace_region(base_url: &str) -> Option<&'static str> {
             && !matches!(workspace_id, "trial" | "token-plan"))
         .then_some(region)
     })
+}
+
+pub(crate) fn alibaba_model_catalog_region(base_url: &str) -> Option<&'static str> {
+    match base_url {
+        "https://dashscope.aliyuncs.com/compatible-mode/v1" => Some("cn-beijing"),
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" => Some("ap-southeast-1"),
+        "https://dashscope-us.aliyuncs.com/compatible-mode/v1" => Some("us-east-1"),
+        _ => alibaba_workspace_region(base_url),
+    }
 }
 
 pub fn find_provider_preset(
@@ -825,17 +836,19 @@ fn build_descriptor_snapshot(
         .first()
         .map(|model| model.provider_id.as_str())
         .unwrap_or_else(|| provider.trim());
+    let normalized_base = normalize_base_url(base_url);
     let region = builtin
         .as_ref()
         .and_then(|catalog| catalog.endpoints.iter().find(|item| item.id == endpoint_id))
         .map(|endpoint| endpoint.region.as_str())
+        .or_else(|| alibaba_model_catalog_region(&normalized_base))
         .unwrap_or_else(|| {
-            if normalize_base_url(base_url).contains("dashscope-intl")
-                || normalize_base_url(base_url).contains(".ap-southeast-1.maas.aliyuncs.com")
+            if normalized_base.contains("dashscope-intl")
+                || normalized_base.contains(".ap-southeast-1.maas.aliyuncs.com")
             {
                 "ap-southeast-1"
-            } else if normalize_base_url(base_url).contains("dashscope")
-                || normalize_base_url(base_url).contains(".cn-beijing.maas.aliyuncs.com")
+            } else if normalized_base.contains("dashscope")
+                || normalized_base.contains(".cn-beijing.maas.aliyuncs.com")
             {
                 "cn-beijing"
             } else {
@@ -928,6 +941,9 @@ fn infer_lifecycle(model: &ProviderModelPreset) -> ModelLifecycleStatus {
 
 fn infer_regions(base_url: Option<&str>) -> Vec<String> {
     let base_url = normalize_base_url(base_url);
+    if let Some(region) = alibaba_model_catalog_region(&base_url) {
+        return vec![region.into()];
+    }
     let is_z_ai_international = reqwest::Url::parse(&base_url).ok().is_some_and(|url| {
         url.scheme() == "https" && url.host_str().is_some_and(|host| host == "api.z.ai")
     });
@@ -1733,6 +1749,67 @@ mod tests {
     }
 
     #[test]
+    fn glm54_capacity_is_scoped_to_the_exact_gateway() {
+        for (provider, endpoint, id, context, output) in [
+            (
+                "openrouter",
+                "https://openrouter.ai/api/v1",
+                "z-ai/glm-5.4",
+                1_048_576,
+                943_718,
+            ),
+            (
+                "open_ai",
+                "https://ai-gateway.vercel.sh/v1",
+                "zai/glm-5.4",
+                1_048_576,
+                262_144,
+            ),
+            (
+                "open_ai",
+                "https://api.qnaigc.com/v1",
+                "z-ai/glm-5.4",
+                1_000_000,
+                128_000,
+            ),
+            (
+                "zhipu",
+                "https://open.bigmodel.cn/api/paas/v4",
+                "glm-5.4",
+                1_000_000,
+                131_072,
+            ),
+            (
+                "zhipu",
+                "https://api.z.ai/api/paas/v4",
+                "glm-5.4",
+                1_000_000,
+                131_072,
+            ),
+        ] {
+            assert_eq!(
+                resolve_endpoint_model_context_window(provider, Some(endpoint), id, None)
+                    .capacity_tokens,
+                Some(context),
+                "{endpoint}"
+            );
+            assert_eq!(
+                endpoint_model_output_limit(provider, Some(endpoint), id),
+                Some(output),
+                "{endpoint}"
+            );
+        }
+        assert_eq!(
+            endpoint_model_output_limit(
+                "open_ai",
+                Some("https://private.example/v1"),
+                "z-ai/glm-5.4"
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn openrouter_catalog_uses_openrouter_provider_type() {
         let openrouter = find_provider_preset("openrouter", Some("https://openrouter.ai/api/v1"))
             .expect("openrouter preset should match");
@@ -1749,6 +1826,7 @@ mod tests {
         assert!(ids.contains(&"x-ai/grok-4.6"));
         assert!(ids.contains(&"x-ai/grok-4.5"));
         assert!(ids.contains(&"anthropic/claude-sonnet-5"));
+        assert!(ids.contains(&"z-ai/glm-5.4"));
         assert!(ids.contains(&"z-ai/glm-5.3"));
         assert!(ids.contains(&"z-ai/glm-5.3-flash"));
         assert!(ids.contains(&"z-ai/glm-5.2"));
@@ -1888,7 +1966,14 @@ mod tests {
             .expect("the released GLM-5.3 model should be discoverable");
         assert_eq!(glm53.source, Some(ModelCatalogSource::Official));
         assert_eq!(glm53.status, Some(ModelLifecycleStatus::Active));
-        assert_eq!(glm53.recommended, Some(true));
+        assert_eq!(glm53.recommended, Some(false));
+        let flagship = zhipu.models.first().expect("mainland flagship");
+        assert_eq!(flagship.id, "glm-5.4");
+        assert_eq!(flagship.recommended, Some(true));
+        assert_eq!(
+            model_supports_vision_from_catalog(ProviderType::Zhipu, "glm-5.4"),
+            Some(true)
+        );
         let reasoning = glm53
             .capabilities
             .as_ref()
@@ -1928,7 +2013,7 @@ mod tests {
                 .expect("international Z.ai Model API should have a distinct preset");
         assert_eq!(zhipu_international.id, "zhipu-intl");
         assert_ne!(zhipu_international.id, zhipu.id);
-        for model_id in ["glm-5.3", "glm-5.3-flash"] {
+        for model_id in ["glm-5.4", "glm-5.3", "glm-5.3-flash"] {
             let international_model = zhipu_international
                 .models
                 .iter()

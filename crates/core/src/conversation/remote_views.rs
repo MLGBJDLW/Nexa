@@ -1,5 +1,6 @@
 //! Phone projections avoid loading image blobs, tool payloads, and full traces.
 use crate::{db::Database, error::CoreError};
+mod continuation;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 
@@ -116,6 +117,37 @@ impl Database {
     /// never independent phone chats, including direct-ID reads and controls.
     pub fn require_remote_conversation(&self, conversation_id: &str) -> Result<(), CoreError> {
         require_conversation_scope(&self.conn(), conversation_id, true)
+    }
+
+    /// The Fleet pill needs current sibling runs and worker counts, without
+    /// transferring historical tasks, artifacts, or delegated transcripts.
+    pub fn remote_fleet(
+        &self,
+        conversation_id: &str,
+        include_project: bool,
+    ) -> Result<Value, CoreError> {
+        self.require_remote_conversation(conversation_id)?;
+        let conn = self.conn();
+        let mut query = conn.prepare(
+            "SELECT r.id,c.id,r.title,r.status,r.phase,
+                (SELECT COUNT(*) FROM agent_subtask_runs s WHERE s.parent_run_id=r.id
+                    AND s.status IN ('queued','running','cancelling'))
+             FROM agent_task_runs r JOIN conversations c ON c.id=r.conversation_id
+             WHERE c.archived_at IS NULL AND c.parent_conversation_id IS NULL
+             AND (c.id=?1 OR (?2 AND c.project_id=(SELECT project_id FROM conversations WHERE id=?1)))
+             AND r.status IN ('running','queued','cancelling','waiting_approval','awaiting_user_input','paused')
+             ORDER BY r.updated_at DESC,r.id DESC"
+        )?;
+        let runs = query
+            .query_map(params![conversation_id, include_project], |row| {
+                Ok(json!({
+                    "id":row.get::<_,String>(0)?, "conversationId":row.get::<_,String>(1)?,
+                    "title":row.get::<_,String>(2)?, "status":row.get::<_,String>(3)?,
+                    "phase":row.get::<_,String>(4)?, "workers":row.get::<_,i64>(5)?
+                }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(json!(runs))
     }
 
     pub fn remote_conversations(&self, before: Option<&str>) -> Result<Value, CoreError> {
@@ -348,7 +380,13 @@ impl Database {
     }
 
     pub fn remote_latest_run(&self, conversation_id: &str) -> Result<Option<String>, CoreError> {
-        let conn = self.conn();
+        Self::remote_latest_run_on(&self.conn(), conversation_id)
+    }
+
+    pub(crate) fn remote_latest_run_on(
+        conn: &rusqlite::Connection,
+        conversation_id: &str,
+    ) -> Result<Option<String>, CoreError> {
         Ok(conn.query_row("SELECT r.id FROM agent_task_runs r JOIN conversations c ON c.id=r.conversation_id WHERE r.conversation_id=?1 AND c.parent_conversation_id IS NULL ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1",[conversation_id],|row|row.get(0)).optional()?)
     }
 

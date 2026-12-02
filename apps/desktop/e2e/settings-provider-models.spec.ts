@@ -786,6 +786,14 @@ test.beforeEach(async ({ page }) => {
         }
         case "live_connections_cmd":
           return JSON.parse(sessionStorage.getItem("nexa-e2e-voice-connections") ?? "[]");
+        case "save_live_voice_account_cmd": {
+          const models = ["qwen-audio-4.0-realtime-preview", "qwen-audio-3.1-realtime-flash"];
+          const account = { id:"voice-workspace", name:"Workspace voice", model:models[0], duplexOnly:true, voiceConversation:true,
+            nativeProtocols:["qwenAudioLive"], duplexModels:{qwenAudioLive:models}, audioOnlyModels:models, toolModels:models };
+          sessionStorage.setItem("nexa-e2e-voice-endpoint", JSON.stringify({protocol:_args.protocol,baseUrl:_args.baseUrl}));
+          sessionStorage.setItem("nexa-e2e-voice-connections", JSON.stringify([account]));
+          return account;
+        }
         case "live_duplex_preference_cmd":
           if (_args.legacy && !sessionStorage.getItem("nexa-e2e-voice-preference")) {
             sessionStorage.setItem("nexa-e2e-voice-preference", JSON.stringify(_args.legacy));
@@ -2207,14 +2215,14 @@ test("settings starts and cancels the official Copilot CLI browser login", async
   await expect(account.getByTestId("copilot-login-pending")).toHaveCount(0);
 });
 
-test("settings selects the public GLM-5.3 flagship route by default", async ({ page }) => {
+test("settings selects the public GLM flagship route by default", async ({ page }) => {
   await page.goto("/settings");
   await page.getByRole("tab", { name: "AI Providers" }).click();
   await page.getByRole("button", { name: "Add Provider" }).click();
 
   await expect(page.getByRole("button", { name: /GLM Coding Plan/ })).toBeVisible();
   const zhipuCard = page.getByRole("button", { name: /^Zhipu \(GLM\)/ });
-  await expect(zhipuCard).toContainText("GLM-5.3 flagship and GLM-5.3-Flash multimodal Model APIs");
+  await expect(zhipuCard).toContainText("GLM-5.4");
   await zhipuCard.click();
 
   const baseUrlField = page
@@ -2227,13 +2235,17 @@ test("settings selects the public GLM-5.3 flagship route by default", async ({ p
 
   const modelField = page.getByTestId("default-model-field");
   const modelSelect = modelField.locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expectNexaValue(modelSelect, "glm-5.3");
+  await expectNexaValue(modelSelect, "glm-5.4");
   await modelSelect.click();
-  const glm53 = page.locator('[role="option"][data-value="glm-5.3"]');
-  await expect(glm53).toBeVisible();
-  await expect(glm53).not.toContainText("Unavailable for this credential");
-  await expect(glm53).toHaveAttribute("data-disabled", "false");
+  for (const id of ["glm-5.4", "glm-5.3", "glm-5.3-flash"]) {
+    const option = page.getByRole("option").and(page.locator(`[data-value="${id}"]`));
+    await expect(option).toBeVisible();
+    await expect(option).toHaveAttribute("data-disabled", "false");
+  }
   await page.keyboard.press("Escape");
+  await selectControl(modelSelect, "glm-5.3");
+  await selectControl(modelSelect, "glm-5.4");
+  await expectNexaValue(modelSelect, "glm-5.4");
 });
 
 test("settings exposes the complete current Qwen3.8 family through QwenCloud international", async ({ page }) => {
@@ -2306,6 +2318,11 @@ test("settings exposes Alibaba Model Studio and SiliconFlow as router presets", 
     "style",
     /provider-icons\/siliconflow\.svg/,
   );
+  await alibaba.click();
+  const picker = page.getByTestId("default-model-picker");
+  await selectControl(picker, "ZHIPU/GLM-5.3-FlashX");
+  await selectControl(picker, "ZHIPU/GLM-5.4");
+  await expectNexaValue(picker, "ZHIPU/GLM-5.4");
 });
 
 test("settings exposes image generation model config under AI providers", async ({
@@ -2634,6 +2651,29 @@ test("duplex settings save the selected connection and model across reloads and 
   expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("nexa-e2e-voice-preference") ?? "null"))).toEqual({
     connectionId: "qwen", protocol: "qwenRealtime", model: "qwen3.5-omni-plus-realtime",
   });
+});
+
+test("Qwen Audio Live saves its regional workspace and foreground model", async ({ page }) => {
+  await page.goto("/settings?tab=providers&duplex=setup");
+  const panel = page.getByTestId("duplex-settings-panel");
+  await selectControl(panel.getByLabel("Voice provider"), "qwenAudioLive");
+  await panel.getByRole("button", {name:"Dedicated voice key"}).click();
+  await panel.locator('input[type="password"]').fill("fixture-key");
+  const add = panel.getByRole("button", {name:"Add", exact:true});
+  await expect(add).toBeDisabled();
+  await selectControl(panel.getByLabel("Qwen workspace endpoint"), "singapore");
+  await panel.getByLabel("Workspace ID").fill("ws-voice");
+  await add.click();
+  await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem("nexa-e2e-voice-endpoint") ?? "null"))).toEqual({
+    protocol:"qwenAudioLive", baseUrl:"https://ws-voice.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+  });
+  await expect(panel.getByLabel("Live model")).toHaveAttribute("data-value", "qwen-audio-4.0-realtime-preview");
+  await selectControl(panel.getByLabel("Live model"), "qwen-audio-3.1-realtime-flash");
+  await expect(panel.getByText("Audio only", {exact:true})).toBeVisible();
+  await panel.getByRole("button", {name:"Save", exact:true}).click();
+  await page.reload();
+  await expect(panel.getByLabel("Voice provider")).toHaveAttribute("data-value", "qwenAudioLive");
+  await expect(panel.getByLabel("Live model")).toHaveAttribute("data-value", "qwen-audio-3.1-realtime-flash");
 });
 
 test("media settings expose truthful policies and keep microphone controls with voice input", async ({ page }) => {

@@ -20,12 +20,16 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
   let away = true;
   let socket: WebSocketRoute | null = null;
   let pairCount = 0;
+  let workspaceGranted = false;
+  let idleWorktree = false;
   const ticketOrigins: string[] = [];
   let audio = 0;
   let frames = 0;
   let starts = 0;
   const desktopVoice = { connectionId: 'voice-openai', protocol: 'openAiRealtime', model: 'gpt-realtime-2.1' };
   let duplexPreference: typeof desktopVoice | null = desktopVoice;
+  let voiceAccountsAvailable = true;
+  let sessionRoute: {model: string; handler?: 'host' | 'client'} | undefined;
   let stopped = 0;
   let sockets = 0;
   let uncertainStart = false;
@@ -137,7 +141,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       pairCount++;
       result = {
         token: "a".repeat(64),
-        device: { id: "phone-1", name: "Phone" },
+        device: { id: "phone-1", name: "Phone", capabilities: workspaceGranted ? ['portable-workspace-v1'] : [] },
         manifest,
       };
     } else {
@@ -145,6 +149,18 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       const { id, method, params } = request.postDataJSON();
       let value: unknown = null;
       switch (method) {
+        case 'chat.fleet':
+          actions.push({ method, params });
+          value = [{ id:'run-1', conversationId:'chat-1', title:'Prepare board brief', status:'running', phase:'tooling', workers:1 }];
+          break;
+        case 'workspace.exchange':
+          actions.push({ method, params });
+          if (!workspaceGranted) throw new Error('Workspace sharing required');
+          if (params.request.action === 'fleetCandidates') value = idleWorktree ? [] : [{ id:'c1', conversationId:'chat-1', label:'Reviewed draft', mode:'git_worktree', summary:'brief.md | 2 ++', status:'ready', canPreview:true }];
+          if (params.request.action === 'fleetRuns') value = [];
+          if (params.request.action === 'fleetWorktrees') value = idleWorktree ? [{conversationId:'chat-2',title:'Idle design chat'}] : [];
+          if (params.request.action === 'fleetDiff') value = { text:'@@ -1 +1 @@\n+Reviewed copy', truncated:false };
+          break;
         case 'screen.pull':
           value = screenSession ? { sessionId:screenSession, frameId:screenSession, observationId:'current', windowId:12, title:screenSession,
             controlAvailable:true, ...(params?.knownFrameId === screenSession ? {unchanged:true} : {image:{width:1,height:1,mimeType:'image/png',base64:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9ioAAAAASUVORK5CYII='}}) } : {active:false};
@@ -316,12 +332,12 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
           value = duplexPreference;
           break;
         case "live.connections":
-          value = [
+          value = voiceAccountsAvailable ? [
             {
               id: "qwen",
               name: "Qwen",
               model: "qwen-vl",
-              isDefault: true,
+              isDefault: duplexPreference?.connectionId !== 'removed-connection',
               nativeProtocols: ["qwenRealtime"],
               voiceConversation: true,
               vision: "supported",
@@ -330,13 +346,15 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
               id: desktopVoice.connectionId,
               name: 'Computer voice account',
               model: 'text-model',
-              isDefault: false,
+              isDefault: duplexPreference?.connectionId === 'removed-connection',
               nativeProtocols: [desktopVoice.protocol],
               duplexModels: { [desktopVoice.protocol]: [desktopVoice.model] },
+              ...(sessionRoute && { toolModels: desktopVoice.protocol === 'qwenAudioLive' ? [sessionRoute.model] : [], audioOnlyModels: [sessionRoute.model] }),
+              ...(sessionRoute?.handler && { sessionDelegationModels: [sessionRoute.model], sessionDelegationHandler: sessionRoute.handler }),
               voiceConversation: true,
               vision: 'supported',
             }] : []),
-          ];
+          ] : [];
           break;
         case "live.list":
           value = stopped
@@ -457,11 +475,23 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       );
   };
   return {
+    enableFleet: (workspace: boolean, showIdleWorktree = false) => {
+      manifest.capabilities.push('chat-fleet-v1', 'chat-fleet-worktrees-v1', 'portable-workspace-v1');
+      workspaceGranted = workspace;
+      idleWorktree = showIdleWorktree;
+      if (idleWorktree) conversations.push({id:'chat-2',title:'Idle design chat',model:'qwen-vl'});
+    },
     enableDuplex: (defaults: 'saved' | 'removed' | 'unset' | 'legacy' = 'saved') => {
       manifest.capabilities.push('chat-duplex-v1', 'chat-steering-v1');
       if (defaults !== 'legacy') manifest.capabilities.push('chat-duplex-default-v1');
       if (defaults === 'unset') duplexPreference = null;
       else duplexPreference = defaults === 'removed' ? { ...desktopVoice, connectionId: 'removed-connection' } : desktopVoice;
+    },
+    setVoiceAccountsAvailable: (available: boolean) => { voiceAccountsAvailable = available; },
+    selectSessionDelegationModel: (model: string, handler?: 'host' | 'client', protocol = 'openAiRealtime') => {
+      desktopVoice.protocol = protocol;
+      desktopVoice.model = model;
+      sessionRoute = {model, handler};
     },
     restoreDuplexDefault: (notify = false) => {
       duplexPreference = desktopVoice;
@@ -576,6 +606,41 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
     revoke: () => socket?.close({ code: 1008 }),
   };
 }
+for (const sharing of [true, false]) {
+  test('paired Fleet uses the current device workspace grant ' + sharing, async ({page}) => {
+    const app = await fixture(page);
+    app.enableFleet(sharing);
+    await page.goto('/phone.html#pair=123456&server=desktop-1');
+    await selectControl(page.getByLabel('Conversation', {exact:true}), 'chat-1');
+    await page.getByTestId('mobile-fleet-pill').click();
+    const sheet = page.getByRole('dialog', {name:'Live Fleet'});
+    if (sharing) {
+      await expect(sheet).toContainText('Reviewed draft');
+      await sheet.getByRole('button', {name:'Changes'}).click();
+      await expect(sheet).toContainText('+Reviewed copy');
+      await expect(sheet.getByRole('button', {name:'Apply', exact:true})).toHaveCount(0);
+      await expect(sheet).toContainText('owning desktop');
+    } else {
+      await expect(sheet).toContainText('Prepare board brief');
+      expect(app.counts().actions.filter(item => item.method === 'workspace.exchange')).toHaveLength(0);
+    }
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+  });
+}
+
+test('paired Fleet opens the owner of an idle bound worktree', async ({page}) => {
+  const app = await fixture(page);
+  app.enableFleet(true, true);
+  await page.goto('/phone.html#pair=123456&server=desktop-1');
+  const chats = page.getByLabel('Conversation', {exact:true});
+  await selectControl(chats, 'chat-1');
+  await expect(page.getByRole('dialog', {name:'Live Fleet'})).toHaveCount(0);
+  await page.getByTestId('mobile-fleet-pill').click();
+  await page.getByRole('dialog', {name:'Live Fleet'}).getByRole('button', {name:'Idle design chat'}).click();
+  await expect(chats).toHaveValue('chat-2');
+});
+
 test('paired screen follows grant changes and drops control across reconnection', async ({page}) => {
   const app = await fixture(page);
   app.enableScreen();
@@ -1084,10 +1149,45 @@ test("remote Chat and Live choose provider models independently of saved desktop
   await page.getByRole('button', { name:'Stop capture', exact:true }).click();
 });
 
+test.describe('paired phone browser composer', () => {
+  test.use({hasTouch:true});
+  test('tapping the send position starts and ends voice on a narrow screen', async ({page,context}) => {
+    await context.grantPermissions(['microphone']);
+    await page.setViewportSize({width:390,height:740});
+    const app = await fixture(page);
+    app.enableDuplex();
+    await page.goto('/phone.html#pair=123456&server=desktop-1');
+    const slot = page.getByTestId('mobile-composer-primary');
+    const draft = page.getByRole('textbox',{name:'Message',exact:true});
+    const start = slot.getByRole('button',{name:'Start voice chat',exact:true});
+    await expect(start).toBeEnabled();
+    for (const width of [320,390]) {
+      await page.setViewportSize({width,height:740});
+      await start.scrollIntoViewIfNeeded();
+      const before = (await start.boundingBox())!;
+      expect(before.width).toBeGreaterThanOrEqual(44);
+      expect(before.x + before.width).toBeLessThanOrEqual(width);
+      await draft.fill('Follow up');
+      const send = slot.getByRole('button',{name:'Send',exact:true});
+      await expect(send).toBeEnabled();
+      const after = (await send.boundingBox())!;
+      expect([after.x,after.width,after.height]).toEqual([before.x,before.width,before.height]);
+      await draft.fill('');
+    }
+    await start.tap();
+    await expect.poll(() => app.counts().audio).toBeGreaterThan(1);
+    await page.getByRole('button',{name:'Mute microphone',exact:true}).tap();
+    await expect(page.getByRole('button',{name:'Unmute microphone',exact:true})).toHaveAttribute('aria-pressed','true');
+    await slot.getByRole('button',{name:'End voice chat',exact:true}).tap();
+    await expect(slot.getByRole('button',{name:'Start voice chat again',exact:true})).toBeEnabled();
+  });
+});
+
 test("paired chat plays native voice, delegates work and interrupts without ending microphone capture", async ({page, context}) => {
   await context.grantPermissions(['microphone']);
   const app = await fixture(page);
   app.enableDuplex();
+  app.selectSessionDelegationModel('gpt-live-1.1');
   await page.addInitScript(() => {
     localStorage.setItem('nexa.chat.duplex:remote:desktop-1', JSON.stringify({
       connectionId: 'qwen', protocol: 'qwenRealtime', model: 'qwen3.5-omni-flash-realtime',
@@ -1100,7 +1200,7 @@ test("paired chat plays native voice, delegates work and interrupts without endi
   await control.getByRole('button', {name: 'Start voice chat', exact: true}).click();
   await expect.poll(() => app.counts().audio).toBeGreaterThan(1);
   expect(app.counts().actions.find(item => item.method === 'live.start').params.request).toMatchObject({
-    connectionId: 'voice-openai', protocol: 'openAiRealtime', nativeModel: 'gpt-realtime-2.1',
+    connectionId: 'voice-openai', protocol: 'openAiRealtime', nativeModel: 'gpt-live-1.1',
     voiceConversation: true, chatTools: true, conversationId: 'chat-1', images: false, microphone: true,
   });
   const pending = [{id: 'tool-1', prompt: 'Prepare the report'}];
@@ -1142,14 +1242,48 @@ test("paired chat plays native voice, delegates work and interrupts without endi
   await control.getByRole('button', {name: 'End voice chat', exact: true}).click();
   await expect(control.getByText('Voice chat ended', {exact: true})).toBeVisible();
   await expectDraft(draft, 'Unsent notes');
+  app.selectSessionDelegationModel('gpt-live-1', 'host');
+  app.restoreDuplexDefault(true);
+  await expect(control.getByText('gpt-live-1', {exact:true})).toBeVisible();
   await control.getByRole('button', {name: 'Start voice chat again', exact: true}).click();
   await expect.poll(() => app.counts().starts).toBe(2);
+  const hostStart = app.counts().actions.filter(action => action.method === 'live.start').at(-1);
+  expect(hostStart?.params.request).toMatchObject({nativeModel:'gpt-live-1',chatTools:true,agentMode:{executionMode:'normal'}});
+  const launches = app.counts().launches.length;
+  app.liveEvent({type:'delegations',pending:[{id:'host-task',prompt:'Host-owned task'}]});
+  const audioPackets = app.counts().audio;
+  await expect.poll(() => app.counts().audio).toBeGreaterThan(audioPackets + 1);
+  expect(app.counts().launches).toHaveLength(launches);
   await control.getByRole('button', {name: 'End voice chat', exact: true}).click();
+});
+
+test('Qwen Audio Live can delegate an utterance to the phone while native tools are available', async ({ page, context }) => {
+  await context.grantPermissions(['microphone']);
+  const app = await fixture(page);
+  app.selectSessionDelegationModel('qwen-audio-3.1-realtime-flash', 'client', 'qwenAudioLive');
+  app.enableDuplex();
+  await page.goto('/phone.html#pair=123456&server=desktop-1');
+  const control = page.getByTestId('chat-duplex-control');
+  await control.getByRole('button', {name:'Start voice chat',exact:true}).click();
+  await expect.poll(() => app.counts().audio).toBeGreaterThan(1);
+  expect(app.counts().actions.find(action => action.method === 'live.start')?.params.request).toMatchObject({
+    protocol:'qwenAudioLive', nativeModel:'qwen-audio-3.1-realtime-flash', chatTools:true, conversationId:'chat-1',
+  });
+  const pending = [{id:'qwen-task',prompt:'Compare the approved notes'}];
+  app.liveEvent({type:'delegations',pending});
+  app.liveEvent({type:'delegations',pending});
+  await expect.poll(() => app.counts().actions.filter(action => action.method === 'chat.start').map(action => action.params.message)).toEqual(['Compare the approved notes']);
+  app.finishRun('Both notes agree.', true);
+  await expect.poll(() => app.counts().actions.filter(action => action.method === 'live.resolveDelegation').map(action => action.params)).toEqual([
+    {sessionId:'live-1',id:'qwen-task',result:'Both notes agree.'},
+  ]);
+  await control.getByRole('button', {name:'End voice chat',exact:true}).click();
 });
 
 test('paired duplex tells the phone to update an older computer when its cached selection is unavailable', async ({ page }) => {
   const app = await fixture(page);
   app.enableDuplex('legacy');
+  app.setVoiceAccountsAvailable(false);
   await page.addInitScript(() => {
     localStorage.setItem('nexa.chat.duplex:remote:desktop-1', JSON.stringify({
       connectionId: 'removed', protocol: 'openAiRealtime', model: 'gpt-realtime-2.1',
@@ -1163,7 +1297,7 @@ test('paired duplex tells the phone to update an older computer when its cached 
   expect(app.counts().actions.filter(action => action.method === 'live.duplexPreference')).toHaveLength(0);
 });
 
-test('paired duplex explains a removed computer default and retries after Settings is repaired', async ({ page, context }) => {
+test('paired duplex uses the current chat account when the saved voice connection was removed', async ({ page, context }) => {
   await context.grantPermissions(['microphone']);
   const app = await fixture(page);
   app.enableDuplex('removed');
@@ -1172,19 +1306,13 @@ test('paired duplex explains a removed computer default and retries after Settin
   const control = page.getByTestId('chat-duplex-control');
   const start = control.getByRole('button', { name: 'Start voice chat', exact: true });
   await start.click();
-  await expect(control.getByText(/On the paired computer, open Settings → AI Providers → /)).toBeVisible();
-  expect(app.counts().starts).toBe(0);
-  expect(app.counts().audio).toBe(0);
-  expect(await page.evaluate(() => (window as any).__remoteTracks.length)).toBe(0);
-
-  app.restoreDuplexDefault();
-  await control.getByRole('button', { name: 'Retry', exact: true }).click();
-  await expect(control.getByText(/On the paired computer/)).toHaveCount(0);
-  await start.click();
   await expect.poll(() => app.counts().audio).toBeGreaterThan(0);
-  expect(app.counts().actions.find(action => action.method === 'live.start')?.params.request).toMatchObject({
-    connectionId: 'voice-openai', protocol: 'openAiRealtime', nativeModel: 'gpt-realtime-2.1',
+  const request = app.counts().actions.find(action => action.method === 'live.start')?.params.request;
+  expect(request).toMatchObject({
+    connectionId:'qwen', protocol:'qwenRealtime', nativeModel:'qwen3.5-omni-flash-realtime',
   });
+  expect(request).not.toHaveProperty('apiKey');
+  await expect(control.getByText(/On the paired computer/)).toHaveCount(0);
   await control.getByRole('button', { name: 'End voice chat', exact: true }).click();
 });
 
@@ -1209,7 +1337,11 @@ test('paired duplex ignores obsolete phone defaults and updates the next call wh
   app.restoreDuplexDefault(true);
   await expect.poll(reads).toBeGreaterThan(previousReads);
   expect(app.counts().stopped).toBe(0);
+  const shelf = control.getByTestId('composer-live-shelf');
+  await expect(shelf.getByText('qwen3.5-omni-flash-realtime', {exact:true})).toBeVisible();
+  await expect(shelf.getByText('gpt-realtime-2.1', {exact:true})).toHaveCount(0);
   await control.getByRole('button', { name: 'End voice chat', exact: true }).click();
+  await expect(shelf.getByText('gpt-realtime-2.1', {exact:true})).toBeVisible();
   await control.getByRole('button', { name: 'Start voice chat again', exact: true }).click();
   await expect.poll(started).toEqual(['qwen', 'voice-openai']);
   await control.getByRole('button', { name: 'End voice chat', exact: true }).click();
@@ -1409,6 +1541,8 @@ test("revoking the phone releases capture and exposes the pairing recovery actio
       ),
     )
     .toBe(true);
+  await expect(page.getByRole('dialog', { name: 'Live observation' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Start Live', exact: true })).toHaveCount(0);
   await page
     .getByRole("button", { name: "Access revoked", exact: true })
     .click();

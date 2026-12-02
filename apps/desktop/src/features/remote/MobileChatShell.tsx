@@ -1,3 +1,4 @@
+import './mobileDialog.css';
 import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { Menu, SquarePen, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';

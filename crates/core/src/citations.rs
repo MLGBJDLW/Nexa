@@ -10,9 +10,17 @@ pub(crate) fn source_location(card: &crate::models::EvidenceCard) -> String {
 
 /// Extract `[cite:CHUNK_ID]` references from an answer text.
 pub fn extract_citations(text: &str) -> Vec<String> {
+    extract_citations_limited(text, usize::MAX)
+}
+
+pub(crate) fn extract_citations_limited(text: &str, limit: usize) -> Vec<String> {
     let mut citations = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut pos = 0;
-    while let Some(start) = text[pos..].find("[cite:") {
+    while citations.len() < limit {
+        let Some(start) = text[pos..].find("[cite:") else {
+            break;
+        };
         let abs_start = pos + start + 6; // skip "[cite:"
         if abs_start >= text.len() {
             break;
@@ -21,7 +29,7 @@ pub fn extract_citations(text: &str) -> Vec<String> {
             let inner = &text[abs_start..abs_start + end];
             // inner might be "UUID" or "UUID|description"
             let uuid_part = inner.split('|').next().unwrap_or(inner).trim();
-            if !uuid_part.is_empty() && !citations.contains(&uuid_part.to_string()) {
+            if !uuid_part.is_empty() && seen.insert(uuid_part) {
                 citations.push(uuid_part.to_string());
             }
             pos = abs_start + end + 1;

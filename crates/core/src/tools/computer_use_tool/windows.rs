@@ -3210,7 +3210,7 @@ pub(super) fn control_window(
         window_epoch,
         foreground,
     ))?;
-    let _status = super::super::computer_pointer_feedback::StatusGuard::begin(current.id);
+    let mut status = super::super::computer_pointer_feedback::StatusGuard::begin(current.id);
     commit_tracker.result(commit_tracker.ensure_running())?;
     use crate::observed_interaction::RequestedCondition;
     let mut condition = RequestedCondition::NotRequested;
@@ -3234,6 +3234,19 @@ pub(super) fn control_window(
                 resolve_live_element(&current, observed, expected),
             )?;
             commit_tracker.result(commit_tracker.ensure_running())?;
+            // Background automation leaves the physical pointer with the user.
+            // A marker belongs only on a visible element of the observed window.
+            let bounds = &live.snapshot.screen_bounds;
+            let point = (
+                bounds.x.saturating_add((bounds.width / 2) as i32),
+                bounds.y.saturating_add((bounds.height / 2) as i32),
+            );
+            if bounds.width > 0
+                && bounds.height > 0
+                && unsafe { GetAncestor(window_at(point), GA_ROOT) } == hwnd(current.id)
+            {
+                status.show_target(point, true);
+            }
             route = invoke_element(&live.element, &current, commit_tracker)?;
             format!(
                 "Invoked semantic element {element_id} in window {}.",
@@ -3376,6 +3389,7 @@ pub(super) fn control_window(
             if let Some(live) = target.live.as_ref() {
                 commit_tracker.result(ensure_point_matches_live_element(live, target.point))?;
             }
+            status.show_target(target.point, false);
             format!("Moved the cursor inside window {}.", current.id)
         }
         ControlAction::Click if menu_item.is_some() => {
@@ -3428,6 +3442,7 @@ pub(super) fn control_window(
                 ensure_point_targets_window(target.point, &current),
             )?;
             let pixel_receiver = target.live.is_none().then(|| window_at(target.point));
+            status.show_target(target.point, false);
             commit_tracker.result(commit_tracker.mark())?;
             commit_tracker.result(approach_pointer(
                 target.point,
@@ -3574,6 +3589,7 @@ pub(super) fn control_window(
                 args.drag_duration_ms.unwrap_or(400),
                 commit_tracker,
             ))?;
+            status.show_target(to.point, false);
             format!("Dragged inside window {}.", current.id)
         }
         ControlAction::Scroll => {

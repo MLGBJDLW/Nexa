@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { publishFleetCandidates } from './fleet-fixture';
 
 async function enableTaskToolsComposer(page: Page) {
   await page.addInitScript(() => {
@@ -9,6 +10,89 @@ async function enableTaskToolsComposer(page: Page) {
       : invoke(cmd, args);
   });
 }
+
+test('Fleet opens the owning chat’s original backups for an interrupted document', async ({ page }) => {
+  await enableTaskToolsComposer(page);
+  await page.goto('/tasks?view=fleet');
+  await page.evaluate(() => {
+    const native = (window as any).__TAURI_INTERNALS__;
+    const invoke = native.invoke;
+    native.invoke = async (command: string, args: any) => {
+      if (command === 'list_sources' || command === 'get_conversation_sources_cmd') return [];
+      if (command === 'list_worker_candidates_cmd') return [{ id: 'recovery', label: 'Interrupted document', conversationId: 'conv-live', mode: 'artifact_staging', status: 'applying', hasBackup: true }];
+      if (command === 'code_review_cmd') return args.request.action === 'list' ? [] : null;
+      return invoke(command, args);
+    };
+    window.dispatchEvent(new CustomEvent('nexa:workspace-changed'));
+  });
+  await page.getByRole('link', { name: 'Review original file backups' }).click();
+  await expect(page).toHaveURL(/\/chat\/conv-live$/);
+  const panel = page.getByTestId('code-review-panel');
+  await expect(panel.getByRole('listitem')).toContainText('Interrupted document');
+  await expect(panel.getByRole('button', { name: 'Save original file backup…' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+});
+
+test('Live Fleet opens from task history, compares candidates and records each decision in its owning chat', async ({ page }) => {
+  await page.goto('/tasks');
+  const link = page.getByRole('link', { name: 'Live Fleet' });
+  await expect(link).toBeVisible();
+  await publishFleetCandidates(page, 'conv-live');
+  await link.click();
+  const board = page.getByTestId('fleet-board');
+  await expect(board).toContainText('Prepare board brief');
+  await expect(board).toContainText('Older task needs input');
+  const candidates = board.getByTestId('fleet-candidate');
+  await expect(candidates).toHaveCount(2);
+  await expect(candidates.nth(1)).toContainText('Accept these candidates first');
+  await expect(candidates.nth(1)).toContainText('First version');
+  await expect(candidates.nth(1).getByRole('button', {name:'Apply'})).toBeDisabled();
+  await expect(candidates.first().getByRole('link', {name:'Owning conversation'})).toHaveAttribute('href', '/chat/conv-live');
+  await expect(candidates.first()).toContainText('Selected by the judge');
+  await expect(candidates.first()).toContainText('cargo test · passed');
+  await expect(candidates.first()).toContainText('3,180');
+  await expect(candidates.nth(1)).not.toContainText('Tokens');
+  await candidates.first().getByRole('button', { name: 'Changes' }).click();
+  await expect(candidates.first()).toContainText('+Board brief');
+  await expect(candidates.first()).toContainText('Updated executive summary');
+  await expect(candidates.first()).toContainText('chunk-a · Linked evidence found');
+  await expect(candidates.first()).toContainText('chunk-b · No linked evidence found');
+  await candidates.first().getByRole('button', {name:'Original', exact:true}).click();
+  await expect(candidates.first()).toContainText('Prior executive summary');
+  const changes = candidates.first().getByRole('button', { name: 'Changes' });
+  await changes.click();
+  await page.evaluate(() => { (window as any).__fleetEvidenceLinked = false; });
+  await changes.click();
+  await expect(candidates.first()).toContainText('chunk-a · No linked evidence found');
+  await candidates.first().getByRole('button', { name: 'Apply' }).click();
+  await expect(candidates).toHaveCount(1);
+  await expect(candidates.first().getByRole('button', {name:'Apply'})).toBeEnabled();
+  await candidates.first().getByRole('button', { name: 'Discard' }).click();
+  await expect(candidates).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__fleetDecisions)).toEqual([
+    { conversationId: 'conv-live', id: 'candidate-0', accept: true },
+    { conversationId: 'conv-live', id: 'candidate-1', accept: false },
+  ]);
+  await board.getByRole('link', { name: /Prepare board brief/ }).click();
+  await expect(page).toHaveURL(/runId=run-live/);
+});
+
+test('Fleet explains missing, stale and failed required checks and allows discard', async ({page}) => {
+  await page.goto('/tasks?view=fleet');
+  await publishFleetCandidates(page, 'conv-live', true);
+  const cards = page.getByTestId('fleet-board').getByTestId('fleet-candidate');
+  const blocked = cards.nth(1);
+  for (const status of ['tests · Stale', 'lint · Failed', 'build · Missing']) await expect(blocked).toContainText(status);
+  await expect(blocked).toContainText('OOXML · research.docx · Failed');
+  await expect(blocked).toContainText('Required package part is missing: word/document.xml');
+  await expect(blocked.getByRole('button', {name:'Apply'})).toBeDisabled();
+  await expect(blocked.getByRole('button', {name:'Discard'})).toBeEnabled();
+  await cards.first().getByRole('button', {name:'Apply'}).click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first().getByRole('button', {name:'Apply'})).toBeDisabled();
+  await expect(cards.first()).not.toContainText('Accept these candidates first');
+});
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {

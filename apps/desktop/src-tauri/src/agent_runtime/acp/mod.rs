@@ -13,6 +13,8 @@ mod terminals;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod worker;
+pub(crate) use worker::available as worker_sandbox_available;
 mod usage;
 pub(crate) use usage::{read_account_usage, AccountUsageSnapshot};
 
@@ -93,21 +95,52 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
     if request.cancellation.is_cancelled() {
         return Err(CoreError::Cancelled("Stopped by user".into()));
     }
+    let read_only = request.dependencies.tools.is_read_only_worker();
+    let is_worker = request.dependencies.tools.is_worker_workspace() || read_only;
     // ACP plan modes can permit writes and are not Nexa's read-only policy.
-    if request.config.execution_mode == AgentExecutionMode::Plan {
+    if request.config.execution_mode == AgentExecutionMode::Plan && !read_only {
         return Err(error("Nexa Plan mode is unavailable for native ACP agents. Use a direct API agent for a read-only plan."));
     }
     let binding = request
         .external
         .as_mut()
         .ok_or_else(|| error("Select an external-agent profile before starting a turn"))?;
+    if is_worker
+        && request
+            .db
+            .verified_acp_models(provider, &binding.launch)?
+            .is_none()
+    {
+        return Err(error(
+            "The worker profile changed after its connection check",
+        ));
+    }
+    // Only scoped host reads cross this boundary. A native adapter can create
+    // scratch files, but its mounted directory contains none of the originals.
+    let scratch = if read_only {
+        Some(
+            tempfile::Builder::new()
+                .prefix("nexa-acp-reader-")
+                .tempdir()?,
+        )
+    } else {
+        None
+    };
+    let sandbox_workspace = scratch
+        .as_ref()
+        .map(|dir| {
+            nexa_core::workspace::Workspace::validate(&[dir.path().to_string_lossy().into_owned()])
+        })
+        .transpose()?;
     binding.launch = binding.launch.resolve(
         &request.db,
-        request.dependencies.tools.workspace(),
+        sandbox_workspace
+            .as_ref()
+            .or_else(|| request.dependencies.tools.workspace()),
         Some(&request.conversation_id),
     )?;
     let binding = binding.clone();
-    if request.dependencies.tools.workspace().is_none() {
+    if !read_only && request.dependencies.tools.workspace().is_none() {
         request.dependencies.tools =
             request
                 .dependencies
@@ -116,20 +149,28 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
                     roots: vec![binding.launch.working_directory.clone()],
                 }));
     }
-    let mut servers = mcp::selected(&request.db, &binding.launch.mcp_server_ids)?;
+    let mut servers = if is_worker {
+        Vec::new()
+    } else {
+        mcp::selected(&request.db, &binding.launch.mcp_server_ids)?
+    };
     request.cancellation = request.cancellation.child_token();
     let definitions = if request.config.max_iterations == 0 {
         vec![]
     } else {
         request.dependencies.tools.definitions()
     };
-    let bridge = if definitions.is_empty() {
+    let mut bridge = if definitions.is_empty() {
         None
     } else {
         Some(host_tools::Bridge::start(definitions, request.cancellation.clone()).await?)
     };
-    if let Some(bridge) = &bridge {
-        servers.push(bridge.server()?);
+    if let Some(bridge) = &mut bridge {
+        servers.push(if is_worker {
+            bridge.isolated_server().await?
+        } else {
+            bridge.server()?
+        });
     }
     let preset = preset(provider).ok_or_else(|| error("Unknown external agent"))?;
     nexa_core::external_agent::credentials::validate_launch_credentials(&preset, &binding.launch)?;
@@ -171,7 +212,7 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
                     stage(&request.events, "reusing").await?;
                     connection
                 } else {
-                    connect(request, preset, &binding.launch, servers).await?
+                    connect(request, preset, &binding.launch, servers, is_worker).await?
                 };
                 configure_connection(request, &mut connection).await?;
                 Ok(connection)
@@ -191,7 +232,7 @@ pub(crate) async fn run(provider: &str, mut request: AgentRuntimeTurnRequest) ->
     // hidden upstream state. Only a completed, persisted turn is cached.
     // MCP requests carry no turn identity. Do not retain a process holding a
     // completed turn capability: the next turn gets a fresh bridge and session.
-    if bridge.is_none() && db.chat_worktree(&conversation)?.is_none() {
+    if !is_worker && bridge.is_none() && db.chat_worktree(&conversation)?.is_none() {
         if let Ok(history) = history_fingerprint(&db, &conversation, None) {
             connection.history = history;
             pool::put(key, connection);
@@ -205,15 +246,29 @@ async fn connect(
     preset: &nexa_core::external_agent::ExternalAgentPreset,
     launch: &ExternalAgentLaunch,
     servers: &[nexa_core::mcp::McpServer],
+    is_worker: bool,
 ) -> Result<pool::Connected> {
     stage(&request.events, "starting").await?;
     let cache_root = adapter_cache_root(&request.db);
-    let mut wire = Wire::prepare(preset, launch, cache_root.as_deref()).await?;
+    let prepare = || async {
+        if is_worker {
+            let plan = transport::prepare_plan(preset, launch, cache_root.as_deref()).await?;
+            worker::spawn(&plan, launch, cache_root.as_deref())
+        } else {
+            Wire::prepare(preset, launch, cache_root.as_deref()).await
+        }
+    };
+    let mut wire = prepare().await?;
     stage(&request.events, "connecting").await?;
+    let session_cwd = if is_worker {
+        worker::session_cwd(&launch.working_directory)?
+    } else {
+        launch.working_directory.clone()
+    };
     let open = async |wire: &mut Wire| {
         Session::connect_with_mcp(
             wire,
-            &launch.working_directory,
+            &session_cwd,
             servers,
             launch.authentication_method.as_deref(),
         )
@@ -228,7 +283,7 @@ async fn connect(
         })
     {
         drop(wire);
-        wire = Wire::prepare(preset, launch, cache_root.as_deref()).await?;
+        wire = prepare().await?;
         wire.parameterized_models = false;
         session = open(&mut wire).await?;
     }
@@ -772,7 +827,7 @@ async fn drive(
                     pending_services.push(Box::pin(async move {
                         (message["id"].clone(), permission.await)
                     }));
-                } else if client::is_service(method) {
+                } else if client::is_service(method) && wire.allows_host_services() {
                     if message["params"]["sessionId"] != session.id {
                         wire.write(json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32602,"message":"ACP client request belongs to a different session"}})).await?;
                         continue;

@@ -133,6 +133,7 @@ async fn tool_budget_handoff_retains_observed_route_and_is_not_success() {
     let run = settle_subagent_artifact(
         &runtime,
         SubagentSettlementInput {
+            candidate: None,
             verification_source: None,
             worker_id: None,
             call_label: "budget".into(),
@@ -233,6 +234,7 @@ async fn interrupted_worker_handoff_uses_latest_receipts_without_claiming_task_c
     let run = settle_subagent_artifact(
         &runtime,
         SubagentSettlementInput {
+            candidate: None,
             verification_source: None,
             worker_id: None,
             call_label: "partial".into(),
@@ -326,6 +328,15 @@ async fn explicit_worker_shell_request_uses_the_parent_registry_without_a_saved_
         "task": "Run static checks", "role_id": "verifier", "allowed_tools": ["run_shell"],
     }))
     .unwrap();
+    let inherited =
+        prepare_subagent_worker(&runtime, &db, vec![], &args, "shared-shell", None).await;
+    assert!(inherited
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("worker_isolation_required"));
+    let mut args = args;
+    args.route.isolation = nexa_core::workspace::worker::WorkerIsolationMode::GitWorktree;
     let worker = prepare_subagent_worker(&runtime, &db, vec![], &args, "verify-static", None)
         .await
         .expect("explicitly requested parent tools must remain delegable");
@@ -1100,6 +1111,44 @@ fn successful_stage_result(id: &str, result: &str) -> SubagentRunArtifact {
     run.error_message = None;
     run.result = result.into();
     run
+}
+
+#[tokio::test]
+async fn dependency_candidates_come_from_successful_settlement_and_survive_read_only_stages() {
+    let runtime = test_runtime();
+    runtime.register_batch("candidates", 2);
+    let id = uuid::Uuid::new_v4();
+    let claimed_id = uuid::Uuid::new_v4().to_string();
+    let mut first = successful_stage_result("one", &claimed_id);
+    first.candidate = Some(
+        serde_json::from_value(serde_json::json!({
+            "id":id, "label":"one", "mode":"git_worktree", "status":"ready",
+            "summary":"one file", "conversationId":"chat", "source":"project"
+        }))
+        .unwrap(),
+    );
+    runtime.record_batch_result("candidates", 0, first);
+    let gate = |index| BatchDependencyGate {
+        batch_id: "candidates".into(),
+        indices: vec![index],
+    };
+    let results = runtime
+        .wait_for_dependencies(&gate(0), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(results[0].candidate_ids, vec![id]);
+    let handoff = WorkflowStageHandoff {
+        results,
+        ..Default::default()
+    };
+    let mut second = successful_stage_result("two", &claimed_id);
+    second.predecessor_results = handoff.evidence();
+    runtime.record_batch_result("candidates", 1, second);
+    let results = runtime
+        .wait_for_dependencies(&gate(1), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(results[0].candidate_ids, vec![id]);
 }
 
 #[tokio::test]
@@ -3587,6 +3636,7 @@ fn oversized_parent_message_cannot_overrun_worker_handoff_budget() {
 #[test]
 fn test_batch_completion_policy_resolves_quorum_and_deadline() {
     let quorum_args = SpawnSubagentBatchArgs {
+        strategy: BatchStrategy::Parallel,
         tasks: Vec::new(),
         batch_goal: None,
         workflow_template: None,

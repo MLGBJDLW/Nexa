@@ -208,6 +208,9 @@ fn malformed_review_tools_fail_before_dispatch() {
         r#"{"action":"snapshot","path":"secret"}"#,
         r#"{"action":"file","path":"test"}"#,
         r#"{"action":"add_finding","review_id":"x"}"#,
+        r#"{"action":"apply_candidate"}"#,
+        r#"{"action":"apply_candidate","candidate_id":"not-a-uuid"}"#,
+        r#"{"action":"snapshot","candidate_id":"5d6e6218-43fc-4c05-8e18-83254a42de52"}"#,
     ] {
         assert!(registry
             .prepare_invocation_for_scheduling("code_review", "bad", args)

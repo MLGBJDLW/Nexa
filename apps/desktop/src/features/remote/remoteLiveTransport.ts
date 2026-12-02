@@ -4,6 +4,7 @@ import { RemoteClient, RemoteNetworkError } from './remoteClient';
 export function remoteLiveTransport(client: Pick<RemoteClient, 'models' | 'paired' | 'state' | 'rpc' | 'audio' | 'recoverAudio' | 'subscribe' | 'subscribeConnection'>): LiveTransport {
   const readDuplexPreference = () => client.rpc<DuplexSelection | null>('live.duplexPreference');
   return {
+    recentChats: async () => (await client.rpc<{ items: {id:string; title:string}[] }>('chat.list', {before: null})).items,
     preferenceKey: `remote:${client.paired.manifest.serverId}`,
     get duplexPreference() {
       return client.paired.manifest.capabilities?.includes('chat-duplex-default-v1')

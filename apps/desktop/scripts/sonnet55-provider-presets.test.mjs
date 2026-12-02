@@ -105,14 +105,19 @@ test('new OpenRouter chat IDs are exact opt-in entries, not aliases of other mod
     assert.equal(model?.supportsTools, true);
     assert.equal(model?.supportsStructuredOutput, structured);
   }
-  for (const [id, date] of [
-    ['upstage/solar-mini4', '2026-12-03'],
-    ['sao10k/l3.1-euryale-70b', '2026-12-01'],
-    ['sao10k/l3-lunaris-8b', '2026-12-01'],
+  for (const [id, lifecycle, date] of [
+    ['upstage/solar-mini4', 'deprecated', '2026-12-03'],
+    ['sao10k/l3-lunaris-8b', 'active', null],
+    ['moonshotai/kimi-k2-0905', 'deprecated', '2026-12-31'],
+    ['microsoft/phi-4', 'deprecated', '2026-12-31'],
   ]) {
     const model = models.find(row => row.id === id);
-    assert.equal(model?.descriptor.lifecycle, 'deprecated');
+    assert.equal(model?.descriptor.lifecycle, lifecycle);
     assert.equal(model?.descriptor.deprecationDate, date);
+  }
+  for (const id of ['sao10k/l3.1-euryale-70b', 'google/gemini-2.5-flash', 'google/gemini-2.5-pro', 'openai/gpt-5-image-mini']) {
+    assert.equal(models.find(row => row.id === id), undefined);
+    assert.equal(removedProviderModel('openrouter', id)?.deprecationDate, '2026-12-01');
   }
   assert.ok(models.some(row => row.id === 'stepfun/step-5-preview'));
   assert.ok(models.every(row => row.id !== 'liquid/d1.3-ultra'));

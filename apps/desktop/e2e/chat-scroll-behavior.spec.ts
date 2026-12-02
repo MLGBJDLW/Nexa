@@ -441,8 +441,8 @@ test('auto-follows only while the user stays near the bottom', async ({ page }) 
   await page.getByTestId('chat-input-textarea').fill('Send one more update.');
   await page.getByTestId('chat-send').click();
 
-  // The completed answer may be virtualized while the user reads older turns.
-  await expect(page.getByTestId('chat-send')).toBeVisible();
+  // The answer may be virtualized. The empty primary control returns to voice on completion.
+  await expect(page.getByTestId('chat-input-toolbar').getByTestId('composer-voice-action')).toBeVisible();
   await expect.poll(async () => scrollRoot.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeGreaterThan(80);
 
   const scrollToBottom = page.getByTitle('Scroll to bottom');

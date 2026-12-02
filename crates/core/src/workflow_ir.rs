@@ -784,8 +784,7 @@ impl WorkflowIr {
                     "allowed_tools": allowed_tools,
                     "parallel_group": node.parallel_group,
                     "deliverable_style": "structured evidence report",
-                    "return_sections": node.artifact_contract.required_sections,
-                    "max_iterations": 3
+                    "return_sections": node.artifact_contract.required_sections
                 })
             })
             .collect::<Vec<_>>();
@@ -1021,6 +1020,31 @@ impl WorkflowIr {
                 content,
                 source_stable,
             );
+        }
+        if tool_name == "code_review" && !is_error {
+            if let Some(checks) = artifacts
+                .and_then(|a| a.pointer("/codeReview/integrationChecks"))
+                .and_then(serde_json::Value::as_array)
+            {
+                self.project_verification_pending_mutation = false;
+                for check in checks.iter().filter_map(serde_json::Value::as_str) {
+                    let kind = match check {
+                        "tests" => VerificationGateKind::Tests,
+                        "lint" => VerificationGateKind::Lint,
+                        "typecheck" => VerificationGateKind::Typecheck,
+                        "build" => VerificationGateKind::Build,
+                        _ => continue,
+                    };
+                    ensure_required_gate(
+                        &mut self.verification_gates,
+                        check,
+                        kind,
+                        "Run this check against the combined workspace after candidate promotion.",
+                    );
+                    self.completion_contract.require_verification_gates = true;
+                }
+                self.refresh_checkpoint();
+            }
         }
         if tool_name == "run_shell" && source_stable {
             self.record_executed_verification(is_error, artifacts);
@@ -1591,12 +1615,22 @@ impl WorkflowIr {
         is_error: bool,
         artifacts: Option<&serde_json::Value>,
     ) {
-        let Some(execution) = artifacts.and_then(|value| value.get("execution")) else {
-            return;
-        };
-        let Some(program) = execution.get("program").and_then(serde_json::Value::as_str) else {
-            return;
-        };
+        if let Some((gates, passed, detail)) =
+            Self::command_verification_receipt(is_error, artifacts)
+        {
+            for gate in gates {
+                self.record_gate(gate, passed, &detail);
+            }
+        }
+    }
+
+    /// Gate labels and exit state come from the shell's host-owned execution receipt.
+    pub fn command_verification_receipt(
+        is_error: bool,
+        artifacts: Option<&serde_json::Value>,
+    ) -> Option<(Vec<&'static str>, bool, String)> {
+        let execution = artifacts?.get("execution")?;
+        let program = execution.get("program")?.as_str()?;
         let args = execution
             .get("args")
             .and_then(serde_json::Value::as_array)
@@ -1616,7 +1650,7 @@ impl WorkflowIr {
             .trim_end_matches(".cmd")
             .to_ascii_lowercase();
         if program.contains('/') || program.contains('\\') {
-            return;
+            return None;
         }
         let informational_only = args.iter().any(|argument| {
             matches!(
@@ -1630,7 +1664,7 @@ impl WorkflowIr {
             )
         });
         if informational_only {
-            return;
+            return None;
         }
         let first = args.first().map(String::as_str);
         let second = args.get(1).map(String::as_str);
@@ -1705,17 +1739,17 @@ impl WorkflowIr {
             .unwrap_or(false);
         let passed = !is_error && exit_code == Some(0) && !timed_out;
         let command = format!("{} {}", program_name, args.join(" "));
-        for gate_id in gate_ids {
-            self.record_gate(
-                gate_id,
+        (!gate_ids.is_empty()).then(|| {
+            (
+                gate_ids,
                 passed,
                 format!(
                     "Runtime command `{}` exited {:?}.",
                     command.trim(),
                     exit_code
                 ),
-            );
-        }
+            )
+        })
     }
 
     pub fn start_node(&mut self, node_id: &str) -> Result<(), String> {
@@ -5937,6 +5971,25 @@ mod tests {
 
         let mut workflow = compile_workflow_ir(&plan(), &profile(), true).unwrap();
         workflow.configure_project_verification_support(support);
+        workflow.record_gate("tests", true, "worker verification before promotion");
+        let accepted =
+            serde_json::json!({"codeReview":{"status":"accepted","integrationChecks":["tests"]}});
+        let mut mixed_workflow = workflow.clone();
+        mixed_workflow
+            .verification_gates
+            .retain(|g| g.kind != VerificationGateKind::Tests);
+        mixed_workflow.observe_tool_result(
+            "promote",
+            "code_review",
+            false,
+            Some(&accepted),
+            "accepted",
+        );
+        assert!(mixed_workflow
+            .verification_gates
+            .iter()
+            .any(|g| g.kind == VerificationGateKind::Tests && g.required && g.passed.is_none()));
+        workflow.observe_tool_result("promote", "code_review", false, Some(&accepted), "accepted");
         for gate in workflow.verification_gates.iter().filter(|gate| {
             matches!(
                 gate.kind,

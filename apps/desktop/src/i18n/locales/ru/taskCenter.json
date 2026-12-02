@@ -1,4 +1,17 @@
 {
+  "packagePreview": "Встроенный эскиз документа",
+  "prerequisitesFirst": "Сначала примите эти варианты",
+  "unmetChecks": "Обязательные проверки",
+  "gateMissing": "Нет результата",
+  "gateStale": "Результат устарел",
+  "gateFailed": "Сбой",
+  "citationLinked": "Связанное свидетельство найдено",
+  "citationUnavailable": "Связанное свидетельство не найдено",
+  "judgeAlternate": "Альтернативный вариант",
+  "original": "Исходная версия",
+  "candidateVersion": "Вариант",
+  "judgeWinner": "Выбран оценщиком",
+  "desktopDecision": "Принять или отклонить варианты можно на исходном компьютере.",
   "title": "Task Center",
   "subtitle": "Manage agent runs as durable work: cancel active jobs, retry failed work, inspect execution graphs, artifacts, memory, and tool risk.",
   "refresh": "Refresh",
@@ -84,5 +97,14 @@
   "loadDetails": "Выберите этот раздел, чтобы загрузить подробности.",
   "noEvents": "История задачи пока пуста.",
   "noExecutionGraph": "Граф выполнения пока отсутствует.",
-  "noTools": "Данные о доступе к инструментам отсутствуют."
+  "noTools": "Данные о доступе к инструментам отсутствуют.",
+  "fleet": "Флот в реальном времени",
+  "fullBoard": "Вся доска",
+  "candidates": "Кандидаты на проверку",
+  "changes": "Изменения",
+  "applyCandidate": "Применить",
+  "discardCandidate": "Отклонить",
+  "fleetEmpty": "Нет ожидающих задач",
+  "fixChecks": "Подготовить запрос на исправление",
+  "fixChecksPrompt": "Исследуй причины сбоев проверок этого запроса на слияние для указанного коммита и устрани их."
 }

@@ -340,7 +340,7 @@ fn model_profile_context_window(m: &str) -> Option<u32> {
         }
 
         // Zhipu GLM
-        "glm-5.3" | "glm-5.2" | "glm-5.2-fast-preview" => 1_000_000,
+        "glm-5.4" | "glm-5.3" | "glm-5.2" | "glm-5.2-fast-preview" => 1_000_000,
         "glm-5.1" | "glm-5" | "glm-5-turbo" => 200_000,
         "glm-4-long" => 1_000_000,
 
@@ -792,6 +792,7 @@ mod tests {
         assert_eq!(model_context_window("muse-spark-1.3"), 1_048_576);
         assert_eq!(model_context_window("meta/muse-spark-1.3"), 1_048_576);
         // Zhipu GLM
+        assert_eq!(model_context_window("glm-5.4"), 1_000_000);
         assert_eq!(model_context_window("glm-5.3"), 1_000_000);
         assert_eq!(model_context_window("glm-5.2"), 1_000_000);
         assert_eq!(model_context_window("glm-5.1"), 200_000);

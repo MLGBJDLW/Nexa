@@ -16,6 +16,10 @@ use nexa_core::{
 use serde_json::{json, Value};
 use std::sync::{Arc, RwLock};
 
+#[cfg(windows)]
+#[path = "wsl_relay.rs"]
+mod wsl_relay;
+
 #[derive(Clone)]
 struct BridgeState {
     call_namespace: uuid::Uuid,
@@ -33,6 +37,8 @@ enum ActiveTools {
 }
 
 pub(crate) struct Bridge {
+    #[cfg(windows)]
+    wsl: Option<wsl_relay::WslRelay>,
     state: BridgeState,
     url: String,
     stop: CancellationToken,
@@ -86,6 +92,8 @@ impl Bridge {
                 .await;
         });
         Ok(Self {
+            #[cfg(windows)]
+            wsl: None,
             state,
             url,
             stop,
@@ -136,6 +144,38 @@ impl Bridge {
             created_at: String::new(),
             updated_at: String::new(),
         })
+    }
+
+    pub(super) async fn isolated_server(&mut self) -> Result<nexa_core::mcp::McpServer> {
+        // The peer can start only executables inside its sandbox. It can use the
+        // authenticated loopback endpoint directly when its handshake advertises HTTP.
+        #[cfg(windows)]
+        let port = {
+            let relay = wsl_relay::WslRelay::start(self.state.clone()).await?;
+            let port = relay.port;
+            self.wsl = Some(relay);
+            port
+        };
+        #[cfg(not(windows))]
+        let port = url::Url::parse(&self.url)
+            .map_err(error)?
+            .port()
+            .ok_or_else(|| error("Host bridge port unavailable"))?;
+        let mut server = self.server()?;
+        server.transport = "streamable_http".into();
+        server.url = Some(format!("http://127.0.0.1:{port}/mcp"));
+        server.headers_json =
+            Some(json!({"Authorization":format!("Bearer {}",self.state.token)}).to_string());
+        server.command = None;
+        server.args = None;
+        server.env_json = None;
+        if cfg!(windows) || std::path::Path::new("/usr/bin/python3").is_file() {
+            server.command = Some("/usr/bin/python3".into());
+            server.args =
+                Some(json!(["-I", "-u", "-c", include_str!("loopback_stdio.py")]).to_string());
+            server.env_json = Some(json!({"NEXA_MCP_BRIDGE_PORT":port.to_string(),"NEXA_MCP_BRIDGE_TOKEN":self.state.token}).to_string());
+        }
+        Ok(server)
     }
 }
 
@@ -315,6 +355,70 @@ fn proxy_io(
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires WSL, Bubblewrap and Python 3"]
+    async fn wsl_worker_reaches_scoped_host_tools_with_native_mcp_stdio() {
+        use nexa_core::external_agent::{launch::LaunchPlan, ExternalAgentLaunch};
+        let db = nexa_core::db::Database::open_memory().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let source = db
+            .add_source(nexa_core::sources::CreateSourceInput {
+                root_path: root.path().to_string_lossy().into_owned(),
+                include_globs: vec![],
+                exclude_globs: vec![],
+                watch_enabled: false,
+            })
+            .unwrap();
+        let (export, _) = KnowledgeExport::scoped(&db, std::slice::from_ref(&source.id)).unwrap();
+        let mut bridge = Bridge::knowledge(export).await.unwrap();
+        let server = bridge.isolated_server().await.unwrap();
+        let stdio =
+            super::super::mcp::project_worker(std::slice::from_ref(&server), &json!({})).unwrap();
+        let http =
+            super::super::mcp::project_worker(std::slice::from_ref(&server), &json!({"http":true}))
+                .unwrap();
+        assert_eq!(stdio[0]["command"], "/usr/bin/python3");
+        assert!(stdio[0].get("url").is_none());
+        assert_eq!(http[0]["type"], "http");
+        assert!(http[0].get("command").is_none());
+        let mut args = vec!["--exec".into(), server.command.unwrap()];
+        args.extend(serde_json::from_str::<Vec<String>>(&server.args.unwrap()).unwrap());
+        let launch = ExternalAgentLaunch {
+            executable: Some("wsl.exe".into()),
+            args: Some(args.clone()),
+            working_directory: root.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let plan = LaunchPlan {
+            executable: "wsl.exe".into(),
+            args,
+            env: serde_json::from_str(&server.env_json.unwrap()).unwrap(),
+            env_remove: vec![],
+            prepared: true,
+        };
+        let mut peer = super::super::worker::spawn(&plan, &launch, None).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(40), async {
+            let init = peer
+                .request("initialize", json!({"protocolVersion":"2025-11-25"}))
+                .await
+                .unwrap();
+            assert_eq!(init["serverInfo"]["name"], "nexa-knowledge");
+            let tools = peer.request("tools/list", json!({})).await.unwrap();
+            assert!(tools["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "list_sources"));
+            peer.request("tools/call", json!({"name":"list_sources","arguments":{}}))
+                .await
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(result.to_string().contains(&source.id));
+    }
 
     #[tokio::test]
     async fn knowledge_export_exposes_only_selected_sources_over_stdio() {

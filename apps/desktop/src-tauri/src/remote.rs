@@ -579,29 +579,36 @@ fn project_run_event(mut event: Value) -> Value {
     event["payload"] = Value::Object(payload);
     event
 }
+pub(crate) fn desktop_pairing_capabilities() -> Vec<String> {
+    vec![
+        "socket-ticket-v1".into(),
+        MODEL_CONNECTION_SYNC_CAPABILITY.into(),
+        "service-credential-offers-v1".into(),
+        WORKSPACE_CAPABILITY.into(),
+        PHONE_CONTROL_CAPABILITY.into(),
+        SCREEN_VIEW_CAPABILITY.into(),
+        #[cfg(windows)]
+        "screen-control-v1".into(),
+        "chat-schedules-v1".into(),
+        "chat-tasks-v1".into(),
+        "chat-fleet-v1".into(),
+        "chat-fleet-worktrees-v1".into(),
+        "chat-refine-v1".into(),
+        "chat-management-v1".into(),
+        "chat-search-v1".into(),
+        "chat-archive-search-v1".into(),
+        "chat-delete-archived-v1".into(),
+        "chat-steering-v1".into(),
+        "chat-continue-v1".into(),
+        "chat-duplex-v1".into(),
+        "chat-duplex-default-v1".into(),
+    ]
+}
+
 #[async_trait::async_trait]
 impl RemoteHost for DesktopHost {
     fn capabilities(&self) -> Vec<String> {
-        vec![
-            "socket-ticket-v1".into(),
-            MODEL_CONNECTION_SYNC_CAPABILITY.into(),
-            "service-credential-offers-v1".into(),
-            WORKSPACE_CAPABILITY.into(),
-            PHONE_CONTROL_CAPABILITY.into(),
-            SCREEN_VIEW_CAPABILITY.into(),
-            #[cfg(windows)]
-            "screen-control-v1".into(),
-            "chat-schedules-v1".into(),
-            "chat-tasks-v1".into(),
-            "chat-refine-v1".into(),
-            "chat-management-v1".into(),
-            "chat-search-v1".into(),
-            "chat-archive-search-v1".into(),
-            "chat-delete-archived-v1".into(),
-            "chat-steering-v1".into(),
-            "chat-duplex-v1".into(),
-            "chat-duplex-default-v1".into(),
-        ]
+        desktop_pairing_capabilities()
     }
     async fn execute(&self, owner: &str, command: RemoteCommand) -> Result<Value, String> {
         let app = &self.app;
@@ -611,6 +618,12 @@ impl RemoteHost for DesktopHost {
             conversation_id, ..
         }
         | StopTurn { conversation_id }
+        | CanContinue {
+            conversation_id, ..
+        }
+        | ContinueTurn {
+            conversation_id, ..
+        }
         | SteerTurn {
             conversation_id, ..
         } = &command
@@ -768,6 +781,8 @@ impl RemoteHost for DesktopHost {
                 let selection = model_selection.map(serde_json::from_value).transpose().map_err(|error| error.to_string())?;
                 value(commands::refine_chat_draft_cmd(app.state(), connection_id, selection, draft).await?)
             }
+            Fleet { conversation_id } => state.db_executor.read(move |db| db.remote_fleet(&conversation_id, false))
+                .await.map(|r| r.value).map_err(|e| e.to_string()),
             Tasks { before } => state.db_executor.read(move |db| db.remote_tasks(before))
                 .await.map(|result| result.value).map_err(|e| e.to_string()),
             Conversations { before } => state.db_executor
@@ -816,6 +831,17 @@ impl RemoteHost for DesktopHost {
                     "collaborationMode":collaboration_mode.unwrap_or_else(|| "direct".into()),
                     "visionTurnOverride":vision_turn_override
                 })).map_err(|e| e.to_string())?;
+                value(commands::agent_chat_cmd(
+                    app.state(), app.state(), app.state(), app.state(), app.state(), app.state(),
+                    app.clone(), request,
+                ).await?)
+            }
+            CanContinue { conversation_id, run_id } => state.db_executor.read(move |db| {
+                Ok(db.paired_task_continuation(&conversation_id, &run_id, false)?.is_some())
+            }).await.map(|r| json!(r.value)).map_err(|e| e.to_string()),
+            ContinueTurn { conversation_id, run_id } => {
+                let request = state.db_executor.read(move |db| db.paired_task_continuation(&conversation_id, &run_id, true))
+                    .await.map_err(|e| e.to_string())?.value.ok_or("This task no longer has a resumable checkpoint.")?;
                 value(commands::agent_chat_cmd(
                     app.state(), app.state(), app.state(), app.state(), app.state(), app.state(),
                     app.clone(), request,

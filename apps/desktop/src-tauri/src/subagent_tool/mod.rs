@@ -642,6 +642,8 @@ struct BatchSubagentTaskArgs {
 #[derive(Debug, Deserialize)]
 struct SpawnSubagentBatchArgs {
     #[serde(default)]
+    strategy: BatchStrategy,
+    #[serde(default)]
     tasks: Vec<BatchSubagentTaskArgs>,
     #[serde(default)]
     batch_goal: Option<String>,
@@ -659,6 +661,15 @@ struct SpawnSubagentBatchArgs {
     deadline_ms: Option<u64>,
     #[serde(default)]
     cancel_remaining: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum BatchStrategy {
+    #[default]
+    Parallel,
+    Sharded,
+    Arena,
 }
 
 #[derive(Debug, Deserialize)]
@@ -847,6 +858,8 @@ struct SubagentSessionSnapshot {
 #[serde(rename_all = "camelCase")]
 struct SubagentRunArtifact {
     #[serde(skip_serializing_if = "Option::is_none")]
+    candidate: Option<nexa_core::workspace::worker::WorkerCandidate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     runtime_identity: Option<SubagentRuntimeIdentity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recovery_required: Option<nexa_core::error::AgentRecoveryRequirement>,
@@ -929,6 +942,7 @@ fn subtask_input_payload(
         "role": &args.role,
         "modelPolicy": &args.model_policy,
         "requestedRoute": &args.route,
+        "isolation": args.route.isolation,
         "context": &args.context,
         "expectedOutput": &args.expected_output,
         "acceptanceCriteria": &args.acceptance_criteria,
@@ -1224,6 +1238,7 @@ mod preflight;
 mod request;
 mod routing;
 mod stages;
+mod strategies;
 mod tools;
 mod worker;
 

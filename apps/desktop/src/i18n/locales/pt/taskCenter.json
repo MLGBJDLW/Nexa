@@ -1,4 +1,17 @@
 {
+  "packagePreview": "Prévia incorporada ao documento",
+  "prerequisitesFirst": "Aceite primeiro estas propostas",
+  "unmetChecks": "Verificações obrigatórias",
+  "gateMissing": "Ausente",
+  "gateStale": "Desatualizada",
+  "gateFailed": "Falhou",
+  "citationLinked": "Evidência vinculada encontrada",
+  "citationUnavailable": "Nenhuma evidência vinculada encontrada",
+  "judgeAlternate": "Candidato alternativo",
+  "original": "Original",
+  "candidateVersion": "Candidato",
+  "judgeWinner": "Escolhido pelo avaliador",
+  "desktopDecision": "Aplique ou descarte os candidatos no computador de origem.",
   "title": "Task Center",
   "subtitle": "Manage agent runs as durable work: cancel active jobs, retry failed work, inspect execution graphs, artifacts, memory, and tool risk.",
   "refresh": "Refresh",
@@ -84,5 +97,14 @@
   "loadDetails": "Selecione esta seção para carregar os detalhes.",
   "noEvents": "Ainda não há histórico da tarefa.",
   "noExecutionGraph": "Ainda não há grafo de execução.",
-  "noTools": "Não há acessos a ferramentas disponíveis."
+  "noTools": "Não há acessos a ferramentas disponíveis.",
+  "fleet": "Frota ao vivo",
+  "fullBoard": "Quadro completo",
+  "candidates": "Candidatos para revisão",
+  "changes": "Alterações",
+  "applyCandidate": "Aplicar",
+  "discardCandidate": "Descartar",
+  "fleetEmpty": "Nada pendente",
+  "fixChecks": "Redigir instrução de correção",
+  "fixChecksPrompt": "Investigue as verificações com falha desta pull request no commit indicado e corrija a causa."
 }

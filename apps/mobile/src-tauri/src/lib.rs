@@ -4,6 +4,7 @@ mod file_preview;
 mod inbox;
 #[cfg(target_os = "android")]
 mod job_bridge;
+mod live;
 mod local;
 mod overlay;
 mod phone_host;
@@ -306,6 +307,15 @@ async fn mobile_local(
             .map(Value::String)
             .map_err(|e| e.to_string())
         }
+        "fleet" => {
+            let id = string("conversationId")?;
+            state
+                .db_executor
+                .read(move |db| db.remote_fleet(&id, true))
+                .await
+                .map(|result| result.value)
+                .map_err(|e| e.to_string())
+        }
         "tasks" => {
             let today = input["scheduledToday"].as_bool().unwrap_or(false);
             let before =
@@ -424,6 +434,11 @@ async fn mobile_local(
             state.arm_schedule(&app).await;
             Ok(json!(count))
         }
+        "discardEmpty" => state
+            .db
+            .discard_empty_duplex_conversation(live::OWNER, &string("conversationId")?)
+            .map(|removed| json!(removed))
+            .map_err(|error| error.to_string()),
         "create" => {
             let mut saved = connections::get(&app, input["connectionId"].as_str()).await?;
             if !input["modelSelection"].is_null() {
@@ -434,7 +449,13 @@ async fn mobile_local(
                     .apply_to_shared(&mut saved)
                     .map_err(|e| e.to_string())?;
             }
-            state.create(&saved)
+            state.create(
+                &saved,
+                input["forDuplex"]
+                    .as_bool()
+                    .unwrap_or_default()
+                    .then_some(live::OWNER),
+            )
         }
         "start" => {
             state
@@ -1246,6 +1267,7 @@ pub fn run() {
             Ok(())
         })
         .manage(RuntimeSlot)
+        .manage(nexa_core::live_analysis::LiveSessionManager::default())
         .manage(speech::SpeechRuntime::default())
         .manage(Arc::new(remote::RemoteHosts::default()))
         .plugin(platform::plugin())
@@ -1259,6 +1281,8 @@ pub fn run() {
             mobile_sync_connections,
             service_accounts::mobile_service_accounts,
             mobile_local,
+            live::mobile_live,
+            live::mobile_live_audio,
             mobile_permission,
             mobile_scan_pairing,
             mobile_notification_target,

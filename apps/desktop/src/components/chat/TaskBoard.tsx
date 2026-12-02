@@ -13,10 +13,15 @@ import {
   findLatestSubtaskArtifacts,
   type SubtaskRunArtifact,
 } from '../../lib/taskArtifacts';
-import { PlanProgressPanel } from './TaskPanels';
+import { PlanPanel, PlanProgressPanel, SubtaskRow } from './TaskPanels';
 import { useGitWorkspace } from '../../lib/gitWorkspace';
+import { ChatFleet, type ChatFleetContext } from '../../features/fleet/ChatFleet';
+import { GitWorkspaceDetails } from './GitWorkspaceDetails';
+import { ConversationSchedules } from './ConversationSchedules';
+import { useTranslation } from '../../i18n';
 
 interface TaskBoardProps {
+  fleet?: ChatFleetContext;
   schedules?: readonly WorkflowAutomation[];
   onSchedulesRefresh?: () => void;
   conversationId?: string | null;
@@ -32,6 +37,7 @@ interface TaskBoardProps {
 }
 
 export const TaskBoard = memo(function TaskBoard({
+  fleet,
   schedules = [],
   onSchedulesRefresh,
   conversationId,
@@ -45,6 +51,7 @@ export const TaskBoard = memo(function TaskBoard({
   onOpenSubagent,
   subagentStatuses,
 }: TaskBoardProps) {
+  const { t } = useTranslation();
   const git = useGitWorkspace(conversationId, isStreaming, `${sourceRevision}:${messages.length}:${toolCalls.filter(call => call.status !== 'running').length}`);
   const plan = useMemo(
     () => findLatestUpdatePlanArtifact(messages, toolCalls)
@@ -65,27 +72,33 @@ export const TaskBoard = memo(function TaskBoard({
   );
 
   const hasGitContext = git.checkedSources > 0 || git.issues.length > 0 || !!git.error;
-  if (!plan && !goal && subtasks.length === 0 && !hasGitContext && schedules.length === 0) {
-    return null;
-  }
-
-  if (!goal && plan?.routeKind === 'DirectResponse' && subtasks.length === 0 && !hasGitContext && schedules.length === 0) {
-    return null;
-  }
-
-  return (
+  const visiblePlan = plan?.routeKind === 'DirectResponse' ? null : plan;
+  const workers = subtasks.map((task): SubtaskRunArtifact => {
+    const live = subagentStatuses?.[task.rowId || task.lifecycleId || task.id];
+    if (!live) return task;
+    const active = ['queued', 'running', 'cancelling'].includes(live);
+    return { ...task, status: live === 'cancelling' ? 'running' : live === 'orphaned' ? 'failed' : live, runtimeState: active ? 'live' : 'terminal' };
+  });
+  const fallback = (visiblePlan || goal || workers.length > 0 || hasGitContext || schedules.length > 0) ? (
     <div
       data-testid="task-board"
       className="pointer-events-none absolute right-3 top-14 z-20 w-[min(22rem,calc(100%-1.5rem))] md:right-4"
     >
-      <PlanProgressPanel schedules={schedules} onSchedulesRefresh={onSchedulesRefresh} key={conversationId} plan={plan?.routeKind === 'DirectResponse' ? null : plan} goal={goal} subtasks={subtasks.map(task => {
-        const live = subagentStatuses?.[task.rowId || task.lifecycleId || task.id];
-        if (!live) return task;
-        const active = ['queued', 'running', 'cancelling'].includes(live);
-        return { ...task, status: live === 'cancelling' ? 'running' : live === 'orphaned' ? 'failed' : live, runtimeState: active ? 'live' : 'terminal' };
-      })} git={git} conversationId={conversationId} onOpenSubagent={onOpenSubagent} />
+      <PlanProgressPanel schedules={schedules} onSchedulesRefresh={onSchedulesRefresh} key={conversationId} plan={visiblePlan} goal={goal} subtasks={workers} git={git} conversationId={conversationId} onOpenSubagent={onOpenSubagent} />
     </div>
-  );
+  ) : null;
+  if (!fleet || !conversationId) return fallback;
+  return <ChatFleet context={fleet} conversationId={conversationId} fallback={fallback}
+    isolated={workers.some(worker => worker.runtimeState === 'live' && ['git_worktree', 'artifact_staging'].includes(worker.isolation ?? ''))}
+    revision={[taskRun?.updatedAt, messages.length, toolCalls.filter(call => call.status !== 'running').length].join(':')}
+    liveWorkers={workers.filter(worker => worker.runtimeState === 'live' && ['running', 'queued', 'cancelling'].includes(worker.status)).length}>
+    {workers.length > 0 && <section className="space-y-2"><h2 className="text-sm font-semibold">{t('chat.subtasksLabel')}</h2>
+      <ul className="space-y-3">{workers.map(worker => <SubtaskRow key={worker.id} subtask={worker} onOpen={onOpenSubagent}/>)}</ul></section>}
+    {goal && <p className="break-words text-sm font-semibold">{goal.objective}</p>}
+    {visiblePlan && <PlanPanel plan={visiblePlan} compact/>}
+    {schedules.length > 0 && <ConversationSchedules tasks={schedules} onRefresh={onSchedulesRefresh}/>}
+    {hasGitContext && <GitWorkspaceDetails conversationId={conversationId} {...git} onRefresh={git.refresh}/>}
+  </ChatFleet>;
 });
 
 function isUpdatePlanTool(toolName: string | null | undefined) {

@@ -1,4 +1,17 @@
 {
+  "packagePreview": "문서에 포함된 미리보기",
+  "prerequisitesFirst": "먼저 채택할 후보",
+  "unmetChecks": "필수 검사",
+  "gateMissing": "결과 없음",
+  "gateStale": "오래된 결과",
+  "gateFailed": "실패",
+  "citationLinked": "연결된 근거 찾음",
+  "citationUnavailable": "연결된 근거 없음",
+  "judgeAlternate": "대안 후보",
+  "original": "원본",
+  "candidateVersion": "후보 버전",
+  "judgeWinner": "평가자가 선정",
+  "desktopDecision": "후보 적용 또는 폐기는 원래 데스크톱에서 진행하세요.",
   "title": "Task Center",
   "subtitle": "Manage agent runs as durable work: cancel active jobs, retry failed work, inspect execution graphs, artifacts, memory, and tool risk.",
   "refresh": "Refresh",
@@ -84,5 +97,14 @@
   "loadDetails": "이 섹션을 선택하여 세부 정보를 불러오세요.",
   "noEvents": "아직 작업 기록이 없습니다.",
   "noExecutionGraph": "아직 실행 그래프가 없습니다.",
-  "noTools": "사용 가능한 도구 권한 정보가 없습니다."
+  "noTools": "사용 가능한 도구 권한 정보가 없습니다.",
+  "fleet": "실시간 플릿",
+  "fullBoard": "전체 보드",
+  "candidates": "검토할 후보",
+  "changes": "변경 사항",
+  "applyCandidate": "적용",
+  "discardCandidate": "폐기",
+  "fleetEmpty": "대기 중인 항목 없음",
+  "fixChecks": "실패한 검사 수정 지시 작성",
+  "fixChecksPrompt": "기록된 커밋에서 실패한 풀 리퀘스트 검사를 조사하고 원인을 수정하세요."
 }

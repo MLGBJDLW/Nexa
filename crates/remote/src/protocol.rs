@@ -108,6 +108,8 @@ pub enum RemoteCommand {
     },
     #[serde(rename = "chat.tasks")]
     Tasks { before: Option<[String; 3]> },
+    #[serde(rename = "chat.fleet")]
+    Fleet { conversation_id: String },
     #[serde(rename = "chat.list")]
     Conversations { before: Option<String> },
     #[serde(rename = "chat.search")]
@@ -170,6 +172,16 @@ pub enum RemoteCommand {
     },
     #[serde(rename = "chat.stop")]
     StopTurn { conversation_id: String },
+    #[serde(rename = "chat.canContinue")]
+    CanContinue {
+        conversation_id: String,
+        run_id: String,
+    },
+    #[serde(rename = "chat.continue")]
+    ContinueTurn {
+        conversation_id: String,
+        run_id: String,
+    },
     #[serde(rename = "chat.steer")]
     SteerTurn {
         conversation_id: String,

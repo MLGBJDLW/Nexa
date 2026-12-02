@@ -9,6 +9,7 @@ import {
   googleCatalogMethod,
   mistralCatalogCapability,
   normalizeCatalogModel,
+  normalizeGatewayChatCatalog,
   normalizeGoogleCatalog,
   normalizeMistralCatalog,
   siliconFlowCatalogSubtype,
@@ -59,6 +60,10 @@ try {
 
 const publicCatalogPaths = new Map([
   ['text:openrouter', '/models'],
+  ['text:vercel-ai-gateway', '/models'],
+  ['text:qiniu-ai', '/models'],
+  ['text:friendli', '/models'],
+  ['text:zenmux', '/models'],
   ['image:openrouter-images', '/images/models'],
   ['decision:openrouter', '/models?output_modalities=decisions&endpoints=/api/alpha/decisions'],
   ['embedding:openrouter', '/embeddings/models'],
@@ -211,7 +216,8 @@ async function probeEndpoint(endpoint) {
           : { Authorization: `Bearer ${credential}` } : undefined,
     });
     const liveModels = google ? normalizeGoogleCatalog(endpoint, rows)
-      : mistralCapability ? normalizeMistralCatalog(mistralCapability, rows) : rows;
+      : mistralCapability ? normalizeMistralCatalog(mistralCapability, rows)
+        : normalizeGatewayChatCatalog(endpoint.endpointId, rows);
     const comparison = compareCatalogInventory({
       ...endpoint,
       operationSpecific: operationSpecific && endpoint.endpointId !== 'embedding:jina',
@@ -263,6 +269,9 @@ function markdownReport(report) {
     if (probe.reason) lines.push(`Reason: ${probe.reason}`);
     if (probe.credentialEnv) lines.push(`Credential: ${probe.credentialEnv}`);
     if (probe.status === 'ok') {
+      if (probe.dynamicallyDiscoveredCount !== undefined) {
+        lines.push(`Additional chat IDs available through discovery: ${probe.dynamicallyDiscoveredCount}`);
+      }
       lines.push(
         `Discovered: ${probe.discoveredCount}`,
         `New: ${probe.newIds.length ? probe.newIds.join(', ') : 'none'}`,

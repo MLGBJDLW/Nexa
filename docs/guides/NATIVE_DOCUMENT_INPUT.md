@@ -12,19 +12,22 @@ upload or persistent remote file ID is created.
 | --- | --- | --- |
 | Official OpenAI Responses | PDF, DOCX, PPTX | PDF text and page images; Office text only |
 | Official OpenAI Chat Completions | PDF | Text and page images |
+| Mainland and international GLM-5.4 Model API | PDF, DOCX, PPTX | Original document supplied inline in a `file` content block |
 | Official Anthropic Messages | PDF, up to 100 pages | Text and page images |
 | Official Gemini generateContent | PDF, up to 1,000 pages | Text and page images |
-| Private/compatible endpoints, unlisted models, subscription runtimes | Local extraction | Text, including available local visual descriptions |
+| Other compatible endpoints, unlisted models, subscription runtimes | Local extraction | Text, including available local visual descriptions |
 
-These are input semantics, not a claim that a model has inspected or understood
-every page. The attachment's **Automatic file reading** label explains this policy;
-its tooltip distinguishes PDF pages from Office text. It is not a completion receipt.
+The **Automatic file reading** tooltip explains when Nexa sends the original
+attachment and when it extracts the content locally. Models differ in how they
+interpret page images and embedded Office content.
 OpenAI's existing route selection still applies: direct GPT-6 models use Responses;
 the document feature does not silently switch an established model's API or account.
 Copilot, Codex and ACP keep extracted input until their particular runtime/model's
 file protocol is verified. Image support alone is not document support.
 
-Native Office input does **not** include embedded images or charts. Use an explicit
+On GLM-5.4, Nexa supplies the original bytes as `file.file_data` with the filename. The provider documents image blocks separately. Attach rendered pages as images when a comparison depends on visual layout. [Z.AI Chat Completion reference](https://docs.z.ai/api-reference/llm/chat-completion)
+
+OpenAI's native Office input does **not** include embedded images or charts. Use an explicit
 PDF export or rendered-page evidence for visual layout work. XLSX/XLS remain on the
 existing structured extraction and Office tools, which can inspect complete ranges,
 formulas and recalculation instead of relying on a provider's partial spreadsheet view.

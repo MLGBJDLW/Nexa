@@ -379,11 +379,11 @@ pub struct DesktopRunningAgentStopRequest {
 }
 
 pub(crate) struct DesktopApprovalCallbackInput {
-    db: Arc<Database>,
-    task_run_id: String,
-    approval_runtime: DesktopAgentApprovalRuntime,
-    cancellation: CancellationToken,
-    desktop_stop: CancellationToken,
+    pub(crate) db: Arc<Database>,
+    pub(crate) task_run_id: String,
+    pub(crate) approval_runtime: DesktopAgentApprovalRuntime,
+    pub(crate) cancellation: CancellationToken,
+    pub(crate) desktop_stop: CancellationToken,
 }
 
 mod content;

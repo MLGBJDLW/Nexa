@@ -49,6 +49,27 @@ pub(super) fn project(servers: &[McpServer], capabilities: &Value) -> Result<Vec
     }).collect()
 }
 
+/// Only host-created descriptors enter a worker. Each carries its available
+/// private transports; the adapter receives exactly the one it negotiated.
+pub(super) fn project_worker(
+    servers: &[nexa_core::mcp::McpServer],
+    capabilities: &Value,
+) -> Result<Vec<Value>> {
+    if capabilities["http"] == true {
+        return project(servers, capabilities);
+    }
+    let stdio = servers
+        .iter()
+        .filter(|server| server.command.is_some())
+        .cloned()
+        .map(|mut server| {
+            server.transport = "stdio".into();
+            server
+        })
+        .collect::<Vec<_>>();
+    project(&stdio, capabilities)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

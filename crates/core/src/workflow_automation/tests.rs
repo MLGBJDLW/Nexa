@@ -2111,6 +2111,135 @@ fn task_checkpoint_resume_requeues_the_original_turn_and_run_atomically() {
 }
 
 #[test]
+fn paired_continuation_restores_the_current_run_and_never_crosses_owners() {
+    use serde_json::json;
+    let db = Database::open_memory().unwrap();
+    let profile = db.save_agent_config(&serde_json::from_value(json!({
+        "id":"source-account", "name":"Source account", "provider":"open_ai", "model":"gpt-5", "apiKey":"fixture", "isDefault":true
+    })).unwrap()).unwrap();
+    let chat = db
+        .create_remote_routed_conversation("open_ai", &profile.id, &(&profile).into(), None)
+        .unwrap();
+    let message = add_user_message(&db, &chat.id, "Prepare changes");
+    let turn = db
+        .create_conversation_turn(&chat.id, &message.id, None)
+        .unwrap();
+    let run = db
+        .create_agent_task_run(
+            &chat.id,
+            &turn.id,
+            &message.id,
+            "Prepare changes",
+            Some("open_ai"),
+            Some("gpt-5"),
+        )
+        .unwrap();
+    assert!(db
+        .paired_task_continuation(&chat.id, &run.id, false)
+        .unwrap()
+        .is_none());
+    let artifacts = json!({"runtimeSession":{"config":{
+        "conversationId":chat.id,"taskRunId":run.id,"provider":"open_ai","model":"gpt-5", "executionMode":"plan",
+        "metadata":{"agentConfigId":profile.id},"reasoningEffort":"high"
+    }}});
+    db.conn()
+        .execute(
+            "UPDATE agent_task_runs SET artifacts_json=?2 WHERE id=?1",
+            rusqlite::params![run.id, artifacts.to_string()],
+        )
+        .unwrap();
+    let checkpoint = pause_task_run_with_checkpoint(&db, &run.id, "user_pause");
+    let other = db
+        .create_remote_routed_conversation("open_ai", &profile.id, &(&profile).into(), None)
+        .unwrap();
+    assert!(db
+        .paired_task_continuation(&other.id, &run.id, false)
+        .unwrap()
+        .is_none());
+    let request = db
+        .paired_task_continuation(&chat.id, &run.id, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        request.agent_config_id.as_deref(),
+        Some(profile.id.as_str())
+    );
+    assert_eq!(request.execution_mode.as_str(), "plan");
+    assert_eq!(
+        request
+            .model_selection
+            .as_ref()
+            .unwrap()
+            .reasoning_effort
+            .as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        request.resume_checkpoint_id.as_deref(),
+        Some(checkpoint.id.as_str())
+    );
+    assert_eq!(request.message, checkpoint.resume_prompt);
+    let response = unpersisted_user_message(&chat.id, &request.message);
+    let launch = db
+        .resume_agent_turn_from_checkpoint(
+            &response,
+            Some("open_ai"),
+            Some("gpt-5"),
+            &request.idempotency_key,
+            &checkpoint.id,
+        )
+        .unwrap();
+    assert_eq!((&launch.run_id, &launch.turn_id), (&run.id, &turn.id));
+    let retry = db
+        .paired_task_continuation(&chat.id, &run.id, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry.idempotency_key, request.idempotency_key);
+    let replay = db
+        .resume_agent_turn_from_checkpoint(
+            &unpersisted_user_message(&chat.id, &retry.message),
+            None,
+            None,
+            &retry.idempotency_key,
+            &checkpoint.id,
+        )
+        .unwrap();
+    assert!(replay.reused);
+    assert_eq!(replay.user_message_id, launch.user_message_id);
+    assert!(db
+        .paired_task_continuation(&chat.id, &run.id, false)
+        .unwrap()
+        .is_none());
+    // A newer desktop task superseding a phone's preflight is rejected at commit.
+    let newer = add_user_message(&db, &chat.id, "Start a different task");
+    let newer_turn = db
+        .create_conversation_turn(&chat.id, &newer.id, None)
+        .unwrap();
+    db.create_agent_task_run(
+        &chat.id,
+        &newer_turn.id,
+        &newer.id,
+        "New task",
+        Some("open_ai"),
+        Some("gpt-5"),
+    )
+    .unwrap();
+    assert!(db
+        .paired_task_continuation(&chat.id, &run.id, true)
+        .unwrap()
+        .is_none());
+    assert!(db
+        .resume_agent_turn_from_checkpoint(
+            &response,
+            None,
+            None,
+            &request.idempotency_key,
+            &checkpoint.id
+        )
+        .is_err());
+}
+
+#[test]
 fn task_checkpoint_resume_replays_one_message_only_for_the_same_key_and_prompt() {
     let db = Database::open_memory().unwrap();
     let conversation = db

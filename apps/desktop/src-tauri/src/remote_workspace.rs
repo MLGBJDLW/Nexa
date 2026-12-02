@@ -14,6 +14,19 @@ use uuid::Uuid;
     deny_unknown_fields
 )]
 enum Request {
+    FleetCandidates {
+        conversation_id: String,
+    },
+    FleetRuns {
+        conversation_id: String,
+    },
+    FleetWorktrees {
+        conversation_id: String,
+    },
+    FleetDiff {
+        conversation_id: String,
+        id: Uuid,
+    },
     ExportPayload {
         selection: portable::Selection,
     },
@@ -272,11 +285,26 @@ pub async fn execute(app: &AppHandle, owner: &str, request: Value) -> Result<Val
             | Request::Collections
             | Request::Search { .. }
             | Request::ChatScope { .. }
+            | Request::FleetCandidates { .. }
+            | Request::FleetRuns { .. }
+            | Request::FleetWorktrees { .. }
+            | Request::FleetDiff { .. }
             | Request::Assets
     );
     let operation = move |db: &nexa_core::db::Database| {
         use Request::*;
         Ok(match req {
+            FleetCandidates { conversation_id } => {
+                nexa_core::workspace::worker::paired::list(db, &conversation_id)?
+            }
+            FleetRuns { conversation_id } => db.remote_fleet(&conversation_id, true)?,
+            FleetWorktrees { conversation_id } => {
+                nexa_core::workspace::worker::paired::worktrees(db, &conversation_id)?
+            }
+            FleetDiff {
+                conversation_id,
+                id,
+            } => nexa_core::workspace::worker::paired::preview(db, &conversation_id, id)?,
             PreparePack { kind, id } => json!(portable::offer_pack(db, &owner, &kind, &id)?),
             PackPage { id, after } => portable::pack_page(db, &owner, &id, after)?,
             Tree {

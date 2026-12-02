@@ -1,4 +1,17 @@
 {
+  "packagePreview": "文档内嵌预览图",
+  "prerequisitesFirst": "请先采纳这些候选",
+  "unmetChecks": "尚未满足的检查",
+  "gateMissing": "缺少回执",
+  "gateStale": "回执已过期",
+  "gateFailed": "未通过",
+  "citationLinked": "已找到关联证据",
+  "citationUnavailable": "未找到关联证据",
+  "judgeAlternate": "备选方案",
+  "original": "原版",
+  "candidateVersion": "候选版",
+  "judgeWinner": "评审选中",
+  "desktopDecision": "请在所属桌面端采纳或舍弃候选方案。",
   "title": "任务中心",
   "subtitle": "把 agent run 当成可管理任务：取消运行中任务，重试失败工作，并查看执行图、产物、项目记忆和工具风险。",
   "refresh": "刷新",
@@ -84,5 +97,14 @@
   "loadDetails": "点击此区域加载详细信息。",
   "noEvents": "暂无任务历史记录。",
   "noExecutionGraph": "暂无执行图记录。",
-  "noTools": "暂无工具权限信息。"
+  "noTools": "暂无工具权限信息。",
+  "fleet": "实时舰队",
+  "fullBoard": "全屏看板",
+  "candidates": "待审阅候选",
+  "changes": "查看差异",
+  "applyCandidate": "采纳",
+  "discardCandidate": "舍弃",
+  "fleetEmpty": "暂无待处理项",
+  "fixChecks": "起草检查修复指令",
+  "fixChecksPrompt": "请排查此提交上失败的拉取请求检查，并修复其原因。"
 }

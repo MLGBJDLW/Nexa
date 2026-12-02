@@ -48,6 +48,7 @@ const routeSignature = (manifest: RemoteManifest) => JSON.stringify(manifest.end
 
 /** A page stays on its trusted origin while the transport chooses a reachable route. */
 export class RemoteClient {
+  get resumeAvailable() { return this.paired.manifest.capabilities?.includes('chat-continue-v1') ?? false; }
   get archivedDeletionAvailable() { return this.paired.manifest.capabilities?.includes("chat-delete-archived-v1") ?? false; }
   get conversationManagementAvailable() { return this.paired.manifest.capabilities?.includes("chat-management-v1") ?? false; }
   readonly models = cachedModelChoices(id => this.rpc<ModelChoices>('models.list', { connectionId:id }));

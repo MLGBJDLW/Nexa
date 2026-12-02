@@ -54,7 +54,7 @@ const COMMON_COMMANDS: Array<Omit<SlashCommandOption, "id" | "kind" | "sourceLab
   { name: "attach", title: "Attach files", description: "Add files to the current draft.", action: "composer" },
   { name: "commands", title: "Command palette", description: "Search commands, conversations, and documents.", action: "composer" },
   { name: "nexus", title: "Nexus Mode", description: "Toggle Nexus for the next turn, or use /nexus on|off. First use opens the Nexus introduction.", action: "composer" },
-  { name: "moa", title: "Multi-model collaboration", description: "Choose collaboration, or use /moa on|off|fast-review|deep-research|cross-model-code-review|custom.", action: "composer" },
+  { name: "moa", title: "Multi-model collaboration", description: "Choose collaboration, or use /moa on|off|fast-review|milestone|deep-research|cross-model-code-review|custom.", action: "composer" },
   { name: "quality", title: "Quality profile", description: "Choose quality, or use /quality balanced|deep|code-ultra|research-ultra|custom.", action: "composer" },
   { name: "normal", title: "Normal Mode", description: "Leave Plan Mode and allow execution for the next turn.", action: "composer" },
   { name: "voice", title: "Voice input", description: "Start or stop voice dictation in the current draft.", action: "composer" },
@@ -208,7 +208,7 @@ const COMMON_COMMANDS: Array<Omit<SlashCommandOption, "id" | "kind" | "sourceLab
 
 const COMPOSER_ARGUMENTS: Record<string, readonly string[]> = {
   nexus: ['on', 'off'],
-  moa: ['on', 'off', 'fastReview', 'deepResearch', 'crossModelCodeReview', 'custom'],
+  moa: ['on', 'off', 'fastReview', 'milestone', 'deepResearch', 'crossModelCodeReview', 'custom'],
   quality: ['balanced', 'deep', 'codeUltra', 'researchUltra', 'custom'],
 };
 

@@ -72,7 +72,49 @@ pub struct ChatWorktree {
     pub detail: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectWorktreeBinding {
+    pub conversation_id: String,
+    pub title: String,
+    pub branch: String,
+}
+
 impl Database {
+    pub fn project_worktree_bindings(
+        &self,
+        project: &str,
+    ) -> Result<Vec<ProjectWorktreeBinding>, CoreError> {
+        let rows = {
+            let connection = self.conn();
+            let mut stmt = connection.prepare_cached(
+                "SELECT c.id, c.title, json_extract(w.record_json,'$.branch')
+                 FROM conversations c JOIN chat_worktrees w ON w.conversation_id=c.id
+                 WHERE c.project_id=?1 AND c.archived_at IS NULL AND c.parent_conversation_id IS NULL
+                   AND json_extract(w.record_json,'$.projectId')=c.project_id
+                   AND json_extract(w.record_json,'$.status')='ready'
+                 ORDER BY c.updated_at DESC,c.id"
+            )?;
+            let rows = stmt
+                .query_map([project], |row| {
+                    Ok(ProjectWorktreeBinding {
+                        conversation_id: row.get(0)?,
+                        title: row.get(1)?,
+                        branch: row.get(2)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        Ok(rows
+            .into_iter()
+            .filter(|row| {
+                self.chat_worktree_workspace(&row.conversation_id)
+                    .is_ok_and(|workspace| workspace.is_some())
+            })
+            .collect())
+    }
+
     pub fn chat_worktree(&self, conversation: &str) -> Result<Option<ChatWorktree>, CoreError> {
         let value: Option<String> = self
             .conn()
@@ -225,6 +267,15 @@ pub(crate) async fn git(
     args: &[&str],
     index: Option<&Path>,
 ) -> Result<Vec<u8>, CoreError> {
+    git_output(cwd, args, index, None).await
+}
+
+pub(crate) async fn git_output(
+    cwd: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+    file: Option<std::fs::File>,
+) -> Result<Vec<u8>, CoreError> {
     let mut command = Command::new("git");
     command
         .current_dir(cwd)
@@ -251,7 +302,7 @@ pub(crate) async fn git(
         .env("GIT_COMMITTER_NAME", "Nexa worktree snapshot")
         .env("GIT_COMMITTER_EMAIL", "nexa@localhost")
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
+        .stdout(file.map_or_else(std::process::Stdio::piped, std::process::Stdio::from))
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     if let Some(index) = index {
@@ -259,31 +310,44 @@ pub(crate) async fn git(
     }
     #[cfg(windows)]
     command.creation_flags(0x08000000);
-    let mut child = command.spawn()?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| invalid("Git stdout unavailable"))?
-        .take(32 * 1024 * 1024 + 1);
-    let mut stderr = child
+    let mut child = command.spawn().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound && cwd.is_dir() {
+            invalid("Git was not found. Install Git on the desktop host to prepare or apply workspace changes.")
+        } else {
+            CoreError::from(error)
+        }
+    })?;
+    let stdout = child.stdout.take();
+    let stderr = child
         .stderr
         .take()
-        .ok_or_else(|| invalid("Git stderr unavailable"))?
-        .take(65537);
-    let result = tokio::time::timeout(Duration::from_secs(120), async {
-        let mut output = Vec::new();
-        let mut errors = Vec::new();
-        let (out, err, status) = tokio::join!(
-            stdout.read_to_end(&mut output),
-            stderr.read_to_end(&mut errors),
-            child.wait()
-        );
-        out?;
-        err?;
-        if output.len() > 32 * 1024 * 1024 || errors.len() > 65536 {
+        .ok_or_else(|| invalid("Git stderr unavailable"))?;
+    async fn bounded_output(
+        stream: impl tokio::io::AsyncRead + Unpin,
+        limit: usize,
+    ) -> Result<Vec<u8>, CoreError> {
+        let mut bytes = Vec::new();
+        stream
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        if bytes.len() > limit {
             return Err(invalid("Git output exceeds the worktree operation limit"));
         }
-        if !status?.success() {
+        Ok(bytes)
+    }
+    let result = tokio::time::timeout(Duration::from_secs(120), async {
+        let (output, errors, status) = tokio::try_join!(
+            async {
+                match stdout {
+                    Some(pipe) => bounded_output(pipe, 32 * 1024 * 1024).await,
+                    None => Ok(Vec::new()),
+                }
+            },
+            bounded_output(stderr, 65536),
+            async { Ok::<_, CoreError>(child.wait().await?) },
+        )?;
+        if !status.success() {
             return Err(invalid(format!(
                 "Git operation failed: {}",
                 String::from_utf8_lossy(&errors)
@@ -469,7 +533,7 @@ fn finish(
     }
 }
 
-async fn snapshot_tree(root: &Path, index: &Path) -> Result<String, CoreError> {
+pub(crate) async fn snapshot_tree(root: &Path, index: &Path) -> Result<String, CoreError> {
     git(root, &["read-tree", "HEAD"], Some(index)).await?;
     git(root, &["add", "--all", "--", "."], Some(index)).await?;
     String::from_utf8(git(root, &["write-tree"], Some(index)).await?)

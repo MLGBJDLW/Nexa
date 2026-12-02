@@ -663,6 +663,19 @@ pub(super) fn build_evidence_handoff(
     chunk_ids: Option<&[String]>,
     source_scope: Option<&[String]>,
 ) -> Result<Vec<EvidenceHandoffItem>, CoreError> {
+    let outside_scope = || {
+        subagent_preflight_failure(
+            SubagentPreflightStage::Policy,
+            "evidence_outside_source_scope",
+            false,
+            "A requested evidence chunk is outside the worker's authorized source scope.",
+        )
+    };
+    if chunk_ids.is_some_and(|ids| !ids.is_empty())
+        && source_scope.is_some_and(|scope| scope.is_empty())
+    {
+        return Err(outside_scope());
+    }
     chunk_ids
         .unwrap_or(&[])
         .iter()
@@ -671,12 +684,7 @@ pub(super) fn build_evidence_handoff(
             if source_scope
                 .is_some_and(|scope| !scope.iter().any(|id| id == &card.source_id.to_string()))
             {
-                return Err(subagent_preflight_failure(
-                    SubagentPreflightStage::Policy,
-                    "evidence_outside_source_scope",
-                    false,
-                    "A requested evidence chunk is outside the worker's authorized source scope.",
-                ));
+                return Err(outside_scope());
             }
             Ok(EvidenceHandoffItem {
                 chunk_id: card.chunk_id.to_string(),

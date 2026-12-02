@@ -181,7 +181,7 @@ function VerificationRow({ check }: { check: VerificationCheckArtifact }) {
   );
 }
 
-function SubtaskRow({ subtask, onOpen }: { subtask: SubtaskRunArtifact; onOpen?: (subtask: SubtaskRunArtifact) => void }) {
+export function SubtaskRow({ subtask, onOpen }: { subtask: SubtaskRunArtifact; onOpen?: (subtask: SubtaskRunArtifact) => void }) {
   const { t } = useTranslation();
   let icon = <Circle className="h-3 w-3 text-text-tertiary" />;
   let tone = 'text-text-secondary';

@@ -59,6 +59,7 @@ pub enum ReasoningEffortField {
 pub enum ReasoningBudgetField {
     None,
     ThinkingBudget,
+    ReasoningBudget,
     NestedReasoning,
 }
 
@@ -539,6 +540,88 @@ pub fn resolve_reasoning_profile(
     }
 
     let model = model.trim().to_ascii_lowercase();
+    if matches!(provider, ProviderType::OpenAi | ProviderType::Custom) {
+        let hosted = match (key.endpoint_id.as_str(), model.as_str()) {
+            ("qiniu-ai", "z-ai/glm-5.4") => Some("qiniu-glm54-chat-v1"),
+            ("baseten", "zai-org/glm-5.4") => Some("baseten-glm54-chat-v1"),
+            ("verda", "glm-5-4") => Some("verda-glm54-chat-v1"),
+            ("friendli", "zai-org/glm-5.4") => Some("friendli-glm54-chat-v1"),
+            ("zenmux", "z-ai/glm-5.4") => Some("zenmux-glm54-chat-v1"),
+            (
+                "tencent-tokenhub-cn"
+                | "tencent-tokenhub-cn-sg"
+                | "tencent-tokenhub-intl"
+                | "tencent-token-plan-cn"
+                | "tencent-token-plan-intl",
+                "glm-5.4",
+            ) => Some("tencent-glm54-chat-v1"),
+            ("ark-coding-plan" | "ark-agent-plan", "glm-5.4") => Some("ark-plan-glm54-chat-v1"),
+            _ => None,
+        };
+        if let Some(id) = hosted {
+            // Each endpoint retains its own route identity, including subscription plans.
+            // Ordinary Chat tools remain usable without guessed provider-specific fields.
+            let mut value = profile(
+                key,
+                id,
+                ThinkingModeControl::ProviderDefault,
+                ReasoningEffortField::None,
+                ReasoningEffortMapping::Exact,
+                (&[], None),
+                ReasoningBudgetField::None,
+            );
+            match id {
+                "baseten-glm54-chat-v1" => {
+                    value.mode_control = ThinkingModeControl::AlwaysOn;
+                    value.effort_field = ReasoningEffortField::TopLevel;
+                    value.accepted_efforts = vec![
+                        ReasoningEffort::Low,
+                        ReasoningEffort::High,
+                        ReasoningEffort::Max,
+                    ];
+                    value.default_effort = Some(ReasoningEffort::High);
+                }
+                "verda-glm54-chat-v1" => {
+                    value.mode_control = ThinkingModeControl::AlwaysOn;
+                    value.preserve_reasoning_history = true;
+                    value.replay_policy = ReasoningReplayPolicy::RequiredOnToolCall;
+                }
+                "friendli-glm54-chat-v1" => {
+                    value.budget_field = ReasoningBudgetField::ReasoningBudget;
+                    value.max_budget_tokens = Some(1_048_576);
+                    value.preserve_reasoning_history = true;
+                }
+                "tencent-glm54-chat-v1" | "zenmux-glm54-chat-v1" => {
+                    value.preserve_reasoning_history = true
+                }
+                _ => {}
+            }
+            return value;
+        }
+    }
+    if matches!(provider, ProviderType::OpenAi | ProviderType::Custom)
+        && key.endpoint_id == "vercel-ai-gateway"
+        && model == "zai/glm-5.4"
+    {
+        let mut value = profile(
+            key,
+            "vercel-glm54-reasoning-v1",
+            ThinkingModeControl::AlwaysOn,
+            ReasoningEffortField::NestedReasoning,
+            ReasoningEffortMapping::Exact,
+            (
+                &[
+                    ReasoningEffort::Low,
+                    ReasoningEffort::High,
+                    ReasoningEffort::Max,
+                ],
+                Some(ReasoningEffort::Max),
+            ),
+            ReasoningBudgetField::None,
+        );
+        value.preserve_reasoning_history = true;
+        return value;
+    }
     if (provider == ProviderType::OpenAi && is_openai_public_endpoint(provider, base_url))
         || (provider == ProviderType::AzureOpenAi && is_azure_openai_endpoint(provider, base_url))
     {
@@ -1236,13 +1319,17 @@ pub fn resolve_reasoning_profile(
         }
         if !matches!(
             model.as_str(),
-            "glm-5.3" | "glm-5.3-flash" | "glm-5.3-flashx" | "glm-5.3-flashx-legal"
+            "glm-5.4" | "glm-5.3" | "glm-5.3-flash" | "glm-5.3-flashx" | "glm-5.3-flashx-legal"
         ) {
             return ReasoningProfile::unsupported(key);
         }
         let mut value = profile(
             key,
-            "zhipu-glm53-model-api-v1",
+            if model == "glm-5.4" {
+                "zhipu-glm54-model-api-v1"
+            } else {
+                "zhipu-glm53-model-api-v1"
+            },
             ThinkingModeControl::AlwaysOnThinkingType,
             ReasoningEffortField::TopLevel,
             ReasoningEffortMapping::Exact,
@@ -1257,7 +1344,7 @@ pub fn resolve_reasoning_profile(
             ReasoningBudgetField::None,
         );
         value.preserve_reasoning_history = true;
-        value.omit_temperature_when_reasoning = true;
+        value.omit_temperature_when_reasoning = model != "glm-5.4";
         return value;
     }
 
@@ -1485,12 +1572,16 @@ pub fn resolve_reasoning_profile(
             return value;
         }
 
-        if (model == "zhipu/glm-5.3" && beijing_payg) || (model == "glm-5.3" && qwen_payg) {
+        if (matches!(model.as_str(), "zhipu/glm-5.3" | "zhipu/glm-5.4") && beijing_payg)
+            || (model == "glm-5.3" && qwen_payg)
+        {
             let hosted = model == "glm-5.3";
             let mut value = profile(
                 key,
                 if hosted {
                     "alibaba-hosted-glm53-v1"
+                } else if model == "zhipu/glm-5.4" {
+                    "alibaba-zhipu-glm54-v1"
                 } else {
                     "alibaba-zhipu-glm53-v1"
                 },
@@ -1512,7 +1603,7 @@ pub fn resolve_reasoning_profile(
                 ReasoningBudgetField::None,
             );
             value.preserve_reasoning_history = true;
-            value.omit_temperature_when_reasoning = true;
+            value.omit_temperature_when_reasoning = model != "zhipu/glm-5.4";
             return value;
         }
 
