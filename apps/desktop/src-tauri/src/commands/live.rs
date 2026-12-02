@@ -197,17 +197,17 @@ impl DesktopLiveTools {
             return Err("The spoken task is empty".into());
         }
         let id = self.conversation.clone();
-        let chat = self
+        let (connection, selection) = self
             .app
             .state::<AppState>()
             .db_executor
-            .read(move |db| db.get_conversation(&id))
+            .read(move |db| db.live_delegation_route(&id))
             .await
             .map_err(|e| e.to_string())?
             .value;
         let request = serde_json::from_value(serde_json::json!({
-            "conversationId":self.conversation,"message":goal,"agentConfigId":chat.agent_config_id,
-            "modelSelection":chat.agent_config_id.as_ref().and(chat.model_selection),
+            "conversationId":self.conversation,"message":goal,"agentConfigId":connection,
+            "modelSelection":selection,
             "idempotencyKey":format!("live-{}-{}", self.session_key, blake3::hash(call_id.as_bytes()).to_hex()),
             "executionMode":self.mode.execution_mode,"powerMode":self.mode.power_mode,"collaborationMode":self.mode.collaboration_mode
         })).map_err(|e| e.to_string())?;

@@ -1382,6 +1382,53 @@ async fn slow_observer_consumes_latest_frame_and_speech_without_a_backlog() {
 }
 
 #[test]
+fn legacy_subscription_voice_tasks_bind_the_full_chat_route() {
+    use crate::{conversation::CreateConversationInput, db::Database};
+    let db = Database::open_memory().unwrap();
+    let save = |id: &str, provider: &str, model: &str, default: bool| {
+        let input = serde_json::from_value(json!({
+            "id": id, "name": id, "provider": provider, "apiKey": "",
+            "model": model, "isDefault": default
+        }))
+        .unwrap();
+        db.save_agent_config(&input).unwrap()
+    };
+    save("other", "open_ai", "other-model", true);
+    for (provider, model) in [
+        ("openai_codex", "codex-model"),
+        ("github_copilot", "copilot-model"),
+    ] {
+        let profile = save(provider, provider, model, false);
+        let chat = db
+            .create_conversation(&CreateConversationInput {
+                provider: provider.into(),
+                model: model.into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        assert!(chat.agent_config_id.is_none());
+        let (connection, selected) = db.live_delegation_route(&chat.id).unwrap();
+        assert_eq!(connection, profile.id);
+        assert_eq!(selected.model, model);
+        db.conn()
+            .execute(
+                "UPDATE conversations SET model_selection_json=?2 WHERE id=?1",
+                rusqlite::params![
+                    chat.id,
+                    json!({"model":model,"reasoningEffort":"high"}).to_string()
+                ],
+            )
+            .unwrap();
+        let (connection, selected) = db.live_delegation_route(&chat.id).unwrap();
+        assert_eq!(connection, profile.id);
+        assert_eq!(selected.reasoning_effort.as_deref(), Some("high"));
+    }
+}
+
+#[test]
 fn duplex_transcript_survives_disconnect_and_repeated_stop_in_the_bound_chat() {
     use crate::{conversation::CreateConversationInput, db::Database};
     use rusqlite::params;

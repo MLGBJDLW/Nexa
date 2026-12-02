@@ -42,6 +42,17 @@ impl LiveSessionManager {
 }
 
 impl Database {
+    pub fn live_delegation_route(
+        &self,
+        id: &str,
+    ) -> Result<(String, crate::conversation::TurnModelSelection), CoreError> {
+        let chat = self.get_conversation(id)?;
+        let resolved = self.resolve_conversation_agent_config(&chat, None)?;
+        let selection = chat.model_selection.unwrap_or_else(|| (&resolved).into());
+        selection.apply(&resolved)?;
+        Ok((resolved.id, selection))
+    }
+
     pub fn save_live_record(&self, owner: &str, record: &LiveRecord) -> Result<(), CoreError> {
         if !record.snapshot.phase.is_terminal() {
             return Err(CoreError::InvalidInput("Stop Live before saving".into()));
