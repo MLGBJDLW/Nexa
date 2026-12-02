@@ -241,6 +241,43 @@ export function normalizeGoogleCatalog(endpoint, rows) {
     }));
 }
 
+/** Both gateways discover the rest of the chat picker from their live catalog. */
+export function normalizeGatewayChatCatalog(endpointId, rows) {
+  if (endpointId === 'text:vercel-ai-gateway') {
+    return rows.filter(row => row.type === 'language').map(row => ({
+      ...row,
+      context_length: row.context_window,
+      top_provider: { max_completion_tokens: row.max_tokens },
+      input_modalities: row.modalities?.input,
+      output_modalities: row.modalities?.output,
+      reasoning: { supported_efforts: row.reasoning_options?.find(option => option.type === 'effort')?.values },
+    }));
+  }
+  if (endpointId === 'text:qiniu-ai') {
+    return rows.filter(row => row.service_status === 'available').map(row => ({
+      ...row,
+      top_provider: { max_completion_tokens: row.max_tokens },
+    }));
+  }
+  if (endpointId === 'text:friendli') {
+    return rows.filter(row => row.mode === 'chat').map(row => ({
+      ...row,
+      top_provider: { max_completion_tokens: row.max_completion_tokens },
+      capabilities: {
+        toolCalling: row.functionality?.tool_call,
+        structuredOutput: row.functionality?.structured_output,
+      },
+    }));
+  }
+  if (endpointId === 'text:zenmux') {
+    return rows.filter(row => row.output_modalities?.includes('text')).map(row => ({
+      ...row,
+      top_provider: { max_completion_tokens: row.max_tokens },
+    }));
+  }
+  return rows;
+}
+
 /** New IDs are review candidates, not automatic support or retirement claims. */
 export function compareCatalogInventory(endpoint, rows) {
   const surface = endpoint.endpointId.split(':')[0];
@@ -295,6 +332,10 @@ export function compareCatalogInventory(endpoint, rows) {
   const known = new Set(endpoint.models.flatMap(model => [model.id, model.discoveryId, ...(model.aliases ?? [])])
     .filter(Boolean).map(id => id.toLowerCase()));
   comparison.newIds = comparison.newIds.filter(id => !known.has(id.toLowerCase()));
+  if (['text:vercel-ai-gateway', 'text:qiniu-ai', 'text:friendli', 'text:zenmux'].includes(endpoint.endpointId)) {
+    comparison.dynamicallyDiscoveredCount = comparison.newIds.length;
+    comparison.newIds = [];
+  }
   return comparison;
 }
 
