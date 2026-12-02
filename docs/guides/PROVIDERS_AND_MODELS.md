@@ -15,8 +15,9 @@ the Model Studio console, add the Beijing connection, then select
 `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` and
 also supports the existing Beijing DashScope endpoint. This service offers
 multi-image input, streaming tool calls and low, high or max reasoning effort.
+Its context window is 1,048,576 tokens, with up to 131,072 output tokens.
 It also lists `ZHIPU/GLM-5.3-FlashX` and `ZHIPU/GLM-5.3-Flash`.
-[Beijing Zhipu activation and API guide](https://help.aliyun.com/zh/model-studio/glm-zhipu)
+[Beijing Zhipu activation and API guide](https://help.aliyun.com/zh/model-studio/glm-zhipu) · [Beijing model limits](https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu)
 
 For a gateway account, select `z-ai/glm-5.4` on **OpenRouter**, **Qiniu AI** or
 **ZenMux**, or `zai/glm-5.4` on **Vercel AI Gateway**. **Baseten** and

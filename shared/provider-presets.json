@@ -35690,13 +35690,60 @@
         }
       },
       {
+        "id": "ZHIPU/GLM-5.4",
+        "name": "GLM-5.4 (Zhipu Direct)",
+        "tagKey": "providers.tagLatest",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "product_ready",
+        "recommended": false,
+        "regions": [
+          "cn-beijing"
+        ],
+        "lastVerifiedAt": "2026-12-02",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
+        "capabilities": {
+          "vision": true,
+          "promptCache": true,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "max",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
         "id": "ZHIPU/GLM-5.3-FlashX",
         "name": "GLM 5.3 FlashX",
         "source": "official",
         "status": "active",
+        "access": "account_enablement",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-09-30",
+        "regions": [
+          "cn-beijing"
+        ],
+        "lastVerifiedAt": "2026-12-02",
         "contextTokens": 1048576,
         "maxOutputTokens": 131072,
         "inputModalities": [
@@ -36065,7 +36112,6 @@
       {
         "id": "ZHIPU/GLM-5.3",
         "name": "Zhipu Direct: GLM-5.3",
-        "tagKey": "providers.tagLatest",
         "source": "official",
         "status": "active",
         "access": "account_enablement",

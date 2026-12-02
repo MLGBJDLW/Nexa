@@ -2318,6 +2318,11 @@ test("settings exposes Alibaba Model Studio and SiliconFlow as router presets", 
     "style",
     /provider-icons\/siliconflow\.svg/,
   );
+  await alibaba.click();
+  const picker = page.getByTestId("default-model-picker");
+  await selectControl(picker, "ZHIPU/GLM-5.3-FlashX");
+  await selectControl(picker, "ZHIPU/GLM-5.4");
+  await expectNexaValue(picker, "ZHIPU/GLM-5.4");
 });
 
 test("settings exposes image generation model config under AI providers", async ({
