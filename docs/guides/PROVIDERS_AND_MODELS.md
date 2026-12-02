@@ -2,6 +2,17 @@
 
 [Documentation](../README.md) / [Category overview](README.md)
 
+To use GLM-5.4, add a connection in **Settings → AI Providers** on desktop or
+**Model connections** on Android. Choose **Zhipu (GLM)** for mainland China or
+**Z.ai (International)** for the international Model API, enter a key from that
+region and select `glm-5.4`. Both direct connections accept images and inline
+PDF, DOCX and PPTX documents. Existing GLM-5.3 selections remain available.
+[Z.AI migration guide](https://docs.z.ai/guides/overview/migrate-to-glm-new)
+
+For a gateway account, select `z-ai/glm-5.4` on **OpenRouter** or **Qiniu AI**,
+or `zai/glm-5.4` on **Vercel AI Gateway**. Each gateway sets its own output
+limit. [Gateway limits and model IDs](../development/MODEL_CATALOG_EVIDENCE_2026_12_02.md#glm-54-public-api-rollout)
+
 The catalog keeps provider-specific lifecycle and capability evidence. The latest
 update adds Vertex AI and Bedrock connections, Jev 1.14 and the reviewed
 OpenRouter Decisions models, Meta Muse Image generation and raster Recraft
