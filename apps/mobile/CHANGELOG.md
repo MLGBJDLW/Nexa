@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.6.6](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.5...nexa-mobile-v0.6.6) (2026-12-02)
+
+### Highlights
+
+- Start a two-way voice call from the empty send button in local or paired chat. Typing or attaching a file restores Send. The phone can reuse an eligible saved API connection automatically. Local credentials stay on Android and paired credentials stay on the computer.
+- Sent messages now fit their text. Copy and edit sit beside a short message and retain full-size touch targets on narrow screens.
+- Start a Live session in local Android chat, choose the camera and save a summary in the conversation. Paired chats can follow approved tools and background tasks on the connected desktop.
+- Use Qwen Audio 3.1 Live with a workspace-specific Model Studio connection in Beijing or Singapore. Mute pauses microphone transmission while the call stays connected. Hanging up releases the Android audio tracks.
+- Open Fleet to see shared task status. Disconnecting or revoking the pairing closes the active computer workspace and releases its media capture.
+- Select GLM-5.4 from regional API and plan presets, including Beijing Alibaba Model Studio, Zhipu, Z.AI, Tencent TokenHub and Volcengine Ark. The phone saves each connection's model ID and billing endpoint.
+- Refresh an Alibaba Model Studio workspace connection on the phone to see its regional catalog and account-specific model IDs.
+
+
+### Features
+
+* **agent:** add Fleet workspaces, realtime tools and visible computer control ([#636](https://github.com/MLGBJDLW/Nexa/issues/636)) ([28163e8](https://github.com/MLGBJDLW/Nexa/commit/28163e88c0077d84b5a2f5fadb9d68cd332c3b01))
+
 ## [0.6.5](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.4...nexa-mobile-v0.6.5) (2026-12-02)
 
 ### Fixes
