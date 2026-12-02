@@ -92,9 +92,18 @@ fn apply_bubblewrap_sandbox(
     delegated: bool,
 ) -> Result<(), CoreError> {
     let host_root = host_path_for_bubblewrap(canonical_worktree_root)?;
-    let sandbox_cwd = sandbox_path(relative_cwd);
+    // DrvFS exposes NTFS junctions as absolute /mnt/<drive>/... links.
+    // Preserve the path of this private checkout. Bubblewrap creates empty
+    // ancestors for the mount and never binds its parent or siblings.
+    let sandbox_root = if cfg!(windows) && delegated {
+        host_root.as_str()
+    } else {
+        BUBBLEWRAP_WORKSPACE
+    };
+    let sandbox_cwd = sandbox_path(sandbox_root, relative_cwd);
     let sandbox_program = rewrite_path_into_sandbox(
         &request.program,
+        sandbox_root,
         requested_worktree_root,
         canonical_worktree_root,
     )?;
@@ -104,6 +113,7 @@ fn apply_bubblewrap_sandbox(
         .map(|argument| {
             rewrite_argument_into_sandbox(
                 argument,
+                sandbox_root,
                 requested_worktree_root,
                 canonical_worktree_root,
             )
@@ -138,8 +148,8 @@ fn apply_bubblewrap_sandbox(
         "--tmpfs".to_string(),
         "/tmp".to_string(),
         "--bind".to_string(),
-        host_root,
-        BUBBLEWRAP_WORKSPACE.to_string(),
+        host_root.to_owned(),
+        sandbox_root.to_string(),
         "--chdir".to_string(),
         sandbox_cwd,
         "--setenv".to_string(),
@@ -205,7 +215,7 @@ fn windows_path_to_wsl(path: &Path) -> Result<String, CoreError> {
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
-fn sandbox_path(relative: &Path) -> String {
+fn sandbox_path(sandbox_root: &str, relative: &Path) -> String {
     let suffix = relative
         .components()
         .filter_map(|component| match component {
@@ -215,15 +225,16 @@ fn sandbox_path(relative: &Path) -> String {
         .collect::<Vec<_>>()
         .join("/");
     if suffix.is_empty() {
-        BUBBLEWRAP_WORKSPACE.to_string()
+        sandbox_root.to_string()
     } else {
-        format!("{BUBBLEWRAP_WORKSPACE}/{suffix}")
+        format!("{sandbox_root}/{suffix}")
     }
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 fn rewrite_path_into_sandbox(
     value: &str,
+    sandbox_root: &str,
     requested_worktree_root: &Path,
     canonical_worktree_root: &Path,
 ) -> Result<String, CoreError> {
@@ -239,21 +250,31 @@ fn rewrite_path_into_sandbox(
                 "Code Ultra rejected absolute process path '{value}' outside the isolated worktree."
             ))
         })?;
-    Ok(sandbox_path(relative))
+    Ok(sandbox_path(sandbox_root, relative))
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 fn rewrite_argument_into_sandbox(
     argument: &str,
+    sandbox_root: &str,
     requested_worktree_root: &Path,
     canonical_worktree_root: &Path,
 ) -> Result<String, CoreError> {
     if let Some((flag, value)) = argument.split_once('=') {
-        let rewritten =
-            rewrite_path_into_sandbox(value, requested_worktree_root, canonical_worktree_root)?;
+        let rewritten = rewrite_path_into_sandbox(
+            value,
+            sandbox_root,
+            requested_worktree_root,
+            canonical_worktree_root,
+        )?;
         return Ok(format!("{flag}={rewritten}"));
     }
-    rewrite_path_into_sandbox(argument, requested_worktree_root, canonical_worktree_root)
+    rewrite_path_into_sandbox(
+        argument,
+        sandbox_root,
+        requested_worktree_root,
+        canonical_worktree_root,
+    )
 }
 
 #[cfg(target_os = "macos")]
