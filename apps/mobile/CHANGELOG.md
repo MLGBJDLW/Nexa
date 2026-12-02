@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.5](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.4...nexa-mobile-v0.6.5) (2026-12-02)
+
+
+### Bug Fixes
+
+* **mobile:** align paired voice instructions with one-tap calls ([#634](https://github.com/MLGBJDLW/Nexa/issues/634)) ([ca26fb6](https://github.com/MLGBJDLW/Nexa/commit/ca26fb6a1a4a8ae6e572dbff1ea9277c5962f047))
+
 ## [0.6.4](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.3...nexa-mobile-v0.6.4) (2026-12-01)
 
 ### Improvements
