@@ -1,5 +1,6 @@
 //! Phone projections avoid loading image blobs, tool payloads, and full traces.
 use crate::{db::Database, error::CoreError};
+mod continuation;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 
@@ -379,7 +380,13 @@ impl Database {
     }
 
     pub fn remote_latest_run(&self, conversation_id: &str) -> Result<Option<String>, CoreError> {
-        let conn = self.conn();
+        Self::remote_latest_run_on(&self.conn(), conversation_id)
+    }
+
+    pub(crate) fn remote_latest_run_on(
+        conn: &rusqlite::Connection,
+        conversation_id: &str,
+    ) -> Result<Option<String>, CoreError> {
         Ok(conn.query_row("SELECT r.id FROM agent_task_runs r JOIN conversations c ON c.id=r.conversation_id WHERE r.conversation_id=?1 AND c.parent_conversation_id IS NULL ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1",[conversation_id],|row|row.get(0)).optional()?)
     }
 

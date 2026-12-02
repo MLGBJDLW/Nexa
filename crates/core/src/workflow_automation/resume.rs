@@ -81,6 +81,15 @@ impl Database {
                 "Task resume checkpoint belongs to a different conversation".to_string(),
             ));
         }
+        // A phone may continue only the current conversational task. Revalidate
+        // the server-issued key's scope atomically with the checkpoint write.
+        if idempotency_key == Self::paired_checkpoint_key(&checkpoint_id)
+            && Self::remote_latest_run_on(&tx, &conversation_id)?.as_deref() != Some(&run_id)
+        {
+            return Err(CoreError::InvalidInput(
+                "This checkpoint no longer belongs to the current paired chat task".into(),
+            ));
+        }
         if message.content != resume_prompt {
             return Err(CoreError::InvalidInput(
                 "Checkpoint response must exactly match the durable resume prompt".to_string(),
@@ -400,7 +409,7 @@ impl Database {
             "SELECT id, run_id, reason, status, phase, state_json, resume_prompt, created_at
              FROM task_resume_checkpoints
              WHERE run_id = ?1
-             ORDER BY datetime(created_at) DESC, id DESC
+             ORDER BY datetime(created_at) DESC, rowid DESC
              LIMIT 1",
             rusqlite::params![run_id],
             task_resume_checkpoint_from_row,
@@ -418,7 +427,7 @@ impl Database {
             "SELECT id, run_id, reason, status, phase, state_json, resume_prompt, created_at
              FROM task_resume_checkpoints
              WHERE run_id = ?1
-             ORDER BY datetime(created_at) DESC, id DESC",
+             ORDER BY datetime(created_at) DESC, rowid DESC",
         )?;
         let rows = stmt.query_map(rusqlite::params![run_id], task_resume_checkpoint_from_row)?;
         let mut out = Vec::new();
