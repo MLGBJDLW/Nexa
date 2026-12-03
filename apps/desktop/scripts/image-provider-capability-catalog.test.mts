@@ -169,3 +169,17 @@ test('OpenRouter retirement tombstones survive missing and stale discovery witho
     assert.deepEqual(merged.models.filter(row => row.descriptor.lifecycle !== 'removed').map(row => row.id), controls);
   }
 });
+
+test('GPT Image 1 unavailable on OpenRouter remains a tombstone even with a stale listing', () => {
+  const items = JSON.parse(readFileSync(new URL('../../../shared/image-provider-presets.json', import.meta.url), 'utf8'));
+  const catalogs = extractImageProviderPresets({ providerCatalogs: [{ id: 'imageProviders', items }] } as unknown as CapabilityPackageView, []);
+  const id = 'openai/gpt-image-1';
+  const router = catalogs.find(preset => preset.id === 'openrouter-images')!;
+  const runtime = { ...router, models: router.models.filter(row => row.id !== id) };
+  const merged = mergeOpenRouterImageDiscovery(runtime, [{ id, name: 'Stale GPT Image 1', status: 'active', recommended: true }], catalogs);
+  const matches = merged.models.filter(row => row.id === id);
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].descriptor.lifecycle, 'removed');
+  assert.equal(matches[0].descriptor.replacementModelId, null);
+  assert.equal(matches[0].recommended, false);
+});

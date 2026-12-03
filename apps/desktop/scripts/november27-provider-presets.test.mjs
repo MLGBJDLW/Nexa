@@ -61,7 +61,7 @@ test('verified OpenRouter reasoning does not invent effort levels or change neig
   assert.equal(ernie?.capabilities?.reasoning?.defaultEffort, 'high');
   assert.equal(ernie?.capabilities?.reasoning?.defaultEnabled, true);
   assert(ernie?.supportedParameters.includes('reasoning_effort'));
-  assert.equal(find('inclusionai/ling-3.2-flash:free')?.lastVerifiedAt, '2026-11-14');
+  assert.equal(find('inclusionai/ling-3.2-flash:free')?.status, 'removed');
 });
 
 test('the paid Nemotron Safety retirement preserves the saved route without substituting its free sibling', () => {
