@@ -72,6 +72,8 @@ struct OaiRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     enable_thinking: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    chat_template_args: Option<OaiChatTemplateArgs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     thinking_budget: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_budget: Option<u32>,
@@ -100,6 +102,11 @@ struct OaiRequest {
 #[derive(Serialize)]
 struct OaiStreamOptions {
     include_usage: bool,
+}
+
+#[derive(Serialize)]
+struct OaiChatTemplateArgs {
+    enable_thinking: bool,
 }
 
 #[derive(Serialize)]
@@ -1059,6 +1066,29 @@ fn build_request_body_with_config(
                 &ReasoningEffort::None
             }
         })
+    } else if matches!(
+        reasoning_profile.id.as_str(),
+        "baseten-catalog-chat-v1" | "verda-catalog-chat-v1"
+    ) && effort_can_encode_disabled
+    {
+        match (requested_reasoning_mode, request.reasoning_effort.as_ref()) {
+            (Some(false), _) => Some(&ReasoningEffort::None),
+            (Some(true), None) if request.reasoning_enabled == Some(true) => {
+                // An opt-in model with a default of "none" needs a nonzero wire effort.
+                reasoning_profile
+                    .default_effort
+                    .as_ref()
+                    .filter(|value| **value != ReasoningEffort::None)
+                    .or_else(|| {
+                        reasoning_profile
+                            .accepted_efforts
+                            .contains(&ReasoningEffort::High)
+                            .then_some(&ReasoningEffort::High)
+                    })
+            }
+            (Some(true), effort) => effort.or(reasoning_profile.default_effort.as_ref()),
+            (_, effort) => effort,
+        }
     } else if reasoning_profile.id == "alibaba-qwen3.8-omni-chat-v1"
         && requested_reasoning_mode == Some(false)
     {
@@ -1114,7 +1144,7 @@ fn build_request_body_with_config(
         })
         .and_then(|row| row.supported_parameters.as_ref())
         .is_some_and(|params| !params.iter().any(|field| field == "parallel_tool_calls"));
-    let gateway_glm54 = matches!(
+    let gateway_omits_parallel_tools = matches!(
         reasoning_profile.id.as_str(),
         "vercel-glm54-reasoning-v1"
             | "qiniu-glm54-chat-v1"
@@ -1122,13 +1152,16 @@ fn build_request_body_with_config(
             | "verda-glm54-chat-v1"
             | "tencent-glm54-chat-v1"
             | "ark-plan-glm54-chat-v1"
+            | "verda-catalog-chat-v1"
+            | "tencent-catalog-chat-v1"
+            | "ark-plan-catalog-chat-v1"
     ) || (openrouter_glm
         && request.model.trim().eq_ignore_ascii_case("z-ai/glm-5.4"))
         || openrouter_glm_alias_no_parallel;
     let ling31_contract = reasoning_profile.id == "alibaba-ling31-flash-v1";
     let supports_parallel_tool_calls = !native_glm_contract
         && !openrouter_glm53_contract
-        && !gateway_glm54
+        && !gateway_omits_parallel_tools
         && !ling31_contract
         && reasoning_profile.id != "alibaba-moonshot-kimi-k31-pro-v1"
         && reasoning_profile.id != "alibaba-minimax-m31-flash-v1";
@@ -1272,6 +1305,13 @@ fn build_request_body_with_config(
         )
         .then_some(requested_reasoning_mode)
         .flatten(),
+        chat_template_args: (reasoning_profile.mode_control
+            == ThinkingModeControl::ChatTemplateEnableThinking)
+            .then(|| {
+                requested_reasoning_mode
+                    .map(|enable_thinking| OaiChatTemplateArgs { enable_thinking })
+            })
+            .flatten(),
         thinking_budget: (reasoning_profile.budget_field == ReasoningBudgetField::ThinkingBudget)
             .then_some(wire_budget)
             .flatten(),
@@ -9080,6 +9120,85 @@ data: [DONE]
                 false,
             );
             assert_eq!(turn.authorizes_tool_dispatch(), authorized, "{url}");
+        }
+    }
+
+    #[test]
+    fn hosted_catalog_routes_use_each_models_wire_contract() {
+        use super::super::reasoning_profile::ReasoningReplayPolicy;
+        let baseten = "https://inference.baseten.co/v1";
+        let verda = "https://inference.verda.com/v1";
+        let tencent = "https://tokenhub.tencentmaas.com/v1";
+        let ark = "https://ark.cn-beijing.volces.com/api/plan/v3";
+        let body = |endpoint: &str, request: &CompletionRequest| {
+            let config = endpoint_config(ProviderType::OpenAi, endpoint);
+            serde_json::to_value(build_request_body_with_config(request, true, Some(&config)))
+                .unwrap()
+        };
+        let replay_policy = |endpoint: &str, model: &str| {
+            resolve_model_contract(
+                ProviderType::OpenAi,
+                Some(endpoint),
+                ReasoningApiStyle::OpenAiChatCompletions,
+                model,
+            )
+            .reasoning
+            .replay_policy
+        };
+        let mut previous = Message::text(Role::Assistant, "Answer");
+        previous.reasoning_content = Some("Earlier reasoning".into());
+        let mut request = endpoint_reasoning_request("reflection/Beam-1.0");
+        request.messages.push(previous);
+        assert_eq!(
+            replay_policy(baseten, &request.model),
+            ReasoningReplayPolicy::RequiredAlways
+        );
+        assert_eq!(
+            body(baseten, &request)["messages"][1]["reasoning_content"],
+            "Earlier reasoning"
+        );
+
+        request.model = "kimi-k3-1-pro".into();
+        assert_eq!(
+            replay_policy(verda, &request.model),
+            ReasoningReplayPolicy::RequiredOnToolCall
+        );
+        assert_eq!(body(verda, &request)["reasoning_effort"], "max");
+        request.reasoning_enabled = Some(false);
+        request.reasoning_effort = Some(ReasoningEffort::High);
+        assert_eq!(body(verda, &request)["reasoning_effort"], "none");
+        request.model = "deepseek-4-1-flash-1017".into();
+        request.reasoning_enabled = Some(true);
+        request.reasoning_effort = None;
+        assert_eq!(body(verda, &request)["reasoning_effort"], "high");
+        request.model = "zai-org/GLM-5.2".into();
+        assert_eq!(
+            body(baseten, &request)["chat_template_args"]["enable_thinking"],
+            true
+        );
+        assert!(body(verda, &request).get("chat_template_args").is_none());
+
+        for (endpoint, model) in [
+            ("https://tokenhub.tencentmaas.com/plan/v3", "glm-5-3"),
+            (ark, "glm-latest"),
+        ] {
+            assert!(
+                replay_policy(endpoint, model).authorizes_tool_call(false),
+                "{endpoint} {model}"
+            );
+        }
+        for (endpoint, model) in [
+            (tencent, "glm-5-3"),
+            (tencent, "minimax-m2.7"),
+            (tencent, "hy-mt3-pro"),
+            (verda, "unknown-model"),
+            (verda, "kimi-k3-1-pro:unlisted"),
+            ("https://inference.verda.com/v1/custom", "kimi-k3-1-pro"),
+        ] {
+            assert_eq!(
+                replay_policy(endpoint, model),
+                ReasoningReplayPolicy::Unknown
+            );
         }
     }
 
