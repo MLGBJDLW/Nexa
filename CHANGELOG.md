@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.22.8](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.7...nexa-monorepo-v0.22.8) (2026-12-03)
+
+
+### Features
+
+* **catalog:** expand provider model coverage and large ACP sessions ([#643](https://github.com/MLGBJDLW/Nexa/issues/643)) ([1ca93c7](https://github.com/MLGBJDLW/Nexa/commit/1ca93c7a2bdb1fc2f2e2f3a7730490d1dd496b56))
+* **workspace:** restore agent controls and manage recordings across devices ([#641](https://github.com/MLGBJDLW/Nexa/issues/641)) ([58a2d4c](https://github.com/MLGBJDLW/Nexa/commit/58a2d4c502bc1f454e9006df7f28c2f84f26e63d))
+
+
+### Bug Fixes
+
+* **catalog:** reconcile OpenRouter serving routes ([#639](https://github.com/MLGBJDLW/Nexa/issues/639)) ([9e6c93b](https://github.com/MLGBJDLW/Nexa/commit/9e6c93b1bc4e2effb2bc176af971a8cad72b1850))
+
 ## [0.22.7](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.6...nexa-monorepo-v0.22.7) (2026-12-02)
 
 ### Highlights
