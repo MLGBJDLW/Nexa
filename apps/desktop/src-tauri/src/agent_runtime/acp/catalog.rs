@@ -57,6 +57,7 @@ impl Session {
                 models = choices;
                 (Some(id), Some(current))
             } else {
+                let mut seen = std::collections::HashSet::new();
                 for model in value
                     .pointer("/models/availableModels")
                     .and_then(Value::as_array)
@@ -67,8 +68,8 @@ impl Session {
                         .as_str()
                         .filter(|id| !id.is_empty() && id.len() <= 1024)
                         .ok_or_else(|| error("Invalid ACP model id"))?;
-                    if models.len() >= 1500 {
-                        return Err(error("ACP model catalog too large"));
+                    if !seen.insert(id) {
+                        continue;
                     }
                     models.push(Model {
                         id: id.into(),
@@ -97,8 +98,6 @@ impl Session {
                 reasoning_efforts: vec![],
             });
         }
-        let mut seen = std::collections::HashSet::new();
-        models.retain(|model| seen.insert(model.id.clone()));
         if let Some(current) = current_model.as_ref() {
             models.sort_by_key(|model| model.id != *current);
         }

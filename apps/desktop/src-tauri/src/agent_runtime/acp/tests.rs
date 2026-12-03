@@ -82,6 +82,25 @@ fn model_update_prioritizes_the_current_model_in_the_native_catalog() {
     );
 }
 
+#[test]
+fn large_acp_model_catalogs_preserve_the_selected_model() {
+    let ids: Vec<_> = (0..2048).map(|i| format!("provider/model-{i}")).collect();
+    let selected = ids.last().unwrap();
+    let choices: Vec<_> = ids.iter().map(|id| json!({"value":id})).collect();
+    let legacy: Vec<_> = ids.iter().map(|id| json!({"modelId":id})).collect();
+    for fields in [
+        json!({"models":{"currentModelId":selected,"availableModels":legacy}}),
+        json!({"configOptions":[{"id":"picker","type":"select","category":"model",
+            "currentValue":selected,"options":[{"group":"providers","options":choices}]}]}),
+    ] {
+        let mut payload = fields;
+        payload["sessionId"] = json!("large-catalog");
+        let session = Session::parse(&payload, false).unwrap();
+        assert_eq!(session.models.len(), ids.len());
+        assert_eq!(session.models[0].id, *selected);
+    }
+}
+
 #[tokio::test]
 async fn native_setup_remains_available_after_a_non_authentication_session_error() {
     let mut wire = wire("setup_error");

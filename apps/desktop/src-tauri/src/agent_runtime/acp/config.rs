@@ -22,18 +22,27 @@ pub(crate) struct Choice {
     pub name: String,
 }
 
-pub(super) fn choices(values: &Value, depth: usize) -> Result<Vec<Choice>> {
+fn append_choices(
+    values: &Value,
+    depth: usize,
+    model_choices: bool,
+    result: &mut Vec<Choice>,
+) -> Result<()> {
     if depth > 8 {
         return Err(error("ACP option groups are too deeply nested"));
     }
-    let mut result = Vec::new();
     for value in values
         .as_array()
         .ok_or_else(|| error("Invalid ACP select options"))?
     {
         if let Some(group) = value.get("options") {
-            result.extend(choices(group, depth + 1)?);
+            append_choices(group, depth + 1, model_choices, result)?;
         } else {
+            // The transport bounds the whole catalog frame. A provider can
+            // legitimately aggregate thousands of individually small models.
+            if !model_choices && result.len() >= 1500 {
+                return Err(error("ACP option catalog too large"));
+            }
             let id = value["value"]
                 .as_str()
                 .filter(|id| !id.is_empty() && id.len() <= 1024)
@@ -48,11 +57,8 @@ pub(super) fn choices(values: &Value, depth: usize) -> Result<Vec<Choice>> {
                     .collect(),
             });
         }
-        if result.len() > 1500 {
-            return Err(error("ACP option catalog too large"));
-        }
     }
-    Ok(result)
+    Ok(())
 }
 pub(super) fn parse(value: &Value) -> Result<Vec<ConfigOption>> {
     let mut result = Vec::new();
@@ -74,7 +80,7 @@ pub(super) fn parse(value: &Value) -> Result<Vec<ConfigOption>> {
             if result.iter().any(|item: &ConfigOption| item.id == id) {
                 return Err(error("Duplicate ACP config option id"));
             }
-            result.push(ConfigOption {
+            let mut item = ConfigOption {
                 id: id.into(),
                 name: option["name"]
                     .as_str()
@@ -87,8 +93,11 @@ pub(super) fn parse(value: &Value) -> Result<Vec<ConfigOption>> {
                     .as_str()
                     .ok_or_else(|| error("ACP select option has no current value"))?
                     .into(),
-                options: choices(&option["options"], 0)?,
-            });
+                options: Vec::new(),
+            };
+            let model_choices = is_model(&item);
+            append_choices(&option["options"], 0, model_choices, &mut item.options)?;
+            result.push(item);
         }
     } else if let Some(modes) = value.get("modes") {
         let options = modes["availableModes"]
@@ -147,12 +156,14 @@ pub(super) fn models(options: &[ConfigOption]) -> Option<(String, String, Vec<Mo
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
     Some((
         option.id.clone(),
         option.current_value.clone(),
         option
             .options
             .iter()
+            .filter(|choice| seen.insert(choice.value.as_str()))
             .map(|choice| Model {
                 id: choice.value.clone(),
                 name: choice.name.clone(),
