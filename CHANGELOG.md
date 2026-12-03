@@ -2,6 +2,13 @@
 
 ## [0.22.8](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.7...nexa-monorepo-v0.22.8) (2026-12-03)
 
+### Highlights
+
+- Open the chat composer’s three-dot menu to choose Mixture of Agents, adjust orchestration quality or open the multi-agent workflow editor. MoA is available on API connections.
+- Find evidence collections under Knowledge. Existing collection links open the same records there. The expanded file panel can open a local presentation, document or spreadsheet.
+- Active chats use a single highlight. Sidebar icons respond to hover, keyboard focus and press, and respect the system’s reduced-motion setting.
+- Reopening Tasks clears a selection whose run was deleted. Older runs still open from their links. Live recordings can be closed, deleted or paged through without loading every transcript.
+- Choose Gemini 4 Live and use reference images or videos with five more Runway models. Regional model choices, retirement dates and tool-call handling now follow the serving endpoint. ACP model search works in catalogs with over 1,500 entries.
 
 ### Features
 
