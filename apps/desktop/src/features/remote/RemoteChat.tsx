@@ -1334,13 +1334,13 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
           </>}
         </>}
         <div className="mobile-drawer-tools">{client.paired.manifest.capabilities?.includes('chat-tasks-v1') && <button className="mobile-drawer-new" onClick={() => { setDrawerOpen(false); setTasksOpen(true); }}><ClipboardList size={17}/>{t('taskCenter.title')}</button>}
-        {client.nativeSpeech && <button className="mobile-drawer-new" onClick={() => { setDrawerOpen(false); setMeetingOpen(true); }}><Mic size={17}/>{t('remote.meetingNotes')}</button>}
+        <button className="mobile-drawer-new" onClick={() => { setDrawerOpen(false); setMeetingOpen(true); }}><Mic size={17}/>{t('remote.meetingNotes')}</button>
         {client.paired.manifest.capabilities?.includes('chat-schedules-v1') && <button className="mobile-drawer-new" onClick={() => { setDrawerOpen(false); setSchedulesOpen(true); }}><CalendarClock size={17}/>{t('chat.scheduledTasks')}</button>}
         </div><div className="mobile-drawer-footer" onClick={() => setDrawerOpen(false)}>{mobile.drawerFooter}</div></MobileDialog>
         {(tasksOpen || todayOpen) && <MobileTasks client={client} scheduledToday={todayOpen} onClose={() => {setTasksOpen(false); setTodayOpen(false);}} onOpen={id => {
           setTasksOpen(false); setTodayOpen(false); selectConversation(id); pendingSend.current = null; followOutput.current = true;
         }}/>}
-        {client.nativeSpeech && <MobileMeeting key={conversationId} draftKey={JSON.stringify([client.paired.manifest.serverId,conversationId])} saveCapture={mobile.saveCapture} readCapturePhoto={mobile.readCapturePhoto} open={meetingOpen} speech={client.nativeSpeech} onClose={() => setMeetingOpen(false)} canInsert={!archivePreview && !sending}
+        <MobileMeeting key={JSON.stringify([client.paired.manifest.serverId,conversationId])} draftKey={JSON.stringify([client.paired.manifest.serverId,conversationId])} saveCapture={mobile.saveCapture} readCapturePhoto={mobile.readCapturePhoto} open={meetingOpen} speech={client.nativeSpeech} onClose={() => setMeetingOpen(false)} canInsert={!archivePreview && !sending}
           onInsert={(text, photos) => {
             if (draftOwner.current !== conversationId || selectedConversation.current !== conversationId) return t('nativeError.refresh');
             if (photos.length) {
@@ -1352,7 +1352,7 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
               setOptionsOpen(true);
             }
             setDraft(current => [current, text].filter(Boolean).join('\n\n'));
-          }}/>}
+          }}/>
         {schedulesOpen && <MobileSchedules client={client} conversationId={conversationId} onClose={()=>setSchedulesOpen(false)} ensureChat={async () => {
           const item = await client.rpc<Conversation>('chat.create', {connectionId,modelSelection});
           rememberCreated(item); selectConversation(item.id);

@@ -1,7 +1,7 @@
 import { useWorkspaceStudio } from '../lib/useWorkspaceStudio';
 import { useActiveProject } from '../components/chat/ProjectSwitcher';
-import { useState, useEffect, useCallback, type ReactNode } from 'react';
-import { useNavigate } from 'react-router';
+import { lazy, Suspense, useState, useEffect, useCallback, type ReactNode } from 'react';
+import { useNavigate, useSearchParams } from 'react-router';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Brain,
@@ -13,6 +13,7 @@ import {
   AlertCircle,
   Network,
   Layers,
+  Library,
   CheckCircle2,
   Sparkles,
   Lightbulb,
@@ -42,7 +43,8 @@ import { KnowledgeGraphView } from '../components/knowledge/KnowledgeGraphView';
 
 /* ── Constants ─────────────────────────────────────────────────────── */
 
-type Tab = 'compile' | 'map' | 'health' | 'insights';
+const CollectionsPage = lazy(() => import('./CollectionsPage').then(module => ({ default: module.CollectionsPage })));
+type Tab = 'compile' | 'map' | 'health' | 'insights' | 'collections';
 
 interface DreamArtifactDraft {
   title: string;
@@ -85,7 +87,15 @@ export function KnowledgePage() {
   const [studio] = useWorkspaceStudio(activeProjectId);
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<Tab>('compile');
+  const [params, setParams] = useSearchParams();
+  const requestedTab = params.get('tab');
+  const activeTab: Tab = requestedTab === 'map' || requestedTab === 'health' || requestedTab === 'insights' || requestedTab === 'collections' ? requestedTab : 'compile';
+  const setActiveTab = (tab: Tab) => setParams(current => {
+    const next = new URLSearchParams(current);
+    if (tab === 'compile') next.delete('tab');
+    else next.set('tab', tab);
+    return next;
+  });
 
   // Compile state
   const [stats, setStats] = useState<CompileStats | null>(null);
@@ -309,6 +319,7 @@ export function KnowledgePage() {
 
   const tabs: { key: Tab; label: string; icon: typeof FileText }[] = [
     { key: 'compile', label: t('knowledge.compile'), icon: FileText },
+    { key: 'collections', label: t('evidence.collections'), icon: Library },
     { key: 'map', label: t('knowledge.knowledgeMap'), icon: Network },
     { key: 'health', label: t('knowledge.healthCheck'), icon: Activity },
     { key: 'insights', label: t('knowledge.insights'), icon: Sparkles },
@@ -374,10 +385,11 @@ export function KnowledgePage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 px-6 pt-3 pb-0 shrink-0">
+      <div className="flex flex-wrap gap-1 px-3 pt-3 shrink-0 sm:px-6">
         {tabs.map(({ key, label, icon: Icon }) => (
           <button
             key={key}
+            aria-pressed={activeTab === key}
             onClick={() => setActiveTab(key)}
             className={`flex items-center gap-1.5 px-3 py-2 text-sm rounded-md transition-colors duration-fast ease-out
               ${activeTab === key
@@ -393,6 +405,7 @@ export function KnowledgePage() {
 
       {/* Content */}
       <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4">
+        {activeTab === 'collections' && <Suspense fallback={<CardSkeleton />}><CollectionsPage /></Suspense>}
         <AnimatePresence mode="wait">
           {activeTab === 'compile' && (
             <motion.div

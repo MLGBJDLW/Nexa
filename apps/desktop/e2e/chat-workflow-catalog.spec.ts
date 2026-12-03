@@ -234,6 +234,10 @@ test('workflow catalog can prefill the chat composer', async ({ page }) => {
   await expect(workflowTrigger).toBeHidden();
   await page.getByTestId('chat-more-options').click();
   await expect(page.getByTestId('chat-advanced-options').getByTestId('workflow-catalog-trigger')).toBeVisible();
+  await expect(page.getByTestId('chat-moa-preset')).toBeVisible();
+  await expect(page.getByTestId('chat-quality-profile')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Multi-agent orchestrator' })).toHaveAttribute('href', '/workflows');
+  await expect(page.getByRole('button', { name: 'Preview outgoing text' })).toHaveCount(0);
 
   await workflowTrigger.click();
   const catalog = page.getByTestId('workflow-catalog-panel');

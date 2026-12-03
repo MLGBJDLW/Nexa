@@ -1,4 +1,5 @@
 {
+  "orchestrator": "Multi-Agenten-Orchestrierung",
   "batch": "Unterlagen vollständig",
   "batchHint": "Eine indizierte Quelle wählen. Dateinamen enthalten {store} und {period}. Identische Kopien zählen einmal.",
   "batchStore": "Filiale oder Gruppe",

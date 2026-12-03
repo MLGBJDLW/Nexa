@@ -1,4 +1,7 @@
 {
+  "openPresentation": "Open presentation",
+  "openDocument": "Open document",
+  "openSpreadsheet": "Open spreadsheet",
   "togglePanel": "Toggle file preview",
   "openFile": "Open file…",
   "chooseFileHint": "Open a file to preview its contents or edit text and code.",

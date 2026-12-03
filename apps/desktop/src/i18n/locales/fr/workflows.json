@@ -1,4 +1,5 @@
 {
+  "orchestrator": "Orchestrateur multi-agents",
   "batch": "Pièces réunies",
   "batchHint": "Choisissez une source indexée. Les noms utilisent {store} et {period}. Les copies identiques comptent une fois.",
   "batchStore": "Magasin ou groupe",

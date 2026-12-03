@@ -1,4 +1,5 @@
 {
+  "orchestrator": "Multi-agent orchestrator",
   "batch": "Materials complete",
   "batchHint": "Select one indexed source. Required filenames use {store} and {period}. Identical downloads count once.",
   "batchStore": "Store or group",

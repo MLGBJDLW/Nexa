@@ -1,4 +1,7 @@
 {
+  "openPresentation": "프레젠테이션 열기",
+  "openDocument": "문서 열기",
+  "openSpreadsheet": "스프레드시트 열기",
   "togglePanel": "파일 미리보기 전환",
   "openFile": "파일 열기…",
   "chooseFileHint": "파일을 열어 내용을 미리 보거나 텍스트와 코드를 편집하세요.",

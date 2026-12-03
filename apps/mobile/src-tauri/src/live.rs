@@ -291,13 +291,21 @@ pub(crate) async fn mobile_live(
         }
         "list" => state
             .db
-            .list_live_records(OWNER)
+            .list_live_records(
+                OWNER,
+                serde_json::from_value(input["before"].clone()).map_err(message)?,
+            )
             .map(|value| json!(value))
             .map_err(message),
         "load" => state
             .db
             .load_live_record(OWNER, text("sessionId")?)
             .map(|value| json!(value))
+            .map_err(message),
+        "delete" => state
+            .db
+            .delete_live_record(OWNER, text("sessionId")?)
+            .map(|()| Value::Null)
             .map_err(message),
         "summarize" => {
             let mut record = manager

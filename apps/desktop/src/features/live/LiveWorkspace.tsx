@@ -1,6 +1,6 @@
 import { NexaSelect } from '../../components/ui/overlay';
-import { useEffect, useRef, useState } from 'react';
-import { Activity, CircleStop, FileText, Loader2, MessageCircle, Mic, Radio } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Activity, CircleStop, FileText, Loader2, MessageCircle, Mic, Radio, Trash2, X } from 'lucide-react';
 import { useTranslation, type TranslationKey } from '../../i18n';
 import type { LiveConnection, LiveProtocol, LiveRecordRef, LiveTransport } from './liveTransport';
 import { useLiveSession, type LiveVideoSource } from './useLiveSession';
@@ -14,6 +14,7 @@ const field = 'w-full rounded-lg border border-border bg-surface-1 px-3 py-2 tex
 const button = 'inline-flex items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 disabled:pointer-events-none';
 
 interface LiveSetup { connectionId?: string; summaryId?: string; purpose?: string; microphone?: boolean; interval?: number; protocol?: LiveProtocol | ''; model?: string; observerModel?: TurnModelSelection | null; summaryModel?: TurnModelSelection | null }
+type HistoryCursor = [startedAt: string, id: string];
 function workspaceProtocols(connection: LiveConnection, clientTasks: boolean) {
   return connection.nativeProtocols.filter(value => isLiveProtocol(value) && workspaceModel(connection, value, clientTasks) !== '');
 }
@@ -58,10 +59,28 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const [summary, setSummary] = useState('');
   const [summarizing, setSummarizing] = useState(false);
   const [history, setHistory] = useState<LiveRecordRef[]>([]);
+  const [pageStarts, setPageStarts] = useState<HistoryCursor[]>([]);
+  const [nextStart, setNextStart] = useState<HistoryCursor | null>(null);
+  const [paging, setPaging] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const recordRequest = useRef(0);
+  const historyRequest = useRef(0);
+  const showHistoryPage = useCallback((records: LiveRecordRef[], starts: HistoryCursor[]) => {
+    setHistory(records);
+    setPageStarts(starts);
+    const last = records[records.length - 1];
+    setNextStart(records.length === 50 && last ? [last.startedAt, last.id] : null);
+    setConfirmDelete(null);
+  }, []);
   const [loading, setLoading] = useState(true);
   const [loadRevision, setLoadRevision] = useState(0);
   const preview = useRef<HTMLVideoElement>(null);
   const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; recordRequest.current++; historyRequest.current++; };
+  }, []);
   const selected = connections.find(item => item.id === connectionId);
   const clientTasks = Boolean(transport.startBoundTask);
   const modes = selected ? workspaceProtocols(selected, clientTasks) : [];
@@ -98,11 +117,14 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   }, [selected, protocol, live.active]);
   useEffect(() => {
     if (background) return;
-    let cancelled = false; mounted.current = true; setLoading(true);
+    let cancelled = false;
+    const revision = ++historyRequest.current;
+    setLoading(true);
     void Promise.all([transport.connections(), transport.list()]).then(([items, records]) => {
       if (cancelled) return;
       const observers = (items ?? []).filter(item => !item.duplexOnly || workspaceProtocols(item, clientTasks).length > 0);
-      setConnections(observers); setHistory(records ?? []);
+      setConnections(observers);
+      if (revision === historyRequest.current) { showHistoryPage(records ?? [], []); setPaging(false); }
       if (!items) return;
       const initial = observers.find(item => item.isDefault) || observers[0];
       setConnectionId(current => { if (observers.some(item => item.id === current)) return current; setObserverModel(null); return initial?.id || ''; });
@@ -110,20 +132,66 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
       setSummaryId(current => { if (summaryConnections.some(item => item.id === current)) return current; setSummaryModel(null); return (summaryConnections.find(item => item.isDefault) ?? summaryConnections[0])?.id || ''; });
 
     }).catch(error => { if (!cancelled) live.setError(String(error)); }).finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; mounted.current = false; };
-  }, [transport, loadRevision, live.setError, background]);
+    return () => { cancelled = true; };
+  }, [transport, loadRevision, live.setError, background, showHistoryPage]);
   useEffect(() => { if (preview.current) preview.current.srcObject = live.preview; }, [live.preview, background]);
+  async function loadHistoryPage(starts: HistoryCursor[], advancing = false) {
+    const revision = ++historyRequest.current;
+    const before = starts[starts.length - 1];
+    setPaging(true);
+    try {
+      const records = before && transport.olderRecords ? await transport.olderRecords(before) : await transport.list();
+      if (revision !== historyRequest.current) return;
+      if (advancing && !records.length) setNextStart(null);
+      else showHistoryPage(records, starts);
+    } catch (error) { if (revision === historyRequest.current) live.setError(String(error)); }
+    finally { if (revision === historyRequest.current) setPaging(false); }
+  }
   async function stop() {
     await live.stop();
-    try { const records = await transport.list(); if (mounted.current) setHistory(records); } catch (error) { if (mounted.current) live.setError(String(error)); }
+    if (mounted.current) await loadHistoryPage([]);
+  }
+  function closeRecord() {
+    recordRequest.current++;
+    live.setSnapshot(null);
+    live.setError('');
+    setSummary('');
+    setSummarizing(false);
+    setConfirmDelete(null);
+  }
+  async function openRecord(id: string) {
+    const request = ++recordRequest.current;
+    setConfirmDelete(null);
+    live.setError('');
+    try {
+      const record = await transport.load(id);
+      if (recordRequest.current !== request) return;
+      live.setSnapshot(record.snapshot);
+      setSummary(record.summary || '');
+    } catch (reason) { if (recordRequest.current === request) live.setError(String(reason)); }
+  }
+  async function deleteRecord(id: string) {
+    if (!transport.deleteRecord || deleting) return;
+    recordRequest.current++;
+    setDeleting(true);
+    try {
+      await transport.deleteRecord(id);
+      if (!mounted.current) return;
+      historyRequest.current++;
+      setHistory(current => current.filter(item => item.id !== id));
+      if (live.snapshot?.id === id) closeRecord();
+      setConfirmDelete(null);
+    } catch (reason) { if (mounted.current) live.setError(String(reason)); }
+    finally { if (mounted.current) setDeleting(false); }
   }
   async function summarize() {
     if (!live.snapshot) return;
     const id = live.snapshot.id;
+    const request = ++recordRequest.current;
     setSummarizing(true); live.setError('');
-    try { const record = await transport.summarize(id, summaryId, summaryModel); if (mounted.current) setSummary(record.summary || ''); }
-    catch (error) { if (mounted.current) live.setError(String(error)); }
-    finally { if (mounted.current) setSummarizing(false); }
+    try { const record = await transport.summarize(id, summaryId, summaryModel); if (recordRequest.current === request) setSummary(record.summary || ''); }
+    catch (error) { if (recordRequest.current === request) live.setError(String(error)); }
+    finally { if (recordRequest.current === request) setSummarizing(false); }
   }
   const status = live.reconnecting && live.active ? 'connecting' : live.speaking ? 'speaking' : live.snapshot?.phase ?? 'stopped';
   const evidence = summary || live.snapshot?.entries.map(entry => `[${Math.floor(entry.atMs / 1000)}s · ${entry.role}${entry.complete ? '' : ' · partial'}] ${entry.text}`).join('\n') || '';
@@ -164,17 +232,43 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
           <label className="flex items-center justify-between gap-3 text-xs font-medium text-text-secondary"><span>{t('live.interval')}</span><input aria-label={t('live.interval')} className={`${field} !w-20`} type="number" min={1} max={30} value={interval} onChange={event => setInterval(Math.min(30, Math.max(1, Number(event.target.value) || 1)))} /></label>
         </fieldset>
         </details>
-        {live.active ? <button className={`${button} w-full border-danger/40 text-danger`} onClick={() => void stop()}><CircleStop size={17} />{t('live.stop')}</button> : <button className={`${button} w-full !border-accent !bg-accent text-white`} disabled={summarizing || !connectionId || loading || (!captureAudio && videoSource === 'none') || (audioOnly && !voiceChat && !voiceService) || (protocol === 'qwenRealtime' && !captureAudio)} onClick={() => { setSummary(''); void live.start({ connectionId, modelSelection: protocol ? null : observerModel, protocol: protocol || null, nativeModel: model || null, nativeEndpoint: null, ...(voiceService ? { voiceConversation:true, chatTools:false } : {}), ...(voiceChat ? { conversationId:voiceChat, voiceConversation:true, chatTools:true } : {}), microphone: captureAudio, images: videoSource !== 'none', purpose, intervalSeconds: interval }, videoSource, Boolean(voiceChat && clientHandlesTasks)); }}><Radio size={17} />{t('live.start')}</button>}
+        {live.active ? <button className={`${button} w-full border-danger/40 text-danger`} onClick={() => void stop()}><CircleStop size={17} />{t('live.stop')}</button> : <button className={`${button} w-full !border-accent !bg-accent text-white`} disabled={deleting || summarizing || !connectionId || loading || (!captureAudio && videoSource === 'none') || (audioOnly && !voiceChat && !voiceService) || (protocol === 'qwenRealtime' && !captureAudio)} onClick={() => { closeRecord(); void live.start({ connectionId, modelSelection: protocol ? null : observerModel, protocol: protocol || null, nativeModel: model || null, nativeEndpoint: null, ...(voiceService ? { voiceConversation:true, chatTools:false } : {}), ...(voiceChat ? { conversationId:voiceChat, voiceConversation:true, chatTools:true } : {}), microphone: captureAudio, images: videoSource !== 'none', purpose, intervalSeconds: interval }, videoSource, Boolean(voiceChat && clientHandlesTasks)); }}><Radio size={17} />{t('live.start')}</button>}
         <p className="text-xs leading-relaxed text-text-tertiary">{t('live.privacy')}</p>
       </section>
       <div className="min-w-0 space-y-5">
         {live.previewImage && <div className="overflow-hidden rounded-xl border border-border bg-black"><img src={live.previewImage} alt={t('live.preview')} className="max-h-72 w-full object-contain" /></div>}
         {live.preview && <div className="overflow-hidden rounded-xl border border-border bg-black"><video ref={preview} autoPlay muted playsInline aria-label={t('live.preview')} className="max-h-72 w-full object-contain" /></div>}
+        {live.snapshot && !live.active && <header className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="min-w-0 break-words text-sm font-medium">{live.snapshot.model} · {new Date(live.snapshot.startedAt).toLocaleString()}</h2>
+          <button type="button" className={button} onClick={closeRecord}><X size={16}/>{t('common.close')}</button>
+        </header>}
         <LiveRecordPanels snapshot={live.snapshot} summary={summary} summarizing={summarizing} controls={<>
 <div className="flex flex-wrap items-end gap-3"><label className="min-w-40 flex-1 space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.summaryModel')}</span><NexaSelect className={field} value={summaryId} disabled={summarizing} onChange={event => { setSummaryId(event.target.value); setSummaryModel(null); }}>{connections.filter(item => !item.duplexOnly).map(item => <option key={item.id} value={item.id}>{item.name} · {item.model}</option>)}</NexaSelect></label><button className={button} disabled={live.active || !live.snapshot?.entries.length || !summaryId || summarizing} onClick={() => void summarize()}>{summarizing && <Loader2 size={15} className="animate-spin" />}{t('live.summarize')}</button><button className={button} disabled={live.active || !evidence || summarizing} onClick={() => onSendToChat(`${t('live.handoff')}\n\n${evidence}`)}><MessageCircle size={15} />{t('live.sendToChat')}</button></div>
           {transport.models && <ConnectionModelPicker connectionId={summaryId} defaultModel={connections.find(item => item.id === summaryId)?.model || ''} value={summaryModel} onChange={setSummaryModel} load={transport.models} label={t('live.summaryModelChoice')} disabled={summarizing} />}
         </>} />
-        <section className="space-y-2"><h2 className="text-sm font-medium text-text-secondary">{t('live.history')}</h2>{history.length ? <div className="grid gap-2 sm:grid-cols-2">{history.map(record => <button key={record.id} className={`${button} !justify-start text-left`} disabled={live.active || summarizing} onClick={() => void transport.load(record.id).then(result => { live.setSnapshot(result.snapshot); setSummary(result.summary || ''); }).catch(error => live.setError(String(error)))}><FileText className="shrink-0 text-text-tertiary" size={16} /><span className="min-w-0"><span className="block truncate">{record.model}</span><span className="block text-xs font-normal text-text-tertiary">{new Date(record.startedAt).toLocaleString()}</span></span></button>)}</div> : <p className="text-xs text-text-tertiary">{t('live.noHistory')}</p>}</section>
+        <section className="space-y-2" aria-label={t('live.history')}>
+          <h2 className="text-sm font-medium text-text-secondary">{t('live.history')}</h2>
+          {history.length ? <div className="grid gap-2 sm:grid-cols-2">{history.map(record => {
+            const label = `${record.model} · ${new Date(record.startedAt).toLocaleString()}`;
+            return <div key={record.id} className="flex flex-wrap items-center gap-1 rounded-lg border border-border p-1">
+              <button type="button" className={`${button} min-w-0 flex-1 !justify-start !border-0 text-left`} disabled={live.active || summarizing || deleting}
+                aria-pressed={live.snapshot?.id === record.id} onClick={() => void openRecord(record.id)}>
+                <FileText size={16} className="shrink-0 text-text-tertiary"/><span className="min-w-0"><span className="block truncate">{record.model}</span><time className="block text-xs font-normal text-text-tertiary">{new Date(record.startedAt).toLocaleString()}</time></span>
+              </button>
+              {transport.deleteRecord && (confirmDelete === record.id ? <>
+                <button type="button" className={button} disabled={deleting} onClick={() => setConfirmDelete(null)}>{t('common.cancel')}</button>
+                <button type="button" className={`${button} text-danger`} disabled={deleting || live.active || summarizing || paging} onClick={() => void deleteRecord(record.id)}>{t('common.delete')}</button>
+              </> : <button type="button" className={`${button} !border-0`} aria-label={`${t('common.delete')} · ${label}`}
+                disabled={live.active || summarizing || deleting || paging} onClick={() => setConfirmDelete(record.id)}><Trash2 size={16}/></button>)}
+            </div>;
+          })}</div> : <p className="text-xs text-text-tertiary">{t('live.noHistory')}</p>}
+          {transport.olderRecords && (pageStarts.length > 0 || nextStart) && <nav aria-label={t('live.history')} className="flex flex-wrap gap-2">
+            <button type="button" className={button} disabled={paging || deleting || !pageStarts.length}
+              onClick={() => void loadHistoryPage(pageStarts.slice(0, -1))}>{t('search.previous')}</button>
+            <button type="button" className={button} disabled={paging || deleting || !nextStart}
+              onClick={() => { if (nextStart) void loadHistoryPage([...pageStarts, nextStart], true); }}>{t('search.next')}</button>
+          </nav>}
+        </section>
       </div>
     </div>
   </div>;

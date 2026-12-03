@@ -279,7 +279,7 @@ test.beforeEach(async ({ page }) => {
         case 'get_agent_task_run_summary_cmd':
           if (args.runId === 'run-live') return clone(runningTask);
           if (args.runId === 'run-failed') return clone(failedTask);
-          if (args.runId !== 'old-task-run') throw new Error('Task not found');
+          if (args.runId !== 'old-task-run') return null;
           return { ...clone(failedTask), run: { ...clone(failedTask.run), id: 'old-task-run', title: 'Historical workflow output', status: 'completed', errorMessage: null } };
         case 'get_agent_task_run_events_cmd':
           return clone(events);
@@ -455,6 +455,22 @@ test.beforeEach(async ({ page }) => {
       },
     };
   });
+});
+
+test('task history forgets a deleted run across refresh and navigation', async ({ page }) => {
+  const missing = 'deleted-task-run';
+  await page.addInitScript(id => localStorage.setItem('nexa-task-center-selection', id), missing);
+  await page.goto(`/tasks?runId=${missing}`);
+  await expect(page.getByRole('button', { name: /Prepare board brief/ })).toBeVisible();
+  await expect(page.getByText(`Not found: Agent task run ${missing}`, { exact: true })).toHaveCount(0);
+  await expect(page).not.toHaveURL(/runId=/);
+  expect(await page.evaluate(() => localStorage.getItem('nexa-task-center-selection'))).toBeNull();
+  const reads = () => page.evaluate(id => (window as any).__taskCenterInvokeCalls.filter((call: any) => call.cmd === 'get_agent_task_run_summary_cmd' && call.args.runId === id).length, missing);
+  const initial = await reads();
+  await page.getByRole('button', {name:'Refresh', exact:true}).click();
+  await page.getByRole('button', { name: /Prepare board brief/ }).click();
+  await expect(page.getByRole('heading', { name: 'Prepare board brief' })).toBeVisible();
+  expect(await reads()).toBe(initial);
 });
 
 test('workflow deep link selects an older task outside the first history page', async ({ page }) => {

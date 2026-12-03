@@ -65,7 +65,26 @@ impl Database {
             return Err(CoreError::InvalidInput("Live record is too large".into()));
         }
         let conn = self.conn();
-        conn.execute("INSERT INTO live_records (id, owner, started_at, record_json) VALUES (?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET record_json=json_set(excluded.record_json,'$.summary',COALESCE(json_extract(excluded.record_json,'$.summary'),json_extract(live_records.record_json,'$.summary'))) WHERE owner=excluded.owner OR excluded.owner='desktop'",params![record.snapshot.id,owner,record.snapshot.started_at,json])?;
+        let saved = conn.execute(
+            "INSERT INTO live_records (id, owner, started_at, record_json) VALUES (?1,?2,?3,?4)
+             ON CONFLICT(id) DO UPDATE SET record_json=json_set(excluded.record_json,'$.summary',
+                 COALESCE(json_extract(excluded.record_json,'$.summary'),json_extract(live_records.record_json,'$.summary')))
+             WHERE live_records.record_json <> 'null' AND (owner=excluded.owner OR excluded.owner='desktop')",
+            params![record.snapshot.id, owner, record.snapshot.started_at, json],
+        )?;
+        if saved == 0 {
+            return Err(CoreError::NotFound("Live record".into()));
+        }
+        Ok(())
+    }
+
+    pub fn delete_live_record(&self, owner: &str, id: &str) -> Result<(), CoreError> {
+        // A late terminal event or summary can still hold a snapshot. Keeping the
+        // ID prevents its upsert from restoring the deleted transcript.
+        self.conn().execute(
+            "UPDATE live_records SET record_json='null', started_at='' WHERE id=?1 AND (owner=?2 OR ?2='desktop')",
+            params![id, owner],
+        )?;
         Ok(())
     }
 
@@ -141,12 +160,42 @@ impl Database {
             params![id, owner],
             |row| row.get(0),
         )?;
+        if json == "null" {
+            return Err(CoreError::NotFound("Live record".into()));
+        }
         serde_json::from_str(&json).map_err(|e| CoreError::Internal(e.to_string()))
     }
-    pub fn list_live_records(&self, owner: &str) -> Result<Vec<serde_json::Value>, CoreError> {
+    pub fn list_live_records(
+        &self,
+        owner: &str,
+        before: Option<(String, String)>,
+    ) -> Result<Vec<serde_json::Value>, CoreError> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT id,started_at,json_extract(record_json,'$.snapshot.model') FROM live_records WHERE owner=?1 OR ?1='desktop' ORDER BY started_at DESC LIMIT 50")?;
-        let records=stmt.query_map([owner], |row| Ok(serde_json::json!({"id":row.get::<_,String>(0)?,"startedAt":row.get::<_,String>(1)?,"model":row.get::<_,String>(2)?})))?.collect::<Result<Vec<_>,_>>()?;
+        let scope = if owner == "desktop" {
+            "?1='desktop'"
+        } else {
+            "owner=?1"
+        };
+        let cursor = if before.is_some() {
+            "AND (started_at,id)<(?2,?3)"
+        } else {
+            ""
+        };
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT id,started_at,json_extract(record_json,'$.snapshot.model') FROM live_records
+             WHERE started_at<>'' AND {scope} {cursor} ORDER BY started_at DESC,id DESC LIMIT 50"
+        ))?;
+        let mut rows = match before {
+            Some((date, id)) => stmt.query(params![owner, date, id])?,
+            None => stmt.query([owner])?,
+        };
+        let mut records = Vec::new();
+        while let Some(row) = rows.next()? {
+            records.push(serde_json::json!({
+                "id": row.get::<_, String>(0)?, "startedAt": row.get::<_, String>(1)?,
+                "model": row.get::<_, String>(2)?
+            }));
+        }
         Ok(records)
     }
 }

@@ -444,15 +444,16 @@ test('phone task navigation isolates drafts and meeting notes and prompt upgrade
   const meeting = page.getByRole('dialog',{name:'Meeting notes'});
   await meeting.getByRole('button',{name:'Voice input'}).click();
   await meeting.getByRole('button',{name:'Stop',exact:true}).click();
-  await expect(meeting.getByRole('textbox')).toHaveValue('Hello from dictation');
+  await meeting.getByRole('textbox', { name: 'Summary instructions' }).fill('List decisions by owner.');
+  await expect(meeting.getByRole('textbox', { name: 'Live record' })).toHaveValue('Hello from dictation');
   await meeting.getByRole('button', {name: 'Close', exact: true}).click();
   await expect(meeting).not.toBeVisible();
   await page.reload();
   await page.getByRole('button',{name:'Conversation',exact:true}).click();
   await page.getByRole('button',{name:'Meeting notes'}).click();
-  await expect(meeting.getByRole('textbox')).toHaveValue('Hello from dictation');
+  await expect(meeting.getByRole('textbox', { name: 'Live record' })).toHaveValue('Hello from dictation');
   await meeting.getByRole('button',{name:'Create summary'}).click();
-  await expectDraft(input, /Hello from dictation/);
+  await expectDraft(input, /List decisions by owner\.[\s\S]*Hello from dictation/);
   expect(await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.actions.filter((item:any)=>item.method==='chat.start').length)).toBe(0);
 });
 

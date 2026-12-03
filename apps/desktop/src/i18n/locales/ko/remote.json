@@ -1,4 +1,5 @@
 {
+  "meetingPrompt": "요약 지침",
   "duplexUpdateComputer": "페어링된 컴퓨터에서 Nexa를 업데이트한 후 이 휴대폰에서 사용할 기본 음성 모델을 선택하고 다시 연결하세요.",
   "duplexSetupOnComputer": "페어링한 컴퓨터에서 {settingsPath}을 열고 음성 대화에 사용할 기본 모델을 선택한 다음 이 휴대전화에서 다시 시도하세요.",
   "routePolicyHint": "데스크톱 주소가 변경되었습니다. 원래 네트워크에 다시 연결해 이 페이지를 새로 고치거나 데스크톱에 표시된 현재 QR 코드를 스캔하세요.",

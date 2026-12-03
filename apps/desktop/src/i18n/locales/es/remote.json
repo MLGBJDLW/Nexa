@@ -1,4 +1,5 @@
 {
+  "meetingPrompt": "Instrucciones para el resumen",
   "duplexUpdateComputer": "Actualiza Nexa en el ordenador vinculado para elegir un modelo de voz predeterminado para este teléfono. Después, vuelve a conectarte.",
   "duplexSetupOnComputer": "En el ordenador vinculado, abre {settingsPath} y elige el modelo predeterminado para las conversaciones de voz. Después, vuelve a intentarlo en este teléfono.",
   "routePolicyHint": "La dirección del equipo ha cambiado. Vuelve a conectarte a la red original para actualizar esta página o escanea el código QR actual en el equipo.",

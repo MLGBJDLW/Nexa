@@ -315,19 +315,6 @@ pub async fn check_collection_report(
 }
 
 #[tauri::command]
-pub async fn preview_chat_disclosure(
-    state: tauri::State<'_, AppState>,
-    text: String,
-) -> Result<serde_json::Value, String> {
-    state
-        .db_executor
-        .read(move |db| db.preview_chat_disclosure(&text))
-        .await
-        .map(|reply| serde_json::json!({"text":reply.value.0,"matches":reply.value.1}))
-        .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
 pub async fn project_has_git_workspace(
     state: tauri::State<'_, AppState>,
     project_id: String,

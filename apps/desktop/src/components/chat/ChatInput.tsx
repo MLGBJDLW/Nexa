@@ -64,7 +64,7 @@ import { PromptUpgrade } from './PromptUpgrade';
 import { MarkdownDraftEditor, type DraftEditorHandle } from './MarkdownDraftEditor';
 import { McpContentPanel } from './McpContentPanel';
 import { useWorkspaceStudio } from '../../lib/useWorkspaceStudio';
-import { DisclosurePreview } from './DisclosurePreview';
+import { Link } from 'react-router';
 import { ChatWorktreePanel } from './ChatWorktreePanel';
 import { CodeReviewPanel } from './CodeReviewPanel';
 import type { FollowupSuggestion } from '../../lib/followupSuggestions';
@@ -934,17 +934,17 @@ export function ChatInput({
       if (argument) persistRuntimePolicy(argument === 'off'
         ? { collaborationMode: 'direct' }
         : { collaborationMode: 'mixtureOfAgents', moaPreset: argument === 'on' ? moaPreset : argument as MoaPresetId });
-      else { setStudio(true); setMoreOptionsOpen(true); setMoaPickerOpen(true); }
+      else { setMoreOptionsOpen(true); setMoaPickerOpen(true); }
     }
     if (name === 'quality' && !nativeAgent) {
       if (argument) persistRuntimePolicy({ orchestrationProfile: argument as OrchestrationProfile });
-      else { setStudio(true); setMoreOptionsOpen(true); setQualityPickerOpen(true); }
+      else { setMoreOptionsOpen(true); setQualityPickerOpen(true); }
     }
     if (!['model', 'commands', 'options', 'attach', 'nexus', 'normal', 'moa', 'quality'].includes(name)) {
       if (name === 'emoji' || name === 'checkpoints') setMoreOptionsOpen(true);
       runAppCommand(appCommandId ?? `chat.${name}`);
     }
-  }, [setStudio, agentRuntime, attachmentLocked, changeNexusMode, inputLocked, moaPreset, nativeAgent, persistRuntimePolicy, setPlanMode]);
+  }, [agentRuntime, attachmentLocked, changeNexusMode, inputLocked, moaPreset, nativeAgent, persistRuntimePolicy, setPlanMode]);
   useAppCommand({ id: 'chat.mcp-context', label: 'chat.mcpContentTitle', keywords: '/mcp-context resources prompts 资源 提示模板', enabled: !inputLocked, run: () => setMcpContentOpen(true) });
   useAppCommand({ id: 'chat.worktree', label: 'chat.worktreeTitle', keywords: '/worktree git workspace 工作树', enabled: Boolean(conversationId) && !inputLocked, run: () => setWorktreeOpen(true) });
   useAppCommand({ id: 'chat.review', label: 'chat.reviewTitle', keywords: '/review diff findings pr 审阅 评审', enabled: Boolean(conversationId) && !inputLocked, run: () => setReviewOpen(true) });
@@ -2174,9 +2174,13 @@ export function ChatInput({
             </NexaPopover>
             <label className="flex items-center gap-1 text-xs"><span>{t('evidence.projectMode')}</span><NexaSelect value={studio ? 'studio' : 'everyday'} onChange={event=>setStudio(event.target.value==='studio')}>
               <option value="everyday">{t('evidence.everyday')}</option><option value="studio">{t('evidence.studio')}</option></NexaSelect></label>
-            {agentRuntime === 'api' && <DisclosurePreview draft={value} model={draftModel} review={reviewDisclosure} onReview={setReviewDisclosure}/>}
+            {agentRuntime === 'api' && <label className="flex items-center gap-1.5 px-2 text-xs text-text-secondary">
+              <input type="checkbox" checked={reviewDisclosure} onChange={event => setReviewDisclosure(event.target.checked)} />
+              {t('evidence.reviewRequest')}
+            </label>}
             {!nativeAgent && workflowCatalogControl}
-            {(studio || moaModeEnabled) && agentRuntime === 'api' && <label
+            <Link to="/workflows" className="flex min-h-8 items-center gap-1.5 rounded-md px-2 text-xs text-text-secondary hover:bg-surface-2"><Workflow size={14}/>{t('workflows.orchestrator')}</Link>
+            {agentRuntime === 'api' && <label
               data-testid="chat-moa-control"
               className={`flex h-8 shrink-0 items-center gap-1 rounded-md border px-1.5 text-xs transition-colors ${
                 moaModeEnabled
@@ -2185,6 +2189,7 @@ export function ChatInput({
               }`}
             >
               <Users className="h-3.5 w-3.5" />
+              <span>{t("chat.moaMode")}</span>
               <NexaSelect
                 data-testid="chat-moa-preset"
                 open={moaPickerOpen}
@@ -2213,7 +2218,7 @@ export function ChatInput({
               </NexaSelect>
             </label>}
 
-            {(studio || orchestrationProfile !== "balanced") && !nativeAgent && <label
+            {!nativeAgent && <label
               data-testid="chat-quality-control"
               className={`flex h-8 shrink-0 items-center gap-1 rounded-md border px-1.5 text-xs transition-colors ${
                 orchestrationProfile !== "balanced"

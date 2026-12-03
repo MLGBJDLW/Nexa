@@ -1,4 +1,7 @@
 {
+  "openPresentation": "開啟簡報",
+  "openDocument": "開啟文件",
+  "openSpreadsheet": "開啟試算表",
   "togglePanel": "切換檔案預覽",
   "openFile": "開啟檔案…",
   "chooseFileHint": "開啟檔案以預覽內容，或編輯文字和程式碼。",

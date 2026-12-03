@@ -3465,11 +3465,11 @@ impl Database {
     pub fn get_agent_task_run_summary(
         &self,
         run_id: &str,
-    ) -> Result<AgentTaskRunListItem, CoreError> {
-        self.query_agent_task_run_summaries(1, None, None, None, Some(run_id))?
+    ) -> Result<Option<AgentTaskRunListItem>, CoreError> {
+        Ok(self
+            .query_agent_task_run_summaries(1, None, None, None, Some(run_id))?
             .items
-            .pop()
-            .ok_or_else(|| CoreError::NotFound(format!("Agent task run {run_id}")))
+            .pop())
     }
 
     /// Inspect one workflow without materializing historical tool artifacts.
@@ -3477,11 +3477,15 @@ impl Database {
         &self,
         run_id: &str,
     ) -> Result<Option<serde_json::Value>, CoreError> {
-        let plan: Option<String> = self.conn().query_row(
-            "SELECT plan_json FROM agent_task_runs WHERE id = ?1",
-            [run_id],
-            |row| row.get(0),
-        )?;
+        let plan: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT plan_json FROM agent_task_runs WHERE id = ?1",
+                [run_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
         plan.map(|value| serde_json::from_str(&value).map_err(CoreError::from))
             .transpose()
     }
@@ -7606,13 +7610,17 @@ mod tests {
             .unwrap();
         assert_eq!(first.items.len(), 25);
         assert_eq!(first.items[0].run.id, "perf-run-09999");
-        let historical = db.get_agent_task_run_summary("perf-run-00001").unwrap();
+        let historical = db
+            .get_agent_task_run_summary("perf-run-00001")
+            .unwrap()
+            .unwrap();
         assert_eq!(historical.run.id, "perf-run-00001");
         assert_eq!(historical.run.title, "Task 1");
         assert!(historical.run.plan.is_none());
         assert!(db
             .get_agent_task_run_summary("missing-workflow-task")
-            .is_err());
+            .unwrap()
+            .is_none());
         let second = db
             .list_agent_task_run_summaries(25, first.next_cursor.as_ref(), None, None)
             .unwrap();

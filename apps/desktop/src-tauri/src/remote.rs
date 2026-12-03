@@ -602,6 +602,7 @@ pub(crate) fn desktop_pairing_capabilities() -> Vec<String> {
         "chat-continue-v1".into(),
         "chat-duplex-v1".into(),
         "chat-duplex-default-v1".into(),
+        "live-record-management-v1".into(),
     ]
 }
 
@@ -907,15 +908,25 @@ impl RemoteHost for DesktopHost {
                 let selection = model_selection.map(serde_json::from_value).transpose().map_err(|e| e.to_string())?;
                 value(live::summarize(app, owner, &session_id, &connection_id, selection).await?)
             }
-            LiveRecords => {
+            LiveRecords | OlderLiveRecords { .. } => {
+                let before = match command {
+                    OlderLiveRecords { before } => Some(before),
+                    _ => None,
+                };
                 let owner = owner.to_owned();
-                state.db_executor.read(move |db| db.list_live_records(&owner))
+                state.db_executor.read(move |db| db.list_live_records(&owner, before))
                     .await.map_err(|e| e.to_string()).and_then(|result| value(result.value))
             }
             LiveRecord { session_id } => {
                 let owner = owner.to_owned();
                 state.db_executor.read(move |db| db.load_live_record(&owner, &session_id))
                     .await.map_err(|e| e.to_string()).and_then(|result| value(result.value))
+            }
+            DeleteLiveRecord { session_id } => {
+                let owner = owner.to_owned();
+                state.db_executor.write(move |db| db.delete_live_record(&owner, &session_id))
+                    .await.map_err(|e| e.to_string())?;
+                Ok(Value::Null)
             }
             Certificate => {
                 let path = app.state::<RemoteState>().runtime.lock()

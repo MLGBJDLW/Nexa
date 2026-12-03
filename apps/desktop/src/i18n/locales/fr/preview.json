@@ -1,4 +1,7 @@
 {
+  "openPresentation": "Ouvrir une présentation",
+  "openDocument": "Ouvrir un document",
+  "openSpreadsheet": "Ouvrir un classeur",
   "togglePanel": "Afficher ou masquer l’aperçu du fichier",
   "openFile": "Ouvrir un fichier…",
   "chooseFileHint": "Ouvrez un fichier pour afficher son contenu ou modifier du texte et du code.",

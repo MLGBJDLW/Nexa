@@ -53,7 +53,8 @@ test.beforeEach(async ({ page, context }) => {
         case 'stop_live_cmd':state.stopped++;if(failStop){failStop=false;throw new Error('Stop response lost');}state.snapshot.phase='stopped';return structuredClone(state.snapshot);
         case 'summarize_live_cmd':return {snapshot:structuredClone(state.snapshot),summary:'Decision: review the diagram by Friday. Owner remains unconfirmed.'};
         case 'list_live_records_cmd':return state.stopped?[{id:state.snapshot.id,startedAt:state.snapshot.startedAt,model:state.snapshot.model}]:[];
-        case 'load_live_record_cmd':return {snapshot:structuredClone(state.snapshot),summary:null};
+        case 'load_live_record_cmd':return {snapshot:structuredClone(state.snapshot),summary:'Archived summary'};
+        case 'delete_live_record_cmd': state.stopped=0; return null;
         case 'list_agent_configs_cmd':return [config];
         case 'get_wizard_state_cmd':return {completed:true,language:'en'};
         case 'list_conversations_cmd':return created || sessionStorage.getItem('test.workspaceChat') ? [chat] : [];
@@ -430,6 +431,16 @@ test('captures real browser PCM and frames only after ready, then stops and summ
   await page.keyboard.press('Escape');
   await expect(summaryWindow).not.toBeVisible();
   await expect(page.getByRole('button', { name: 'Expand summary' })).toBeFocused();
+  const history = page.getByRole('region', { name: 'Recent records' });
+  await history.getByRole('button', { name: /^qwen/ }).click();
+  await expect(page.getByTestId('live-summary')).toContainText('Archived summary');
+  await page.getByTestId('live-workspace').getByRole('button', {name:'Close',exact:true}).click();
+  await expect(page.getByTestId('live-summary')).not.toContainText('Archived summary');
+  await history.getByRole('button', { name: /^Delete/ }).click();
+  await history.getByRole('button', { name: 'Cancel' }).click();
+  await history.getByRole('button', { name: /^Delete/ }).click();
+  await history.getByRole('button', { name: 'Delete', exact:true }).click();
+  await expect(history.getByText('Stopped sessions are saved here as text.')).toBeVisible();
 });
 
 test('sends the selected native monitor JPEG unchanged and previews the same capture', async ({ page }) => {

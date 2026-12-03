@@ -34,6 +34,7 @@ import {
   Loader2,
   Minus,
   PanelRightClose,
+  Presentation,
   Plus,
   RotateCcw,
   Save,
@@ -86,6 +87,11 @@ const FILE_PREVIEW_WIDTH_KEY = 'file-preview-panel-width';
 const FILE_PREVIEW_MIN_WIDTH = 560;
 const FILE_PREVIEW_MAX_WIDTH = 1180;
 const MAX_AGENT_SELECTION_CHARS = 24_000;
+const documentPickers = [
+  { label: 'preview.openPresentation', icon: Presentation, extensions: ['pptx'] },
+  { label: 'preview.openDocument', icon: FileText, extensions: ['docx', 'pdf', 'md', 'txt'] },
+  { label: 'preview.openSpreadsheet', icon: FileSpreadsheet, extensions: ['xlsx', 'csv', 'tsv'] },
+] as const;
 
 type TextSelectionState = {
   start: number;
@@ -619,7 +625,7 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
     else setOpen(true);
   }, [close, open]);
 
-  const pickFile = useCallback(async () => {
+  const pickFile = useCallback(async (picker?: typeof documentPickers[number]) => {
     if (choosingFile) return;
     const generation = ++selectionGeneration.current;
     const locationKey = currentLocationKey.current;
@@ -628,7 +634,8 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
       const selected = await chooseFile({
         multiple: false,
         directory: false,
-        title: t('preview.openFile'),
+        title: t(picker?.label ?? 'preview.openFile'),
+        filters: picker ? [{ name: t(picker.label), extensions: [...picker.extensions] }] : undefined,
       });
       if (generation === selectionGeneration.current && locationKey === currentLocationKey.current && typeof selected === 'string') openFilePreview(selected);
     } catch (reason) {
@@ -1122,9 +1129,15 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
                   {labels.loading}
                 </div>
               ) : !preview ? (
-                <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm text-text-tertiary">
-                  <FileText size={28} />
+                <div className="flex min-h-full flex-col items-center justify-center gap-4 p-5 text-center text-sm text-text-secondary">
                   <p>{error ?? t('preview.chooseFileHint')}</p>
+                  <div className="grid w-full max-w-sm gap-2">
+                    {documentPickers.map(picker => <button key={picker.label} type="button" disabled={choosingFile}
+                      className="flex min-h-11 items-center gap-3 rounded-lg border border-border bg-surface-1 px-4 text-left hover:bg-surface-2 focus-visible:outline-accent disabled:opacity-40"
+                      onClick={() => void pickFile(picker)}>
+                      <picker.icon size={18} className="shrink-0 text-accent" />{t(picker.label)}
+                    </button>)}
+                  </div>
                   <button
                     type="button"
                     onClick={() => void pickFile()}

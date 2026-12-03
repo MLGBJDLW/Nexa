@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState, useEffect, useMemo, useRef, type CSSProperties } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
-import { Search, FolderOpen, MessageCircle, Settings, Brain, BotMessageSquare, ClipboardList, Workflow, Library, Download, AlertCircle, RefreshCw, Radio, Command } from 'lucide-react';
+import { Search, FolderOpen, MessageCircle, Settings, Brain, BotMessageSquare, ClipboardList, Workflow, Download, AlertCircle, RefreshCw, Radio, Command } from 'lucide-react';
 import {
   DndContext,
   PointerSensor,
@@ -61,7 +61,7 @@ function useAppVersion() {
 const NAV_ORDER_KEY = 'sidebar-nav-order';
 const LAST_ROUTE_KEY = 'last-route';
 const WALLPAPER_ADAPTED_PAGE_ROUTES = ['/settings', '/tasks', '/workflows'] as const;
-const UNIFIED_READING_CANVAS_ROUTES = ['/', '/sources', '/knowledge', '/collections'] as const;
+const UNIFIED_READING_CANVAS_ROUTES = ['/', '/sources', '/knowledge'] as const;
 
 type NavItem = { to: string; labelKey: TranslationKey; icon: typeof Search };
 
@@ -73,7 +73,6 @@ const CANONICAL_NAV_ITEMS: NavItem[] = [
   { to: '/chat', labelKey: 'nav.chat', icon: MessageCircle },
   { to: '/tasks', labelKey: 'nav.tasks', icon: ClipboardList },
   { to: '/workflows', labelKey: 'nav.workflows', icon: Workflow },
-  { to: '/collections', labelKey: 'evidence.collections', icon: Library },
 ];
 
 function loadOrderedNavItems(): NavItem[] {
@@ -247,7 +246,7 @@ export function Layout() {
     >
       {/* Sidebar */}
       <aside
-        className="relative z-10 flex w-14 shrink-0 flex-col overflow-hidden border-r border-border bg-surface-1"
+        className="workspace-rail relative z-10 flex w-14 shrink-0 flex-col overflow-hidden border-r border-border bg-surface-1"
         aria-label={t('nav.mainNav')}
         data-testid="app-navigation-rail"
       >

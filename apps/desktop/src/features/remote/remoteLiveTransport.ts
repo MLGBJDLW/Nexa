@@ -34,6 +34,10 @@ export function remoteLiveTransport(client: Pick<RemoteClient, 'models' | 'paire
       client.rpc('live.summarize', { sessionId, connectionId, modelSelection }),
     list: () => client.rpc('live.list'),
     load: (sessionId) => client.rpc('live.load', { sessionId }),
+    olderRecords: client.paired.manifest.capabilities?.includes('live-record-management-v1')
+      ? before => client.rpc('live.older', { before }) : undefined,
+    deleteRecord: client.paired.manifest.capabilities?.includes('live-record-management-v1')
+      ? sessionId => client.rpc('live.delete', { sessionId }) : undefined,
     subscribe: async (listener) =>
       client.subscribe((event) => {
         if (event.event === 'live:event') listener(event.payload as LiveEvent);

@@ -1,4 +1,5 @@
 {
+  "meetingPrompt": "摘要提示詞",
   "duplexUpdateComputer": "請在已配對的電腦上更新 Nexa，選擇這支手機的預設語音模型，然後重新連線。",
   "duplexSetupOnComputer": "在配對的電腦上開啟「{settingsPath}」，選擇語音對話的預設模型，再回到手機重試。",
   "routePolicyHint": "電腦的連線位址已變更。請重新連線至原網路以重新整理此頁，或掃描電腦上目前的 QR 碼。",

@@ -1,4 +1,7 @@
 {
+  "openPresentation": "打开演示文稿",
+  "openDocument": "打开文档",
+  "openSpreadsheet": "打开电子表格",
   "togglePanel": "切换文件预览",
   "openFile": "打开文件…",
   "chooseFileHint": "打开文件以预览内容，或编辑文本和代码。",
