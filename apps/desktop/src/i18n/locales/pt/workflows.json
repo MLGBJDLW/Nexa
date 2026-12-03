@@ -1,4 +1,5 @@
 {
+  "orchestrator": "Orquestrador de agentes",
   "batch": "Documentos completos",
   "batchHint": "Escolha uma fonte indexada. Os nomes usam {store} e {period}. Cópias idênticas contam uma vez.",
   "batchStore": "Loja ou grupo",

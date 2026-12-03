@@ -1,4 +1,7 @@
 {
+  "openPresentation": "Präsentation öffnen",
+  "openDocument": "Dokument öffnen",
+  "openSpreadsheet": "Tabelle öffnen",
   "togglePanel": "Dateivorschau ein-/ausblenden",
   "openFile": "Datei öffnen…",
   "chooseFileHint": "Öffnen Sie eine Datei, um ihren Inhalt anzuzeigen oder Text und Code zu bearbeiten.",

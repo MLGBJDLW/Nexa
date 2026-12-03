@@ -864,6 +864,8 @@ test('opens the preview panel from the titlebar without a chat file link', async
   const panel = page.getByRole('dialog', { name: 'File Preview', exact: true });
   await expect(panel).toBeVisible();
   await expect(panel.getByText('Open a file to preview its contents or edit text and code.')).toBeVisible();
+  await panel.getByRole('button', { name: 'Open presentation' }).click();
+  await expect(panel.getByRole('button', { name: 'Open spreadsheet' })).toBeEnabled();
   await expect(panel.getByRole('button', { name: 'Open file…', exact: true }).last()).toBeVisible();
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   await toggle.click();

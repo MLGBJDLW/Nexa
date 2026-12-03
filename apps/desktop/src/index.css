@@ -15,6 +15,19 @@
 }
 @media (prefers-reduced-motion: reduce) { .animate-spin { animation: none; } }
 
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-rail :is(a, button) > svg.lucide {
+    transition: transform 180ms cubic-bezier(.2,.8,.2,1);
+  }
+  .workspace-rail :is(a, button):is([aria-current="page"], :focus-visible) > svg.lucide {
+    transform: scale(1.12);
+  }
+  @media (hover: hover) {
+    .workspace-rail :is(a, button):hover > svg.lucide { transform: translateY(-1px) scale(1.1); }
+  }
+  .workspace-rail :is(a, button):active > svg.lucide { transform: scale(.9); }
+}
+
 .nexa-logo-mark {
   display: block;
   flex: none;

@@ -99,7 +99,7 @@ const emptyForm: SaveWorkflowAutomationInput = {
 };
 
 const TAB_ITEMS: Array<{ id: Tab; label: string; icon: LucideIcon }> = [
-  { id: 'templates', label: 'templates', icon: Workflow },
+  { id: 'templates', label: 'orchestrator', icon: Workflow },
   { id: 'automations', label: 'automations', icon: CalendarClock },
   { id: 'recorder', label: 'recordReplay', icon: Repeat2 },
   { id: 'governance', label: 'governance', icon: Activity },

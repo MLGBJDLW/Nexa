@@ -1,4 +1,5 @@
 {
+  "orchestrator": "多智能体编排器",
   "batch": "材料齐备",
   "batchHint": "选择一个已索引来源。文件名用 {store} 和 {period} 代表门店和账期。内容相同的副本只算一份。",
   "batchStore": "门店或分组",

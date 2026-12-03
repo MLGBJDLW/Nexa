@@ -899,7 +899,6 @@ fn main() {
             async commands::save_knowledge_services_config(state, config),
             async commands::resolve_collection_passage(state, document_id, path, quote, anchor),
             async commands::project_has_git_workspace(state, project_id),
-            async commands::preview_chat_disclosure(state, text),
             async commands::save_evidence_report(app, state, request),
             async commands::get_collection_review(state, id),
             async commands::set_claim_comparison(state, id, input),

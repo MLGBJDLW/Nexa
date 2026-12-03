@@ -251,17 +251,6 @@ function ConversationItem({
           : 'text-text-secondary hover:bg-surface-2 hover:text-text-primary'
         }`}
     >
-      {/* Active indicator */}
-      {isActive && !isSelectMode && (
-        <motion.span
-          className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] rounded-r-full bg-accent"
-          layoutId="chat-active-indicator"
-          initial={false}
-          animate={{ height: 20, opacity: 1 }}
-          transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-        />
-      )}
-
       {/* Selection checkbox */}
       {isSelectMode && (
         <div className="shrink-0 flex items-center" onClick={(e) => e.stopPropagation()}>
@@ -799,9 +788,6 @@ function ChatSidebarComponent({
                     : 'text-text-secondary hover:bg-surface-2'
                   }`}
               >
-                {activeId === conversation.id && (
-                  <span className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-accent" />
-                )}
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-xs font-medium text-text-primary">
                     {conversation.title || t('chat.newConversation')}
