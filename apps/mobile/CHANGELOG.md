@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.6.7](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.6...nexa-mobile-v0.6.7) (2026-12-03)
+
+### Highlights
+
+- Add your own summary instructions to a meeting, keep them with its transcript, and reopen either after closing the panel. Create summary opens an editable chat draft.
+- Insert timestamps and attach photos while taking meeting notes. Stored transcript and prompt drafts belong to the selected conversation and connection.
+- Open, close and delete Live recording details on Android and on a connected computer that supports recording management. Older recordings load one page at a time.
+- Choose Gemini 4 Live when starting a native Live session with a supported Google connection.
+
+### Features
+
+* **workspace:** restore agent controls and manage recordings across devices ([#641](https://github.com/MLGBJDLW/Nexa/issues/641)) ([58a2d4c](https://github.com/MLGBJDLW/Nexa/commit/58a2d4c502bc1f454e9006df7f28c2f84f26e63d))
+
 ## [0.6.6](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.5...nexa-mobile-v0.6.6) (2026-12-02)
 
 ### Highlights
