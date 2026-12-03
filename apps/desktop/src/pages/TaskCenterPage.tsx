@@ -440,6 +440,7 @@ function TaskCenterHistory() {
   const [resumingId, setResumingId] = useState<string | null>(null);
   const [savingMemory, setSavingMemory] = useState(false);
   const detailGenerationRef = useRef(0);
+  const listGeneration = useRef(0);
   const detailCacheRef = useRef<Map<string, TaskDetailCacheEntry>>(new Map());
   const previousDeveloperModeRef = useRef(developerMode);
   const nextCursorRef = useRef<AgentTaskRunPageCursor | null>(null);
@@ -456,15 +457,36 @@ function TaskCenterHistory() {
     [resumeCheckpoints, selected],
   );
 
+  const forgetMissingRun = useCallback((id: string) => {
+    if (localStorage.getItem(TASK_CENTER_SELECTION_KEY) === id) localStorage.removeItem(TASK_CENTER_SELECTION_KEY);
+    detailCacheRef.current.delete(id);
+    setTasks(current => current.filter(task => task.run.id !== id));
+    setSelectedId(current => current === id ? null : current);
+    if (linkedRunId === id) setSearchParams(current => {
+      const next = new URLSearchParams(current);
+      next.delete('runId');
+      return next;
+    }, { replace: true });
+  }, [linkedRunId, setSearchParams]);
+
   const load = useCallback(async (append = false) => {
+    const generation = ++listGeneration.current;
     if (append) setLoadingMore(true);
     else setLoading(true);
     try {
       const page = await api.listAgentTaskRunSummaries(25, append ? nextCursorRef.current : null);
+      if (generation !== listGeneration.current) return;
       const requestedId = linkedRunId ?? localStorage.getItem(TASK_CENTER_SELECTION_KEY);
       if (!append && requestedId && !page.items.some(item => item.run.id === requestedId)) {
-        try { page.items.push(await api.getAgentTaskRunSummary(requestedId)); }
-        catch (error) { toast.error(String(error)); }
+        try {
+          const historical = await api.getAgentTaskRunSummary(requestedId);
+          if (generation !== listGeneration.current) return;
+          if (historical) page.items.push(historical);
+          else forgetMissingRun(requestedId);
+        } catch (error) {
+          if (generation !== listGeneration.current) return;
+          toast.error(String(error));
+        }
       }
       setTasks((current) => append
         ? [...current, ...page.items.filter((item) => !current.some((existing) => existing.run.id === item.run.id))]
@@ -475,15 +497,18 @@ function TaskCenterHistory() {
         setSelectedId(requestedId && page.items.some(task => task.run.id === requestedId) ? requestedId : null);
       }
     } catch (error) {
-      toast.error(String(error));
+      if (generation === listGeneration.current) toast.error(String(error));
     } finally {
-      setLoading(false);
-      setLoadingMore(false);
+      if (generation === listGeneration.current) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
-  }, [linkedRunId]);
+  }, [linkedRunId, forgetMissingRun]);
 
   useEffect(() => {
     void load();
+    return () => { listGeneration.current++; };
   }, [load]);
 
   useEffect(() => {
@@ -1071,7 +1096,7 @@ function TaskCenterHistory() {
                 </div>
               </section>
 
-              <WorkflowRunInspector key={selected.run.id} runId={selected.run.id} active={taskRunCanAcceptStop(selected.run)} onTaskUpdate={updateLiveTask} />
+              <WorkflowRunInspector key={selected.run.id} runId={selected.run.id} active={taskRunCanAcceptStop(selected.run)} onTaskUpdate={updateLiveTask} onMissing={forgetMissingRun} />
               <div className="grid gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(320px,0.75fr)]">
                 <div className="space-y-4">
                   <section className="rounded-lg border border-border/70 bg-surface-1/70 p-4">

@@ -1215,7 +1215,7 @@ export const listWorkflowAutomations = () =>
   invoke<WorkflowAutomation[]>('list_workflow_automations_cmd');
 
 export const getAgentTaskRunSummary = (runId: string) =>
-  invoke<AgentTaskRunListItem>('get_agent_task_run_summary_cmd', { runId });
+  invoke<AgentTaskRunListItem | null>('get_agent_task_run_summary_cmd', { runId });
 
 export const deleteWorkflowAutomation = (id: string) =>
   invoke<void>('delete_workflow_automation_cmd', { id }).then(notifyScheduleChange);

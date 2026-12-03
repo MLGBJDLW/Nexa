@@ -27,7 +27,7 @@ function workflowFromPlan(plan: Record<string, unknown> | null): Workflow | null
 }
 
 /** Read the same IR that gates completion, never infer success from UI events. */
-export function WorkflowRunInspector({ runId, active, onTaskUpdate }: { runId: string; active: boolean; onTaskUpdate: (task: AgentTaskRunListItem) => void }) {
+export function WorkflowRunInspector({ runId, active, onTaskUpdate, onMissing }: { runId: string; active: boolean; onTaskUpdate: (task: AgentTaskRunListItem) => void; onMissing: (id: string) => void }) {
   const { t } = useTranslation();
   const [workflow, setWorkflow] = useState<Workflow | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -45,8 +45,10 @@ export function WorkflowRunInspector({ runId, active, onTaskUpdate }: { runId: s
       clearTimeout(timer);
       try {
         const [plan, task] = await Promise.all([getAgentTaskRunPlan(runId), getAgentTaskRunSummary(runId)]);
+        if (!alive) return;
+        if (!task) { poll = false; onMissing(runId); return; }
         const value = workflowFromPlan(plan);
-        if (alive) { setWorkflow(value); setError(null); poll = taskRunCanAcceptStop(task.run); onTaskUpdate(task); }
+        setWorkflow(value); setError(null); poll = taskRunCanAcceptStop(task.run); onTaskUpdate(task);
       } catch (reason) { if (alive) setError(String(reason)); }
       finally { pending = false; if (alive) { setLoading(false); if (poll) timer = setTimeout(() => void load(), 5_000); } }
     };
@@ -54,7 +56,7 @@ export function WorkflowRunInspector({ runId, active, onTaskUpdate }: { runId: s
     void load();
     document.addEventListener('visibilitychange', refresh);
     return () => { alive = false; clearTimeout(timer); document.removeEventListener('visibilitychange', refresh); };
-  }, [runId, active, onTaskUpdate]);
+  }, [runId, active, onTaskUpdate, onMissing]);
   if (!loading && !workflow && !error) return null;
   const current = workflow?.nodes.find(node => node.id === selected)
     ?? workflow?.nodes.find(node => ['running', 'failed', 'blocked'].includes(node.status)) ?? workflow?.nodes[0];
