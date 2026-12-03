@@ -13,6 +13,18 @@
 
 * **catalog:** reconcile OpenRouter serving routes ([#639](https://github.com/MLGBJDLW/Nexa/issues/639)) ([9e6c93b](https://github.com/MLGBJDLW/Nexa/commit/9e6c93b1bc4e2effb2bc176af971a8cad72b1850))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 78316a5986435560c745c6b12ffd50d6140a6cf0 -->
+
+### What's Changed
+* fix(catalog): reconcile OpenRouter serving routes by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/639
+* feat(workspace): restore agent controls and manage recordings across devices by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/641
+* feat(catalog): expand provider model coverage and large ACP sessions by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/643
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.7...nexa-monorepo-v0.22.8
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.7](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.6...nexa-monorepo-v0.22.7) (2026-12-02)
 
 ### Highlights
