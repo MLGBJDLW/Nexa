@@ -155,7 +155,11 @@ export function normalizeDiscoveredModel(endpointId, model) {
     ...(parameters ? { supportedParameters: parameters } : {}),
     capabilities: {
       ...(model.capabilities ?? {}),
-      ...(parameters ? { toolCalling: parameters.includes('tools'), structuredOutput: parameters.includes('structured_outputs') || parameters.includes('response_format') } : {}),
+      ...(parameters ? {
+        toolCalling: parameters.includes('tools'),
+        structuredOutput: parameters.includes('structured_outputs')
+          || (endpointId !== 'text:openrouter' && parameters.includes('response_format')),
+      } : {}),
       ...(inputModalities ? { vision: inputModalities.includes('image'), audioInput: inputModalities.includes('audio'), videoInput: inputModalities.includes('video') } : {}),
       ...(reasoning !== undefined ? { reasoning } : {}),
     },

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::provider_catalog::{
     find_endpoint_model_preset, find_provider_preset, model_capabilities_from_catalog,
+    ModelLifecycleStatus, ReasoningCapability,
 };
 
 use super::provider_boundary::{
@@ -41,6 +42,7 @@ pub enum ThinkingModeControl {
     AlwaysOnThinkingType,
     AlwaysOnEnableThinking,
     EnableThinking,
+    ChatTemplateEnableThinking,
     ThinkingType,
     ThinkingTypeWithKeep,
     AdaptiveThinking,
@@ -378,6 +380,12 @@ fn catalog_reasoning_effort_policy(
     model: &str,
 ) -> Option<(Vec<ReasoningEffort>, Option<ReasoningEffort>, bool)> {
     let reasoning = model_capabilities_from_catalog(provider, model)?.reasoning?;
+    Some(reasoning_effort_policy(&reasoning))
+}
+
+fn reasoning_effort_policy(
+    reasoning: &ReasoningCapability,
+) -> (Vec<ReasoningEffort>, Option<ReasoningEffort>, bool) {
     let accepted = reasoning
         .effort_levels
         .iter()
@@ -388,7 +396,80 @@ fn catalog_reasoning_effort_policy(
         .as_deref()
         .and_then(ReasoningEffort::from_wire);
     let mandatory = reasoning.mode.as_deref() == Some("always");
-    Some((accepted, default, mandatory))
+    (accepted, default, mandatory)
+}
+
+fn hosted_catalog_profile(
+    key: &ReasoningProfileKey,
+    base_url: Option<&str>,
+    model: &str,
+) -> Option<ReasoningProfile> {
+    let id = match key.endpoint_id.as_str() {
+        "baseten" => "baseten-catalog-chat-v1",
+        "verda" => "verda-catalog-chat-v1",
+        "tencent-tokenhub-cn"
+        | "tencent-tokenhub-cn-sg"
+        | "tencent-tokenhub-intl"
+        | "tencent-token-plan-cn"
+        | "tencent-token-plan-intl" => "tencent-catalog-chat-v1",
+        "ark-coding-plan" | "ark-agent-plan" => "ark-plan-catalog-chat-v1",
+        _ => return None,
+    };
+    let preset = find_provider_preset("open_ai", base_url)?
+        .models
+        .iter()
+        .find(|entry| {
+            std::iter::once(&entry.id)
+                .chain(&entry.aliases)
+                .any(|id| id.eq_ignore_ascii_case(model))
+        })?;
+    if preset.status == Some(ModelLifecycleStatus::Removed) || preset.supports_tools != Some(true) {
+        return None;
+    }
+    let mut value = profile(
+        key.clone(),
+        id,
+        ThinkingModeControl::ProviderDefault,
+        ReasoningEffortField::None,
+        ReasoningEffortMapping::Exact,
+        (&[], None),
+        ReasoningBudgetField::None,
+    );
+    if let Some(reasoning) = preset
+        .capabilities
+        .as_ref()
+        .and_then(|caps| caps.reasoning.as_ref())
+    {
+        let (efforts, default, mandatory) = reasoning_effort_policy(reasoning);
+        value.effort_field = ReasoningEffortField::TopLevel;
+        value.accepted_efforts = efforts;
+        value.default_effort = default;
+        value.default_enabled = reasoning.default_enabled;
+        if mandatory {
+            value.mode_control = ThinkingModeControl::AlwaysOn;
+        }
+    }
+    value.preserve_reasoning_history =
+        key.endpoint_id != "baseten" || model == "reflection/beam-1.0";
+    match (key.endpoint_id.as_str(), model) {
+        ("baseten", "reflection/beam-1.0") => {
+            value.replay_policy = ReasoningReplayPolicy::RequiredAlways
+        }
+        ("baseten", "zai-org/glm-5.2") => {
+            value.mode_control = ThinkingModeControl::ChatTemplateEnableThinking
+        }
+        ("verda", "kimi-k3-1-pro") => {
+            value.replay_policy = ReasoningReplayPolicy::RequiredOnToolCall
+        }
+        (
+            "ark-coding-plan" | "ark-agent-plan",
+            "doubao-seed-evolving" | "doubao-seed-2.1-pro" | "doubao-seed-2.1-lite",
+        ) => {
+            value.reasoning_history_encoding = ReasoningHistoryEncoding::ArkEncryptedContent;
+        }
+        _ => {}
+    }
+    Some(value)
 }
 
 fn is_alibaba_model_studio_payg_endpoint(provider: ProviderType, base_url: Option<&str>) -> bool {
@@ -596,6 +677,9 @@ pub fn resolve_reasoning_profile(
                 }
                 _ => {}
             }
+            return value;
+        }
+        if let Some(value) = hosted_catalog_profile(&key, base_url, &model) {
             return value;
         }
     }

@@ -180,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn november17_models_expose_only_verified_media_free_text_operations() {
+    fn kling_flash_and_gemini_omni_validate_each_input_mode() {
         let adapter = RunwayVideoAdapter::for_test("http://127.0.0.1");
         for (model, maximum, prompt_max) in [
             ("kling_4_flash", 20, 11_000),
@@ -246,11 +246,102 @@ mod tests {
                 assert!(!adapter.validate(&request).valid);
                 assert!(payload(&request).is_err());
             }
+            request.operation = MediaOperation::VideoToVideo;
+            request.input_assets = vec![serde_json::from_value(json!({
+                "role": "input_video", "uri": "https://example.com/input.mp4", "mediaType": "video/mp4"
+            })).unwrap()];
+            let pending = adapter.validate(&request);
+            assert!(!pending.valid);
+            assert!(pending.issues.iter().all(|issue| matches!(
+                issue.code.as_str(),
+                "unverified_input_metadata" | "missing_media_metadata"
+            )));
+            request.input_assets[0].metadata_verified = true;
+            assert!(adapter
+                .validate(&request)
+                .issues
+                .iter()
+                .any(|issue| issue.code == "media_role_mismatch"));
+            request.input_assets = vec![input(VideoInputRole::InputVideo, 6)];
+            assert!(adapter.validate(&request).valid);
+            assert_eq!(
+                payload(&request).unwrap()["videoUri"],
+                "runway://fixture-media"
+            );
+            if model == "kling_4_flash" {
+                request.input_assets[0].frame_rate = None;
+                assert!(!adapter.validate(&request).valid);
+                request.input_assets[0].frame_rate = Some(24.0);
+                request.input_assets[0].duration_ms = Some(21_001);
+                assert!(!adapter.validate(&request).valid);
+                request.operation = MediaOperation::ImageToVideo;
+                request.input_assets = vec![input(VideoInputRole::FirstFrame, 3)];
+                assert!(!adapter.validate(&request).valid);
+                request.aspect_ratio = "adaptive".into();
+                assert!(adapter.validate(&request).valid);
+                request.input_assets[0].height = Some(400);
+                assert!(!adapter.validate(&request).valid);
+            } else {
+                assert_eq!(payload(&request).unwrap()["mode"], "reference");
+                request.input_assets[0].duration_ms = Some(10_001);
+                assert!(!adapter.validate(&request).valid);
+                request.operation = MediaOperation::FirstLastFrame;
+                request.input_assets = vec![
+                    input(VideoInputRole::FirstFrame, 3),
+                    input(VideoInputRole::LastFrame, 3),
+                ];
+                assert!(adapter.validate(&request).valid);
+                request.input_assets[0].byte_length = Some(64 * 1024 * 1024);
+                assert!(!adapter.validate(&request).valid);
+            }
         }
     }
 
     #[tokio::test]
-    async fn seedance25_flash_is_text_only_with_verified_bounds_and_output_cost() {
+    async fn runway_flash_models_price_the_selected_input_mode() {
+        let adapter = RunwayVideoAdapter::for_test("http://127.0.0.1");
+        let mut request: NormalizedVideoRequest = serde_json::from_value(json!({
+            "idempotencyKey": "pricing-fixture", "modelId": "kling_4_flash", "operation": "text_to_video",
+            "prompt": "A quiet ocean at dawn", "durationSeconds": 5, "resolution": "720P", "aspectRatio": "16:9"
+        })).unwrap();
+        assert_eq!(
+            adapter.estimate_cost(&request).await.unwrap().amount_micros,
+            Some(470_000)
+        );
+        request.operation = MediaOperation::VideoToVideo;
+        request.input_assets = vec![input(VideoInputRole::InputVideo, 3)];
+        for (source_ms, price) in [
+            (3_000, 630_000),
+            (5_100, 640_000),
+            (10_000, 950_000),
+            (21_000, 1_580_000),
+        ] {
+            request.input_assets[0].duration_ms = Some(source_ms);
+            assert_eq!(
+                adapter.estimate_cost(&request).await.unwrap().amount_micros,
+                Some(price)
+            );
+        }
+
+        request.model_id = "gemini_omni_flash_1.2".into();
+        request.input_assets[0].duration_ms = Some(3_500);
+        assert_eq!(
+            adapter.estimate_cost(&request).await.unwrap().amount_micros,
+            Some(390_000)
+        );
+        request.operation = MediaOperation::FirstLastFrame;
+        request.input_assets = vec![
+            input(VideoInputRole::FirstFrame, 0),
+            input(VideoInputRole::LastFrame, 0),
+        ];
+        assert_eq!(
+            adapter.estimate_cost(&request).await.unwrap().amount_micros,
+            Some(370_000)
+        );
+    }
+
+    #[tokio::test]
+    async fn seedance25_flash_validates_controls_and_prices_input_video() {
         let adapter = RunwayVideoAdapter::for_test("http://127.0.0.1");
         let mut request = NormalizedVideoRequest {
             idempotency_key: "seedance25-flash-fixture".into(),
@@ -326,10 +417,37 @@ mod tests {
             assert!(!adapter.validate(&request).valid);
             assert!(payload(&request).is_err());
         }
+        request.operation = MediaOperation::VideoToVideo;
+        request.input_assets = vec![input(VideoInputRole::InputVideo, 6)];
+        assert!(adapter.validate(&request).valid);
+        let body = payload(&request).unwrap();
+        assert_eq!(body["mode"], "reference");
+        assert_eq!(body["promptVideo"], "runway://fixture-media");
+        assert_eq!(
+            adapter.estimate_cost(&request).await.unwrap().amount_micros,
+            Some(1_400_000)
+        );
+        let (endpoint, captured) =
+            super::super::tests::serve_once(r#"{"id":"497f6eca-6276-4993-bfeb-53cbbbba6f08"}"#)
+                .await;
+        let submitted = RunwayVideoAdapter::for_test(&endpoint)
+            .submit(&request)
+            .await
+            .unwrap();
+        assert_eq!(submitted.estimated_cost.amount_micros, Some(1_400_000));
+        let captured = captured.lock().unwrap().clone();
+        let (headers, sent) = captured.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("POST /v1/video_to_video HTTP/1.1"));
+        assert_eq!(serde_json::from_str::<Value>(sent).unwrap(), body);
+        request.input_assets[0].height = Some(360);
+        assert!(!adapter.validate(&request).valid);
+        request.input_assets[0].height = Some(720);
+        request.input_assets[0].duration_ms = Some(30_001);
+        assert!(!adapter.validate(&request).valid);
     }
 
     #[test]
-    fn hailuo3_variants_reject_unverified_controls_and_enforce_schema_bounds() {
+    fn hailuo3_variants_enforce_schema_and_source_video_bounds() {
         let adapter = RunwayVideoAdapter::for_test("http://127.0.0.1");
         for (model, maximum, prompt_max) in [
             ("hailuo3_highspeed", 15, 7_000),
@@ -395,6 +513,22 @@ mod tests {
                 assert!(!adapter.validate(&request).valid);
                 assert!(payload(&request).is_err());
             }
+            request.input_assets = vec![input(VideoInputRole::InputVideo, 2)];
+            assert!(adapter.validate(&request).valid);
+            assert_eq!(
+                payload(&request).unwrap()["promptVideo"],
+                "runway://fixture-media"
+            );
+            request.input_assets[0].duration_ms = Some(1_999);
+            assert!(!adapter.validate(&request).valid);
+            request.input_assets[0].duration_ms = Some(15_000);
+            request.input_assets[0].frame_rate = Some(63.0);
+            assert!(!adapter.validate(&request).valid);
+            request.input_assets[0].frame_rate = Some(62.0);
+            assert!(adapter.validate(&request).valid);
+            request.input_assets[0].media_type = "video/webm".into();
+            request.input_assets[0].video_codec = Some("vp9".into());
+            assert!(!adapter.validate(&request).valid);
         }
     }
 
@@ -511,6 +645,11 @@ pub(super) struct WireContract {
     pub min_video_edge: Option<u32>,
     pub max_video_edge: Option<u32>,
     pub min_image_edge: Option<u32>,
+    pub input_aspect_ratio_range: Option<[f64; 2]>,
+    pub video_duration_range_ms: Option<[u64; 2]>,
+    pub video_frame_rate_range: Option<[f64; 2]>,
+    pub video_media_types: Option<Vec<String>>,
+    pub max_input_bytes: Option<u64>,
 }
 
 pub(super) fn operation(request: &NormalizedVideoRequest) -> Option<&'static Operation> {
@@ -703,7 +842,7 @@ pub(super) fn validate(
             "The operation requires exactly its declared primary image/frame/video inputs",
         ));
     }
-    for asset in &request.input_assets {
+    for (index, asset) in request.input_assets.iter().enumerate() {
         let role = match asset.role {
             VideoInputRole::FirstFrame => "first_frame",
             VideoInputRole::LastFrame => "last_frame",
@@ -719,10 +858,59 @@ pub(super) fn validate(
                 "This operation does not accept the supplied media role",
             ));
         }
+        if let Some([min, max]) = wire.input_aspect_ratio_range {
+            if asset
+                .width
+                .zip(asset.height)
+                .is_some_and(|(w, h)| !(min..=max).contains(&(f64::from(w) / f64::from(h))))
+            {
+                issues.push(issue(
+                    &format!("inputAssets[{index}]"),
+                    "unsupported_input_ratio",
+                    "Input aspect ratio falls outside the model contract",
+                ));
+            }
+        }
         if matches!(
             asset.role,
             VideoInputRole::InputVideo | VideoInputRole::ReferenceVideo
         ) {
+            if wire
+                .video_media_types
+                .as_ref()
+                .is_some_and(|types| !types.contains(&asset.media_type))
+            {
+                issues.push(issue(
+                    &format!("inputAssets[{index}].mediaType"),
+                    "unsupported_video_container",
+                    "Video container is unsupported for this model",
+                ));
+            }
+            if let Some([min, max]) = wire.video_frame_rate_range {
+                if asset.metadata_verified
+                    && asset
+                        .frame_rate
+                        .is_none_or(|fps| !(min..=max).contains(&fps))
+                {
+                    issues.push(issue(
+                        &format!("inputAssets[{index}].frameRate"),
+                        "unsupported_frame_rate",
+                        "Input video needs a verified frame rate within the model's range",
+                    ));
+                }
+            }
+            if let Some([min, max]) = wire.video_duration_range_ms {
+                if asset
+                    .duration_ms
+                    .is_some_and(|ms| !(min..=max).contains(&ms))
+                {
+                    issues.push(issue(
+                        &format!("inputAssets[{index}].durationMs"),
+                        "unsupported_video_duration",
+                        "Input video duration falls outside the model contract",
+                    ));
+                }
+            }
             if asset.width.zip(asset.height).is_some_and(|(w, h)| {
                 wire.min_video_edge
                     .is_some_and(|minimum| w.min(h) < minimum)
@@ -744,6 +932,20 @@ pub(super) fn validate(
                 "inputAssets",
                 "unsupported_image_dimensions",
                 "Input image dimensions fall outside the model contract",
+            ));
+        }
+    }
+    if let Some(max_bytes) = wire.max_input_bytes {
+        let bytes = request
+            .input_assets
+            .iter()
+            .filter_map(|asset| asset.byte_length)
+            .fold(0u64, u64::saturating_add);
+        if bytes > max_bytes {
+            issues.push(issue(
+                "inputAssets",
+                "input_too_large",
+                "Combined input size exceeds the model's limit",
             ));
         }
     }

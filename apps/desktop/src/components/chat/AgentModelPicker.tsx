@@ -44,6 +44,7 @@ import { loadProviderModelCatalog } from '../../lib/providerModelCatalog';
 import { compactModelSearch } from '../../lib/modelSearch';
 import { useAppCommand } from '../../lib/appCommands';
 import { ReasoningIntensity } from './ReasoningIntensity';
+import { WindowedRows } from '../WindowedRows';
 import type { ServiceTier } from '../../features/models/modelChoices';
 import { ServiceTierButtons } from '../../features/models/ServiceTierButtons';
 import { SubscriptionUsagePopover } from './SubscriptionUsagePopover';
@@ -278,7 +279,15 @@ export function AgentModelPicker({
   const normalizedQuery = normalizeSearch(query);
   const compactQuery = compactModelSearch(normalizedQuery);
   const activeProviderModelRows = useMemo(
-    () => allModelRows.filter((row) => row.providerRow.config.id === activeConfigId),
+    () => {
+      const rows = allModelRows.filter((row) => row.providerRow.config.id === activeConfigId);
+      const savedIndex = rows.findIndex(row => row.model.id === row.providerRow.config.model);
+      if (savedIndex > 0) {
+        const [saved] = rows.splice(savedIndex, 1);
+        rows.unshift(saved);
+      }
+      return rows;
+    },
     [activeConfigId, allModelRows],
   );
   const searchModelRows = useMemo(
@@ -856,7 +865,7 @@ export function AgentModelPicker({
                 {(isSearching || pickerStep === 'models') && (
                   <div className="h-full overflow-y-auto p-1.5">
                     {visibleModelRows.length > 0 ? (
-                      visibleModelRows.map((row) => {
+                      <WindowedRows rows={visibleModelRows} rowKey={row => row.key} estimate={44}>{row => {
                         const active = row.providerRow.config.id === activeConfigId && row.model.id === activeModelId;
                         const current =
                           selectedConfig?.id === row.providerRow.config.id &&
@@ -864,7 +873,6 @@ export function AgentModelPicker({
                         const reasoningAvailable = row.reasoning !== null;
                         return (
                           <button
-                            key={row.key}
                             type="button"
                             data-testid={`agent-model-option-${row.providerRow.config.id}-${row.model.id}`}
                             onMouseEnter={() => {
@@ -904,7 +912,7 @@ export function AgentModelPicker({
                             </span>
                           </button>
                         );
-                      })
+                      }}</WindowedRows>
                     ) : (
                       activeCatalog?.loading ? (
                         <div aria-hidden="true" className="space-y-3 px-3 py-4">

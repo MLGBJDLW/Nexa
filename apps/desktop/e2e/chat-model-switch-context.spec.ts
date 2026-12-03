@@ -196,6 +196,9 @@ test.beforeEach(async ({ page }) => {
             await new Promise<void>(resolve => waiters.push(resolve));
           }
           if (fixture.__catalogError) throw new Error(fixture.__catalogError);
+          if (args.provider === 'opencode' && localStorage.getItem('e2e-large-catalog')) {
+            return Array.from({ length: 2048 }, (_, i) => ({ id: `vendor/model-${i}`, name: `Model ${i}`, reasoningEfforts: [] }));
+          }
           const models = [{ id: args.provider === 'hermes' ? 'openai-codex:gpt-native' : 'gpt-native', name: 'Native GPT', reasoningEfforts: args.provider === 'gemini_cli' ? [] : JSON.parse(localStorage.getItem('e2e-native-efforts') ?? '["low","ultra"]'), contextWindow: 200000,
             ...(args.provider === 'openai_codex' ? { serviceTiers: ['fast', 'ultrafast'] } : {}),
           }];
@@ -902,6 +905,19 @@ test('ACP advertised reasoning and native context capacity are available in chat
   await page.getByTestId('agent-model-reasoning-ultra').click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __savedConversationModelInputs?: Array<Record<string,unknown>> }).__savedConversationModelInputs?.at(-1))).toMatchObject({ provider: 'opencode', reasoningEffort: 'ultra' });
   await page.screenshot({ path: testInfo.outputPath('native-context-and-reasoning.png') });
+});
+
+test('a large ACP catalog stays searchable without mounting every choice', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('e2e-large-catalog', '1'));
+  await page.goto('/chat/conv-model-switch');
+  await openProviderModels(page, 'cfg-opencode');
+  const menu = page.getByTestId('agent-model-picker-menu');
+  const rows = menu.locator('[data-testid^="agent-model-option-cfg-opencode-"]');
+  await expect(rows.first()).toBeVisible();
+  expect(await rows.count()).toBeLessThan(50);
+  await menu.getByRole('searchbox').fill('vendor/model-2047');
+  await menu.getByTestId('agent-model-option-cfg-opencode-vendor/model-2047').click();
+  await expect(page.getByTestId('agent-model-picker-trigger')).toContainText('Model 2047');
 });
 
 test('ACP reasoning preserves opaque choices and shows Default until explicitly overridden', async ({ page }) => {

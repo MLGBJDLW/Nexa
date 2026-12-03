@@ -5,11 +5,12 @@ const read = file => JSON.parse(readFileSync(new URL(`../${file}`, import.meta.u
 const provider = read('shared/video-provider-presets.json').find(p => p.id === 'runway-global');
 const snapshot = read('crates/core/src/media_generation/adapters/fixtures/runway-video-contracts.json');
 for (const [id, maximum, promptMax] of [['kling_4_flash', 20, 11000], ['gemini_omni_flash_1.2', 15, 4000]]) {
-  test(`${id}: bounded opt-in text contract matches official schema without inferred media support`, () => {
+  test(`${id}: text and media operations match their respective publisher schemas`, () => {
     const model = provider.models.find(m => m.modelId === id);
     assert.equal(model.selectable, true);
-    assert.equal(model.pricing.kind, 'unavailable');
-    assert.deepEqual(model.operationCapabilities.map(o => o.operation), ['text_to_video']);
+    assert.equal(model.pricing.kind, 'tiered_per_second');
+    assert.deepEqual(model.operationCapabilities.map(o => o.operation),
+      id === 'kling_4_flash' ? ['text_to_video', 'image_to_video', 'video_to_video'] : ['text_to_video', 'image_to_video', 'first_last_frame', 'video_to_video']);
     const op = model.operationCapabilities[0];
     const wire = op.wireContract;
     assert.deepEqual(op.inputRoles, []);
@@ -45,12 +46,12 @@ test('Kling Flash never inherits full Kling 4 ratios or duration and Gemini pres
   assert.deepEqual(Object.keys(gemini.wireContract.ratios), ['360P', '720P', '1080P', '4K']);
 });
 
-test('Seedance 2.5 Flash exposes only documented text video ratios, duration, and output pricing', () => {
+test('Seedance 2.5 Flash exposes documented ratios, duration, and input and output pricing', () => {
   const id = 'seedance2_5_flash';
   const model = provider.models.find(m => m.modelId === id);
   assert.equal(model.selectable, true);
   assert.equal(model.supportsWebhook, false);
-  assert.deepEqual(model.operationCapabilities.map(o => o.operation), ['text_to_video']);
+  assert.deepEqual(model.operationCapabilities.map(o => o.operation), ['text_to_video', 'image_to_video', 'first_last_frame', 'video_to_video']);
   const [op] = model.operationCapabilities;
   const { wireContract: wire } = op;
   assert.deepEqual(op.inputRoles, []);
@@ -87,5 +88,8 @@ test('Seedance 2.5 Flash exposes only documented text video ratios, duration, an
     { resolution: '480P', microsPerSecond: 130000 },
     { resolution: '720P', microsPerSecond: 200000 },
   ]);
-  assert.equal(model.pricing.inputVideoTiers, undefined);
+  assert.deepEqual(model.pricing.inputVideoTiers, [
+    { resolution: '480P', microsPerSecond: 70000 },
+    { resolution: '720P', microsPerSecond: 100000 },
+  ]);
 });

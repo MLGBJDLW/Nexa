@@ -147,5 +147,15 @@ test('December OpenRouter routes are explicit opt-ins and unavailable saved IDs 
   }
   assert.equal(removedProviderModel('openrouter', 'moonshotai/kimi-k2-0905')?.deprecationDate, '2026-12-31');
   assert.equal(removedProviderModel('openrouter', 'particle-ai/particle-1:free'), undefined);
-  assert(models.every(row => !['~recursive/flint-latest:free', '~deepseek/deepseek-flash-latest:tee', '~z-ai/glm-flash-latest:tee'].includes(row.id)));
+  for (const [id, target] of [
+    ['~recursive/flint-latest:free', 'recursive/flint-v1.1:free'],
+    ['~deepseek/deepseek-flash-latest:tee', 'deepseek/deepseek-v4.1-flash-1017:tee'],
+    ['~z-ai/glm-flash-latest:tee', 'z-ai/glm-5.3-flash:tee'],
+  ]) {
+    const alias = models.find(row => row.id === id);
+    const current = models.find(row => row.id === target);
+    assert.equal(alias.recommended, false);
+    assert.deepEqual(alias.capabilities.reasoning, current.capabilities.reasoning);
+    assert.equal(alias.supportsStructuredOutput, current.supportsStructuredOutput);
+  }
 });

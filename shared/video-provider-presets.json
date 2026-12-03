@@ -6392,6 +6392,101 @@
               "maxReferenceVideos": 0,
               "maxReferenceAudio": 0
             }
+          },
+          {
+            "operation": "image_to_video",
+            "durationOptions": [
+              {
+                "resolution": "720P",
+                "minDurationSeconds": 3,
+                "maxDurationSeconds": 20,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "adaptive"
+            ],
+            "inputRoles": [
+              "first_frame"
+            ],
+            "supportsAudio": false,
+            "supportsSeed": false,
+            "wireContract": {
+              "ratios": {
+                "720P": {
+                  "adaptive": "auto_720p"
+                }
+              },
+              "ratioField": "ratio",
+              "durationField": true,
+              "promptMin": 1,
+              "promptMax": 11000,
+              "promptRequired": false,
+              "maxReferenceImages": 0,
+              "maxReferenceVideos": 0,
+              "maxReferenceAudio": 0,
+              "inputAspectRatioRange": [
+                0.4,
+                2.5
+              ],
+              "minImageEdge": 300
+            }
+          },
+          {
+            "operation": "video_to_video",
+            "durationOptions": [
+              {
+                "resolution": "720P",
+                "minDurationSeconds": 3,
+                "maxDurationSeconds": 20,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "adaptive",
+              "16:9",
+              "9:16",
+              "1:1",
+              "21:9"
+            ],
+            "inputRoles": [
+              "input_video"
+            ],
+            "supportsAudio": false,
+            "supportsSeed": false,
+            "wireContract": {
+              "ratios": {
+                "720P": {
+                  "adaptive": "auto_720p",
+                  "16:9": "1280:720",
+                  "9:16": "720:1280",
+                  "1:1": "960:960",
+                  "21:9": "1464:628"
+                }
+              },
+              "ratioField": "ratio",
+              "durationField": true,
+              "promptMin": 1,
+              "promptMax": 11000,
+              "promptRequired": true,
+              "maxReferenceImages": 0,
+              "maxReferenceVideos": 0,
+              "maxReferenceAudio": 0,
+              "videoField": "videoUri",
+              "inputAspectRatioRange": [
+                0.4,
+                2.5
+              ],
+              "minVideoEdge": 700,
+              "videoDurationRangeMs": [
+                3000,
+                21000
+              ],
+              "videoFrameRateRange": [
+                24,
+                60
+              ]
+            }
           }
         ],
         "supportsNegativePrompt": false,
@@ -6405,13 +6500,31 @@
         "moderationPolicy": "Runway content moderation; moderated generations may still incur cost.",
         "pricing": {
           "currency": "USD",
-          "kind": "unavailable",
-          "note": "The exact model and input-media price is not available in this catalog; review the provider estimate before submission."
+          "kind": "tiered_per_second",
+          "minimumAmountMicros": 290000,
+          "tiers": [
+            {
+              "resolution": "720P",
+              "microsPerSecond": 94000
+            },
+            {
+              "resolution": "720P",
+              "operation": "video_to_video",
+              "microsPerSecond": 63000
+            }
+          ],
+          "inputVideoTiers": [
+            {
+              "resolution": "720P",
+              "microsPerSecond": 63000
+            }
+          ],
+          "note": "With input video, bill output plus the greater of output and input duration (input capped at 20 seconds). Round the total up to a whole credit, with a 29-credit minimum."
         },
         "outputUrlTtl": "24_to_48_hours",
         "watermarkPolicy": "unknown",
         "provenancePolicy": "nexa_local_lineage_only",
-        "lastVerifiedAt": "2026-11-17"
+        "lastVerifiedAt": "2026-12-03"
       },
       {
         "providerId": "runway",
@@ -6484,6 +6597,219 @@
               "maxReferenceAudio": 0,
               "promptRequired": true
             }
+          },
+          {
+            "operation": "image_to_video",
+            "durationOptions": [
+              {
+                "resolution": "360P",
+                "minDurationSeconds": 3,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "720P",
+                "minDurationSeconds": 3,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "1080P",
+                "minDurationSeconds": 3,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "4K",
+                "minDurationSeconds": 3,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "16:9",
+              "9:16"
+            ],
+            "inputRoles": [
+              "first_frame"
+            ],
+            "supportsAudio": false,
+            "supportsSeed": false,
+            "wireContract": {
+              "ratios": {
+                "360P": {
+                  "16:9": "640:360",
+                  "9:16": "360:640"
+                },
+                "720P": {
+                  "16:9": "1280:720",
+                  "9:16": "720:1280"
+                },
+                "1080P": {
+                  "16:9": "1920:1080",
+                  "9:16": "1080:1920"
+                },
+                "4K": {
+                  "16:9": "3840:2160",
+                  "9:16": "2160:3840"
+                }
+              },
+              "ratioField": "ratio",
+              "durationField": true,
+              "promptMin": 1,
+              "promptMax": 4000,
+              "maxReferenceImages": 0,
+              "maxReferenceVideos": 0,
+              "maxReferenceAudio": 0,
+              "promptRequired": true,
+              "maxInputBytes": 67108864,
+              "inputAspectRatioRange": [
+                0.5,
+                2
+              ]
+            }
+          },
+          {
+            "operation": "first_last_frame",
+            "durationOptions": [
+              {
+                "resolution": "360P",
+                "minDurationSeconds": 3,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "720P",
+                "minDurationSeconds": 3,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "1080P",
+                "minDurationSeconds": 3,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "4K",
+                "minDurationSeconds": 3,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "16:9",
+              "9:16"
+            ],
+            "inputRoles": [
+              "first_frame",
+              "last_frame"
+            ],
+            "supportsAudio": false,
+            "supportsSeed": false,
+            "wireContract": {
+              "ratios": {
+                "360P": {
+                  "16:9": "640:360",
+                  "9:16": "360:640"
+                },
+                "720P": {
+                  "16:9": "1280:720",
+                  "9:16": "720:1280"
+                },
+                "1080P": {
+                  "16:9": "1920:1080",
+                  "9:16": "1080:1920"
+                },
+                "4K": {
+                  "16:9": "3840:2160",
+                  "9:16": "2160:3840"
+                }
+              },
+              "ratioField": "ratio",
+              "durationField": true,
+              "promptMin": 1,
+              "promptMax": 4000,
+              "maxReferenceImages": 0,
+              "maxReferenceVideos": 0,
+              "maxReferenceAudio": 0,
+              "promptRequired": true,
+              "maxInputBytes": 67108864,
+              "inputAspectRatioRange": [
+                0.5,
+                2
+              ]
+            }
+          },
+          {
+            "operation": "video_to_video",
+            "durationOptions": [
+              {
+                "resolution": "360P",
+                "minDurationSeconds": 3,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "720P",
+                "minDurationSeconds": 3,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "1080P",
+                "minDurationSeconds": 3,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "4K",
+                "minDurationSeconds": 3,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "16:9",
+              "9:16"
+            ],
+            "inputRoles": [
+              "input_video"
+            ],
+            "supportsAudio": false,
+            "supportsSeed": false,
+            "wireContract": {
+              "ratios": {
+                "360P": {
+                  "16:9": "640:360",
+                  "9:16": "360:640"
+                },
+                "720P": {
+                  "16:9": "1280:720",
+                  "9:16": "720:1280"
+                },
+                "1080P": {
+                  "16:9": "1920:1080",
+                  "9:16": "1080:1920"
+                },
+                "4K": {
+                  "16:9": "3840:2160",
+                  "9:16": "2160:3840"
+                }
+              },
+              "ratioField": "ratio",
+              "durationField": true,
+              "promptMin": 1,
+              "promptMax": 4000,
+              "maxReferenceImages": 0,
+              "maxReferenceVideos": 0,
+              "maxReferenceAudio": 0,
+              "promptRequired": true,
+              "videoField": "videoUri",
+              "videoMode": "reference",
+              "maxInputBytes": 67108864,
+              "maxTotalVideoMs": 10000
+            }
           }
         ],
         "supportsNegativePrompt": false,
@@ -6497,13 +6823,51 @@
         "moderationPolicy": "Runway content moderation; moderated generations may still incur cost.",
         "pricing": {
           "currency": "USD",
-          "kind": "unavailable",
-          "note": "The exact model and input-media price is not available in this catalog; review the provider estimate before submission."
+          "kind": "tiered_per_second",
+          "minimumAmountMicros": 60000,
+          "additionalReferenceImageMicros": 10000,
+          "tiers": [
+            {
+              "resolution": "360P",
+              "microsPerSecond": 20000
+            },
+            {
+              "resolution": "720P",
+              "microsPerSecond": 70000
+            },
+            {
+              "resolution": "1080P",
+              "microsPerSecond": 100000
+            },
+            {
+              "resolution": "4K",
+              "microsPerSecond": 210000
+            }
+          ],
+          "inputVideoTiers": [
+            {
+              "resolution": "360P",
+              "microsPerSecond": 10000
+            },
+            {
+              "resolution": "720P",
+              "microsPerSecond": 10000
+            },
+            {
+              "resolution": "1080P",
+              "microsPerSecond": 10000
+            },
+            {
+              "resolution": "4K",
+              "microsPerSecond": 10000
+            }
+          ],
+          "note": "Output seconds are billed by resolution. Each input frame or reference image and each second of input video add one credit. Round the total up to a whole credit, with a 6-credit minimum."
         },
         "outputUrlTtl": "24_to_48_hours",
         "watermarkPolicy": "unknown",
         "provenancePolicy": "nexa_local_lineage_only",
-        "lastVerifiedAt": "2026-11-17"
+        "lastVerifiedAt": "2026-12-03"
       },
       {
         "providerId": "runway",
@@ -6569,6 +6933,206 @@
               "maxReferenceAudio": 0,
               "promptRequired": true
             }
+          },
+          {
+            "operation": "image_to_video",
+            "durationOptions": [
+              {
+                "resolution": "480P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "768P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "adaptive",
+              "21:9",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16"
+            ],
+            "inputRoles": [
+              "first_frame"
+            ],
+            "supportsAudio": false,
+            "supportsSeed": false,
+            "wireContract": {
+              "ratios": {
+                "480P": {
+                  "21:9": "21:9",
+                  "16:9": "16:9",
+                  "4:3": "4:3",
+                  "1:1": "1:1",
+                  "3:4": "3:4",
+                  "9:16": "9:16",
+                  "adaptive": "adaptive"
+                },
+                "768P": {
+                  "21:9": "21:9",
+                  "16:9": "16:9",
+                  "4:3": "4:3",
+                  "1:1": "1:1",
+                  "3:4": "3:4",
+                  "9:16": "9:16",
+                  "adaptive": "adaptive"
+                }
+              },
+              "ratioField": "ratio",
+              "resolutionField": "resolution",
+              "durationField": true,
+              "promptMin": 1,
+              "promptMax": 7000,
+              "maxReferenceImages": 0,
+              "maxReferenceVideos": 0,
+              "maxReferenceAudio": 0,
+              "promptRequired": true
+            }
+          },
+          {
+            "operation": "first_last_frame",
+            "durationOptions": [
+              {
+                "resolution": "480P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "768P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "adaptive",
+              "21:9",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16"
+            ],
+            "inputRoles": [
+              "first_frame",
+              "last_frame"
+            ],
+            "supportsAudio": false,
+            "supportsSeed": false,
+            "wireContract": {
+              "ratios": {
+                "480P": {
+                  "21:9": "21:9",
+                  "16:9": "16:9",
+                  "4:3": "4:3",
+                  "1:1": "1:1",
+                  "3:4": "3:4",
+                  "9:16": "9:16",
+                  "adaptive": "adaptive"
+                },
+                "768P": {
+                  "21:9": "21:9",
+                  "16:9": "16:9",
+                  "4:3": "4:3",
+                  "1:1": "1:1",
+                  "3:4": "3:4",
+                  "9:16": "9:16",
+                  "adaptive": "adaptive"
+                }
+              },
+              "ratioField": "ratio",
+              "resolutionField": "resolution",
+              "durationField": true,
+              "promptMin": 1,
+              "promptMax": 7000,
+              "maxReferenceImages": 0,
+              "maxReferenceVideos": 0,
+              "maxReferenceAudio": 0,
+              "promptRequired": true
+            }
+          },
+          {
+            "operation": "video_to_video",
+            "durationOptions": [
+              {
+                "resolution": "480P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "768P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "adaptive",
+              "21:9",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16"
+            ],
+            "inputRoles": [
+              "input_video"
+            ],
+            "supportsAudio": false,
+            "supportsSeed": false,
+            "wireContract": {
+              "ratios": {
+                "480P": {
+                  "21:9": "21:9",
+                  "16:9": "16:9",
+                  "4:3": "4:3",
+                  "1:1": "1:1",
+                  "3:4": "3:4",
+                  "9:16": "9:16",
+                  "adaptive": "adaptive"
+                },
+                "768P": {
+                  "21:9": "21:9",
+                  "16:9": "16:9",
+                  "4:3": "4:3",
+                  "1:1": "1:1",
+                  "3:4": "3:4",
+                  "9:16": "9:16",
+                  "adaptive": "adaptive"
+                }
+              },
+              "ratioField": "ratio",
+              "resolutionField": "resolution",
+              "durationField": true,
+              "promptMin": 1,
+              "promptMax": 7000,
+              "maxReferenceImages": 0,
+              "maxReferenceVideos": 0,
+              "maxReferenceAudio": 0,
+              "promptRequired": true,
+              "videoField": "promptVideo",
+              "videoMediaTypes": [
+                "video/mp4",
+                "video/quicktime"
+              ],
+              "videoDurationRangeMs": [
+                2000,
+                15000
+              ],
+              "videoFrameRateRange": [
+                22,
+                62
+              ]
+            }
           }
         ],
         "supportsNegativePrompt": false,
@@ -6588,7 +7152,7 @@
         "outputUrlTtl": "24_to_48_hours",
         "watermarkPolicy": "unknown",
         "provenancePolicy": "nexa_local_lineage_only",
-        "lastVerifiedAt": "2026-11-18"
+        "lastVerifiedAt": "2026-12-03"
       },
       {
         "providerId": "runway",
@@ -6654,6 +7218,203 @@
               "maxReferenceAudio": 0,
               "promptRequired": true
             }
+          },
+          {
+            "operation": "image_to_video",
+            "durationOptions": [
+              {
+                "resolution": "480P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "768P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "adaptive",
+              "21:9",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16"
+            ],
+            "inputRoles": [
+              "first_frame"
+            ],
+            "supportsAudio": false,
+            "supportsSeed": false,
+            "wireContract": {
+              "ratios": {
+                "480P": {
+                  "21:9": "21:9",
+                  "16:9": "16:9",
+                  "4:3": "4:3",
+                  "1:1": "1:1",
+                  "3:4": "3:4",
+                  "9:16": "9:16",
+                  "adaptive": "adaptive"
+                },
+                "768P": {
+                  "21:9": "21:9",
+                  "16:9": "16:9",
+                  "4:3": "4:3",
+                  "1:1": "1:1",
+                  "3:4": "3:4",
+                  "9:16": "9:16",
+                  "adaptive": "adaptive"
+                }
+              },
+              "ratioField": "ratio",
+              "resolutionField": "resolution",
+              "durationField": true,
+              "promptMin": 1,
+              "promptMax": 7000,
+              "maxReferenceImages": 0,
+              "maxReferenceVideos": 0,
+              "maxReferenceAudio": 0,
+              "promptRequired": true
+            }
+          },
+          {
+            "operation": "first_last_frame",
+            "durationOptions": [
+              {
+                "resolution": "480P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "768P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "adaptive",
+              "21:9",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16"
+            ],
+            "inputRoles": [
+              "first_frame",
+              "last_frame"
+            ],
+            "supportsAudio": false,
+            "supportsSeed": false,
+            "wireContract": {
+              "ratios": {
+                "480P": {
+                  "21:9": "21:9",
+                  "16:9": "16:9",
+                  "4:3": "4:3",
+                  "1:1": "1:1",
+                  "3:4": "3:4",
+                  "9:16": "9:16",
+                  "adaptive": "adaptive"
+                },
+                "768P": {
+                  "21:9": "21:9",
+                  "16:9": "16:9",
+                  "4:3": "4:3",
+                  "1:1": "1:1",
+                  "3:4": "3:4",
+                  "9:16": "9:16",
+                  "adaptive": "adaptive"
+                }
+              },
+              "ratioField": "ratio",
+              "resolutionField": "resolution",
+              "durationField": true,
+              "promptMin": 1,
+              "promptMax": 7000,
+              "maxReferenceImages": 0,
+              "maxReferenceVideos": 0,
+              "maxReferenceAudio": 0,
+              "promptRequired": true
+            }
+          },
+          {
+            "operation": "video_to_video",
+            "durationOptions": [
+              {
+                "resolution": "480P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "768P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 15,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "21:9",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16"
+            ],
+            "inputRoles": [
+              "input_video"
+            ],
+            "supportsAudio": false,
+            "supportsSeed": false,
+            "wireContract": {
+              "ratios": {
+                "480P": {
+                  "21:9": "21:9",
+                  "16:9": "16:9",
+                  "4:3": "4:3",
+                  "1:1": "1:1",
+                  "3:4": "3:4",
+                  "9:16": "9:16"
+                },
+                "768P": {
+                  "21:9": "21:9",
+                  "16:9": "16:9",
+                  "4:3": "4:3",
+                  "1:1": "1:1",
+                  "3:4": "3:4",
+                  "9:16": "9:16"
+                }
+              },
+              "ratioField": "ratio",
+              "resolutionField": "resolution",
+              "durationField": true,
+              "promptMin": 1,
+              "promptMax": 7000,
+              "maxReferenceImages": 0,
+              "maxReferenceVideos": 0,
+              "maxReferenceAudio": 0,
+              "promptRequired": true,
+              "videoField": "promptVideo",
+              "videoMediaTypes": [
+                "video/mp4",
+                "video/quicktime"
+              ],
+              "videoDurationRangeMs": [
+                2000,
+                15000
+              ],
+              "videoFrameRateRange": [
+                22,
+                62
+              ]
+            }
           }
         ],
         "supportsNegativePrompt": false,
@@ -6673,7 +7434,7 @@
         "outputUrlTtl": "24_to_48_hours",
         "watermarkPolicy": "unknown",
         "provenancePolicy": "nexa_local_lineage_only",
-        "lastVerifiedAt": "2026-11-18"
+        "lastVerifiedAt": "2026-12-03"
       },
       {
         "providerId": "runway",
@@ -6738,6 +7499,185 @@
               "maxReferenceAudio": 0,
               "promptRequired": true
             }
+          },
+          {
+            "operation": "image_to_video",
+            "durationOptions": [
+              {
+                "resolution": "480P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 30,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "720P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 30,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "21:9",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16"
+            ],
+            "inputRoles": [
+              "first_frame"
+            ],
+            "supportsAudio": true,
+            "supportsSeed": true,
+            "wireContract": {
+              "ratios": {
+                "480P": {
+                  "21:9": "992:432",
+                  "16:9": "854:480",
+                  "4:3": "752:560",
+                  "1:1": "640:640",
+                  "3:4": "560:752",
+                  "9:16": "480:854"
+                },
+                "720P": {
+                  "21:9": "1470:630",
+                  "16:9": "1280:720",
+                  "4:3": "1112:834",
+                  "1:1": "960:960",
+                  "3:4": "834:1112",
+                  "9:16": "720:1280"
+                }
+              },
+              "ratioField": "ratio",
+              "durationField": true,
+              "promptMin": 1,
+              "promptMax": 15000,
+              "maxReferenceImages": 0,
+              "maxReferenceVideos": 0,
+              "maxReferenceAudio": 0,
+              "promptRequired": false
+            }
+          },
+          {
+            "operation": "first_last_frame",
+            "durationOptions": [
+              {
+                "resolution": "480P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 30,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "720P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 30,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "21:9",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16"
+            ],
+            "inputRoles": [
+              "first_frame",
+              "last_frame"
+            ],
+            "supportsAudio": true,
+            "supportsSeed": true,
+            "wireContract": {
+              "ratios": {
+                "480P": {
+                  "21:9": "992:432",
+                  "16:9": "854:480",
+                  "4:3": "752:560",
+                  "1:1": "640:640",
+                  "3:4": "560:752",
+                  "9:16": "480:854"
+                },
+                "720P": {
+                  "21:9": "1470:630",
+                  "16:9": "1280:720",
+                  "4:3": "1112:834",
+                  "1:1": "960:960",
+                  "3:4": "834:1112",
+                  "9:16": "720:1280"
+                }
+              },
+              "ratioField": "ratio",
+              "durationField": true,
+              "promptMin": 1,
+              "promptMax": 15000,
+              "maxReferenceImages": 0,
+              "maxReferenceVideos": 0,
+              "maxReferenceAudio": 0,
+              "promptRequired": false
+            }
+          },
+          {
+            "operation": "video_to_video",
+            "durationOptions": [
+              {
+                "resolution": "480P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 30,
+                "durationsSeconds": []
+              },
+              {
+                "resolution": "720P",
+                "minDurationSeconds": 4,
+                "maxDurationSeconds": 30,
+                "durationsSeconds": []
+              }
+            ],
+            "aspectRatios": [
+              "21:9",
+              "16:9",
+              "4:3",
+              "1:1",
+              "3:4",
+              "9:16"
+            ],
+            "inputRoles": [
+              "input_video"
+            ],
+            "supportsAudio": true,
+            "supportsSeed": true,
+            "wireContract": {
+              "ratios": {
+                "480P": {
+                  "21:9": "992:432",
+                  "16:9": "854:480",
+                  "4:3": "752:560",
+                  "1:1": "640:640",
+                  "3:4": "560:752",
+                  "9:16": "480:854"
+                },
+                "720P": {
+                  "21:9": "1470:630",
+                  "16:9": "1280:720",
+                  "4:3": "1112:834",
+                  "1:1": "960:960",
+                  "3:4": "834:1112",
+                  "9:16": "720:1280"
+                }
+              },
+              "ratioField": "ratio",
+              "durationField": true,
+              "promptMin": 1,
+              "promptMax": 15000,
+              "maxReferenceImages": 0,
+              "maxReferenceVideos": 0,
+              "maxReferenceAudio": 0,
+              "promptRequired": false,
+              "videoField": "promptVideo",
+              "videoMode": "reference",
+              "minVideoEdge": 480,
+              "maxTotalVideoMs": 30000
+            }
           }
         ],
         "supportsNegativePrompt": false,
@@ -6763,12 +7703,22 @@
               "microsPerSecond": 200000
             }
           ],
-          "note": "Text-only output is billed by duration and resolution, with a 52-credit minimum."
+          "note": "Output and input video seconds are billed by resolution, with a 52-credit minimum.",
+          "inputVideoTiers": [
+            {
+              "resolution": "480P",
+              "microsPerSecond": 70000
+            },
+            {
+              "resolution": "720P",
+              "microsPerSecond": 100000
+            }
+          ]
         },
         "outputUrlTtl": "24_to_48_hours",
         "watermarkPolicy": "unknown",
         "provenancePolicy": "nexa_local_lineage_only",
-        "lastVerifiedAt": "2026-11-21"
+        "lastVerifiedAt": "2026-12-03"
       }
     ]
   },

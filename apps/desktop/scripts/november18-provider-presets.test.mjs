@@ -84,7 +84,7 @@ test('Runway Hailuo additions keep explicit media-free text controls and publish
   const snapshot=JSON.parse(readFileSync(new URL('../../../crates/core/src/media_generation/adapters/fixtures/runway-video-contracts.json',import.meta.url),'utf8'));
   for(const id of ['hailuo3_highspeed','hailuo3_lite']) {
     const m=read('video-provider-presets').find(p=>p.id==='runway-global').models.find(m=>m.modelId===id);
-    assert.deepEqual(m.operationCapabilities.map(o=>o.operation),['text_to_video']);
+    assert.deepEqual(m.operationCapabilities.map(o=>o.operation),['text_to_video','image_to_video','first_last_frame','video_to_video']);
     const op=m.operationCapabilities[0],wire=op.wireContract;
     assert.deepEqual(op.inputRoles,[]);assert.equal(op.supportsAudio,false);assert.equal(op.supportsSeed,false);
     assert.equal(wire.promptMax,7000);assert.equal(wire.maxReferenceImages+wire.maxReferenceVideos+wire.maxReferenceAudio,0);
