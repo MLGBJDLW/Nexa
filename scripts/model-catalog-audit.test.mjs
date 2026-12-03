@@ -109,6 +109,8 @@ assert.deepEqual(directDeepSeek.limits, { contextTokens: 1_048_576, maxOutputTok
 assert.deepEqual(directDeepSeek.capabilities.reasoning, { effortLevels: ['high', 'low', 'max'], defaultEffort: 'high' });
 assert.deepEqual(normalizeDiscoveredModel('text:openrouter', nativeDeepSeek).limits, {});
 assert.equal(normalizeDiscoveredModel('text:openrouter', nativeDeepSeek).capabilities.reasoning, undefined);
+assert.equal(normalizeDiscoveredModel('text:openrouter', { supported_parameters: ['response_format'] }).capabilities.structuredOutput, false);
+assert.equal(normalizeDiscoveredModel('text:openrouter', { supported_parameters: ['structured_outputs'] }).capabilities.structuredOutput, true);
 const isolated = compareEndpointModels(endpoint, [{ id: 'tenant-b-only-model' }]);
 assert.deepEqual(isolated.newIds, ['tenant-b-only-model']);
 assert.deepEqual(isolated.missingIds, ['model-a']);

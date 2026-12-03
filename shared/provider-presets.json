@@ -2580,7 +2580,7 @@
         "status": "active",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/z-ai/glm-5.3-prime",
         "contextTokens": 1000000,
         "maxOutputTokens": 131072,
@@ -2591,7 +2591,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "capabilities": {
           "vision": false,
           "reasoning": {
@@ -2810,7 +2810,7 @@
         "status": "active",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/aion-labs/aion-3.5",
         "contextTokens": 262144,
         "maxOutputTokens": 32768,
@@ -2821,7 +2821,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "capabilities": {
           "vision": false,
           "reasoning": {
@@ -2858,7 +2858,7 @@
         "status": "active",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/aion-labs/aion-3.5-mini",
         "contextTokens": 262144,
         "maxOutputTokens": 32768,
@@ -2869,7 +2869,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "capabilities": {
           "vision": false,
           "reasoning": {
@@ -3017,7 +3017,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-26",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/api/v1/models/tngtech/deepseek-r1t2-chimera/endpoints",
         "contextTokens": 131072,
         "maxOutputTokens": 32768,
@@ -3028,7 +3028,7 @@
           "text"
         ],
         "supportsTools": false,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "capabilities": {
           "vision": false,
           "reasoning": {
@@ -3044,10 +3044,8 @@
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
-          "response_format",
           "seed",
           "stop",
-          "structured_outputs",
           "temperature",
           "top_k",
           "top_p"
@@ -3539,7 +3537,7 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-21",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/xiaomi/mimo-v2.6-flash",
         "contextTokens": 1048576,
         "maxOutputTokens": 131072,
@@ -3579,6 +3577,7 @@
           "response_format",
           "seed",
           "stop",
+          "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
@@ -3594,7 +3593,7 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-25",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/api/v1/models/xiaomi/mimo-v2.6-flash-mopd/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 32768,
@@ -3608,7 +3607,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "capabilities": {
           "vision": true,
           "reasoning": {
@@ -3628,10 +3627,8 @@
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
-          "response_format",
           "seed",
           "stop",
-          "structured_outputs",
           "temperature",
           "tool_choice",
           "tools",
@@ -5817,7 +5814,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-03",
         "releaseDate": "2026-08-18",
         "inputModalities": [
           "text"
@@ -5861,6 +5858,7 @@
           "response_format",
           "seed",
           "stop",
+          "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
@@ -6215,7 +6213,7 @@
         "maxOutputTokens": 235929,
         "source": "official",
         "status": "active",
-        "lastVerifiedAt": "2026-11-30",
+        "lastVerifiedAt": "2026-12-03",
         "modalities": [
           "text",
           "image",
@@ -6264,6 +6262,7 @@
           "response_format",
           "seed",
           "stop",
+          "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
@@ -9208,7 +9207,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "include_reasoning",
           "max_tokens",
@@ -9221,7 +9220,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/google/gemma-4-26b-a4b-it:free",
         "maxOutputTokens": 32768
       },
@@ -9305,7 +9304,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "include_reasoning",
           "max_tokens",
@@ -9318,7 +9317,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/google/gemma-4-31b-it:free",
         "maxOutputTokens": 32768
       },
@@ -9452,7 +9451,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "include_reasoning",
           "max_tokens",
@@ -9465,7 +9464,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/z-ai/glm-5v-turbo",
         "maxOutputTokens": 131072
       },
@@ -9954,7 +9953,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "include_reasoning",
           "max_tokens",
@@ -9967,7 +9966,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/z-ai/glm-5-turbo",
         "maxOutputTokens": 131072
       },
@@ -10794,7 +10793,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "include_reasoning",
           "max_tokens",
@@ -10806,7 +10805,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/aion-labs/aion-2.0",
         "maxOutputTokens": 32768
       },
@@ -12277,7 +12276,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "max_tokens",
           "response_format",
@@ -12289,7 +12288,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/relace/relace-search",
         "maxOutputTokens": 128000
       },
@@ -14316,7 +14315,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "frequency_penalty",
           "logprobs",
@@ -14333,7 +14332,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/qwen/qwen3-coder-flash",
         "maxOutputTokens": 65536
       },
@@ -14876,7 +14875,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "include_reasoning",
           "max_tokens",
@@ -14889,7 +14888,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/api/v1/models",
         "maxOutputTokens": 16384,
         "status": "deprecated",
@@ -15419,7 +15418,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "include_reasoning",
           "max_tokens",
@@ -15432,7 +15431,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/api/v1/models",
         "maxOutputTokens": 98304,
         "status": "deprecated",
@@ -16721,6 +16720,7 @@
           "response_format",
           "seed",
           "stop",
+          "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
@@ -16731,7 +16731,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/qwen/qwen3-32b",
         "maxOutputTokens": 16384
       },
@@ -18639,7 +18639,7 @@
           "text"
         ],
         "supportsTools": false,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "frequency_penalty",
           "logit_bias",
@@ -18655,7 +18655,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/qwen/qwen-2.5-coder-32b-instruct",
         "maxOutputTokens": 29491
       },
@@ -19932,7 +19932,7 @@
           "text"
         ],
         "supportsTools": false,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "frequency_penalty",
           "logit_bias",
@@ -19951,7 +19951,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/mancer/weaver",
         "maxOutputTokens": 6000
       },
@@ -20097,7 +20097,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "frequency_penalty",
           "logit_bias",
@@ -20114,7 +20114,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/openai/gpt-4",
         "maxOutputTokens": 4096
       },
@@ -21898,7 +21898,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "include_reasoning",
           "logprobs",
@@ -21914,7 +21914,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/qwen/qwen3.7-flash",
         "maxOutputTokens": 65536,
         "capabilities": {
@@ -22418,7 +22418,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "include_reasoning",
           "max_tokens",
@@ -22430,7 +22430,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/aion-labs/aion-3.0-mini",
         "maxOutputTokens": 32768,
         "capabilities": {
@@ -22461,7 +22461,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "include_reasoning",
           "max_tokens",
@@ -22473,7 +22473,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/aion-labs/aion-3.0",
         "maxOutputTokens": 32768,
         "capabilities": {
@@ -22781,7 +22781,7 @@
           "text"
         ],
         "supportsTools": false,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "supportedParameters": [
           "frequency_penalty",
           "max_tokens",
@@ -22793,7 +22793,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/cognitivecomputations/dolphin-mistral-24b-venice-edition",
         "maxOutputTokens": 8192,
         "capabilities": {
@@ -22924,7 +22924,7 @@
         "productReadiness": "known",
         "recommended": false,
         "releaseDate": "2026-12-01",
-        "lastVerifiedAt": "2026-12-02",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/api/v1/models/amazon/ergo-1.0/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 131072,
@@ -22943,6 +22943,7 @@
           "logprobs",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -23033,7 +23034,7 @@
         "access": "public",
         "recommended": false,
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-01",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/stepfun/step-5-preview",
         "contextTokens": 262144,
         "maxOutputTokens": 32768,
@@ -23046,7 +23047,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "capabilities": {
           "vision": true,
           "promptCache": true,
@@ -23073,10 +23074,8 @@
           "reasoning",
           "reasoning_effort",
           "repetition_penalty",
-          "response_format",
           "seed",
           "stop",
-          "structured_outputs",
           "temperature",
           "tool_choice",
           "tools",
@@ -23656,7 +23655,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-19",
+        "lastVerifiedAt": "2026-12-03",
         "releaseDate": "2026-10-17",
         "inputModalities": [
           "text",
@@ -23704,6 +23703,7 @@
           "response_format",
           "seed",
           "stop",
+          "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
@@ -24064,7 +24064,69 @@
           "tool_choice",
           "tools",
           "top_logprobs"
-        ]
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "none",
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "high"
+          }
+        }
+      },
+      {
+        "id": "~deepseek/deepseek-flash-latest:tee",
+        "name": "DeepSeek: DeepSeek Flash Latest (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-03",
+        "documentationRef": "https://openrouter.ai/~deepseek/deepseek-flash-latest:tee",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 943718,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "structured_outputs",
+          "tool_choice",
+          "tools",
+          "top_logprobs"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "none",
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "high"
+          }
+        }
       },
       {
         "id": "z-ai/glm-5.3-flash:tee",
@@ -24108,7 +24170,77 @@
           "top_k",
           "top_logprobs",
           "top_p"
-        ]
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "max"
+          }
+        }
+      },
+      {
+        "id": "~z-ai/glm-flash-latest:tee",
+        "name": "Z.ai: GLM Flash Latest (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-03",
+        "documentationRef": "https://openrouter.ai/~z-ai/glm-flash-latest:tee",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 943718,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logit_bias",
+          "logprobs",
+          "max_tokens",
+          "min_p",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "max"
+          }
+        }
       },
       {
         "id": "recursive/flint-v1.1:free",
@@ -24142,7 +24274,55 @@
           "tools",
           "top_logprobs",
           "top_p"
-        ]
+        ],
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true
+          }
+        }
+      },
+      {
+        "id": "~recursive/flint-latest:free",
+        "name": "Recursive: Flint Latest (free)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-03",
+        "documentationRef": "https://openrouter.ai/~recursive/flint-latest:free",
+        "contextTokens": 262144,
+        "maxOutputTokens": 235929,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": false,
+        "supportedParameters": [
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "reasoning",
+          "response_format",
+          "seed",
+          "stop",
+          "temperature",
+          "tools",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true
+          }
+        }
       },
       {
         "id": "recursive/flint-v1.0:free",

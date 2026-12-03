@@ -355,10 +355,13 @@ test('November 12 routed Gemini Decisions remains opt-in on the supported Decisi
   assert.equal(providers.some(row => row.models?.some(model => model.id === 'google/gemini-decision-1')), false);
 });
 
-test('November 13 Decider v1.3 routes stay unique and opt-in on the Decisions provider', () => {
+test('free Decider routes stay unique and opt-in on the Decisions provider', () => {
   const presets = read('system-one-provider-presets');
   const router = presets.find(row => row.id === 'openrouter');
-  for (const id of ['perplexity/pplx-decider-v1.3:free', 'perplexity/pplx-decider-flash-v1.3:free']) {
+  for (const id of [
+    'perplexity/pplx-decider-v1.3:free', 'perplexity/pplx-decider-flash-v1.3:free',
+    '~perplexity/pplx-decider-latest:free', '~perplexity/pplx-decider-flash-latest:free',
+  ]) {
     const matches = router.models.filter(row => row.id === id);
     assert.equal(matches.length, 1, `${id} must appear exactly once in OpenRouter Decisions`);
     const [item] = matches;

@@ -531,7 +531,13 @@ pub(super) fn snapshot_from_models(
                 // Nexa's GLM gateway chat adapter accepts text and images.
                 // Uploaded video is analyzed locally before the chat turn.
                 if native_openrouter
-                    && matches!(descriptor.id.as_str(), "z-ai/glm-5.4" | "~z-ai/glm-latest")
+                    && matches!(
+                        descriptor.id.as_str(),
+                        "z-ai/glm-5.4"
+                            | "~z-ai/glm-latest"
+                            | "z-ai/glm-5.3-flash:tee"
+                            | "~z-ai/glm-flash-latest:tee"
+                    )
                 {
                     descriptor
                         .input_modalities
@@ -570,8 +576,10 @@ pub(super) fn snapshot_from_models(
         if let Some(parameters) = &model.supported_parameters {
             descriptor.capabilities.tool_calling =
                 parameters.iter().any(|parameter| parameter == "tools");
+            // OpenRouter advertises JSON mode and JSON Schema independently.
             descriptor.capabilities.structured_output = parameters.iter().any(|parameter| {
-                matches!(parameter.as_str(), "structured_outputs" | "response_format")
+                parameter == "structured_outputs"
+                    || (!native_openrouter && parameter == "response_format")
             });
             if reasoning_parameters == Some(false) && !reasoning_evidence {
                 descriptor.capabilities.reasoning = None;
@@ -888,24 +896,56 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_glm54_shows_only_uploads_supported_by_chat() {
-        let rows: ModelsResponse = serde_json::from_value(serde_json::json!({"data":[{
-            "id":"z-ai/glm-5.4", "architecture":{
+    fn openrouter_glm_shows_only_uploads_supported_by_chat() {
+        let ids = [
+            "z-ai/glm-5.4",
+            "z-ai/glm-5.3-flash:tee",
+            "~z-ai/glm-flash-latest:tee",
+        ];
+        let rows: Vec<ModelEntry> = ids
+            .iter()
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+            "id": id, "architecture": {
                 "input_modalities":["text","image","video","file"],"output_modalities":["text"]
             }
+        })).unwrap()
+            })
+            .collect();
+        let snapshot = snapshot_from_models(&provider(), Some(&rows), None, None);
+        for id in ids {
+            let model = snapshot.descriptors.iter().find(|m| m.id == id).unwrap();
+            assert_eq!(
+                model.input_modalities,
+                [ModelModality::Text, ModelModality::Image]
+            );
+            assert!(!model.capabilities.video_input);
+        }
+    }
+
+    #[test]
+    fn openrouter_json_mode_alone_does_not_enable_json_schema() {
+        let rows: ModelsResponse = serde_json::from_value(serde_json::json!({"data":[{
+            "id":"recursive/flint-v1.1:free", "supported_parameters":["response_format", "tools"]
         }]}))
         .unwrap();
         let snapshot = snapshot_from_models(&provider(), Some(&rows.data), None, None);
         let model = snapshot
             .descriptors
             .iter()
-            .find(|m| m.id == "z-ai/glm-5.4")
+            .find(|m| m.id == "recursive/flint-v1.1:free")
             .unwrap();
+        assert!(model.capabilities.tool_calling);
+        assert!(!model.capabilities.structured_output);
         assert_eq!(
-            model.input_modalities,
-            [ModelModality::Text, ModelModality::Image]
+            snapshot
+                .models
+                .iter()
+                .find(|m| m.id == model.id)
+                .unwrap()
+                .supports_structured_output,
+            Some(false)
         );
-        assert!(!model.capabilities.video_input);
     }
 
     #[test]
