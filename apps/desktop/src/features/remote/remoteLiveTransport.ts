@@ -34,7 +34,9 @@ export function remoteLiveTransport(client: Pick<RemoteClient, 'models' | 'paire
       client.rpc('live.summarize', { sessionId, connectionId, modelSelection }),
     list: () => client.rpc('live.list'),
     load: (sessionId) => client.rpc('live.load', { sessionId }),
-    deleteRecord: client.paired.manifest.capabilities?.includes('live-record-delete-v1')
+    olderRecords: client.paired.manifest.capabilities?.includes('live-record-management-v1')
+      ? before => client.rpc('live.older', { before }) : undefined,
+    deleteRecord: client.paired.manifest.capabilities?.includes('live-record-management-v1')
       ? sessionId => client.rpc('live.delete', { sessionId }) : undefined,
     subscribe: async (listener) =>
       client.subscribe((event) => {

@@ -65,6 +65,7 @@ export interface LiveTransport {
   stop(sessionId: string): Promise<LiveSnapshot>;
   summarize(sessionId: string, connectionId: string, modelSelection?: TurnModelSelection | null): Promise<LiveRecord>;
   list(): Promise<LiveRecordRef[]>;
+  olderRecords?(before: [startedAt: string, id: string]): Promise<LiveRecordRef[]>;
   load(sessionId: string): Promise<LiveRecord>;
   deleteRecord?(sessionId: string): Promise<void>;
   subscribe(listener: (event: LiveEvent) => void): Promise<() => void>;

@@ -960,10 +960,11 @@ pub async fn summarize_live_cmd(
 #[tauri::command]
 pub async fn list_live_records_cmd(
     state: State<'_, AppState>,
+    before: Option<(String, String)>,
 ) -> Result<Vec<serde_json::Value>, String> {
     state
         .db_executor
-        .read(|db| db.list_live_records("desktop"))
+        .read(move |db| db.list_live_records("desktop", before))
         .await
         .map(|r| r.value)
         .map_err(|e| e.to_string())

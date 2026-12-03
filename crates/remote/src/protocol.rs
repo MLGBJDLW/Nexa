@@ -247,6 +247,8 @@ pub enum RemoteCommand {
     },
     #[serde(rename = "live.list")]
     LiveRecords,
+    #[serde(rename = "live.older")]
+    OlderLiveRecords { before: (String, String) },
     #[serde(rename = "live.load")]
     LiveRecord { session_id: String },
     #[serde(rename = "live.delete")]

@@ -1258,8 +1258,8 @@ async fn live_records_preserve_summary_and_enforce_device_ownership() {
         Some("Summary")
     );
     assert!(db.load_live_record("phone-b", "record").is_err());
-    assert!(db.list_live_records("phone-b").unwrap().is_empty());
-    assert_eq!(db.list_live_records("desktop").unwrap().len(), 1);
+    assert!(db.list_live_records("phone-b", None).unwrap().is_empty());
+    assert_eq!(db.list_live_records("desktop", None).unwrap().len(), 1);
     db.save_live_record(
         "desktop",
         &LiveRecord {
@@ -1279,8 +1279,20 @@ async fn live_records_preserve_summary_and_enforce_device_ownership() {
     assert!(db.load_live_record("phone-a", "record").is_ok());
     db.delete_live_record("desktop", "record").unwrap();
     assert!(db.save_live_record("phone-a", &record).is_err());
-    assert!(db.list_live_records("desktop").unwrap().is_empty());
+    assert!(db.list_live_records("desktop", None).unwrap().is_empty());
     assert!(db.load_live_record("phone-a", "record").is_err());
+    let mut older = record.clone();
+    for n in 0..51 {
+        older.snapshot.id = format!("archived-{n:02}");
+        db.save_live_record("phone-a", &older).unwrap();
+    }
+    let first = db.list_live_records("phone-a", None).unwrap();
+    assert_eq!(first.len(), 50);
+    assert_eq!(first[49]["id"], "archived-01");
+    let before = (older.snapshot.started_at, "archived-01".to_owned());
+    let second = db.list_live_records("desktop", Some(before)).unwrap();
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0]["id"], "archived-00");
 }
 
 #[tokio::test]
@@ -1806,7 +1818,7 @@ fn duplex_transcript_survives_disconnect_and_repeated_stop_in_the_bound_chat() {
         4
     );
     assert!(db.get_messages(&other).unwrap().is_empty());
-    assert!(db.list_live_records("desktop").unwrap().is_empty());
+    assert!(db.list_live_records("desktop", None).unwrap().is_empty());
     db.conn()
         .execute(
             "UPDATE conversations SET parent_conversation_id=?1 WHERE id=?2",

@@ -1,5 +1,5 @@
 import { NexaSelect } from '../../components/ui/overlay';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, CircleStop, FileText, Loader2, MessageCircle, Mic, Radio, Trash2, X } from 'lucide-react';
 import { useTranslation, type TranslationKey } from '../../i18n';
 import type { LiveConnection, LiveProtocol, LiveRecordRef, LiveTransport } from './liveTransport';
@@ -14,6 +14,7 @@ const field = 'w-full rounded-lg border border-border bg-surface-1 px-3 py-2 tex
 const button = 'inline-flex items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 disabled:pointer-events-none';
 
 interface LiveSetup { connectionId?: string; summaryId?: string; purpose?: string; microphone?: boolean; interval?: number; protocol?: LiveProtocol | ''; model?: string; observerModel?: TurnModelSelection | null; summaryModel?: TurnModelSelection | null }
+type HistoryCursor = [startedAt: string, id: string];
 function workspaceProtocols(connection: LiveConnection, clientTasks: boolean) {
   return connection.nativeProtocols.filter(value => isLiveProtocol(value) && workspaceModel(connection, value, clientTasks) !== '');
 }
@@ -58,10 +59,20 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const [summary, setSummary] = useState('');
   const [summarizing, setSummarizing] = useState(false);
   const [history, setHistory] = useState<LiveRecordRef[]>([]);
+  const [pageStarts, setPageStarts] = useState<HistoryCursor[]>([]);
+  const [nextStart, setNextStart] = useState<HistoryCursor | null>(null);
+  const [paging, setPaging] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const recordRequest = useRef(0);
   const historyRequest = useRef(0);
+  const showHistoryPage = useCallback((records: LiveRecordRef[], starts: HistoryCursor[]) => {
+    setHistory(records);
+    setPageStarts(starts);
+    const last = records[records.length - 1];
+    setNextStart(records.length === 50 && last ? [last.startedAt, last.id] : null);
+    setConfirmDelete(null);
+  }, []);
   const [loading, setLoading] = useState(true);
   const [loadRevision, setLoadRevision] = useState(0);
   const preview = useRef<HTMLVideoElement>(null);
@@ -113,7 +124,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
       if (cancelled) return;
       const observers = (items ?? []).filter(item => !item.duplexOnly || workspaceProtocols(item, clientTasks).length > 0);
       setConnections(observers);
-      if (revision === historyRequest.current) setHistory(records ?? []);
+      if (revision === historyRequest.current) { showHistoryPage(records ?? [], []); setPaging(false); }
       if (!items) return;
       const initial = observers.find(item => item.isDefault) || observers[0];
       setConnectionId(current => { if (observers.some(item => item.id === current)) return current; setObserverModel(null); return initial?.id || ''; });
@@ -122,12 +133,23 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
 
     }).catch(error => { if (!cancelled) live.setError(String(error)); }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [transport, loadRevision, live.setError, background]);
+  }, [transport, loadRevision, live.setError, background, showHistoryPage]);
   useEffect(() => { if (preview.current) preview.current.srcObject = live.preview; }, [live.preview, background]);
+  async function loadHistoryPage(starts: HistoryCursor[], advancing = false) {
+    const revision = ++historyRequest.current;
+    const before = starts[starts.length - 1];
+    setPaging(true);
+    try {
+      const records = before && transport.olderRecords ? await transport.olderRecords(before) : await transport.list();
+      if (revision !== historyRequest.current) return;
+      if (advancing && !records.length) setNextStart(null);
+      else showHistoryPage(records, starts);
+    } catch (error) { if (revision === historyRequest.current) live.setError(String(error)); }
+    finally { if (revision === historyRequest.current) setPaging(false); }
+  }
   async function stop() {
     await live.stop();
-    const revision = ++historyRequest.current;
-    try { const records = await transport.list(); if (mounted.current && revision === historyRequest.current) setHistory(records); } catch (error) { if (mounted.current) live.setError(String(error)); }
+    if (mounted.current) await loadHistoryPage([]);
   }
   function closeRecord() {
     recordRequest.current++;
@@ -235,11 +257,17 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
               </button>
               {transport.deleteRecord && (confirmDelete === record.id ? <>
                 <button type="button" className={button} disabled={deleting} onClick={() => setConfirmDelete(null)}>{t('common.cancel')}</button>
-                <button type="button" className={`${button} text-danger`} disabled={deleting || live.active || summarizing} onClick={() => void deleteRecord(record.id)}>{t('common.delete')}</button>
+                <button type="button" className={`${button} text-danger`} disabled={deleting || live.active || summarizing || paging} onClick={() => void deleteRecord(record.id)}>{t('common.delete')}</button>
               </> : <button type="button" className={`${button} !border-0`} aria-label={`${t('common.delete')} · ${label}`}
-                disabled={live.active || summarizing || deleting} onClick={() => setConfirmDelete(record.id)}><Trash2 size={16}/></button>)}
+                disabled={live.active || summarizing || deleting || paging} onClick={() => setConfirmDelete(record.id)}><Trash2 size={16}/></button>)}
             </div>;
           })}</div> : <p className="text-xs text-text-tertiary">{t('live.noHistory')}</p>}
+          {transport.olderRecords && (pageStarts.length > 0 || nextStart) && <nav aria-label={t('live.history')} className="flex flex-wrap gap-2">
+            <button type="button" className={button} disabled={paging || deleting || !pageStarts.length}
+              onClick={() => void loadHistoryPage(pageStarts.slice(0, -1))}>{t('search.previous')}</button>
+            <button type="button" className={button} disabled={paging || deleting || !nextStart}
+              onClick={() => { if (nextStart) void loadHistoryPage([...pageStarts, nextStart], true); }}>{t('search.next')}</button>
+          </nav>}
         </section>
       </div>
     </div>

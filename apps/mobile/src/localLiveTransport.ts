@@ -42,6 +42,7 @@ export function localLiveTransport(client: LocalClient): LiveTransport {
     resolveDelegation: (sessionId, id, result) => live('resolveDelegation', {sessionId, id, result}),
     stop: sessionId => live('stop', {sessionId}),
     list: () => live('list'),
+    olderRecords: before => live('list', { before }),
     load: sessionId => live('load', {sessionId}),
     deleteRecord: sessionId => live('delete', {sessionId}),
     summarize: (sessionId, connectionId, modelSelection) => live('summarize', {sessionId, connectionId, modelSelection}),
