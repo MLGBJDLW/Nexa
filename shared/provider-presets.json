@@ -2312,10 +2312,10 @@
         "contextTokens": 262144,
         "maxOutputTokens": 235929,
         "source": "official",
-        "status": "active",
+        "status": "removed",
         "access": "public",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "inputModalities": [
           "text",
           "image"
@@ -2355,7 +2355,8 @@
             }
           }
         },
-        "documentationRef": "https://openrouter.ai/nex-agi/nex-n2.6"
+        "documentationRef": "https://openrouter.ai/nex-agi/nex-n2.6",
+        "recommended": false
       },
       {
         "id": "thinkingmachines/inkling-2-small:free",
@@ -4582,9 +4583,9 @@
         "id": "nex-agi/nex-n2.5-mini",
         "name": "Nex AGI: Nex-N2.5-Mini",
         "source": "official",
-        "status": "active",
+        "status": "removed",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/nex-agi/nex-n2.5-mini",
         "contextTokens": 262144,
         "maxOutputTokens": 235929,
@@ -4625,7 +4626,8 @@
           "top_k",
           "top_logprobs",
           "top_p"
-        ]
+        ],
+        "recommended": false
       },
       {
         "id": "nex-agi/nex-n2.5-mini:free",
@@ -4668,9 +4670,9 @@
         "id": "nex-agi/nex-n2.5-pro",
         "name": "Nex AGI: Nex-N2.5-Pro",
         "source": "official",
-        "status": "active",
+        "status": "removed",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/nex-agi/nex-n2.5-pro",
         "contextTokens": 262144,
         "maxOutputTokens": 235929,
@@ -4713,7 +4715,8 @@
           "top_k",
           "top_logprobs",
           "top_p"
-        ]
+        ],
+        "recommended": false
       },
       {
         "id": "nex-agi/nex-n2.5-pro:free",
@@ -14585,10 +14588,10 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-02",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/moonshotai/kimi-k2-0905",
         "maxOutputTokens": 98304,
-        "status": "deprecated",
+        "status": "removed",
         "recommended": false,
         "deprecationDate": "2026-12-31"
       },
@@ -23346,11 +23349,11 @@
         "name": "Moondream: Moondream 3 Preview",
         "contextTokens": 32000,
         "source": "official",
-        "status": "preview",
+        "status": "removed",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "inputModalities": [
           "text",
           "image"
@@ -23387,11 +23390,11 @@
         "name": "Moondream: Moondream 3.1",
         "contextTokens": 32000,
         "source": "official",
-        "status": "active",
+        "status": "removed",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "inputModalities": [
           "text",
           "image"
@@ -24030,9 +24033,121 @@
         "recommended": false
       },
       {
+        "id": "deepseek/deepseek-v4.1-flash-1017:tee",
+        "name": "DeepSeek: V4.1 Flash (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-03",
+        "documentationRef": "https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-1017:tee/endpoints",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 943718,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "structured_outputs",
+          "tool_choice",
+          "tools",
+          "top_logprobs"
+        ]
+      },
+      {
+        "id": "z-ai/glm-5.3-flash:tee",
+        "name": "Z.ai: GLM 5.3 Flash (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-03",
+        "documentationRef": "https://openrouter.ai/api/v1/models/z-ai/glm-5.3-flash:tee/endpoints",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 943718,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logit_bias",
+          "logprobs",
+          "max_tokens",
+          "min_p",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ]
+      },
+      {
+        "id": "recursive/flint-v1.1:free",
+        "name": "Recursive: Flint 1.1 (free)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-03",
+        "documentationRef": "https://openrouter.ai/api/v1/models/recursive/flint-v1.1:free/endpoints",
+        "contextTokens": 262144,
+        "maxOutputTokens": 235929,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": false,
+        "supportedParameters": [
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "reasoning",
+          "response_format",
+          "seed",
+          "stop",
+          "temperature",
+          "tools",
+          "top_logprobs",
+          "top_p"
+        ]
+      },
+      {
         "id": "recursive/flint-v1.0:free",
         "name": "Recursive: Flint (free)",
-        "status": "active",
+        "status": "removed",
         "access": "public",
         "contextTokens": 262144,
         "maxOutputTokens": 235929,
@@ -24071,8 +24186,9 @@
           }
         },
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
-        "productReadiness": "known"
+        "lastVerifiedAt": "2026-12-03",
+        "productReadiness": "known",
+        "recommended": false
       },
       {
         "id": "minimax/minimax-m3.1-flash",
@@ -24646,12 +24762,12 @@
       {
         "id": "inclusionai/ling-3.0-tiny",
         "name": "inclusionAI: Ling 3.0 Tiny",
-        "status": "active",
+        "status": "removed",
         "access": "public",
         "source": "official",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-06",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/inclusionai/ling-3.0-tiny",
         "contextTokens": 262144,
         "maxOutputTokens": 250000,
@@ -24938,11 +25054,11 @@
         "id": "inclusionai/ling-3.2-flash",
         "name": "inclusionAI: Ling 3.2 Flash",
         "source": "official",
-        "status": "active",
+        "status": "removed",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-29",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/api/v1/models/inclusionai/ling-3.2-flash/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 262144,
@@ -24987,11 +25103,11 @@
       {
         "id": "inclusionai/ling-3.2-flash:free",
         "name": "inclusionAI: Ling 3.2 Flash (free)",
-        "status": "active",
+        "status": "removed",
         "recommended": false,
         "source": "official",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://openrouter.ai/inclusionai/ling-3.2-flash:free",
         "contextTokens": 1048576,
         "maxOutputTokens": 262144,

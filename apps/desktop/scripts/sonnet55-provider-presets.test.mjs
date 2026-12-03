@@ -108,7 +108,6 @@ test('new OpenRouter chat IDs are exact opt-in entries, not aliases of other mod
   for (const [id, lifecycle, date] of [
     ['upstage/solar-mini4', 'deprecated', '2026-12-03'],
     ['sao10k/l3-lunaris-8b', 'active', null],
-    ['moonshotai/kimi-k2-0905', 'deprecated', '2026-12-31'],
     ['microsoft/phi-4', 'deprecated', '2026-12-31'],
   ]) {
     const model = models.find(row => row.id === id);
@@ -121,4 +120,32 @@ test('new OpenRouter chat IDs are exact opt-in entries, not aliases of other mod
   }
   assert.ok(models.some(row => row.id === 'stepfun/step-5-preview'));
   assert.ok(models.every(row => row.id !== 'liquid/d1.3-ultra'));
+});
+
+test('December OpenRouter routes are explicit opt-ins and unavailable saved IDs are retained', () => {
+  const { models } = PROVIDER_PRESETS.find(preset => preset.id === 'openrouter');
+  for (const [id, context, output] of [
+    ['deepseek/deepseek-v4.1-flash-1017:tee', 1048576, 943718],
+    ['z-ai/glm-5.3-flash:tee', 1048576, 943718],
+    ['recursive/flint-v1.1:free', 262144, 235929],
+  ]) {
+    const row = models.find(model => model.id === id);
+    assert.equal(row?.recommended, false);
+    assert.deepEqual(row?.descriptor.aliases, []);
+    assert.equal(row?.descriptor.limits.contextTokens, context);
+    assert.equal(row?.descriptor.limits.maxOutputTokens, output);
+    assert.equal(row?.supportsTools, true);
+  }
+  assert.equal(models.find(row => row.id === 'recursive/flint-v1.1:free')?.supportsStructuredOutput, false);
+  for (const id of [
+    'inclusionai/ling-3.0-tiny', 'inclusionai/ling-3.2-flash', 'inclusionai/ling-3.2-flash:free',
+    'moondream/moondream3-preview', 'moondream/moondream3.1-9b-a2b', 'moonshotai/kimi-k2-0905',
+    'nex-agi/nex-n2.5-mini', 'nex-agi/nex-n2.5-pro', 'nex-agi/nex-n2.6', 'recursive/flint-v1.0:free',
+  ]) {
+    assert.equal(models.find(row => row.id === id), undefined);
+    assert(removedProviderModel('openrouter', id));
+  }
+  assert.equal(removedProviderModel('openrouter', 'moonshotai/kimi-k2-0905')?.deprecationDate, '2026-12-31');
+  assert.equal(removedProviderModel('openrouter', 'particle-ai/particle-1:free'), undefined);
+  assert(models.every(row => !['~recursive/flint-latest:free', '~deepseek/deepseek-flash-latest:tee', '~z-ai/glm-flash-latest:tee'].includes(row.id)));
 });
