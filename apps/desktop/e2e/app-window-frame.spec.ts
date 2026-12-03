@@ -53,6 +53,7 @@ test.beforeEach(async ({ page }) => {
         case 'list_agent_configs_cmd':
         case 'list_conversations_cmd':
         case 'list_sources':
+        case 'list_evidence_collections':
         case 'list_personas_cmd':
         case 'list_projects_cmd':
         case 'list_skills_cmd':
@@ -134,11 +135,14 @@ test('uses a themed window frame with working native controls', async ({ page })
 });
 
 test('keeps the navigation rail icon-only and centered at wide and narrow widths', async ({ page }) => {
-  await page.goto('/missing-route');
+  await page.goto('/collections');
 
   const rail = page.getByTestId('app-navigation-rail');
   const update = rail.getByTestId('sidebar-update-toggle');
-  await expect(rail.getByRole('link', { name: 'Collections' })).toBeVisible();
+  await expect(page).toHaveURL(/\/knowledge\?tab=collections$/);
+  await expect(rail.getByRole('link', { name: 'Knowledge', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('heading', { name: 'Collections', exact: true })).toBeVisible();
+  await expect(rail.getByRole('link', { name: 'Collections', exact: true })).toHaveCount(0);
   const controls = [
     rail.getByRole('link', { name: 'Nexa', exact: true }),
     rail.getByTestId('open-command-palette'),
