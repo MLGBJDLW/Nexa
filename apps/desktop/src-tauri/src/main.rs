@@ -1384,6 +1384,7 @@ fn main() {
             async commands::summarize_live_cmd(app, session_id, connection_id, model_selection),
             async commands::list_live_records_cmd(state),
             async commands::load_live_record_cmd(state, session_id),
+            async commands::delete_live_record_cmd(state, session_id),
             async commands::append_realtime_transcription_audio_cmd(request, state),
             async commands::finish_realtime_transcription_cmd(session_id, state),
             async commands::cancel_realtime_transcription_cmd(session_id, state),

@@ -1264,7 +1264,7 @@ async fn live_records_preserve_summary_and_enforce_device_ownership() {
         "desktop",
         &LiveRecord {
             summary: Some("Updated".into()),
-            ..record
+            ..record.clone()
         },
     )
     .unwrap();
@@ -1275,6 +1275,12 @@ async fn live_records_preserve_summary_and_enforce_device_ownership() {
             .as_deref(),
         Some("Updated")
     );
+    db.delete_live_record("phone-b", "record").unwrap();
+    assert!(db.load_live_record("phone-a", "record").is_ok());
+    db.delete_live_record("desktop", "record").unwrap();
+    assert!(db.save_live_record("phone-a", &record).is_err());
+    assert!(db.list_live_records("desktop").unwrap().is_empty());
+    assert!(db.load_live_record("phone-a", "record").is_err());
 }
 
 #[tokio::test]

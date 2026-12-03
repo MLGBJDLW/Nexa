@@ -29,6 +29,7 @@ export const desktopLiveTransport: LiveTransport = {
   summarize: (sessionId, connectionId, modelSelection) => invoke('summarize_live_cmd', { sessionId, connectionId, modelSelection }),
   list: () => invoke('list_live_records_cmd'),
   load: sessionId => invoke('load_live_record_cmd', { sessionId }),
+  deleteRecord: sessionId => invoke('delete_live_record_cmd', { sessionId }),
   subscribe: listener => listen<LiveEvent>('live:event', event => listener(event.payload)),
 };
 

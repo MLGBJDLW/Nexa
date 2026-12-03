@@ -13,12 +13,13 @@ import type { NativeSpeech } from './remoteClient';
 
 export function MobileMeeting({speech, open, onClose, onInsert, draftKey, saveCapture, readCapturePhoto, canInsert}: {
   draftKey: string; saveCapture?: (name:string, content:string, photo:boolean) => Promise<string>;
-  speech: NativeSpeech; open: boolean; onClose: () => void; canInsert: boolean;
+  speech?: NativeSpeech; open: boolean; onClose: () => void; canInsert: boolean;
   readCapturePhoto?: ReadCapturePhoto; onInsert: (text: string, photos: ImageAttachment[]) => string | void;
 }) {
   const {t} = useTranslation();
   const key = 'nexa.meeting.' + draftKey;
   const [text, setText] = useState(() => { try { return localStorage.getItem(key) || ''; } catch { return ''; } });
+  const [instructions, setInstructions] = useState(() => { try { return localStorage.getItem(key + '.instructions') || ''; } catch { return ''; } });
   const [error, setError] = useState<ReactNode>(null);
   const [saving,setSaving] = useState(false);
   const [inserting,setInserting] = useState(false);
@@ -30,17 +31,21 @@ export function MobileMeeting({speech, open, onClose, onInsert, draftKey, saveCa
   useEffect(() => { setInserting(false); return () => { handoff.current++; }; }, [open, draftKey]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const latest = useRef(text);
+  const latestInstructions = useRef(instructions);
   latest.current = text;
+  latestInstructions.current = instructions;
   const persist = useCallback(() => {
     try {
       if (latest.current) localStorage.setItem(key, latest.current);
       else localStorage.removeItem(key);
+      if (latestInstructions.current) localStorage.setItem(key + '.instructions', latestInstructions.current);
+      else localStorage.removeItem(key + '.instructions');
     } catch (cause) { if (mounted.current) setError(<NativeError detail={nativeErrorDetail(cause)}/>); }
   }, [key]);
   useEffect(() => {
     const timer = setTimeout(persist, 250);
     return () => clearTimeout(timer);
-  }, [text, persist]);
+  }, [text, instructions, persist]);
   useEffect(() => {
     const hide = () => { if (document.hidden) persist(); };
     window.addEventListener('pagehide', persist);
@@ -89,7 +94,7 @@ export function MobileMeeting({speech, open, onClose, onInsert, draftKey, saveCa
         }
       }
       if (!active()) return;
-      const prompt = summary ? [t('live.handoff'), t('remote.meetingInstructions'), note.text].join('\n\n') : note.text;
+      const prompt = summary ? [t('live.handoff'), instructions.trim() || t('remote.meetingInstructions'), note.text].join('\n\n') : note.text;
       const issue = onInsert(prompt, files);
       if (issue) { setError(issue); return; }
       latest.current = ''; setText(''); onClose();
@@ -98,16 +103,16 @@ export function MobileMeeting({speech, open, onClose, onInsert, draftKey, saveCa
   }
   return <MobileDialog open={open} title={t('remote.meetingNotes')} onClose={() => {handoff.current++;onClose();}}>
     <div className="mobile-meeting">
-      <div className="mobile-meeting-recorder"><span>{t(recording ? 'live.listening' : 'live.microphone')}</span>
+      {speech && <div className="mobile-meeting-recorder"><span>{t(recording ? 'live.listening' : 'live.microphone')}</span>
         {open && <NativeDictationInput continuous speech={speech} disabled={inserting} onBusy={setRecording} onEvent={event => {
           const next = applyVoiceDictationEvent(latest.current, session.current, event);
           session.current = next.session; latest.current = next.draft; setText(next.draft);
         }}/>}
-      </div>
-      {saveCapture && <div className="mobile-meeting-recorder">
-        <button type="button" onClick={()=>append('['+new Date().toLocaleTimeString()+'] ')}>{t('remote.addTimestamp')}</button>
-        {open && <FieldPhotoCapture disabled={saving || inserting} onPhoto={addPhoto}/>}
       </div>}
+      <div className="mobile-meeting-recorder">
+        <button type="button" disabled={inserting} onClick={()=>append('['+new Date().toLocaleTimeString()+'] ')}>{t('remote.addTimestamp')}</button>
+        {saveCapture && open && <FieldPhotoCapture disabled={saving || inserting} onPhoto={addPhoto}/>}
+      </div>
       <label>{t('live.observations')}<textarea rows={7} value={text} onChange={event => { latest.current = event.target.value; setText(event.target.value); }}/></label>
       {saveCapture && <button type="button" disabled={saving || inserting || recording || !text.trim()} onClick={async()=>{
         setSaving(true); setError('');
@@ -115,6 +120,8 @@ export function MobileMeeting({speech, open, onClose, onInsert, draftKey, saveCa
         catch(cause){setError(<NativeError detail={nativeErrorDetail(cause)}/>);} finally{setSaving(false);}
       }}>{t('common.save')}</button>}
       {saved && <p role="status">{saved}</p>}{error && <div role="alert">{error}</div>}
+      <label>{t('remote.meetingPrompt')}<textarea rows={3} value={instructions} disabled={inserting}
+        placeholder={t('remote.meetingInstructions')} onChange={event => setInstructions(event.target.value)} /></label>
       <button className="mobile-primary" disabled={!canInsert || inserting || saving || recording || !text.trim()} onClick={() => void insert(true)}><FileText size={17}/>{t('live.summarize')}</button>
       <button className="mobile-drawer-new" disabled={!canInsert || inserting || saving || recording || !text.trim()} onClick={() => void insert(false)}><MessagesSquare size={17}/>{t('live.sendToChat')}</button>
     </div>

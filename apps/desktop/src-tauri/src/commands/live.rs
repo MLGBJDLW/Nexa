@@ -981,6 +981,19 @@ pub async fn load_live_record_cmd(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub async fn delete_live_record_cmd(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    state
+        .db_executor
+        .write(move |db| db.delete_live_record("desktop", &session_id))
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod paired_tests;
 

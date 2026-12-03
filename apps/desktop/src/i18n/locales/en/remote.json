@@ -1,4 +1,5 @@
 {
+  "meetingPrompt": "Summary instructions",
   "duplexUpdateComputer": "Update Nexa on the paired computer to choose a default voice model for this phone, then reconnect.",
   "duplexSetupOnComputer": "On the paired computer, open {settingsPath} and choose the default model for voice conversations. Then try again on this phone.",
   "routePolicyHint": "The desktop address changed. Reconnect to the original network to refresh this page, or scan the current QR code on the desktop.",

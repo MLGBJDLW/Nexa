@@ -249,6 +249,8 @@ pub enum RemoteCommand {
     LiveRecords,
     #[serde(rename = "live.load")]
     LiveRecord { session_id: String },
+    #[serde(rename = "live.delete")]
+    DeleteLiveRecord { session_id: String },
 }
 
 impl RemoteCommand {

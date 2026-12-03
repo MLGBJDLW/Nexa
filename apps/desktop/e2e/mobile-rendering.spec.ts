@@ -287,23 +287,23 @@ test('field note saves a sibling link and opens its verified Inbox image from th
   await page.setViewportSize({width:360,height:780});
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&composer&field-note=phone');
   const note = await openFieldNote(page);
-  await note.getByRole('textbox').fill('Plant observation');
+  await note.getByRole('textbox', { name: 'Live record' }).fill('Plant observation');
   await note.locator('.mobile-field-camera input').setInputFiles({
     name:'original.png', mimeType:'image/png', buffer:Buffer.from(pngData,'base64'),
   });
-  await expect(note.getByRole('textbox')).toHaveValue(/!\[Camera\]\(Inbox\/[a-f0-9]{64}-Photo-\d+\.png\)/);
+  await expect(note.getByRole('textbox', { name: 'Live record' })).toHaveValue(/!\[Camera\]\(Inbox\/[a-f0-9]{64}-Photo-\d+\.png\)/);
   const path: string = await page.evaluate(() => (window as any).__FIELD_NOTES__.saved[0].path);
   const basename = path.split('/').pop()!;
-  const original = await note.getByRole('textbox').inputValue();
+  const original = await note.getByRole('textbox', { name: 'Live record' }).inputValue();
   const savedMarkdown = original.replace(']('+path+')', ']('+basename+')');
   await note.getByRole('button', {name:'Save',exact:true}).click();
   await expect(note.getByRole('status')).toContainText('.md');
   expect(await page.evaluate(() => (window as any).__FIELD_NOTES__.saved[1].content)).toBe(savedMarkdown);
   await page.reload();
   await openFieldNote(page);
-  await expect(note.getByRole('textbox')).toHaveValue(original);
+  await expect(note.getByRole('textbox', { name: 'Live record' })).toHaveValue(original);
   // Old plain-text drafts contain the same sibling link as an exported .md.
-  await note.getByRole('textbox').fill(savedMarkdown);
+  await note.getByRole('textbox', { name: 'Live record' }).fill(savedMarkdown);
   await note.getByRole('button', {name:'Continue in chat'}).click();
   const message = page.getByRole('textbox', {name:'Message',exact:true});
   await expectDraft(message, original);
@@ -391,7 +391,7 @@ test('field note keeps its source on read failure and discards a late photo afte
   const insert = note.getByRole('button', {name:'Continue in chat',exact:true});
   await insert.click();
   await expect(note.getByRole('alert')).toContainText('Phone photo is missing');
-  await expect(note.getByRole('textbox')).toHaveValue(originalLink);
+  await expect(note.getByRole('textbox', { name: 'Live record' })).toHaveValue(originalLink);
   await page.evaluate(() => { const field = (window as any).__FIELD_NOTES__; field.fail = false; field.hold = true; });
   await insert.click();
   await expect.poll(() => page.evaluate(() => (window as any).__FIELD_NOTES__.reads.length)).toBe(2);

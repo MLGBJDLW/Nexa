@@ -299,6 +299,11 @@ pub(crate) async fn mobile_live(
             .load_live_record(OWNER, text("sessionId")?)
             .map(|value| json!(value))
             .map_err(message),
+        "delete" => state
+            .db
+            .delete_live_record(OWNER, text("sessionId")?)
+            .map(|()| Value::Null)
+            .map_err(message),
         "summarize" => {
             let mut record = manager
                 .record_for_summary(&state.db, OWNER, text("sessionId")?)

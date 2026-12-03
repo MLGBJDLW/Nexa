@@ -66,6 +66,7 @@ export interface LiveTransport {
   summarize(sessionId: string, connectionId: string, modelSelection?: TurnModelSelection | null): Promise<LiveRecord>;
   list(): Promise<LiveRecordRef[]>;
   load(sessionId: string): Promise<LiveRecord>;
+  deleteRecord?(sessionId: string): Promise<void>;
   subscribe(listener: (event: LiveEvent) => void): Promise<() => void>;
 }
 export interface PlaybackPosition { itemId: string; contentIndex: number; audioEndMs: number; playbackOverrun?: boolean }

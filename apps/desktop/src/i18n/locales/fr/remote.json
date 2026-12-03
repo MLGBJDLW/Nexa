@@ -1,4 +1,5 @@
 {
+  "meetingPrompt": "Consignes de synthèse",
   "duplexUpdateComputer": "Mettez Nexa à jour sur l’ordinateur associé pour choisir un modèle vocal par défaut pour ce téléphone, puis reconnectez-vous.",
   "duplexSetupOnComputer": "Sur l’ordinateur associé, ouvrez {settingsPath} et choisissez le modèle par défaut pour les conversations vocales. Réessayez ensuite sur ce téléphone.",
   "routePolicyHint": "L’adresse de l’ordinateur a changé. Reconnectez-vous au réseau d’origine pour actualiser cette page ou scannez le code QR actuel sur l’ordinateur.",
