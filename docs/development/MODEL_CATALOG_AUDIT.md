@@ -2,9 +2,10 @@
 
 [Development guides](README.md) · [Documentation home](../README.md)
 
-The December 2 inventory covers 99 endpoint presets, the five publicly documented GLM-5.4 routes, model retirements and
-the native realtime protocols. It also records the two subscription models
-exercised through the advisor runtime. [December 2 catalog evidence](MODEL_CATALOG_EVIDENCE_2026_12_02.md)
+The December 3 audit covers the 110 endpoint presets, native realtime protocols,
+two signed-in subscription catalogs and the public ACP directory. The December 2
+audit records the GLM-5.4 rollout and advisor inference checks.
+[December 3 catalog evidence](MODEL_CATALOG_EVIDENCE_2026_12_03.md) · [December 2 catalog evidence](MODEL_CATALOG_EVIDENCE_2026_12_02.md)
 
 ## November 28 hosted chat verification
 
