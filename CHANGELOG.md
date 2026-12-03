@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.22.8](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.7...nexa-monorepo-v0.22.8) (2026-12-03)
+
+### Highlights
+
+- Open the chat composer’s three-dot menu to choose Mixture of Agents, adjust orchestration quality or open the multi-agent workflow editor. MoA is available on API connections.
+- Find evidence collections under Knowledge. Existing collection links open the same records there. The expanded file panel can open a local presentation, document or spreadsheet.
+- Active chats use a single highlight. Sidebar icons respond to hover, keyboard focus and press, and respect the system’s reduced-motion setting.
+- Reopening Tasks clears a selection whose run was deleted. Older runs still open from their links. Live recordings can be closed, deleted or paged through without loading every transcript.
+- Choose Gemini 4 Live and use reference images or videos with five more Runway models. Regional model choices, retirement dates and tool-call handling now follow the serving endpoint. ACP model search works in catalogs with over 1,500 entries.
+
+### Features
+
+* **catalog:** expand provider model coverage and large ACP sessions ([#643](https://github.com/MLGBJDLW/Nexa/issues/643)) ([1ca93c7](https://github.com/MLGBJDLW/Nexa/commit/1ca93c7a2bdb1fc2f2e2f3a7730490d1dd496b56))
+* **workspace:** restore agent controls and manage recordings across devices ([#641](https://github.com/MLGBJDLW/Nexa/issues/641)) ([58a2d4c](https://github.com/MLGBJDLW/Nexa/commit/58a2d4c502bc1f454e9006df7f28c2f84f26e63d))
+
+
+### Bug Fixes
+
+* **catalog:** reconcile OpenRouter serving routes ([#639](https://github.com/MLGBJDLW/Nexa/issues/639)) ([9e6c93b](https://github.com/MLGBJDLW/Nexa/commit/9e6c93b1bc4e2effb2bc176af971a8cad72b1850))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 78316a5986435560c745c6b12ffd50d6140a6cf0 -->
+
+### What's Changed
+* fix(catalog): reconcile OpenRouter serving routes by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/639
+* feat(workspace): restore agent controls and manage recordings across devices by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/641
+* feat(catalog): expand provider model coverage and large ACP sessions by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/643
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.7...nexa-monorepo-v0.22.8
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.7](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.6...nexa-monorepo-v0.22.7) (2026-12-02)
 
 ### Highlights
