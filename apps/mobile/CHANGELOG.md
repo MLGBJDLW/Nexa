@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.7](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.6...nexa-mobile-v0.6.7) (2026-12-03)
+
+
+### Features
+
+* **workspace:** restore agent controls and manage recordings across devices ([#641](https://github.com/MLGBJDLW/Nexa/issues/641)) ([58a2d4c](https://github.com/MLGBJDLW/Nexa/commit/58a2d4c502bc1f454e9006df7f28c2f84f26e63d))
+
 ## [0.6.6](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.5...nexa-mobile-v0.6.6) (2026-12-02)
 
 ### Highlights
