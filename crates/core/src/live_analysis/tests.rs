@@ -138,6 +138,7 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
         let compatible = "https://generativelanguage.googleapis.com/v1beta/openai/";
         let google_models = NativeLiveProtocol::duplex_catalog(adapter, Some(compatible), true);
         assert!(google_models[&NativeLiveProtocol::GeminiLive].contains(&"gemini-3.8-live"));
+        assert!(google_models[&NativeLiveProtocol::GeminiLive].contains(&"gemini-4-live"));
         assert!(NativeLiveConfig {
             protocol: NativeLiveProtocol::GeminiLive,
             base_url: Some(compatible.into()),
@@ -694,6 +695,11 @@ async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
         NativeLiveProtocol::GeminiLive,
     ] {
         let gemini = protocol == NativeLiveProtocol::GeminiLive;
+        let model = if gemini {
+            "gemini-4-live"
+        } else {
+            protocol.default_model()
+        };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (client, server) = tokio::join!(
@@ -717,7 +723,17 @@ async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
                 }
                 NativeLiveProtocol::QwenRealtime => &setup["session"]["tools"][0]["function"],
                 NativeLiveProtocol::GeminiLive => {
-                    &setup["setup"]["tools"][0]["functionDeclarations"][0]
+                    assert_eq!(setup["setup"]["model"], "models/gemini-4-live");
+                    assert_eq!(
+                        setup["setup"]["contextWindowCompression"],
+                        json!({"slidingWindow": {}})
+                    );
+                    assert!(setup["setup"]["generationConfig"]
+                        .get("thinkingConfig")
+                        .is_none());
+                    let function = &setup["setup"]["tools"][0]["functionDeclarations"][0];
+                    assert_eq!(function["behavior"], "NON_BLOCKING");
+                    function
                 }
             };
             assert_eq!(declaration["name"], delegation::TOOL);
@@ -774,7 +790,7 @@ async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
                     config: NativeLiveConfig {
                         protocol,
                         api_key: "test".into(),
-                        model: protocol.default_model().into(),
+                        model: model.into(),
                         base_url: None,
                     },
                     socket: Box::new(client.unwrap().0),

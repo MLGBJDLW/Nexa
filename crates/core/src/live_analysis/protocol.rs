@@ -59,9 +59,11 @@ impl NativeLiveProtocol {
                         models.extend_from_slice(OPENAI_LIVE_MODELS);
                         models
                     }
-                    Self::GeminiLive => {
-                        vec!["gemini-3.8-live", "gemini-3.8-live-extended-thinking"]
-                    }
+                    Self::GeminiLive => vec![
+                        "gemini-3.8-live",
+                        "gemini-4-live",
+                        "gemini-3.8-live-extended-thinking",
+                    ],
                     Self::QwenAudioLive => QWEN_AUDIO_LIVE_MODELS.to_vec(),
                     Self::QwenRealtime => {
                         let mut models = vec![
@@ -315,6 +317,7 @@ impl NativeLiveConfig {
                 "model":format!("models/{}", self.model.trim_start_matches("models/")),
                 "generationConfig":{"responseModalities":["AUDIO"]},
                 "systemInstruction":{"parts":[{"text":instructions}]},
+                "contextWindowCompression":{"slidingWindow":{}},
                 "inputAudioTranscription":{}, "outputAudioTranscription":{}
             }}),
         };
@@ -333,12 +336,16 @@ impl NativeLiveConfig {
         self.protocol == NativeLiveProtocol::GeminiLive
             && matches!(
                 self.model.trim_start_matches("models/"),
-                "gemini-3.8-live" | "gemini-3.8-live-extended-thinking"
+                "gemini-4-live" | "gemini-3.8-live" | "gemini-3.8-live-extended-thinking"
             )
     }
     pub(super) fn schedules_tool_results(&self) -> bool {
+        // Gemini 4 uses fast mode when the setup omits thinkingLevel.
         self.protocol == NativeLiveProtocol::GeminiLive
-            && self.model.trim_start_matches("models/") == "gemini-3.8-live"
+            && matches!(
+                self.model.trim_start_matches("models/"),
+                "gemini-4-live" | "gemini-3.8-live"
+            )
     }
     pub(super) fn safe_error(&self, message: &str) -> String {
         message
