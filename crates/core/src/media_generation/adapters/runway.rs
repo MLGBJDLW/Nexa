@@ -6,11 +6,11 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::{
-    common_validation, find_capabilities, http, invalid_request_error, issue, pricing_estimate,
-    provider_source, submission_error, submission_response_error, CancellationResult, CostEstimate,
-    CostEstimateKind, DownloadedAsset, NormalizedProviderError, NormalizedVideoRequest,
-    ProviderBilledUsage, ProviderCancellationRequest, ProviderJobResult, ProviderJobState,
-    ProviderJobStatus, ProviderOutputLocator, SubmittedJob, ValidationResult,
+    common_validation, find_capabilities, http, invalid_request_error, issue, model_pricing,
+    output_cost, output_tier, provider_source, submission_error, submission_response_error,
+    CancellationResult, CostEstimate, CostEstimateKind, DownloadedAsset, NormalizedProviderError,
+    NormalizedVideoRequest, ProviderBilledUsage, ProviderCancellationRequest, ProviderJobResult,
+    ProviderJobState, ProviderJobStatus, ProviderOutputLocator, SubmittedJob, ValidationResult,
     VideoGenerationAdapter, VideoInputAsset, VideoInputRole,
 };
 use crate::media_generation::MediaOperation;
@@ -489,33 +489,25 @@ impl VideoGenerationAdapter for RunwayVideoAdapter {
 }
 
 fn runway_video_codec_supported(asset: &VideoInputAsset) -> bool {
-    let Some(codec) = asset
-        .video_codec
-        .as_deref()
-        .map(|codec| codec.to_ascii_lowercase())
-    else {
-        return false;
+    let codecs: &[&str] = match asset.media_type.as_str() {
+        "video/mp4" => &["h264", "h265", "hevc", "av1"],
+        "video/quicktime" => &["h264", "h265", "hevc", "mjpeg"],
+        "video/x-matroska" => &["h264", "h265", "hevc", "vp8", "vp9", "av1", "mpeg2"],
+        "video/webm" => &["vp8", "vp9", "av1"],
+        "video/3gpp" => &["h264"],
+        "video/ogg" => &["theora"],
+        "video/x-msvideo" => &["h264", "mjpeg", "msmpeg4v3"],
+        "video/x-flv" => &["flv1", "h264"],
+        "video/mpeg" => &["mpeg2"],
+        _ => return false,
     };
-    let codec = codec.as_str();
-    match asset.media_type.as_str() {
-        "video/mp4" => matches!(codec, "h264" | "h265" | "hevc" | "av1"),
-        "video/quicktime" => {
-            matches!(codec, "h264" | "h265" | "hevc" | "mjpeg") || codec.starts_with("prores")
-        }
-        "video/x-matroska" => {
-            matches!(
-                codec,
-                "h264" | "h265" | "hevc" | "vp8" | "vp9" | "av1" | "mpeg2"
-            )
-        }
-        "video/webm" => matches!(codec, "vp8" | "vp9" | "av1"),
-        "video/3gpp" => codec == "h264",
-        "video/ogg" => codec == "theora",
-        "video/x-msvideo" => matches!(codec, "h264" | "mjpeg" | "msmpeg4v3"),
-        "video/x-flv" => matches!(codec, "flv1" | "h264"),
-        "video/mpeg" => codec == "mpeg2",
-        _ => false,
-    }
+    let Some(codec) = &asset.video_codec else {
+        // A chat-supplied URL has a declared container before the media probe supplies its codec.
+        return !asset.metadata_verified;
+    };
+    let codec = codec.to_ascii_lowercase();
+    codecs.contains(&codec.as_str())
+        || (asset.media_type == "video/quicktime" && codec.starts_with("prores"))
 }
 
 fn insert_references(payload: &mut Map<String, Value>, request: &NormalizedVideoRequest) {
@@ -564,17 +556,26 @@ fn count_role(request: &NormalizedVideoRequest, role: VideoInputRole) -> usize {
 fn runway_cost_estimate(
     request: &NormalizedVideoRequest,
 ) -> Result<CostEstimate, NormalizedProviderError> {
-    let mut estimate = pricing_estimate(PROVIDER_ID, request)?;
-    if request.model_id != "seedance2_5" {
+    let pricing = model_pricing(PROVIDER_ID, &request.model_id)?;
+    let mut estimate = output_cost(pricing, request);
+    let Some(input_per_second) = pricing
+        .input_video_tiers
+        .iter()
+        .find(|tier| tier.resolution == request.resolution)
+        .and_then(|tier| tier.micros_per_second)
+    else {
         return Ok(estimate);
-    }
-    let input_per_second = match request.resolution.as_str() {
-        "480P" => 100_000_u64,
-        "720P" => 150_000_u64,
-        _ => return Ok(estimate),
     };
+    let Some(output_per_second) =
+        output_tier(pricing, request).and_then(|tier| tier.micros_per_second)
+    else {
+        return Ok(estimate);
+    };
+    let kling_flash = request.model_id == "kling_4_flash";
+    let round_to_credit = kling_flash || request.model_id == "gemini_omni_flash_1.2";
+    let output_seconds = u64::from(request.duration_seconds);
     let mut missing_duration = false;
-    let mut input_seconds = 0_u64;
+    let mut input_ms = 0_u64;
     for asset in request.input_assets.iter().filter(|asset| {
         matches!(
             asset.role,
@@ -582,17 +583,38 @@ fn runway_cost_estimate(
         )
     }) {
         match asset.duration_ms {
-            Some(duration_ms) => {
-                input_seconds = input_seconds.saturating_add(duration_ms.div_ceil(1000))
+            Some(ms) => {
+                input_ms += if round_to_credit {
+                    ms
+                } else {
+                    ms.div_ceil(1000) * 1000
+                }
             }
             None => missing_duration = true,
         }
     }
-    if let Some(amount) = estimate.amount_micros {
-        estimate.amount_micros = amount
-            .checked_add(input_seconds.saturating_mul(input_per_second))
-            .map(|amount| amount.max(800_000));
+    if kling_flash && request.operation == MediaOperation::VideoToVideo {
+        input_ms = input_ms.min(20_000).max(output_seconds * 1000);
     }
+    let images = request
+        .input_assets
+        .iter()
+        .filter(|asset| {
+            matches!(
+                asset.role,
+                VideoInputRole::FirstFrame
+                    | VideoInputRole::LastFrame
+                    | VideoInputRole::ReferenceImage
+            )
+        })
+        .count() as u64;
+    let mut total = output_seconds * output_per_second
+        + input_ms.saturating_mul(input_per_second).div_ceil(1000)
+        + images * pricing.additional_reference_image_micros.unwrap_or(0);
+    if round_to_credit {
+        total = total.div_ceil(10_000) * 10_000;
+    }
+    estimate.amount_micros = Some(total.max(pricing.minimum_amount_micros.unwrap_or(0)));
     if missing_duration {
         estimate.kind = CostEstimateKind::Estimated;
         estimate.note.push_str(
@@ -752,7 +774,7 @@ mod tests {
         assert_eq!(body["ratio"], "1280:720");
     }
 
-    async fn serve_once(body: &'static str) -> (String, Arc<Mutex<String>>) {
+    pub(super) async fn serve_once(body: &'static str) -> (String, Arc<Mutex<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let captured = Arc::new(Mutex::new(String::new()));

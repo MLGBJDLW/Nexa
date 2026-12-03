@@ -469,9 +469,23 @@ fn pricing_estimate(
     provider_id: &str,
     request: &NormalizedVideoRequest,
 ) -> Result<CostEstimate, NormalizedProviderError> {
-    let manifest = find_capabilities(provider_id)
-        .into_iter()
-        .find(|candidate| candidate.model_id == request.model_id)
+    Ok(output_cost(
+        model_pricing(provider_id, &request.model_id)?,
+        request,
+    ))
+}
+
+fn model_pricing(
+    provider_id: &str,
+    model_id: &str,
+) -> Result<&'static VideoModelPricing, NormalizedProviderError> {
+    crate::video_provider_catalog::video_provider_presets()
+        .unwrap_or_default()
+        .iter()
+        .filter(|preset| preset.provider_id == provider_id)
+        .flat_map(|preset| &preset.models)
+        .find(|candidate| candidate.model_id == model_id)
+        .map(|model| &model.pricing)
         .ok_or_else(|| NormalizedProviderError {
             provider_id: provider_id.to_string(),
             code: "unsupported_model".to_string(),
@@ -480,8 +494,7 @@ fn pricing_estimate(
             retry_after_seconds: None,
             http_status: None,
             request_id: None,
-        })?;
-    Ok(output_cost(&manifest.pricing, request))
+        })
 }
 
 fn output_tier<'a>(
