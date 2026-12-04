@@ -7,6 +7,16 @@
 
 * **chat:** upgrade duplex calls, agent sidebars and provider controls ([#644](https://github.com/MLGBJDLW/Nexa/issues/644)) ([f782c40](https://github.com/MLGBJDLW/Nexa/commit/f782c40c0e681f12ac6b78cbb7bf71deddcc0493))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at f173df4efcc0059199cd2bb774a53ab6daab9ab4 -->
+
+### What's Changed
+* feat(chat): upgrade duplex calls, agent sidebars and provider controls by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/644
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.8...nexa-monorepo-v0.22.9
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.8](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.7...nexa-monorepo-v0.22.8) (2026-12-03)
 
 ### Highlights
