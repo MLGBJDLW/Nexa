@@ -2,6 +2,14 @@
 
 ## [0.22.9](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.8...nexa-monorepo-v0.22.9) (2026-12-04)
 
+### Highlights
+
+- Start a duplex call from the waveform in an empty chat. Voice from either side sends ripples through a quiet overhead map of particles. The water follows your theme, including custom themes, and respects reduced motion.
+- Find the duplex connection and voice model in the collapsible provider settings. Choose a screen, window or camera from the capture menu. Dictation continues when that menu closes.
+- Repeated and partially overlapping Qwen Audio Live packets play once. Muting, interrupting and ending a call keep the microphone and reply audio in sync.
+- Open multi-agent orchestration from the chat menu. Inspect Fleet runs and manage the conversation’s Git worktrees in the sidebar.
+- Choose thinking levels reported by the selected ACP or local runtime model. Strata v0.2.26 supports Off, Low, High and XHigh for Qwen4 35B. GitHub Copilot CLI refreshes its controls after a model switch. Unknown local models use the server default.
+- Recognize providers by their bundled logos and find current model routes, including Qwen4 35B on OpenRouter. OpenRouter speech uses each model’s available voices and audio formats.
 
 ### Features
 
