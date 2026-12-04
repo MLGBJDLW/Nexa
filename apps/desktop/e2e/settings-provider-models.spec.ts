@@ -3479,15 +3479,15 @@ test('registry agents and custom ACP profiles expose validated literal launch co
   await page.getByRole('tab',{name:'AI Providers',exact:true}).click();
   await page.getByRole('button',{name:'Add Provider',exact:true}).click();
   await page.getByRole('tab',{name:'External agents',exact:true}).click();
-  for (const id of ['acp-pi-acp','acp-kimi-code','acp-kiro','acp-opencode-v2','acp-cursor','acp-cline','acp-mistral-vibe','custom-acp']) {
+  for (const id of ['acp-pi-acp','acp-kimi-code','acp-kiro','opencode','acp-cursor','acp-cline','acp-mistral-vibe','custom-acp']) {
     await expect(page.locator(`[data-provider-preset-id="${id}"]`)).toHaveCount(1);
   }
-  for (const id of ['acp-kimi','acp-antigravity-acp']) {
+  for (const id of ['acp-kimi','acp-antigravity-acp','acp-opencode-v2']) {
     await expect(page.locator(`[data-provider-preset-id="${id}"]`)).toHaveCount(0);
   }
   await page.locator('[data-provider-preset-id="acp-pi-acp"]').click();
   const form=page.getByTestId('external-agent-form');
-  await expect(form).toContainText('Registry release · 0.0.34');
+  await expect(form).toContainText('Registry release · 0.0.35');
   await expect(form).toContainText('prepares the pinned package or official binary');
   await form.locator('summary').click();
   const args=form.getByRole('textbox',{name:/Arguments \(JSON/});
@@ -3543,9 +3543,9 @@ test('ACP model changes discard uncategorized native reasoning before verifying 
   await expect.poll(() => page.evaluate(() => (window as unknown as { __savedAgentConfig?: unknown }).__savedAgentConfig)).toMatchObject({ model: 'second', reasoningEffort: null });
 });
 
-test('ACP discovery exposes replacements without silently changing a retired saved model', async ({ page }) => {
+test('a saved OpenCode V2 profile can select a replacement for a retired model', async ({ page }) => {
   await page.addInitScript(() => {
-    localStorage.setItem('nexa-e2e-stale-subscription-provider', 'gemini_cli');
+    localStorage.setItem('nexa-e2e-stale-subscription-provider', 'acp_opencode_v2');
     localStorage.setItem('nexa-e2e-legacy-acp-reasoning', '1');
   });
   await page.goto('/settings');
@@ -3553,6 +3553,7 @@ test('ACP discovery exposes replacements without silently changing a retired sav
   await page.getByRole('tab', { name: 'External agents', exact: true }).click();
   await page.getByTitle('Edit').first().click();
   const form = page.getByTestId('external-agent-form');
+  await expect(form).toContainText('OpenCode V2');
   if (!(await form.getByLabel('Working directory', { exact: true }).isVisible())) await form.locator('summary').filter({ hasText: 'Advanced' }).click();
   await form.getByLabel('Working directory', { exact: true }).fill('D:\\example');
   await form.getByRole('button', { name: /^(?:Download \/ check connection|Check connection)$/ }).click();

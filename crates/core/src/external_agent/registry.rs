@@ -363,6 +363,27 @@ fn normalize(bytes: &[u8]) -> Result<Vec<ExternalAgentPreset>, CoreError> {
                     }
                 }
             }
+            // Claude's publisher ships two Windows archives outside the directory.
+            // Retain their reviewed hashes only for the same bundled release.
+            if let Some(bundled) = previous
+                .filter(|p| {
+                    entry.id == "claude-acp"
+                        && !distribution.binary.is_empty()
+                        && p.registry_version.as_ref() == Some(&entry.version)
+                })
+                .and_then(|p| p.distribution.as_ref())
+            {
+                for platform in ["windows-aarch64", "windows-x86_64"] {
+                    if let Some(pinned) =
+                        bundled.binary.get(platform).filter(|b| b.sha256.is_some())
+                    {
+                        distribution
+                            .binary
+                            .entry(platform.into())
+                            .or_insert_with(|| pinned.clone());
+                    }
+                }
+            }
             let (command, args, env) = if let Some(package) = distribution.npx.as_ref() {
                 (
                     "npx".into(),
@@ -701,6 +722,35 @@ mod tests {
             normalize(&directory("new-agent", "package@2.0.0")).unwrap()[0].provider,
             "acp_new_agent"
         );
+    }
+    #[test]
+    fn claude_windows_archive_pins_follow_their_exact_release() {
+        let bundled = Cache::default().resolve("claude_code_acp").unwrap();
+        let mut distribution = bundled.distribution.clone().unwrap();
+        let platforms = ["windows-aarch64", "windows-x86_64"];
+        for platform in platforms {
+            assert!(distribution
+                .binary
+                .remove(platform)
+                .unwrap()
+                .sha256
+                .is_some());
+        }
+        for (version, same_release) in [
+            (bundled.registry_version.as_deref().unwrap(), true),
+            ("new-version", false),
+        ] {
+            let feed = serde_json::json!({"version":"1.0.0","agents":[{
+                "id":"claude-acp","name":"Claude","version":version,"distribution":distribution
+            }]});
+            let candidate = normalize(&serde_json::to_vec(&feed).unwrap())
+                .unwrap()
+                .remove(0);
+            let binaries = candidate.distribution.unwrap().binary;
+            for platform in platforms {
+                assert_eq!(binaries.contains_key(platform), same_release);
+            }
+        }
     }
     #[test]
     fn refresh_is_discovery_and_activation_changes_only_the_selected_adapter() {

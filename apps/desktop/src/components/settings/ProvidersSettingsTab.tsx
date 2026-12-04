@@ -233,7 +233,7 @@ export function ProvidersSettingsTab({
   const compactQuery = compactModelSearch(providerQuery);
   const providerPresetResults = useMemo(() => PROVIDER_PRESETS
     .filter((preset) => {
-      if (preset.retired) return false;
+      if (preset.retired || preset.registryId === 'opencode-v2') return false;
       if (Boolean(preset.runtime) !== (connectionKind === 'agents')) return false;
       if (!normalizedProviderQuery) return true;
       return normalizeProviderSearch([
