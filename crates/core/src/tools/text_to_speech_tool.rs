@@ -276,11 +276,8 @@ async fn synthesize_openai(
     speed: f32,
 ) -> Result<GeneratedSpeech, CoreError> {
     let format = normalize_format(&config.output_format);
-    let router = if config.provider == "openrouter" {
-        crate::tts_provider_catalog::tts_catalog_model(config, model)
-    } else {
-        None
-    };
+    let preset = crate::tts_provider_catalog::tts_catalog_preset_for_endpoint(config);
+    let router = preset.filter(|p| p.id == "openrouter").and_then(|p| p.models.iter().find(|item| item.id == model));
     let pcm_rate = router.and_then(|item| item.pcm_sample_rate_hz);
     let wire_format = if pcm_rate.is_some() { "pcm" } else { format };
     let mut body = json!({"model": model, "input": text, "response_format": wire_format});
@@ -293,11 +290,7 @@ async fn synthesize_openai(
     if !router.is_some_and(|item| item.speed_range == Some([1.0, 1.0])) {
         body["speed"] = json!(speed);
     }
-    let provider = if router.is_some() {
-        "OpenRouter"
-    } else {
-        "OpenAI Speech"
-    };
+    let provider = preset.map_or("Speech API", |p| p.name.as_str());
     let response = request
         .bearer_auth(config.api_key.trim())
         .json(&body)

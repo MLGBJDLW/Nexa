@@ -172,6 +172,14 @@ pub fn tts_api_base_url(config: &TextToSpeechConfig) -> String {
 pub fn tts_catalog_preset_for_endpoint(
     config: &TextToSpeechConfig,
 ) -> Option<&'static TtsProviderPreset> {
+    let endpoint = reqwest::Url::parse(&tts_api_base_url(config))
+        .ok()
+        .filter(|url| {
+            url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        });
     cached_tts_provider_presets().ok()?.iter().find(|preset| {
         if preset.provider != config.provider || preset.api_style != config.api_style {
             return false;
@@ -179,18 +187,18 @@ pub fn tts_catalog_preset_for_endpoint(
         if preset.local {
             return true;
         }
-        let base = tts_api_base_url(config);
-        if !preset.base_url.is_empty()
-            && base.trim_end_matches('/') == preset.base_url.trim_end_matches('/')
-        {
+        let Some(url) = endpoint.as_ref() else {
+            return false;
+        };
+        if reqwest::Url::parse(&preset.base_url).is_ok_and(|known| {
+            url.origin() == known.origin()
+                && url.path().trim_end_matches('/') == known.path().trim_end_matches('/')
+        }) {
             return true;
         }
         if preset.api_style != "dashscope_speech" {
             return false;
         }
-        let Ok(url) = reqwest::Url::parse(&base) else {
-            return false;
-        };
         let host = url.host_str().unwrap_or_default();
         let official = host == "dashscope.aliyuncs.com"
             || host == "dashscope-intl.aliyuncs.com"
@@ -895,6 +903,28 @@ mod tests {
             .any(|voice| voice.id == "male-qn-qingse"));
         assert!(supports_dynamic_tts_voice_catalog("minimax_speech"));
         assert!(!supports_dynamic_tts_voice_catalog("openai_speech"));
+    }
+
+    #[test]
+    fn openrouter_speech_matches_the_serving_route_in_saved_connections() {
+        let mut config = TextToSpeechConfig {
+            provider: "openrouter".into(),
+            api_style: "openai_speech".into(),
+            base_url: Some("https://OPENROUTER.AI:443/api/v1/".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            tts_catalog_preset_for_endpoint(&config).unwrap().id,
+            "openrouter"
+        );
+        for endpoint in [
+            "https://user@openrouter.ai/api/v1",
+            "https://openrouter.ai/api/v1?",
+            "https://openrouter.ai/other",
+        ] {
+            config.base_url = Some(endpoint.into());
+            assert!(tts_catalog_preset_for_endpoint(&config).is_none());
+        }
     }
 
     #[test]

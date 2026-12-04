@@ -80,6 +80,10 @@ test('TTS model changes replace incompatible system voices and preserve private 
   assert.deepEqual(tts.ttsSpeedRange(router, router.baseUrl, heygen), [1, 1]);
   const fish = { provider: 'openrouter', apiStyle: router.apiStyle, baseUrl: router.baseUrl, apiKey: 'test', model: 'fish-audio/s3-pro:free', voice: '' };
   assert.equal(isTextToSpeechConfigured(fish), true);
+  assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl: 'https://OPENROUTER.AI:443/api/v1/' }), true);
+  for (const baseUrl of ['https://user@openrouter.ai/api/v1', 'https://openrouter.ai/api/v1?', 'https://openrouter.ai/other']) {
+    assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl }), false);
+  }
   assert.equal(isTextToSpeechConfigured({ ...fish, model: heygen }), false);
   assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl: 'https://private.example/v1' }), false);
   const mistral = tts.TTS_PROVIDER_PRESETS.find(p => p.id === 'mistral');

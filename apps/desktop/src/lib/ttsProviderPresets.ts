@@ -113,16 +113,16 @@ export function ttsOutputFormatForModel(preset: TtsProviderPreset, model: string
 export function ttsPresetEndpointMatches(preset: TtsProviderPreset, baseUrl: string | null): boolean {
   if (preset.local) return true;
   const effectiveBase = baseUrl?.trim() || (preset.id === 'openrouter' ? preset.baseUrl : TTS_PROVIDER_PRESETS.find(candidate => candidate.apiStyle === preset.apiStyle)?.baseUrl) || 'https://api.openai.com/v1';
-  if (preset.baseUrl && normalizeModelEndpointUrl(effectiveBase) === normalizeModelEndpointUrl(preset.baseUrl)) return true;
-  if (preset.apiStyle !== 'dashscope_speech') return false;
   try {
     const url = new URL(effectiveBase);
+    if (url.username || url.password || url.href.includes('?') || url.href.includes('#')) return false;
+    if (preset.baseUrl && normalizeModelEndpointUrl(url.href) === normalizeModelEndpointUrl(preset.baseUrl)) return true;
+    if (preset.apiStyle !== 'dashscope_speech') return false;
     const host = url.hostname;
     const official = ['dashscope.aliyuncs.com', 'dashscope-intl.aliyuncs.com'].includes(host)
       || ['.cn-beijing.maas.aliyuncs.com', '.ap-southeast-1.maas.aliyuncs.com'].some(suffix => host.endsWith(suffix)
         && /^[a-z0-9-]+$/i.test(host.slice(0, -suffix.length)));
     return official && ['https:', 'wss:'].includes(url.protocol) && !url.port
-      && !url.username && !url.password && !url.search && !url.hash
       && ['/api-ws/v1/inference', '/api/v1/services/audio/tts', '/api/v1/services/audio/tts/SpeechSynthesizer'].includes(url.pathname.replace(/\/+$/, ''));
   } catch { return false; }
 }
