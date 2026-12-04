@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { ChatWorkspaceDock, useNarrowDock } from './ChatWorkspaceDock';
 import { Link } from 'react-router';
 import { invoke } from '@tauri-apps/api/core';
-import { Activity, ArrowUpRight, ClipboardCheck, GitBranch, Globe, Layers3, MessageCircleQuestion, X } from 'lucide-react';
+import { Activity, ArrowUpRight, ClipboardCheck, GitBranch, Globe, Layers3, MessageCircleQuestion } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { useAttentionInbox } from '../../lib/useAttentionInbox';
 import { runAppCommand } from '../../lib/appCommands';
 import type { Conversation } from '../../types/conversation';
-import { MobileDialog } from '../remote/MobileChatShell';
 import { CandidateCards } from './CandidateCards';
 import { AttentionRows, FleetLane } from './FleetBoard';
 import { candidateKey, desktopCandidates, loadFleetRuns, undecided, useFleetRead } from './fleetData';
@@ -92,13 +91,7 @@ export function ChatFleet({ context, conversationId, liveWorkers, isolated, revi
   const inProject = (id: string) => id === conversationId || projectChats.has(id) || runChats.has(id) || waitingChats.has(id);
   const candidates = (records.value ?? []).filter(undecided);
   const attention = useAttentionInbox().filter(item => inProject(item.conversationId));
-  const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 767px)').matches);
-  useEffect(() => {
-    const query = window.matchMedia('(max-width: 767px)');
-    const onResize = () => setNarrow(query.matches);
-    query.addEventListener('change', onResize);
-    return () => query.removeEventListener('change', onResize);
-  }, []);
+  const narrow = useNarrowDock();
   const events = JSON.stringify([
     ...candidates.filter(candidate => candidate.status === 'ready').map(candidate => ['candidate:' + candidateKey(candidate), 0]),
     ...attention.map(item => [item.conversationId + ':' + item.id, 3000]),
@@ -118,6 +111,7 @@ export function ChatFleet({ context, conversationId, liveWorkers, isolated, revi
     <nav className="flex flex-wrap gap-2 text-xs text-accent">
       <Link className="inline-flex min-h-8 items-center gap-1" to="/tasks?view=fleet"><ArrowUpRight size={14}/>{t('taskCenter.fullBoard')}</Link>
       <button className="inline-flex min-h-8 items-center gap-1" onClick={context.onBrowser}><Globe size={14}/>{t('shortcuts.toggleBrowser')}</button>
+      {!context.readOnly && <button className="inline-flex min-h-8 items-center gap-1" onClick={() => runAppCommand('chat.orchestrator')}><Layers3 size={14}/>{t('workflows.orchestrator')}</button>}
       {!context.readOnly && <button className="inline-flex min-h-8 items-center gap-1" onClick={() => { close(); runAppCommand('chat.review'); }}><GitBranch size={14}/>{t('chat.reviewTitle')}</button>}
     </nav>
     {records.error && <p role="alert" className="break-words text-xs text-danger">{records.error}</p>}
@@ -133,18 +127,10 @@ export function ChatFleet({ context, conversationId, liveWorkers, isolated, revi
     </FleetLane>}
     {leases.length > 0 && <FleetLane title={t('chat.worktreeTitle')} icon={<GitBranch size={15}/>} count={leases.length}>
       {leases.map(lease => lease.conversationId === conversationId
-        ? <button key={lease.conversationId} className="block break-all text-xs text-accent" onClick={() => { close(); runAppCommand('chat.worktree'); }}>{lease.title || t('chat.worktreeTitle')} · {lease.branch}</button>
+        ? <button key={lease.conversationId} className="block break-all text-xs text-accent" onClick={() => { runAppCommand('chat.worktree'); }}>{lease.title || t('chat.worktreeTitle')} · {lease.branch}</button>
         : <Link key={lease.conversationId} className="block break-all text-xs text-accent" onClick={close} to={'/chat/' + encodeURIComponent(lease.conversationId)}>{lease.title} · {lease.branch}</Link>)}
     </FleetLane>}
     {children}
   </div>;
-  return <>{pill}{createPortal(narrow
-    ? <MobileDialog title={t('taskCenter.fleet')} onClose={close}>{content}</MobileDialog>
-    : <aside data-testid="fleet-dock" aria-label={t('taskCenter.fleet')} className="flex h-full w-[clamp(380px,32vw,560px)] shrink-0 flex-col border-l border-border bg-surface-0"
-        onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } }}>
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">
-          <h2 className="flex items-center gap-2 text-sm font-semibold"><Layers3 size={16} className="text-accent"/>{t('taskCenter.fleet')}</h2>
-          <button className="rounded-md p-2 hover:bg-surface-2" aria-label={t('common.close')} onClick={close}><X size={16}/></button>
-        </header><div className="min-h-0 flex-1 overflow-y-auto">{content}</div>
-      </aside>, host)}</>;
+  return <>{pill}<ChatWorkspaceDock host={host} title={t('taskCenter.fleet')} onClose={close}>{content}</ChatWorkspaceDock></>;
 }

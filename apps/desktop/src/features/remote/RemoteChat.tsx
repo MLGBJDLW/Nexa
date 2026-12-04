@@ -38,7 +38,7 @@ import { NexaCombobox } from '../../components/ui/overlay/Combobox';
 import { finalAnswerToSpeechText } from '../../lib/autoSpeech';
 import { defaultFollowupSuggestions, latestFollowupSuggestions } from '../../lib/followupSuggestions';
 import { applyVoiceDictationEvent, type VoiceDraftSession } from '../voice/voiceDraftProjection';
-import { RemoteComposerOptions, defaultComposerSettings, type RemoteComposerSettings } from './RemoteComposerOptions';
+import { RemoteComposerOptions, RemoteCollaborationOptions, defaultComposerSettings, type RemoteComposerSettings } from './RemoteComposerOptions';
 import type { AgentRunEvent, ContextUsageBreakdown, ImageAttachment } from '../../types/conversation';
 import { enqueueStreamRunEvent, takeNextStreamRunEvent, takeAuthoritativeRunEventSuffix, type StreamEventOrderingState } from '../../lib/streaming/ordering';
 import type { RemoteTimelineItem } from './RemoteRunTimeline';
@@ -114,6 +114,7 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const speechGeneration = useRef(0);
   useEffect(() => () => { speechGeneration.current++; void client.nativeSpeech?.stop().catch(() => {}); }, [client]);
+  const [fleetOpen, setFleetOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
@@ -386,6 +387,8 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
   const resumeAction = !hasDraft && !running && runStatus === 'paused' && !!verifiedPause && verifiedPause === timelineRunId;
   const stopAction = running && !submittingSteer;
   const submitLabel = t(stopAction ? 'remote.stop' : resumeAction ? 'chat.resumeTask' : submittingSteer ? 'chat.steeringMessage' : 'remote.send');
+  const hasFleet = !!conversationId && client.paired.manifest.capabilities?.includes('chat-fleet-v1');
+  useEffect(() => { setFleetOpen(false); }, [conversationId]);
   const duplexEnabled = !!liveTransport && !archivePreview && client.paired.manifest.capabilities?.includes('chat-duplex-v1');
   const callAction = duplexEnabled && !hasDraft && !running && !resumeAction;
   const dictationControls = useRef<DictationControls>(null);
@@ -1318,7 +1321,9 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
     >
       {mobile ? <><MobileChatHeader center={mobile.heading} onMenu={() => setDrawerOpen(true)} onNew={() => void create()} disabled={sending || !connections.length}/>
         {conversationId && client.paired.device.capabilities?.includes('portable-workspace-v1') && client.paired.manifest.capabilities?.includes('portable-workspace-v1') && <PairedChatScope key={conversationId} client={client} id={conversationId} onPin={pinned=>setConversations(items=>items.map(item=>item.id===conversationId?{...item,pinned}:item))}/>}
-        <MobileDialog open={drawerOpen} side title={t('remote.conversation')} onClose={() => setDrawerOpen(false)}>{!historySearchAvailable && newDrawerChat}{searchableHistory}
+        <MobileDialog open={drawerOpen} side title={t('remote.conversation')} onClose={() => setDrawerOpen(false)}>{!historySearchAvailable && newDrawerChat}
+        {hasFleet && <button type="button" className="mobile-drawer-new" onClick={() => { setDrawerOpen(false); setFleetOpen(true); }}>{t('workflows.orchestrator')}</button>}
+        {searchableHistory}
         {client.conversationManagementAvailable && <>
           <div className="mobile-archive-heading">
             <button className="mobile-add-connection" aria-expanded={archivesOpen} onClick={() => {
@@ -1363,7 +1368,8 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
         <MobileDialog open={deleteArchivedIds !== null} title={t('chat.deleteAll')} onClose={() => { if (!managing) setDeleteArchivedIds(null); }}><p>{t('chat.archivedConversations')}</p><p className="mobile-section-hint">{t('chat.deleteAllConfirmDesc', { count: deleteArchivedIds?.length ?? 0 })}</p>{error && <div role="alert" className="mobile-error">{errorNotice}</div>}<div className="mobile-confirm-actions"><button disabled={managing} onClick={() => setDeleteArchivedIds(null)}>{t('common.cancel')}</button><button className="mobile-primary" disabled={managing || !deleteArchivedIds?.length} onClick={() => void deleteArchived()}>{t('chat.deleteAll')}</button></div></MobileDialog>
         <MobileDialog open={modelOpen} title={t('remote.model')} onClose={() => setModelOpen(false)}><div className="mobile-model-controls">{providerControls}</div></MobileDialog>
       </> : <>{searchableHistory}{providerControls}</>}
-      {conversationId && client.paired.manifest.capabilities?.includes('chat-fleet-v1') && <MobileFleet key={conversationId}
+      {conversationId && hasFleet && <MobileFleet key={conversationId} open={fleetOpen} setOpen={setFleetOpen}
+        controls={mobile && client.extendedModesAvailable !== false && <RemoteCollaborationOptions settings={composerSettings} disabled={sending || running} onSettings={setComposerSettings}/>}
         client={client} conversationId={conversationId} revision={[timelineRunId, runStatus, messages.length].join(':')} onChat={id => selectConversation(id)}
         requests={[...approvals.map(item => ({ id: item.request.id, title: item.request.toolName })), ...interactions.map(item => ({ id: item.interactionId, title: item.title }))]}/>}
       <div ref={contentScroll} className={mobile ? 'native-chat-content' : 'contents'} onScroll={mobile ? event => { const view = event.currentTarget; const gap = view.scrollHeight - view.scrollTop - view.clientHeight; followOutput.current = gap < 80; setAwayFromTail(gap > view.clientHeight); } : undefined}>
@@ -1617,7 +1623,7 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
           <SquarePen size={16}/>
         </button>}
         </div>
-        {client.composerOptionsAvailable !== false && (!mobile || optionsOpen) && <div id="remote-composer-options" className={mobile ? "mobile-composer-menu" : "mb-3"}>{mobile && !running && <button className="mobile-drawer-new" type="button" onClick={() => { setOptionsOpen(false); setDraft(current => current || '/'); composerInput.current?.focus(); }} disabled={!!draft}><Slash size={16}/>{t('nav.commandPalette')}</button>}<RemoteComposerOptions agentMode={agentMode} onCaptureAction={() => setOptionsOpen(false)} showExecutionMode={!mobile} attachments={attachments} onAttachments={updateDraftFiles} settings={composerSettings} onSettings={setComposerSettings} disabled={sending || running} extendedModes={client.extendedModesAvailable !== false} imagesOnly={client.imagesOnly} /></div>}
+        {client.composerOptionsAvailable !== false && (!mobile || optionsOpen) && <div id="remote-composer-options" className={mobile ? "mobile-composer-menu" : "mb-3"}>{mobile && !running && <button className="mobile-drawer-new" type="button" onClick={() => { setOptionsOpen(false); setDraft(current => current || '/'); composerInput.current?.focus(); }} disabled={!!draft}><Slash size={16}/>{t('nav.commandPalette')}</button>}<RemoteComposerOptions agentMode={agentMode} onCaptureAction={() => setOptionsOpen(false)} showExecutionMode={!mobile} attachments={attachments} onAttachments={updateDraftFiles} settings={composerSettings} onSettings={setComposerSettings} disabled={sending || running} extendedModes={client.extendedModesAvailable !== false && !(mobile && hasFleet)} imagesOnly={client.imagesOnly} /></div>}
         <div className={'remote-composer-actions ' + (mobile ? 'native-composer-actions' : 'flex flex-wrap items-center justify-between gap-2')}>
           {mobile && client.composerOptionsAvailable !== false && <button type="button" className="mobile-plan-chip" aria-label={t('remote.modePlan')} title={t('remote.modePlan')} aria-pressed={composerSettings.executionMode === 'plan'} disabled={sending || running} onClick={() => setComposerSettings(current => ({ ...current, executionMode: current.executionMode === 'plan' ? 'normal' : 'plan' }))}><ListChecks size={16}/></button>}
           {client.approvalModeAvailable && <label className="mobile-approval-chip" data-mode={composerSettings.toolApprovalMode ?? 'ask'} title={t('settings.toolApproval')}>

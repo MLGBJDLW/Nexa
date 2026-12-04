@@ -35,19 +35,20 @@ export function ChatWorktreePanel({ conversationId }: { conversationId: string }
     } finally { if (current === sequence.current) setBusy(false); }
   };
   return <div data-testid="chat-worktree-panel" className="space-y-3 text-sm">
-    <p className="text-xs leading-5 text-text-secondary">{t('chat.worktreeHelp')}</p>
+    {!record && <p className="text-xs leading-5 text-text-secondary">{t('chat.worktreeHelp')}</p>}
     {error && <p role="alert" className="break-words text-xs text-danger">{error}</p>}
     {!loaded && !error && <p>{t('common.loading')}</p>}
     {loaded && !record && <><label className="block space-y-1 text-xs">{t('chat.worktreeStart')}<Input aria-label={t('chat.worktreeStart')} value={startRef} onChange={event => setStartRef(event.target.value)} disabled={busy} /></label><Button disabled={busy} onClick={() => void run('create')}>{t('chat.worktreeCreate')}</Button></>}
     {record && <>
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 rounded-lg border border-border p-3 text-xs">
-        <dt>{t('chat.worktreeState')}</dt><dd className="break-all">{record.status}</dd>
-        <dt>{t('chat.worktreePath')}</dt><dd className="break-all select-text">{record.path}</dd>
-        <dt>{t('chat.worktreeBranch')}</dt><dd className="break-all select-text">{record.branch}</dd>
-        <dt>{t('chat.worktreeStart')}</dt><dd className="break-all font-mono select-text">{record.startSha}</dd>
-        <dt>{t('chat.worktreeOwner')}</dt><dd className="break-all select-text">{record.conversationId}</dd>
-        {record.snapshotSha && <><dt>{t('chat.worktreeSnapshot')}</dt><dd className="break-all font-mono select-text">{record.snapshotSha}</dd></>}
-      </dl>
+      <div className="flex items-baseline justify-between gap-3"><strong className="min-w-0 break-all font-medium">{record.branch}</strong>
+        <span className="shrink-0 text-xs text-text-secondary">{record.status}</span></div>
+      <p className="break-all select-text text-xs text-text-secondary">{record.path}</p>
+      <details className="rounded-lg border border-border px-3 py-2 text-xs"><summary className="cursor-pointer">{t('chat.nexusDetails')}</summary>
+        <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2">
+          <dt>{t('chat.worktreeStart')}</dt><dd className="break-all font-mono select-text">{record.startSha}</dd>
+          <dt>{t('chat.worktreeOwner')}</dt><dd className="break-all select-text">{record.conversationId}</dd>
+          {record.snapshotSha && <><dt>{t('chat.worktreeSnapshot')}</dt><dd className="break-all font-mono select-text">{record.snapshotSha}</dd></>}
+        </dl></details>
       {record.detail && <p className="break-words text-xs text-warning">{record.detail}</p>}
       <div className="flex flex-wrap gap-2">
         {record.status === 'ready' && <Button disabled={busy} onClick={() => void invoke('show_in_file_explorer', { path: record.path }).catch(cause => setError(String(cause)))}>{t('chat.worktreeOpen')}</Button>}

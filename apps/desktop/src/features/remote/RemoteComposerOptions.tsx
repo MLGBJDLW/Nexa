@@ -15,6 +15,14 @@ export interface RemoteComposerSettings {
 }
 export const defaultComposerSettings: RemoteComposerSettings = { executionMode:'normal', powerMode:'standard', collaborationMode:'direct' };
 
+export function RemoteCollaborationOptions({settings, disabled, onSettings}: {
+  settings: RemoteComposerSettings; disabled: boolean; onSettings: (settings: RemoteComposerSettings) => void;
+}) {
+  const { t } = useTranslation();
+  return <><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.powerMode === 'nexus'} disabled={disabled} onChange={event => onSettings({...settings, powerMode:event.target.checked ? 'nexus' : 'standard'})} />Nexus</label>
+    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.collaborationMode === 'mixtureOfAgents'} disabled={disabled} onChange={event => onSettings({...settings, collaborationMode:event.target.checked ? 'mixtureOfAgents' : 'direct'})} />{t('remote.collaboration')}</label></>;
+}
+
 export function RemoteComposerOptions({ agentMode, onCaptureAction, attachments, onAttachments, settings, onSettings, disabled, extendedModes = true, imagesOnly = false, showExecutionMode = true }: {
   agentMode?: import('../live/liveTransport').StartLiveRequest['agentMode']; onCaptureAction?: () => void;
   attachments: DraftAttachment[]; onAttachments: (items: DraftAttachment[]) => void;
@@ -55,8 +63,7 @@ export function RemoteComposerOptions({ agentMode, onCaptureAction, attachments,
     {showExecutionMode && <select className={`${remoteField} !w-auto min-w-24 flex-1`} aria-label={t('remote.executionMode')} disabled={disabled} value={settings.executionMode} onChange={event => onSettings({...settings, executionMode:event.target.value as RemoteComposerSettings['executionMode']})}>
       <option value="normal">{t('remote.modeNormal')}</option><option value="plan">{t('remote.modePlan')}</option>
     </select>}
-    {extendedModes && <><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.powerMode === 'nexus'} disabled={disabled} onChange={event => onSettings({...settings, powerMode:event.target.checked ? 'nexus' : 'standard'})} />Nexus</label>
-    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.collaborationMode === 'mixtureOfAgents'} disabled={disabled} onChange={event => onSettings({...settings, collaborationMode:event.target.checked ? 'mixtureOfAgents' : 'direct'})} />{t('remote.collaboration')}</label></>}
+    {extendedModes && <RemoteCollaborationOptions settings={settings} disabled={disabled} onSettings={onSettings}/>}
     {duplex && <details className="w-full"><summary className="cursor-pointer py-2 text-sm">{t('chat.captureScreen')}</summary>
       {duplex(onCaptureAction, agentMode)}</details>}
     {attachments.length > 0 && <div className="flex w-full flex-wrap gap-2">{attachments.map((item, index) => <span key={index} className="flex max-w-full items-center gap-2 rounded-lg border border-border p-2 text-xs">

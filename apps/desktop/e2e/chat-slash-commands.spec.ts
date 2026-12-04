@@ -118,7 +118,9 @@ test('IME confirmation cannot submit a draft and the compact composer fits narro
   const toolbar = page.getByTestId('chat-input-toolbar');
   expect(await toolbar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await page.getByTestId('chat-more-options').click();
+  await page.getByRole('button', {name:'多智能体编排器', exact:true}).click();
   await expect(page.getByTestId('chat-quality-profile')).toBeVisible();
+  await page.keyboard.press('Escape');
   await page.getByTestId('chat-more-options').click();
   await page.screenshot({ path: '../../.artifacts/chat-command-center/composer-narrow.png' });
 });
@@ -614,6 +616,7 @@ test('plan mode switch keeps its divider centered between labels', async ({ page
 test('Nexus mode explains its cost, persists per conversation, and reaches the backend', async ({ page }) => {
   await page.goto('/chat/conv-slash');
   await page.getByTestId('chat-more-options').click();
+  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator', exact:true}).click();
 
   const nexusSwitch = page.getByTestId('chat-nexus-mode');
   await expect(nexusSwitch).toHaveAttribute('aria-pressed', 'false');
@@ -642,6 +645,7 @@ test('Nexus mode explains its cost, persists per conversation, and reaches the b
 
   await page.reload();
   await page.getByTestId('chat-more-options').click();
+  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator', exact:true}).click();
   await expect(page.getByTestId('chat-nexus-mode')).toHaveAttribute('aria-pressed', 'true');
   await page.getByTestId('chat-nexus-mode').click();
   await expect(page.getByTestId('chat-nexus-mode')).toHaveAttribute('aria-pressed', 'false');
@@ -657,6 +661,7 @@ test('Nexus activation respects reduced-motion preferences', async ({ page }) =>
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/chat/conv-slash');
   await page.getByTestId('chat-more-options').click();
+  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator', exact:true}).click();
 
   await page.getByTestId('chat-nexus-mode').click();
   await page.getByTestId('chat-nexus-confirm').click();
@@ -668,6 +673,7 @@ test('Nexus activation respects reduced-motion preferences', async ({ page }) =>
 test('the unified quality select supports Home End Enter and Escape', async ({ page }) => {
   await page.goto('/chat/conv-slash');
   await page.getByTestId('chat-more-options').click();
+  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator', exact:true}).click();
   const trigger = page.getByTestId('chat-quality-profile');
 
   await trigger.focus();
@@ -685,6 +691,7 @@ test('the unified quality select supports Home End Enter and Escape', async ({ p
 test('MoA and orchestration profiles remain independent from Nexus and reach the backend', async ({ page }) => {
   await page.goto('/chat/conv-slash');
   await page.getByTestId('chat-more-options').click();
+  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator', exact:true}).click();
 
   await selectNexaOption(page.getByTestId('chat-moa-preset'), 'crossModelCodeReview');
   await expect(page.getByTestId('chat-moa-mode-banner')).toContainText('Code Review');
@@ -715,6 +722,7 @@ test('MoA and orchestration profiles remain independent from Nexus and reach the
 
   await page.reload();
   await page.getByTestId('chat-more-options').click();
+  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator', exact:true}).click();
   await expect(page.getByTestId('chat-moa-mode-banner')).toContainText('Nexus + MoA');
   await page.getByTestId('chat-nexus-mode').click();
   await expect(page.getByTestId('chat-nexus-mode')).toHaveAttribute('aria-pressed', 'false');
@@ -724,6 +732,7 @@ test('MoA and orchestration profiles remain independent from Nexus and reach the
 test('Custom orchestration exposes bounded runtime controls', async ({ page }) => {
   await page.goto('/chat/conv-slash');
   await page.getByTestId('chat-more-options').click();
+  await page.getByTestId('chat-advanced-options').getByRole('button',{name:'Multi-agent orchestrator', exact:true}).click();
   await selectNexaOption(page.getByTestId('chat-quality-profile'), 'custom');
   await expect(page.getByTestId('chat-quality-custom-maxCallsPerTurn')).toHaveValue('');
   await page.getByTestId('chat-quality-custom-maxIterations').fill('48');

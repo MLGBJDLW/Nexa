@@ -402,6 +402,7 @@ test('dictation and next-turn Nexus controls remain usable during an active resp
   await expect(page.getByRole('button', { name: 'Start voice input' })).toBeEnabled();
   await page.getByRole('button', { name: 'Start voice input' }).click();
   await expect(page.getByTestId('voice-recording-dock')).toBeVisible();
+  await page.getByRole('button',{name:'Multi-agent orchestrator',exact:true}).click();
   await page.getByTestId('chat-nexus-mode').click();
   await page.getByTestId('chat-nexus-confirm').click();
   await expect(page.getByTestId('chat-nexus-mode')).toHaveAttribute('aria-pressed', 'true');
