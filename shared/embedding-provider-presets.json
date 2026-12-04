@@ -1593,7 +1593,7 @@
         "name": "Mistral Embed 2312",
         "dimensions": 1024,
         "contextTokens": 8192,
-        "documentationRef": "https://docs.mistral.ai/studio/knowledge-rag/embeddings/text_embeddings",
+        "documentationRef": "https://docs.mistral.ai/inference/embeddings/text-embeddings",
         "supportsDimensionOverride": false,
         "source": "official",
         "status": "active",
@@ -1613,7 +1613,7 @@
         "name": "Codestral Embed 2505",
         "dimensions": 1536,
         "contextTokens": 8192,
-        "documentationRef": "https://docs.mistral.ai/studio/knowledge-rag/embeddings/code_embeddings",
+        "documentationRef": "https://docs.mistral.ai/inference/embeddings/code-embeddings",
         "supportsDimensionOverride": false,
         "source": "official",
         "status": "active",
@@ -1958,6 +1958,75 @@
           512,
           256
         ]
+      },
+      {
+        "id": "cohere/embed-english-v3.0",
+        "name": "Cohere: Embed English v3",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-04",
+        "documentationRef": "https://openrouter.ai/api/v1/models/cohere/embed-english-v3.0/endpoints",
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "embedding"
+        ],
+        "dimensions": 1024,
+        "supportsDimensionOverride": false,
+        "contextTokens": 512,
+        "effectiveInputTokens": 512,
+        "maxBatchSize": 96
+      },
+      {
+        "id": "cohere/embed-multilingual-v3.0",
+        "name": "Cohere: Embed Multilingual v3",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-04",
+        "documentationRef": "https://openrouter.ai/api/v1/models/cohere/embed-multilingual-v3.0/endpoints",
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "embedding"
+        ],
+        "dimensions": 1024,
+        "supportsDimensionOverride": false,
+        "contextTokens": 512,
+        "effectiveInputTokens": 512,
+        "maxBatchSize": 96
+      },
+      {
+        "id": "cohere/embed-v4",
+        "name": "Cohere: Embed v4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-04",
+        "documentationRef": "https://openrouter.ai/api/v1/models/cohere/embed-v4/endpoints",
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "embedding"
+        ],
+        "dimensions": 1536,
+        "supportsDimensionOverride": true,
+        "allowedDimensions": [
+          256,
+          512,
+          1024,
+          1536
+        ],
+        "contextTokens": 128000,
+        "effectiveInputTokens": 128000,
+        "maxBatchSize": 96
       },
       {
         "id": "cohere/embed-5-fast",
@@ -2342,7 +2411,7 @@
         "documentationRef": "https://openrouter.ai/amazon/titan-embed-image-v1"
       }
     ],
-    "documentationUrl": "https://openrouter.ai/docs/guides/overview/multimodal/embeddings"
+    "documentationUrl": "https://openrouter.ai/docs/api/api-reference/embeddings/submit-an-embedding-request"
   },
   {
     "id": "ollama",

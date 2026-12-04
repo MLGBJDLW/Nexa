@@ -294,6 +294,8 @@ fn transcription_form_fields(config: &SpeechToTextConfig) -> Vec<(&'static str, 
     let gpt_transcribe = openai && model == "gpt-transcribe";
     let mistral = config.provider == "mistral"
         && is_official_transcription_endpoint(config, "api.mistral.ai");
+    let openrouter = config.provider == "openrouter"
+        && is_official_transcription_endpoint(config, "openrouter.ai");
     if config.provider == "siliconflow"
         && ["api.siliconflow.cn", "api.siliconflow.com"]
             .iter()
@@ -320,9 +322,11 @@ fn transcription_form_fields(config: &SpeechToTextConfig) -> Vec<(&'static str, 
             for hint in transcription_language_hints(Some(language)) {
                 fields.push(("languages[]", hint));
             }
-        } else if mistral {
-            let language = language.split(['-', '_']).next().unwrap_or(language);
-            fields.push(("language", language.to_ascii_lowercase()));
+        } else if mistral || openrouter {
+            if let Some(hint) = transcription_language_hints(Some(language)).first() {
+                let language = hint.split(['-', '_']).next().unwrap_or(hint);
+                fields.push(("language", language.to_ascii_lowercase()));
+            }
         } else {
             fields.push(("language", language.to_string()));
         }
@@ -337,6 +341,12 @@ fn is_official_transcription_endpoint(config: &SpeechToTextConfig, host: &str) -
     let Ok(url) = reqwest::Url::parse(base.trim()) else {
         return false;
     };
+    let base_path = if host == "openrouter.ai" {
+        "/api/v1"
+    } else {
+        "/v1"
+    };
+    let path = url.path().trim_end_matches('/');
     config.api_style == "openai_transcription"
         && url.scheme() == "https"
         && url.host_str() == Some(host)
@@ -345,10 +355,7 @@ fn is_official_transcription_endpoint(config: &SpeechToTextConfig, host: &str) -
         && url.password().is_none()
         && url.query().is_none()
         && url.fragment().is_none()
-        && matches!(
-            url.path().trim_end_matches('/'),
-            "/v1" | "/v1/audio/transcriptions"
-        )
+        && (path == base_path || path.strip_suffix("/audio/transcriptions") == Some(base_path))
 }
 
 pub fn transcription_language_hints(language: Option<&str>) -> Vec<String> {

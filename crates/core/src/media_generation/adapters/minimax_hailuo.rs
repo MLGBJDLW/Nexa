@@ -13,13 +13,10 @@ use super::{
     ValidationResult, VideoGenerationAdapter, VideoInputRole,
 };
 use crate::media_generation::MediaOperation;
-use crate::video_provider_catalog::VideoModelManifest;
+use crate::video_provider_catalog::{video_provider_presets, VideoModelManifest};
 
 const PROVIDER_ID: &str = "minimax";
 const OFFICIAL_BASE_URL: &str = "https://api.minimax.io";
-const HAILUO_23: &str = "MiniMax-Hailuo-2.3";
-const HAILUO_23_FAST: &str = "MiniMax-Hailuo-2.3-Fast";
-const HAILUO_02: &str = "MiniMax-Hailuo-02";
 
 #[derive(Clone)]
 pub struct MiniMaxHailuoVideoAdapter {
@@ -119,38 +116,40 @@ impl VideoGenerationAdapter for MiniMaxHailuoVideoAdapter {
                 "Legacy MiniMax video prompts are limited to 2000 characters",
             ));
         }
-        if !matches!(
-            request.model_id.as_str(),
-            HAILUO_23 | HAILUO_23_FAST | HAILUO_02
-        ) {
+        let model = video_provider_presets()
+            .unwrap_or_default()
+            .iter()
+            .find(|preset| preset.api_style == "minimax_video_v1")
+            .and_then(|preset| {
+                preset
+                    .models
+                    .iter()
+                    .find(|model| model.model_id == request.model_id && model.selectable)
+            });
+        let Some(model) = model else {
             issues.push(issue(
                 "modelId",
                 "unsupported_model",
-                "Legacy MiniMax adapter supports Hailuo 2.3, 2.3 Fast, and 02",
+                "Unknown or unavailable MiniMax video generation V1 model",
             ));
-        }
-        let operation_supported = match request.model_id.as_str() {
-            HAILUO_23 => matches!(
-                request.operation,
-                MediaOperation::TextToVideo | MediaOperation::ImageToVideo
-            ),
-            HAILUO_23_FAST => request.operation == MediaOperation::ImageToVideo,
-            HAILUO_02 => matches!(
-                request.operation,
-                MediaOperation::TextToVideo
-                    | MediaOperation::ImageToVideo
-                    | MediaOperation::FirstLastFrame
-            ),
-            _ => false,
+            return ValidationResult::new(issues);
         };
-        if !operation_supported {
+        let Some(operation) = model
+            .operation_capabilities
+            .iter()
+            .find(|item| item.operation == request.operation)
+        else {
             issues.push(issue(
                 "operation",
                 "unsupported_operation",
                 "Model does not support this legacy MiniMax operation",
             ));
-        }
-        if !valid_duration_resolution(request) {
+            return ValidationResult::new(issues);
+        };
+        if !operation.duration_options.iter().any(|option| {
+            option.resolution == request.resolution
+                && option.durations_seconds.contains(&request.duration_seconds)
+        }) {
             issues.push(issue(
                 "resolution",
                 "unsupported_duration_resolution",
@@ -454,20 +453,6 @@ impl VideoGenerationAdapter for MiniMaxHailuoVideoAdapter {
     }
 }
 
-fn valid_duration_resolution(request: &NormalizedVideoRequest) -> bool {
-    matches!(
-        (
-            request.model_id.as_str(),
-            request.operation,
-            request.resolution.as_str(),
-            request.duration_seconds,
-        ),
-        (HAILUO_02, MediaOperation::ImageToVideo, "512P", 6 | 10)
-            | (_, _, "768P", 6 | 10)
-            | (_, _, "1080P", 6)
-    )
-}
-
 fn count_role(request: &NormalizedVideoRequest, role: VideoInputRole) -> usize {
     request
         .input_assets
@@ -582,6 +567,10 @@ mod tests {
     use super::*;
     use crate::media_generation::adapters::VideoInputAsset;
 
+    const HAILUO_23: &str = "MiniMax-Hailuo-2.3";
+    const HAILUO_23_FAST: &str = "MiniMax-Hailuo-2.3-Fast";
+    const HAILUO_02: &str = "MiniMax-Hailuo-02";
+
     fn request(model_id: &str, operation: MediaOperation) -> NormalizedVideoRequest {
         NormalizedVideoRequest {
             idempotency_key: "job-1-attempt-1".to_string(),
@@ -628,6 +617,25 @@ mod tests {
             video_codec: None,
         });
         assert!(adapter.validate(&image).valid);
+        image.resolution = "720P".into();
+        image.duration_seconds = 6;
+        for model in ["I2V-01", "I2V-01-live", "I2V-01-Director"] {
+            image.model_id = model.into();
+            assert!(adapter.validate(&image).valid);
+            let unsupported = adapter.validate(&request(model, MediaOperation::TextToVideo));
+            assert!(unsupported
+                .issues
+                .iter()
+                .any(|issue| issue.code == "unsupported_operation"));
+        }
+        let mut text = request("T2V-01", MediaOperation::TextToVideo);
+        for model in ["T2V-01", "T2V-01-Director"] {
+            text.model_id = model.into();
+            text.resolution = "720P".into();
+            assert!(adapter.validate(&text).valid);
+            text.resolution = "768P".into();
+            assert!(!adapter.validate(&text).valid);
+        }
     }
 
     #[test]

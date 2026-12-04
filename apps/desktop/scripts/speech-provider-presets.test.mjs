@@ -47,6 +47,12 @@ test('explicit speech presets select documented usable models without claiming c
   }
   const openai = stt.STT_PROVIDER_PRESETS.find(p => p.id === 'openai');
   assert.equal(stt.defaultSttItem(openai.models).id, 'gpt-transcribe');
+  const router = stt.findSttProviderPreset({ provider: 'openrouter', apiStyle: 'openai_transcription', baseUrl: 'https://openrouter.ai/api/v1' });
+  assert.equal(stt.defaultSttItem(router.models).id, 'openai/whisper-large-v3-turbo');
+  assert.ok(router.models.some(model => model.id === 'fish-audio/transcribe-2-pro:free'));
+  assert.equal(router.transcription.transcriptDelivery, 'finalOnly');
+  assert.equal(router.transcription.transport, 'httpMultipart');
+  assert.equal(stt.defaultSttItem(router.models.filter(model => model.id === 'microsoft/mai-transcribe-1.5')), null);
   const dashscope = tts.TTS_PROVIDER_PRESETS.find(p => p.id === 'dashscope-cosyvoice');
   assert.equal(tts.defaultTtsItem(dashscope.models).id, 'qwen-audio-3.1-tts-flash');
   assert.equal(tts.ttsVoiceForModel(dashscope, 'qwen-audio-3.1-tts-flash'), 'longanhuan_v3.1');

@@ -406,13 +406,15 @@ export function summarizeSpeechInventory(rows) {
 
 /** A general audio listing is not evidence of the transcription operation. */
 export function summarizeTranscriptionInventory(rows) {
-  return rows.flatMap(row => {
+  const models = rows.flatMap(row => {
     const inputs = row?.architecture?.input_modalities;
     const outputs = row?.architecture?.output_modalities;
     return typeof row?.id === 'string' && row.id.trim()
       && Array.isArray(inputs) && inputs.includes('audio')
       && Array.isArray(outputs) && outputs.includes('transcription')
       && Array.isArray(row.endpoints) && row.endpoints.includes('/api/v1/audio/transcriptions')
-      ? [{ id: row.id }] : [];
+      ? [{ id: row.id, ...(Object.hasOwn(row, 'expiration_date') ? { expiration_date: row.expiration_date } : {}) }] : [];
   });
+  if (rows.length && !models.length) throw new Error('invalid_catalog');
+  return models;
 }

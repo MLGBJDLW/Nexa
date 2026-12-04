@@ -69,6 +69,7 @@ const publicCatalogPaths = new Map([
   ['embedding:openrouter', '/embeddings/models'],
   ['embedding:jina', '/models'],
   ['video:openrouter-video', '/videos/models'],
+  ['speech_to_text:openrouter', '/models?output_modalities=transcription'],
 ]);
 
 const readJson = async (relativePath) => JSON.parse(
@@ -217,6 +218,7 @@ async function probeEndpoint(endpoint) {
     });
     const liveModels = google ? normalizeGoogleCatalog(endpoint, rows)
       : mistralCapability ? normalizeMistralCatalog(mistralCapability, rows)
+        : endpoint.endpointId === 'speech_to_text:openrouter' ? summarizeTranscriptionInventory(rows)
         : normalizeGatewayChatCatalog(endpoint.endpointId, rows);
     const comparison = compareCatalogInventory({
       ...endpoint,
@@ -292,16 +294,12 @@ function markdownReport(report) {
   lines.push(`Discovery coverage: ${report.coverage.probedEndpoints} of ${report.staticValidation.endpointCount} endpoints returned a catalog. Unprobed endpoints are not verified by this report.`, '',
     'New and unavailable IDs are review candidates. Catalog presence alone does not verify inference support; absence alone is not a retirement notice. This audit never rewrites saved models or presets.', '',
     'No authenticated inference was requested. No credentials, request headers, or provider response bodies are stored in this report.', '');
-  for (const [operation, inventory] of [
-    ['text to speech', report.discoveryOnly.openRouterSpeech],
-    ['transcription', report.discoveryOnly.openRouterTranscription],
-  ]) {
-    lines.push(`## Public OpenRouter ${operation} inventory (discovery only)`, '',
-      `Source: ${inventory.source}`, `Status: ${inventory.status}`,
-      ...(inventory.status === 'ok' ? [`Models: ${inventory.discoveredCount}; scoped metadata is in report.json.`]
-        : [`Reason: ${inventory.reason}`]),
-      'This is not counted as an implemented Nexa endpoint or evidence of runtime or account availability.', '');
-  }
+  const inventory = report.discoveryOnly.openRouterSpeech;
+  lines.push('## Public OpenRouter text to speech inventory (discovery only)', '',
+    `Source: ${inventory.source}`, `Status: ${inventory.status}`,
+    ...(inventory.status === 'ok' ? [`Models: ${inventory.discoveredCount}; scoped metadata is in report.json.`]
+      : [`Reason: ${inventory.reason}`]),
+    'The text-to-speech inventory tracks model voices and formats for future adapter support.', '');
   return lines.join('\n');
 }
 
@@ -309,10 +307,6 @@ const staticCatalog = await buildStaticCatalog();
 const speechInventoryPromise = probePublicOperationInventory(
   'https://openrouter.ai/api/v1/audio/speech/models',
   summarizeSpeechInventory,
-);
-const transcriptionInventoryPromise = probePublicOperationInventory(
-  'https://openrouter.ai/api/v1/models?output_modalities=transcription',
-  summarizeTranscriptionInventory,
 );
 const probes = [];
 for (const endpoint of staticCatalog.endpoints) {
@@ -326,7 +320,7 @@ const allAttemptedProbesSucceeded = attemptedProbeCount > 0 && failedProbeCount 
 const hasDrift = staticCatalog.errors.length > 0
   || failedProbeCount > 0
   || probes.some((probe) => probe.status === 'ok' && driftDetected(probe));
-const [speechInventory, transcriptionInventory] = await Promise.all([speechInventoryPromise, transcriptionInventoryPromise]);
+const speechInventory = await speechInventoryPromise;
 const report = {
   schemaVersion: 1,
   generatedAt: new Date().toISOString(),
@@ -346,7 +340,7 @@ const report = {
     errors: staticCatalog.errors,
   },
   probes,
-  discoveryOnly: { openRouterSpeech: speechInventory, openRouterTranscription: transcriptionInventory },
+  discoveryOnly: { openRouterSpeech: speechInventory },
 };
 
 await mkdir(outputDir, { recursive: true });

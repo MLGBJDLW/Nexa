@@ -195,13 +195,6 @@ impl VideoGenerationAdapter for MiniMaxVideoAdapter {
                 "MiniMax H3 V2 does not publish a seed parameter",
             ));
         }
-        if request.generate_audio.is_some() {
-            issues.push(issue(
-                "generateAudio",
-                "unsupported_audio_toggle",
-                "MiniMax H3 can use audio context, but V2 publishes no audio-output toggle",
-            ));
-        }
         if request.callback_url.is_some() {
             issues.push(issue(
                 "callbackUrl",
@@ -525,13 +518,16 @@ impl VideoGenerationAdapter for MiniMaxVideoAdapter {
         if !validation.valid {
             return Err(invalid_request_error(PROVIDER_ID, validation));
         }
-        let payload = json!({
+        let mut payload = json!({
             "model": request.model_id,
             "content": Self::content(request),
             "resolution": request.resolution,
             "duration": request.duration_seconds,
             "ratio": request.aspect_ratio,
         });
+        if let Some(generate_audio) = request.generate_audio {
+            payload["generate_audio"] = json!(generate_audio);
+        }
         let response: CreateResponse = http::execute_json(
             PROVIDER_ID,
             &self.api_key,
@@ -966,7 +962,9 @@ mod tests {
     async fn submit_uses_v2_multimodal_contract_and_bearer_auth() {
         let (base_url, captured) = serve_once(r#"{"task_id":"424010985738629"}"#).await;
         let adapter = MiniMaxVideoAdapter::for_test(&base_url);
-        let submitted = adapter.submit(&request()).await.unwrap();
+        let mut input = request();
+        input.generate_audio = Some(false);
+        let submitted = adapter.submit(&input).await.unwrap();
         assert_eq!(submitted.provider_task_id, "424010985738629");
         let request = captured.lock().unwrap().clone();
         assert!(request.starts_with("POST /v2/video_generation HTTP/1.1"));
@@ -979,6 +977,7 @@ mod tests {
         assert_eq!(body["model"], MODEL_ID);
         assert_eq!(body["content"][0]["type"], "text");
         assert_eq!(body["resolution"], "2K");
+        assert_eq!(body["generate_audio"], false);
     }
 
     #[tokio::test]

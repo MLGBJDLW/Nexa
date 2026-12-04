@@ -329,10 +329,12 @@ const transcriptionRow = {
 };
 assert.deepEqual(summarizeTranscriptionInventory([
   transcriptionRow,
+  { ...transcriptionRow, id: 'microsoft/mai-transcribe-1.5', expiration_date: '2026-12-22' },
   { ...transcriptionRow, id: 'generic/audio', endpoints: ['/api/v1/chat/completions'] },
   { ...transcriptionRow, id: 'generic/text', architecture: { ...transcriptionRow.architecture, input_modalities: ['text'] } },
   { ...transcriptionRow, id: 'generic/speech', architecture: { ...transcriptionRow.architecture, output_modalities: ['speech'] } },
-]), [{ id: 'openai/whisper-1' }]);
+]), [{ id: 'openai/whisper-1' }, { id: 'microsoft/mai-transcribe-1.5', expiration_date: '2026-12-22' }]);
+assert.throws(() => summarizeTranscriptionInventory([{ id: 'generic/audio' }]), /invalid_catalog/);
 
 for (const [surface, subtype] of [['text', 'chat'], ['embedding', 'embedding'], ['speech_to_text', 'speech-to-text']]) {
   for (const [preset, baseUrl] of [
