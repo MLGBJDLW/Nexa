@@ -496,6 +496,7 @@ export function ChatInput({
   const voiceInputRef = useRef<VoiceInputButtonHandle>(null);
   const slashOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const slashListRef = useRef<HTMLDivElement>(null);
+  const draftAnchor = useRef<HTMLDivElement>(null);
   const dragCounterRef = useRef(0);
   useEffect(() => {
     const onHidden = () => { if (document.hidden) flushDrafts(); };
@@ -1857,6 +1858,10 @@ export function ChatInput({
           collisionPadding={16}
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => event.preventDefault()}
+          onFocusOutside={event => {
+            // The native field and the hydrated editor are the same input.
+            if (event.target instanceof Node && draftAnchor.current?.contains(event.target)) event.preventDefault();
+          }}
           className="nexa-command-overlay w-[min(34rem,calc(100vw-2rem))] overflow-hidden p-0"
         >
           <div className="border-b border-border/60 px-2.5 py-1.5">
@@ -2121,7 +2126,7 @@ export function ChatInput({
           model={agentRuntime === 'api' ? draftModel : undefined}
           refine={agentId && draftModel && agentRuntime === 'api' ? text => api.refineChatDraft(agentId, draftModel, text) : undefined} onApply={next => applyInputHistoryValue(next, 'end')}/>}
         <NexaPopoverAnchor asChild>
-        <div className="relative">
+        <div ref={draftAnchor} className="relative">
         {ghostSuggestion && <div data-testid="chat-input-ghost" aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 px-4 pb-3 pt-3.5 text-sm leading-6 text-text-tertiary/70">
           <span className="line-clamp-2">{ghostSuggestion}</span><kbd className="ml-1 rounded border border-border px-1 text-[10px]">Tab</kbd>
         </div>}
