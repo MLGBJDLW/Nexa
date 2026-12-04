@@ -27,6 +27,7 @@ import {
   defaultReasoningEffort,
   isReasoningEffort,
   reasoningEffortLabel,
+  usesDiscoveredReasoning,
   defaultThinkingBudget,
   normalizeThinkingBudget,
   thinkingBudgetOptions,
@@ -39,8 +40,9 @@ import {
 } from '../../lib/modelCatalog';
 import type { AgentConfig } from '../../types/conversation';
 import { useOverlayRoot } from '../ui/overlay';
-import { getSubscriptionCatalogs, invalidateSubscriptionModels, loadSubscriptionModels, runtimeCatalogKey, subscribeSubscriptionCatalogs } from '../../lib/subscriptionModelCatalog';
-import { loadProviderModelCatalog } from '../../lib/providerModelCatalog';
+import { getSubscriptionCatalogs, loadSubscriptionModels, runtimeCatalogKey, subscribeSubscriptionCatalogs } from '../../lib/subscriptionModelCatalog';
+import { bindProviderModelCatalogCredential, isProviderModelCatalogStale, loadProviderModelCatalog, providerModelCatalogCacheKey, saveProviderModelCatalog, type ProviderModelCatalogSnapshot } from '../../lib/providerModelCatalog';
+import { refreshProviderModelCatalog } from '../../lib/api';
 import { compactModelSearch } from '../../lib/modelSearch';
 import { useAppCommand } from '../../lib/appCommands';
 import { ReasoningIntensity } from './ReasoningIntensity';
@@ -200,32 +202,42 @@ export function AgentModelPicker({
   useAppCommand({ id: 'chat.model', label: 'settings.defaultModel', keywords: '/model llm provider 模型 供应商', enabled: agentConfigs.length > 0, run: () => { setPendingProvider(null); setPickerStep('models'); setQuery(''); setOpen(true); } });
   const [budgetDraft, setBudgetDraft] = useState('');
   const subscriptionCatalogs = useSyncExternalStore(subscribeSubscriptionCatalogs, getSubscriptionCatalogs);
-  const subscriptionProviderKey = JSON.stringify(agentConfigs.filter(config => findPresetForConfig(config)?.runtime)
-    .map(config => ({ provider: config.provider, agentConfigId: findPresetForConfig(config)?.runtime === 'acp' ? config.id : undefined })));
+  const acpConnection = open && pickerStep !== 'providers' ? activeConfigId : undefined;
+  const subscriptionProviderKey = JSON.stringify(agentConfigs.filter(config => {
+    const runtime = findPresetForConfig(config)?.runtime;
+    return runtime && (runtime !== 'acp' || config.id === acpConnection);
+  })
+    .map(config => findPresetForConfig(config)?.runtime === 'acp'
+      ? { provider: config.provider, agentConfigId: config.id, model: config.id === selectedConfig?.id ? selectedConfig.model : config.model }
+      : { provider: config.provider }));
   useEffect(() => {
     // Warm configured runtimes before opening either picker. Reopening only
     // revalidates expired data; subscribers share the same in-flight request.
-    for (const { provider, agentConfigId } of JSON.parse(subscriptionProviderKey) as { provider: string; agentConfigId?: string }[]) {
+    for (const { provider, agentConfigId, model } of JSON.parse(subscriptionProviderKey) as { provider: string; agentConfigId?: string; model?: string }[]) {
       // ACP discovery starts a local process. Defer it until the user opens
       // the picker; never launch every installed agent on app startup.
-      if (!open && findProviderPreset({ provider })?.runtime === 'acp') continue;
-      void loadSubscriptionModels(provider, false, agentConfigId).catch(() => {});
+      void loadSubscriptionModels(provider, false, agentConfigId, model).catch(() => {});
     }
-  }, [open, subscriptionProviderKey]);
+  }, [subscriptionProviderKey]);
   const subscriptionModels = useMemo(() => Object.fromEntries(Object.entries(subscriptionCatalogs)
     .filter(([, state]) => state.models !== null)
     .map(([catalogKey, state]) => [catalogKey, state.models!.map(model => {
           const provider = state.provider;
           const nativeEfforts = model.supportsReasoningEffort === false ? [] : model.reasoningEfforts;
           const effortLevels = nativeEfforts.filter(isReasoningEffort);
+          const acp = findProviderPreset({ provider })?.runtime === 'acp';
           const nativeModel = {
             id: model.id, name: model.name, source: 'discovered' as const, status: 'active' as const, productReadiness: 'known' as const,
             contextTokens: model.contextWindow,
-            capabilities: { serviceTiers: model.serviceTiers, reasoning: nativeEfforts.length ? { mode: nativeEfforts.includes('none') ? 'optional' as const : 'always' as const, effortLevels, nativeEffortLevels: nativeEfforts } : null },
+            capabilities: { serviceTiers: model.serviceTiers, reasoning: nativeEfforts.length ? {
+              mode: nativeEfforts.includes('none') ? 'optional' as const : 'always' as const,
+              disabledMode: acp && nativeEfforts.includes('none') ? 'effort' as const : undefined,
+              effortLevels, nativeEffortLevels: nativeEfforts,
+            } : null },
           };
           return { ...nativeModel, descriptor: projectModelDescriptor(nativeModel, {
             surface: 'text', providerId: provider, endpointId: modelEndpointId('text', provider), region: 'global',
-            apiStyle: findProviderPreset({ provider })?.runtime === 'acp' ? 'external_agent_acp' : 'subscription_runtime',
+            apiStyle: acp ? 'external_agent_acp' : 'subscription_runtime',
           }) };
         })])), [subscriptionCatalogs]);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -234,6 +246,45 @@ export function AgentModelPicker({
   const panelRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
+  const [discovered, setDiscovered] = useState<{ key: string; snapshot: ProviderModelCatalogSnapshot } | null>(null);
+  const [catalogStatus, setCatalogStatus] = useState<{ key: string; failed: boolean } | null>(null);
+  const recentCatalogs = useRef(new Map<string, { at: number; snapshot: ProviderModelCatalogSnapshot }>());
+  const activeAccount = open && pickerStep !== 'providers' ? agentConfigs.find(config => config.id === activeConfigId) : undefined;
+  const probeModel = activeAccount?.provider === 'ollama'
+    ? (selectedConfig?.id === activeAccount.id ? selectedConfig.model : activeAccount.model) : '';
+  useEffect(() => {
+    if (!activeAccount || findPresetForConfig(activeAccount)?.runtime) return;
+    const { provider, baseUrl, apiKey } = activeAccount;
+    const key = providerModelCatalogCacheKey(provider, baseUrl, apiKey ?? '');
+    const probe = key + '\n' + probeModel;
+    const cached = loadProviderModelCatalog(provider, baseUrl, apiKey ?? '');
+    if (cached && provider !== 'strata' && provider !== 'ollama' && !isProviderModelCatalogStale(cached)) return;
+    const previous = recentCatalogs.current.get(probe);
+    if (previous && Date.now() - previous.at < (provider === 'strata' ? 10_000 : 120_000)) {
+      setCatalogStatus(null);
+      setDiscovered({ key, snapshot: previous.snapshot });
+      return;
+    }
+    let cancelled = false;
+    setCatalogStatus({ key, failed: false });
+    void refreshProviderModelCatalog({ ...activeAccount, model: probeModel || activeAccount.model }).then(snapshot => {
+      if (cancelled) return;
+      if (!snapshot?.liveDiscoverySucceeded || !Array.isArray(snapshot.models)) {
+        setCatalogStatus({ key, failed: true });
+        return;
+      }
+      const bound = bindProviderModelCatalogCredential(snapshot, apiKey ?? '');
+      saveProviderModelCatalog(bound, apiKey ?? '');
+      // Scoped probes include the selected model. Keep only recent results.
+      for (const [id, entry] of recentCatalogs.current) {
+        if (Date.now() - entry.at > 120_000) recentCatalogs.current.delete(id);
+      }
+      recentCatalogs.current.set(probe, { at: Date.now(), snapshot: bound });
+      setDiscovered({ key, snapshot: bound });
+      setCatalogStatus(null);
+    }).catch(() => { if (!cancelled) setCatalogStatus({ key, failed: true }); });
+    return () => { cancelled = true; };
+  }, [activeAccount, probeModel]);
   const providerRows = useMemo<ProviderRow[]>(
     () =>
       agentConfigs.map((savedConfig) => {
@@ -246,7 +297,8 @@ export function AgentModelPicker({
         let savedModelRetired = Boolean(originalPreset && isRemovedProviderModel(originalPreset.id, config.model));
         let canSuggestSavedModel = isChatModelId(config.model);
         if (!originalPreset?.runtime) {
-          const cached = loadProviderModelCatalog(config.provider, config.baseUrl, config.apiKey ?? '');
+          const key = providerModelCatalogCacheKey(config.provider, config.baseUrl, config.apiKey ?? '');
+          const cached = discovered?.key === key ? discovered.snapshot : loadProviderModelCatalog(config.provider, config.baseUrl, config.apiKey ?? '');
           if (cached) {
             const catalog = resolveProviderModelCatalog(cached);
             savedModelRetired = catalog.isRemoved(config.model);
@@ -268,7 +320,7 @@ export function AgentModelPicker({
             : `${config.provider} / ${config.model}`,
         };
       }),
-    [agentConfigs, selectedConfig, subscriptionModels],
+    [agentConfigs, selectedConfig, subscriptionModels, discovered],
   );
 
   const allModelRows = useMemo(
@@ -323,6 +375,11 @@ export function AgentModelPicker({
       (pickerStep === 'reasoning' ? null : activeProviderModelRows[0] ?? searchModelRows[0]) ??
       null;
   const activeCatalog = activeProviderRow?.preset?.runtime ? subscriptionCatalogs[runtimeCatalogKey(activeProviderRow.config.provider, activeProviderRow.preset.runtime === 'acp' ? activeProviderRow.config.id : undefined)] : null;
+  const discovery = activeAccount && catalogStatus?.key === providerModelCatalogCacheKey(activeAccount.provider, activeAccount.baseUrl, activeAccount.apiKey ?? '')
+    ? catalogStatus : null;
+  const reasoningStatus = usesDiscoveredReasoning(activeAccount?.provider)
+    ? discovery?.failed ? 'settings.modelCatalogLoadFailed' : discovery ? 'settings.modelCatalogLoading' : 'settings.reasoningServerDefault'
+    : 'settings.reasoningUnsupported';
 
   const selectedModelRow = selectedConfig
     ? allModelRows.find(
@@ -346,14 +403,12 @@ export function AgentModelPicker({
     setQuery(''); setPickerStep('reasoning'); setOpen(true);
   } });
   const selectedLabel = selectedModelRow?.model.name || selectedConfig?.model || t('settings.defaultModel');
-  const selectedReasoningLabel = selectedConfig?.reasoningEffort && selectedConfig.reasoningEffort !== 'none'
+  const selectedReasoningLabel = selectedConfig?.reasoningEffort && (selectedConfig.reasoningEffort !== 'none' || selectedModelRow?.reasoning?.disabledMode === 'effort')
     ? reasoningEffortLabel(t, selectedConfig.reasoningEffort)
     : selectedConfig?.thinkingBudget
       ? formatBudget(selectedConfig.thinkingBudget)
-      : selectedConfig?.reasoningEnabled === true && !selectedModelRow?.reasoning?.nativeEffortLevels
+      : selectedConfig?.reasoningEnabled === true && !usesDiscoveredReasoning(selectedConfig.provider) && !selectedModelRow?.reasoning?.nativeEffortLevels && selectedModelRow?.reasoning?.disabledMode !== 'effort'
         ? t('chat.reasoningOn')
-      : selectedConfig && findPresetForConfig(selectedConfig)?.runtime
-        ? t('settings.isDefault')
         : t('settings.isDefault');
   const selectedReasoningTitle = `${t('settings.reasoningEffort')}: ${selectedReasoningLabel}`;
 
@@ -449,26 +504,27 @@ export function AgentModelPicker({
       const preserveReasoning = savedConfig.model === row.model.id
         && (isCurrent || hasSavedReasoning || Boolean(row.providerRow.preset?.runtime))
         && (!row.providerRow.preset?.runtime || Boolean(row.reasoning));
-      const defaultEffort = row.reasoning?.nativeEffortLevels ? null : defaultReasoningEffort(row.reasoning);
+      const defaultEffort = usesDiscoveredReasoning(row.providerRow.config.provider) || row.reasoning?.nativeEffortLevels || row.reasoning?.disabledMode === 'effort' ? null : defaultReasoningEffort(row.reasoning);
       const defaultBudget = defaultThinkingBudget(row.reasoning);
+      const effort = preserveReasoning && (savedConfig.reasoningEffort !== 'none' || row.reasoning?.disabledMode === 'effort')
+        ? savedConfig.reasoningEffort : defaultEffort;
       setOpen(false);
       void Promise.resolve(onSelect({
         config: row.providerRow.config,
         model: row.model.id,
-        reasoningEnabled: row.reasoning ? true : null,
+        reasoningEnabled: row.reasoning ? effort !== 'none' : null,
         thinkingBudget: preserveReasoning
           ? savedConfig.thinkingBudget
           : defaultEffort
             ? null
             : defaultBudget,
-        reasoningEffort: preserveReasoning && savedConfig.reasoningEffort !== 'none' ? savedConfig.reasoningEffort : defaultEffort,
+        reasoningEffort: effort,
         serviceTier: savedConfig.model === row.model.id && savedConfig.serviceTier && modelServiceTiers(row.model)?.includes(savedConfig.serviceTier)
           ? savedConfig.serviceTier : null,
       })).then((saved) => {
         if (saved === false) return;
         if (!isCurrent && row.providerRow.preset?.runtime === 'acp') {
-          invalidateSubscriptionModels(runtimeCatalogKey(row.providerRow.config.provider, row.providerRow.config.id));
-          void loadSubscriptionModels(row.providerRow.config.provider, false, row.providerRow.config.id).catch(() => {});
+          void loadSubscriptionModels(row.providerRow.config.provider, false, row.providerRow.config.id, row.model.id).catch(() => {});
         }
       });
       requestAnimationFrame(() => triggerRef.current?.focus());
@@ -545,14 +601,30 @@ export function AgentModelPicker({
   // replacement. This preview never changes the active connection by itself.
   const selected = selectedConfig ?? agentConfigs[0] ?? null;
   const intensityCapability = activeModelRow?.reasoning;
+  const providerControlsDefault = usesDiscoveredReasoning(activeModelRow?.providerRow.config.provider) || intensityCapability?.nativeEffortLevels || intensityCapability?.disabledMode === 'effort';
+  const hasEffortLevels = Boolean((intensityCapability?.nativeEffortLevels ?? intensityCapability?.effortLevels)?.length);
+  const budget = intensityCapability?.thinkingBudget;
+  const budgetEditor = budget?.enabled && <form className="flex items-center gap-2 py-1"
+    onSubmit={event => { event.preventDefault(); applyBudget(); }}>
+    <input type="number" aria-label={t('settings.thinkingBudget')} value={budgetDraft}
+      min={Math.max(1, budget.minTokens ?? 1)} max={budget.maxTokens} step={budget.step ?? 1} required
+      onChange={event => setBudgetDraft(event.target.value)}
+      className="h-7 min-w-0 flex-1 rounded-md border border-border/60 bg-surface-1 px-2 text-xs text-text-primary focus:border-accent/60" />
+    <button type="submit" data-testid="agent-model-apply" disabled={!budgetDraft.trim()}
+      className="h-7 rounded-md bg-accent px-2 text-xs font-medium text-on-accent disabled:opacity-50">{t('common.save')}</button>
+  </form>;
   const intensityOptions: Array<{ key: string; label: string; selection: Pick<AgentModelSelection, 'reasoningEnabled' | 'reasoningEffort' | 'thinkingBudget'> }> = [];
   if (intensityCapability) {
-    const levels = (intensityCapability.nativeEffortLevels ?? intensityCapability.effortLevels ?? []).filter(level => level !== 'none');
-    if (intensityCapability.nativeEffortLevels) {
+    const levels = (intensityCapability.nativeEffortLevels ?? intensityCapability.effortLevels ?? []).filter(level => level !== 'none' || intensityCapability.disabledMode === 'effort');
+    if (providerControlsDefault) {
       intensityOptions.push({ key: 'native-default', label: t('settings.isDefault'), selection: { reasoningEnabled: null, thinkingBudget: null, reasoningEffort: null } });
     }
     if (levels.length) {
-      intensityOptions.push(...levels.map(level => ({ key: `effort:${level}`, label: reasoningEffortLabel(t, level), selection: { reasoningEnabled: true, thinkingBudget: null, reasoningEffort: level } })));
+      intensityOptions.push(...levels.map(level => ({ key: `effort:${level}`, label: reasoningEffortLabel(t, level), selection: { reasoningEnabled: level !== 'none', thinkingBudget: null, reasoningEffort: level } })));
+      if (budget?.enabled && selected?.thinkingBudget) {
+        const tokens = selected.thinkingBudget;
+        intensityOptions.push({ key: `budget:${tokens}`, label: formatBudget(tokens), selection: { reasoningEnabled: true, thinkingBudget: tokens, reasoningEffort: null } });
+      }
     } else if (intensityCapability.thinkingBudget?.enabled) {
       const budgets = thinkingBudgetOptions(intensityCapability);
       const custom = normalizeThinkingBudget(selected?.thinkingBudget ?? null, intensityCapability);
@@ -560,7 +632,8 @@ export function AgentModelPicker({
       intensityOptions.push(...budgets.sort((a, b) => a - b).map(budget => ({ key: `budget:${budget}`, label: formatBudget(budget), selection: { reasoningEnabled: true, thinkingBudget: budget, reasoningEffort: null } })));
     }
   }
-  const intensityKey = intensityCapability?.nativeEffortLevels && selected?.reasoningEffort == null ? 'native-default'
+  const intensityKey = budget?.enabled && selected?.thinkingBudget ? `budget:${selected.thinkingBudget}`
+    : providerControlsDefault && selected?.reasoningEffort == null ? 'native-default'
     : (intensityCapability?.nativeEffortLevels ?? intensityCapability?.effortLevels)?.length ? `effort:${selected?.reasoningEffort ?? defaultReasoningEffort(intensityCapability ?? null)}`
       : intensityCapability?.thinkingBudget?.enabled ? `budget:${selected?.thinkingBudget ?? defaultThinkingBudget(intensityCapability ?? null)}` : 'native-default';
   const isSearching = normalizedQuery.length > 0;
@@ -794,7 +867,7 @@ export function AgentModelPicker({
                   <button type="button" data-testid="agent-model-catalog-refresh" disabled={activeCatalog?.loading}
                     title={t('settings.refreshModelCatalog')} aria-label={t('settings.refreshModelCatalog')}
                     className="rounded p-1 hover:bg-surface-2 disabled:opacity-40"
-                    onClick={() => void loadSubscriptionModels(activeProviderRow.config.provider, true, activeProviderRow.preset?.runtime === 'acp' ? activeProviderRow.config.id : undefined).catch(() => {})}>
+                    onClick={() => void loadSubscriptionModels(activeProviderRow.config.provider, true, activeProviderRow.preset?.runtime === 'acp' ? activeProviderRow.config.id : undefined, activeProviderRow.config.model).catch(() => {})}>
                     <RefreshCw className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -950,7 +1023,7 @@ export function AgentModelPicker({
                             onSelect={key => { const option = intensityOptions.find(option => option.key === key); return option ? applyReasoningSelection(option.selection, true) : false; }}>
                           {!activeModelRow.reasoning ? (
                             <p className="text-[11px] leading-4 text-text-tertiary">
-                              {t('settings.reasoningUnsupported')}
+                              {t(reasoningStatus)}
                             </p>
                           ) : (activeModelRow.reasoning.nativeEffortLevels ?? activeModelRow.reasoning.effortLevels)?.length || (!activeModelRow.reasoning.thinkingBudget?.enabled && intensityOptions.length > 0) ? (
                             <div className="grid gap-1">
@@ -997,21 +1070,6 @@ export function AgentModelPicker({
                                   );
                                 })}
                               </div>
-                              <input
-                                type="number"
-                                value={budgetDraft}
-                                min={Math.max(1, activeModelRow.reasoning.thinkingBudget.minTokens ?? 1)}
-                                max={activeModelRow.reasoning.thinkingBudget.maxTokens}
-                                step={activeModelRow.reasoning.thinkingBudget.step ?? 1}
-                                onChange={(event) => setBudgetDraft(event.target.value)}
-                                onKeyDown={(event) => {
-                                  if (event.key === 'Enter') {
-                                    event.preventDefault();
-                                    applyBudget();
-                                  }
-                                }}
-                                className="h-7 w-full rounded-md border border-border/60 bg-surface-1 px-2 text-xs text-text-primary outline-none focus:border-accent/60 focus:ring-1 focus:ring-accent/25"
-                              />
                             </div>
                           ) : activeModelRow.reasoning ? (
                             <p className="text-[11px] leading-4 text-text-tertiary">
@@ -1025,18 +1083,12 @@ export function AgentModelPicker({
                           </ReasoningIntensity>
                         </div>
 
-                        {activeModelRow.reasoning?.thinkingBudget?.enabled && (
-                          <div className="flex gap-1 border-t border-border/50 pt-2">
-                            <button
-                              type="button"
-                              data-testid="agent-model-apply"
-                              onClick={applyBudget}
-                              className="h-7 flex-1 rounded-md bg-accent px-2 text-xs font-medium text-on-accent transition-colors hover:bg-accent-hover"
-                            >
-                              {t('common.save')}
-                            </button>
-                          </div>
-                        )}
+                        {budgetEditor && (hasEffortLevels
+                          ? <details key={activeModelRow.key} className="border-t border-border/50 pt-2 text-xs">
+                              <summary className="cursor-pointer text-text-secondary">{t('settings.thinkingBudget')}</summary>
+                              {budgetEditor}
+                            </details>
+                          : budgetEditor)}
                       </>
                     ) : (
                       <div className="px-2 py-8 text-center text-xs text-text-tertiary">

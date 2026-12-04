@@ -37,15 +37,22 @@ fn message(err: impl std::fmt::Display) -> String {
 }
 
 fn completion(saved: &SharedModelConnection) -> CompletionRequest {
+    let provider = nexa_core::provider_registry::provider_type_for_parts(
+        &saved.provider,
+        saved.base_url.as_deref(),
+    );
     CompletionRequest {
         model: saved.model.clone(),
         temperature: saved.temperature.map(|n| n as f32),
-        provider_type: nexa_core::provider_registry::provider_type_from_key(&saved.provider),
+        provider_type: Some(provider),
         reasoning_enabled: saved.reasoning_enabled,
-        reasoning_effort: saved
-            .reasoning_effort
-            .as_ref()
-            .and_then(|v| serde_json::from_value(json!(v)).ok()),
+        reasoning_effort: saved.reasoning_effort.as_deref().and_then(|v| {
+            nexa_core::llm::ReasoningEffort::from_provider_wire(
+                provider,
+                saved.base_url.as_deref(),
+                v,
+            )
+        }),
         thinking_budget: saved.thinking_budget.and_then(|n| u32::try_from(n).ok()),
         ..Default::default()
     }

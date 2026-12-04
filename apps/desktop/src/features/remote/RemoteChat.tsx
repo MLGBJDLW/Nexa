@@ -1216,7 +1216,7 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
           </select>
         </div>
       ))}
-      {client.modelPickerAvailable !== false && <ConnectionModelPicker key={catalogRevision} connectionId={connectionId} {...(selectedConnection ? iconRoute(selectedConnection) : {})} defaultModel={selectedConnection?.model || ''}
+      {client.modelPickerAvailable !== false && <ConnectionModelPicker key={catalogRevision} connectionId={connectionId} externalAgent={selectedConnection?.externalAgent} {...(selectedConnection ? iconRoute(selectedConnection) : {})} defaultModel={selectedConnection?.model || ''}
         value={modelSelection ?? selectedConnection?.defaultSelection ?? null} onChange={selection => chooseRoute(connectionId, selection)} load={client.models} label={t('remote.model')} disabled={sending || !connectionId} allowServiceTiers />}
     </>;
   const conversationControls = <>

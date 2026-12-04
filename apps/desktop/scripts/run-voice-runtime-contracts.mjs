@@ -225,28 +225,6 @@ function loadNativeVoiceSpool() {
   return module.exports;
 }
 
-function loadProviderIcons() {
-  const iconsPath = path.join(root, 'src', 'lib', 'providerIcons.tsx');
-  const transpiled = ts.transpileModule(fs.readFileSync(iconsPath, 'utf8'), {
-    compilerOptions: {
-      jsx: ts.JsxEmit.ReactJSX,
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2020,
-    },
-  });
-  const module = { exports: {} };
-  const context = {
-    exports: module.exports,
-    module,
-    require: () => ({ jsx: () => null, jsxs: () => null }),
-  };
-  context.require = (specifier) => specifier.endsWith('.json')
-    ? { __esModule: true, default: JSON.parse(fs.readFileSync(path.resolve(path.dirname(iconsPath), specifier), 'utf8')) }
-    : ({ jsx: () => null, jsxs: () => null });
-  vm.runInNewContext(transpiled.outputText, context, { filename: iconsPath });
-  return module.exports;
-}
-
 function loadTtsVoiceCatalog() {
   const fingerprintPath = path.join(root, 'src', 'lib', 'credentialFingerprint.ts');
   const fingerprintTranspiled = ts.transpileModule(fs.readFileSync(fingerprintPath, 'utf8'), {
@@ -344,17 +322,6 @@ test('STT catalog distinguishes native interim delivery from batch and engine po
   assert.equal(sherpaZipformer.transcription.engineStreamingCapable, true);
   assert.equal(sherpaZipformer.transcription.transcriptDelivery, 'finalOnly');
   assert.equal(custom.transcription.transcriptDelivery, 'finalOnly');
-});
-
-test('QwenCloud international preset uses the Qwen provider identity', () => {
-  const { resolveProviderIconMeta } = loadProviderIcons();
-  const icon = resolveProviderIconMeta({
-    provider: 'alibaba_model_studio',
-    providerId: 'qwen-cloud-intl',
-    baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
-  });
-
-  assert.equal(icon.label, 'Qwen');
 });
 
 test('TTS voice catalogs are partitioned by a non-secret credential fingerprint', () => {

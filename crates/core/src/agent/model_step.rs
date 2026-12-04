@@ -223,9 +223,13 @@ impl AgentExecutor {
         let request_tools = request_tools_with_native_search_plan(tool_defs, native_search_plan)?;
         let cumulative_budget_requires_low_reasoning =
             self.config.max_actual_tokens_per_run.is_some() && max_response_tokens <= 4_096;
-        let forced_progress_controls = (force_answer_only
-            || reasoning_disabled_for_tool_loop
-            || cumulative_budget_requires_low_reasoning)
+        // An explicit native Off is already the lowest possible effort and
+        // must survive continuation and budget recovery as well as normal turns.
+        let explicit_off = self.config.reasoning_effort == Some(ReasoningEffort::None);
+        let forced_progress_controls = (!explicit_off
+            && (force_answer_only
+                || reasoning_disabled_for_tool_loop
+                || cumulative_budget_requires_low_reasoning))
             .then(|| {
                 if force_answer_only
                     && !reasoning_disabled_for_tool_loop
@@ -242,12 +246,7 @@ impl AgentExecutor {
             .unwrap_or(false)
             .then_some(self.config.thinking_budget)
             .flatten();
-        let configured_reasoning_effort = self
-            .config
-            .reasoning_enabled
-            .unwrap_or(false)
-            .then(|| self.config.reasoning_effort.clone())
-            .flatten();
+        let configured_reasoning_effort = self.config.reasoning_effort.clone();
         let effort_budget_exclusive = self
             .config
             .provider_type
@@ -1849,6 +1848,42 @@ impl AgentExecutor {
             reasoning_was_requested,
             discarded_sample_tokens,
         })))
+    }
+}
+
+#[cfg(test)]
+impl AgentExecutor {
+    pub(crate) fn normal_request_for_test(
+        provider: Box<dyn LlmProvider>,
+        provider_type: ProviderType,
+        model: &str,
+        effort: Option<ReasoningEffort>,
+    ) -> CompletionRequest {
+        let executor = Self::new(
+            provider,
+            ToolRegistry::new(),
+            AgentConfig {
+                model: Some(model.into()),
+                provider_type: Some(provider_type),
+                reasoning_effort: effort,
+                ..Default::default()
+            },
+        );
+        executor
+            .prepare_model_step_request(
+                vec![Message::text(Role::User, "Hello")],
+                &[],
+                ModelStepRequestOptions {
+                    native_search_plan: Default::default(),
+                    model,
+                    conversation_id: None,
+                    max_response_tokens: 8192,
+                    wire_max_response_tokens: None,
+                    force_answer_only: false,
+                    reasoning_disabled_for_tool_loop: false,
+                },
+            )
+            .unwrap()
     }
 }
 

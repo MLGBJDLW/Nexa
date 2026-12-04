@@ -1089,8 +1089,15 @@ fn build_request_body_with_config(
             (Some(true), effort) => effort.or(reasoning_profile.default_effort.as_ref()),
             (_, effort) => effort,
         }
-    } else if reasoning_profile.id == "alibaba-qwen3.8-omni-chat-v1"
-        && requested_reasoning_mode == Some(false)
+    } else if reasoning_profile.id == "strata-chat-v1"
+        && matches!(request.reasoning_effort.as_ref(), Some(ReasoningEffort::Native(value)) if value == "on")
+    {
+        // Ling accepts any nonzero effort as its single enabled setting.
+        Some(&ReasoningEffort::High)
+    } else if matches!(
+        reasoning_profile.id.as_str(),
+        "alibaba-qwen3.8-omni-chat-v1" | "strata-chat-v1"
+    ) && requested_reasoning_mode == Some(false)
     {
         // Omni disables thinking through the effort field itself. A saved
         // effort or budget must not re-enable a request explicitly switched off.
@@ -1179,6 +1186,21 @@ fn build_request_body_with_config(
                 reasoning_history_encoding,
                 raw_tool_args,
             );
+            if reasoning_profile.id == "strata-chat-v1"
+                && compiled
+                    .tool_calls
+                    .as_ref()
+                    .is_some_and(|calls| !calls.is_empty())
+            {
+                let route = super::provider_turn::RouteSnapshot::from_profile_for_request(
+                    reasoning_profile,
+                    request,
+                );
+                wire.reasoning_content = compiled
+                    .provider_turn()
+                    .filter(|turn| turn.is_compatible_with(&route))
+                    .and_then(|turn| turn.replay_payload.reasoning_content());
+            }
             if include_reasoning_content {
                 let route = super::provider_turn::RouteSnapshot::from_profile_for_request(
                     reasoning_profile,
@@ -3117,6 +3139,7 @@ fn project_responses_stream_event(
 pub struct OpenAiProvider {
     transport: Arc<HttpTransport>,
     config: ProviderConfig,
+    created_at: std::time::Instant,
     copilot_model: Option<Arc<super::copilot::Model>>,
 }
 
@@ -3141,6 +3164,7 @@ impl OpenAiProvider {
         Ok(Self {
             transport,
             config,
+            created_at: std::time::Instant::now(),
             copilot_model: None,
         })
     }
@@ -3187,6 +3211,51 @@ impl OpenAiProvider {
         } else {
             serialized_json_body(body, "OpenAI request")
         }
+    }
+
+    async fn chat_body(
+        &self,
+        request: &CompletionRequest,
+        stream: bool,
+    ) -> Result<OaiRequest, CoreError> {
+        let mut body = build_request_body_with_config(request, stream, Some(&self.config));
+        if self.catalog_preset_id() == Some("vercel-ai-gateway") {
+            body.reasoning = self
+                .vercel_reasoning(request, body.reasoning.take())
+                .await?;
+            return Ok(body);
+        }
+        if let Some(effort) = &request.reasoning_effort {
+            let gateway_off = effort == &ReasoningEffort::None
+                && self.config.provider_type == ProviderType::OpenRouter
+                && super::provider_boundary::is_openrouter_public_endpoint(
+                    self.config.provider_type,
+                    self.config.base_url.as_deref(),
+                )
+                && self
+                    .config
+                    .provider_type
+                    .accepts_explicit_off(&request.model);
+            if self.uses_custom_efforts()
+                || self.config.provider_type == ProviderType::Strata
+                || gateway_off
+            {
+                let value = self
+                    .declared_effort(&request.model, &effort.to_string())
+                    .await
+                    .ok_or_else(|| effort.unavailable(&request.model))?;
+                if gateway_off {
+                    body.reasoning = Some(OaiReasoning {
+                        effort: Some(value),
+                        enabled: None,
+                        max_tokens: None,
+                    });
+                } else {
+                    body.reasoning_effort = Some(value);
+                }
+            }
+        }
+        Ok(body)
     }
 
     fn base_url(&self) -> &str {
@@ -3635,19 +3704,11 @@ impl LlmProvider for OpenAiProvider {
         &self,
         verified_model: Option<&str>,
     ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
-        if self.config.provider_type == ProviderType::Strata {
-            // A local server can switch its loaded model, vision reader or context in place.
-            let models = self.discover_model_entries().await.ok();
-            return Ok(Some(model_discovery::snapshot_from_models(
-                self,
-                models.as_deref(),
-                None,
-                verified_model,
-            )));
-        }
-        if self.uses_native_openai_catalog()
+        if self.config.provider_type == ProviderType::Strata
+            || self.uses_native_openai_catalog()
             || self.uses_live_capability_catalog()
             || self.uses_gateway_picker_catalog()
+            || self.uses_custom_efforts()
             || self.alibaba_catalog_url().is_some()
         {
             return Ok(Some(self.cached_catalog_snapshot(verified_model).await));
@@ -3755,7 +3816,7 @@ impl LlmProvider for OpenAiProvider {
             request
         };
         let url = format!("{}/chat/completions", self.base_url());
-        let body = build_request_body_with_config(request, false, Some(&self.config));
+        let body = self.chat_body(request, false).await?;
         let body_bytes = self.wire_body(&body, request)?;
 
         let response = with_request_timeout(
@@ -4046,7 +4107,7 @@ impl LlmProvider for OpenAiProvider {
         }
 
         let url = format!("{}/chat/completions", self.base_url());
-        let body = build_request_body_with_config(request, true, Some(&self.config));
+        let body = self.chat_body(request, true).await?;
         let body_bytes = self.wire_body(&body, request)?;
 
         info!("OpenAI stream request to {url}, model={}", request.model);

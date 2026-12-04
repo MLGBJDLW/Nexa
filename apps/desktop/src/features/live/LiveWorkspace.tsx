@@ -82,6 +82,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     return () => { mounted.current = false; recordRequest.current++; historyRequest.current++; };
   }, []);
   const selected = connections.find(item => item.id === connectionId);
+  const summaryConnection = connections.find(item => item.id === summaryId);
   const clientTasks = Boolean(transport.startBoundTask);
   const modes = selected ? workspaceProtocols(selected, clientTasks) : [];
   const voiceService = protocol === 'qwenAudioLive';
@@ -214,7 +215,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
           <summary className="cursor-pointer text-sm text-text-secondary">{protocol ? duplexProviders[protocol].name : t('live.incremental')} · {(live.active && live.snapshot?.model) || (protocol ? model || duplexProviders[protocol].model : observerModel?.model || selected?.model) || '…'}</summary>
         <fieldset disabled={live.active || loading} className="space-y-4">
           <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.observer')}</span><NexaSelect className={field} value={connectionId} onChange={event => { setConnectionId(event.target.value); setObserverModel(null); setProtocol(''); setModel(''); }}><option value="" disabled>{loading ? t('live.connecting') : t('live.selectConnection')}</option>{connections.map(item => <option key={item.id} value={item.id}>{item.name} · {item.model}</option>)}</NexaSelect></label>
-          {!protocol && transport.models && <ConnectionModelPicker connectionId={connectionId} defaultModel={selected?.model || ''} value={observerModel} onChange={setObserverModel} load={transport.models} label={t('live.observationModel')} disabled={live.active || loading} />}
+          {!protocol && transport.models && <ConnectionModelPicker connectionId={connectionId} externalAgent={selected?.externalAgent} defaultModel={selected?.model || ''} value={observerModel} onChange={setObserverModel} load={transport.models} label={t('live.observationModel')} disabled={live.active || loading} />}
           <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.mode')}</span><NexaSelect className={field} value={protocol} onChange={event => { const value = event.target.value as LiveProtocol | ''; setProtocol(value); setModel(selected && value ? workspaceModel(selected, value, clientTasks) : ''); }}>{!selected?.duplexOnly && <option value="">{t('live.incremental')}</option>}{modes.map(value => <option key={value} value={value}>{duplexProviders[value].name}</option>)}</NexaSelect></label>
           <p className="text-xs leading-relaxed text-text-tertiary">{protocol ? t('live.nativeHint') : t('live.incrementalHint')}</p>
           {protocol && <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.model')}</span>{voiceService && selected
@@ -244,7 +245,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
         </header>}
         <LiveRecordPanels snapshot={live.snapshot} summary={summary} summarizing={summarizing} controls={<>
 <div className="flex flex-wrap items-end gap-3"><label className="min-w-40 flex-1 space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.summaryModel')}</span><NexaSelect className={field} value={summaryId} disabled={summarizing} onChange={event => { setSummaryId(event.target.value); setSummaryModel(null); }}>{connections.filter(item => !item.duplexOnly).map(item => <option key={item.id} value={item.id}>{item.name} · {item.model}</option>)}</NexaSelect></label><button className={button} disabled={live.active || !live.snapshot?.entries.length || !summaryId || summarizing} onClick={() => void summarize()}>{summarizing && <Loader2 size={15} className="animate-spin" />}{t('live.summarize')}</button><button className={button} disabled={live.active || !evidence || summarizing} onClick={() => onSendToChat(`${t('live.handoff')}\n\n${evidence}`)}><MessageCircle size={15} />{t('live.sendToChat')}</button></div>
-          {transport.models && <ConnectionModelPicker connectionId={summaryId} defaultModel={connections.find(item => item.id === summaryId)?.model || ''} value={summaryModel} onChange={setSummaryModel} load={transport.models} label={t('live.summaryModelChoice')} disabled={summarizing} />}
+          {transport.models && <ConnectionModelPicker connectionId={summaryId} externalAgent={summaryConnection?.externalAgent} defaultModel={summaryConnection?.model || ''} value={summaryModel} onChange={setSummaryModel} load={transport.models} label={t('live.summaryModelChoice')} disabled={summarizing} />}
         </>} />
         <section className="space-y-2" aria-label={t('live.history')}>
           <h2 className="text-sm font-medium text-text-secondary">{t('live.history')}</h2>

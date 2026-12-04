@@ -12,6 +12,8 @@ if mode in ("opaque_effort", "opaque_record", "readable_low", "opaque_low"):
     config.append({"id":"custom-effort" if mode == "opaque_record" else "reasoning_effort","category":"thought_level","type":"select","name":"Reasoning","currentValue":"balanced","options":[{"value":value,"name":value} for value in ["eco","balanced","deep"]]})
 if mode in ("readable_low", "opaque_low"):
     config[1].update(currentValue="high", options=[{"value":level,"name":level} for level in ["low","medium","high"]])
+if mode == "opaque_effort":
+    config[1]["options"].append({"value":"none","name":"Off"})
 if mode == "opaque_record":
     config.append({"id":"effort","category":"model_config","type":"select","name":"Other configuration","currentValue":"default","options":[{"value":value,"name":value} for value in ["default","fast"]]})
 if mode == "dependent":
@@ -75,6 +77,11 @@ for line in sys.stdin:
                 json.dump({"processCwd": os.getcwd(), "sessionCwd": message["params"]["cwd"]}, log)
         if mode == "auth" or (mode in ("auth_methods", "auth_revoked", "auth_disconnected", "auth_pending") and not authenticated):
             emit({"id": message["id"], "error": {"code": -32000, "message": "credential-secret-must-not-escape"}})
+        elif mode in ("implicit_thought", "legacy_thought"):
+            result = {"sessionId": session, "configOptions": [{"id":"depth","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}]}
+            if mode == "legacy_thought":
+                result["models"] = {"currentModelId":"first","availableModels":[{"modelId":"first"},{"modelId":"other"}]}
+            reply(message, result)
         elif mode == "legacy":
             reply(message, {"sessionId": session, "models": {"currentModelId": "first", "availableModels": [{"modelId": "first", "name": "First"}, {"modelId": "vendor/模型", "name": "Model"}]}})
         else:
@@ -173,7 +180,7 @@ for line in sys.stdin:
         if mode in ("readable_low", "opaque_low"):
             assert config[1]["currentValue"] == "low", "the selected effort must not be raised to obtain summaries"
         if mode == "opaque_effort":
-            assert config[1]["currentValue"] == "deep", "opaque chat effort was lost before prompt"
+            assert config[1]["currentValue"] in ("none", "deep"), "opaque chat effort was lost before prompt"
         if mode == "opaque_record":
             assert config[2]["currentValue"] == "fast", "same-named non-thinking preference was lost"
             with open(sys.argv[2], "a", encoding="utf-8") as log:

@@ -22,11 +22,11 @@ export interface ThinkingBudgetCapability {
 
 export interface ReasoningCapability {
   mode?: 'always' | 'optional';
-  disabledMode?: 'between_tools';
-  effortLevels?: ReasoningEffortLevel[];
+  disabledMode?: 'between_tools' | 'effort';
+  effortLevels?: string[];
   /** ACP choices are opaque runtime IDs, not API-provider effort enums. */
   nativeEffortLevels?: string[];
-  defaultEffort?: ReasoningEffortLevel;
+  defaultEffort?: string;
   defaultEnabled?: boolean;
   effortBudgetExclusive?: boolean;
   thinkingBudget?: ThinkingBudgetCapability;
@@ -61,6 +61,6 @@ export interface ProviderModelPreset {
   modalities?: ModelModality[];
   supportsTools?: boolean | null;
   supportsStructuredOutput?: boolean | null;
-  reasoningEfforts?: ReasoningEffortLevel[];
+  reasoningEfforts?: string[];
   descriptor: ModelDescriptor;
 }

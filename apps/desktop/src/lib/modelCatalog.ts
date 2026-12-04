@@ -19,7 +19,7 @@ export interface ThinkingBudgetCapability {
 
 export interface ReasoningCapability {
   mode?: 'always' | 'optional';
-  disabledMode?: 'between_tools';
+  disabledMode?: 'between_tools' | 'effort';
   effortLevels?: string[];
   defaultEffort?: string;
   defaultEnabled?: boolean;

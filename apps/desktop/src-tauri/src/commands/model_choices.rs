@@ -5,7 +5,11 @@ use nexa_core::model_choices::{cloud_model_choices, ModelChoice};
 use nexa_core::provider_catalog::ReasoningCapability;
 use tauri::{AppHandle, Manager};
 
-pub async fn model_choices(app: &AppHandle, connection_id: String) -> Result<ModelChoices, String> {
+pub async fn model_choices(
+    app: &AppHandle,
+    connection_id: String,
+    model: Option<String>,
+) -> Result<ModelChoices, String> {
     let id = connection_id.clone();
     let config = app
         .state::<AppState>()
@@ -18,7 +22,7 @@ pub async fn model_choices(app: &AppHandle, connection_id: String) -> Result<Mod
         return cloud_model_choices(
             connection_id,
             &config.provider,
-            &config.model,
+            model.as_deref().unwrap_or(&config.model),
             db_config_to_provider_config(&config, Some(12)),
         )
         .await
@@ -28,12 +32,15 @@ pub async fn model_choices(app: &AppHandle, connection_id: String) -> Result<Mod
         app.state(),
         config.provider.clone(),
         Some(config.id.clone()),
+        model,
     )
     .await
     .ok();
     let succeeded = discovered.is_some();
+    let acp = nexa_core::external_agent::preset(&config.provider).is_some();
     Ok(ModelChoices {
         connection_id,
+        model_scoped_options: acp,
         models: discovered
             .unwrap_or_default()
             .into_iter()
@@ -46,7 +53,9 @@ pub async fn model_choices(app: &AppHandle, connection_id: String) -> Result<Mod
                 replacement_model_id: None,
                 reasoning: (!model.reasoning_efforts.is_empty()).then_some(ReasoningCapability {
                     mode: Some("optional".into()),
-                    disabled_mode: None,
+                    disabled_mode: (acp
+                        && model.reasoning_efforts.iter().any(|level| level == "none"))
+                    .then(|| "effort".into()),
                     effort_levels: model.reasoning_efforts,
                     default_effort: None,
                     default_enabled: None,
@@ -65,6 +74,7 @@ pub async fn model_choices(app: &AppHandle, connection_id: String) -> Result<Mod
 pub async fn model_choices_cmd(
     app: AppHandle,
     connection_id: String,
+    model: Option<String>,
 ) -> Result<ModelChoices, String> {
-    model_choices(&app, connection_id).await
+    model_choices(&app, connection_id, model).await
 }

@@ -540,6 +540,7 @@
   "reasoningMax": "最大",
   "reasoningXHigh": "超高",
   "reasoningEffortHelp": "可用的推理强度取决于当前提供商和模型。",
+  "reasoningServerDefault": "当前使用服务端默认设置。这个实例没有提供该模型可调的思考强度。",
   "reasoningUnsupported": "当前模型没有可配置的推理参数。",
   "maxIterations": "最大已验证工具轮次",
   "maxIterationsHelp": "只统计完整且进入调度的工具调用批次。供应商重试、输出续写、上下文换窗和被拒绝的草稿均不计数；最后一轮后还会保留一次无工具的答案汇总。留空表示不限制，设为 0 表示只允许回答。",

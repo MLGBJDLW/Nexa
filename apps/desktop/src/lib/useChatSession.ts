@@ -187,7 +187,7 @@ async function resolveContextWindowForConfig(
   if (!config) return { contextWindow: 0, authority: 'provider_managed' };
   const runtime = findProviderPreset(config)?.runtime;
   if (runtime) {
-    const models = await loadSubscriptionModels(config.provider, false, runtime === 'acp' ? config.id : undefined).catch(() => []);
+    const models = await loadSubscriptionModels(config.provider, false, runtime === 'acp' ? config.id : undefined, config.model).catch(() => []);
     const capacity = models.find(model => model.id === config.model)?.contextWindow;
     return { contextWindow: typeof capacity === 'number' && Number.isSafeInteger(capacity) && capacity > 0 ? capacity : 0, authority: 'provider_managed' };
   }
@@ -217,7 +217,7 @@ function buildRuntimeProfile(
   const model = conversation?.model ?? config?.model ?? '';
   if (!provider || !model) return null;
 
-  const reasoningEnabled = true;
+  const reasoningEnabled = config?.reasoningEnabled !== false || config.reasoningEffort !== 'none';
   const reasoningDetail = !reasoningEnabled
     ? t('chat.contextReasoningOff')
     : config?.reasoningEffort

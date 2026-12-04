@@ -259,6 +259,9 @@ impl ReasoningProfile {
 
     pub(crate) fn wire_effort(&self, effort: Option<&ReasoningEffort>) -> Option<String> {
         let effort = effort?;
+        if matches!(effort, ReasoningEffort::Native(_)) {
+            return None;
+        }
         let normalized = match self.effort_mapping {
             ReasoningEffortMapping::Qwen38Chat => match effort {
                 ReasoningEffort::Minimal | ReasoningEffort::Low => ReasoningEffort::Low,
@@ -271,8 +274,10 @@ impl ReasoningProfile {
                 // Omni uses this value to disable thinking; Max/Flash use
                 // enable_thinking and do not accept it in this profile.
                 ReasoningEffort::None => ReasoningEffort::None,
+                ReasoningEffort::Native(_) => return None,
             },
             ReasoningEffortMapping::Qwen4Max => match effort {
+                ReasoningEffort::Native(_) => return None,
                 ReasoningEffort::None => ReasoningEffort::None,
                 ReasoningEffort::Minimal | ReasoningEffort::Low => ReasoningEffort::Low,
                 ReasoningEffort::Medium | ReasoningEffort::High => ReasoningEffort::High,
@@ -628,6 +633,30 @@ pub fn resolve_reasoning_profile(
     }
     if api_style != ReasoningApiStyle::OpenAiChatCompletions {
         return ReasoningProfile::unsupported(key);
+    }
+    if provider == ProviderType::Strata {
+        // /health identifies the model's distinct choices in the picker. All
+        // templates accept the same Chat Completions parameter, also for aliases.
+        return profile(
+            key,
+            "strata-chat-v1",
+            ThinkingModeControl::ProviderDefault,
+            ReasoningEffortField::TopLevel,
+            ReasoningEffortMapping::Exact,
+            (
+                &[
+                    ReasoningEffort::None,
+                    ReasoningEffort::Minimal,
+                    ReasoningEffort::Low,
+                    ReasoningEffort::Medium,
+                    ReasoningEffort::High,
+                    ReasoningEffort::XHigh,
+                    ReasoningEffort::Max,
+                ],
+                None,
+            ),
+            ReasoningBudgetField::ThinkingBudget,
+        );
     }
 
     let model = model.trim().to_ascii_lowercase();

@@ -715,6 +715,7 @@ impl RemoteHost for DesktopHost {
                 Ok(db.list_agent_configs()?.into_iter().map(|config| {
                     json!({"id":config.id,"name":config.name,"provider":config.provider,"model":config.model,"isDefault":config.is_default,
                         "presetId":nexa_core::provider_catalog::display_preset_id(&config.provider, config.base_url.as_deref()),
+                        "externalAgent":nexa_core::external_agent::preset(&config.provider).is_some(),
                         "defaultSelection":nexa_core::conversation::TurnModelSelection::from(&config)})
                 }).collect::<Vec<_>>())
             }).await.map_err(|e| e.to_string()).and_then(|result| value(result.value)),
@@ -758,7 +759,7 @@ impl RemoteHost for DesktopHost {
                 };
                 result
             }
-            Models { connection_id } => value(commands::model_choices::model_choices(app, connection_id).await?),
+            Models { connection_id, model, .. } => value(commands::model_choices::model_choices(app, connection_id, model).await?),
             ScheduleDecision { conversation_id, run_id, allow } => {
                 let id = run_id.clone();
                 state.db_executor.read(move |db| {

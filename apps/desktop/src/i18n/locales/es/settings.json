@@ -524,6 +524,7 @@
   "reasoningMax": "Máximo",
   "reasoningXHigh": "Extra alto",
   "reasoningEffortHelp": "Los niveles de razonamiento disponibles dependen del proveedor y modelo seleccionados.",
+  "reasoningServerDefault": "Se usa el ajuste predeterminado del servidor. Este servidor no ha indicado niveles de razonamiento ajustables para este modelo.",
   "reasoningUnsupported": "Este modelo no tiene controles de razonamiento configurables.",
   "maxIterations": "Rondas verificadas máx.",
   "maxIterationsHelp": "Cuenta solo lotes de herramientas completos que entran en ejecución. Reintentos del proveedor, continuación, cambio de contexto y borradores rechazados no cuentan; se reserva una síntesis final sin herramientas. Vacío significa sin límite; 0, solo respuesta.",

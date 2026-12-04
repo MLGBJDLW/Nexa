@@ -590,6 +590,7 @@ pub struct BedrockAssistantReplay {
 #[serde(tag = "kind", content = "data", rename_all = "camelCase")]
 pub enum ProviderReplayPayload {
     DeepSeekReasoningContent(String),
+    OllamaThinking(String),
     DeepSeekResponseItems(ResponsesReplayPayload),
     AnthropicThinkingBlocks(Vec<AnthropicThinkingBlock>),
     /// Exact ordered assistant content returned with Anthropic `pause_turn`.
@@ -632,7 +633,8 @@ impl ProviderReplayPayload {
     }
     pub fn is_present(&self) -> bool {
         match self {
-            Self::DeepSeekReasoningContent(content)
+            Self::OllamaThinking(content)
+            | Self::DeepSeekReasoningContent(content)
             | Self::OpenAiCompatibleReasoningContent { content, .. } => !content.trim().is_empty(),
             Self::AnthropicThinkingBlocks(blocks) => !blocks.is_empty(),
             Self::AnthropicPausedTurnBlocks(blocks) => {
@@ -820,6 +822,14 @@ impl ProviderReplayPayload {
                     }
                 }
             }
+            ReasoningApiStyle::Local
+                if route.provider_family == "ollama"
+                    && route.reasoning_profile_id == "ollama-chat-v1" =>
+            {
+                reasoning_content
+                    .map(|value| Self::OllamaThinking(value.into()))
+                    .unwrap_or(Self::None)
+            }
             ReasoningApiStyle::Local | ReasoningApiStyle::BedrockConverse => Self::None,
         }
     }
@@ -829,6 +839,7 @@ impl ProviderReplayPayload {
 #[serde(tag = "kind", content = "data", rename_all = "camelCase")]
 pub enum ProviderReplayItem {
     DeepSeekReasoningContent(String),
+    OllamaThinking(String),
     DeepSeekResponseItem(serde_json::Value),
     AnthropicThinkingBlock(AnthropicThinkingBlock),
     AnthropicPausedTurnBlock(serde_json::Value),
@@ -852,6 +863,9 @@ pub enum ProviderReplayItem {
 impl ProviderReplayItem {
     fn from_payload(payload: &ProviderReplayPayload) -> Vec<Self> {
         match payload {
+            ProviderReplayPayload::OllamaThinking(content) => {
+                vec![Self::OllamaThinking(content.clone())]
+            }
             ProviderReplayPayload::DeepSeekReasoningContent(content) => {
                 vec![Self::DeepSeekReasoningContent(content.clone())]
             }

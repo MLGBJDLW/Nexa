@@ -540,6 +540,7 @@
   "reasoningMax": "Max",
   "reasoningXHigh": "Extra High",
   "reasoningEffortHelp": "Available reasoning effort levels depend on the selected provider and model.",
+  "reasoningServerDefault": "Using the server default. This server did not report any adjustable thinking levels for this model.",
   "reasoningUnsupported": "No configurable reasoning controls are available for this model.",
   "maxIterations": "Max Verified Tool Rounds",
   "maxIterationsHelp": "Counts only complete tool-call batches that enter dispatch. Provider retries, output continuation, context rollover, and rejected drafts do not count; one answer-only synthesis step is reserved after the last round. Leave empty for no cap, or set 0 for answer-only execution.",

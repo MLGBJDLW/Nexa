@@ -230,17 +230,15 @@ pub struct TurnModelSelection {
 
 impl TurnModelSelection {
     pub fn apply(&self, saved: &AgentConfig) -> Result<AgentConfig, CoreError> {
-        self.validate_for_provider(&saved.provider)?;
+        self.validate_for_provider(&saved.provider, saved.base_url.as_deref())?;
         let mut selected = saved.clone();
         selected.model = self.model.trim().into();
         selected.model_id = Some(selected.model.clone());
         selected.model_selection_resolution = None;
         selected.service_tier = self.service_tier_for(&saved.provider, saved.base_url.as_deref());
-        selected.reasoning_enabled = Some(true);
-        selected.reasoning_effort = self
-            .reasoning_effort
-            .clone()
-            .filter(|effort| effort != "none");
+        selected.reasoning_effort =
+            self.selected_effort(&saved.provider, saved.base_url.as_deref());
+        selected.reasoning_enabled = Some(selected.reasoning_effort.as_deref() != Some("none"));
         selected.thinking_budget = self.thinking_budget.filter(|budget| *budget > 0);
         Ok(selected)
     }
@@ -249,16 +247,26 @@ impl TurnModelSelection {
         &self,
         saved: &mut crate::connection_sync::SharedModelConnection,
     ) -> Result<(), CoreError> {
-        self.validate_for_provider(&saved.provider)?;
+        self.validate_for_provider(&saved.provider, saved.base_url.as_deref())?;
         saved.model = self.model.trim().into();
         saved.service_tier = self.service_tier_for(&saved.provider, saved.base_url.as_deref());
-        saved.reasoning_enabled = Some(true);
-        saved.reasoning_effort = self
-            .reasoning_effort
-            .clone()
-            .filter(|effort| effort != "none");
+        saved.reasoning_effort = self.selected_effort(&saved.provider, saved.base_url.as_deref());
+        saved.reasoning_enabled = Some(saved.reasoning_effort.as_deref() != Some("none"));
         saved.thinking_budget = self.thinking_budget.filter(|budget| *budget > 0);
         Ok(())
+    }
+
+    fn selected_effort(&self, provider: &str, base_url: Option<&str>) -> Option<String> {
+        if crate::external_agent::preset(provider).is_some() {
+            // The ACP session validates its own option IDs before prompting.
+            return self.reasoning_effort.clone();
+        }
+        let route = crate::provider_registry::provider_type_for_parts(provider, base_url);
+        self.reasoning_effort.clone().filter(|effort| {
+            effort != "none"
+                || route.accepts_explicit_off(&self.model)
+                || route.is_vercel_gateway(base_url)
+        })
     }
 
     fn service_tier_for(
@@ -275,13 +283,20 @@ impl TurnModelSelection {
         })
     }
 
-    fn validate_for_provider(&self, provider: &str) -> Result<(), CoreError> {
+    fn validate_for_provider(
+        &self,
+        provider: &str,
+        base_url: Option<&str>,
+    ) -> Result<(), CoreError> {
         let model = self.model.trim();
         if model.is_empty() || model.len() > 512 || model.chars().any(char::is_control) {
             return Err(CoreError::InvalidInput("Choose a valid model ID".into()));
         }
         if self.reasoning_effort.as_deref().is_some_and(|effort| {
-            if crate::external_agent::preset(provider).is_some() {
+            if crate::external_agent::preset(provider).is_some() || {
+                let route = crate::provider_registry::provider_type_for_parts(provider, base_url);
+                route.accepts_native_efforts() || route.is_vercel_gateway(base_url)
+            } {
                 // ACP option IDs are opaque. The connected session validates
                 // membership after selecting the actual model, before prompting.
                 effort.is_empty() || effort.len() > 512 || effort.chars().any(char::is_control)
@@ -456,6 +471,15 @@ mod tests {
                 .reasoning_effort
                 .as_deref(),
             Some("balanced/native")
+        );
+        native_selection.reasoning_effort = Some("none".into());
+        assert_eq!(
+            native_selection
+                .apply(&native)
+                .unwrap()
+                .reasoning_effort
+                .as_deref(),
+            Some("none")
         );
         native_selection.reasoning_effort = Some("bad\nvalue".into());
         assert!(native_selection.apply(&native).is_err());

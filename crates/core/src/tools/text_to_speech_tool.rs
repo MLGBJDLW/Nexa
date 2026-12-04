@@ -277,7 +277,9 @@ async fn synthesize_openai(
 ) -> Result<GeneratedSpeech, CoreError> {
     let format = normalize_format(&config.output_format);
     let preset = crate::tts_provider_catalog::tts_catalog_preset_for_endpoint(config);
-    let router = preset.filter(|p| p.id == "openrouter").and_then(|p| p.models.iter().find(|item| item.id == model));
+    let router = preset
+        .filter(|p| p.id == "openrouter")
+        .and_then(|p| p.models.iter().find(|item| item.id == model));
     let pcm_rate = router.and_then(|item| item.pcm_sample_rate_hz);
     let wire_format = if pcm_rate.is_some() { "pcm" } else { format };
     let mut body = json!({"model": model, "input": text, "response_format": wire_format});

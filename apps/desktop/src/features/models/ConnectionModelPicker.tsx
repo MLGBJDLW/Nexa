@@ -6,12 +6,12 @@ import { useTranslation } from '../../i18n';
 import type { ModelChoices, ModelChoicesLoader, TurnModelSelection } from './modelChoices';
 import { ServiceTierButtons } from './ServiceTierButtons';
 import { ReasoningIntensity } from '../../components/chat/ReasoningIntensity';
-import { reasoningEffortLabel } from '../../lib/reasoningControls';
+import { reasoningEffortLabel, usesDiscoveredReasoning } from '../../lib/reasoningControls';
 import { ProviderIcon } from '../../lib/providerIcons';
 import { hasVisibleContributorDisclosure } from '../../lib/modelCatalog';
 
 const field = 'w-full min-w-0 rounded-xl border border-border bg-surface-1 px-3 py-2.5 text-sm text-text-primary outline-none focus:ring-2 focus:ring-accent/40 disabled:opacity-50';
-export function ConnectionModelPicker({ connectionId, provider, providerId, defaultModel, value, onChange, load, label, disabled = false, allowServiceTiers = false }: {
+export function ConnectionModelPicker({ connectionId, provider, providerId, defaultModel, value, onChange, load, label, disabled = false, allowServiceTiers = false, externalAgent = false }: {
   connectionId: string;
   provider?: string;
   providerId?: string | null;
@@ -22,6 +22,7 @@ export function ConnectionModelPicker({ connectionId, provider, providerId, defa
   label: string;
   disabled?: boolean;
   allowServiceTiers?: boolean;
+  externalAgent?: boolean;
 }) {
   const { t } = useTranslation();
   const [catalog, setCatalog] = useState<ModelChoices | null>(null);
@@ -29,31 +30,36 @@ export function ConnectionModelPicker({ connectionId, provider, providerId, defa
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
   const [custom, setCustom] = useState(false);
+  const model = value?.model ?? defaultModel;
+  const choices = catalog?.connectionId === connectionId ? catalog.models : [];
+  const selected = choices.find(item => item.id === model);
+  // Only hosts advertising model-scoped options need another discovery.
+  // Free-form typing must never spawn an external agent per keystroke.
+  const scoped = externalAgent || (catalog?.connectionId === connectionId && catalog.modelScopedOptions);
+  const probeModel = scoped && !custom && model !== defaultModel ? model : undefined;
   useEffect(() => {
     if (!connectionId) return;
     let cancelled = false;
     setLoading(true); setFailed(false);
-    void load(connectionId, revision > 0).then(next => {
+    void load(connectionId, revision > 0, { model: probeModel, externalAgent: externalAgent || undefined }).then(next => {
       if (!cancelled) { setCatalog(next); setFailed(Boolean(next.error)); }
     }).catch(() => { if (!cancelled) setFailed(true); }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [connectionId, load, revision]);
-  const model = value?.model ?? defaultModel;
-  const choices = catalog?.connectionId === connectionId ? catalog.models : [];
-  const selected = choices.find(item => item.id === model);
+  }, [connectionId, load, revision, probeModel, externalAgent]);
   const changeModel = (id: string) => {
     const capability = choices.find(item => item.id === id)?.reasoning;
     onChange({ model: id, reasoningEnabled: capability ? true : null,
-      reasoningEffort: capability?.defaultEffort === 'none' ? capability.effortLevels.find(level => level !== 'none') ?? null : capability?.defaultEffort ?? null, thinkingBudget: null });
+      reasoningEffort: usesDiscoveredReasoning(provider) || capability?.disabledMode === 'effort' ? null : capability?.defaultEffort === 'none' ? capability.effortLevels.find(level => level !== 'none') ?? null : capability?.defaultEffort ?? null, thinkingBudget: null });
   };
   const changeReasoning = (patch: Partial<TurnModelSelection>) => onChange({
     model, reasoningEnabled: selected?.reasoning ? true : null,
     reasoningEffort: value?.reasoningEffort ?? null, thinkingBudget: value?.thinkingBudget ?? null,
     ...(value?.serviceTier ? { serviceTier: value.serviceTier } : {}), ...patch,
   });
-  const effort = value?.reasoningEffort === 'none' ? '' : value?.reasoningEffort ?? '';
-  const levels = selected?.reasoning?.effortLevels.filter(level => level !== 'none') ?? [];
-  const chooseEffort = (level: string) => changeReasoning({ reasoningEffort: level || null, thinkingBudget: null });
+  const explicitOff = selected?.reasoning?.disabledMode === 'effort';
+  const effort = value?.reasoningEffort === 'none' && !explicitOff ? '' : value?.reasoningEffort ?? '';
+  const levels = selected?.reasoning?.effortLevels.filter(level => level !== 'none' || explicitOff) ?? [];
+  const chooseEffort = (level: string) => changeReasoning({ reasoningEnabled: level === 'none' ? false : level ? true : null, reasoningEffort: level || null, thinkingBudget: null });
   const effortField = !!selected?.reasoning?.effortLevels.length && <label className="block space-y-1.5 text-xs text-text-secondary">
     <span>{t('settings.reasoningEffort')}</span>
     <NexaSelect className={field} disabled={disabled} aria-label={`${label} · ${t('settings.reasoningEffort')}`} value={effort}
@@ -87,6 +93,7 @@ export function ConnectionModelPicker({ connectionId, provider, providerId, defa
     </div>
     {allowServiceTiers && selected?.available !== false && <ServiceTierButtons tiers={selected?.serviceTiers}
       value={value?.serviceTier} onChange={serviceTier => changeReasoning({ serviceTier, reasoningEnabled: value?.reasoningEnabled ?? null })} disabled={disabled} />}
+    {(allowServiceTiers || usesDiscoveredReasoning(provider)) && selected && !loading && !selected.reasoning && !failed && <p className="text-xs text-text-tertiary">{t(usesDiscoveredReasoning(provider) ? 'settings.reasoningServerDefault' : 'settings.reasoningUnsupported')}</p>}
     {allowServiceTiers && effortField ? <fieldset disabled={disabled} className="min-w-0">
       <ReasoningIntensity options={[{ key: 'native-default', label: t('settings.isDefault') },
         ...levels.map(level => ({ key: `effort:${level}`, label: reasoningEffortLabel(t, level) }))]}

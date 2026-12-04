@@ -865,7 +865,7 @@ fn normalize_thinking_level(model: &str, level: &ReasoningEffort) -> String {
         "minimal"
     };
     match level {
-        ReasoningEffort::None | ReasoningEffort::Minimal => minimum,
+        ReasoningEffort::None | ReasoningEffort::Minimal | ReasoningEffort::Native(_) => minimum,
         ReasoningEffort::Low => "low",
         ReasoningEffort::Medium => "medium",
         ReasoningEffort::XHigh | ReasoningEffort::Max | ReasoningEffort::Ultra

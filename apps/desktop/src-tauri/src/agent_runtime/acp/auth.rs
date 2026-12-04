@@ -204,6 +204,24 @@ pub(super) async fn catalog(
             super::catalog::ConfigurationUse::Discovery,
         )
         .await?;
+    // Thought controls can accompany either a model selector, legacy models,
+    // or a single implicit agent default. Only the active model owns them.
+    if let Some(thought) = session
+        .config_options
+        .iter()
+        .find(|o| super::config::is_thought(o))
+    {
+        let active = session
+            .current_model()
+            .unwrap_or(super::catalog::DEFAULT_MODEL);
+        if let Some(index) = session.models.iter().position(|model| model.id == active) {
+            session.models[index].reasoning_efforts = thought
+                .options
+                .iter()
+                .map(|choice| choice.value.clone())
+                .collect();
+        }
+    }
     if auth_methods
         .iter()
         .any(|method| method.id == "cursor_login")

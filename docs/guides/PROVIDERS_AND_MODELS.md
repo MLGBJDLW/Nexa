@@ -193,6 +193,20 @@ instance's API key if you enabled authentication. Nexa reads the model ID,
 context length and input modalities from `GET /v1/models` and uses
 `POST /v1/chat/completions` for chat. [Strata API reference](https://github.com/Niko1221/Strata/blob/main/docs/AI_REFERENCE.md)
 
+Open the reasoning menu in chat to see the selected model's settings. Strata
+can return a canonical ID and local aliases for the same loaded model. Nexa
+uses the model's advertised levels or the loaded template identified by the
+server. Strata v0.2.26 added Qwen4-35B-A3B with Off, Low, High and Extra High.
+Default leaves the choice with Strata, whose Qwen4 template uses High. Older
+builds and unrecognized templates show Provider default until the instance
+reports adjustable levels. [Strata v0.2.26 release](https://github.com/Niko1221/Strata/releases/tag/v0.2.26) · [Qwen4 template implementation](https://github.com/Niko1221/Strata/blob/v0.2.26/terminal/serve/qwen4_dialect.py)
+
+**Ollama** reports the selected model's thinking options through `POST /api/show`.
+Nexa sends the selected boolean or level to `POST /api/chat`. A custom
+OpenAI-compatible connection can advertise its supported `reasoning_effort`
+values with the model's `supported_parameters` and `reasoning.supported_efforts`
+fields. [Ollama thinking](https://docs.ollama.com/capabilities/thinking)
+
 **GitHub Copilot API** is available in API models, separately from the SDK and ACP
 external agents. It accepts a Copilot-enabled GitHub account token or an explicit
 import from `gh auth login`. Refresh models after importing: available IDs, tools,

@@ -212,6 +212,17 @@ pub fn prepare_provider_replay_history(
     // A hosted read may carry a signed page even when the assistant made no
     // client calls. Keep its visible answer when the user changes routes.
     for message in &mut normalized {
+        // Ollama's native thinking stays in its route-bound envelope. Other
+        // codecs must never reinterpret the display text as their own field.
+        if message.provider_turn().is_some_and(|turn| {
+            (turn.route.provider_family == "strata" && !turn.route.same_route_identity(route))
+                || matches!(
+                    turn.replay_payload,
+                    super::provider_turn::ProviderReplayPayload::OllamaThinking(_)
+                )
+        }) {
+            message.reasoning_content = None;
+        }
         if message.tool_calls.as_ref().is_none_or(Vec::is_empty)
             && message
                 .provider_turn()

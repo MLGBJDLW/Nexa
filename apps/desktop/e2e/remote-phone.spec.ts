@@ -49,6 +49,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
   let voiceText = '';
   let voiceSequence = 0;
   let historyEnabled = false;
+  let modelScopedOptions = false;
   let holdLaunch = false;
   const historyReplies: Array<() => void> = [];
   const textReplies: Array<() => void> = [];
@@ -196,16 +197,17 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
         case 'voice.cancel': actions.push({method, params}); break;
         case 'connection.preferences': value = preferences; break;
         case "models.list":
-          value = { connectionId: params.connectionId, discoverySucceeded: true, error: null, models: [
+          if (modelScopedOptions) actions.push({method, params});
+          value = { connectionId: params.connectionId, discoverySucceeded: true, error: null, modelScopedOptions, models: [
             { id: 'qwen-vl', name: 'Qwen VL', vision: true, reasoning: null },
             { id: 'qwen-plus', name: 'Qwen Plus', vision: true, reasoning: { mode:'optional', effortLevels:['low', 'high'] } },
-            { id: 'priority-chat', name: 'Priority chat', serviceTiers: ['fast'], vision: true, reasoning: { mode:'optional', effortLevels:['low', 'high'] } },
+            { id: 'priority-chat', name: 'Priority chat', serviceTiers: ['fast'], vision: true, reasoning: !modelScopedOptions || params.model === 'priority-chat' ? { mode:'optional', effortLevels:['low', 'high'] } : null },
           ] };
           break;
         case "connections.list":
           if (deferConnections) await new Promise<void>(resolve => connectionReplies.push(resolve));
           value = [
-            { id: "qwen", name: "Qwen", model: "qwen-vl", isDefault: true },
+            { id: "qwen", name: "Qwen", model: "qwen-vl", isDefault: true, externalAgent: modelScopedOptions },
           ];
           break;
         case "chat.list":
@@ -489,6 +491,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       else duplexPreference = defaults === 'removed' ? { ...desktopVoice, connectionId: 'removed-connection' } : desktopVoice;
     },
     setVoiceAccountsAvailable: (available: boolean) => { voiceAccountsAvailable = available; },
+    scopeModelOptions: () => { modelScopedOptions = true; },
     selectSessionDelegationModel: (model: string, handler?: 'host' | 'client', protocol = 'openAiRealtime') => {
       desktopVoice.protocol = protocol;
       desktopVoice.model = model;
@@ -1119,10 +1122,40 @@ test('phone follows desktop theme and language with persistent independent overr
   await expect(page.locator('html')).toHaveAttribute('lang','en');
 });
 
+test('paired phone cancels a pending ACP model request when its route disconnects', async ({page}) => {
+  const app = await fixture(page);
+  app.scopeModelOptions();
+  await page.goto('/phone.html#pair=123456&server=desktop-1');
+  await selectControl(page.getByLabel('Conversation', {exact:true}), 'chat-1');
+  await page.evaluate(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (typeof init?.body === 'string' && init.signal) {
+        const { method, params } = JSON.parse(init.body);
+        if (method === 'models.list' && params.model === 'priority-chat' && params.externalAgent) {
+          const signal = init.signal;
+          window.fetch = fetch;
+          document.body.dataset.modelProbe = 'pending';
+          return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => {
+            document.body.dataset.modelProbe = 'cancelled';
+            reject(signal.reason);
+          }, { once:true }));
+        }
+      }
+      return fetch(input, init);
+    };
+  });
+  await selectControl(page.getByLabel('Model connection', {exact:true}), 'priority-chat');
+  await expect(page.locator('body')).toHaveAttribute('data-model-probe', 'pending');
+  app.disconnect();
+  await expect(page.locator('body')).toHaveAttribute('data-model-probe', 'cancelled');
+});
+
 test("remote Chat and Live choose provider models independently of saved desktop defaults", async ({ page, context }) => {
   await context.grantPermissions(["microphone"]);
   const app = await fixture(page);
   app.history();
+  app.scopeModelOptions();
   await page.goto('/phone.html#pair=123456&server=desktop-1');
   const chats = page.getByLabel('Conversation', { exact:true });
   await selectControl(chats, 'chat-1');
@@ -1133,6 +1166,7 @@ test("remote Chat and Live choose provider models independently of saved desktop
   await expect(page.locator('.nexa-intensity')).toHaveAttribute('data-service-tier', 'fast');
   await page.getByRole('button', { name: 'List', exact: true }).click();
   await selectControl(page.getByLabel('Model connection · Reasoning Effort', { exact:true }), 'high');
+  expect(app.counts().actions.some(({method,params}) => method === 'models.list' && params.model === 'priority-chat' && params.externalAgent === true)).toBe(true);
   await selectControl(chats, 'chat-2');
   await expect(page.getByLabel('Model connection', { exact:true })).toContainText('Qwen VL');
   await selectControl(chats, 'chat-1');
