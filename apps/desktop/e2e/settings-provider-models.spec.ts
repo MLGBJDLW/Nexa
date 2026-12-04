@@ -3767,7 +3767,12 @@ test('registry agents render their SVG identity in light and dark catalogs', asy
   await page.getByRole('tab', { name: 'External agents', exact: true }).click();
   const presets = JSON.parse(readFileSync(new URL('../../../shared/external-agent-presets.json', import.meta.url), 'utf8'));
   for (const preset of presets) {
-    const icon = page.locator(`[data-provider-preset-id="${preset.id}"] [title]`).first();
+    const card = page.locator(`[data-provider-preset-id="${preset.id}"]`);
+    if (preset.registryId === 'opencode-v2') {
+      await expect(card).toHaveCount(0); // Existing installs use this compatibility alias.
+      continue;
+    }
+    const icon = card.locator('[title]').first();
     await expect(icon).toHaveAttribute('title', preset.name);
     const mask = icon.locator('span[style]');
     await expect(mask).toHaveCSS('mask-image', new RegExp(preset.icon.replaceAll('.', '\\.')));
