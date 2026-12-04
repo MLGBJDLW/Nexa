@@ -443,36 +443,45 @@ impl OpenAiProvider {
         if request.reasoning_effort.is_none() && request.thinking_budget.is_none() {
             return Ok(None);
         }
+        let unavailable = || {
+            match request.reasoning_effort.as_ref() {
+            Some(effort) => effort.unavailable(&request.model),
+            None => CoreError::InvalidInput(format!("The current model catalog does not confirm a thinking budget for '{}'. Refresh the model list or choose Default.", request.model)),
+        }
+        };
         let (models, _, fresh) = self.cached_models(false).await;
         let row = models
             .as_deref()
             .and_then(|rows| rows.iter().find(|row| row.id == request.model));
         let Some(row) = row else {
             // Only exact curated models retain a fallback during an outage.
-            if fresh {
-                return Ok(None);
-            }
-            return Ok(crate::provider_catalog::find_endpoint_model_preset(
-                "open_ai",
-                self.config.base_url.as_deref(),
-                &request.model,
-            )
-            .and_then(|m| m.capabilities.as_ref()?.reasoning.as_ref())
-            .and(curated));
+            let supported = !fresh
+                && crate::provider_catalog::find_endpoint_model_preset(
+                    "open_ai",
+                    self.config.base_url.as_deref(),
+                    &request.model,
+                )
+                .and_then(|m| m.capabilities.as_ref()?.reasoning.as_ref())
+                .is_some_and(|capability| {
+                    match request.reasoning_effort.as_ref() {
+                        Some(effort) => capability.effort_levels.contains(&effort.to_string()),
+                        None => capability
+                            .thinking_budget
+                            .as_ref()
+                            .is_some_and(|budget| budget.enabled),
+                    }
+                });
+            return curated
+                .filter(|_| supported)
+                .map(Some)
+                .ok_or_else(unavailable);
         };
         let options = row.reasoning.as_ref();
         let levels = options.and_then(|r| r.supported_efforts.as_ref());
         let toggle = options.is_some_and(|r| r.mandatory == Some(false));
         let budget = options.is_some_and(|r| r.supports_max_tokens == Some(true));
-        let allows_reasoning = row
-            .supported_parameters
-            .as_ref()
-            .is_some_and(|v| v.iter().any(|p| p == "reasoning"))
-            || toggle
-            || budget
-            || levels.is_some_and(|v| !v.is_empty());
-        if !allows_reasoning {
-            return Ok(None);
+        if request.reasoning_effort.is_none() && !budget {
+            return Err(unavailable());
         }
         let effort = if let Some(selected) = &request.reasoning_effort {
             let value = selected.to_string();
@@ -1329,6 +1338,20 @@ mod tests {
                     );
                     request.thinking_budget = None;
                     assert!(wire(&request).await.get("reasoning").is_none());
+                    let mut stale = CompletionRequest {
+                        model: "openai/gpt-4o".into(),
+                        reasoning_effort: Some(ReasoningEffort::Low),
+                        ..Default::default()
+                    };
+                    assert!(gateway.chat_body(&stale, true).await.is_err());
+                    stale.reasoning_effort = None;
+                    stale.thinking_budget = Some(2048);
+                    assert!(gateway.chat_body(&stale, true).await.is_err());
+                    stale.model = "unknown/unlisted".into();
+                    account_cache(&gateway).lock().await.refresh_succeeded = false;
+                    assert!(gateway.chat_body(&stale, true).await.is_err());
+                    stale.thinking_budget = None;
+                    assert!(wire(&stale).await.get("reasoning").is_none());
                     for id in [
                         "openai/gpt-4o",
                         "openai/gpt-4o-mini",
