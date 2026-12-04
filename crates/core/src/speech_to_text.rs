@@ -253,7 +253,7 @@ fn managed_pcm16_wav_spec(header: &[u8; 44]) -> Result<ManagedPcm16WavSpec, Core
     })
 }
 
-fn pcm16_wav_header(
+pub(crate) fn pcm16_wav_header(
     sample_rate: u32,
     channels: u16,
     data_bytes: usize,

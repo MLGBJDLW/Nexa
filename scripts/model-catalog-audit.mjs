@@ -15,7 +15,7 @@ import {
   siliconFlowCatalogSubtype,
   supportsCatalogOperation,
   summarizeSpeechInventory,
-  summarizeTranscriptionInventory,
+  summarizeAudioOperationModels,
 } from './model-catalog-audit-lib.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -70,6 +70,7 @@ const publicCatalogPaths = new Map([
   ['embedding:jina', '/models'],
   ['video:openrouter-video', '/videos/models'],
   ['speech_to_text:openrouter', '/models?output_modalities=transcription'],
+  ['text_to_speech:openrouter', '/models?output_modalities=speech'],
 ]);
 
 const readJson = async (relativePath) => JSON.parse(
@@ -218,7 +219,8 @@ async function probeEndpoint(endpoint) {
     });
     const liveModels = google ? normalizeGoogleCatalog(endpoint, rows)
       : mistralCapability ? normalizeMistralCatalog(mistralCapability, rows)
-        : endpoint.endpointId === 'speech_to_text:openrouter' ? summarizeTranscriptionInventory(rows)
+        : ['speech_to_text:openrouter', 'text_to_speech:openrouter'].includes(endpoint.endpointId)
+          ? summarizeAudioOperationModels(rows, endpoint.endpointId.split(':')[0])
         : normalizeGatewayChatCatalog(endpoint.endpointId, rows);
     const comparison = compareCatalogInventory({
       ...endpoint,
@@ -294,12 +296,12 @@ function markdownReport(report) {
   lines.push(`Discovery coverage: ${report.coverage.probedEndpoints} of ${report.staticValidation.endpointCount} endpoints returned a catalog. Unprobed endpoints are not verified by this report.`, '',
     'New and unavailable IDs are review candidates. Catalog presence alone does not verify inference support; absence alone is not a retirement notice. This audit never rewrites saved models or presets.', '',
     'No authenticated inference was requested. No credentials, request headers, or provider response bodies are stored in this report.', '');
-  const inventory = report.discoveryOnly.openRouterSpeech;
-  lines.push('## Public OpenRouter text to speech inventory (discovery only)', '',
+  const inventory = report.openRouterSpeechCapabilities;
+  lines.push('## OpenRouter voice and output format coverage', '',
     `Source: ${inventory.source}`, `Status: ${inventory.status}`,
     ...(inventory.status === 'ok' ? [`Models: ${inventory.discoveredCount}; scoped metadata is in report.json.`]
       : [`Reason: ${inventory.reason}`]),
-    'The text-to-speech inventory tracks model voices and formats for future adapter support.', '');
+    'The operation list covers named and free routes. This additional catalog publishes per-backend voice and format options for the models it documents.', '');
   return lines.join('\n');
 }
 
@@ -340,7 +342,7 @@ const report = {
     errors: staticCatalog.errors,
   },
   probes,
-  discoveryOnly: { openRouterSpeech: speechInventory },
+  openRouterSpeechCapabilities: speechInventory,
 };
 
 await mkdir(outputDir, { recursive: true });

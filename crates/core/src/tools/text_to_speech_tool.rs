@@ -88,8 +88,9 @@ pub async fn synthesize_speech_audio(
     let model = selected(model_override, &config.model);
     let voice = selected(voice_override, &config.voice);
     crate::tts_provider_catalog::validate_tts_selection(config, &model, &voice, text)?;
-    let speed = crate::tts_provider_catalog::tts_request_speed(
+    let speed = crate::tts_provider_catalog::tts_request_speed_for_model(
         config,
+        &model,
         speed_override.unwrap_or(config.speed),
     );
     let client = reqwest::Client::builder()
@@ -119,7 +120,13 @@ pub async fn synthesize_speech_audio(
             synthesize_dashscope_audio_generation(&client, config, text, &model, speed).await?
         }
         "sherpa_onnx" => synthesize_sherpa_onnx(config, text, &model, &voice, speed).await?,
-        _ => synthesize_openai(&client, config, text, &model, &voice, speed).await?,
+        _ => {
+            let request = client.post(format!(
+                "{}/audio/speech",
+                base_url(config).trim_end_matches('/')
+            ));
+            synthesize_openai(request, config, text, &model, &voice, speed).await?
+        }
     };
 
     Ok(generated)
@@ -261,7 +268,7 @@ fn selected(override_value: Option<&str>, configured: &str) -> String {
 }
 
 async fn synthesize_openai(
-    client: &reqwest::Client,
+    request: reqwest::RequestBuilder,
     config: &TextToSpeechConfig,
     text: &str,
     model: &str,
@@ -269,18 +276,103 @@ async fn synthesize_openai(
     speed: f32,
 ) -> Result<GeneratedSpeech, CoreError> {
     let format = normalize_format(&config.output_format);
-    let endpoint = format!("{}/audio/speech", base_url(config).trim_end_matches('/'));
-    let body = json!({"model": model, "input": text, "voice": voice, "response_format": format, "speed": speed});
-    let response = client
-        .post(endpoint)
+    let router = if config.provider == "openrouter" {
+        crate::tts_provider_catalog::tts_catalog_model(config, model)
+    } else {
+        None
+    };
+    let pcm_rate = router.and_then(|item| item.pcm_sample_rate_hz);
+    let wire_format = if pcm_rate.is_some() { "pcm" } else { format };
+    let mut body = json!({"model": model, "input": text, "response_format": wire_format});
+    if !voice.is_empty() || !router.is_some_and(|item| item.voice_optional) {
+        body["voice"] = json!(voice);
+    }
+    if let Some(providers) = router.and_then(|item| item.voice_providers.get(voice)) {
+        body["provider"] = json!({ "only": providers });
+    }
+    if !router.is_some_and(|item| item.speed_range == Some([1.0, 1.0])) {
+        body["speed"] = json!(speed);
+    }
+    let provider = if router.is_some() {
+        "OpenRouter"
+    } else {
+        "OpenAI Speech"
+    };
+    let response = request
         .bearer_auth(config.api_key.trim())
         .json(&body)
         .send()
         .await
         .map_err(|error| {
-            CoreError::TransientLlm(format!("OpenAI speech request failed: {error}"))
+            CoreError::TransientLlm(format!("{provider} speech request failed: {error}"))
         })?;
-    binary_response(response, "OpenAI Speech", media_type_for_format(format)).await
+    if router.is_none() || !response.status().is_success() {
+        return binary_response(response, provider, media_type_for_format(format)).await;
+    }
+    openrouter_playable_audio(response, wire_format, pcm_rate).await
+}
+
+async fn openrouter_playable_audio(
+    response: reqwest::Response,
+    wire_format: &str,
+    pcm_rate: Option<u32>,
+) -> Result<GeneratedSpeech, CoreError> {
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let mut parts = content_type.split(';').map(str::trim);
+    let mime = parts.next().unwrap_or_default().to_ascii_lowercase();
+    if !matches!(
+        (wire_format, mime.as_str()),
+        ("pcm", "audio/pcm")
+            | ("mp3", "audio/mpeg" | "audio/mp3")
+            | ("wav", "audio/wav" | "audio/x-wav" | "audio/wave")
+            | (_, "application/octet-stream")
+    ) {
+        return Err(CoreError::Parse(format!(
+            "OpenRouter returned '{mime}' for requested {wire_format} audio."
+        )));
+    }
+    if let Some(mut rate) = pcm_rate {
+        let mut channels = 1_u16;
+        for part in parts {
+            let Some((name, value)) = part.split_once('=') else {
+                continue;
+            };
+            let value = value.trim().trim_matches('"');
+            if name.trim().eq_ignore_ascii_case("rate") {
+                rate = value
+                    .parse()
+                    .map_err(|_| CoreError::Parse("Invalid speech PCM sample rate.".into()))?;
+            } else if name.trim().eq_ignore_ascii_case("channels") {
+                channels = value
+                    .parse()
+                    .map_err(|_| CoreError::Parse("Invalid speech PCM channel count.".into()))?;
+            }
+        }
+        let mut audio = binary_response(response, "OpenRouter", "audio/pcm").await?;
+        if rate == 0
+            || channels == 0
+            || !audio.bytes.len().is_multiple_of(usize::from(channels) * 2)
+        {
+            return Err(CoreError::Parse(
+                "Invalid 16-bit speech PCM payload.".into(),
+            ));
+        }
+        let length = audio.bytes.len();
+        let header = crate::speech_to_text::pcm16_wav_header(rate, channels, length)?;
+        audio.bytes.resize(length + header.len(), 0);
+        audio.bytes.copy_within(..length, header.len());
+        audio.bytes[..header.len()].copy_from_slice(&header);
+        audio.media_type = "audio/wav".into();
+        return Ok(audio);
+    }
+    let media_type = media_type_for_format(wire_format);
+    let mut audio = binary_response(response, "OpenRouter", media_type).await?;
+    audio.media_type = media_type.into();
+    Ok(audio)
 }
 
 async fn synthesize_mistral(

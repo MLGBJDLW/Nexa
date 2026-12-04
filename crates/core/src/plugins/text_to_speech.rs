@@ -1,7 +1,7 @@
 use serde_json::to_value;
 
 use crate::app_settings::TextToSpeechConfig;
-use crate::tts_provider_catalog::load_tts_provider_presets;
+use crate::tts_provider_catalog::cached_tts_provider_presets;
 
 use super::{
     CapabilityCheckSeverity, CapabilityPackageView, CapabilityProviderCatalog,
@@ -20,9 +20,9 @@ pub(super) fn enrich_manifest(
 }
 
 fn provider_catalog() -> CapabilityProviderCatalog {
-    let items = load_tts_provider_presets()
+    let items = cached_tts_provider_presets()
         .unwrap_or_default()
-        .into_iter()
+        .iter()
         .filter_map(|preset| to_value(preset).ok())
         .collect();
     CapabilityProviderCatalog {

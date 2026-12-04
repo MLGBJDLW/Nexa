@@ -15,7 +15,7 @@ async function loadCatalog(name) {
 const tts = await loadCatalog('ttsProviderPresets');
 const stt = await loadCatalog('sttProviderPresets');
 const playback = await loadCatalog('../features/voice/speechPlaybackRequest');
-const { finalAnswerToSpeechText } = await loadCatalog('autoSpeech');
+const { finalAnswerToSpeechText, isTextToSpeechConfigured } = await loadCatalog('autoSpeech');
 
 test('read-aloud excludes followup metadata while keeping answer text and recommendations intact', () => {
   const items = [{ label: 'Inspect', prompt: 'Inspect the result.' }, { label: 'Extend', prompt: 'Extend the example.' }];
@@ -69,6 +69,19 @@ test('explicit speech presets select documented usable models without claiming c
 });
 
 test('TTS model changes replace incompatible system voices and preserve private voices', () => {
+  const router = tts.TTS_PROVIDER_PRESETS.find(p => p.id === 'openrouter');
+  const kokoro = tts.defaultTtsItem(router.models).id;
+  assert.equal(tts.ttsVoiceForModel(router, kokoro), 'af_heart');
+  const heygen = 'heygen/heygen-voice-1-turbo:free';
+  assert.equal(router.voices.filter(v => tts.ttsVoiceSupportsModel(v, heygen)).length, 10);
+  assert.deepEqual(tts.ttsOutputFormats(router, heygen), ['wav']);
+  assert.equal(tts.ttsOutputFormatForModel(router, heygen, 'mp3'), 'wav');
+  assert.equal(tts.ttsOutputFormatForModel(router, 'fish-audio/s3-pro:free', 'wav'), 'mp3');
+  assert.deepEqual(tts.ttsSpeedRange(router, router.baseUrl, heygen), [1, 1]);
+  const fish = { provider: 'openrouter', apiStyle: router.apiStyle, baseUrl: router.baseUrl, apiKey: 'test', model: 'fish-audio/s3-pro:free', voice: '' };
+  assert.equal(isTextToSpeechConfigured(fish), true);
+  assert.equal(isTextToSpeechConfigured({ ...fish, model: heygen }), false);
+  assert.equal(isTextToSpeechConfigured({ ...fish, baseUrl: 'https://private.example/v1' }), false);
   const mistral = tts.TTS_PROVIDER_PRESETS.find(p => p.id === 'mistral');
   assert.equal(tts.ttsVoiceForModel(mistral, 'voxtral-mini-tts-2603', 'voice_478'), 'gb_jane_neutral');
   const qwen = tts.TTS_PROVIDER_PRESETS.find(p => p.id === 'dashscope-cosyvoice');

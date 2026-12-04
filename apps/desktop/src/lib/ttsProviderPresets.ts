@@ -1,6 +1,6 @@
 import ttsProviderPresets from "../../../../shared/tts-provider-presets.json";
 import {
-  attachModelDescriptors,
+  projectModelDescriptor,
   canonicalModelProviderId,
   inferModelCatalogRegion,
   modelEndpointId,
@@ -21,6 +21,8 @@ export interface TtsCatalogItem {
   previewUrl?: string | null;
   maxInputCharacters?: number;
   speedRange?: [number, number];
+  outputFormats?: string[];
+  voiceOptional?: boolean;
   descriptor?: ModelDescriptor;
 }
 
@@ -41,19 +43,27 @@ export interface TtsProviderPreset {
   documentationUrls: string[];
 }
 
-type RawTtsProviderPreset = Omit<TtsProviderPreset, 'models'> & { models: LegacyCatalogModel[] };
+type RawTtsProviderPreset = Omit<TtsProviderPreset, 'models'> & {
+  models: (LegacyCatalogModel & { outputFormats?: string[] })[];
+  voiceGroups?: { modelIds: string[]; voices: string[] }[];
+};
 
 export const TTS_PROVIDER_PRESETS: TtsProviderPreset[] =
-  (ttsProviderPresets as RawTtsProviderPreset[]).map((preset) => ({
+  (ttsProviderPresets as RawTtsProviderPreset[]).map(({ voiceGroups = [], ...preset }) => ({
     ...preset,
-    models: attachModelDescriptors(preset.models, {
-      surface: 'text_to_speech',
-      providerId: canonicalModelProviderId(preset.id, preset.provider),
-      endpointId: modelEndpointId('text_to_speech', preset.id),
-      region: inferModelCatalogRegion(preset.baseUrl),
-      apiStyle: preset.apiStyle,
-      outputFormats: preset.outputFormats,
-    }) as TtsCatalogItem[],
+    voices: [...preset.voices, ...voiceGroups.flatMap(group =>
+      group.voices.map(id => ({ id, name: id, modelIds: group.modelIds })))],
+    models: preset.models.map(model => ({
+      ...model,
+      descriptor: model.descriptor ?? projectModelDescriptor(model, {
+        surface: 'text_to_speech',
+        providerId: canonicalModelProviderId(preset.id, preset.provider),
+        endpointId: modelEndpointId('text_to_speech', preset.id),
+        region: inferModelCatalogRegion(preset.baseUrl),
+        apiStyle: preset.apiStyle,
+        outputFormats: model.outputFormats ?? preset.outputFormats,
+      }),
+    })),
   }));
 
 export function defaultTtsItem(items: TtsCatalogItem[]): TtsCatalogItem | null {
@@ -90,9 +100,19 @@ export function ttsSpeedRange(preset: TtsProviderPreset, baseUrl: string | null 
   return ttsPresetEndpointMatches(preset, baseUrl) ? preset.models.find(item => item.id === model)?.speedRange ?? preset.speedRange ?? [0.5, 2] : [0.5, 2];
 }
 
+export function ttsOutputFormats(preset: TtsProviderPreset, model: string, baseUrl: string | null = preset.baseUrl): string[] {
+  return ttsPresetEndpointMatches(preset, baseUrl)
+    ? preset.models.find(item => item.id === model)?.outputFormats ?? preset.outputFormats : preset.outputFormats;
+}
+
+export function ttsOutputFormatForModel(preset: TtsProviderPreset, model: string, current = '', baseUrl: string | null = preset.baseUrl): string {
+  const formats = ttsOutputFormats(preset, model, baseUrl);
+  return formats.includes(current) ? current : formats[0] ?? 'mp3';
+}
+
 export function ttsPresetEndpointMatches(preset: TtsProviderPreset, baseUrl: string | null): boolean {
   if (preset.local) return true;
-  const effectiveBase = baseUrl?.trim() || TTS_PROVIDER_PRESETS.find(candidate => candidate.apiStyle === preset.apiStyle)?.baseUrl || 'https://api.openai.com/v1';
+  const effectiveBase = baseUrl?.trim() || (preset.id === 'openrouter' ? preset.baseUrl : TTS_PROVIDER_PRESETS.find(candidate => candidate.apiStyle === preset.apiStyle)?.baseUrl) || 'https://api.openai.com/v1';
   if (preset.baseUrl && normalizeModelEndpointUrl(effectiveBase) === normalizeModelEndpointUrl(preset.baseUrl)) return true;
   if (preset.apiStyle !== 'dashscope_speech') return false;
   try {

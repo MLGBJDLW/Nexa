@@ -14,7 +14,7 @@ import {
   normalizeMistralCatalog,
   siliconFlowCatalogSubtype,
   summarizeSpeechInventory,
-  summarizeTranscriptionInventory,
+  summarizeAudioOperationModels,
 } from './model-catalog-audit-lib.mjs';
 
 for (const [endpointId, id, extra, excluded, limits] of [
@@ -327,14 +327,18 @@ const transcriptionRow = {
   architecture: { input_modalities: ['audio'], output_modalities: ['transcription'] },
   endpoints: ['/api/v1/audio/transcriptions'],
 };
-assert.deepEqual(summarizeTranscriptionInventory([
+assert.deepEqual(summarizeAudioOperationModels([
   transcriptionRow,
   { ...transcriptionRow, id: 'microsoft/mai-transcribe-1.5', expiration_date: '2026-12-22' },
   { ...transcriptionRow, id: 'generic/audio', endpoints: ['/api/v1/chat/completions'] },
   { ...transcriptionRow, id: 'generic/text', architecture: { ...transcriptionRow.architecture, input_modalities: ['text'] } },
   { ...transcriptionRow, id: 'generic/speech', architecture: { ...transcriptionRow.architecture, output_modalities: ['speech'] } },
-]), [{ id: 'openai/whisper-1' }, { id: 'microsoft/mai-transcribe-1.5', expiration_date: '2026-12-22' }]);
-assert.throws(() => summarizeTranscriptionInventory([{ id: 'generic/audio' }]), /invalid_catalog/);
+], 'speech_to_text'), [{ id: 'openai/whisper-1' }, { id: 'microsoft/mai-transcribe-1.5', expiration_date: '2026-12-22' }]);
+assert.throws(() => summarizeAudioOperationModels([{ id: 'generic/audio' }], 'speech_to_text'), /invalid_catalog/);
+assert.deepEqual(summarizeAudioOperationModels([
+  {id: 'fish-audio/s3-pro:free', architecture: {input_modalities: ['text'], output_modalities: ['speech']}, endpoints: ['/api/v1/audio/speech']},
+  transcriptionRow,
+], 'text_to_speech'), [{id: 'fish-audio/s3-pro:free'}]);
 
 for (const [surface, subtype] of [['text', 'chat'], ['embedding', 'embedding'], ['speech_to_text', 'speech-to-text']]) {
   for (const [preset, baseUrl] of [

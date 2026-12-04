@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import { useTranslation } from '../../desktop/src/i18n';
 import { STT_PROVIDER_PRESETS, defaultSttItem, type SttProviderPreset } from '../../desktop/src/lib/sttProviderPresets';
-import { TTS_PROVIDER_PRESETS, defaultTtsItem, ttsVoiceSupportsModel, ttsVoiceForModel, type TtsProviderPreset } from '../../desktop/src/lib/ttsProviderPresets';
+import { TTS_PROVIDER_PRESETS, defaultTtsItem, ttsOutputFormatForModel, ttsSpeedRange, ttsVoiceSupportsModel, ttsVoiceForModel, type TtsProviderPreset } from '../../desktop/src/lib/ttsProviderPresets';
 import type { SpeechToTextConfig, TextToSpeechConfig } from '../../desktop/src/types/conversation';
 
 export const phoneInputPresets = STT_PROVIDER_PRESETS.filter(preset => !preset.local && ['openai_transcription', 'dashscope_asr', 'dashscope_audio_asr', 'gemini_interactions_asr', 'meta_asr'].includes(preset.apiStyle));
@@ -18,7 +18,7 @@ export function inputDefaults(preset = phoneInputPresets[0]): PhoneSpeechInput {
 }
 export function outputDefaults(preset = phoneOutputPresets[0]): PhoneSpeechOutput {
   const model = defaultTtsItem(preset.models)?.id ?? '';
-  return { provider: preset.provider, apiStyle: preset.apiStyle, apiKey: '', baseUrl: preset.baseUrl, model, voice: ttsVoiceForModel(preset, model), outputFormat: preset.outputFormats.includes('mp3') ? 'mp3' : preset.outputFormats[0], speed: 1 };
+  return { provider: preset.provider, apiStyle: preset.apiStyle, apiKey: '', baseUrl: preset.baseUrl, model, voice: ttsVoiceForModel(preset, model), outputFormat: ttsOutputFormatForModel(preset, model, 'mp3'), speed: 1 };
 }
 
 type PhoneSpeechConfig = PhoneSpeechInput | PhoneSpeechOutput;
@@ -73,7 +73,12 @@ export function PhoneCloudSpeechFields({ output = false, config, connections, di
     }}>{(!preset || !available) && <option value="" disabled>{available ? config.provider : t('settings.shellUnavailable')}</option>}{choices.map(preset => <option key={preset.id} value={preset.id}>{preset.name}</option>)}</select></label>
     <label>{t('settings.model')}<input list={`${id}-models`} value={config.model} autoCapitalize="none" spellCheck={false} onChange={event => {
       const model = event.target.value;
-      patch({ model, ...(outputPreset && 'voice' in config ? { voice: ttsVoiceForModel(outputPreset, model, config.voice, config.baseUrl) } : {}) });
+      if (outputPreset && 'voice' in config) {
+        const [min, max] = ttsSpeedRange(outputPreset, config.baseUrl, model);
+        patch({ model, voice: ttsVoiceForModel(outputPreset, model, config.voice, config.baseUrl),
+          outputFormat: ttsOutputFormatForModel(outputPreset, model, config.outputFormat, config.baseUrl),
+          speed: Math.min(max, Math.max(min, config.speed)) });
+      } else patch({ model });
     }}/></label>
     <datalist id={`${id}-models`}>{preset?.models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</datalist>
     {!config.connectionId && <>

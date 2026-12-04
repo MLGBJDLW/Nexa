@@ -192,7 +192,7 @@ async fn groq_preserves_documented_speed_field_and_wav_format() {
         ..Default::default()
     };
     synthesize_openai(
-        &reqwest::Client::new(),
+        reqwest::Client::new().post(format!("http://{address}/v1/audio/speech")),
         &config,
         "Hello.",
         "canopylabs/orpheus-v1-english",
@@ -201,5 +201,128 @@ async fn groq_preserves_documented_speed_field_and_wav_format() {
     )
     .await
     .unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn openrouter_speech_preserves_free_ids_and_returns_playable_audio() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for (model, mime, payload) in [
+            ("fish-audio/s3-pro:free", "audio/mpeg", "ID3"),
+            ("canopylabs/orpheus-3b-0.1-ft", "audio/mp3", "ID3"),
+            (
+                "heygen/heygen-voice-1-turbo:free",
+                "audio/pcm",
+                "\x01\0\x02\0",
+            ),
+            (
+                "heygen/heygen-voice-1-turbo:free",
+                "audio/pcm;rate=24000;channels=1",
+                "\x01\0\x02\0",
+            ),
+            ("heygen/heygen-voice-1-turbo:free", "application/json", "{}"),
+        ] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (headers, json) = read_json_request(&mut socket).await;
+            assert!(headers.starts_with("POST /api/v1/audio/speech "));
+            assert!(headers
+                .to_ascii_lowercase()
+                .contains("authorization: bearer test"));
+            assert_eq!(json["model"], model);
+            assert!(json.get("speed").is_none());
+            if model.starts_with("fish-audio/") {
+                assert!(json.get("voice").is_none());
+                assert_eq!(json["response_format"], "mp3");
+            } else if model.starts_with("canopylabs/") {
+                assert_eq!(json["voice"], "zoe");
+                assert_eq!(json["provider"], json!({"only":["together"]}));
+            } else {
+                assert_eq!(json["voice"], "nadine");
+                assert_eq!(json["response_format"], "pcm");
+            }
+            reply(&mut socket, mime, payload).await;
+        }
+    });
+    let mut config = TextToSpeechConfig {
+        provider: "openrouter".into(),
+        api_style: "openai_speech".into(),
+        base_url: Some("https://openrouter.ai/api/v1".into()),
+        api_key: "test".into(),
+        model: "fish-audio/s3-pro:free".into(),
+        voice: String::new(),
+        output_format: "mp3".into(),
+        ..Default::default()
+    };
+    let client = reqwest::Client::new();
+    let request = || client.post(format!("http://{address}/api/v1/audio/speech"));
+    assert!(config.is_configured());
+    let mp3 = synthesize_openai(
+        request(),
+        &config,
+        "Hello",
+        &config.model,
+        &config.voice,
+        1.0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(mp3.bytes, b"ID3");
+    assert_eq!(mp3.media_type, "audio/mpeg");
+    let orpheus = synthesize_openai(
+        request(),
+        &config,
+        "Hello",
+        "canopylabs/orpheus-3b-0.1-ft",
+        "zoe",
+        1.0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(orpheus.media_type, "audio/mpeg");
+    config.model = "heygen/heygen-voice-1-turbo:free".into();
+    assert!(!config.is_configured());
+    config.voice = "nadine".into();
+    assert!(crate::tts_provider_catalog::validate_tts_selection(
+        &config,
+        &config.model,
+        &config.voice,
+        "Hello"
+    )
+    .is_err());
+    config.output_format = "wav".into();
+    for rate in [44_100, 24_000] {
+        let wav = synthesize_openai(
+            request(),
+            &config,
+            "Hello",
+            &config.model,
+            &config.voice,
+            1.0,
+        )
+        .await
+        .unwrap();
+        let mut reader = hound::WavReader::new(std::io::Cursor::new(wav.bytes)).unwrap();
+        assert_eq!(wav.media_type, "audio/wav");
+        assert_eq!(reader.spec().sample_rate, rate);
+        assert_eq!(
+            reader
+                .samples::<i16>()
+                .map(Result::unwrap)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+    }
+    assert!(synthesize_openai(
+        request(),
+        &config,
+        "Hello",
+        &config.model,
+        &config.voice,
+        1.0
+    )
+    .await
+    .is_err());
     server.await.unwrap();
 }

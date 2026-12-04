@@ -177,6 +177,8 @@ impl TextToSpeechConfig {
                     .is_some_and(|value| !value.trim().is_empty())
             } else {
                 !self.voice.trim().is_empty()
+                    || crate::tts_provider_catalog::tts_catalog_model(self, &self.model)
+                        .is_some_and(|model| model.voice_optional)
             }
     }
 }
