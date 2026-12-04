@@ -34,7 +34,7 @@ export function useHoldToDictate(options: {
     const cancelPointer = (event: globalThis.PointerEvent) => { if (event.pointerId === held.current?.id) end(true); };
     const cancel = () => end(true);
     const hidden = () => { if (document.hidden) cancel(); };
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') cancel(); };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented) cancel(); };
     window.addEventListener('pointerup', release, true);
     window.addEventListener('pointercancel', cancelPointer, true);
     window.addEventListener('blur', cancel);

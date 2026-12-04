@@ -1089,8 +1089,15 @@ fn build_request_body_with_config(
             (Some(true), effort) => effort.or(reasoning_profile.default_effort.as_ref()),
             (_, effort) => effort,
         }
-    } else if reasoning_profile.id == "alibaba-qwen3.8-omni-chat-v1"
-        && requested_reasoning_mode == Some(false)
+    } else if reasoning_profile.id == "strata-chat-v1"
+        && matches!(request.reasoning_effort.as_ref(), Some(ReasoningEffort::Native(value)) if value == "on")
+    {
+        // Ling accepts any nonzero effort as its single enabled setting.
+        Some(&ReasoningEffort::High)
+    } else if matches!(
+        reasoning_profile.id.as_str(),
+        "alibaba-qwen3.8-omni-chat-v1" | "strata-chat-v1"
+    ) && requested_reasoning_mode == Some(false)
     {
         // Omni disables thinking through the effort field itself. A saved
         // effort or budget must not re-enable a request explicitly switched off.
@@ -1127,23 +1134,6 @@ fn build_request_body_with_config(
     let openrouter_glm53_contract =
         is_openrouter_glm53_profile(&reasoning_profile.id, &request.model);
     let openrouter_glm = reasoning_profile.id == "openrouter-normalized-reasoning-v1";
-    let openrouter_glm_alias_no_parallel = openrouter_glm
-        && request
-            .model
-            .trim()
-            .eq_ignore_ascii_case("~z-ai/glm-latest")
-        && crate::provider_catalog::find_provider_preset(
-            "openrouter",
-            config.and_then(|cfg| cfg.base_url.as_deref()),
-        )
-        .and_then(|preset| {
-            preset
-                .models
-                .iter()
-                .find(|row| row.id == "~z-ai/glm-latest")
-        })
-        .and_then(|row| row.supported_parameters.as_ref())
-        .is_some_and(|params| !params.iter().any(|field| field == "parallel_tool_calls"));
     let gateway_omits_parallel_tools = matches!(
         reasoning_profile.id.as_str(),
         "vercel-glm54-reasoning-v1"
@@ -1156,15 +1146,15 @@ fn build_request_body_with_config(
             | "tencent-catalog-chat-v1"
             | "ark-plan-catalog-chat-v1"
     ) || (openrouter_glm
-        && request.model.trim().eq_ignore_ascii_case("z-ai/glm-5.4"))
-        || openrouter_glm_alias_no_parallel;
+        && contract.catalog_parallel_tool_calls == Some(false));
     let ling31_contract = reasoning_profile.id == "alibaba-ling31-flash-v1";
     let supports_parallel_tool_calls = !native_glm_contract
         && !openrouter_glm53_contract
         && !gateway_omits_parallel_tools
         && !ling31_contract
         && reasoning_profile.id != "alibaba-moonshot-kimi-k31-pro-v1"
-        && reasoning_profile.id != "alibaba-minimax-m31-flash-v1";
+        && reasoning_profile.id != "alibaba-minimax-m31-flash-v1"
+        && reasoning_profile.id != "minimax-m31-reasoning-v1";
     let reasoning_history_encoding = reasoning_profile.reasoning_history_encoding;
     let needs_completion_tokens = reasoning_profile.use_max_completion_tokens
         && is_reasoning_model(&request.model, Some(&provider_type));
@@ -1196,6 +1186,21 @@ fn build_request_body_with_config(
                 reasoning_history_encoding,
                 raw_tool_args,
             );
+            if reasoning_profile.id == "strata-chat-v1"
+                && compiled
+                    .tool_calls
+                    .as_ref()
+                    .is_some_and(|calls| !calls.is_empty())
+            {
+                let route = super::provider_turn::RouteSnapshot::from_profile_for_request(
+                    reasoning_profile,
+                    request,
+                );
+                wire.reasoning_content = compiled
+                    .provider_turn()
+                    .filter(|turn| turn.is_compatible_with(&route))
+                    .and_then(|turn| turn.replay_payload.reasoning_content());
+            }
             if include_reasoning_content {
                 let route = super::provider_turn::RouteSnapshot::from_profile_for_request(
                     reasoning_profile,
@@ -1338,8 +1343,6 @@ fn build_request_body_with_config(
                 .is_some_and(|tools| !tools.is_empty()))
         .then_some(true),
         parallel_tool_calls: match request.tools.as_ref() {
-            // These exact trusted GLM, Ling, Kimi and hosted MiniMax routes do not support
-            // `parallel_tool_calls` in their current request contract.
             Some(tools)
                 if !tools.is_empty()
                     && request.parallel_tool_calls
@@ -1657,13 +1660,18 @@ fn build_responses_request_with_tools(
         // OpenRouter normalizes reasoning on its Responses endpoint. A token
         // budget and an effort are mutually exclusive; keep an explicit budget
         // when present, then fall back to the selected effort/mode.
-        let profile = resolve_reasoning_profile(
+        let contract = resolve_model_contract(
             ProviderType::OpenRouter,
             None,
             ReasoningApiStyle::OpenAiChatCompletions,
             &request.model,
         );
-        if let Some(reasoning) = gateway_reasoning(request, &profile) {
+        if contract.catalog_parallel_tool_calls == Some(false) {
+            body.as_object_mut()
+                .expect("Responses object")
+                .remove("parallel_tool_calls");
+        }
+        if let Some(reasoning) = gateway_reasoning(request, &contract.reasoning) {
             body["reasoning"] = serde_json::to_value(reasoning)?;
         }
     } else if dialect == super::native_search::NativeSearchDialect::DeepSeekResponses {
@@ -3131,6 +3139,7 @@ fn project_responses_stream_event(
 pub struct OpenAiProvider {
     transport: Arc<HttpTransport>,
     config: ProviderConfig,
+    created_at: std::time::Instant,
     copilot_model: Option<Arc<super::copilot::Model>>,
 }
 
@@ -3155,6 +3164,7 @@ impl OpenAiProvider {
         Ok(Self {
             transport,
             config,
+            created_at: std::time::Instant::now(),
             copilot_model: None,
         })
     }
@@ -3201,6 +3211,51 @@ impl OpenAiProvider {
         } else {
             serialized_json_body(body, "OpenAI request")
         }
+    }
+
+    async fn chat_body(
+        &self,
+        request: &CompletionRequest,
+        stream: bool,
+    ) -> Result<OaiRequest, CoreError> {
+        let mut body = build_request_body_with_config(request, stream, Some(&self.config));
+        if self.catalog_preset_id() == Some("vercel-ai-gateway") {
+            body.reasoning = self
+                .vercel_reasoning(request, body.reasoning.take())
+                .await?;
+            return Ok(body);
+        }
+        if let Some(effort) = &request.reasoning_effort {
+            let gateway_off = effort == &ReasoningEffort::None
+                && self.config.provider_type == ProviderType::OpenRouter
+                && super::provider_boundary::is_openrouter_public_endpoint(
+                    self.config.provider_type,
+                    self.config.base_url.as_deref(),
+                )
+                && self
+                    .config
+                    .provider_type
+                    .accepts_explicit_off(&request.model);
+            if self.uses_custom_efforts()
+                || self.config.provider_type == ProviderType::Strata
+                || gateway_off
+            {
+                let value = self
+                    .declared_effort(&request.model, &effort.to_string())
+                    .await
+                    .ok_or_else(|| effort.unavailable(&request.model))?;
+                if gateway_off {
+                    body.reasoning = Some(OaiReasoning {
+                        effort: Some(value),
+                        enabled: None,
+                        max_tokens: None,
+                    });
+                } else {
+                    body.reasoning_effort = Some(value);
+                }
+            }
+        }
+        Ok(body)
     }
 
     fn base_url(&self) -> &str {
@@ -3649,18 +3704,11 @@ impl LlmProvider for OpenAiProvider {
         &self,
         verified_model: Option<&str>,
     ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
-        if self.config.provider_type == ProviderType::Strata {
-            // A local server can switch its loaded model, vision reader or context in place.
-            let models = self.discover_model_entries().await.ok();
-            return Ok(Some(model_discovery::snapshot_from_models(
-                self,
-                models.as_deref(),
-                None,
-                verified_model,
-            )));
-        }
-        if self.uses_native_openai_catalog()
+        if self.config.provider_type == ProviderType::Strata
+            || self.uses_native_openai_catalog()
             || self.uses_live_capability_catalog()
+            || self.uses_gateway_picker_catalog()
+            || self.uses_custom_efforts()
             || self.alibaba_catalog_url().is_some()
         {
             return Ok(Some(self.cached_catalog_snapshot(verified_model).await));
@@ -3768,7 +3816,7 @@ impl LlmProvider for OpenAiProvider {
             request
         };
         let url = format!("{}/chat/completions", self.base_url());
-        let body = build_request_body_with_config(request, false, Some(&self.config));
+        let body = self.chat_body(request, false).await?;
         let body_bytes = self.wire_body(&body, request)?;
 
         let response = with_request_timeout(
@@ -4059,7 +4107,7 @@ impl LlmProvider for OpenAiProvider {
         }
 
         let url = format!("{}/chat/completions", self.base_url());
-        let body = build_request_body_with_config(request, true, Some(&self.config));
+        let body = self.chat_body(request, true).await?;
         let body_bytes = self.wire_body(&body, request)?;
 
         info!("OpenAI stream request to {url}, model={}", request.model);
@@ -4256,7 +4304,7 @@ mod tests {
         for (model, mandatory) in [
             ("anthropic/claude-haiku-5.5", false),
             ("inclusionai/ling-3.1-flash", false),
-            ("upstage/solar-mini4", false),
+            ("upstage/solar-mini-4-5", false),
             ("z-ai/glm-5.3", true),
             ("openai/gpt-6.1-terra", false),
             ("openai/gpt-6.1-terra-pro", true),
@@ -4303,7 +4351,7 @@ mod tests {
                 }
             }
         }
-        let mut request = endpoint_reasoning_request("upstage/solar-mini4");
+        let mut request = endpoint_reasoning_request("upstage/solar-mini-4-5");
         request.provider_type = Some(ProviderType::OpenRouter);
         let default = serde_json::to_value(build_request_body_with_config(
             &request,
@@ -5166,7 +5214,7 @@ mod tests {
     }
 
     #[test]
-    fn minimax31_preserves_tool_reasoning_and_m3_can_disable_adaptive_thinking() {
+    fn minimax_interleaved_models_preserve_tool_reasoning_and_m3_can_disable_thinking() {
         let config = endpoint_config(ProviderType::OpenAi, "https://api.minimax.io/v1");
         let provider = OpenAiProvider::new(config.clone()).unwrap();
         let mut request = endpoint_reasoning_request("MiniMax-M3.1-Flash");
@@ -5210,15 +5258,22 @@ mod tests {
             ReplayHistoryProjection::Caller(ReasoningReplayPolicy::RequiredOnToolCall)
         ));
 
-        request.model = "MiniMax-M3.1-Flash-Preview".into();
-        let preview = serde_json::to_value(build_request_body_with_config(
-            &request,
-            true,
-            Some(&config),
-        ))
-        .unwrap();
-        assert_eq!(preview["reasoning_effort"], body["reasoning_effort"]);
-        assert_eq!(preview["messages"], body["messages"]);
+        for model in ["MiniMax-M3.1-Flash-Preview", "MiniMax-M4"] {
+            request.model = model.into();
+            let next = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&config),
+            ))
+            .unwrap();
+            assert_eq!(
+                next["reasoning_effort"], body["reasoning_effort"],
+                "{model}"
+            );
+            assert_eq!(next["messages"], body["messages"], "{model}");
+            assert_eq!(next["max_completion_tokens"], 65536, "{model}");
+            assert!(next.get("thinking").is_none(), "{model}");
+        }
 
         request.model = "MiniMax-M3".into();
         let body = serde_json::to_value(build_request_body_with_config(
@@ -5230,6 +5285,27 @@ mod tests {
         assert_eq!(body["thinking"]["type"], "disabled");
         assert!(body.get("reasoning_effort").is_none());
         assert!(body["messages"][0].get("reasoning_content").is_none());
+
+        let gateway = endpoint_config(ProviderType::OpenAi, "https://ai-gateway.vercel.sh/v1");
+        request.model = "minimax/minimax-m4".into();
+        request.thinking_budget = None;
+        for (effort, wire_effort) in [(Some(ReasoningEffort::High), Some("high")), (None, None)] {
+            request.reasoning_effort = effort;
+            let body = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&gateway),
+            ))
+            .unwrap();
+            assert_eq!(body["reasoning"]["enabled"], true);
+            assert_eq!(body["reasoning"]["effort"].as_str(), wire_effort);
+            assert!(body.get("reasoning_effort").is_none());
+            assert_eq!(
+                body["messages"][0]["reasoning"],
+                "Need the file contents first"
+            );
+            assert!(body["messages"][0].get("reasoning_content").is_none());
+        }
     }
 
     #[test]

@@ -151,6 +151,9 @@ pub enum ReasoningEffort {
     Max,
     XHigh,
     Ultra,
+    /// An exact setting published by a model's local or compatible runtime.
+    #[serde(untagged)]
+    Native(String),
 }
 
 impl std::fmt::Display for ReasoningEffort {
@@ -164,6 +167,7 @@ impl std::fmt::Display for ReasoningEffort {
             Self::Max => write!(f, "max"),
             Self::XHigh => write!(f, "xhigh"),
             Self::Ultra => write!(f, "ultra"),
+            Self::Native(value) => f.write_str(value),
         }
     }
 }
@@ -175,6 +179,7 @@ impl ReasoningEffort {
             Self::Minimal | Self::Low => Self::Low,
             Self::Medium | Self::High | Self::XHigh => Self::High,
             Self::Max | Self::Ultra => Self::Max,
+            Self::Native(_) => Self::High,
         }
     }
 
@@ -190,6 +195,30 @@ impl ReasoningEffort {
             "ultra" => Some(Self::Ultra),
             _ => None,
         }
+    }
+
+    pub fn from_provider_wire(
+        provider: ProviderType,
+        base_url: Option<&str>,
+        value: &str,
+    ) -> Option<Self> {
+        let known = Self::from_wire(value);
+        if provider.accepts_native_efforts() || provider.is_vercel_gateway(base_url) {
+            if value.is_empty() || value.len() > 512 || value.chars().any(char::is_control) {
+                return None;
+            }
+            if !known
+                .as_ref()
+                .is_some_and(|effort| effort.to_string() == value)
+            {
+                return Some(Self::Native(value.to_owned()));
+            }
+        }
+        known
+    }
+
+    pub(super) fn unavailable(&self, model: &str) -> CoreError {
+        CoreError::InvalidInput(format!("The current model catalog does not advertise thinking level '{self}' for '{model}'. Refresh the model list or choose Default."))
     }
 }
 
@@ -865,6 +894,23 @@ pub enum ProviderType {
 }
 
 impl ProviderType {
+    pub(crate) fn is_vercel_gateway(self, base_url: Option<&str>) -> bool {
+        matches!(self, Self::OpenAi | Self::Custom)
+            && base_url.is_some()
+            && provider_boundary::endpoint_id(self, base_url) == "vercel-ai-gateway"
+    }
+    pub fn accepts_native_efforts(self) -> bool {
+        matches!(self, Self::Strata | Self::Ollama | Self::Custom)
+    }
+
+    pub(crate) fn accepts_explicit_off(self, model: &str) -> bool {
+        self.accepts_native_efforts()
+            || (self == Self::OpenRouter
+                && crate::provider_catalog::model_capabilities_from_catalog(self, model)
+                    .and_then(|cap| cap.reasoning)
+                    .is_none_or(|reasoning| reasoning.mode.as_deref() != Some("always")))
+    }
+
     pub fn is_local_runtime(self) -> bool {
         matches!(self, Self::Ollama | Self::LmStudio | Self::Strata)
     }

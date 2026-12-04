@@ -13,7 +13,7 @@ import {
   featureCredential,
   providerCredentialScope,
 } from '../../lib/providerCredentials';
-import { defaultTtsItem, findTtsProviderPreset, TTS_PROVIDER_PRESETS, ttsSpeedRange, ttsVoiceForModel, ttsVoiceSupportsModel } from '../../lib/ttsProviderPresets';
+import { defaultTtsItem, findTtsProviderPreset, TTS_PROVIDER_PRESETS, ttsOutputFormatForModel, ttsOutputFormats, ttsSpeedRange, ttsVoiceForModel, ttsVoiceSupportsModel } from '../../lib/ttsProviderPresets';
 import {
   bindTtsVoiceCatalogCredential,
   isTtsVoiceCatalogStale,
@@ -158,7 +158,7 @@ export function TextToSpeechSettingsPanel({
     const preservesCredential = providerCredentialScope(config.provider, config.baseUrl) ===
       providerCredentialScope(preset.provider, preset.baseUrl);
     const model = defaultTtsItem(preset.models)?.id ?? '';
-    const [min, max] = ttsSpeedRange(preset);
+    const [min, max] = ttsSpeedRange(preset, preset.baseUrl, model);
     update({
       provider: preset.provider,
       apiStyle: preset.apiStyle,
@@ -167,7 +167,7 @@ export function TextToSpeechSettingsPanel({
       voice: ttsVoiceForModel(preset, model),
       speed: Math.min(max, Math.max(min, config.speed)),
       apiKey: preservesCredential ? config.apiKey : '',
-      outputFormat: preset.outputFormats[0] ?? 'mp3',
+      outputFormat: ttsOutputFormatForModel(preset, model),
       executablePath: preset.local ? (config.executablePath || 'sherpa-onnx-offline-tts') : config.executablePath,
     });
   };
@@ -341,7 +341,11 @@ export function TextToSpeechSettingsPanel({
                 value={config.model}
                 onValueChange={(model) => {
                   const [minimum, maximum] = ttsSpeedRange(activePreset, config.baseUrl, model);
-                  update({ model, voice: ttsVoiceForModel(activePreset, model, config.voice, config.baseUrl), speed: Math.min(maximum, Math.max(minimum, config.speed)) });
+                  update({
+                    model, voice: ttsVoiceForModel(activePreset, model, config.voice, config.baseUrl),
+                    outputFormat: ttsOutputFormatForModel(activePreset, model, config.outputFormat, config.baseUrl),
+                    speed: Math.min(maximum, Math.max(minimum, config.speed)),
+                  });
                 }}
                 models={activePreset.models.flatMap((model) => model.descriptor ? [{ ...model, descriptor: model.descriptor }] : [])}
                 surface="text_to_speech"
@@ -390,7 +394,9 @@ export function TextToSpeechSettingsPanel({
                   >
                     <span className="min-w-0">
                       <span className="block truncate font-medium">{voice.name}</span>
-                      <span className="block truncate text-[10px] text-text-tertiary">{voice.id}{voice.languages?.length ? ` · ${voice.languages.join(', ')}` : ''}</span>
+                      {(voice.name !== voice.id || Boolean(voice.languages?.length)) && (
+                        <span className="block truncate text-[10px] text-text-tertiary">{[voice.name !== voice.id ? voice.id : '', voice.languages?.join(', ')].filter(Boolean).join(' · ')}</span>
+                      )}
                     </span>
                     {'source' in voice && voice.source === 'discovered' && (
                       <span className="shrink-0 rounded-full bg-success/10 px-1.5 py-0.5 text-[10px] text-success">{t('settings.ttsVoiceDiscovered')}</span>
@@ -423,7 +429,7 @@ export function TextToSpeechSettingsPanel({
                   onChange={(event) => update({ outputFormat: event.target.value })}
                   className="h-10 w-full cursor-pointer rounded-md border border-border bg-surface-1 px-3.5 text-sm text-text-primary focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/30"
                 >
-                  {activePreset.outputFormats.map((format) => (
+                  {ttsOutputFormats(activePreset, config.model, config.baseUrl).map((format) => (
                     <option key={format} value={format}>{format.toUpperCase()}</option>
                   ))}
                 </NexaSelect>

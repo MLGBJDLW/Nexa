@@ -846,14 +846,31 @@ impl AgentExecutor {
         tools: ToolRegistry,
         mut config: AgentConfig,
     ) -> Self {
-        // Agent thinking is always requested; provider adapters still decide
-        // which wire fields the selected model actually supports.
-        config.reasoning_enabled = Some(true);
+        // Request thinking by default. A discovered local or compatible model
+        // can explicitly select its native off setting.
+        let explicit_off = config.reasoning_effort == Some(ReasoningEffort::None)
+            && config.provider_type.is_some_and(|route| {
+                let model = config
+                    .model
+                    .as_deref()
+                    .or_else(|| provider.default_model().ok())
+                    .unwrap_or_default();
+                route.accepts_explicit_off(model)
+                    || (route == ProviderType::OpenAi
+                        && provider
+                            .route_snapshot(&CompletionRequest {
+                                model: model.into(),
+                                ..Default::default()
+                            })
+                            .provider_endpoint_id
+                            == "vercel-ai-gateway")
+            });
+        config.reasoning_enabled = Some(!explicit_off);
         if config.context_management_mode == crate::context_history::ContextManagementMode::Seamless
         {
             config.auto_compact_percent = Some(config.auto_compact_percent.unwrap_or(80).min(80));
         }
-        if config.reasoning_effort == Some(ReasoningEffort::None) {
+        if !explicit_off && config.reasoning_effort == Some(ReasoningEffort::None) {
             config.reasoning_effort = None;
         }
         if config.thinking_budget == Some(0) {

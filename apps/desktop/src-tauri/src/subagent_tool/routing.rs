@@ -85,10 +85,13 @@ pub(super) fn resolve_subagent_route(
         config.thinking_budget = selected
             .thinking_budget
             .and_then(|value| u32::try_from(value).ok());
-        config.reasoning_effort = selected
-            .reasoning_effort
-            .as_deref()
-            .and_then(ReasoningEffort::from_wire);
+        config.reasoning_effort = selected.reasoning_effort.as_deref().and_then(|value| {
+            ReasoningEffort::from_provider_wire(
+                provider_config.provider_type,
+                provider_config.base_url.as_deref(),
+                value,
+            )
+        });
         config.summarization_model = selected.summarization_model;
         // Auxiliary models are usable only on their own configured route.
         config.summarization_provider_type = selected

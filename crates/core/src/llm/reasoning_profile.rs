@@ -259,6 +259,9 @@ impl ReasoningProfile {
 
     pub(crate) fn wire_effort(&self, effort: Option<&ReasoningEffort>) -> Option<String> {
         let effort = effort?;
+        if matches!(effort, ReasoningEffort::Native(_)) {
+            return None;
+        }
         let normalized = match self.effort_mapping {
             ReasoningEffortMapping::Qwen38Chat => match effort {
                 ReasoningEffort::Minimal | ReasoningEffort::Low => ReasoningEffort::Low,
@@ -271,8 +274,10 @@ impl ReasoningProfile {
                 // Omni uses this value to disable thinking; Max/Flash use
                 // enable_thinking and do not accept it in this profile.
                 ReasoningEffort::None => ReasoningEffort::None,
+                ReasoningEffort::Native(_) => return None,
             },
             ReasoningEffortMapping::Qwen4Max => match effort {
+                ReasoningEffort::Native(_) => return None,
                 ReasoningEffort::None => ReasoningEffort::None,
                 ReasoningEffort::Minimal | ReasoningEffort::Low => ReasoningEffort::Low,
                 ReasoningEffort::Medium | ReasoningEffort::High => ReasoningEffort::High,
@@ -398,6 +403,16 @@ fn reasoning_effort_policy(
     let mandatory = reasoning.mode.as_deref() == Some("always");
     (accepted, default, mandatory)
 }
+
+const GATEWAY_EFFORTS: &[ReasoningEffort] = &[
+    ReasoningEffort::None,
+    ReasoningEffort::Minimal,
+    ReasoningEffort::Low,
+    ReasoningEffort::Medium,
+    ReasoningEffort::High,
+    ReasoningEffort::Max,
+    ReasoningEffort::XHigh,
+];
 
 fn hosted_catalog_profile(
     key: &ReasoningProfileKey,
@@ -619,6 +634,30 @@ pub fn resolve_reasoning_profile(
     if api_style != ReasoningApiStyle::OpenAiChatCompletions {
         return ReasoningProfile::unsupported(key);
     }
+    if provider == ProviderType::Strata {
+        // /health identifies the model's distinct choices in the picker. All
+        // templates accept the same Chat Completions parameter, also for aliases.
+        return profile(
+            key,
+            "strata-chat-v1",
+            ThinkingModeControl::ProviderDefault,
+            ReasoningEffortField::TopLevel,
+            ReasoningEffortMapping::Exact,
+            (
+                &[
+                    ReasoningEffort::None,
+                    ReasoningEffort::Minimal,
+                    ReasoningEffort::Low,
+                    ReasoningEffort::Medium,
+                    ReasoningEffort::High,
+                    ReasoningEffort::XHigh,
+                    ReasoningEffort::Max,
+                ],
+                None,
+            ),
+            ReasoningBudgetField::ThinkingBudget,
+        );
+    }
 
     let model = model.trim().to_ascii_lowercase();
     if matches!(provider, ProviderType::OpenAi | ProviderType::Custom) {
@@ -685,24 +724,39 @@ pub fn resolve_reasoning_profile(
     }
     if matches!(provider, ProviderType::OpenAi | ProviderType::Custom)
         && key.endpoint_id == "vercel-ai-gateway"
-        && model == "zai/glm-5.4"
     {
+        let preset = find_endpoint_model_preset("open_ai", base_url, &model);
+        let reasoning = preset.and_then(|entry| entry.capabilities.as_ref()?.reasoning.as_ref());
+        if preset.is_some_and(|entry| {
+            entry.status == Some(ModelLifecycleStatus::Removed) || reasoning.is_none()
+        }) {
+            return ReasoningProfile::unsupported(key);
+        }
+        let (levels, default, mandatory) = reasoning
+            .map(reasoning_effort_policy)
+            .unwrap_or_else(|| (GATEWAY_EFFORTS.to_vec(), None, false));
+        // Saved Vercel tool turns also use this wire profile ID.
         let mut value = profile(
             key,
             "vercel-glm54-reasoning-v1",
-            ThinkingModeControl::AlwaysOn,
+            if mandatory {
+                ThinkingModeControl::AlwaysOn
+            } else {
+                ThinkingModeControl::ProviderDefault
+            },
             ReasoningEffortField::NestedReasoning,
             ReasoningEffortMapping::Exact,
-            (
-                &[
-                    ReasoningEffort::Low,
-                    ReasoningEffort::High,
-                    ReasoningEffort::Max,
-                ],
-                Some(ReasoningEffort::Max),
-            ),
+            (&levels, default),
             ReasoningBudgetField::None,
         );
+        value.default_enabled = reasoning.and_then(|caps| caps.default_enabled);
+        // Account-discovered models use the controls selected from the gateway's listing.
+        if reasoning.is_none() {
+            value.budget_field = ReasoningBudgetField::NestedReasoning;
+            value.effort_budget_exclusive = true;
+            value.confidence = CapabilityConfidence::CuratedCompatibility;
+            value.replay_policy = ReasoningReplayPolicy::Unknown;
+        }
         value.preserve_reasoning_history = true;
         return value;
     }
@@ -872,7 +926,7 @@ pub fn resolve_reasoning_profile(
     if is_minimax_public_endpoint(provider, base_url) && model.starts_with("minimax-m") {
         if matches!(
             model.as_str(),
-            "minimax-m3.1-flash" | "minimax-m3.1-flash-preview"
+            "minimax-m4" | "minimax-m3.1-flash" | "minimax-m3.1-flash-preview"
         ) {
             let mut value = profile(
                 key,
@@ -895,8 +949,7 @@ pub fn resolve_reasoning_profile(
             value.preserve_reasoning_history = true;
             value.replay_policy = ReasoningReplayPolicy::RequiredOnToolCall;
             value.use_max_completion_tokens = true;
-            // M3.1 always returns a separate reasoning_content field. Unlike
-            // M3/M2, reconstructing <think> tags loses its tool-loop contract.
+            // The API requires the separate reasoning_content field on tool turns.
             return value;
         }
         let mut value = profile(
@@ -1189,20 +1242,11 @@ pub fn resolve_reasoning_profile(
             value.confidence = CapabilityConfidence::CuratedCompatibility;
             return value;
         }
-        let gateway_efforts = vec![
-            ReasoningEffort::None,
-            ReasoningEffort::Minimal,
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-            ReasoningEffort::Max,
-            ReasoningEffort::XHigh,
-        ];
         let (catalog_efforts, catalog_default, mandatory) =
             catalog_reasoning_effort_policy(provider, &model)
                 .unwrap_or_else(|| (Vec::new(), None, false));
         let accepted_efforts = if catalog_efforts.is_empty() && wire_parameters.is_none() {
-            gateway_efforts.as_slice()
+            GATEWAY_EFFORTS
         } else {
             catalog_efforts.as_slice()
         };
@@ -1259,7 +1303,7 @@ pub fn resolve_reasoning_profile(
                 | "perceptron/perceptron-mk1.5"
                 | "aion-labs/aion-3.5"
                 | "aion-labs/aion-3.5-mini"
-                | "upstage/solar-mini4"
+                | "upstage/solar-mini-4-5"
         ) {
             value.preserve_reasoning_history = true;
             value.budget_field = ReasoningBudgetField::None;

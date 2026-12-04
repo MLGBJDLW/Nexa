@@ -69,3 +69,33 @@ test('ACP profiles keep independent catalogs and invalidate only the edited laun
   assert.equal(requests.length, 2);
   assert.equal(cache.getSubscriptionCatalogs()[b].models[0].id, 'project-b');
 });
+
+test('late ACP catalogs and failures preserve the active model controls and retry only the failed probe', async () => {
+  const requests = new Map();
+  const cache = harness((_command, { model }) => new Promise((resolve, reject) => requests.set(model, { resolve, reject })));
+  const load = (model, force = false) => cache.loadSubscriptionModels('github_copilot_acp', force, 'work', model);
+  const snapshot = () => cache.getSubscriptionCatalogs()[cache.runtimeCatalogKey('github_copilot_acp', 'work')];
+  const list = () => [{ id: 'first', name: 'First', reasoningEfforts: [] }, { id: 'second', name: 'Second', reasoningEfforts: [] }];
+  const initial = load(undefined);
+  const stale = load('first');
+  const selected = load('second');
+  assert.equal(load('second'), selected);
+  const observed = list();
+  observed[1].reasoningEfforts = ['low', 'max'];
+  requests.get('second').resolve(observed);
+  await selected;
+  requests.get(undefined).resolve(list());
+  await initial;
+  requests.get('first').reject(new Error('model unavailable'));
+  await assert.rejects(stale, /model unavailable/);
+  assert.deepEqual(snapshot().models[1].reasoningEfforts, ['low', 'max']);
+  assert.equal(snapshot().error, null);
+  await assert.rejects(load('first'), /model unavailable/);
+  assert.match(snapshot().error, /model unavailable/);
+  await load('second');
+  assert.equal(snapshot().error, null);
+  const retry = load('first', true);
+  requests.get('first').resolve(list());
+  await retry;
+  assert.deepEqual((await load('second'))[1].reasoningEfforts, ['low', 'max']);
+});

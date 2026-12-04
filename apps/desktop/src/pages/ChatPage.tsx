@@ -1010,6 +1010,7 @@ export function ChatPage() {
   const [terminalDockRendered, setTerminalDockRendered] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [fleetHost, setFleetHost] = useState<HTMLDivElement | null>(null);
+  const [workspacePane, setWorkspacePane] = useState<{ owner: string | null; view: 'orchestration' | 'worktree' } | null>(null);
   const [fleetConversation, setFleetConversation] = useState<string | null>(null);
   const [subagentView, setSubagentView] = useState<{ conversationId: string; task: SubtaskRunArtifact } | null>(null);
   const subagentDrafts = useRef(new Map<string, string>());
@@ -1022,13 +1023,18 @@ export function ChatPage() {
   }, [chat.activeId]);
   const [browserStatus, setBrowserStatus] = useState<BrowserDockStatus>({ tabCount: 0, state: 'empty' });
   const [advancedControlsOpened, setAdvancedControlsOpened] = useState(false);
+  useEffect(() => { setWorkspacePane(null); }, [chat.activeId, initialProjectId]);
+  const openWorkspacePane = useCallback((view: 'orchestration' | 'worktree' | null) => {
+    setFleetConversation(null); setSubagentView(null); setBrowserOpen(false);
+    setWorkspacePane(view ? { owner: chat.activeId, view } : null);
+  }, [chat.activeId]);
   const handleFleetOpenChange = useCallback((open: boolean) => {
-    if (open) { setSubagentView(null); setBrowserOpen(false); }
+    if (open) { setWorkspacePane(null); setSubagentView(null); setBrowserOpen(false); }
     setFleetConversation(open ? chat.activeId : null);
   }, [chat.activeId]);
-  const handleToggleBrowser = useCallback(() => { setFleetConversation(null); setSubagentView(null); setBrowserOpen((value) => !value); }, []);
+  const handleToggleBrowser = useCallback(() => { setWorkspacePane(null); setFleetConversation(null); setSubagentView(null); setBrowserOpen((value) => !value); }, []);
   const handleBrowserOpenChange = useCallback((open: boolean) => {
-    if (open) { setFleetConversation(null); setSubagentView(null); }
+    if (open) { setWorkspacePane(null); setFleetConversation(null); setSubagentView(null); }
     setBrowserOpen(open);
   }, []);
   useAppCommand({ id: 'chat.browser', label: 'shortcuts.toggleBrowser', keywords: 'browser workspace 浏览器', enabled: !!chat.agentConfig && !chat.loadingConfig, run: handleToggleBrowser });
@@ -2089,7 +2095,7 @@ export function ChatPage() {
             </div>
             <TaskBoard
               fleet={{ host: fleetHost, open: !!chat.activeId && fleetConversation === chat.activeId, setOpen: handleFleetOpenChange,
-                projectId: chat.activeConversation?.projectId, conversations: chat.conversations, running: chat.runningConversationIds, onBrowser: handleToggleBrowser, readOnly: isArchivedConversation }}
+                otherDockOpen: !!workspacePane || browserOpen || !!subagentView, projectId: chat.activeConversation?.projectId, conversations: chat.conversations, running: chat.runningConversationIds, onBrowser: handleToggleBrowser, readOnly: isArchivedConversation }}
               schedules={schedules.byConversation.get(chat.activeId ?? '')}
               onSchedulesRefresh={schedules.refresh}
               conversationId={chat.activeId}
@@ -2100,7 +2106,7 @@ export function ChatPage() {
               taskRun={chat.taskRun}
               taskEvents={chat.taskEvents}
               goal={activeGoalContext}
-              onOpenSubagent={task => { if (chat.activeId) { setFleetConversation(null); setBrowserOpen(false); setSubagentView({ conversationId: chat.activeId, task }); } }}
+              onOpenSubagent={task => { if (chat.activeId) { setWorkspacePane(null); setFleetConversation(null); setBrowserOpen(false); setSubagentView({ conversationId: chat.activeId, task }); } }}
               subagentStatuses={subagentStatuses.conversationId === chat.activeId ? Object.fromEntries(Object.entries(subagentStatuses.statuses).filter(([id, status]) =>
                 !['running', 'queued', 'cancelling'].includes(status) || (subagentView?.conversationId === chat.activeId && id === (subagentView.task.rowId || subagentView.task.lifecycleId || subagentView.task.id)))) : undefined}
             />
@@ -2216,6 +2222,8 @@ export function ChatPage() {
                 onFinish={conversationId => { void chat.reloadMessages({ conversationId }); }}
                 disabled={chat.loadingConfig || chat.loadingMsgs || !chat.agentConfig} onActiveChange={setDuplexActive}>
               <ChatInput
+              workspaceHost={fleetHost} workspacePane={workspacePane && workspacePane.owner === chat.activeId ? workspacePane.view : null}
+              onWorkspacePane={openWorkspacePane} onOpenFleet={chat.activeId ? () => handleFleetOpenChange(true) : undefined}
               duplexAvailable
               duplexActive={duplexActive}
               voiceSendRef={voiceSendRef}

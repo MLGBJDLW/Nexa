@@ -19,7 +19,7 @@ pub async fn get_model_context_policy_cmd(
         .map_err(|error| error.to_string())?;
     if provider == "github_copilot" {
         let models =
-            super::subscription_accounts::list_subscription_models_cmd(state, provider, None)
+            super::subscription_accounts::list_subscription_models_cmd(state, provider, None, None)
                 .await?;
         snapshot.context_tiers = models
             .into_iter()

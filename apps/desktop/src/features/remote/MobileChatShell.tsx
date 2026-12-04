@@ -110,5 +110,6 @@ export interface MobileChatPresentation {
   drawerFooter: ReactNode;
   caption: string;
   onConfigure: () => void;
+  onConfigureDuplex?: () => void;
   onFiles: () => void;
 }

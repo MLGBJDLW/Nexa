@@ -219,8 +219,8 @@ existing process. Model/account discovery remains the agent runtime's authority.
 The archived Python Kimi CLI is excluded; select the separately published Kimi
 Code adapter to migrate. Existing profiles are not silently redirected. Kiro's
 official registry currently provides macOS and Linux distributions, so native
-Windows installation is not advertised. OpenCode and OpenCode V2 retain their
-upstream registry identities and share the same ACP host implementation.
+Windows installation is not advertised. Choose OpenCode for new profiles.
+Saved OpenCode V2 profiles keep their original registry identity and launcher.
 Common CLI entrypoints include:
 
 | Agent | Command | Preparation |
@@ -248,6 +248,10 @@ Nexa supplies the pinned package invocation. A previously displayed complete
 runner prefix for the same package, including its older version, is normalized
 to the current reviewed pin without duplication. Explicit executable
 overrides retain their complete process argument contract.
+Claude's publisher also provides Windows x64 and ARM64 archives. A directory
+refresh for the same release keeps their published SHA-256 checksums.
+[Claude ACP release assets](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.114.0)
+
 Archive installation preserves companion executables and publishes only a
 complete extracted directory.
 Cached installations are checked against a host-created receipt covering every

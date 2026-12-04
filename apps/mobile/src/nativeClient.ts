@@ -26,7 +26,7 @@ export class NativeClient implements RemoteChatClient {
   get conversationManagementAvailable() { return this.paired.manifest.capabilities?.includes("chat-management-v1") ?? false; }
   readonly nativeSpeech = phoneSpeech;
   readonly voiceAvailable = false;
-  readonly models = cachedModelChoices(id => this.rpc<ModelChoices>('models.list', { connectionId: id }));
+  readonly models = cachedModelChoices((connectionId, probe) => this.rpc<ModelChoices>('models.list', { connectionId, ...probe }));
   state: RemoteConnection = { phase: 'connecting', endpoint: null };
   private listeners = new Set<(event: RemoteEnvelope) => void>();
   private connections = new Set<(state: RemoteConnection) => void>();
@@ -60,7 +60,7 @@ export class NativeClient implements RemoteChatClient {
   }
   rpc<T>(method: string, params?: unknown): Promise<T> {
     if (this.closed) return Promise.reject(new Error('This connection is closed.'));
-    return invoke('mobile_remote', { hostId: this.paired.id, action: 'rpc', method, params });
+    return invoke('mobile_remote', { hostId: this.paired.id, connectionId: this.connectionId, action: 'rpc', method, params });
   }
   audio(sessionId: string, data: string): Promise<void> {
     if (this.closed || this.state.phase !== 'connected') return Promise.resolve();

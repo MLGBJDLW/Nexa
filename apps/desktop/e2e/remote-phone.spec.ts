@@ -1,4 +1,5 @@
 import { expectDraft } from './draft-editor';
+import { roseWaterTheme, waterColor } from './duplex-water';
 import { draftFileBytes } from './draft-attachment-files';
 import { selectControl } from './select-control';
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
@@ -48,6 +49,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
   let voiceText = '';
   let voiceSequence = 0;
   let historyEnabled = false;
+  let modelScopedOptions = false;
   let holdLaunch = false;
   const historyReplies: Array<() => void> = [];
   const textReplies: Array<() => void> = [];
@@ -195,16 +197,17 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
         case 'voice.cancel': actions.push({method, params}); break;
         case 'connection.preferences': value = preferences; break;
         case "models.list":
-          value = { connectionId: params.connectionId, discoverySucceeded: true, error: null, models: [
+          if (modelScopedOptions) actions.push({method, params});
+          value = { connectionId: params.connectionId, discoverySucceeded: true, error: null, modelScopedOptions, models: [
             { id: 'qwen-vl', name: 'Qwen VL', vision: true, reasoning: null },
             { id: 'qwen-plus', name: 'Qwen Plus', vision: true, reasoning: { mode:'optional', effortLevels:['low', 'high'] } },
-            { id: 'priority-chat', name: 'Priority chat', serviceTiers: ['fast'], vision: true, reasoning: { mode:'optional', effortLevels:['low', 'high'] } },
+            { id: 'priority-chat', name: 'Priority chat', serviceTiers: ['fast'], vision: true, reasoning: !modelScopedOptions || params.model === 'priority-chat' ? { mode:'optional', effortLevels:['low', 'high'] } : null },
           ] };
           break;
         case "connections.list":
           if (deferConnections) await new Promise<void>(resolve => connectionReplies.push(resolve));
           value = [
-            { id: "qwen", name: "Qwen", model: "qwen-vl", isDefault: true },
+            { id: "qwen", name: "Qwen", model: "qwen-vl", isDefault: true, externalAgent: modelScopedOptions },
           ];
           break;
         case "chat.list":
@@ -488,6 +491,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       else duplexPreference = defaults === 'removed' ? { ...desktopVoice, connectionId: 'removed-connection' } : desktopVoice;
     },
     setVoiceAccountsAvailable: (available: boolean) => { voiceAccountsAvailable = available; },
+    scopeModelOptions: () => { modelScopedOptions = true; },
     selectSessionDelegationModel: (model: string, handler?: 'host' | 'client', protocol = 'openAiRealtime') => {
       desktopVoice.protocol = protocol;
       desktopVoice.model = model;
@@ -1118,10 +1122,40 @@ test('phone follows desktop theme and language with persistent independent overr
   await expect(page.locator('html')).toHaveAttribute('lang','en');
 });
 
+test('paired phone cancels a pending ACP model request when its route disconnects', async ({page}) => {
+  const app = await fixture(page);
+  app.scopeModelOptions();
+  await page.goto('/phone.html#pair=123456&server=desktop-1');
+  await selectControl(page.getByLabel('Conversation', {exact:true}), 'chat-1');
+  await page.evaluate(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (typeof init?.body === 'string' && init.signal) {
+        const { method, params } = JSON.parse(init.body);
+        if (method === 'models.list' && params.model === 'priority-chat' && params.externalAgent) {
+          const signal = init.signal;
+          window.fetch = fetch;
+          document.body.dataset.modelProbe = 'pending';
+          return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => {
+            document.body.dataset.modelProbe = 'cancelled';
+            reject(signal.reason);
+          }, { once:true }));
+        }
+      }
+      return fetch(input, init);
+    };
+  });
+  await selectControl(page.getByLabel('Model connection', {exact:true}), 'priority-chat');
+  await expect(page.locator('body')).toHaveAttribute('data-model-probe', 'pending');
+  app.disconnect();
+  await expect(page.locator('body')).toHaveAttribute('data-model-probe', 'cancelled');
+});
+
 test("remote Chat and Live choose provider models independently of saved desktop defaults", async ({ page, context }) => {
   await context.grantPermissions(["microphone"]);
   const app = await fixture(page);
   app.history();
+  app.scopeModelOptions();
   await page.goto('/phone.html#pair=123456&server=desktop-1');
   const chats = page.getByLabel('Conversation', { exact:true });
   await selectControl(chats, 'chat-1');
@@ -1132,6 +1166,7 @@ test("remote Chat and Live choose provider models independently of saved desktop
   await expect(page.locator('.nexa-intensity')).toHaveAttribute('data-service-tier', 'fast');
   await page.getByRole('button', { name: 'List', exact: true }).click();
   await selectControl(page.getByLabel('Model connection · Reasoning Effort', { exact:true }), 'high');
+  expect(app.counts().actions.some(({method,params}) => method === 'models.list' && params.model === 'priority-chat' && params.externalAgent === true)).toBe(true);
   await selectControl(chats, 'chat-2');
   await expect(page.getByLabel('Model connection', { exact:true })).toContainText('Qwen VL');
   await selectControl(chats, 'chat-1');
@@ -1151,11 +1186,14 @@ test("remote Chat and Live choose provider models independently of saved desktop
 
 test.describe('paired phone browser composer', () => {
   test.use({hasTouch:true});
-  test('tapping the send position starts and ends voice on a narrow screen', async ({page,context}) => {
+  test('tapping the send position starts and ends voice on a narrow screen', async ({page,context}, info) => {
     await context.grantPermissions(['microphone']);
     await page.setViewportSize({width:390,height:740});
     const app = await fixture(page);
     app.enableDuplex();
+    const {version, id, name, ...theme} = roseWaterTheme;
+    app.preferences({locale:'en',appearance:{version,initialized:true,revision:1,activeThemeId:id,
+      plugins:[{manifestVersion:version,kind:'theme-resource',id,name,theme}]}});
     await page.goto('/phone.html#pair=123456&server=desktop-1');
     const slot = page.getByTestId('mobile-composer-primary');
     const draft = page.getByRole('textbox',{name:'Message',exact:true});
@@ -1176,9 +1214,13 @@ test.describe('paired phone browser composer', () => {
     }
     await start.tap();
     await expect.poll(() => app.counts().audio).toBeGreaterThan(1);
+    const dialog = page.getByRole('dialog',{name:'Voice conversation'});
+    await expect(dialog.getByRole('heading')).toHaveCSS('color','rgb(255, 233, 227)');
+    await expect.poll(async () => { const [r,g] = await waterColor(dialog); return r-g; }).toBeGreaterThan(30);
+    await dialog.screenshot({path:info.outputPath('paired-water-rose.png')});
     await page.getByRole('button',{name:'Mute microphone',exact:true}).tap();
     await expect(page.getByRole('button',{name:'Unmute microphone',exact:true})).toHaveAttribute('aria-pressed','true');
-    await slot.getByRole('button',{name:'End voice chat',exact:true}).tap();
+    await page.getByRole('dialog',{name:'Voice conversation'}).getByRole('button',{name:'End voice chat',exact:true}).tap();
     await expect(slot.getByRole('button',{name:'Start voice chat again',exact:true})).toBeEnabled();
   });
 });
@@ -1197,7 +1239,9 @@ test("paired chat plays native voice, delegates work and interrupts without endi
   const draft = page.getByLabel('Message', { exact: true });
   await draft.fill('Unsent notes');
   const control = page.getByTestId('chat-duplex-control');
-  await control.getByRole('button', {name: 'Start voice chat', exact: true}).click();
+  const capture = page.locator('details').filter({has:page.locator('summary').filter({hasText:'Take screenshot'})});
+  await capture.locator('summary').click();
+  await capture.getByRole('button', {name: 'Start voice chat', exact: true}).click();
   await expect.poll(() => app.counts().audio).toBeGreaterThan(1);
   expect(app.counts().actions.find(item => item.method === 'live.start').params.request).toMatchObject({
     connectionId: 'voice-openai', protocol: 'openAiRealtime', nativeModel: 'gpt-live-1.1',
@@ -1219,7 +1263,9 @@ test("paired chat plays native voice, delegates work and interrupts without endi
   await expect.poll(() => app.counts().actions.filter(action => action.method === 'live.resolveDelegation' && action.params.id === 'tool-1').map(action => action.params)).toEqual([
     {sessionId: 'live-1', id: 'tool-1', result: 'The report is ready.'},
   ]);
+  await control.getByRole('button', {name:'Minimize window'}).click();
   await expectDraft(draft, 'Unsent notes');
+  await control.getByRole('button', {name:'Voice conversation', exact:true}).click();
   app.liveEvent({type:'outputAudio',itemId:'reply-1',contentIndex:0,data:Buffer.alloc(96_000).toString('base64')});
   await expect(page.getByText('Speaking', {exact:true})).toBeVisible();
   app.liveEvent({type:'playbackInterrupted'});
@@ -1244,9 +1290,10 @@ test("paired chat plays native voice, delegates work and interrupts without endi
   await expectDraft(draft, 'Unsent notes');
   app.selectSessionDelegationModel('gpt-live-1', 'host');
   app.restoreDuplexDefault(true);
-  await expect(control.getByText('gpt-live-1', {exact:true})).toBeVisible();
-  await control.getByRole('button', {name: 'Start voice chat again', exact: true}).click();
+  await capture.locator('summary').click();
+  await capture.getByRole('button', {name:'Start voice chat again', exact:true}).click();
   await expect.poll(() => app.counts().starts).toBe(2);
+  await expect(control.getByRole('dialog')).toContainText('gpt-live-1');
   const hostStart = app.counts().actions.filter(action => action.method === 'live.start').at(-1);
   expect(hostStart?.params.request).toMatchObject({nativeModel:'gpt-live-1',chatTools:true,agentMode:{executionMode:'normal'}});
   const launches = app.counts().launches.length;
@@ -1337,13 +1384,14 @@ test('paired duplex ignores obsolete phone defaults and updates the next call wh
   app.restoreDuplexDefault(true);
   await expect.poll(reads).toBeGreaterThan(previousReads);
   expect(app.counts().stopped).toBe(0);
-  const shelf = control.getByTestId('composer-live-shelf');
-  await expect(shelf.getByText('qwen3.5-omni-flash-realtime', {exact:true})).toBeVisible();
-  await expect(shelf.getByText('gpt-realtime-2.1', {exact:true})).toHaveCount(0);
+  const dialog = control.getByRole('dialog',{name:'Voice conversation'});
+  await expect(dialog).toContainText('qwen3.5-omni-flash-realtime');
+  await expect(dialog).not.toContainText('gpt-realtime-2.1');
   await control.getByRole('button', { name: 'End voice chat', exact: true }).click();
-  await expect(shelf.getByText('gpt-realtime-2.1', {exact:true})).toBeVisible();
+  await expect(control.getByTestId('composer-live-shelf')).toHaveCount(0);
   await control.getByRole('button', { name: 'Start voice chat again', exact: true }).click();
   await expect.poll(started).toEqual(['qwen', 'voice-openai']);
+  await expect(dialog).toContainText('gpt-realtime-2.1');
   await control.getByRole('button', { name: 'End voice chat', exact: true }).click();
 });
 
@@ -1364,10 +1412,11 @@ for (const source of ['camera', 'screen'] as const) {
     }
     await page.goto('/phone.html#pair=123456&server=desktop-1');
     const control = page.getByTestId('chat-duplex-control');
-    await control.getByRole('button', { name: 'Visual input', exact: true }).click();
-    await selectControl(control.getByRole('combobox', { name: 'Visual input', exact: true }), source);
+    const capture = page.locator('details').filter({has:page.locator('summary').filter({hasText:'Take screenshot'})});
+    await capture.locator('summary').click();
+    await selectControl(capture.getByRole('combobox', { name: 'Visual input', exact: true }), source);
     expect(await page.evaluate(() => (window as any).__remoteTracks.length)).toBe(0);
-    await control.getByRole('button', { name: 'Start voice chat', exact: true }).click();
+    await capture.getByRole('button', { name: 'Start voice chat', exact: true }).click();
     await expect.poll(() => app.counts().frames).toBeGreaterThan(0);
     await expect.poll(() => app.counts().audio).toBeGreaterThan(0);
     if (source === 'screen') await expect(page.locator('html')).toHaveAttribute('data-display-requested', 'yes');
@@ -1393,6 +1442,7 @@ test('paired duplex reads the delegated answer while viewing an older search hit
   await expect.poll(() => app.counts().audio).toBeGreaterThan(0);
   expect(app.counts().actions.filter(action => action.method === 'live.duplexPreference')).toHaveLength(0);
   expect(app.counts().actions.find(action => action.method === 'live.start')?.params.request.connectionId).toBe('qwen');
+  await control.getByRole('button',{name:'Minimize window'}).click();
   app.liveEvent({ type: 'delegations', pending: [{ id: 'report', prompt: 'Prepare the report' }] });
   await expect.poll(() => app.counts().launches).toHaveLength(1);
   app.emit('outputDelta', { blockId: 'progress', channel: 'answer', offset: 0, delta: 'Preparing the report' });

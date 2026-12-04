@@ -524,6 +524,7 @@
   "reasoningMax": "最大",
   "reasoningXHigh": "超高",
   "reasoningEffortHelp": "可用的推理強度取決於目前提供商和模型。",
+  "reasoningServerDefault": "目前使用伺服器預設值。這個執行個體未提供此模型可調整的思考強度。",
   "reasoningUnsupported": "目前模型沒有可設定的推理參數。",
   "maxIterations": "最大已驗證工具輪次",
   "maxIterationsHelp": "只計算完整且進入調度的工具呼叫批次。供應商重試、輸出續寫、上下文換窗與被拒絕的草稿均不計數；最後一輪後仍保留一次無工具的答案彙整。留空表示不限制，設為 0 表示只允許回答。",

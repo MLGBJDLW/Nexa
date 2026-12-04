@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { selectControl } from './select-control';
+import { waterColor } from './duplex-water';
 
 test.use({hasTouch:true, launchOptions:{args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream']}});
 
@@ -8,6 +9,8 @@ test.describe('Android duplex composer', () => {
     await context.grantPermissions(['microphone']);
     await page.setViewportSize({width:390,height:844});
     await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&target=phone&workspace=1');
+    await page.getByRole('button',{name:'Attach files',exact:true}).tap();
+    await page.locator('summary').filter({hasText:'Take screenshot'}).tap();
     await page.getByRole('button',{name:'Live observation',exact:true}).tap();
     const workspace = page.getByTestId('live-workspace');
     const start = workspace.getByRole('button',{name:'Start Live',exact:true});
@@ -59,19 +62,39 @@ test.describe('Android duplex composer', () => {
       await plus.tap();
       await call.tap();
       await expect.poll(() => page.evaluate(() => (window as any).phoneDuplex.audio())).toBeGreaterThan(1);
-      const activity = page.getByTestId('composer-live-shelf');
+      const activity = page.getByRole('dialog',{name:'Voice conversation'});
+      await expect(activity).toBeVisible();
+      await expect(page.getByTestId('composer-live-shelf')).toHaveCount(0);
       const mute = page.getByRole('button',{name:'Mute microphone',exact:true});
       await expect(mute).toBeEnabled();
       await mute.tap();
       const unmute = page.getByRole('button',{name:'Unmute microphone',exact:true});
       await expect(unmute).toHaveAttribute('aria-pressed','true');
       await unmute.tap();
+      const surface = activity.locator('canvas');
+      const sampleWater = () => surface.evaluate(canvas => {
+        const sample = document.createElement('canvas');
+        sample.width = 36; sample.height = 48;
+        sample.getContext('2d')!.drawImage(canvas, 0, 0, 36, 48);
+        return sample.toDataURL();
+      });
+      const firstFrame = await sampleWater();
+      await expect.poll(sampleWater).not.toBe(firstFrame);
+      await page.emulateMedia({colorScheme:'light'});
+      await expect.poll(async () => Math.min(...await waterColor(activity))).toBeGreaterThan(175);
+      await activity.screenshot({path:info.outputPath('android-' + target + '-light.png')});
+      await page.emulateMedia({colorScheme:'dark'});
+      await expect.poll(async () => Math.max(...await waterColor(activity))).toBeLessThan(100);
+      expect(await page.evaluate(() => (window as any).phoneDuplex.tracks())).toEqual(['live']);
+      await page.screenshot({path:info.outputPath('android-' + target + '-duplex.png')});
+      await activity.getByRole('button', {name:'Minimize window'}).tap();
       await draft.fill('Keep the meeting notes');
       await expect(slot.getByRole('button',{name:'Send',exact:true})).toBeEnabled();
+      await page.getByRole('button',{name:'Voice conversation',exact:true}).tap();
       await expect(activity.getByRole('button',{name:'End voice chat'})).toBeEnabled();
+      await activity.getByRole('button',{name:'Minimize window'}).tap();
       await draft.fill('');
       await expect(slot.getByRole('button',{name:'End voice chat'})).toBeEnabled();
-      await page.screenshot({path:info.outputPath('android-' + target + '-duplex.png')});
       await slot.getByRole('button',{name:'End voice chat'}).tap();
       await expect.poll(() => page.evaluate(() => (window as any).phoneDuplex.tracks())).toEqual(['ended']);
       await page.evaluate(() => (window as any).phoneDuplex.setRun('running',false));

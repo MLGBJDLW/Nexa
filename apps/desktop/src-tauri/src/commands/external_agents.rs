@@ -248,6 +248,9 @@ pub(super) fn connected_models(
             "Sign in to this external agent from its Settings profile, then refresh models.".into(),
         );
     }
+    if let Some(error) = catalog.setup_error {
+        return Err(error);
+    }
     Ok(summaries(catalog.models))
 }
 

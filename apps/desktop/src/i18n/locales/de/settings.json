@@ -524,6 +524,7 @@
   "reasoningMax": "Maximum",
   "reasoningXHigh": "Extra hoch",
   "reasoningEffortHelp": "Verfügbare Reasoning-Stufen hängen vom ausgewählten Anbieter und Modell ab.",
+  "reasoningServerDefault": "Die Servervorgabe wird verwendet. Der Server hat für dieses Modell keine einstellbaren Denkstufen gemeldet.",
   "reasoningUnsupported": "Für dieses Modell sind keine konfigurierbaren Reasoning-Optionen verfügbar.",
   "maxIterations": "Max. verifizierte Tool-Runden",
   "maxIterationsHelp": "Zählt nur vollständige Tool-Batches, die zur Ausführung gelangen. Provider-Retries, Ausgabefortsetzung, Kontextwechsel und verworfene Entwürfe zählen nicht; danach bleibt ein antwort-only Abschluss. Leer bedeutet unbegrenzt, 0 bedeutet nur Antworten.",

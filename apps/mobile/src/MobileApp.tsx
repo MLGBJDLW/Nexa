@@ -37,6 +37,7 @@ export function MobileApp() {
   const [setupSkipped, setSetupSkipped] = useState(() => localStorage.getItem('nexa.mobile.setupSkipped') === 'true');
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [shareWorkspace,setShareWorkspace] = useState(false);
+  const [settingsDuplex, setSettingsDuplex] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [targetsOpen, setTargetsOpen] = useState(false);
@@ -192,7 +193,7 @@ export function MobileApp() {
     setBusy(true); setError('');
     try { await run(); await refresh(); } catch (error) { setError(nativeErrorDetail(error)); } finally { setBusy(false); }
   };
-  const openSettings = useCallback(() => { setSettingsLoaded(true); setSettingsOpen(true); }, []);
+  const openSettings = useCallback(() => { setSettingsDuplex(false); setSettingsLoaded(true); setSettingsOpen(true); }, []);
   const openFiles = useCallback(() => setFilesOpen(true), []);
   const targetLabel = target === 'phone' ? t('remote.mobilePhone') : t('remote.mobileComputer');
   const heading = <button className="mobile-target-button" onClick={() => setTargetsOpen(true)} aria-label={t('remote.mobileTarget')}><Logo size={26} decorative/><span><strong>Nexa</strong><small>{target === 'phone' ? targetLabel : [host ? hostLabel(host) : targetLabel, connection.phase === 'connected' ? (connection.endpoint?.kind === 'lan' ? t('remote.lan') : connection.endpoint?.kind === 'ssh' ? 'SSH' : t('remote.online')) : t(connection.phase === 'revoked' ? 'remote.revoked' : 'remote.reconnecting')].join(' · ')}<ChevronDown size={12}/></small></span></button>;
@@ -200,7 +201,7 @@ export function MobileApp() {
   const projectStore = useMemo(() => client && sharesWorkspace(client.paired) ? desktopProjects(client) : phoneChatProjects(target === 'phone' ? null : target), [target,client]);
   const presentation: MobileChatPresentation = { heading, drawerFooter, projectStore, saveCapture: (relativePath,content,photo) => invoke('mobile_files', {action:photo?'savePhoto':'saveNote',relativePath,content}),
     readCapturePhoto: target === 'phone' ? undefined : (relativePath,expectedHash) => invoke('mobile_files',{action:'data',relativePath,expectedHash}),
-    quickAction, onQuickActionHandled: () => setQuickAction(null), notificationTarget:target==='phone'?notificationTarget:null, onNotificationHandled, caption: target === 'phone' ? t('remote.mobileLocalBoundary') : t('remote.mobileRemoteBoundary'), onConfigure: openSettings, onFiles: openFiles };
+    quickAction, onQuickActionHandled: () => setQuickAction(null), notificationTarget:target==='phone'?notificationTarget:null, onNotificationHandled, caption: target === 'phone' ? t('remote.mobileLocalBoundary') : t('remote.mobileRemoteBoundary'), onConfigure: openSettings, onConfigureDuplex: () => { setSettingsDuplex(true); setSettingsLoaded(true); setSettingsOpen(true); }, onFiles: openFiles };
   const revoked = !!client && connection.phase === 'revoked';
   const activeChat = !!state && (target === 'phone' ? !!state.settings || setupSkipped : !!client && !revoked);
   const skipSetup = () => { localStorage.setItem('nexa.mobile.setupSkipped', 'true'); setSetupSkipped(true); setTarget('phone'); };
@@ -241,7 +242,7 @@ export function MobileApp() {
       <button onClick={() => { setTarget('pair'); setTargetsOpen(false); }}><Plus size={21}/><span>{t('remote.addDevice')}</span><ArrowRight size={17}/></button>
     </div></MobileDialog>
     {workspaceOpen && <WorkspaceSheet hosts={state?.hosts ?? []} initialHost={target} onClose={()=>setWorkspaceOpen(false)}/>}
-    {settingsLoaded && state && <Suspense fallback={null}><PhoneSettingsSheet open={settingsOpen} state={{ ...state, connectionSync: { ...state.connectionSync, ...syncResults } }} host={host} syncBusy={syncBusy} syncErrors={syncErrors} onSync={id => syncConnections(id)} onClose={() => setSettingsOpen(false)} onChanged={refresh} onForgot={() => { setTarget('phone'); void refresh(); }}/></Suspense>}
+    {settingsLoaded && state && <Suspense fallback={null}><PhoneSettingsSheet open={settingsOpen} initialDuplex={settingsDuplex} state={{ ...state, connectionSync: { ...state.connectionSync, ...syncResults } }} host={host} syncBusy={syncBusy} syncErrors={syncErrors} onSync={id => syncConnections(id)} onClose={() => setSettingsOpen(false)} onChanged={refresh} onForgot={() => { setTarget('phone'); void refresh(); }}/></Suspense>}
     <MobileDialog open={sharePending} title={t('remote.mobileFiles')} onClose={() => setSharePending(false)}>
       <button className="mobile-primary" disabled={busy} onClick={() => void action(async () => {
         await invoke('mobile_files', {action:'receive'}); setSharePending(false); setFilesOpen(true);

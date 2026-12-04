@@ -1,0 +1,48 @@
+.duplex-lake {
+  position: fixed; inset: 0; box-sizing: border-box; width: 100%; max-width: none;
+  height: 100%; height: 100dvh; max-height: none; margin: 0; border: 0; overflow: auto;
+  padding: max(1.25rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right)) max(1.25rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
+  --lake-floor: var(--theme-opaque-surface-0, var(--color-surface-0));
+  --lake-base: color-mix(in srgb, var(--lake-floor) 93.5%, var(--color-text-primary));
+  --lake-chrome: color-mix(in srgb, var(--lake-base) 90%, var(--color-accent));
+  --lake-muted: color-mix(in srgb, var(--color-text-primary) 80%, var(--lake-chrome));
+  --lake-edge: color-mix(in srgb, var(--color-text-primary) 31%, var(--lake-chrome));
+  color: var(--color-text-primary); color-scheme: inherit;
+  isolation: isolate; background-color: var(--lake-base);
+}
+.duplex-lake[open] { display: flex; flex-direction: column; justify-content: space-between; align-items: center; }
+.duplex-lake::backdrop { background-color: var(--color-surface-0); }
+.duplex-water { position: absolute; inset: 0; overflow: hidden; pointer-events: none; background-color: var(--lake-chrome); }
+.duplex-water canvas, .duplex-water::after { position: absolute; inset: 0; width: 100%; height: 100%; }
+.duplex-water::after {
+  content: '';
+  background: linear-gradient(to bottom, currentColor, transparent 29% 67%, currentColor);
+  color: var(--lake-base); opacity: .7;
+}
+.duplex-lake-head, .duplex-lake-footer { position: relative; width: min(100%, 72rem); }
+.duplex-lake-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.duplex-lake-head h2 { font-size: clamp(1.2rem, 3vw, 1.65rem); font-weight: 500; }
+.duplex-lake-meta { color: var(--lake-muted); font-size: .8rem; overflow-wrap: anywhere; }
+.duplex-lake-footer { display: grid; justify-items: center; gap: .75rem; text-align: center; }
+.duplex-lake-footer details { width: min(100%, 31rem); border-radius: .85rem; padding: .5rem .85rem; background-color: var(--lake-chrome); text-align: start; }
+.duplex-lake-footer summary { cursor: pointer; }
+.duplex-lake-footer [role="log"] { margin-block: .4rem; max-height: min(7rem, 18dvh); }
+.duplex-lake-footer [role="log"] span { color: var(--lake-muted); }
+.duplex-lake-actions { display: flex; align-items: center; justify-content: center; gap: 1.25rem; }
+.duplex-lake-button { display: inline-grid; place-items: center; width: 3rem; height: 3rem; flex-shrink: 0; border-radius: 50%; border: 1px solid var(--lake-edge); background-color: var(--lake-chrome); color: var(--color-text-primary); }
+.duplex-lake-button:is(:hover,:focus-visible) { background-color: color-mix(in srgb, var(--color-accent) 23%, var(--lake-chrome)); outline: 2px solid var(--color-accent); }
+.duplex-lake-button[data-end] { color: white; background-color: color-mix(in srgb, var(--color-danger) 65%, #38202b); border-color: color-mix(in srgb, var(--color-danger) 69%, var(--lake-edge)); }
+.duplex-lake-button:disabled { opacity: .6; }
+.duplex-wave { display: inline-flex; align-items: center; justify-content: center; gap: 2px; height: 20px; }
+.duplex-wave i { height: 40%; width: 2px; border-radius: 2px; background: currentColor; }
+.duplex-wave i:nth-child(even) { height: 70%; }
+.duplex-wave i:nth-child(3) { height: 100%; }
+@media (prefers-reduced-motion: no-preference) {
+  .duplex-lake, .duplex-water::after, .duplex-lake-meta, .duplex-lake-button, .duplex-lake-footer details, .duplex-lake-footer [role="log"] span {
+    transition: color .7s ease-in-out, background-color .7s ease-in-out, border-color .7s ease-in-out;
+  }
+  button:is(:hover,:focus-visible) .duplex-wave i { animation: duplex-wave .7s ease-in-out infinite alternate; }
+  button:is(:hover,:focus-visible) .duplex-wave i:nth-child(even) { animation-delay: -.45s; }
+  @keyframes duplex-wave { to { transform: scaleY(.45); } }
+}
+.duplex-call-chip { position: fixed; top: max(3.5rem, env(safe-area-inset-top)); right: 1rem; z-index: 40; display: flex; align-items: center; gap: .6rem; max-width: min(28rem, calc(100vw - 2rem)); padding: .65rem .85rem; border: 1px solid var(--color-border); border-radius: 1rem; background: var(--color-surface-1); color: var(--color-text-primary); font-size: .82rem; box-shadow: 0 3px 12px #0002; }

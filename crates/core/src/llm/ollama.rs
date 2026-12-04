@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+use super::provider_turn::{ProviderReplayPayload, RouteSnapshot};
+use super::reasoning_profile::ReasoningReplayPolicy;
 use super::transport::{shared_http_transport, HttpTransport};
 use super::{
     configured_request_timeout, next_stream_item_with_idle_timeout, send_stream_start_request,
@@ -35,6 +37,8 @@ struct OllamaRequest {
     tools: Option<Vec<OllamaTool>>,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    think: Option<OllamaThink>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     options: Option<OllamaOptions>,
 }
 
@@ -52,6 +56,10 @@ struct OllamaOptions {
 struct OllamaMessage {
     role: String,
     content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     images: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,6 +113,7 @@ struct OllamaResponseMessage {
     #[serde(rename = "role")]
     _role: Option<String>,
     content: Option<String>,
+    thinking: Option<String>,
     tool_calls: Option<Vec<OllamaToolCallIn>>,
 }
 
@@ -129,6 +138,65 @@ struct OllamaModelEntry {
     name: String,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+enum OllamaThink {
+    Enabled(bool),
+    Level(String),
+}
+
+impl OllamaThink {
+    fn key(&self) -> &str {
+        match self {
+            Self::Enabled(false) => "none",
+            Self::Enabled(true) => "on",
+            Self::Level(value) => value,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+struct OllamaThinkingControls {
+    values: Vec<OllamaThink>,
+    default: Option<OllamaThink>,
+}
+
+struct CachedThinkingControls {
+    model: String,
+    checked_at: std::time::Instant,
+    controls: Option<OllamaThinkingControls>,
+}
+
+impl OllamaThinkingControls {
+    fn capability(&self) -> Option<crate::model_catalog::ReasoningCapability> {
+        let levels: Vec<_> = self
+            .values
+            .iter()
+            .map(OllamaThink::key)
+            .filter(|value| {
+                !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
+            })
+            .map(str::to_owned)
+            .collect();
+        if !levels.iter().any(|value| value != "none") {
+            return None;
+        }
+        let off = levels.iter().any(|value| value == "none");
+        Some(crate::model_catalog::ReasoningCapability {
+            mode: Some(if off { "optional" } else { "always" }.into()),
+            disabled_mode: off.then(|| "effort".into()),
+            default_effort: self
+                .default
+                .as_ref()
+                .map(OllamaThink::key)
+                .filter(|value| levels.iter().any(|level| level == value))
+                .map(str::to_owned),
+            effort_levels: levels,
+            ..Default::default()
+        })
+    }
+}
+
 #[derive(Deserialize)]
 struct OllamaErrorResponse {
     error: String,
@@ -147,7 +215,11 @@ fn role_str(role: &Role) -> &'static str {
     }
 }
 
-fn convert_message(msg: &Message) -> OllamaMessage {
+fn convert_message(
+    msg: &Message,
+    route: &RouteSnapshot,
+    tool_names: &std::collections::HashMap<&str, &str>,
+) -> OllamaMessage {
     // Extract base64 image data into the `images` array.
     let images: Vec<String> = msg
         .parts
@@ -161,6 +233,19 @@ fn convert_message(msg: &Message) -> OllamaMessage {
     let mut ollama_msg = OllamaMessage {
         role: role_str(&msg.role).to_string(),
         content: msg.text_content(),
+        thinking: msg
+            .provider_turn()
+            .filter(|turn| msg.role == Role::Assistant && turn.is_compatible_with(route))
+            .and_then(|turn| match &turn.replay_payload {
+                ProviderReplayPayload::OllamaThinking(value) => Some(value.clone()),
+                _ => None,
+            }),
+        tool_name: msg
+            .name
+            .as_deref()
+            .filter(|_| msg.role == Role::Tool)
+            .and_then(|id| tool_names.get(id))
+            .map(|name| (*name).to_owned()),
         images: if images.is_empty() {
             None
         } else {
@@ -204,7 +289,11 @@ fn convert_tools(tools: &[ToolDefinition]) -> Vec<OllamaTool> {
         .collect()
 }
 
-fn build_request_body(request: &CompletionRequest, stream: bool) -> OllamaRequest {
+fn build_request_body(
+    request: &CompletionRequest,
+    stream: bool,
+    route: &RouteSnapshot,
+) -> OllamaRequest {
     let options = if request.temperature.is_some()
         || request.max_tokens.is_some()
         || request.stop.is_some()
@@ -218,11 +307,26 @@ fn build_request_body(request: &CompletionRequest, stream: bool) -> OllamaReques
         None
     };
 
+    let mut tool_names = std::collections::HashMap::new();
+    let messages = request
+        .messages
+        .iter()
+        .map(|msg| {
+            if msg.role == Role::Assistant {
+                tool_names.clear();
+                for call in msg.tool_calls.iter().flatten() {
+                    tool_names.insert(call.id.as_str(), call.name.as_str());
+                }
+            }
+            convert_message(msg, route, &tool_names)
+        })
+        .collect();
     OllamaRequest {
         model: request.model.clone(),
-        messages: request.messages.iter().map(convert_message).collect(),
+        messages,
         tools: request.tools.as_ref().map(|t| convert_tools(t)),
         stream,
+        think: None,
         options,
     }
 }
@@ -339,7 +443,11 @@ async fn parse_ollama_ndjson_stream(
             // Accumulate into tag_buffer so we can detect tags split
             // across NDJSON lines.
             let mut delta = String::new();
-            let mut thinking_delta: Option<String> = None;
+            let mut thinking_delta = resp
+                .message
+                .as_ref()
+                .and_then(|m| m.thinking.clone())
+                .filter(|s| !s.is_empty());
 
             tag_buffer.push_str(&raw_delta);
 
@@ -461,6 +569,7 @@ pub struct OllamaProvider {
     transport: Arc<HttpTransport>,
     config: ProviderConfig,
     request_timeout: Option<Duration>,
+    thinking: tokio::sync::Mutex<Option<CachedThinkingControls>>,
 }
 
 impl OllamaProvider {
@@ -473,11 +582,76 @@ impl OllamaProvider {
             transport,
             config,
             request_timeout,
+            thinking: Default::default(),
         })
     }
 
     fn base_url(&self) -> &str {
-        self.config.base_url.as_deref().unwrap_or(DEFAULT_BASE_URL)
+        self.config
+            .base_url
+            .as_deref()
+            .unwrap_or(DEFAULT_BASE_URL)
+            .trim_end_matches('/')
+    }
+
+    async fn thinking_controls(&self, model: &str) -> Option<OllamaThinkingControls> {
+        let mut cached = self.thinking.lock().await;
+        if let Some(entry) = &*cached {
+            if entry.model.strip_suffix(":latest").unwrap_or(&entry.model)
+                == model.strip_suffix(":latest").unwrap_or(model)
+                && entry.checked_at.elapsed() < Duration::from_secs(120)
+            {
+                return entry.controls.clone();
+            }
+        }
+        #[derive(Deserialize)]
+        struct Show {
+            thinking: Option<OllamaThinkingControls>,
+        }
+        let response = self
+            .transport
+            .for_request()
+            .ok()?
+            .client()
+            .post(format!("{}/api/show", self.base_url()))
+            .timeout(Duration::from_secs(3))
+            .json(&serde_json::json!({"model": model}))
+            .send()
+            .await
+            .ok()?;
+        let controls = response
+            .error_for_status()
+            .ok()?
+            .json::<Show>()
+            .await
+            .ok()?
+            .thinking;
+        *cached = Some(CachedThinkingControls {
+            model: model.into(),
+            checked_at: std::time::Instant::now(),
+            controls: controls.clone(),
+        });
+        controls
+    }
+
+    async fn chat_body(
+        &self,
+        request: &CompletionRequest,
+        stream: bool,
+    ) -> Result<OllamaRequest, CoreError> {
+        let mut body = build_request_body(request, stream, &self.route_snapshot(request));
+        if let Some(effort) = &request.reasoning_effort {
+            let key = effort.to_string();
+            body.think = Some(
+                self.thinking_controls(&request.model)
+                    .await
+                    .and_then(|controls| {
+                        controls.values.into_iter().find(|value| value.key() == key)
+                    })
+                    .ok_or_else(|| effort.unavailable(&request.model))?,
+            );
+        }
+        Ok(body)
     }
 
     async fn check_response(
@@ -519,6 +693,20 @@ impl OllamaProvider {
 
 #[async_trait]
 impl LlmProvider for OllamaProvider {
+    fn reasoning_replay_policy(&self, _model: &str) -> ReasoningReplayPolicy {
+        ReasoningReplayPolicy::NotRequired
+    }
+
+    fn route_snapshot(&self, request: &CompletionRequest) -> RouteSnapshot {
+        let mut route =
+            RouteSnapshot::unknown("ollama", &request.model, ReasoningReplayPolicy::NotRequired);
+        route.provider_endpoint_id = format!(
+            "ollama-{}",
+            &blake3::hash(self.base_url().as_bytes()).to_hex()[..16]
+        );
+        route.reasoning_profile_id = "ollama-chat-v1".into();
+        route
+    }
     fn manages_request_timeout(&self) -> bool {
         true
     }
@@ -529,6 +717,64 @@ impl LlmProvider for OllamaProvider {
 
     fn stream_max_retries(&self) -> Option<u32> {
         self.config.streaming.stream_max_retries
+    }
+
+    async fn discover_picker_catalog(
+        &self,
+        selected: Option<&str>,
+    ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
+        let mut ids = self.list_models().await?;
+        // /api/show returns templates and model metadata as well. Query the
+        // chosen model only, and never mark an unlisted model as verified.
+        let listed = selected
+            .and_then(|value| {
+                ids.iter().find(|id| id.as_str() == value).or_else(|| {
+                    ids.iter()
+                        .find(|id| id.strip_suffix(":latest") == Some(value))
+                })
+            })
+            .cloned();
+        let controls = match listed.as_deref() {
+            Some(id) => self.thinking_controls(id).await,
+            None => None,
+        };
+        // Ollama resolves an untagged name to :latest. Preserve the saved
+        // spelling as the selected row so both clients can restore its options.
+        if let (Some(listed), Some(selected)) = (listed.as_deref(), selected) {
+            if listed != selected {
+                if let Some(id) = ids.iter_mut().find(|id| id.as_str() == listed) {
+                    *id = selected.to_owned();
+                }
+            }
+        }
+        let mut catalog = crate::provider_catalog::build_effective_model_catalog(
+            "ollama",
+            self.config.base_url.as_deref(),
+            Some(ids),
+            None,
+            chrono::Utc::now().to_rfc3339(),
+        );
+        if let (Some(id), Some(controls)) = (selected, controls) {
+            let capability = controls.capability();
+            if let Some(descriptor) = catalog.descriptors.iter_mut().find(|row| row.id == id) {
+                descriptor.capabilities.reasoning = capability.clone();
+            }
+            if let Some(model) = catalog.models.iter_mut().find(|row| row.id == id) {
+                model.reasoning_efforts = capability
+                    .as_ref()
+                    .map(|r| r.effort_levels.clone())
+                    .unwrap_or_default();
+                model
+                    .capabilities
+                    .get_or_insert_with(Default::default)
+                    .reasoning = capability
+                    .map(serde_json::to_value)
+                    .transpose()?
+                    .map(serde_json::from_value)
+                    .transpose()?;
+            }
+        }
+        Ok(Some(catalog))
     }
 
     async fn list_models(&self) -> Result<Vec<String>, CoreError> {
@@ -565,7 +811,7 @@ impl LlmProvider for OllamaProvider {
     async fn complete(&self, request: &CompletionRequest) -> Result<CompletionResponse, CoreError> {
         let transport = self.transport.for_request()?;
         let url = format!("{}/api/chat", self.base_url());
-        let body = build_request_body(request, false);
+        let body = self.chat_body(request, false).await?;
         let body_bytes = serialized_json_body(&body, "Ollama completion request")?;
 
         let response = with_request_timeout(
@@ -593,7 +839,13 @@ impl LlmProvider for OllamaProvider {
             .and_then(|m| m.content.clone())
             .unwrap_or_default();
 
-        let (thinking, content) = extract_think_blocks(&raw_content);
+        let (tagged_thinking, content) = extract_think_blocks(&raw_content);
+        let thinking = resp
+            .message
+            .as_ref()
+            .and_then(|m| m.thinking.clone())
+            .filter(|s| !s.is_empty())
+            .or(tagged_thinking);
 
         let tool_calls = resp
             .message
@@ -644,7 +896,7 @@ impl LlmProvider for OllamaProvider {
     ) -> Result<BoxStream<'_, ProviderStreamEvent>, CoreError> {
         let transport = self.transport.for_request()?;
         let url = format!("{}/api/chat", self.base_url());
-        let body = build_request_body(request, true);
+        let body = self.chat_body(request, true).await?;
         let body_bytes = serialized_json_body(&body, "Ollama stream request")?;
 
         let response = send_stream_start_request(
@@ -693,4 +945,180 @@ impl LlmProvider for OllamaProvider {
         self.list_models().await?;
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ollama_selected_model_uses_declared_typed_thinking_on_the_wire() {
+    use super::{ProviderType, ReasoningEffort};
+    use futures::StreamExt;
+    use serde_json::json;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = ProviderConfig {
+        provider_type: ProviderType::Ollama,
+        base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        api_key: None,
+        org_id: None,
+        timeout_secs: None,
+        streaming: Default::default(),
+    };
+    let server = tokio::spawn(async move {
+        for (path, expected) in [
+            ("/api/tags", None),
+            ("/api/show", None),
+            ("/api/chat", Some(json!(false))),
+            ("/api/chat", Some(json!("Deep"))),
+            ("/api/chat", None),
+        ] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert_eq!(line.split_whitespace().nth(1), Some(path));
+            let mut length = 0;
+            loop {
+                line.clear();
+                reader.read_line(&mut line).await.unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).await.unwrap();
+            let request = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let response = match path {
+                "/api/tags" => {
+                    json!({"models":[{"name":"my-local:latest"},{"name":"other:latest"}]})
+                }
+                "/api/show" => {
+                    assert_eq!(request["model"], "my-local:latest");
+                    json!({"thinking":{"values":[false,true,"Deep"],"default":true}})
+                }
+                _ => {
+                    assert_eq!(request.get("think"), expected.as_ref());
+                    if expected.is_none() {
+                        assert_eq!(request["messages"][1]["thinking"], "thought");
+                        assert_eq!(
+                            request["messages"][1]["tool_calls"][0]["function"]["name"],
+                            "get_weather"
+                        );
+                        assert_eq!(request["messages"][2]["tool_name"], "get_weather");
+                    }
+                    json!({"message":{"role":"assistant","content":"answer","thinking":"thought"},"done":true})
+                }
+            };
+            let body = format!("{response}\n");
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        }
+    });
+    let provider = OllamaProvider::new(config.clone()).unwrap();
+    let snapshot = provider
+        .discover_picker_catalog(Some("my-local"))
+        .await
+        .unwrap()
+        .unwrap();
+    let cap = snapshot
+        .descriptors
+        .iter()
+        .find(|row| row.id == "my-local")
+        .unwrap()
+        .capabilities
+        .reasoning
+        .as_ref()
+        .unwrap();
+    assert_eq!(cap.effort_levels, ["none", "on", "Deep"]);
+    assert_eq!(cap.default_effort.as_deref(), Some("on"));
+    assert!(snapshot
+        .descriptors
+        .iter()
+        .find(|row| row.id == "other:latest")
+        .unwrap()
+        .capabilities
+        .reasoning
+        .is_none());
+    let request = |effort| {
+        crate::agent::AgentExecutor::normal_request_for_test(
+            Box::new(OllamaProvider::new(config.clone()).unwrap()),
+            ProviderType::Ollama,
+            "my-local",
+            effort,
+        )
+    };
+    assert!(provider
+        .complete(&request(Some(ReasoningEffort::High)))
+        .await
+        .is_err());
+    let off = provider
+        .complete(&request(Some(ReasoningEffort::None)))
+        .await
+        .unwrap();
+    assert_eq!(off.content, "answer");
+    assert_eq!(off.thinking.as_deref(), Some("thought"));
+    let custom = request(ReasoningEffort::from_provider_wire(
+        ProviderType::Ollama,
+        config.base_url.as_deref(),
+        "Deep",
+    ));
+    let mut stream = provider.stream_events(&custom).await.unwrap();
+    assert!(
+        matches!(stream.next().await, Some(ProviderStreamEvent::Chunk { chunk }) if chunk.delta == "answer" && chunk.thinking_delta.as_deref() == Some("thought"))
+    );
+    let mut follow_up = request(None);
+    let route = provider.route_snapshot(&follow_up);
+    let calls = vec![ToolCallRequest {
+        id: "call_0".into(),
+        name: "get_weather".into(),
+        arguments: "{}".into(),
+        thought_signature: None,
+    }];
+    let turn = super::provider_turn::ProviderTurnEnvelope::capture(
+        "turn",
+        "sample",
+        route.clone(),
+        "answer",
+        Some("thought"),
+        Some("thought"),
+        calls.clone(),
+        true,
+    );
+    assert!(turn.authorizes_tool_dispatch());
+    let mut assistant = Message::text(Role::Assistant, "answer");
+    assistant.tool_calls = Some(calls);
+    assistant.reasoning_content = Some("thought".into());
+    assistant.set_provider_turn(turn);
+    follow_up.messages.extend([
+        assistant,
+        Message::text_with_name(Role::Tool, "sunny", "call_0"),
+    ]);
+    let mut foreign = config.clone();
+    foreign.base_url = Some("http://another-instance:11434".into());
+    let other = OllamaProvider::new(foreign).unwrap();
+    let foreign_body = other.chat_body(&follow_up, false).await.unwrap();
+    assert!(foreign_body.messages[1].thinking.is_none());
+    let mut foreign_route = route;
+    foreign_route.provider_family = "custom".into();
+    foreign_route.replay_policy = ReasoningReplayPolicy::Unknown;
+    let projected = super::reasoning_replay::prepare_provider_replay_history(
+        &follow_up.messages,
+        &foreign_route,
+    );
+    assert!(projected
+        .messages
+        .iter()
+        .all(|message| message.reasoning_content.is_none()));
+    provider.complete(&follow_up).await.unwrap();
+    server.await.unwrap();
+    let verified = crate::model_choices::catalog_after_connection_probe(
+        &provider,
+        "ollama",
+        config.base_url.as_deref(),
+        "my-local",
+    )
+    .await;
+    assert!(verified.capability_probe_succeeded && !verified.live_discovery_succeeded);
+    assert!(verified.models.iter().any(|row| row.id == "my-local"));
 }

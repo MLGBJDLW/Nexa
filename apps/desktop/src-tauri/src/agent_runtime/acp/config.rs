@@ -145,17 +145,6 @@ pub(super) fn is_thought(option: &ConfigOption) -> bool {
 }
 pub(super) fn models(options: &[ConfigOption]) -> Option<(String, String, Vec<Model>)> {
     let option = options.iter().find(|option| is_model(option))?;
-    let efforts = options
-        .iter()
-        .find(|option| is_thought(option))
-        .map(|option| {
-            option
-                .options
-                .iter()
-                .map(|choice| choice.value.clone())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
     let mut seen = std::collections::HashSet::new();
     Some((
         option.id.clone(),
@@ -167,11 +156,7 @@ pub(super) fn models(options: &[ConfigOption]) -> Option<(String, String, Vec<Mo
             .map(|choice| Model {
                 id: choice.value.clone(),
                 name: choice.name.clone(),
-                reasoning_efforts: if choice.value == option.current_value {
-                    efforts.clone()
-                } else {
-                    vec![]
-                },
+                reasoning_efforts: vec![],
             })
             .collect(),
     ))

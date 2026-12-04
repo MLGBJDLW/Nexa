@@ -1,4 +1,5 @@
 import { selectControl } from './select-control';
+import { roseWaterTheme, waterColor } from './duplex-water';
 import { expect, test } from '@playwright/test';
 
 test.use({ launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] } });
@@ -66,6 +67,7 @@ test.beforeEach(async ({ page, context }) => {
           return {sessionId:chat.id,turnId:'turn1',runId:'run1',state:(window as any).__holdAgent ? 'running' : {terminal:'completed'}};
         }
         case 'agent_steer_cmd':Object.assign(window,{__voiceSteer:args});return null;
+        case 'get_agent_task_run_summary_cmd': return args.runId === 'run1' ? {run:{id:'run1',conversationId:chat.id,turnId:'turn1',status:(window as any).__runPaused ? 'paused' : 'completed',userMessageId:'prompt1'}} : null;
         case 'get_agent_task_runs_cmd':return [{id:'run1',turnId:'turn1',status:(window as any).__runPaused ? 'paused' : 'completed',userMessageId:'prompt1'}];
         case 'live_resolve_delegation_cmd':Object.assign(window,{__voiceToolResult:args});return null;
         case 'get_conversation_timeline_page_cmd':{
@@ -123,11 +125,10 @@ test('saves a voice default in Settings without starting capture; one click star
   const shelf = page.getByTestId('composer-live-shelf');
   const toolbar = page.getByTestId('chat-input-toolbar');
   await expect(toolbar.getByRole('button', {name:'Start voice chat'})).toBeVisible();
-  await expect.poll(() => shelf.evaluate(el => {
-    const toolbar = document.querySelector('[data-testid="chat-input-toolbar"]')!;
-    return Math.round(el.getBoundingClientRect().top) - Math.round(toolbar.getBoundingClientRect().bottom);
-  })).toBeGreaterThanOrEqual(0);
-  await shelf.getByRole('button', {name:'Live observation'}).click();
+  await expect(shelf).toHaveCount(0);
+  await expect(page.getByLabel('Visual input')).toHaveCount(0);
+  await page.getByTestId('screen-capture-toggle').click();
+  await page.locator('[data-radix-popper-content-wrapper]').getByRole('button', {name:'Live observation',exact:true}).click();
   await expect(page.getByTestId('live-workspace')).toBeVisible();
   await expect(page).toHaveURL(/\/chat$/);
   await page.getByRole('region', {name:'Live observation'}).getByRole('button', {name:'Close', exact:true}).click();
@@ -142,8 +143,7 @@ test('a removed saved connection leads back to voice settings and the same chat 
   await page.addInitScript(() => localStorage.setItem('test.hostVoiceRoute', JSON.stringify({connectionId:'removed',protocol:'geminiLive',model:'old'})));
   await page.goto('/chat/voice-chat');
   await page.getByRole('button', {name:'Start voice chat',exact:true}).click();
-  await expect(page.getByTestId('duplex-model-setup')).toHaveCount(0);
-  await page.getByRole('button', {name:'Voice settings',exact:true}).click();
+
   await expect(page).toHaveURL(/duplex=setup/);
   const setup = page.getByTestId('duplex-model-setup');
   await selectControl(setup.getByLabel('Voice provider'), 'openAiRealtime');
@@ -171,7 +171,7 @@ test('desktop voice conversation plays PCM and truncates only the heard part on 
     emit({type:'entry',entry:{id:'spoken',role:'user',text:'Check the records.',complete:true,atMs:500}});
     emit({type:'delegations',pending:[{id:'call1',prompt:'Check the records.'}]});
   });
-  await page.getByTestId('composer-live-shelf').locator('summary').click();
+  await page.getByRole('dialog', {name:'Voice conversation'}).locator('summary').click();
   await expect(page.getByRole('log', {name:'Transcript'})).toContainText('Check the records.');
   await expect.poll(() => page.evaluate(() => (window as any).__voiceAgentRequest)).toMatchObject({conversationId:'voice-chat',message:'Check the records.',agentConfigId:'openai'});
   await expect.poll(() => page.evaluate(() => (window as any).__voiceToolResult)).toMatchObject({id:'call1',result:'The background check found two records.'});
@@ -207,7 +207,7 @@ test('desktop voice conversation plays PCM and truncates only the heard part on 
   await expect(page.getByTestId('chat-auto-tts-toggle')).toHaveAttribute('aria-pressed','false');
 });
 
-test('mute keeps the call open, hang up closes the mic, and restart needs one click', async ({ page }) => {
+test('mute keeps the call open, hang up closes the mic, and restart needs one click', async ({ page }, info) => {
   await page.goto('/chat');
   const voice = page.getByTestId('chat-duplex-control');
   const dictation = voice.getByTitle(/Hold the message box to dictate/);
@@ -215,6 +215,21 @@ test('mute keeps the call open, hang up closes the mic, and restart needs one cl
   await voice.getByRole('button', { name: 'Start voice chat', exact: true }).click();
   await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
   await expect(dictation).toHaveCount(0);
+  const dialog = voice.getByRole('dialog',{name:'Voice conversation'});
+  await page.evaluate(async () => (await import('/src/lib/theme.ts')).applyTheme('light'));
+  await expect.poll(async () => Math.min(...await waterColor(dialog))).toBeGreaterThan(175);
+  await dialog.screenshot({path:info.outputPath('desktop-water-light.png')});
+  await page.evaluate(async () => (await import('/src/lib/theme.ts')).applyTheme('midnight'));
+  await expect.poll(async () => Math.max(...await waterColor(dialog))).toBeLessThan(100);
+  await dialog.screenshot({path:info.outputPath('desktop-water-midnight.png')});
+  await page.evaluate(async theme => {
+    const { applyCustomTheme } = await import('/src/lib/themeProfile.ts');
+    applyCustomTheme(theme);
+  }, roseWaterTheme);
+  await expect.poll(async () => { const [r,g] = await waterColor(dialog); return r-g; }).toBeGreaterThan(30);
+  await expect(dialog.getByRole('heading')).toHaveCSS('color','rgb(255, 233, 227)');
+  await dialog.screenshot({path:info.outputPath('desktop-water-rose.png')});
+  expect((await state(page)).starts).toBe(1);
   await voice.getByRole('button', { name: 'Mute microphone', exact: true }).click();
   await expect(voice.getByText('Microphone muted', { exact: true })).toBeVisible();
   const micEnabled = () => page.evaluate(() => (window as any).__live.tracks.find((track: MediaStreamTrack) => track.kind === 'audio')?.enabled);
@@ -262,7 +277,7 @@ test('denied microphone permission can be retried with the same voice settings',
   const voice = page.getByTestId('chat-duplex-control');
   await voice.getByRole('button', { name: 'Start voice chat', exact: true }).click();
   await expect(voice.getByRole('alert')).toContainText('Allow Nexa to use the microphone');
-  await expect(voice.getByText('Microphone off', { exact: true })).toBeVisible();
+  await expect(voice.getByRole('alert').filter({hasText:'Microphone off'})).toBeVisible();
   expect((await state(page)).tracks).toHaveLength(0);
   await voice.getByRole('button', { name: 'Start voice chat again', exact: true }).click();
   await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
@@ -291,7 +306,7 @@ test('voice corrections steer the running task after launch and keep the unsent 
   const editor = page.getByRole('textbox', {name:'Type a message...',exact:true});
   await editor.fill('Keep this unsent draft.');
   await page.getByTestId('chat-plan-mode').click();
-  await page.getByRole('button', {name:'Visual input',exact:true}).click();
+  await page.getByTestId('screen-capture-toggle').click();
   await selectControl(page.getByRole('combobox', {name:'Visual input'}), 'camera');
   await page.getByRole('button', {name:'Start voice chat',exact:true}).click();
   await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
@@ -317,8 +332,8 @@ test('voice corrections steer the running task after launch and keep the unsent 
   await page.evaluate(() => window.dispatchEvent(new Event('nexa:activityStopped')));
   await expect(page.getByRole('status').filter({hasText:'Voice chat ended'})).toBeVisible();
   await expect.poll(async () => (await state(page)).tracks.every(track=>track==='ended')).toBe(true);
-  await expect(page.getByRole('button',{name:'Start voice chat again'})).toBeEnabled();
-  await page.getByRole('button',{name:'Visual input',exact:true}).click();
+  await page.getByTestId('screen-capture-toggle').click();
+  await expect(page.getByRole('button',{name:'Start voice chat again',exact:true})).toBeEnabled();
   await expect(page.getByRole('combobox',{name:'Visual input'})).toContainText('No video');
 });
 

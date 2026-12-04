@@ -230,7 +230,7 @@ async fn mobile_local(
                 nexa_core::model_choices::cloud_model_choices(
                     id,
                     &saved.provider,
-                    &saved.model,
+                    input["model"].as_str().unwrap_or(&saved.model),
                     connections::provider_config(&saved)?,
                 )
                 .await
@@ -1231,7 +1231,17 @@ async fn mobile_remote(
                 .filter(|_| deleting)
                 .and_then(|args| args["conversationId"].as_str())
                 .map(str::to_owned);
-            let result = remote::rpc(&app, &host_id, method, params).await?;
+            let result = if remote::agent_catalog_request(&method, params.as_ref()) {
+                let mut route = state
+                    .watch_route(&host_id, connection_id.as_deref())
+                    .await?;
+                tokio::select! {
+                    result = remote::rpc(&app, &host_id, method, params) => result?,
+                    _ = route.changed() => return Err("The remote route changed. Reopen the model picker.".into()),
+                }
+            } else {
+                remote::rpc(&app, &host_id, method, params).await?
+            };
             if let Some(chat) = deleted_chat.filter(|_| result.as_u64().is_some_and(|n| n > 0)) {
                 // The host has already deleted this chat. A cleanup failure
                 // must not prompt the user to retry the remote operation.

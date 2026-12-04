@@ -524,6 +524,7 @@
   "reasoningMax": "최대",
   "reasoningXHigh": "매우 높음",
   "reasoningEffortHelp": "사용 가능한 추론 강도는 선택한 제공업체와 모델에 따라 달라집니다.",
+  "reasoningServerDefault": "서버 기본값을 사용합니다. 서버에서 이 모델의 조정 가능한 사고 단계를 제공하지 않았습니다.",
   "reasoningUnsupported": "이 모델에는 설정 가능한 추론 컨트롤이 없습니다.",
   "maxIterations": "검증된 도구 라운드 한도",
   "maxIterationsHelp": "완전하며 실행 단계에 들어간 도구 배치만 셉니다. 공급자 재시도, 출력 계속, 컨텍스트 전환, 거부된 초안은 세지 않으며 마지막에 도구 없는 답변 1회를 예약합니다. 비워 두면 무제한, 0은 답변 전용입니다.",

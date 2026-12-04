@@ -75,6 +75,30 @@ fn mistral_file_transcription_omits_unsupported_openai_fields_only_on_its_route(
     assert!(transcription_form_fields(&config).contains(&("response_format", "json".into())));
 }
 
+#[test]
+fn openrouter_file_transcription_uses_one_iso_language_and_the_exact_model_id() {
+    let mut config = SpeechToTextConfig {
+        provider: "openrouter".into(),
+        api_style: "openai_transcription".into(),
+        model: "fish-audio/transcribe-2-pro:free".into(),
+        language: Some("auto,ZH-Hant,en".into()),
+        ..Default::default()
+    };
+    for path in ["/api/v1", "/api/v1/audio/transcriptions/"] {
+        config.base_url = Some(format!("https://openrouter.ai{path}"));
+        assert_eq!(
+            transcription_form_fields(&config),
+            vec![
+                ("model", config.model.clone()),
+                ("response_format", "json".into()),
+                ("language", "zh".into()),
+            ]
+        );
+    }
+    config.base_url = Some("https://openrouter.ai/private/v1".into());
+    assert!(transcription_form_fields(&config).contains(&("language", "auto,ZH-Hant,en".into())));
+}
+
 #[tokio::test]
 async fn gpt_transcribe_uses_verified_multipart_dialect_for_both_call_paths() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

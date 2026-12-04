@@ -277,6 +277,10 @@ export function normalizeGatewayChatCatalog(endpointId, rows) {
     return rows.filter(row => row.output_modalities?.includes('text')).map(row => ({
       ...row,
       top_provider: { max_completion_tokens: row.max_tokens },
+      // A support flag identifies a reasoning model without declaring any controls.
+      ...(typeof row.capabilities?.reasoning === 'boolean' ? {
+        capabilities: { ...row.capabilities, reasoning: row.capabilities.reasoning ? {} : null },
+      } : {}),
     }));
   }
   return rows;
@@ -382,7 +386,7 @@ export function driftDetected(comparison) {
     .some(field => comparison[field]?.length > 0);
 }
 
-/** Operation-specific speech listings, never a Nexa adapter or selection. */
+/** Voices and formats reported by each backend of the routed speech models. */
 export function summarizeSpeechInventory(rows) {
   const speech = row => (Array.isArray(row?.output_modalities) ? row.output_modalities : [])
     .find(modality => modality?.type === 'speech');
@@ -404,15 +408,19 @@ export function summarizeSpeechInventory(rows) {
   });
 }
 
-/** A general audio listing is not evidence of the transcription operation. */
-export function summarizeTranscriptionInventory(rows) {
-  return rows.flatMap(row => {
+/** A general audio listing needs the model's exact speech operation and modalities. */
+export function summarizeAudioOperationModels(rows, surface) {
+  const transcription = surface === 'speech_to_text';
+  const path = transcription ? '/api/v1/audio/transcriptions' : '/api/v1/audio/speech';
+  const models = rows.flatMap(row => {
     const inputs = row?.architecture?.input_modalities;
     const outputs = row?.architecture?.output_modalities;
     return typeof row?.id === 'string' && row.id.trim()
-      && Array.isArray(inputs) && inputs.includes('audio')
-      && Array.isArray(outputs) && outputs.includes('transcription')
-      && Array.isArray(row.endpoints) && row.endpoints.includes('/api/v1/audio/transcriptions')
-      ? [{ id: row.id }] : [];
+      && Array.isArray(inputs) && inputs.includes(transcription ? 'audio' : 'text')
+      && Array.isArray(outputs) && outputs.includes(transcription ? 'transcription' : 'speech')
+      && Array.isArray(row.endpoints) && row.endpoints.includes(path)
+      ? [{ id: row.id, ...(Object.hasOwn(row, 'expiration_date') ? { expiration_date: row.expiration_date } : {}) }] : [];
   });
+  if (rows.length && !models.length) throw new Error('invalid_catalog');
+  return models;
 }

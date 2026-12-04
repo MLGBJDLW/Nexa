@@ -94,6 +94,7 @@ test.beforeEach(async ({ page }) => {
     configs.push({ ...configs[0], id: 'cfg-codex', name: 'My Codex plan', provider: 'openai_codex', model: 'unavailable-old-model', isDefault: false });
     configs.push({ ...configs[0], id: 'cfg-acp', name: 'My Gemini CLI', provider: 'gemini_cli', model: 'unavailable-old-model', isDefault: false });
     configs.push({ ...configs[0], id: 'cfg-opencode', name: 'My OpenCode', provider: 'opencode', model: 'unavailable-old-model', isDefault: false });
+    const copilotAcp = { ...configs[0], id: 'cfg-copilot-acp', name: 'My Copilot CLI', provider: 'github_copilot_acp', model: 'claude-sonnet-5.5', isDefault: false };
     configs.push({ ...configs[0], id: 'cfg-hermes', name: 'My Hermes', provider: 'hermes', model: 'openai-codex:gpt-native', isDefault: false });
     configs.push({ ...configs[0], id: 'cfg-glm', name: 'GLM gateway', model: 'glm-4.7', isDefault: false });
     configs.push({ ...configs[0], id: 'cfg-sonnet', name: 'Anthropic', provider: 'anthropic', model: 'claude-sonnet-5-5', contextWindow: 1000000, isDefault: false });
@@ -196,6 +197,13 @@ test.beforeEach(async ({ page }) => {
             await new Promise<void>(resolve => waiters.push(resolve));
           }
           if (fixture.__catalogError) throw new Error(fixture.__catalogError);
+          if (args.provider === 'github_copilot_acp') {
+            const model = args.model ?? 'claude-sonnet-5.5';
+            const levels = { 'claude-sonnet-5.5': ['low', 'medium', 'high', 'xhigh', 'max'], 'gpt-5.3-codex': ['low', 'medium', 'high', 'xhigh'] };
+            return Object.entries(levels).map(([id, efforts]) => ({
+              id, name: id, contextWindow: 200000, reasoningEfforts: model === id ? efforts : [],
+            }));
+          }
           if (args.provider === 'opencode' && localStorage.getItem('e2e-large-catalog')) {
             return Array.from({ length: 2048 }, (_, i) => ({ id: `vendor/model-${i}`, name: `Model ${i}`, reasoningEfforts: [] }));
           }
@@ -207,11 +215,34 @@ test.beforeEach(async ({ page }) => {
           return models;
         }
         case 'list_agent_configs_cmd':
+          if (localStorage.getItem('e2e-ollama')) return [...configs.map(clone), {
+            ...configs[0], id: 'cfg-ollama', isDefault: false, provider: 'ollama', name: 'Local Ollama',
+            baseUrl: 'http://127.0.0.1:11434', model: 'local-first',
+          }];
+          if (localStorage.getItem('e2e-strata')) return [...configs.map(clone), {
+            ...configs[0], id: 'cfg-strata', isDefault: false, provider: 'strata', name: 'Local Strata',
+            baseUrl: 'http://127.0.0.1:8080/v1', model: 'my-35b',
+          }];
+          if (localStorage.getItem('e2e-copilot-acp')) return [...configs.map(clone), copilotAcp];
           if (localStorage.getItem('e2e-custom-router')) return [...configs.map(clone), {
             ...configs[0], id: 'private-router', isDefault: false, provider: 'openrouter',
             baseUrl: 'https://tenant.example/v1', model: 'stepfun/step-3.5-flash',
           }];
           return configs.map(clone);
+        case 'refresh_provider_model_catalog_cmd': {
+          const config = args.config as { provider: string; baseUrl: string; model: string };
+          if (config.provider === 'ollama') {
+            const probes = JSON.parse(sessionStorage.getItem('ollama-probes') || '[]') as string[];
+            sessionStorage.setItem('ollama-probes', JSON.stringify([...probes, config.model]));
+            return { provider: config.provider, baseUrl: config.baseUrl, refreshedAt: nowIso, liveDiscoverySucceeded: true,
+              models: ['local-first', 'local-second', 'local-third'].map(id => ({ id, name: id, status: 'active', source: 'discovered', regions: [], modalities: ['text'] })) };
+          }
+          if (config.provider !== 'strata') return null;
+          const reasoning = { mode: 'optional', disabledMode: 'effort', defaultEffort: 'high', effortLevels: ['none', 'low', 'high', 'xhigh'], thinkingBudget: { enabled: true, minTokens: 1 } };
+          return { provider: config.provider, baseUrl: config.baseUrl, refreshedAt: nowIso, liveDiscoverySucceeded: true,
+            models: [{ id: 'my-35b', name: 'my-35b', status: 'active', source: 'discovered', regions: [], modalities: ['text'],
+              capabilities: { reasoning: localStorage.getItem('e2e-strata') === 'qwen4' ? reasoning : null } }] };
+        }
         case 'set_default_agent_config_cmd': {
           const id = String(args.id ?? '');
           configs = configs.map((config) => ({
@@ -718,6 +749,51 @@ test('thinking stays enabled while the model selector exposes effort levels', as
   });
 });
 
+test('browsing an Ollama catalog probes only the selected model', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('e2e-ollama', '1'));
+  await page.goto('/chat/conv-model-switch');
+  await openProviderModels(page, 'cfg-ollama');
+  const second = page.getByTestId('agent-model-option-cfg-ollama-local-second');
+  await second.hover();
+  await page.getByTestId('agent-model-option-cfg-ollama-local-third').hover();
+  await second.click();
+  await page.getByTestId('agent-reasoning-picker-trigger').click();
+  await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem('ollama-probes') || '[]')))
+    .toEqual(['local-first', 'local-second']);
+});
+
+test('Strata discovers its loaded model from chat and distinguishes Off from the provider default', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('e2e-strata', 'qwen4'));
+  await page.goto('/chat/conv-model-switch');
+  await openProviderModels(page, 'cfg-strata');
+  await page.getByTestId('agent-model-option-cfg-strata-my-35b').click();
+  const trigger = page.getByTestId('agent-reasoning-picker-trigger');
+  await trigger.click();
+  for (const level of ['none', 'low', 'high', 'xhigh']) await expect(page.getByTestId(`agent-model-reasoning-${level}`)).toBeVisible();
+  for (const alias of ['medium', 'max']) await expect(page.getByTestId(`agent-model-reasoning-${alias}`)).toHaveCount(0);
+  await expect(page.getByTestId('agent-model-apply')).toBeHidden();
+  await page.getByTestId('agent-model-picker-menu').locator('details summary').click();
+  await page.getByRole('spinbutton').fill('2048');
+  await page.getByTestId('agent-model-apply').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__savedConversationModelInputs.at(-1)))
+    .toMatchObject({ thinkingBudget: 2048, reasoningEffort: null });
+  await trigger.click();
+  await page.getByTestId('agent-model-reasoning-none').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__savedConversationModelInputs.at(-1)))
+    .toMatchObject({ model: 'my-35b', reasoningEnabled: false, reasoningEffort: 'none' });
+  await trigger.click();
+  await page.getByTestId('agent-model-reasoning-native-default').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__savedConversationModelInputs.at(-1)))
+    .toMatchObject({ model: 'my-35b', reasoningEffort: null });
+  await page.addInitScript(() => localStorage.setItem('e2e-strata', 'old-server'));
+  await page.reload();
+  await openProviderModels(page, 'cfg-strata');
+  await page.getByTestId('agent-model-option-cfg-strata-my-35b').click();
+  await trigger.click();
+  await expect(page.getByText('Using the server default. This server did not report any adjustable thinking levels for this model.')).toBeVisible();
+  await expect(page.getByTestId('agent-model-reasoning-high')).toHaveCount(0);
+});
+
 test('reasoning slider shares provider semantics with the list and persists its display preference', async ({ page }, testInfo) => {
   await page.goto('/chat/conv-model-switch');
   await openProviderModels(page, 'cfg-sonnet');
@@ -896,14 +972,18 @@ test('ACP native slash commands reach the native runtime without local template 
   expect(await page.evaluate(() => localStorage.getItem('e2e-compact-started'))).toBeNull();
 });
 
-test('ACP advertised reasoning and native context capacity are available in chat', async ({ page }, testInfo) => {
+test('Copilot ACP reads reasoning for the conversation model when it differs from the profile default', async ({ page }, testInfo) => {
+  await page.addInitScript(() => localStorage.setItem('e2e-copilot-acp', '1'));
   await page.goto('/chat/conv-model-switch');
-  await openProviderModels(page, 'cfg-opencode');
-  await page.getByTestId('agent-model-option-cfg-opencode-gpt-native').click();
+  await openProviderModels(page, 'cfg-copilot-acp');
+  await page.getByTestId('agent-model-option-cfg-copilot-acp-gpt-5.3-codex').click();
   await expect(page.getByRole('button', { name: /5% context used/ })).toBeVisible();
   await page.getByTestId('agent-reasoning-picker-trigger').click();
-  await page.getByTestId('agent-model-reasoning-ultra').click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __savedConversationModelInputs?: Array<Record<string,unknown>> }).__savedConversationModelInputs?.at(-1))).toMatchObject({ provider: 'opencode', reasoningEffort: 'ultra' });
+  await expect(page.getByTestId('agent-model-reasoning-max')).toHaveCount(0);
+  await page.getByTestId('agent-model-reasoning-xhigh').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__savedConversationModelInputs.at(-1))).toMatchObject({
+    provider: 'github_copilot_acp', model: 'gpt-5.3-codex', reasoningEffort: 'xhigh',
+  });
   await page.screenshot({ path: testInfo.outputPath('native-context-and-reasoning.png') });
 });
 
@@ -921,7 +1001,7 @@ test('a large ACP catalog stays searchable without mounting every choice', async
 });
 
 test('ACP reasoning preserves opaque choices and shows Default until explicitly overridden', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('e2e-native-efforts', '["eco","balanced","deep"]'));
+  await page.addInitScript(() => localStorage.setItem('e2e-native-efforts', '["none","eco","balanced","deep"]'));
   await page.goto('/chat/conv-model-switch');
   await openProviderModels(page, 'cfg-opencode');
   await page.getByTestId('agent-model-option-cfg-opencode-gpt-native').click();
@@ -931,6 +1011,8 @@ test('ACP reasoning preserves opaque choices and shows Default until explicitly 
   await page.getByRole('button', {name:'Intensity slider',exact:true}).click();
   const slider = page.getByRole('slider', {name:'Reasoning Effort'});
   await expect(slider).toHaveAttribute('aria-valuetext','Default');
+  await slider.focus(); await slider.press('ArrowRight');
+  await expect.poll(() => page.evaluate(() => (window as any).__savedConversationModelInputs.at(-1))).toMatchObject({reasoningEffort:'none',reasoningEnabled:false});
   await slider.focus(); await slider.press('End');
   await expect.poll(() => page.evaluate(() => (window as any).__savedConversationModelInputs.at(-1))).toMatchObject({reasoningEffort:'deep'});
   await expect(trigger).toContainText('deep');

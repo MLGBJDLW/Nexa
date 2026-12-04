@@ -57,6 +57,37 @@ async fn cursor_catalog_exposes_other_models_efforts_without_switching() {
     );
 }
 
+#[tokio::test]
+async fn thought_controls_follow_the_active_model_without_a_modern_model_selector() {
+    for (fixture, current) in [
+        ("legacy_thought", "first"),
+        ("implicit_thought", catalog::DEFAULT_MODEL),
+    ] {
+        let mut wire = wire(fixture);
+        let initialized = Session::initialize(&mut wire).await.unwrap();
+        let catalog = auth::catalog(
+            &mut wire,
+            &ExternalAgentLaunch::default(),
+            None,
+            &[],
+            initialized,
+        )
+        .await
+        .unwrap();
+        let active = catalog
+            .models
+            .iter()
+            .find(|model| model.id == current)
+            .unwrap();
+        assert_eq!(active.reasoning_efforts, ["low", "high"]);
+        assert!(catalog
+            .models
+            .iter()
+            .filter(|model| model.id != current)
+            .all(|model| model.reasoning_efforts.is_empty()));
+    }
+}
+
 #[test]
 fn model_update_prioritizes_the_current_model_in_the_native_catalog() {
     let mut session = Session::parse(
@@ -347,7 +378,7 @@ async fn terminal_login_reuses_the_advertised_invocation_without_protocol_authen
 
 #[tokio::test]
 async fn opaque_chat_reasoning_reaches_native_prompt_and_unadvertised_values_fail_closed() {
-    for effort in ["deep", "invented"] {
+    for effort in ["deep", "none", "invented"] {
         let (mut request, mut rx, _, _) = super::super::tests::fixture(
             super::super::AgentRuntimeKind::Acp("opencode".into()),
             "vendor/模型",
@@ -360,7 +391,7 @@ async fn opaque_chat_reasoning_reaches_native_prompt_and_unadvertised_values_fai
         });
         let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
         let result = run_connected("opencode", request, wire("opaque_effort"), "fixture").await;
-        assert_eq!(result.is_ok(), effort == "deep", "{effort}: {result:?}");
+        assert_eq!(result.is_ok(), effort != "invented", "{effort}: {result:?}");
         drain.await.unwrap();
     }
 }

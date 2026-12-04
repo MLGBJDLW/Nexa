@@ -18,7 +18,7 @@ export const desktopLiveTransport: LiveTransport = {
   connections: () => invoke('live_connections_cmd'),
   recentChats: () => invoke('list_conversations_cmd'),
   duplexPreference: readDesktopDuplexPreference,
-  models: cachedModelChoices(connectionId => invoke('model_choices_cmd', { connectionId })),
+  models: cachedModelChoices((connectionId, probe) => invoke('model_choices_cmd', { connectionId, model: probe?.model })),
   start: request => invoke('start_live_cmd', { request }),
   snapshot: sessionId => invoke('live_snapshot_cmd', { sessionId }),
   frame: (sessionId, mimeType, data) => invoke('live_frame_cmd', { sessionId, mimeType, data }),

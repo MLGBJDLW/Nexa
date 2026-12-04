@@ -1,304 +1,70 @@
 import type { CSSProperties } from 'react';
-import { GoCopilot } from 'react-icons/go';
+import { Cable, AudioLines } from 'lucide-react';
+import { findProviderPreset, normalizePresetBaseUrl, PROVIDER_PRESETS } from './providerPresets';
 import externalAgentPresets from '../../../../shared/external-agent-presets.json' with { type: 'json' };
 import subscriptionPresets from '../../../../shared/subscription-runtime-presets.json' with { type: 'json' };
 
-const runtimePresets = [...externalAgentPresets, ...subscriptionPresets];
+const bundledAgents = new Map([...externalAgentPresets, ...subscriptionPresets].map(preset => [preset.provider, preset]));
+const bundledAgentIcons = new Set([...bundledAgents.values()].map(preset => preset.icon));
+const routesById = new Map(PROVIDER_PRESETS.filter(preset => !preset.runtime).map(preset => [preset.id, preset]));
+const publicRoutesByUrl = new Map(PROVIDER_PRESETS.filter(preset => !preset.runtime && preset.baseUrl.startsWith('https://'))
+  .map(preset => [normalizePresetBaseUrl(preset.baseUrl), preset]));
 
-interface ProviderIconMeta {
-  asset?: string;
-  glyph?: typeof GoCopilot;
-  fallback: string;
-  label: string;
-  tone: string;
+// Older gateway accounts may use a generic adapter. A public catalog URL can identify their brand.
+function legacyPublicRoute(provider: string, baseUrl: string) {
+  if (provider !== 'custom' && provider !== 'open_ai') return undefined;
+  try {
+    const url = new URL(baseUrl);
+    if (url.protocol !== 'https:' || url.username || url.password || url.href.includes('?') || url.href.includes('#')) return undefined;
+    return publicRoutesByUrl.get(normalizePresetBaseUrl(url.href));
+  } catch { return undefined; }
 }
 
-const PROVIDER_ICON_META: Record<string, ProviderIconMeta> = {
-  sourceful: { asset: '/provider-icons/sourceful.svg', fallback: 'SF', label: 'Sourceful', tone: 'bg-text-primary/10 text-text-primary' },
-  flux: { asset: '/provider-icons/flux.svg', fallback: 'FL', label: 'Black Forest Labs', tone: 'bg-text-primary/10 text-text-primary' },
-  krea: { asset: '/provider-icons/krea.svg', fallback: 'KR', label: 'Krea', tone: 'bg-text-primary/10 text-text-primary' },
-  microsoft: { asset: '/provider-icons/microsoft.svg', fallback: 'MI', label: 'Microsoft AI', tone: 'bg-text-primary/10 text-text-primary' },
-  recraft: { asset: '/provider-icons/recraft.svg', fallback: 'RE', label: 'Recraft', tone: 'bg-text-primary/10 text-text-primary' },
+interface ProviderIconMeta {
+  label: string;
+  asset?: string;
+  glyph?: typeof Cable;
+}
 
-  copilot: {
-    glyph: GoCopilot,
-    fallback: 'GH',
-    label: 'GitHub Copilot',
-    tone: 'bg-text-primary/10 text-text-primary',
-  },
-  openai: {
-    asset: '/provider-icons/openai.svg',
-    fallback: 'AI',
-    label: 'OpenAI',
-    tone: 'bg-text-primary/10 text-text-primary',
-  },
-  openrouter: {
-    asset: '/provider-icons/openrouter.svg',
-    fallback: 'OR',
-    label: 'OpenRouter',
-    tone: 'bg-slate-500/12 text-slate-300',
-  },
-  vertex: { asset: '/provider-icons/vertexai.svg', fallback: 'V', label: 'Google Vertex AI', tone: 'bg-blue-500/12 text-blue-500' },
-  bedrock: { asset: '/provider-icons/bedrock.svg', fallback: 'B', label: 'Amazon Bedrock', tone: 'bg-orange-500/12 text-orange-500' },
-  anthropic: {
-    asset: '/provider-icons/anthropic.svg',
-    fallback: 'A',
-    label: 'Anthropic',
-    tone: 'bg-amber-500/12 text-amber-500',
-  },
-  gemini: {
-    asset: '/provider-icons/gemini.svg',
-    fallback: 'G',
-    label: 'Google Gemini',
-    tone: 'bg-violet-500/12 text-violet-400',
-  },
-  google: {
-    asset: '/provider-icons/google.svg',
-    fallback: 'G',
-    label: 'Google',
-    tone: 'bg-blue-500/12 text-blue-500',
-  },
-  deepseek: {
-    asset: '/provider-icons/deepseek.svg',
-    fallback: 'DS',
-    label: 'DeepSeek',
-    tone: 'bg-blue-500/12 text-blue-400',
-  },
-  zhipu: {
-    asset: '/provider-icons/zhipu.svg',
-    fallback: 'GLM',
-    label: 'Zhipu',
-    tone: 'bg-indigo-500/12 text-indigo-400',
-  },
-  moonshot: {
-    asset: '/provider-icons/moonshot.svg',
-    fallback: 'K',
-    label: 'Moonshot / Kimi',
-    tone: 'bg-sky-500/12 text-sky-400',
-  },
-  qwen: {
-    asset: '/provider-icons/qwen.svg',
-    fallback: 'Q',
-    label: 'Qwen',
-    tone: 'bg-violet-500/12 text-violet-400',
-  },
-  doubao: {
-    asset: '/provider-icons/doubao.svg',
-    fallback: 'DB',
-    label: 'Doubao',
-    tone: 'bg-pink-500/12 text-pink-400',
-  },
-  yi: {
-    asset: '/provider-icons/zeroone.svg',
-    fallback: '01',
-    label: '01.AI / Yi',
-    tone: 'bg-rose-500/12 text-rose-400',
-  },
-  baichuan: {
-    asset: '/provider-icons/baichuan.svg',
-    fallback: 'BC',
-    label: 'Baichuan',
-    tone: 'bg-teal-500/12 text-teal-400',
-  },
-  ollama: {
-    asset: '/provider-icons/ollama.svg',
-    fallback: 'OL',
-    label: 'Ollama',
-    tone: 'bg-lime-500/12 text-lime-400',
-  },
-  strata: {
-    fallback: 'ST',
-    label: 'Strata',
-    tone: 'bg-emerald-500/12 text-emerald-400',
-  },
-  lmstudio: {
-    asset: '/provider-icons/lmstudio.svg',
-    fallback: 'LM',
-    label: 'LM Studio',
-    tone: 'bg-fuchsia-500/12 text-fuchsia-400',
-  },
-  azureai: {
-    asset: '/provider-icons/azureai.svg',
-    fallback: 'AZ',
-    label: 'Azure OpenAI',
-    tone: 'bg-cyan-500/12 text-cyan-400',
-  },
-  mistral: {
-    asset: '/provider-icons/mistral.svg',
-    fallback: 'M',
-    label: 'Mistral AI',
-    tone: 'bg-orange-500/12 text-orange-400',
-  },
-  minimax: {
-    asset: '/provider-icons/minimax.svg',
-    fallback: 'MM',
-    label: 'MiniMax',
-    tone: 'bg-violet-500/12 text-violet-400',
-  },
-  meta: {
-    asset: '/provider-icons/meta.svg',
-    fallback: 'M',
-    label: 'Meta',
-    tone: 'bg-blue-500/12 text-blue-400',
-  },
-  elevenlabs: {
-    asset: '/provider-icons/elevenlabs.svg',
-    fallback: '11',
-    label: 'ElevenLabs',
-    tone: 'bg-text-primary/10 text-text-primary',
-  },
-  groq: {
-    asset: '/provider-icons/groq.svg',
-    fallback: 'GQ',
-    label: 'Groq',
-    tone: 'bg-orange-500/12 text-orange-400',
-  },
-  sherpa: {
-    fallback: 'S',
-    label: 'sherpa-onnx',
-    tone: 'bg-emerald-500/12 text-emerald-400',
-  },
-  jina: {
-    asset: '/provider-icons/jina.svg',
-    fallback: 'J',
-    label: 'Jina AI',
-    tone: 'bg-cyan-500/12 text-cyan-400',
-  },
-  xai: {
-    asset: '/provider-icons/xai.svg',
-    fallback: 'xAI',
-    label: 'xAI',
-    tone: 'bg-text-primary/10 text-text-primary',
-  },
-  alibabacloud: {
-    asset: '/provider-icons/alibabacloud.svg',
-    fallback: 'Ali',
-    label: 'Alibaba Cloud',
-    tone: 'bg-orange-500/12 text-orange-400',
-  },
-  siliconflow: {
-    asset: '/provider-icons/siliconflow.svg',
-    fallback: 'SF',
-    label: 'SiliconFlow',
-    tone: 'bg-violet-500/12 text-violet-400',
-  },
-  bytedance: {
-    asset: '/provider-icons/bytedance.svg',
-    fallback: 'BD',
-    label: 'ByteDance',
-    tone: 'bg-blue-500/12 text-blue-400',
-  },
-  xiaomimimo: { asset: '/provider-icons/xiaomimimo.svg', fallback: 'Mi', label: 'Xiaomi MiMo', tone: 'bg-orange-500/12 text-orange-500' },
-  cohere: { asset: '/provider-icons/cohere.svg', fallback: 'C', label: 'Cohere', tone: 'bg-emerald-500/12 text-emerald-500' },
-  inception: { asset: '/provider-icons/inception.svg', fallback: 'I', label: 'Inception', tone: 'bg-text-primary/10 text-text-primary' },
-  inference: { asset: '/provider-icons/inference.svg', fallback: 'IN', label: 'Inference', tone: 'bg-sky-500/12 text-sky-500' },
-  sakana: { asset: '/provider-icons/sakana.svg', fallback: 'S', label: 'Sakana AI', tone: 'bg-red-500/12 text-red-500' },
-  antgroup: { asset: '/provider-icons/antgroup.svg', fallback: 'A', label: 'InclusionAI / Ant Group', tone: 'bg-blue-500/12 text-blue-500' },
-  prismml: { asset: '/provider-icons/prismml.svg', fallback: 'P', label: 'PrismML', tone: 'bg-text-primary/10 text-text-primary' },
-  unbiased: { asset: '/provider-icons/unbiased.svg', fallback: 'U', label: 'Unbiased', tone: 'bg-text-primary/10 text-text-primary' },
-  nexagi: { asset: '/provider-icons/nexagi.svg', fallback: 'N', label: 'Nex-AGI', tone: 'bg-text-primary/10 text-text-primary' },
-  custom: {
-    fallback: 'AI',
-    label: 'Custom provider',
-    tone: 'bg-text-tertiary/12 text-text-secondary',
-  },
+const brandNames = {
+  ai21: 'AI21 Labs', alibabacloud: 'Alibaba Cloud', anthropic: 'Anthropic', antgroup: 'InclusionAI / Ant Group',
+  arcee: 'Arcee AI', azureai: 'Azure AI', baichuan: 'Baichuan', baidu: 'Baidu', baiducloud: 'Baidu Qianfan',
+  baseten: 'Baseten', bedrock: 'Amazon Bedrock', bytedance: 'ByteDance', cohere: 'Cohere', deepseek: 'DeepSeek',
+  doubao: 'Doubao', elevenlabs: 'ElevenLabs', flux: 'Black Forest Labs', friendli: 'FriendliAI',
+  gemini: 'Google Gemini', google: 'Google', groq: 'Groq', inception: 'Inception', inference: 'Inference',
+  jina: 'Jina AI', krea: 'Krea', liquid: 'Liquid AI', lmstudio: 'LM Studio', meta: 'Meta',
+  microsoft: 'Microsoft AI', minimax: 'MiniMax', mistral: 'Mistral AI', moonshot: 'Moonshot / Kimi',
+  nexagi: 'Nex-AGI', nousresearch: 'Nous Research', nova: 'Amazon Nova', nvidia: 'NVIDIA',
+  ollama: 'Ollama', openai: 'OpenAI', openrouter: 'OpenRouter', perplexity: 'Perplexity', prismml: 'PrismML',
+  qiniu: 'Qiniu AI', qwen: 'Qwen', recraft: 'Recraft', runway: 'Runway', sakana: 'Sakana AI',
+  siliconflow: 'SiliconFlow', sourceful: 'Sourceful', stepfun: 'StepFun', strata: 'Strata', tencentcloud: 'Tencent Cloud',
+  typesafeai: 'TypeSafe AI', unbiased: 'Unbiased', upstage: 'Upstage', vercel: 'Vercel AI Gateway',
+  verda: 'Verda', vertexai: 'Google Vertex AI', volcengine: 'Volcengine Ark', voyage: 'Voyage AI',
+  xai: 'xAI', xiaomimimo: 'Xiaomi MiMo', zai: 'Z.ai', zenmux: 'ZenMux', zeroone: '01.AI / Yi', zhipu: 'Zhipu',
+} as const;
+type Brand = keyof typeof brandNames;
+
+const aliases: Record<string, Brand> = {
+  'azure-open-ai': 'azureai', 'azure-speech': 'azureai', 'baidu-qianfan': 'baiducloud',
+  'deep-seek': 'deepseek', 'lm-studio': 'lmstudio', 'alibaba-model-studio': 'alibabacloud', 'typesafe': 'typesafeai',
+  'zhipu-intl': 'zai', 'yi': 'zeroone', 'google': 'gemini', 'vertex': 'vertexai', 'open-ai': 'openai',
 };
-
-const PROVIDER_TYPE_TO_ICON: Record<string, string> = {
-  github_copilot: 'copilot',
-  github_copilot_api: 'copilot',
-  openai_codex: 'openai',
-  open_ai: 'openai',
-  openrouter: 'openrouter',
-  vertex: 'vertex',
-  vertexanthropic: 'vertex',
-  bedrock: 'bedrock',
-  anthropic: 'anthropic',
-  google: 'gemini',
-  deep_seek: 'deepseek',
-  zhipu: 'zhipu',
-  moonshot: 'moonshot',
-  qwen: 'qwen',
-  alibaba_model_studio: 'alibabacloud',
-  siliconflow: 'siliconflow',
-  doubao: 'doubao',
-  yi: 'yi',
-  baichuan: 'baichuan',
-  ollama: 'ollama',
-  strata: 'strata',
-  lm_studio: 'lmstudio',
-  azure_open_ai: 'azureai',
-  minimax: 'minimax',
-  elevenlabs: 'elevenlabs',
-  groq: 'groq',
-  sherpa_onnx: 'sherpa',
-  jina: 'jina',
-  custom: 'custom',
+const publisherAliases: Record<string, Brand> = {
+  ...aliases, 'arcee-ai':'arcee', 'black-forest-labs':'flux', 'bytedance-seed':'bytedance', 'deepseek-ai':'deepseek',
+  'inclusionai':'antgroup', 'inference-net':'inference', 'kimi':'moonshot', 'meta-llama':'meta', 'meta-models':'meta',
+  'minimaxai':'minimax', 'mistralai':'mistral', 'moonshotai':'moonshot', 'nex-agi':'nexagi', 'prism-ml':'prismml',
+  'stepfun-ai':'stepfun', 'thudm':'zhipu', 'x-ai':'xai', 'xiaomi':'xiaomimimo', 'z-ai':'zai', 'zai-org':'zai',
 };
+function namedBrand(key: string, names: Record<string, Brand>): Brand | undefined {
+  if (Object.prototype.hasOwnProperty.call(names, key)) return names[key];
+  return Object.prototype.hasOwnProperty.call(brandNames, key) ? key as Brand : undefined;
+}
 
-const PRESET_ID_TO_ICON: Record<string, string> = {
-  xiaomimimo: 'xiaomimimo',
-  githubcopilot: 'copilot',
-  openaicodex: 'openai',
-  openai: 'openai',
-  openrouter: 'openrouter',
-  vertex: 'vertex',
-  vertexanthropic: 'vertex',
-  bedrock: 'bedrock',
-  anthropic: 'anthropic',
-  google: 'gemini',
-  deepseek: 'deepseek',
-  xai: 'xai',
-  mistral: 'mistral',
-  minimax: 'minimax',
-  metamodelapi: 'meta',
-  elevenlabs: 'elevenlabs',
-  groq: 'groq',
-  'sherpa-onnx': 'sherpa',
-  jina: 'jina',
-  ollama: 'ollama',
-  strata: 'strata',
-  lmstudio: 'lmstudio',
-  zhipu: 'zhipu',
-  moonshot: 'moonshot',
-  qwen: 'qwen',
-  qwencloudintl: 'qwen',
-  'alibaba-model-studio': 'alibabacloud',
-  siliconflow: 'siliconflow',
-  doubao: 'doubao',
-  yi: 'yi',
-  baichuan: 'baichuan',
-};
+function brandMeta(brand: Brand): ProviderIconMeta {
+  return { label: brandNames[brand], asset: `/provider-icons/${brand}.svg` };
+}
 
-const BASE_URL_ICON_MATCHERS: Array<[RegExp, string]> = [
-  [/xiaomimimo\.com|mimo\.mi\.com/i, 'xiaomimimo'],
-  [/openrouter\.ai/i, 'openrouter'],
-  [/aiplatform(?:\.(?:us|eu)\.rep)?\.googleapis\.com/i, 'vertex'],
-  [/bedrock(?:-runtime)?\.[a-z0-9-]+\.amazonaws\.com/i, 'bedrock'],
-  [/anthropic\.com/i, 'anthropic'],
-  [/googleapis\.com|generativelanguage/i, 'gemini'],
-  [/deepseek\.com/i, 'deepseek'],
-  [/bigmodel\.cn/i, 'zhipu'],
-  [/moonshot\.cn|moonshot\.ai|kimi/i, 'moonshot'],
-  [/siliconflow\.cn/i, 'siliconflow'],
-  [/dashscope|aliyuncs|alibabacloud/i, 'alibabacloud'],
-  [/volces|volcengine|byte/i, 'doubao'],
-  [/lingyiwanwu|01\.ai/i, 'yi'],
-  [/baichuan-ai|baichuan/i, 'baichuan'],
-  [/localhost:11434|ollama/i, 'ollama'],
-  [/localhost:1234|lmstudio|lm-studio/i, 'lmstudio'],
-  [/azure\.com|openai\.azure/i, 'azureai'],
-  [/mistral\.ai/i, 'mistral'],
-  [/minimax\.io/i, 'minimax'],
-  [/api\.meta\.ai/i, 'meta'],
-  [/elevenlabs\.io/i, 'elevenlabs'],
-  [/groq\.com/i, 'groq'],
-  [/jina\.ai/i, 'jina'],
-  [/x\.ai/i, 'xai'],
-  [/openai\.com/i, 'openai'],
-];
-
-const LABEL_ICON_MATCHERS: Array<[RegExp, string]> = [
+const MODEL_FAMILIES: Array<[RegExp, Brand]> = [
   [/sourceful|riverflow/i, 'sourceful'],
   [/black-forest-labs|flux/i, 'flux'],
   [/krea/i, 'krea'],
@@ -322,8 +88,8 @@ const LABEL_ICON_MATCHERS: Array<[RegExp, string]> = [
   [/siliconflow|硅基流动/i, 'siliconflow'],
   [/alibaba|dashscope|aliyun|百炼/i, 'alibabacloud'],
   [/qwen|tongyi/i, 'qwen'],
-  [/doubao|byte/i, 'doubao'],
-  [/\b01\b|01\.ai|\byi\b/i, 'yi'],
+  [/doubao/i, 'doubao'],
+  [/\b01\b|01\.ai|\byi\b/i, 'zeroone'],
   [/baichuan/i, 'baichuan'],
   [/ollama/i, 'ollama'],
   [/lm\s*studio/i, 'lmstudio'],
@@ -333,10 +99,9 @@ const LABEL_ICON_MATCHERS: Array<[RegExp, string]> = [
   [/\bmeta\b|muse\s*spark/i, 'meta'],
   [/eleven\s*labs/i, 'elevenlabs'],
   [/groq|orpheus/i, 'groq'],
-  [/sherpa(?:-onnx)?/i, 'sherpa'],
   [/\bjina\b/i, 'jina'],
   [/\bxai\b|\bx\.ai\b|grok/i, 'xai'],
-  [/openai|gpt/i, 'openai'],
+  [/^gpt-|^chatgpt-|^o[134](?:-|$)/i, 'openai'],
 ];
 
 interface ResolveProviderIconInput {
@@ -344,7 +109,56 @@ interface ResolveProviderIconInput {
   model?: string | null;
   providerId?: string | null;
   baseUrl?: string | null;
-  label?: string | null;
+}
+
+function modelPublisher(model: string): Brand | undefined {
+  // SiliconFlow's Pro/ prefix selects a deployment tier. The following namespace owns the model.
+  const id = model.trim().replace(/^Pro\//i, '').replace(/^~/, '');
+  if (/^amazon\/nova[-.]/i.test(id)) return 'nova';
+  const separator = id.indexOf('/');
+  if (separator !== -1) return namedBrand(id.slice(0, separator).toLowerCase(), publisherAliases);
+  return MODEL_FAMILIES.find(([pattern]) => pattern.test(id))?.[1];
+}
+
+const custom: ProviderIconMeta = { label: 'Custom provider', glyph: Cable };
+
+export function resolveProviderIconMeta({ provider, model, providerId, baseUrl }: ResolveProviderIconInput): ProviderIconMeta {
+  // Directory refreshes can rename an agent or add one that this build has no artwork for yet.
+  const bundled = bundledAgents.get(provider);
+  if (bundled || provider.startsWith('acp_') || provider.endsWith('_acp')) {
+    const runtime = PROVIDER_PRESETS.find(preset => preset.runtime && preset.provider === provider) ?? bundled;
+    return {
+      label: runtime?.name ?? provider,
+      asset: runtime && bundledAgentIcons.has(runtime.icon) ? runtime.icon : '/provider-icons/agents/custom.svg',
+    };
+  }
+  const publisher = model && modelPublisher(model);
+  if (publisher) return brandMeta(publisher);
+
+  // The catalog owns endpoint brands. A shared wire protocol or the name a user gives an account cannot identify a gateway.
+  const identified = routesById.get(providerId ?? provider);
+  // Speech, image and embedding services can share their chat host while having a distinct product brand.
+  if (providerId && !identified && provider !== 'open_ai' && provider !== 'custom') {
+    const service = namedBrand(provider.toLowerCase().replace(/_/g, '-'), aliases);
+    if (service) return brandMeta(service);
+  }
+  const preset = baseUrl && identified?.baseUrl !== baseUrl
+    ? findProviderPreset({ provider, baseUrl }) ?? legacyPublicRoute(provider, baseUrl) : identified;
+  if (preset) {
+    const brand = /\/([^/]+)\.svg$/.exec(preset.icon)?.[1];
+    return { asset: preset.icon, label: brand && Object.prototype.hasOwnProperty.call(brandNames, brand) ? brandNames[brand as Brand] : preset.name };
+  }
+
+  const id = (providerId || provider).toLowerCase().replace(/_/g, '-');
+  if (id.startsWith('custom') || provider === 'custom') return custom;
+  if (id.startsWith('sherpa-') || provider === 'sherpa_onnx') return { label: 'sherpa-onnx', glyph: AudioLines };
+  if (id === 'local-whisper') return { label: 'Whisper (local)', glyph: AudioLines };
+  if (id.startsWith('alibaba-model-studio-')) return brandMeta('alibabacloud');
+  if (id.startsWith('siliconflow-')) return brandMeta('siliconflow');
+
+  if (provider === 'open_ai' && baseUrl) return custom;
+  const brand = namedBrand(id, aliases) ?? namedBrand(provider.toLowerCase().replace(/_/g, '-'), aliases);
+  return brand ? brandMeta(brand) : custom;
 }
 
 interface ProviderIconProps extends ResolveProviderIconInput {
@@ -352,111 +166,17 @@ interface ProviderIconProps extends ResolveProviderIconInput {
   size?: 'xs' | 'sm' | 'md' | 'lg';
 }
 
-const sizeClasses = {
-  xs: 'h-4 w-4',
-  sm: 'h-6 w-6',
-  md: 'h-8 w-8',
-  lg: 'h-10 w-10',
-};
+const sizeClasses = { xs:'h-4 w-4', sm:'h-6 w-6', md:'h-8 w-8', lg:'h-10 w-10' };
+const glyphSizeClasses = { xs:'h-3 w-3', sm:'h-4 w-4', md:'h-[19px] w-[19px]', lg:'h-[23px] w-[23px]' };
 
-const glyphSizeClasses = {
-  xs: 'h-2.5 w-2.5',
-  sm: 'h-3.5 w-3.5',
-  md: 'h-[18px] w-[18px]',
-  lg: 'h-[22px] w-[22px]',
-};
-
-const fallbackTextClasses = {
-  xs: 'text-[7px]',
-  sm: 'text-[9px]',
-  md: 'text-[10px]',
-  lg: 'text-xs',
-};
-
-function normalizeKey(value: string | null | undefined): string {
-  return (value ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
-}
-
-export function resolveProviderIconMeta({
-  provider,
-  model,
-  providerId,
-  baseUrl,
-  label,
-}: ResolveProviderIconInput): ProviderIconMeta {
-  // A runtime is the selected agent, regardless of which vendor supplies its model.
-  // Keep identity in the shared registry rather than duplicating ACP aliases here.
-  const agent = runtimePresets.find(preset => preset.provider === provider);
-  if (agent) {
-    return {
-      asset: agent.icon,
-      fallback: agent.name.slice(0, 2),
-      label: agent.name,
-      tone: 'bg-text-primary/10 text-text-primary',
-    };
-  }
-  if (model) {
-    const brand = LABEL_ICON_MATCHERS.find(([pattern]) => pattern.test(model));
-    if (brand) return PROVIDER_ICON_META[brand[1]];
-  }
-  const presetIcon = PRESET_ID_TO_ICON[normalizeKey(providerId)];
-  if (presetIcon) {
-    return PROVIDER_ICON_META[presetIcon];
-  }
-
-  const normalizedBaseUrl = (baseUrl ?? '').trim();
-  if (normalizedBaseUrl) {
-    const match = BASE_URL_ICON_MATCHERS.find(([pattern]) => pattern.test(normalizedBaseUrl));
-    if (match) {
-      return PROVIDER_ICON_META[match[1]];
-    }
-  }
-
-  const labelText = (label ?? '').trim();
-  if (labelText) {
-    const match = LABEL_ICON_MATCHERS.find(([pattern]) => pattern.test(labelText));
-    if (match) {
-      return PROVIDER_ICON_META[match[1]];
-    }
-  }
-
-  return PROVIDER_ICON_META[PROVIDER_TYPE_TO_ICON[provider] ?? 'custom'];
-}
-
-export function ProviderIcon({
-  provider,
-  model,
-  providerId,
-  baseUrl,
-  label,
-  className = '',
-  size = 'md',
-}: ProviderIconProps) {
-  const meta = resolveProviderIconMeta({ provider, model, providerId, baseUrl, label });
-  const Glyph = meta.glyph;
-  const maskStyle = meta.asset
-    ? ({
-        WebkitMask: `url("${meta.asset}") center / contain no-repeat`,
-        mask: `url("${meta.asset}") center / contain no-repeat`,
-        backgroundColor: 'currentColor',
-      } satisfies CSSProperties)
-    : undefined;
-
+export function ProviderIcon({ className = '', size = 'md', ...input }: ProviderIconProps) {
+  const { label, asset, glyph: Glyph } = resolveProviderIconMeta(input);
+  const mask = asset ? `url("${asset}") center / contain no-repeat` : undefined;
+  const style: CSSProperties = { WebkitMask: mask, mask, backgroundColor: 'currentColor' };
   return (
-    <span
-      className={`inline-flex shrink-0 items-center justify-center rounded-md ${sizeClasses[size]} ${meta.tone} ${className}`}
-      title={meta.label}
-      aria-hidden="true"
-    >
-      {Glyph ? (
-        <Glyph className={glyphSizeClasses[size]} aria-hidden="true" />
-      ) : meta.asset ? (
-        <span className={glyphSizeClasses[size]} style={maskStyle} />
-      ) : (
-        <span className={`font-semibold leading-none tracking-normal ${fallbackTextClasses[size]}`}>
-          {meta.fallback}
-        </span>
-      )}
+    <span className={`inline-flex shrink-0 items-center justify-center rounded-md bg-text-primary/5 text-text-primary ${sizeClasses[size]} ${className}`}
+      title={label} aria-hidden="true">
+      {Glyph ? <Glyph className={glyphSizeClasses[size]}/> : <span className={glyphSizeClasses[size]} style={style}/>}
     </span>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router';
+import type { StartLiveRequest } from '../../features/live/liveTransport';
+import { useDuplexCaptureOptions } from '../../features/live/ChatDuplexControl';
 import { Camera, Loader2, Monitor, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppCommand } from '../../lib/appCommands';
@@ -8,9 +9,11 @@ import { captureScreenSnapshot, useDesktopMonitors, useDesktopWindows } from '..
 import { NexaPopover, NexaPopoverTrigger, NexaPopoverContent } from '../ui/overlay/Popover';
 
 /** Chat captures once into its normal attachment draft. Live owns continuous capture. */
-export function ScreenCaptureButton({ draftKey, disabled, onCapture }: {
+export function ScreenCaptureButton({ draftKey, disabled, dictating, onCapture, agentMode }: {
   draftKey: string;
+  agentMode?: StartLiveRequest['agentMode'];
   disabled: boolean;
+  dictating: boolean;
   onCapture: (dataUrl: string, name: string) => boolean;
 }) {
   const { t } = useTranslation();
@@ -20,7 +23,8 @@ export function ScreenCaptureButton({ draftKey, disabled, onCapture }: {
   const browserSupported = typeof navigator.mediaDevices?.getDisplayMedia === 'function';
   const monitors = useDesktopMonitors(pickerOpen || !browserSupported);
   const desktopWindows = useDesktopWindows(pickerOpen || !browserSupported);
-  const supported = browserSupported || monitors.length > 0 || desktopWindows.windows.length > 0;
+  const duplex = useDuplexCaptureOptions();
+  const supported = !!duplex || browserSupported || monitors.length > 0 || desktopWindows.windows.length > 0;
 
   const cancel = () => {
     operation.current?.abort();
@@ -80,7 +84,7 @@ export function ScreenCaptureButton({ draftKey, disabled, onCapture }: {
       </button>)}</div>
       {desktopWindows.supported === null && <Loader2 size={15} className="m-2 animate-spin" />}
       {browserSupported && desktopWindows.supported === false && <button type="button" className="w-full rounded-md p-2 text-left text-sm hover:bg-surface-2" onClick={() => void capture()}>{t('chat.shareWindow')}</button>}
-      <Link to="/live" className="mt-2 block border-t border-border px-2 pt-2 text-xs text-accent">{t('chat.captureScreenLive')}</Link>
+      {duplex?.(() => setPickerOpen(false), agentMode, dictating)}
     </NexaPopoverContent>
   </NexaPopover>;
 }

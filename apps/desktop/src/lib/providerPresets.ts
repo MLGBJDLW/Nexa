@@ -111,8 +111,11 @@ export function applyExternalAgentPresets(presets: ProviderPreset[]): void {
   PROVIDER_PRESETS.splice(0, PROVIDER_PRESETS.length, ...retained, ...supported);
 }
 
-function normalizePresetBaseUrl(baseUrl: string | null | undefined): string {
-  return normalizeModelEndpointUrl(baseUrl);
+export function normalizePresetBaseUrl(baseUrl: string | null | undefined): string {
+  const endpoint = normalizeModelEndpointUrl(baseUrl);
+  if (endpoint === 'https://api.moonshot.cn/v1') return 'https://api.moonshot.ai/v1';
+  if (endpoint === 'https://api.deepseek.com/v1') return 'https://api.deepseek.com/';
+  return endpoint;
 }
 
 function providerKeyForPresetLookup(provider: string, normalizedBaseUrl: string): string {
@@ -161,12 +164,6 @@ export function findProviderPreset(input: {
     );
     if (exactMatch) {
       return exactMatch;
-    }
-    if (lookupProvider === 'moonshot' && normalizedBaseUrl === 'https://api.moonshot.cn/v1') {
-      return PROVIDER_PRESETS.find(preset => preset.id === 'moonshot') ?? null;
-    }
-    if (lookupProvider === 'deep_seek' && normalizedBaseUrl === 'https://api.deepseek.com/v1') {
-      return PROVIDER_PRESETS.find(preset => preset.id === 'deepseek') ?? null;
     }
     // Alibaba recommends workspace-dedicated PAYG hosts in production. They
     // share their regional model contract while credentials and cache identities

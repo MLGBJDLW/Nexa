@@ -335,6 +335,10 @@ pub(super) fn is_alibaba_coding_chat_endpoint(
 
 pub(super) fn endpoint_id(provider: ProviderType, base_url: Option<&str>) -> String {
     let endpoint = base_url.unwrap_or_else(|| default_endpoint(provider));
+    // Local servers can sit behind case-sensitive reverse-proxy paths.
+    if matches!(provider, ProviderType::Strata | ProviderType::Ollama) {
+        return custom_endpoint_id(endpoint.trim().trim_end_matches('/'));
+    }
     let normalized = endpoint.trim().trim_end_matches('/').to_ascii_lowercase();
     if normalized.is_empty() {
         return format!("{}-default", provider_id(provider));

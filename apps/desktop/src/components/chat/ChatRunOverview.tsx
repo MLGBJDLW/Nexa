@@ -560,7 +560,7 @@ export function ChatRunOverview({
           <ProviderIcon
             provider={modelProvider}
             providerId={modelProvider}
-            label={modelLabel}
+            model={runtimeProfile?.model}
             size="sm"
             className="border border-border/55 bg-surface-1"
           />

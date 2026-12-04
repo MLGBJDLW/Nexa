@@ -25,6 +25,81 @@ pub fn connection_probe_request(
     }
 }
 
+/// A completed chat already verifies this model. Listing can be disabled on
+/// a proxy independently of inference and of the selected model's access.
+pub async fn catalog_after_connection_probe(
+    provider: &dyn crate::llm::LlmProvider,
+    provider_key: &str,
+    base_url: Option<&str>,
+    model: &str,
+) -> crate::provider_catalog::ProviderModelCatalogSnapshot {
+    let now = chrono::Utc::now().to_rfc3339();
+    let discovered = match provider.discover_picker_catalog(Some(model)).await {
+        Ok(Some(snapshot)) => Ok(Some(snapshot)),
+        Ok(None) => provider.list_models().await.map(|ids| {
+            Some(build_effective_model_catalog(
+                provider_key,
+                base_url,
+                Some(ids),
+                Some(model),
+                &now,
+            ))
+        }),
+        Err(error) => Err(error),
+    };
+    let mut catalog = discovered
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                "Connection probe succeeded but model discovery failed for {provider_key}: {error}"
+            );
+            None
+        })
+        .unwrap_or_else(|| {
+            build_effective_model_catalog(provider_key, base_url, None, Some(model), &now)
+        });
+    if !catalog.models.iter().any(|entry| entry.id == model)
+        && !catalog
+            .tombstones
+            .iter()
+            .any(|entry| entry.matches_id_or_alias(model))
+    {
+        let verified = build_effective_model_catalog(
+            provider_key,
+            base_url,
+            Some(vec![model.into()]),
+            Some(model),
+            &now,
+        );
+        catalog.models.extend(
+            verified
+                .models
+                .into_iter()
+                .filter(|entry| entry.id == model),
+        );
+        if !catalog
+            .descriptors
+            .iter()
+            .any(|entry| entry.matches_id_or_alias(model))
+        {
+            catalog.descriptors.extend(
+                verified
+                    .descriptors
+                    .into_iter()
+                    .filter(|entry| entry.matches_id_or_alias(model)),
+            );
+        }
+    }
+    if let Some(descriptor) = catalog
+        .descriptors
+        .iter_mut()
+        .find(|row| row.matches_id_or_alias(model))
+    {
+        descriptor.available_to_credential = Some(true);
+    }
+    catalog.capability_probe_succeeded = true;
+    catalog
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelChoice {
@@ -41,6 +116,9 @@ pub struct ModelChoice {
 #[serde(rename_all = "camelCase")]
 pub struct ModelChoices {
     pub connection_id: String,
+    /// ACP agents can expose controls only after selecting a model in a session.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub model_scoped_options: bool,
     pub models: Vec<ModelChoice>,
     pub discovery_succeeded: bool,
     pub error: Option<&'static str>,
@@ -72,11 +150,15 @@ pub async fn cloud_model_choices(
     config: ProviderConfig,
 ) -> Result<ModelChoices, CoreError> {
     let base_url = config.base_url.clone();
+    let model_scoped = config.provider_type == crate::llm::ProviderType::Ollama;
     let provider = create_provider(config)?;
     // A rich snapshot already includes discovery: avoid another network request
     // and two consecutive timeout windows on a slow mobile connection.
     let discovered = tokio::time::timeout(Duration::from_secs(12), async {
-        if let Ok(Some(snapshot)) = provider.discover_picker_catalog(None).await {
+        if let Some(snapshot) = provider
+            .discover_picker_catalog(model_scoped.then_some(selected_model))
+            .await?
+        {
             return Ok::<_, CoreError>(snapshot);
         }
         let live = provider.list_models().await?;
@@ -113,6 +195,7 @@ pub async fn cloud_model_choices(
         .find(|m| m.matches_id_or_alias(selected_model));
     let mut choices = ModelChoices {
         connection_id,
+        model_scoped_options: model_scoped,
         models: snapshot
             .models
             .into_iter()

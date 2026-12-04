@@ -5,6 +5,9 @@
 Managed background commands retain their chat's workspace ownership after the reply finishes. Stop them through the process controls or `run_shell` with `service_action=stop` before changing or archiving the worktree. Ending the foreground reply alone does not stop a persistent service.
 
 Open **More options → Chat worktree**, the command palette, or `/worktree`.
+The worktree and multi-agent orchestration controls share a conversation side
+panel. Use Fleet to inspect the workers and their results. Narrow windows
+present the same controls in a sheet.
 A project with one Git workspace folder can create independent checkouts for
 multiple chats. Choose a starting branch, tag, or commit; the default is `HEAD`.
 Nexa creates a new `nexa/chat-…` branch. Source-folder edits are not copied.

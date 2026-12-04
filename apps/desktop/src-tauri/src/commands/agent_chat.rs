@@ -128,20 +128,16 @@ fn build_moa_provider(
         let mut slot = template_slot;
         slot.provider = config.provider.clone();
         slot.model = config.model.clone();
-        slot.reasoning_effort = config
-            .reasoning_effort
-            .as_deref()
-            .and_then(|effort| match effort.trim().to_ascii_lowercase().as_str() {
-                "none" => Some(ReasoningEffort::None),
-                "minimal" => Some(ReasoningEffort::Minimal),
-                "low" => Some(ReasoningEffort::Low),
-                "medium" => Some(ReasoningEffort::Medium),
-                "high" => Some(ReasoningEffort::High),
-                "max" => Some(ReasoningEffort::Max),
-                "xhigh" => Some(ReasoningEffort::XHigh),
-                "ultra" => Some(ReasoningEffort::Ultra),
-                _ => None,
-            });
+        slot.reasoning_effort = config.reasoning_effort.as_deref().and_then(|value| {
+            ReasoningEffort::from_provider_wire(
+                nexa_core::provider_registry::provider_type_for_parts(
+                    &config.provider,
+                    config.base_url.as_deref(),
+                ),
+                config.base_url.as_deref(),
+                value,
+            )
+        });
         advisors.push(MoaAdvisor { slot, provider });
     }
     preset.references = advisors

@@ -26,7 +26,7 @@ test('service tiers expire independently of model availability at the UTC cutoff
 });
 
 test('agent reasoning intensity enables optional models without exposing an off mode', () => {
-  const router = getReasoningCapability({ provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'upstage/solar-mini4' });
+  const router = getReasoningCapability({ provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'upstage/solar-mini-4-5' });
   assert.equal(router.defaultEnabled, false);
   assert.equal(defaultReasoningEffort(router), 'medium');
   const haiku = getReasoningCapability({ provider: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-haiku-5-5' });
@@ -87,13 +87,14 @@ test('retired native Sonnet 4.5 filters both saved spellings without redirecting
   assert.equal(managed?.descriptor.lifecycle, 'deprecated');
   assert.equal(managed?.descriptor.deprecationDate, null);
   const vertex = PROVIDER_PRESETS.find(preset => preset.id === 'vertex-anthropic');
-  assert.equal(vertex.models.find(row => row.id === 'claude-sonnet-4-5@20250929')?.descriptor.lifecycle, 'deprecated');
+  assert.equal(vertex.models.some(row => row.id === 'claude-sonnet-4-5@20250929'), false);
+  assert.equal(removedProviderModel(vertex.id, 'claude-sonnet-4-5@20250929')?.deprecationDate, '2026-11-30');
 });
 
 test('new OpenRouter chat IDs are exact opt-in entries, not aliases of other models', () => {
   const { models } = PROVIDER_PRESETS.find(preset => preset.id === 'openrouter');
   for (const [id, context, output, modalities, structured] of [
-    ['stepfun/step-5', 1_000_000, 64_000, ['text', 'image', 'video'], true],
+    ['stepfun/step-5', 1_048_576, 943_718, ['text', 'image', 'video'], true],
     ['inclusionai/ling-3.2-air', 262_144, 32_768, ['text', 'image'], false],
   ]) {
     const model = models.find(row => row.id === id);
@@ -106,7 +107,7 @@ test('new OpenRouter chat IDs are exact opt-in entries, not aliases of other mod
     assert.equal(model?.supportsStructuredOutput, structured);
   }
   for (const [id, lifecycle, date] of [
-    ['upstage/solar-mini4', 'deprecated', '2026-12-03'],
+    ['upstage/solar-mini-4-5', 'active', null],
     ['sao10k/l3-lunaris-8b', 'active', null],
     ['microsoft/phi-4', 'deprecated', '2026-12-31'],
   ]) {
@@ -118,7 +119,14 @@ test('new OpenRouter chat IDs are exact opt-in entries, not aliases of other mod
     assert.equal(models.find(row => row.id === id), undefined);
     assert.equal(removedProviderModel('openrouter', id)?.deprecationDate, '2026-12-01');
   }
-  assert.ok(models.some(row => row.id === 'stepfun/step-5-preview'));
+  assert.equal(models.some(row => row.id === 'stepfun/step-5-preview'), false);
+  assert.equal(removedProviderModel('openrouter', 'stepfun/step-5-preview')?.deprecationDate, '2026-12-03');
+  assert.equal(removedProviderModel('openrouter', 'stepfun/step-5-preview')?.replacementModelId, undefined);
+  assert.deepEqual(models.find(row => row.id === 'qwen/qwen4-35b-a3b')?.capabilities.reasoning.effortLevels,
+    ['none', 'low', 'high', 'xhigh']);
+  for (const id of ['upstage/solar-mini4', 'upstage/solar-mini4-20260922']) {
+    assert.equal(removedProviderModel('openrouter', id)?.replacementModelId, 'upstage/solar-mini-4-5');
+  }
   assert.ok(models.every(row => row.id !== 'liquid/d1.3-ultra'));
 });
 

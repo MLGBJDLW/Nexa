@@ -524,6 +524,7 @@
   "reasoningMax": "Maximum",
   "reasoningXHigh": "Très élevé",
   "reasoningEffortHelp": "Les niveaux de raisonnement disponibles dépendent du fournisseur et du modèle sélectionnés.",
+  "reasoningServerDefault": "Le réglage par défaut du serveur est utilisé. Ce serveur n’a indiqué aucun niveau de raisonnement réglable pour ce modèle.",
   "reasoningUnsupported": "Aucun contrôle de raisonnement configurable n’est disponible pour ce modèle.",
   "maxIterations": "Tours d'outils vérifiés max.",
   "maxIterationsHelp": "Compte uniquement les lots d'outils complets envoyés à l'exécution. Retry fournisseur, continuation, bascule de contexte et brouillons rejetés ne comptent pas ; une synthèse finale sans outil est réservée. Vide signifie illimité ; 0, réponse uniquement.",

@@ -26,7 +26,7 @@ export class LocalClient implements RemoteChatClient {
   private closed = false;
   readonly approvalsFor = <T,>(conversationId: string) => local<T>('approvals', {conversationId});
   private continuation: { checkpointId: string; requestId: string } | null = null;
-  readonly models = cachedModelChoices(connectionId => local<ModelChoices>('models', { connectionId }));
+  readonly models = cachedModelChoices((connectionId, probe) => local<ModelChoices>('models', { connectionId, model: probe?.model }));
   subscribe(listener: (event: RemoteEnvelope) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   subscribeConnection(listener: (state: RemoteConnection) => void) { listener(this.state); return () => {}; }
   async start() {
@@ -47,7 +47,7 @@ export class LocalClient implements RemoteChatClient {
     if (this.closed) throw new Error('This phone session is closed.');
     switch (method) {
       case 'connections.list': return local('connections');
-      case 'models.list': return this.models(params.connectionId);
+      case 'models.list': return this.models(params.connectionId, false, { model: params.model });
       case 'chat.refineDraft': return local('refineDraft', params);
       case 'chat.tasks': return local('tasks', params);
       case 'chat.fleet': return local('fleet', params);

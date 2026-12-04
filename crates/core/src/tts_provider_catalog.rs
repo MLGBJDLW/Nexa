@@ -1,6 +1,6 @@
 //! Shared text-to-speech provider/model preset catalog and live voice discovery.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -26,6 +26,8 @@ pub struct TtsProviderPreset {
     pub description: String,
     pub models: Vec<TtsCatalogItem>,
     pub voices: Vec<TtsCatalogItem>,
+    #[serde(default, skip_serializing)]
+    voice_groups: Vec<TtsVoiceGroup>,
     pub output_formats: Vec<String>,
     #[serde(default)]
     pub speed_range: Option<[f32; 2]>,
@@ -35,11 +37,18 @@ pub struct TtsProviderPreset {
     pub documentation_urls: Vec<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TtsVoiceGroup {
+    model_ids: Vec<String>,
+    voices: Vec<String>,
+}
+
 fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TtsCatalogItem {
     pub id: String,
@@ -60,6 +69,16 @@ pub struct TtsCatalogItem {
     pub preview_url: Option<String>,
     #[serde(default)]
     pub max_input_characters: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_formats: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_range: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub voice_optional: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pcm_sample_rate_hz: Option<u32>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub voice_providers: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -98,10 +117,23 @@ pub struct TtsVoiceCatalogSnapshot {
 const TTS_PROVIDER_PRESETS_JSON: &str = include_str!("../../../shared/tts-provider-presets.json");
 
 pub fn load_tts_provider_presets() -> Result<Vec<TtsProviderPreset>, serde_json::Error> {
-    serde_json::from_str(TTS_PROVIDER_PRESETS_JSON)
+    let mut presets: Vec<TtsProviderPreset> = serde_json::from_str(TTS_PROVIDER_PRESETS_JSON)?;
+    for preset in &mut presets {
+        for group in std::mem::take(&mut preset.voice_groups) {
+            preset
+                .voices
+                .extend(group.voices.into_iter().map(|id| TtsCatalogItem {
+                    name: id.clone(),
+                    id,
+                    model_ids: group.model_ids.clone(),
+                    ..Default::default()
+                }));
+        }
+    }
+    Ok(presets)
 }
 
-fn cached_tts_provider_presets() -> Result<&'static [TtsProviderPreset], CoreError> {
+pub(crate) fn cached_tts_provider_presets() -> Result<&'static [TtsProviderPreset], CoreError> {
     static PRESETS: OnceLock<Result<Vec<TtsProviderPreset>, String>> = OnceLock::new();
     PRESETS
         .get_or_init(|| load_tts_provider_presets().map_err(|error| error.to_string()))
@@ -130,6 +162,9 @@ pub fn tts_api_base_url(config: &TextToSpeechConfig) -> String {
             "dashscope_speech" => {
                 "https://dashscope.aliyuncs.com/api/v1/services/audio/tts".to_string()
             }
+            "openai_speech" if config.provider == "openrouter" => {
+                "https://openrouter.ai/api/v1".to_string()
+            }
             _ => "https://api.openai.com/v1".to_string(),
         })
 }
@@ -137,6 +172,14 @@ pub fn tts_api_base_url(config: &TextToSpeechConfig) -> String {
 pub fn tts_catalog_preset_for_endpoint(
     config: &TextToSpeechConfig,
 ) -> Option<&'static TtsProviderPreset> {
+    let endpoint = reqwest::Url::parse(&tts_api_base_url(config))
+        .ok()
+        .filter(|url| {
+            url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        });
     cached_tts_provider_presets().ok()?.iter().find(|preset| {
         if preset.provider != config.provider || preset.api_style != config.api_style {
             return false;
@@ -144,18 +187,18 @@ pub fn tts_catalog_preset_for_endpoint(
         if preset.local {
             return true;
         }
-        let base = tts_api_base_url(config);
-        if !preset.base_url.is_empty()
-            && base.trim_end_matches('/') == preset.base_url.trim_end_matches('/')
-        {
+        let Some(url) = endpoint.as_ref() else {
+            return false;
+        };
+        if reqwest::Url::parse(&preset.base_url).is_ok_and(|known| {
+            url.origin() == known.origin()
+                && url.path().trim_end_matches('/') == known.path().trim_end_matches('/')
+        }) {
             return true;
         }
         if preset.api_style != "dashscope_speech" {
             return false;
         }
-        let Ok(url) = reqwest::Url::parse(&base) else {
-            return false;
-        };
         let host = url.host_str().unwrap_or_default();
         let official = host == "dashscope.aliyuncs.com"
             || host == "dashscope-intl.aliyuncs.com"
@@ -188,6 +231,16 @@ pub fn tts_catalog_preset_for_endpoint(
     })
 }
 
+pub fn tts_catalog_model(
+    config: &TextToSpeechConfig,
+    model: &str,
+) -> Option<&'static TtsCatalogItem> {
+    tts_catalog_preset_for_endpoint(config)?
+        .models
+        .iter()
+        .find(|item| item.id == model.trim())
+}
+
 /// Curated constraints apply to known model IDs only. Private models and voices
 /// stay editable; a known system voice cannot cross a documented model boundary.
 pub fn validate_tts_selection(
@@ -202,6 +255,11 @@ pub fn validate_tts_selection(
     let Some(selected_model) = preset.models.iter().find(|item| item.id == model.trim()) else {
         return Ok(());
     };
+    if preset.id == "openrouter" && !selected_model.voice_optional && voice.trim().is_empty() {
+        return Err(CoreError::InvalidInput(format!(
+            "Select a voice for {model} in Speech settings."
+        )));
+    }
     if let Some(limit) = selected_model.max_input_characters {
         if text.chars().count() > limit {
             return Err(CoreError::InvalidInput(format!(
@@ -209,8 +267,11 @@ pub fn validate_tts_selection(
             )));
         }
     }
-    if !preset
+    let formats = selected_model
         .output_formats
+        .as_ref()
+        .unwrap_or(&preset.output_formats);
+    if !formats
         .iter()
         .any(|format| format == config.output_format.trim())
     {
@@ -218,7 +279,7 @@ pub fn validate_tts_selection(
             "{} does not support '{}' audio in Nexa. Select {}.",
             preset.name,
             config.output_format,
-            preset.output_formats.join(", ")
+            formats.join(", ")
         )));
     }
     if preset
@@ -234,8 +295,23 @@ pub fn validate_tts_selection(
 }
 
 pub fn tts_request_speed(config: &TextToSpeechConfig, requested: f32) -> f32 {
+    tts_request_speed_for_model(config, &config.model, requested)
+}
+
+pub(crate) fn tts_request_speed_for_model(
+    config: &TextToSpeechConfig,
+    model: &str,
+    requested: f32,
+) -> f32 {
     let [min, max] = tts_catalog_preset_for_endpoint(config)
-        .and_then(|preset| preset.speed_range)
+        .and_then(|preset| {
+            preset
+                .models
+                .iter()
+                .find(|item| item.id == model.trim())
+                .and_then(|item| item.speed_range)
+                .or(preset.speed_range)
+        })
         .unwrap_or([0.5, 2.0]);
     if requested.is_finite() {
         requested.clamp(min, max)
@@ -827,6 +903,28 @@ mod tests {
             .any(|voice| voice.id == "male-qn-qingse"));
         assert!(supports_dynamic_tts_voice_catalog("minimax_speech"));
         assert!(!supports_dynamic_tts_voice_catalog("openai_speech"));
+    }
+
+    #[test]
+    fn openrouter_speech_matches_the_serving_route_in_saved_connections() {
+        let mut config = TextToSpeechConfig {
+            provider: "openrouter".into(),
+            api_style: "openai_speech".into(),
+            base_url: Some("https://OPENROUTER.AI:443/api/v1/".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            tts_catalog_preset_for_endpoint(&config).unwrap().id,
+            "openrouter"
+        );
+        for endpoint in [
+            "https://user@openrouter.ai/api/v1",
+            "https://openrouter.ai/api/v1?",
+            "https://openrouter.ai/other",
+        ] {
+            config.base_url = Some(endpoint.into());
+            assert!(tts_catalog_preset_for_endpoint(&config).is_none());
+        }
     }
 
     #[test]

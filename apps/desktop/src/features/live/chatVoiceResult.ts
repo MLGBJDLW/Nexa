@@ -1,4 +1,4 @@
-import { getAgentTaskRuns, getConversationTimelinePage } from '../../lib/api';
+import { getAgentTaskRunSummary, getConversationTimelinePage } from '../../lib/api';
 import { streamStore } from '../../lib/streamStore';
 
 function suspensionMessage(status?: string | null, phase?: string | null) {
@@ -35,9 +35,9 @@ export async function chatVoiceResult(conversationId: string, runId: string, sig
   });
   signal.throwIfAborted();
   if (result) return result;
-  const runs = await getAgentTaskRuns(conversationId);
-  const run = runs.find(item => item.id === runId);
-  if (!run) throw new Error('Chat task result unavailable');
+  const run = (await getAgentTaskRunSummary(runId))?.run;
+  signal.throwIfAborted();
+  if (!run || run.conversationId !== conversationId) throw new Error('Chat task result unavailable');
   const suspended = suspensionMessage(run.status, run.phase);
   if (suspended) return suspended;
   if (run.errorMessage) throw new Error(run.errorMessage);

@@ -67,7 +67,11 @@ fn retrieval_task_profile(base_url: &str, model: &str) -> &'static str {
             "gemini-2-retrieval-v1"
         }
         "nvidia/llama-nemotron-embed-vl-1b-v2:free" => "nvidia-query-passage-v1",
-        "cohere/embed-5-fast" | "cohere/embed-5-pro" => "cohere-search-input-type-v1",
+        "cohere/embed-5-fast"
+        | "cohere/embed-5-pro"
+        | "cohere/embed-v4"
+        | "cohere/embed-english-v3.0"
+        | "cohere/embed-multilingual-v3.0" => "cohere-search-input-type-v1",
         "perplexity/pplx-embed-v2-context-0.6b" | "perplexity/pplx-embed-v2-context-9b" => {
             "perplexity-dense-retrieval-v2"
         }
@@ -626,15 +630,23 @@ mod tests {
             nvidia.request(&["document"], false).1["input_type"],
             "passage"
         );
-        for model in ["cohere/embed-5-fast", "cohere/embed-5-pro"] {
-            let cohere = client(router, model, 2048);
+        for (model, dimensions, expected_override) in [
+            ("cohere/embed-5-fast", 2048, Some(2048)),
+            ("cohere/embed-5-pro", 2048, Some(2048)),
+            ("cohere/embed-v4", 512, Some(512)),
+            ("cohere/embed-english-v3.0", 1024, None),
+            ("cohere/embed-multilingual-v3.0", 1024, None),
+        ] {
+            let cohere = client(router, model, dimensions);
+            let (_, document) = cohere.request(&["document"], false);
             assert_eq!(
                 cohere.request(&["question"], true).1["input_type"],
                 "search_query"
             );
+            assert_eq!(document["input_type"], "search_document");
             assert_eq!(
-                cohere.request(&["document"], false).1["input_type"],
-                "search_document"
+                document.get("dimensions").and_then(Value::as_u64),
+                expected_override
             );
         }
         for (model, dimension_parameter) in [

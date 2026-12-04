@@ -55,6 +55,7 @@ import {
 import { ModelDescriptorBadges } from "./ModelDescriptorBadges";
 import {
   normalizeReasoningEffort,
+  usesDiscoveredReasoning,
   normalizeThinkingBudget,
 } from "../../lib/reasoningControls";
 import { CatalogModelPicker } from "./CatalogModelPicker";
@@ -622,13 +623,14 @@ export function AgentConfigForm({
       setThinkingBudget(nextThinkingBudget);
     }
 
-    const nextReasoningEffort = reasoningControlsExclusive && !preferEffort
+    const nextReasoningEffort = (reasoningControlsExclusive && !preferEffort) || (usesDiscoveredReasoning(provider) && reasoningEffort === null)
       ? null
       : normalizeReasoningEffort(reasoningEffort, reasoningCapability);
     if (reasoningEffort !== nextReasoningEffort) {
       setReasoningEffort(nextReasoningEffort);
     }
   }, [
+    provider,
     reasoningCapability,
     reasoningControlsExclusive,
     reasoningEffort,
@@ -648,7 +650,7 @@ export function AgentConfigForm({
       const normalizedReasoningEffort =
         normalizedReasoningEnabled && supportsReasoningEffort &&
           (!reasoningControlsExclusive || preferEffort)
-          ? normalizeReasoningEffort(reasoningEffort, reasoningCapability)
+          && (!usesDiscoveredReasoning(provider) || reasoningEffort !== null) ? normalizeReasoningEffort(reasoningEffort, reasoningCapability)
           : null;
 
       return {
@@ -677,7 +679,7 @@ export function AgentConfigForm({
           streamMaxRetries,
         },
         isDefault,
-        reasoningEnabled: normalizedReasoningEnabled,
+        reasoningEnabled: normalizedReasoningEffort === 'none' ? false : normalizedReasoningEnabled,
         thinkingBudget: normalizedThinkingBudget,
         reasoningEffort: normalizedReasoningEffort,
         serviceTier: config?.model === model.trim() && config.provider === provider && normalizeBaseUrl(config.baseUrl ?? '') === normalizeBaseUrl(baseUrl)

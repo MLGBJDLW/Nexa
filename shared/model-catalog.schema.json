@@ -49,7 +49,7 @@
       "additionalProperties": false,
       "properties": {
         "mode": { "enum": ["always", "optional"] },
-        "disabledMode": { "enum": ["between_tools"] },
+        "disabledMode": { "enum": ["between_tools", "effort"] },
         "effortLevels": { "type": "array", "items": { "type": "string" } },
         "defaultEffort": { "type": ["string", "null"] },
         "defaultEnabled": { "type": ["boolean", "null"] },

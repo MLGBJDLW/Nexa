@@ -71,7 +71,9 @@ impl Model {
                 .collect()
         };
         let entry = ModelEntry {
+            functionality: None,
             id: self.model,
+            alias_of: None,
             name: self.name,
             architecture: self.inference_metadata.map(|metadata| Architecture {
                 input_modalities: metadata.request_modality.map(normalize),

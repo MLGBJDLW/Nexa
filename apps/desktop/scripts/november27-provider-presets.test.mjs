@@ -6,7 +6,7 @@ const readCatalog = file => JSON.parse(readFileSync(new URL(`../../../shared/${f
 const chat = readCatalog('provider-presets.json').find(preset => preset.id === 'openrouter');
 const decision = readCatalog('system-one-provider-presets.json').find(preset => preset.id === 'openrouter');
 const image = readCatalog('image-provider-presets.json').find(preset => preset.id === 'openrouter-images');
-const speech = readCatalog('tts-provider-presets.json');
+const speech = readCatalog('tts-provider-presets.json').find(preset => preset.id === 'openrouter');
 
 test('the exact new chat and decision IDs stay opt-in on their advertised OpenRouter operations', () => {
   const chatId = 'inclusionai/lingsante-3.1-air-vl';
@@ -29,7 +29,7 @@ test('the exact new chat and decision IDs stay opt-in on their advertised OpenRo
   assert(!chat.models.some(row => row.id === decisionId));
   assert(!decision.models.some(row => row.id === chatId));
   assert(!image.models.some(row => [chatId, decisionId].includes(row.id)));
-  assert(!speech.some(preset => /openrouter/i.test(preset.id)));
+  assert(!speech.models.some(row => [chatId, decisionId].includes(row.id)));
 });
 
 test('OpenRouter GLM 4.6V keeps tools without advertising unsupported JSON output', () => {

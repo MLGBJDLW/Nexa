@@ -39,6 +39,15 @@ const presets = registry.agents.filter(agent => !retired.has(agent.id)).map(agen
       binary.sha256 = pinned.sha256;
     }
   }
+  // Claude's publisher also ships Windows archives outside the directory.
+  if (agent.id === 'claude-acp' && existing?.registryVersion === agent.version && distribution.binary) {
+    for (const platform of ['windows-aarch64', 'windows-x86_64']) {
+      const pinned = existing.distribution?.binary?.[platform];
+      if (!distribution.binary[platform] && /^[a-f0-9]{64}$/i.test(pinned?.sha256 ?? '')) {
+        distribution.binary[platform] = pinned;
+      }
+    }
+  }
   // Compatibility constraints are reviewed with one exact package release;
   // a new package pin must be validated again instead of inheriting them.
   for (const kind of ['npx', 'uvx']) {

@@ -232,6 +232,10 @@ test.beforeEach(async ({ page }) => {
         case 'plugin:event|unlisten':
           listeners.delete(Number(args.eventId ?? 0));
           return null;
+        case 'live_connections_cmd':
+          return [{ id: config.id, name: config.name, model: config.model, isDefault: true,
+            nativeProtocols: ['openAiRealtime'], voiceConversation: true, vision: 'supported' }];
+        case 'live_duplex_preference_cmd': return null;
         case 'list_agent_configs_cmd':
           return [clone(config)];
         case 'list_conversations_cmd':
@@ -402,6 +406,7 @@ test('dictation and next-turn Nexus controls remain usable during an active resp
   await expect(page.getByRole('button', { name: 'Start voice input' })).toBeEnabled();
   await page.getByRole('button', { name: 'Start voice input' }).click();
   await expect(page.getByTestId('voice-recording-dock')).toBeVisible();
+  await page.getByRole('button',{name:'Multi-agent orchestrator',exact:true}).click();
   await page.getByTestId('chat-nexus-mode').click();
   await page.getByTestId('chat-nexus-confirm').click();
   await expect(page.getByTestId('chat-nexus-mode')).toHaveAttribute('aria-pressed', 'true');
@@ -477,6 +482,11 @@ test('recording dock exposes responsive live, pause, details, processing, and ca
   await expect(dock).toBeVisible();
   await expect(dock).toHaveAttribute('data-state', 'online');
   await expect(dock).toContainText('en · gpt-live-transcribe');
+  await page.getByTestId('screen-capture-toggle').click();
+  const capture = page.getByRole('dialog', { name: 'Take screenshot' });
+  await expect(capture.getByRole('button', { name: 'Start voice chat', exact: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(dock).toHaveAttribute('data-state', 'online');
   // A 500 ms native IPC pause must batch the 20 ms microphone frames and
   // continue streaming, not silently abandon the live connection after eight.
   await page.evaluate(() => {

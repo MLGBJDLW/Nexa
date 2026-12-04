@@ -99,7 +99,12 @@ pub enum RemoteCommand {
         input: Value,
     },
     #[serde(rename = "models.list")]
-    Models { connection_id: String },
+    Models {
+        connection_id: String,
+        model: Option<String>,
+        #[serde(default)]
+        external_agent: bool,
+    },
     #[serde(rename = "chat.refineDraft")]
     RefineDraft {
         connection_id: String,

@@ -43,6 +43,8 @@ pub struct LiveConnection {
     name: String,
     model: String,
     is_default: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    external_agent: bool,
     native_protocols: Vec<NativeLiveProtocol>,
     duplex_models: std::collections::BTreeMap<NativeLiveProtocol, Vec<&'static str>>,
     duplex_only: bool,
@@ -275,6 +277,7 @@ fn connection(config: &DbAgentConfig) -> LiveConnection {
         name: config.name.clone(),
         model: config.model.clone(),
         is_default: config.is_default,
+        external_agent: nexa_core::external_agent::preset(&config.provider).is_some(),
         voice_conversation: !duplex_models.is_empty(),
         native_protocols: duplex_models.keys().copied().collect(),
         duplex_only: config.id.starts_with(VOICE_ACCOUNT_PREFIX),

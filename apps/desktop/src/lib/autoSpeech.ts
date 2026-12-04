@@ -1,5 +1,6 @@
 import type { TextToSpeechConfig } from '../types/conversation';
 import { stripFollowupBlocks } from './followupSuggestions';
+import { findTtsProviderPreset, ttsPresetEndpointMatches } from './ttsProviderPresets';
 
 /** Same readiness rules as TextToSpeechConfig::is_configured in the runtime. */
 export function isTextToSpeechConfigured(config: TextToSpeechConfig | null | undefined): boolean {
@@ -8,8 +9,12 @@ export function isTextToSpeechConfigured(config: TextToSpeechConfig | null | und
     return Boolean(config.executablePath?.trim() && config.modelPath?.trim() && config.tokensPath?.trim()
       && (!['kokoro', 'kitten'].includes(config.model.trim()) || config.voicesPath?.trim()));
   }
-  return Boolean(config.apiKey.trim() && config.model.trim()
-    && (config.apiStyle === 'dashscope_audio_generation' ? config.baseUrl?.trim() : config.voice.trim()));
+  if (!config.apiKey.trim() || !config.model.trim()) return false;
+  if (config.apiStyle === 'dashscope_audio_generation') return Boolean(config.baseUrl?.trim());
+  if (config.voice.trim()) return true;
+  const preset = findTtsProviderPreset(config);
+  return Boolean(preset && ttsPresetEndpointMatches(preset, config.baseUrl)
+    && preset.models.find(model => model.id === config.model.trim())?.voiceOptional);
 }
 
 export function finalAnswerToSpeechText(markdown: string): string {

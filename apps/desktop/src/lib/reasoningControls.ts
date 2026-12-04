@@ -20,27 +20,33 @@ export function isReasoningEffort(effort: string): effort is ReasoningEffortLeve
 }
 
 export function reasoningEffortLabel(t: (key: TranslationKey) => string, effort: string): string {
+  if (effort === 'on') return t('chat.reasoningOn');
   return isReasoningEffort(effort) ? t(REASONING_EFFORT_LABEL_KEYS[effort]) : effort;
+}
+
+export function usesDiscoveredReasoning(provider?: string) {
+  return provider === 'strata' || provider === 'ollama' || provider === 'custom';
 }
 
 export function defaultReasoningEffort(
   capability: ReasoningCapability | null,
-): ReasoningEffortLevel | null {
-  const levels: ReasoningEffortLevel[] = capability?.effortLevels?.filter(level => level !== 'none') ?? [];
+): string | null {
+  const levels = capability?.effortLevels?.filter(level => level !== 'none' || capability.disabledMode === 'effort') ?? [];
   if (levels.length === 0) return null;
   return capability?.defaultEffort && levels.includes(capability.defaultEffort)
     ? capability.defaultEffort
-    : levels.includes('medium') ? 'medium' : levels[0];
+    : levels.includes('medium') ? 'medium' : levels.find(level => level !== 'none') ?? null;
 }
 
 export function normalizeReasoningEffort(
   value: string | null,
   capability: ReasoningCapability | null,
-): ReasoningEffortLevel | null {
-  const levels: ReasoningEffortLevel[] = capability?.effortLevels?.filter(level => level !== 'none') ?? [];
+): string | null {
+  if (value == null && capability?.disabledMode === 'effort') return null;
+  const levels = capability?.effortLevels?.filter(level => level !== 'none' || capability.disabledMode === 'effort') ?? [];
   if (levels.length === 0) return null;
-  return levels.includes(value as ReasoningEffortLevel)
-    ? value as ReasoningEffortLevel
+  return value !== null && levels.includes(value)
+    ? value
     : defaultReasoningEffort(capability);
 }
 

@@ -1,4 +1,4 @@
-import type { ProviderModelPreset, ReasoningEffortLevel } from './providerTypes';
+import type { ProviderModelPreset } from './providerTypes';
 import { credentialFingerprint } from './credentialFingerprint';
 import {
   attachModelDescriptors,
@@ -19,7 +19,7 @@ export interface ProviderModelCatalogEntry extends Omit<ProviderModelPreset, 'de
   modalities: ModelModality[];
   supportsTools: boolean | null;
   supportsStructuredOutput: boolean | null;
-  reasoningEfforts: ReasoningEffortLevel[];
+  reasoningEfforts: string[];
 }
 
 export interface ProviderModelCatalogSnapshot {
@@ -126,7 +126,8 @@ export function projectSnapshotModels(
       const serviceTiersUntil = descriptor.capabilities.serviceTiersUntil ?? legacy?.capabilities?.serviceTiersUntil;
       return {
         ...legacy,
-        ...(serviceTiers ? { capabilities: { ...legacy?.capabilities, serviceTiers, serviceTiersUntil } } : {}),
+        capabilities: { ...legacy?.capabilities, ...(serviceTiers ? {serviceTiers, serviceTiersUntil} : {}),
+          ...(descriptor.capabilities.reasoning !== undefined ? {reasoning: descriptor.capabilities.reasoning} : {}) },
         id: descriptor.id,
         name: legacy?.name ?? descriptor.displayName,
         recommended: descriptor.recommended,
@@ -137,7 +138,7 @@ export function projectSnapshotModels(
         modalities: [...new Set([...descriptor.inputModalities, ...descriptor.outputModalities])],
         supportsTools: descriptor.capabilities.toolCalling ?? null,
         supportsStructuredOutput: descriptor.capabilities.structuredOutput ?? null,
-        reasoningEfforts: (descriptor.capabilities.reasoning?.effortLevels ?? []) as ReasoningEffortLevel[],
+        reasoningEfforts: descriptor.capabilities.reasoning?.effortLevels ?? [],
         descriptor: { ...descriptor, aliases: descriptor.aliases ?? [] },
       };
     });

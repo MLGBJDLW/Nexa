@@ -16,7 +16,7 @@ export interface ModelChoice {
   serviceTiers?: ServiceTier[];
   reasoning: {
     mode?: string | null;
-    disabledMode?: 'between_tools';
+    disabledMode?: 'between_tools' | 'effort';
     effortLevels: string[];
     defaultEffort?: string | null;
     thinkingBudget?: { enabled?: boolean; minTokens?: number; maxTokens?: number; defaultTokens?: number } | null;
@@ -24,21 +24,24 @@ export interface ModelChoice {
 }
 export interface ModelChoices {
   connectionId: string;
+  modelScopedOptions?: boolean;
   models: ModelChoice[];
   discoverySucceeded: boolean;
   error: string | null;
 }
-export type ModelChoicesLoader = (connectionId: string, refresh?: boolean) => Promise<ModelChoices>;
+interface ModelProbe { model?: string; externalAgent?: true }
+export type ModelChoicesLoader = (connectionId: string, refresh?: boolean, probe?: ModelProbe) => Promise<ModelChoices>;
 
 /** Each transport owns its account/endpoint-scoped cache. Never share across paired hosts. */
-export function cachedModelChoices(load: (id: string) => Promise<ModelChoices>): ModelChoicesLoader & { invalidate: () => void } {
-  const entries = new Map<string, { at: number; value?: ModelChoices; pending?: Promise<ModelChoices> }>();
-  const loader: ModelChoicesLoader = (id, refresh = false) => {
-    const current = entries.get(id);
+export function cachedModelChoices(load: (id: string, probe?: ModelProbe) => Promise<ModelChoices>): ModelChoicesLoader & { invalidate: () => void } {
+  const entries = new Map<string, { probe?: ModelProbe; at: number; value?: ModelChoices; pending?: Promise<ModelChoices> }>();
+  const loader: ModelChoicesLoader = (id, refresh = false, probe) => {
+    const previous = entries.get(id);
+    const current = previous?.probe?.model === probe?.model && previous?.probe?.externalAgent === probe?.externalAgent ? previous : undefined;
     if (current?.pending) return current.pending;
     if (!refresh && current?.value && Date.now() - current.at < 120_000) return Promise.resolve(current.value);
-    const entry = { at: Date.now(), value: current?.value, pending: undefined as Promise<ModelChoices> | undefined };
-    entry.pending = load(id).then(value => {
+    const entry = { probe, at: Date.now(), value: current?.value, pending: undefined as Promise<ModelChoices> | undefined };
+    entry.pending = load(id, probe).then(value => {
       if (!value || !Array.isArray(value.models) || value.connectionId !== id) throw new Error('Invalid model catalog');
       entry.value = value;
       entry.at = Date.now();

@@ -25,6 +25,7 @@ struct EventConnection {
     cancel: CancellationToken,
     audio: Arc<Mutex<Option<tokio::sync::mpsc::Sender<AudioFrame>>>>,
     reconnect: Arc<tokio::sync::Notify>,
+    route_changes: tokio::sync::watch::Sender<()>,
 }
 
 #[derive(Default)]
@@ -423,6 +424,10 @@ async fn reachable(http: &reqwest::Client, saved: &Value) -> Result<String, Stri
     })
 }
 
+pub fn agent_catalog_request(method: &str, params: Option<&Value>) -> bool {
+    method == "models.list" && params.is_some_and(|p| p["externalAgent"] == true)
+}
+
 pub async fn rpc(
     app: &AppHandle,
     id: &str,
@@ -434,21 +439,26 @@ pub async fn rpc(
     let saved = host(app, id).await?;
     let http = client().await?;
     let endpoint = reachable(&http, &saved).await?;
-    let reply = request(&http, reqwest::Method::POST, &endpoint, "/api/rpc")
+    let agent_catalog = agent_catalog_request(&method, params.as_ref());
+    let outgoing = request(&http, reqwest::Method::POST, &endpoint, "/api/rpc")
         .bearer_auth(
             saved["token"]
                 .as_str()
                 .ok_or("Pairing token unavailable.")?,
         )
-        .json(&json!({"method":method,"params":params}))
-        .timeout(Duration::from_secs(if method == "device.control.result" {
-            15
-        } else if method == "sync.connections" {
-            30
-        } else {
-            145
+        .json(&json!({"method":method,"params":params}));
+    let outgoing = if agent_catalog {
+        // The caller cancels when its event channel disconnects. Native ACP
+        // controls the individual installation and handshake deadlines.
+        outgoing
+    } else {
+        outgoing.timeout(Duration::from_secs(match method.as_str() {
+            "device.control.result" => 15,
+            "sync.connections" => 30,
+            _ => 145,
         }))
-        .send()
+    };
+    let reply = outgoing.send()
         .await
         .map_err(|_| if method == "screen.input" {
             "Screen input delivery is uncertain. Inspect the screen after reconnecting before acting again."
@@ -480,6 +490,20 @@ fn emit_revoked(app: &AppHandle, id: &str) {
 }
 
 impl RemoteHosts {
+    pub async fn watch_route(
+        &self,
+        host: &str,
+        owner: Option<&str>,
+    ) -> Result<tokio::sync::watch::Receiver<()>, String> {
+        self.connections
+            .lock()
+            .await
+            .get(host)
+            .filter(|entry| Some(entry.owner.as_str()) == owner)
+            .map(|entry| entry.route_changes.subscribe())
+            .ok_or_else(|| "The remote route changed. Reopen the model picker.".to_string())
+    }
+
     pub async fn close(&self, id: &str, connection_id: Option<&str>) {
         let mut connections = self.connections.lock().await;
         if connections
@@ -487,6 +511,7 @@ impl RemoteHosts {
             .is_some_and(|entry| connection_id.is_none_or(|id| id == entry.owner))
         {
             if let Some(entry) = connections.remove(id) {
+                entry.route_changes.send_replace(());
                 entry.cancel.cancel();
             }
         }
@@ -556,13 +581,16 @@ impl RemoteHosts {
         let cancel = CancellationToken::new();
         let audio = Arc::new(Mutex::new(None));
         let reconnect = Arc::new(tokio::sync::Notify::new());
+        let (route_changes, _) = tokio::sync::watch::channel(());
         let entry = EventConnection {
             owner: connection_id,
             cancel: cancel.clone(),
             audio: audio.clone(),
             reconnect: reconnect.clone(),
+            route_changes: route_changes.clone(),
         };
         if let Some(previous) = connections.insert(id.clone(), entry) {
+            previous.route_changes.send_replace(());
             previous.cancel.cancel();
         }
         let mut background = self.background.subscribe();
@@ -734,7 +762,11 @@ impl RemoteHosts {
                         }
                     }
                 };
-                tokio::select! { _ = cancel.cancelled() => break, result = attempt => { if matches!(result, Ok(false)) { break; } } }
+                let stopped = tokio::select! { _ = cancel.cancelled() => true, result = attempt => matches!(result, Ok(false)) };
+                route_changes.send_replace(());
+                if stopped {
+                    break;
+                }
                 *audio.lock().await = None;
                 failures = failures.saturating_add(1);
                 tokio::select! { _ = cancel.cancelled() => break, _ = tokio::time::sleep(Duration::from_secs(1u64 << failures.min(3))) => {} }

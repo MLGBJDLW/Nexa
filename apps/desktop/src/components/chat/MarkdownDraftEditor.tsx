@@ -98,6 +98,7 @@ export function MarkdownDraftEditor(props: DraftEditorProps) {
         const before = edit.current?.draftKey === draftKey && edit.current.after === value ? edit.current.before : value;
         edit.current = { draftKey, before, after };
         onChange(after);
+        onCursor?.(event.currentTarget.selectionStart);
       }}
       onSelect={event => onCursor?.(event.currentTarget.selectionStart)}
       onCompositionStart={() => { cancelAnimationFrame(compositionFrame.current); setComposingDraft(draftKey); }}

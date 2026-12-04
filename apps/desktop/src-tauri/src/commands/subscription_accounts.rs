@@ -1173,6 +1173,7 @@ pub async fn list_subscription_models_cmd(
     state: State<'_, AppState>,
     provider: String,
     agent_config_id: Option<String>,
+    model: Option<String>,
 ) -> Result<Vec<CopilotModelSummary>, String> {
     if nexa_core::external_agent::preset(&provider).is_some() {
         let id = agent_config_id.ok_or_else(|| {
@@ -1193,7 +1194,7 @@ pub async fn list_subscription_models_cmd(
             &provider,
             &launch,
             &state.db,
-            Some(&config.model),
+            model.as_deref().or(Some(&config.model)),
         )
         .await
         .map_err(|error| error.to_string())

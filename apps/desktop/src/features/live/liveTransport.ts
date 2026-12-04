@@ -13,7 +13,7 @@ export interface LiveSnapshot {
 }
 export interface LiveRecord { snapshot: LiveSnapshot; summary: string | null }
 export interface LiveConnection {
-  id: string; name: string; model: string; isDefault: boolean;
+  id: string; name: string; model: string; isDefault: boolean; externalAgent?: boolean;
   nativeProtocols: LiveProtocol[];
   duplexModels?: Partial<Record<LiveProtocol, string[]>>;
   audioOnlyModels?: string[];

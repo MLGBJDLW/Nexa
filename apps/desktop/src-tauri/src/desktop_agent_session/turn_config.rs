@@ -272,21 +272,9 @@ pub fn build_desktop_agent_turn_config(
             db_config.base_url.as_deref(),
             &db_config.model,
         );
-    let configured_reasoning_effort =
-        db_config
-            .reasoning_effort
-            .as_ref()
-            .and_then(|effort| match effort.as_str() {
-                "none" => Some(ReasoningEffort::None),
-                "minimal" => Some(ReasoningEffort::Minimal),
-                "low" => Some(ReasoningEffort::Low),
-                "medium" => Some(ReasoningEffort::Medium),
-                "high" => Some(ReasoningEffort::High),
-                "max" => Some(ReasoningEffort::Max),
-                "xhigh" => Some(ReasoningEffort::XHigh),
-                "ultra" => Some(ReasoningEffort::Ultra),
-                _ => None,
-            });
+    let configured_reasoning_effort = db_config.reasoning_effort.as_deref().and_then(|value| {
+        ReasoningEffort::from_provider_wire(provider_type, db_config.base_url.as_deref(), value)
+    });
     let goal_section = nexa_core::conversation::goal::build_conversation_goal_prompt_section(
         db,
         &conversation.id,

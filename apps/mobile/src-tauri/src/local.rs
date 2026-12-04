@@ -583,10 +583,13 @@ impl LocalRuntime {
                 .thinking_budget
                 .and_then(|value| value.try_into().ok()),
             service_tier: saved.service_tier,
-            reasoning_effort: saved
-                .reasoning_effort
-                .as_deref()
-                .and_then(nexa_core::llm::ReasoningEffort::from_wire),
+            reasoning_effort: saved.reasoning_effort.as_deref().and_then(|value| {
+                nexa_core::llm::ReasoningEffort::from_provider_wire(
+                    provider_type,
+                    saved.base_url.as_deref(),
+                    value,
+                )
+            }),
             require_tool_confirmation: true,
             tool_approval_mode: options.tool_approval_mode,
             execution_mode: options.execution_mode,

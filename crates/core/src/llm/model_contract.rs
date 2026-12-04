@@ -31,6 +31,7 @@ pub struct ResolvedModelContract {
     pub cache: PromptCacheProfile,
     pub tool_schema: ToolSchemaDialect,
     pub catalog_authoritative: bool,
+    pub catalog_parallel_tool_calls: Option<bool>,
     pub context_tokens: Option<u32>,
     pub max_output_tokens: Option<u32>,
 }
@@ -168,6 +169,9 @@ pub fn resolve_model_contract(
             ToolSchemaDialect::JsonSchema
         },
         catalog_authoritative: preset.is_some(),
+        catalog_parallel_tool_calls: preset
+            .and_then(|model| model.supported_parameters.as_ref())
+            .map(|parameters| parameters.iter().any(|p| p == "parallel_tool_calls")),
         context_tokens: preset
             .and_then(|model| model.context_tokens)
             .and_then(|n| n.try_into().ok()),

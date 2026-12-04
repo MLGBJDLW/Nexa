@@ -51,7 +51,7 @@ export class RemoteClient {
   get resumeAvailable() { return this.paired.manifest.capabilities?.includes('chat-continue-v1') ?? false; }
   get archivedDeletionAvailable() { return this.paired.manifest.capabilities?.includes("chat-delete-archived-v1") ?? false; }
   get conversationManagementAvailable() { return this.paired.manifest.capabilities?.includes("chat-management-v1") ?? false; }
-  readonly models = cachedModelChoices(id => this.rpc<ModelChoices>('models.list', { connectionId:id }));
+  readonly models = cachedModelChoices((connectionId, probe) => this.rpc<ModelChoices>('models.list', { connectionId, ...probe }));
   private socket: WebSocket | null = null;
   private disposed = false;
   private connecting: Promise<void> | null = null;
@@ -455,6 +455,10 @@ export class RemoteClient {
         throw new RemoteNetworkError("The remote route is reconnecting.");
       }
       const requestSocket = this.socket;
+      const agentDiscovery = method === 'models.list' && (params as {externalAgent?: boolean})?.externalAgent === true;
+      const lifetime = agentDiscovery ? new AbortController() : null;
+      const disconnected = () => lifetime?.abort();
+      if (lifetime) requestSocket.addEventListener('close', disconnected, { once: true });
       try {
         const response = await fetch(`${endpoint.url}/api/rpc`, {
           method: "POST",
@@ -468,7 +472,7 @@ export class RemoteClient {
             method,
             ...(params === undefined ? {} : { params }),
           }),
-          signal: timeoutSignal(method === "live.summarize" || (method === 'chat.start' && (params as { attachments?: unknown[] })?.attachments?.length) ? 145_000 : 35_000),
+          signal: lifetime?.signal ?? timeoutSignal(method === "live.summarize" || (method === 'chat.start' && (params as { attachments?: unknown[] })?.attachments?.length) ? 145_000 : 35_000),
           credentials: "omit",
         });
         if (response.status === 401) this.revoked();
@@ -501,6 +505,8 @@ export class RemoteClient {
           );
         }
         throw error;
+      } finally {
+        if (lifetime) requestSocket.removeEventListener('close', disconnected);
       }
     }
     throw new RemoteNetworkError("Nexa is unreachable.");

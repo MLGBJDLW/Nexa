@@ -776,8 +776,22 @@ async fn rpc(
             .capabilities
             .iter()
             .any(|cap| cap == crate::WORKSPACE_CAPABILITY);
+    let agent_discovery = matches!(
+        &input.command,
+        crate::RemoteCommand::Models {
+            external_agent: true,
+            ..
+        }
+    );
     let request = server.host.execute(&device.id, input.command);
-    let result = tokio::select! {biased; _ = server.shutdown.cancelled()=>Err("Remote access has stopped".into()),_=server.revoked(&device.id)=>Err("Device was revoked".into()),result=tokio::time::timeout(Duration::from_secs(150),request)=>result.unwrap_or_else(|_|Err("Remote request timed out".into()))};
+    // Native discovery bounds installation, session creation and each option RPC.
+    let result = tokio::select! {
+        biased;
+        _ = server.shutdown.cancelled() => Err("Remote access has stopped".into()),
+        _ = server.revoked(&device.id) => Err("Device was revoked".into()),
+        _ = tokio::time::sleep(Duration::from_secs(150)), if !agent_discovery => Err("Remote request timed out".into()),
+        result = request => result,
+    };
     if !server
         .auth
         .lock()

@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactElement, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AudioLines, LoaderCircle, Mic, MicOff, PhoneOff, Radio, Video, Wrench } from 'lucide-react';
-import { MicrophoneWaveform } from '../../components/voice/MicrophoneWaveform';
+import { AudioLines, Minimize2, Mic, MicOff, PhoneOff, Radio, Wrench, X } from 'lucide-react';
+import { DuplexLake } from './DuplexLake';
 import { useTranslation } from '../../i18n';
 import { observeScrollFollow } from '../../lib/scrollFollow';
 import { resolveDuplexPreference, sessionDelegationHandler, type DuplexSelection } from './duplexPreference';
@@ -65,7 +65,7 @@ interface VoiceRoute {
 const DuplexControls = createContext<{
   call: (className: string, disabled?: boolean, mode?: StartLiveRequest['agentMode']) => ReactNode;
   mute: ReactElement | null;
-  shelf: ReactNode;
+  capture: ((onClose?: () => void, mode?: StartLiveRequest['agentMode'], dictating?: boolean) => ReactNode) | null;
 } | null>(null);
 
 export function DuplexCallButton({className, disabled = false, mode}: {className: string; disabled?: boolean; mode?: StartLiveRequest['agentMode']}) {
@@ -76,13 +76,12 @@ export function DuplexMicrophone({children}: {children: ReactNode}) {
   return useContext(DuplexControls)?.mute ?? children;
 }
 
-export function DuplexShelf({secondaryCall, disabled = false, mode}: {secondaryCall: boolean; disabled?: boolean; mode?: StartLiveRequest['agentMode']}) {
-  const controls = useContext(DuplexControls);
-  if (!controls) return null;
-  return <section data-testid="composer-live-shelf" className="flex min-w-0 flex-wrap items-center gap-x-2 px-2 text-xs text-text-secondary">
-    {secondaryCall && controls.call('inline-flex size-8 items-center justify-center rounded-full text-accent hover:bg-surface-2', disabled, mode)}
-    {controls.shelf}
-  </section>;
+export function useDuplexCaptureOptions() {
+  return useContext(DuplexControls)?.capture ?? null;
+}
+
+function WaveIcon() {
+  return <span className="duplex-wave" aria-hidden="true"><i/><i/><i/><i/><i/></span>;
 }
 
 export function ComposerDuplexProvider({options, children}: {options?: Omit<ChatDuplexProps, 'children'>; children: ReactNode}) {
@@ -108,10 +107,12 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   const [started, setStarted] = useState(false);
   const [ending, setEnding] = useState(false);
   const [endRequested, setEndRequested] = useState(false);
-  const [visualMenu, setVisualMenu] = useState(false);
+  const [minimized, setMinimized] = useState(false);
+  const [showNotice, setShowNotice] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
   const [source, setSource] = useState<LiveVideoSource>('none');
   const preview = useRef<HTMLVideoElement>(null);
-  useEffect(() => { if (preview.current) preview.current.srcObject = live.preview; }, [live.preview]);
+  useEffect(() => { if (preview.current) preview.current.srcObject = live.preview; }, [live.preview, minimized]);
 
   useEffect(() => {
     const refresh = () => setRevision(value => value + 1);
@@ -158,7 +159,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
     owner.current = conversationId;
     setEndRequested(true);
     void stop();
-    setStarted(false); setShowSetup(false); setVisualMenu(false); setSource('none'); setError('');
+    setStarted(false); setShowSetup(false); setMinimized(false); setSource('none'); setError('');
   }, [conversationId, stop, setError]);
   useLayoutEffect(() => {
     onActiveChange?.(live.active);
@@ -166,11 +167,15 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   }, [onActiveChange, live.active]);
 
   function start(mode?: StartLiveRequest['agentMode']) {
-    if (!route?.choice) { setShowSetup(true); return; }
+    if (!route?.choice) {
+      if (onConfigure && !route?.error) onConfigure();
+      else { setShowSetup(true); setShowNotice(true); }
+      return;
+    }
     const { connectionId, protocol, model } = route.choice;
     setCallRoute(route);
-    const video = route.video && visualMenu ? source : 'none';
-    setSource('none'); setVisualMenu(false); setShowSetup(false); setEndRequested(false); setStarted(true);
+    const video = route.video ? source : 'none';
+    setSource('none'); setMinimized(false); setShowSetup(false); setEndRequested(false); setShowNotice(true); setStarted(true);
     void live.start({ connectionId, protocol, nativeModel: model, nativeEndpoint: null, microphone: true,
       images: video !== 'none', chatTools: !!route.sessionDelegation || route.tools,
       agentMode: route.tools || route.sessionDelegation === 'host' ? mode : undefined,
@@ -184,57 +189,67 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
     : live.speaking ? 'speaking' : live.muted ? 'micMuted' : live.snapshot?.phase ?? 'connecting';
   const disabledStart = !route || (!!route.choice && disabled) || live.active;
   const showRouteIssue = showSetup && route && !route.choice && !inCall;
-  const button = 'inline-flex min-h-7 items-center justify-center gap-1.5 rounded-md px-1.5 font-medium hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50';
+  const expanded = inCall && !minimized;
+  useLayoutEffect(() => {
+    const node = dialog.current;
+    if (!expanded || !node) return;
+    node.showModal();
+    return () => node.close();
+  }, [expanded]);
+  useEffect(() => {
+    if (!ended || !showNotice) return;
+    const timer = window.setTimeout(() => setShowNotice(false), 5000);
+    return () => window.clearTimeout(timer);
+  }, [ended, showNotice]);
   const voiceLabel = t(inCall ? 'live.stopVoice' : started ? 'live.restartVoice' : 'live.startVoice');
   const call = (className: string, blocked = false, mode?: StartLiveRequest['agentMode']) => <button type="button" className={className}
-    data-testid="composer-voice-action" aria-label={voiceLabel} title={voiceLabel} aria-busy={!route && !inCall}
+    data-testid="composer-voice-action" aria-hidden={expanded || undefined} aria-label={voiceLabel} title={voiceLabel} aria-busy={!route && !inCall}
     onClick={inCall ? () => void end() : () => start(mode)} disabled={inCall ? ending : !!disabledStart || blocked}>
-    {inCall ? <PhoneOff size={17} className={live.speaking ? 'motion-safe:animate-pulse' : ''} aria-hidden/> : <AudioLines size={17} aria-hidden/>}
+    {inCall ? <PhoneOff size={18} aria-hidden/> : <WaveIcon/>}
   </button>;
-  const mute = inCall ? <button type="button" disabled={live.busy || ending} aria-pressed={live.muted}
-    aria-label={t(live.muted ? 'live.unmuteMic' : 'live.muteMic')} title={t(live.muted ? 'live.unmuteMic' : 'live.muteMic')}
-    className="inline-flex size-9 shrink-0 items-center justify-center rounded-full text-accent hover:bg-surface-2"
-    onClick={() => live.setMicrophoneMuted(!live.muted)}>
-    {live.muted ? <MicOff size={17} aria-hidden/> : <Mic size={17} aria-hidden/>}
-  </button> : null;
+  const muteLabel = t(live.muted ? 'live.unmuteMic' : 'live.muteMic');
+  const muteButton = (className: string) => <button type="button" disabled={live.busy || ending} aria-pressed={live.muted}
+    aria-label={muteLabel} title={muteLabel} className={className} onClick={() => live.setMicrophoneMuted(!live.muted)}>
+    {live.muted ? <MicOff size={18} aria-hidden/> : <Mic size={18} aria-hidden/>}
+  </button>;
+  const capture = !inCall && (onObserve || route?.video) ? (onClose?: () => void, mode?: StartLiveRequest['agentMode'], dictating = false) => <div className="w-full space-y-2 border-t border-border px-2 pt-2">
+    {route?.video && <div><span className="text-xs text-text-secondary">{t('live.visualInput')}</span>
+      <LiveVideoSourcePicker nativeScreenCapture={transport.nativeScreenCapture} value={source} onChange={setSource}/></div>}
+    {route?.choice && <button type="button" disabled={!!disabledStart || dictating} className="inline-flex min-h-9 items-center gap-2 text-sm text-accent" onClick={() => { onClose?.(); start(mode); }}><AudioLines size={15}/>{voiceLabel}</button>}
+    {onObserve && <button type="button" className="inline-flex min-h-9 items-center gap-2 text-sm text-accent" onClick={() => { onClose?.(); onObserve(); }}>
+      <Radio size={15} aria-hidden/>{t('live.title')}</button>}
+  </div> : null;
   const receipt = live.snapshot?.entries.slice().reverse().find(entry => entry.id.startsWith('tool:'));
-  const shelf = <>
-      {onObserve && <button type="button" onClick={onObserve} disabled={inCall} className={button}>
-        <Radio size={14} aria-hidden/>{t('live.title')}
-      </button>}
-      <span role="status" aria-live="polite" className="inline-flex min-w-0 items-center gap-1.5 text-xs text-text-secondary">
-        {inCall && (status === 'connecting' || status === 'stopping' ? <LoaderCircle className="motion-safe:animate-spin" size={14} aria-hidden/>
-          : <span aria-hidden className={'h-2 w-2 rounded-full ' + (endRequested || live.muted ? 'bg-text-tertiary' : 'bg-accent')}/>)}
-        {!inCall && started && <MicOff size={15} aria-hidden/>}
-        {inCall ? t(`live.${status}`) : ended ? <><span>{t('live.voiceEnded')}</span><span aria-hidden>·</span><span>{t('live.voiceOff')}</span></> : started && live.error ? t('live.voiceOff') : ''}
-      </span>
-      {inCall && live.snapshot && <CallDuration startedAt={live.snapshot.startedAt}/>}
-      {inCall && !live.muted && live.analyser && <MicrophoneWaveform analyser={live.analyser} barCount={7} className="h-4 text-accent"/>}
-      {inCall && receipt && <span className="inline-flex min-w-0 max-w-48 items-center gap-1 truncate rounded bg-surface-2 px-1.5 py-0.5" title={receipt.text}>
-        <Wrench size={12} aria-hidden/><span className="truncate">{receipt.text}</span>
-      </span>}
-      {!inCall && route?.video && <button type="button" aria-label={t('live.visualInput')} title={t('live.visualInput')}
-        aria-expanded={visualMenu} className={button + ' text-text-secondary hover:bg-surface-2'}
-        onClick={() => { setVisualMenu(!visualMenu); setSource('none'); }}><Video size={16} aria-hidden/></button>}
-      {displayedRoute?.choice && <span title={[displayedRoute.accountName, displayedRoute.choice.model].filter(Boolean).join(' · ')} className="inline-flex min-w-0 max-w-48 items-center gap-1 truncate text-text-tertiary">
-        {displayedRoute.tools && <Wrench size={12} aria-label={t('chat.contextBreakdownTools')}/>}{onConfigure && !inCall ? <button type="button" onClick={onConfigure} className="truncate hover:underline" title={t('live.voiceSettings')}>{displayedRoute.choice.model}</button> : <span className="truncate">{displayedRoute.choice.model}</span>}
-      </span>}
-    {showRouteIssue && <div className="flex flex-wrap items-center gap-2 text-sm text-text-secondary">
-      <p role={route.error ? 'alert' : 'status'}>{route.error || setupHint || t('live.duplexUnavailable')}</p>
-      {onConfigure && <button type="button" className={button + ' text-accent'} onClick={onConfigure}>{t('live.voiceSettings')}</button>}
-      {(route.error || !onConfigure) && <button type="button" className={button + ' text-accent'} onClick={() => setRevision(value => value + 1)}>{t('common.retry')}</button>}
-    </div>}
-    {!inCall && visualMenu && route?.video && <LiveVideoSourcePicker nativeScreenCapture={transport.nativeScreenCapture} value={source} onChange={setSource}/>}
-    {(started || inCall) && live.error && <p role="alert" className="text-sm text-danger">{live.error}</p>}
-    {inCall && live.previewImage && <img src={live.previewImage} alt={t('live.preview')} className="h-10 max-w-20 rounded object-contain"/>}
-    {inCall && live.preview && <video ref={preview} muted autoPlay playsInline aria-label={t('live.preview')} className="h-10 max-w-20 rounded object-contain"/>}
-    {inCall && live.playbackOverrun && <p role="status" className="text-xs text-text-secondary">{t('live.playbackOverrun')}</p>}
-    {inCall && !!live.snapshot?.entries.length && <details className="w-full min-w-0 text-xs">
-      <summary className="cursor-pointer truncate py-1" title={t('live.transcriptTitle')}>{live.snapshot.entries[live.snapshot.entries.length - 1]?.text}</summary>
-      <VoiceTranscript snapshot={live.snapshot}/>
-    </details>}
-  </>;
-  return <DuplexControls.Provider value={{call, mute, shelf}}>
-    <div className="contents" data-testid="chat-duplex-control">{children}</div>
+  const notice = showRouteIssue ? route.error || setupHint || t('live.duplexUnavailable') : live.error;
+  return <DuplexControls.Provider value={{call, mute: expanded ? <span hidden/> : inCall ? muteButton('inline-flex size-9 items-center justify-center rounded-full text-accent') : null, capture}}>
+    <div className="contents" data-testid="chat-duplex-control">{children}
+      {expanded && <dialog ref={dialog} className="duplex-lake" aria-label={t('live.voiceConversation')}
+        onCancel={event => { event.preventDefault(); setMinimized(true); }}>
+        <DuplexLake microphone={live.muted ? null : live.analyser} output={live.outputAnalyser}/>
+        <header className="duplex-lake-head"><div>
+          <h2>{t('live.voiceConversation')}</h2>
+          <p className="duplex-lake-meta">{[displayedRoute?.accountName, displayedRoute?.choice?.model].filter(Boolean).join(' · ')}</p>
+        </div><button type="button" className="duplex-lake-button" aria-label={t('app.minimizeWindow')} title={t('app.minimizeWindow')} onClick={() => setMinimized(true)}><Minimize2 size={19}/></button></header>
+        <div className="duplex-lake-footer">
+          {live.previewImage && <img src={live.previewImage} alt={t('live.preview')} className="max-h-16 rounded-lg"/>}
+          {live.preview && <video ref={preview} muted autoPlay playsInline aria-label={t('live.preview')} className="max-h-16 rounded-lg"/>}
+          {live.playbackOverrun && <p role="status" className="text-xs">{t('live.playbackOverrun')}</p>}
+          {live.error && <p role="alert">{live.error}</p>}
+          {receipt && <p className="inline-flex items-center gap-2 text-sm"><Wrench size={14}/>{receipt.text}</p>}
+          {!!live.snapshot?.entries.length && <details><summary>{t('live.transcriptTitle')}</summary><VoiceTranscript snapshot={live.snapshot}/></details>}
+          <p className="inline-flex items-center gap-2"><span role="status">{t(`live.${status}`)}</span>
+            {live.snapshot && <CallDuration startedAt={live.snapshot.startedAt}/>}</p>
+          <div className="duplex-lake-actions">{muteButton('duplex-lake-button')}
+            <button type="button" data-end className="duplex-lake-button" aria-label={voiceLabel} title={voiceLabel} disabled={ending} onClick={() => void end()}><PhoneOff size={20}/></button></div>
+        </div>
+      </dialog>}
+      {inCall && minimized && <button type="button" className="duplex-call-chip" aria-label={t('live.voiceConversation')} onClick={() => setMinimized(false)}>
+        <AudioLines size={16}/>{t(`live.${status}`)}</button>}
+      {!inCall && showNotice && (notice || ended) && <div className="duplex-call-chip">
+        <span role={notice ? 'alert' : 'status'}><span>{notice || t('live.voiceEnded')}</span> · <span>{t('live.voiceOff')}</span></span>
+        {showRouteIssue && <button type="button" onClick={() => setRevision(value => value + 1)}>{t('common.retry')}</button>}
+        <button type="button" aria-label={t('common.close')} onClick={() => setShowNotice(false)}><X size={15}/></button>
+      </div>}
+    </div>
   </DuplexControls.Provider>;
 }

@@ -2342,42 +2342,19 @@ pub async fn test_agent_connection_cmd(
         .await
         .map_err(|e| e.to_string())?;
 
-    let refreshed_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
     let verified_model_id = config
         .model_id
         .as_deref()
         .map(str::trim)
         .filter(|model_id| !model_id.is_empty())
         .unwrap_or_else(|| config.model.trim());
-    if let Some(snapshot) = provider
-        .discover_picker_catalog(Some(verified_model_id))
-        .await
-        .map_err(|e| e.to_string())?
-    {
-        return Ok(snapshot);
-    }
-    match provider.list_models().await {
-        Ok(models) => Ok(build_effective_model_catalog(
-            &config.provider,
-            config.base_url.as_deref(),
-            Some(models),
-            Some(verified_model_id),
-            refreshed_at,
-        )),
-        Err(error) => {
-            warn!(
-                "Connection probe succeeded but model listing failed for provider {}: {}",
-                config.provider, error
-            );
-            Ok(build_effective_model_catalog(
-                &config.provider,
-                config.base_url.as_deref(),
-                None,
-                Some(verified_model_id),
-                refreshed_at,
-            ))
-        }
-    }
+    Ok(nexa_core::model_choices::catalog_after_connection_probe(
+        provider.as_ref(),
+        &config.provider,
+        config.base_url.as_deref(),
+        verified_model_id,
+    )
+    .await)
 }
 
 #[tauri::command]
@@ -2393,11 +2370,13 @@ pub async fn refresh_provider_model_catalog_cmd(
         timeout_secs: None,
         streaming: config.provider_streaming,
     };
+    let selected =
+        (provider_config.provider_type == ProviderType::Ollama).then_some(config.model.as_str());
     let provider = create_provider(provider_config).map_err(|e| e.to_string())?;
     let refreshed_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
 
     if let Some(snapshot) = provider
-        .discover_picker_catalog(None)
+        .discover_picker_catalog(selected)
         .await
         .map_err(|e| e.to_string())?
     {

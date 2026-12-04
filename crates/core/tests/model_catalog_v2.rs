@@ -528,10 +528,10 @@ fn builtin_catalog_tracks_exact_glm53_provider_routes_and_verified_hosted_routes
     );
     assert!(international_flash.capabilities.vision);
 
-    for (id, max_output) in [("z-ai/glm-5.3", 943_718), ("z-ai/glm-5.3-flash", 131_072)] {
+    for id in ["z-ai/glm-5.3", "z-ai/glm-5.3-flash"] {
         let model = find(id, "text:openrouter");
         assert_eq!(model.limits.context_tokens, Some(1_048_576));
-        assert_eq!(model.limits.max_output_tokens, Some(max_output));
+        assert_eq!(model.limits.max_output_tokens, Some(943_718));
         let reasoning = model
             .capabilities
             .reasoning
