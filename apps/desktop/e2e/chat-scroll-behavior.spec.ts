@@ -555,7 +555,7 @@ test('a monitor screenshot is captured once, stays in the draft and produces a r
     return { captures: shared.nativeCaptures, frames: shared.frames, shares: shared.shareConversations, calls: shared.agentCalls };
   });
   await page.getByTestId('screen-capture-toggle').click();
-  await expect(page.getByRole('link', { name: 'For continuous recording, open Live' })).toHaveAttribute('href', '/live');
+  await expect(page.getByRole('dialog',{name:'Take screenshot'}).getByRole('button', { name:'Live observation', exact:true })).toBeVisible();
   await page.getByRole('button', { name: /Screen 2.*2560/ }).click();
   await expect(page.getByTestId('chat-attachment-thumbnail')).toHaveCount(1);
   expect((await state()).captures).toEqual(['monitor-right']);
@@ -596,7 +596,7 @@ test('native window screenshots use the selected window without a browser stream
   expect(await page.evaluate(() => (window as any).__sharedScreen.streams.length)).toBe(0);
 });
 
-test('disables capture when neither browser nor native capture is available', async ({ page }) => {
+test('omits screenshot actions when neither browser nor native capture is available', async ({ page }) => {
   await page.goto('/chat/conv-auto-follow');
   await page.evaluate(() => {
     Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', { value: undefined });
@@ -606,7 +606,12 @@ test('disables capture when neither browser nor native capture is available', as
     Object.assign(window, { isTauri: true });
   });
   await page.getByText('Footnote Scroll', { exact: true }).click();
-  await expect(page.getByTestId('screen-capture-toggle')).toBeDisabled();
+  await page.getByTestId('screen-capture-toggle').click();
+  const capture = page.getByRole('dialog', { name:'Take screenshot' });
+  await expect(capture.getByRole('button', { name:'Live observation', exact:true })).toBeEnabled();
+  await expect(capture.getByRole('button', { name:/Screen \d|Window \/ system picker/ })).toHaveCount(0);
+  await expect(capture.getByTestId('screen-capture-window')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__sharedScreen.nativeCaptures)).toEqual([]);
 });
 
 test('browser screenshot releases every media track immediately after capture', async ({ page }) => {

@@ -1,14 +1,16 @@
 import { createLakeField } from './lakeField';
 import { lakeContours, type TerrainPoint } from './lakeContours';
+import { blendLakeTheme, lakePalette, type LakeTheme } from './lakePalette';
 
 const TAU = 2 * Math.PI;
 interface Wave { at:number; x:number; y:number; power:number; phase:number; warm:boolean; turns:number; samples:number }
 interface Spray { at: number; life: number; x: number; y: number; dx: number; dy: number; size: number; warm: boolean }
 interface Impulse { time: number; x: number; y: number; radius: number; strength: number }
 
-function spark(color: string) {
-  const sprite = document.createElement('canvas'); sprite.width = sprite.height = 32;
+function spark(color: string, sprite = document.createElement('canvas')) {
+  if (sprite.width !== 32 || sprite.height !== 32) sprite.width = sprite.height = 32;
   const ctx = sprite.getContext('2d')!;
+  ctx.clearRect(0,0,32,32);
   const light = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
   light.addColorStop(0, color); light.addColorStop(.25, color + 'b2');
   light.addColorStop(.58, color + '34'); light.addColorStop(1, color + '00');
@@ -20,17 +22,14 @@ function underwaterLight(width: number, height: number, terrain: TerrainPoint[])
   const plane = document.createElement('canvas');
   const scale = Math.min(1, Math.sqrt(440000 / (width * height)));
   plane.width = Math.max(1, Math.round(width * scale)); plane.height = Math.max(1, Math.round(height * scale));
-  const ctx = plane.getContext('2d', {alpha:false})!;
+  const ctx = plane.getContext('2d')!;
   ctx.scale(scale,scale);
-  const depth = ctx.createRadialGradient(width * .37,height * .42,0,width * .45,height * .47,Math.max(width,height) * .8);
-  depth.addColorStop(0,'#19343c'); depth.addColorStop(.38,'#142d37'); depth.addColorStop(.73,'#102330'); depth.addColorStop(1,'#111e2b');
-  ctx.fillStyle = depth; ctx.fillRect(0,0,width,height);
   // Paired specks under the larger isobaths give the water depth. Their light
   // is baked once on resize, so the floor stays stable under passing waves.
   for (const p of terrain) {
     if (p.ink < 2) continue;
-    ctx.fillStyle = '#081a244d'; ctx.fillRect(p.x + 1.1, p.y + 2.1, 1.8, 1.15);
-    ctx.fillStyle = '#66a4a51f'; ctx.fillRect(p.x - 1.3, p.y - 1.2, 1.15, .9);
+    ctx.fillStyle = '#0c142530'; ctx.fillRect(p.x + 1.1, p.y + 2.1, 1.8, 1.15);
+    ctx.fillStyle = '#e2ebe418'; ctx.fillRect(p.x - 1.3, p.y - 1.2, 1.15, .9);
   }
   ctx.fillStyle = '#abc7c31a';
   for (let i = 0, n = Math.min(16000, width * height / 70); i < n; i++) {
@@ -39,10 +38,13 @@ function underwaterLight(width: number, height: number, terrain: TerrainPoint[])
   return plane;
 }
 
-export function createLakeSurface(canvas: HTMLCanvasElement) {
+export function createLakeSurface(canvas: HTMLCanvasElement, initialTheme: LakeTheme) {
   const ctx = canvas.getContext('2d', {alpha:false});
   if (!ctx) return null;
-  const droplets = [spark('#acd1cc'), spark('#c6b99b')];
+  let theme = initialTheme, from = initialTheme, target = initialTheme, transition = 1;
+  let palette = lakePalette(theme);
+  const droplets = palette.glints.map(color => spark(color));
+  let waterColor: CanvasGradient;
   let width = 0, height = 0, extent = 1, ratio = 1;
   let field: ReturnType<typeof createLakeField>;
   let terrain: TerrainPoint[] = [];
@@ -56,12 +58,24 @@ export function createLakeSurface(canvas: HTMLCanvasElement) {
   let lastTime = 0, remainder = 0, lastImpact = 0, energy = 0, recent = 0, ordinal = 0;
   let speaking = false;
 
+  function shade() {
+    waterColor = ctx!.createRadialGradient(width * .37,height * .42,0,width * .45,height * .47,Math.max(width,height) * .8);
+    waterColor.addColorStop(0,palette.shallow); waterColor.addColorStop(.48,palette.mid); waterColor.addColorStop(1,palette.deep);
+    palette.glints.forEach((color,i) => spark(color,droplets[i]));
+  }
+  function setTheme(next: LakeTheme, instant: boolean) {
+    if (next.every((value,i) => value === target[i]) && (!instant || transition === 1)) return;
+    from = theme; target = next; transition = instant ? 1 : 0;
+    if (instant) { theme = next; palette = lakePalette(theme); shade(); }
+  }
+
   function resize(w: number, h: number) {
     w = Math.max(1, Math.round(w)); h = Math.max(1, Math.round(h));
     if (w === width && h === height) return;
     width = w; height = h; extent = Math.min(width, height, 900);
     ratio = Math.min(devicePixelRatio || 1, 1.5, Math.sqrt(1_300_000 / (w * h)));
     canvas.width = Math.max(1, Math.round(w * ratio)); canvas.height = Math.max(1, Math.round(h * ratio));
+    shade();
     field = createLakeField(w, h);
     terrain = lakeContours(w, h); floor = underwaterLight(w,h,terrain); waves.length = 0;
     echoes.length = 0; ordinal = 0;
@@ -136,8 +150,7 @@ export function createLakeSurface(canvas: HTMLCanvasElement) {
     }
     const rise = Math.min(1, Math.max(0, age / .72));
     brush.globalAlpha = rise * rise * (3 - 2 * rise) * life ** .84 * (.5 + wave.power * .35) * (wake ? .42 : 1);
-    const colors = wave.warm ? ['#a6a38e','#c5b9a1','#78a0a7','#a3bbb9','#7c989c']
-      : ['#78a9ae','#b3ceca','#929b99','#c0b9a7','#7c9da2'];
+    const colors = wave.warm ? palette.reply : palette.voice;
     for (let i = 0; i < strand.length; i++) { brush.fillStyle = colors[i]; brush.fill(strand[i]); }
   }
 
@@ -146,6 +159,11 @@ export function createLakeSurface(canvas: HTMLCanvasElement) {
     const brush = ctx!;
     const dt = Math.max(0, Math.min(.13, time - lastTime));
     lastTime = time;
+    if (transition < 1) {
+      transition = still ? 1 : Math.min(1, transition + dt / .7);
+      theme = blendLakeTheme(from,target,transition * transition * (3 - 2 * transition));
+      palette = lakePalette(theme); shade();
+    }
     const level = Math.max(mic, output);
     energy += (level - energy) * (1 - Math.exp(-dt / (level > energy ? .18 : .55)));
     const onset = !speaking && energy > .064;
@@ -171,10 +189,11 @@ export function createLakeSurface(canvas: HTMLCanvasElement) {
       field.step(); remainder -= 1 / 60;
     }
     brush.setTransform(ratio,0,0,ratio,0,0);
-    brush.globalAlpha = 1; brush.drawImage(floor,0,0,width,height);
+    brush.globalAlpha = 1; brush.fillStyle = waterColor; brush.fillRect(0,0,width,height);
+    brush.drawImage(floor,0,0,width,height);
     const drag = Math.exp(-dt * 4.8);
     const lightMix = 1 - Math.exp(-dt * 6);
-    const inks = ['#486b78','#5e858d','#86a8a7','#a29986'];
+    const inks = palette.inks;
     const land = inks.map(() => new Path2D());
     for (const p of terrain) {
       p.vx = (p.vx - p.dx * 12 * dt) * drag; p.vy = (p.vy - p.dy * 12 * dt) * drag;
@@ -224,5 +243,5 @@ export function createLakeSurface(canvas: HTMLCanvasElement) {
     }
     brush.globalAlpha = 1;
   }
-  return {resize, draw};
+  return {resize, draw, setTheme};
 }

@@ -76,7 +76,9 @@ place. Select it once to call with the matched settings. If
 your device asks for microphone access, allow it and wait for the call to
 connect. A drop of particles lands on a topographic map as the call opens. The
 microphone and reply audio send ripples through its dotted contours. Two particle
-strands wind around each crest, scatter and settle. Minimize the call to work in the chat, or end it to release the
+strands wind around each crest, scatter and settle. The water, ripples and controls
+follow the active theme on desktop and phone, including during a call. Reduced
+motion keeps a still view. Minimize the call to work in the chat, or end it to release the
 microphone. Choose a camera or screen from **Take screenshot** before starting
 a video-capable call. On a phone, open that menu from the attachment controls.
 The standalone phone stores its default under **Settings → Duplex voice models**.

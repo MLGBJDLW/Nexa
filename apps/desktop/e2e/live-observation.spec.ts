@@ -1,4 +1,5 @@
 import { selectControl } from './select-control';
+import { waterColor } from './duplex-water';
 import { expect, test } from '@playwright/test';
 
 test.use({ launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] } });
@@ -206,7 +207,7 @@ test('desktop voice conversation plays PCM and truncates only the heard part on 
   await expect(page.getByTestId('chat-auto-tts-toggle')).toHaveAttribute('aria-pressed','false');
 });
 
-test('mute keeps the call open, hang up closes the mic, and restart needs one click', async ({ page }) => {
+test('mute keeps the call open, hang up closes the mic, and restart needs one click', async ({ page }, info) => {
   await page.goto('/chat');
   const voice = page.getByTestId('chat-duplex-control');
   const dictation = voice.getByTitle(/Hold the message box to dictate/);
@@ -214,6 +215,22 @@ test('mute keeps the call open, hang up closes the mic, and restart needs one cl
   await voice.getByRole('button', { name: 'Start voice chat', exact: true }).click();
   await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
   await expect(dictation).toHaveCount(0);
+  const dialog = voice.getByRole('dialog',{name:'Voice conversation'});
+  await page.evaluate(async () => (await import('/src/lib/theme.ts')).applyTheme('light'));
+  await expect.poll(async () => Math.min(...await waterColor(dialog))).toBeGreaterThan(175);
+  await dialog.screenshot({path:info.outputPath('desktop-water-light.png')});
+  await page.evaluate(async () => (await import('/src/lib/theme.ts')).applyTheme('midnight'));
+  await expect.poll(async () => Math.max(...await waterColor(dialog))).toBeLessThan(100);
+  await dialog.screenshot({path:info.outputPath('desktop-water-midnight.png')});
+  await page.evaluate(async () => {
+    const { applyCustomTheme } = await import('/src/lib/themeProfile.ts');
+    applyCustomTheme({version:2,id:'rose-water',name:'Rose water',baseTheme:'dark',mode:'dark',
+      colors:{surface0:'#482136',textPrimary:'#ffe9e3',accent:'#dc8c99'}, effects:{surfaceOpacity:.6},
+      typography:{}, motion:{}, brand:{}, content:{}, components:{}, background:{kind:'none'}});
+  });
+  await expect.poll(async () => { const [r,g] = await waterColor(dialog); return r-g; }).toBeGreaterThan(30);
+  await dialog.screenshot({path:info.outputPath('desktop-water-rose.png')});
+  expect((await state(page)).starts).toBe(1);
   await voice.getByRole('button', { name: 'Mute microphone', exact: true }).click();
   await expect(voice.getByText('Microphone muted', { exact: true })).toBeVisible();
   const micEnabled = () => page.evaluate(() => (window as any).__live.tracks.find((track: MediaStreamTrack) => track.kind === 'audio')?.enabled);

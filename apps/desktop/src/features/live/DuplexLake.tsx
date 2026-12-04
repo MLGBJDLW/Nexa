@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { createLakeSurface } from './lakeSurface';
+import { lakeThemeReader } from './lakePalette';
 import './duplexLake.css';
 
 export function DuplexLake({ microphone, output }: { microphone: AnalyserNode | null; output: AnalyserNode | null }) {
@@ -8,7 +9,9 @@ export function DuplexLake({ microphone, output }: { microphone: AnalyserNode | 
   meters.current = { microphone, output };
   useEffect(() => {
     const canvasNode = canvas.current!;
-    const surface = createLakeSurface(canvasNode);
+    const readTheme = lakeThemeReader(canvasNode);
+    let theme = readTheme();
+    const surface = createLakeSurface(canvasNode, theme);
     if (!surface) return;
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     const samples = new Uint8Array(256);
@@ -47,11 +50,26 @@ export function DuplexLake({ microphone, output }: { microphone: AnalyserNode | 
     };
     const observer = new ResizeObserver(resize);
     observer.observe(canvasNode);
+    const syncTheme = () => {
+      const next = readTheme();
+      if (theme === next) return;
+      theme = next;
+      surface.setTheme(next, reduced.matches || document.hidden);
+      if (reduced.matches) refresh();
+    };
+    const appearance = new MutationObserver(syncTheme);
+    const attributes = {attributes:true, attributeFilter:['class','style','data-theme-mode','data-themed','data-custom-theme']};
+    appearance.observe(document.documentElement, attributes);
+    const phone = canvasNode.closest('.mobile-app');
+    if (phone) appearance.observe(phone, attributes);
+    const scheme = matchMedia('(prefers-color-scheme: dark)');
+    scheme.addEventListener('change', syncTheme);
     reduced.addEventListener('change', refresh);
     document.addEventListener('visibilitychange', refresh);
     resize();
     return () => {
-      cancelAnimationFrame(frame); observer.disconnect();
+      cancelAnimationFrame(frame); observer.disconnect(); appearance.disconnect();
+      scheme.removeEventListener('change', syncTheme);
       reduced.removeEventListener('change', refresh);
       document.removeEventListener('visibilitychange', refresh);
       canvasNode.width = canvasNode.height = 1;

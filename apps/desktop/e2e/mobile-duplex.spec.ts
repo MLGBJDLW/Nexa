@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { selectControl } from './select-control';
+import { waterColor } from './duplex-water';
 
 test.use({hasTouch:true, launchOptions:{args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream']}});
 
@@ -79,6 +80,12 @@ test.describe('Android duplex composer', () => {
       });
       const firstFrame = await sampleWater();
       await expect.poll(sampleWater).not.toBe(firstFrame);
+      await page.emulateMedia({colorScheme:'light'});
+      await expect.poll(async () => Math.min(...await waterColor(activity))).toBeGreaterThan(175);
+      await activity.screenshot({path:info.outputPath('android-' + target + '-light.png')});
+      await page.emulateMedia({colorScheme:'dark'});
+      await expect.poll(async () => Math.max(...await waterColor(activity))).toBeLessThan(100);
+      expect(await page.evaluate(() => (window as any).phoneDuplex.tracks())).toEqual(['live']);
       await page.screenshot({path:info.outputPath('android-' + target + '-duplex.png')});
       await activity.getByRole('button', {name:'Minimize window'}).tap();
       await draft.fill('Keep the meeting notes');
