@@ -3,18 +3,17 @@
   height: 100%; height: 100dvh; max-height: none; margin: 0; border: 0; overflow: auto;
   padding: max(1.25rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right)) max(1.25rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
   color: #edfafa; color-scheme: dark;
-  background: radial-gradient(ellipse 84% 39% at 50% 52%, #2f6068, transparent 75%), linear-gradient(177deg, #102d3b, #123642 43%, #0d2b37 64%, #071d2a);
+  isolation: isolate; background: #08282f;
 }
 .duplex-lake[open] { display: flex; flex-direction: column; justify-content: space-between; align-items: center; }
 .duplex-lake::backdrop { background: #0a222e; }
-.duplex-water { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
-.duplex-rings { position: absolute; left: 50%; top: 51%; width: min(126vw, 92vh); aspect-ratio: 3.4; transform: translate(-50%, -50%); }
-.duplex-rings::before, .duplex-rings::after { content: ''; position: absolute; inset: 0; pointer-events: none; border: 2px solid #a1d9cf45; border-radius: 50%; box-shadow: 0 3px 2px #102c3860; transform: scale(.23); }
-.duplex-rings::after { opacity: .53; transform: scale(.49); }
-.duplex-ring { position: absolute; inset: 0; opacity: 0; border: 2px solid #b6f3ed; border-radius: 50%; box-shadow: 0 3px 1px #102c38, inset 0 2px 4px #a9e5db99; }
-.duplex-drop-path { position: absolute; left: 50%; bottom: 49%; width: 24px; height: 24px; margin-left: -12px; transform: translateY(-32px); }
-.duplex-drop { display: block; width: 100%; height: 100%; transform: rotate(-45deg); border-radius: 75% 8% 65% 56%; background: radial-gradient(circle at 43% 29%, #eefffe, #a5e5df 20%, #4f9aa3 48%, #20505b 75%, #9acece); box-shadow: -3px 4px 20px #9bdcda32; }
-.duplex-lake-head, .duplex-lake-footer { position: relative; width: min(100%, 38rem); }
+.duplex-water { position: absolute; inset: 0; overflow: hidden; pointer-events: none; background: radial-gradient(circle at 48% 44%, #194f59, #071e2b 82%); }
+.duplex-water canvas, .duplex-water::after { position: absolute; inset: 0; width: 100%; height: 100%; }
+.duplex-water::after {
+  content: '';
+  background: radial-gradient(ellipse at 50% 48%, transparent 20%, #071d2826 64%, #04131d66), linear-gradient(to bottom, #061c26dc, #08233133 20%, transparent 34% 65%, #051a2440 78%, #041720e8);
+}
+.duplex-lake-head, .duplex-lake-footer { position: relative; width: min(100%, 72rem); text-shadow: 0 1px 7px #02121a; }
 .duplex-lake-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
 .duplex-lake-head h2 { font-size: clamp(1.2rem, 3vw, 1.65rem); font-weight: 500; }
 .duplex-lake-meta { color: #b3ced1; font-size: .8rem; overflow-wrap: anywhere; }
@@ -24,7 +23,7 @@
 .duplex-lake-footer [role="log"] { margin-block: .4rem; max-height: min(7rem, 18dvh); }
 .duplex-lake-footer [role="log"] span { color: #b3ced1; }
 .duplex-lake-actions { display: flex; align-items: center; justify-content: center; gap: 1.25rem; }
-.duplex-lake-button { display: inline-grid; place-items: center; width: 3rem; height: 3rem; flex-shrink: 0; border-radius: 50%; border: 1px solid #afdfdd66; background: #12333e; color: #edfafa; }
+.duplex-lake-button { display: inline-grid; place-items: center; width: 3rem; height: 3rem; flex-shrink: 0; border-radius: 50%; border: 1px solid #afdfdd66; background: #0b2c36d9; color: #edfafa; }
 .duplex-lake-button:is(:hover,:focus-visible) { background: #31535c; outline: 2px solid #acdedc; }
 .duplex-lake-button[data-end] { color: white; background: #a64650; border-color: #d68c92; }
 .duplex-lake-button:disabled { opacity: .6; }
@@ -33,16 +32,8 @@
 .duplex-wave i:nth-child(even) { height: 70%; }
 .duplex-wave i:nth-child(3) { height: 100%; }
 @media (prefers-reduced-motion: no-preference) {
-  .duplex-drop-path { animation: duplex-fall .65s ease-in both, duplex-float 3.4s .65s ease-in-out infinite; }
-  @keyframes duplex-fall { from { transform: translateY(-33vh); opacity: 0; } 35% { opacity: 1; } to { transform: translateY(3px); } }
-  @keyframes duplex-float { 0%, 100% { transform: translateY(3px) scale(.7); } 38%, 64% { transform: translateY(-36px); } }
   button:is(:hover,:focus-visible) .duplex-wave i { animation: duplex-wave .7s ease-in-out infinite alternate; }
   button:is(:hover,:focus-visible) .duplex-wave i:nth-child(even) { animation-delay: -.45s; }
   @keyframes duplex-wave { to { transform: scaleY(.45); } }
 }
-@media (prefers-reduced-motion: reduce) {
-  .duplex-ring:first-child { opacity: .34; transform: scale(.32); }
-  .duplex-ring:nth-child(2) { opacity: .18; transform: scale(.64); }
-}
-
 .duplex-call-chip { position: fixed; top: max(3.5rem, env(safe-area-inset-top)); right: 1rem; z-index: 40; display: flex; align-items: center; gap: .6rem; max-width: min(28rem, calc(100vw - 2rem)); padding: .65rem .85rem; border: 1px solid var(--color-border); border-radius: 1rem; background: var(--color-surface-1); color: var(--color-text-primary); font-size: .82rem; box-shadow: 0 3px 12px #0002; }

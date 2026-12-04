@@ -74,8 +74,9 @@ lookups. This service takes microphone audio and bills by connected time.
 In Chat, an empty message box shows **Start voice chat** in the send button's
 place. Select it once to call with the matched settings. If
 your device asks for microphone access, allow it and wait for the call to
-connect. A drop lands on the lake as the call opens. Ripples follow the microphone and
-reply audio. Minimize the call to work in the chat, or end it to release the
+connect. A drop of particles lands on a topographic map as the call opens. The
+microphone and reply audio send ripples through its dotted contours. Two particle
+strands wind around each crest, scatter and settle. Minimize the call to work in the chat, or end it to release the
 microphone. Choose a camera or screen from **Take screenshot** before starting
 a video-capable call. On a phone, open that menu from the attachment controls.
 The standalone phone stores its default under **Settings → Duplex voice models**.

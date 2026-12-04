@@ -70,8 +70,15 @@ test.describe('Android duplex composer', () => {
       const unmute = page.getByRole('button',{name:'Unmute microphone',exact:true});
       await expect(unmute).toHaveAttribute('aria-pressed','true');
       await unmute.tap();
-      await expect.poll(() => activity.locator('.duplex-ring').evaluateAll(rings => rings.some(ring =>
-        ring.getAnimations().some(animation => Number(animation.currentTime) > 350)))).toBe(true);
+      const surface = activity.locator('canvas');
+      const sampleWater = () => surface.evaluate(canvas => {
+        const sample = document.createElement('canvas');
+        sample.width = 36; sample.height = 48;
+        sample.getContext('2d')!.drawImage(canvas, 0, 0, 36, 48);
+        return sample.toDataURL();
+      });
+      const firstFrame = await sampleWater();
+      await expect.poll(sampleWater).not.toBe(firstFrame);
       await page.screenshot({path:info.outputPath('android-' + target + '-duplex.png')});
       await activity.getByRole('button', {name:'Minimize window'}).tap();
       await draft.fill('Keep the meeting notes');

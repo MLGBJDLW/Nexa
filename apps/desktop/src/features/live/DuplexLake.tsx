@@ -1,12 +1,15 @@
 import { useEffect, useRef } from 'react';
+import { createLakeSurface } from './lakeSurface';
 import './duplexLake.css';
 
 export function DuplexLake({ microphone, output }: { microphone: AnalyserNode | null; output: AnalyserNode | null }) {
-  const water = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
   const meters = useRef({ microphone, output });
   meters.current = { microphone, output };
   useEffect(() => {
-    const surface = water.current!;
+    const canvasNode = canvas.current!;
+    const surface = createLakeSurface(canvasNode);
+    if (!surface) return;
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     const samples = new Uint8Array(256);
     const level = (meter: AnalyserNode | null) => {
@@ -14,44 +17,45 @@ export function DuplexLake({ microphone, output }: { microphone: AnalyserNode | 
       meter.getByteTimeDomainData(samples);
       let sum = 0;
       for (const sample of samples) sum += ((sample - 128) / 128) ** 2;
-      return Math.min(1, Math.sqrt(sum / samples.length) * 4);
+      return Math.min(1, Math.max(0, Math.sqrt(sum / samples.length) - .008) * 5);
     };
-    const rings = [...surface.querySelectorAll<HTMLElement>('.duplex-ring')];
-    let timer = 0, lastRipple = 0, nextRipple = 0, index = 0;
-    const draw = () => {
-      if (document.hidden || reduced.matches) return;
-      const now = performance.now();
-      const energy = Math.max(level(meters.current.microphone), level(meters.current.output));
-      if (now >= nextRipple || (index > 0 && now - lastRipple >= 480 && energy > 0.22 && now + energy * 950 >= nextRipple)) {
-        const ring = rings[index % rings.length];
-        const amplitude = index++ === 0 ? 1 : energy;
-        const radius = 0.8 + amplitude * 0.7;
-        ring.getAnimations().forEach(animation => animation.cancel());
-        ring.animate([
-          { transform:'scale(.035)', opacity:0 },
-          { transform:'scale(.16)', opacity:0.33 + amplitude * 0.6, offset:0.12 },
-          { transform:'scale(' + radius + ')', opacity:0 },
-        ], { duration:3100, easing:'cubic-bezier(.18,.5,.45,1)' });
-        lastRipple = now;
-        nextRipple = now + 1600 - energy * 540;
+    let frame = 0, last: number | null = null, elapsed = 0, interval = 1000 / 30;
+    const animate = (now: number) => {
+      if (last === null || now - last >= interval - 1) {
+        const delta = last === null ? 0 : Math.min(.15, (now - last) / 1000);
+        elapsed += delta;
+        const mic = level(meters.current.microphone), playback = level(meters.current.output);
+        surface.draw(elapsed, mic, playback, false);
+        interval = elapsed < 2 || Math.max(mic, playback) > .07 ? 1000 / 30 : 1000 / 20;
+        last = now;
       }
-      timer = window.setTimeout(draw, 80);
+      frame = requestAnimationFrame(animate);
     };
     const refresh = () => {
-      window.clearTimeout(timer);
-      rings.forEach(ring => ring.getAnimations().forEach(animation => animation.cancel()));
-      nextRipple = performance.now() + (index ? 0 : 630);
-      if (!document.hidden && !reduced.matches) draw();
+      cancelAnimationFrame(frame);
+      last = null;
+      if (document.hidden) return;
+      if (reduced.matches) {
+        elapsed = Math.max(elapsed, 1.34);
+        surface.draw(elapsed, 0, 0, true);
+      } else frame = requestAnimationFrame(animate);
     };
-    reduced.addEventListener('change', refresh); document.addEventListener('visibilitychange', refresh);
-    refresh();
+    const resize = () => {
+      const { width, height } = canvasNode.getBoundingClientRect();
+      surface.resize(width, height);
+      refresh();
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(canvasNode);
+    reduced.addEventListener('change', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    resize();
     return () => {
-      window.clearTimeout(timer); reduced.removeEventListener('change', refresh);
+      cancelAnimationFrame(frame); observer.disconnect();
+      reduced.removeEventListener('change', refresh);
       document.removeEventListener('visibilitychange', refresh);
+      canvasNode.width = canvasNode.height = 1;
     };
   }, []);
-  return <div ref={water} className="duplex-water" aria-hidden="true">
-    <div className="duplex-rings">{Array.from({length:7}, (_, i) => <i key={i} className="duplex-ring"/>)}</div>
-    <div className="duplex-drop-path"><i className="duplex-drop"/></div>
-  </div>;
+  return <div className="duplex-water" aria-hidden="true"><canvas ref={canvas}/></div>;
 }
