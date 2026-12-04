@@ -462,7 +462,7 @@ export function ProvidersSettingsTab({
                         <ProviderIcon
                           provider={config.provider}
                           baseUrl={config.baseUrl}
-                          label={`${config.name} ${config.model}`}
+                          providerId={findProviderPreset(config)?.id}
                         />
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">

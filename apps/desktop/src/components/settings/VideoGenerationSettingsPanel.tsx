@@ -1,3 +1,4 @@
+import { ProviderIcon } from '../../lib/providerIcons';
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Film } from 'lucide-react';
@@ -102,7 +103,7 @@ export function VideoGenerationSettingsPanel() {
         <>
           <div className="grid min-w-0 gap-3 sm:grid-cols-2">
             <label className="min-w-0 space-y-1 text-xs">
-              {t('settings.provider')}
+              <span className="inline-flex items-center gap-1.5"><ProviderIcon provider={provider} size="xs"/>{t('settings.provider')}</span>
               <NexaSelect className={settingsSelectClass} value={provider} onChange={e => chooseProvider(e.target.value)}>
                 {providers.map(id => <option key={id} value={id}>{providerNames[id] ?? id}</option>)}
               </NexaSelect>

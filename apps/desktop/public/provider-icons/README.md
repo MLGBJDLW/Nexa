@@ -28,3 +28,14 @@ Sourceful: official header emblem from https://www.sourceful.com/ (50x50 symbol
 crop). The brand retains its owner's trademark rights.
 
 Vertex AI and Amazon Bedrock use the Lobe Icons MIT Mono SVGs (2026-10-19).
+
+Provider and publisher marks added in December 2026 come from the pinned
+[Lobe Icons SVG collection](https://github.com/lobehub/lobe-icons/tree/5034719d101444e1e5931831bdc1a858c9111f8a/packages/static-svg/icons).
+The collection includes Vercel, Qiniu, Baseten, Friendli, ZenMux, Tencent Cloud,
+Volcengine, Z.ai, Baidu Cloud, Voyage AI, Runway and TypeSafe AI.
+
+Strata uses its [official app mark](https://github.com/Niko1221/Strata/blob/067c61cde981cb20703cad2961608107b644a8a5/app/host/public/brand/strata-mark-dark.svg).
+The three original rounded bars form the theme mask. Both projects provide
+the artwork under the [MIT license](LICENSE-MIT.txt).
+Verda uses [the symbol from its official site](https://verda.com/favicon.svg?v=20251113)
+to identify Verda endpoints. All marks belong to their respective owners.

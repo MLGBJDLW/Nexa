@@ -3761,9 +3761,16 @@ test('local embedding deletion shows pending state and keeps failures retryable'
 });
 
 test('registry agents render their SVG identity in light and dark catalogs', async ({ page }, testInfo) => {
+  await page.emulateMedia({colorScheme:'light'});
   await page.goto('/settings');
   await page.getByRole('tab', { name: 'AI Providers', exact: true }).click();
   await page.getByRole('button', { name: 'Add Provider', exact: true }).click();
+  const gatewayInk = async () => {
+    const icon = page.locator('[data-provider-preset-id="vercel-ai-gateway"] [title="Vercel AI Gateway"] span');
+    await expect(icon).toHaveCSS('mask-image', /provider-icons\/vercel\.svg/);
+    return icon.evaluate(node => getComputedStyle(node).backgroundColor);
+  };
+  const lightInk = await gatewayInk();
   await page.getByRole('tab', { name: 'External agents', exact: true }).click();
   const presets = JSON.parse(readFileSync(new URL('../../../shared/external-agent-presets.json', import.meta.url), 'utf8'));
   for (const preset of presets) {
@@ -3787,6 +3794,7 @@ test('registry agents render their SVG identity in light and dark catalogs', asy
   await expect.poll(() => page.evaluate(() => document.documentElement.style.colorScheme)).toBe('dark');
   await page.getByRole('tab', { name: 'AI Providers', exact: true }).click();
   await page.getByRole('button', { name: 'Add Provider', exact: true }).click();
+  expect(await gatewayInk()).not.toBe(lightInk);
   await page.getByRole('tab', { name: 'External agents', exact: true }).click();
   await page.getByPlaceholder('Search providers or models').fill('pi ACP');
   await page.screenshot({ path: testInfo.outputPath('external-agent-pi-dark.png') });

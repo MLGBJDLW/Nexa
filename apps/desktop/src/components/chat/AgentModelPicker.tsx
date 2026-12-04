@@ -590,7 +590,7 @@ export function AgentModelPicker({
           if (event.key === 'ArrowDown') { event.preventDefault(); setPendingProvider(null); setQuery(''); setPickerStep('providers'); setOpen(true); }
         }}
       >
-        <ProviderIcon provider={selected.provider} baseUrl={selected.baseUrl} label={`${selected.name} ${selected.model}`} size="sm" />
+        <ProviderIcon provider={selected.provider} baseUrl={selected.baseUrl} providerId={findPresetForConfig(selected)?.id} size="sm" />
       </button>
       <button
         ref={triggerRef}
@@ -843,7 +843,6 @@ export function AgentModelPicker({
                             provider={row.config.provider}
                             providerId={row.preset?.id}
                             baseUrl={row.config.baseUrl}
-                            label={`${row.label} ${row.config.model}`}
                             size="sm"
                           />
                           <span className="min-w-0">
@@ -895,7 +894,6 @@ export function AgentModelPicker({
                               model={row.model.id}
                               providerId={row.providerRow.preset?.id}
                               baseUrl={row.providerRow.config.baseUrl}
-                              label={row.providerRow.label}
                               size="sm"
                             />
                             <span className="min-w-0">
@@ -933,7 +931,6 @@ export function AgentModelPicker({
                             model={activeModelRow.model.id}
                             providerId={activeModelRow.providerRow.preset?.id}
                             baseUrl={activeModelRow.providerRow.config.baseUrl}
-                            label={activeModelRow.providerRow.label}
                             size="sm"
                           />
                           <div className="min-w-0">

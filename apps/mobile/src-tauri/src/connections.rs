@@ -110,6 +110,7 @@ pub async fn public_state(app: &AppHandle) -> Result<Value, String> {
         "connections":records.into_iter().map(|record|json!({"id":record.id,"name":record.name,"provider":record.provider,"model":record.model,"baseUrl":record.base_url,
             "syncedWith":store.baselines.iter().filter_map(|(host,records)|records.contains_key(&record.id).then_some(host)).collect::<Vec<_>>(),
             "supportsDeepseekSearch":nexa_core::web_search::providers::deepseek::supports_connection(&record.provider,record.base_url.as_deref()) && !record.api_key.trim().is_empty(),
+            "presetId":nexa_core::provider_catalog::display_preset_id(&record.provider, record.base_url.as_deref()),
             "defaultSelection":nexa_core::conversation::TurnModelSelection::from(record)})).collect::<Vec<_>>(),
         "connectionSync":store.sync}),
     )

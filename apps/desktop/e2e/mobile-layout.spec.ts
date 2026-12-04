@@ -291,6 +291,7 @@ test('phone links the selected speech routes to the newly saved account and retr
 
 test('phone model defaults skip gated models and preserve saved selections', async ({page}) => {
   await page.setViewportSize({width:360,height:780});
+  await page.emulateMedia({colorScheme:'light'});
   await page.goto('/e2e/fixtures/mobile-shell.html?kind=all&gated=1');
   await page.locator('.mobile-connection-editor > summary').click();
   const model = page.getByRole('button', {name:'Model connection', exact:true});
@@ -302,6 +303,11 @@ test('phone model defaults skip gated models and preserve saved selections', asy
   await page.keyboard.press('Escape');
   await expect(page.locator('.nexa-combobox-content')).toHaveCount(0);
   await page.getByRole('button', {name:'Provider', exact:true}).click();
+  const gateway = page.locator('[role="option"][data-value="vercel-ai-gateway"] [title="Vercel AI Gateway"] span');
+  await expect(gateway).toHaveCSS('mask-image', /provider-icons\/vercel\.svg/);
+  const ink = await gateway.evaluate(node => getComputedStyle(node).backgroundColor);
+  await page.emulateMedia({colorScheme:'dark'});
+  await expect.poll(() => gateway.evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe(ink);
   await page.locator('[role="option"][data-value="openrouter"]').click();
   await expect(page.locator('.nexa-combobox-content')).toHaveCount(0);
   await model.click();

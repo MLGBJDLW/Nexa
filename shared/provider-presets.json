@@ -5,7 +5,7 @@
     "provider": "github_copilot_api",
     "baseUrl": "https://api.githubcopilot.com",
     "requiresApiKey": true,
-    "icon": "copilot",
+    "icon": "/provider-icons/agents/github-copilot-cli.svg",
     "description": "Account-scoped Copilot API models with Nexa tools and context",
     "models": []
   },
@@ -15,7 +15,7 @@
     "provider": "open_ai",
     "baseUrl": "https://api.openai.com/v1",
     "requiresApiKey": true,
-    "icon": "🤖",
+    "icon": "/provider-icons/openai.svg",
     "description": "GPT-6.2 Sol and Astra with Responses API tools, vision and reasoning",
     "nativeWebSearch": {
       "dialect": "openAiResponses",
@@ -1424,7 +1424,7 @@
     "provider": "openrouter",
     "baseUrl": "https://openrouter.ai/api/v1",
     "requiresApiKey": true,
-    "icon": "🌐",
+    "icon": "/provider-icons/openrouter.svg",
     "description": "OpenAI-compatible routing across OpenRouter chat models",
     "capabilities": {
       "vision": true
@@ -25513,7 +25513,7 @@
     "provider": "open_ai",
     "baseUrl": "https://ai-gateway.vercel.sh/v1",
     "requiresApiKey": true,
-    "icon": "▲",
+    "icon": "/provider-icons/vercel.svg",
     "description": "Vercel AI Gateway chat models via the OpenAI-compatible gateway",
     "models": [
       {
@@ -25625,7 +25625,7 @@
     "provider": "open_ai",
     "baseUrl": "https://api.qnaigc.com/v1",
     "requiresApiKey": true,
-    "icon": "Q",
+    "icon": "/provider-icons/qiniu.svg",
     "description": "Qiniu AI chat models via the OpenAI-compatible gateway",
     "models": [
       {
@@ -25663,7 +25663,7 @@
     "provider": "anthropic",
     "baseUrl": "https://api.anthropic.com/v1",
     "requiresApiKey": true,
-    "icon": "🧠",
+    "icon": "/provider-icons/anthropic.svg",
     "description": "Claude Opus 5.5, Fable 5.2, Sonnet 5.5 and Haiku 5.5",
     "nativeWebSearch": {
       "dialect": "anthropicServerTool",
@@ -26474,7 +26474,7 @@
     "apiStyle": "gemini_generate_content",
     "baseUrl": "https://aiplatform.googleapis.com/v1/publishers/google",
     "requiresApiKey": true,
-    "icon": "☁️",
+    "icon": "/provider-icons/vertexai.svg",
     "description": "Gemini on Vertex AI. Express API key, or project/location endpoint with an OAuth access token.",
     "capabilities": {
       "vision": true
@@ -27198,7 +27198,7 @@
     "apiStyle": "anthropic_messages",
     "baseUrl": "https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/publishers/anthropic",
     "requiresApiKey": true,
-    "icon": "☁️",
+    "icon": "/provider-icons/vertexai.svg",
     "description": "Claude partner models on Vertex AI. Replace {project}; use an OAuth access token and enable the model.",
     "capabilities": {
       "vision": true
@@ -27880,7 +27880,7 @@
     "apiStyle": "bedrock_converse",
     "baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
     "requiresApiKey": true,
-    "icon": "☁️",
+    "icon": "/provider-icons/bedrock.svg",
     "description": "Native Converse streaming with a Bedrock API key. Region endpoints and inference profile IDs or ARNs are supported.",
     "capabilities": {
       "vision": true
@@ -28491,7 +28491,7 @@
     "provider": "google",
     "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
     "requiresApiKey": true,
-    "icon": "✨",
+    "icon": "/provider-icons/gemini.svg",
     "description": "Gemini 4 Hydrogen, Carbon and Argon through the direct Gemini API in supported locations.",
     "nativeWebSearch": {
       "dialect": "geminiGoogleSearch",
@@ -29274,7 +29274,7 @@
     "provider": "deep_seek",
     "baseUrl": "https://api.deepseek.com",
     "requiresApiKey": true,
-    "icon": "🔎",
+    "icon": "/provider-icons/deepseek.svg",
     "description": "DeepSeek V4.1 Flash with native vision; V4 Pro compatibility",
     "streaming": {
       "streamIdleTimeoutMs": 300000,
@@ -29503,7 +29503,7 @@
     "provider": "open_ai",
     "baseUrl": "https://api.x.ai/v1",
     "requiresApiKey": true,
-    "icon": "🚀",
+    "icon": "/provider-icons/xai.svg",
     "description": "Grok 4.7, Grok 4.6, Grok 4.5, Grok 4.3, Grok Build 0.1",
     "capabilities": {
       "vision": true
@@ -29886,7 +29886,7 @@
     "provider": "open_ai",
     "baseUrl": "https://api.xiaomimimo.com/v1",
     "requiresApiKey": true,
-    "icon": "🟠",
+    "icon": "/provider-icons/xiaomimimo.svg",
     "description": "MiMo V2.6 Pro, Flash, Pro UltraSpeed",
     "capabilities": {
       "vision": true
@@ -30024,7 +30024,7 @@
     "provider": "open_ai",
     "baseUrl": "https://api.meta.ai/v1",
     "requiresApiKey": true,
-    "icon": "♾️",
+    "icon": "/provider-icons/meta.svg",
     "description": "Muse Spark and Muse Wonder through Meta's OpenAI-compatible Model API",
     "capabilities": {
       "vision": true
@@ -30359,7 +30359,7 @@
     "provider": "open_ai",
     "baseUrl": "https://api.minimax.io/v1",
     "requiresApiKey": true,
-    "icon": "🌊",
+    "icon": "/provider-icons/minimax.svg",
     "description": "MiniMax M4, M3.1 Flash and M3 multimodal models",
     "capabilities": {
       "vision": false
@@ -30654,7 +30654,7 @@
     "provider": "open_ai",
     "baseUrl": "https://api.mistral.ai/v1",
     "requiresApiKey": true,
-    "icon": "🌪️",
+    "icon": "/provider-icons/mistral.svg",
     "description": "Mistral Large 4, Medium 3.5, hosted GLM 5.3 and DeepSeek V4.1 Flash",
     "capabilities": {
       "vision": false
@@ -31028,7 +31028,7 @@
     "provider": "ollama",
     "baseUrl": "http://localhost:11434",
     "requiresApiKey": false,
-    "icon": "🦙",
+    "icon": "/provider-icons/ollama.svg",
     "description": "Local models, no API key",
     "capabilities": {
       "vision": false
@@ -31175,7 +31175,7 @@
     "provider": "strata",
     "baseUrl": "http://127.0.0.1:8080/v1",
     "requiresApiKey": false,
-    "icon": "💻",
+    "icon": "/provider-icons/strata.svg",
     "description": "Discover models served by your Strata inference server.",
     "models": []
   },
@@ -31185,7 +31185,7 @@
     "provider": "lm_studio",
     "baseUrl": "http://localhost:1234/v1",
     "requiresApiKey": false,
-    "icon": "💻",
+    "icon": "/provider-icons/lmstudio.svg",
     "description": "Local models via LM Studio",
     "capabilities": {
       "vision": false
@@ -31198,7 +31198,7 @@
     "provider": "zhipu",
     "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
     "requiresApiKey": true,
-    "icon": "🔵",
+    "icon": "/provider-icons/zhipu.svg",
     "description": "GLM-5.4 multimodal flagship, GLM-5.3 and GLM-5.3-Flash on the mainland Model API",
     "capabilities": {
       "vision": false
@@ -31795,7 +31795,7 @@
     "provider": "zhipu",
     "baseUrl": "https://api.z.ai/api/paas/v4",
     "requiresApiKey": true,
-    "icon": "🔵",
+    "icon": "/provider-icons/zai.svg",
     "description": "International pay-as-you-go Z.ai Model API with its own credential boundary, separate from China and GLM Coding Plan",
     "capabilities": {
       "vision": false
@@ -32091,7 +32091,7 @@
     "provider": "moonshot",
     "baseUrl": "https://api.moonshot.ai/v1",
     "requiresApiKey": true,
-    "icon": "🌙",
+    "icon": "/provider-icons/moonshot.svg",
     "description": "Kimi K3.1 Pro and K3 with native vision and 1M context",
     "capabilities": {
       "vision": true
@@ -32492,7 +32492,7 @@
     "provider": "siliconflow",
     "baseUrl": "https://api.siliconflow.cn/v1",
     "requiresApiKey": true,
-    "icon": "SF",
+    "icon": "/provider-icons/siliconflow.svg",
     "description": "Chinese OpenAI-compatible router for GLM, DeepSeek, Qwen, and other hosted open models",
     "capabilities": {
       "reasoning": {
@@ -34007,7 +34007,7 @@
     "provider": "qwen",
     "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
     "requiresApiKey": true,
-    "icon": "🪶",
+    "icon": "/provider-icons/qwen.svg",
     "description": "China Token Plan for interactive coding and agent tools; requires a dedicated sk-sp key that must not be mixed with pay-as-you-go endpoints",
     "capabilities": {
       "vision": true
@@ -34628,7 +34628,7 @@
     "provider": "qwen",
     "baseUrl": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
     "requiresApiKey": true,
-    "icon": "🪶",
+    "icon": "/provider-icons/qwen.svg",
     "description": "Global Token Plan for interactive coding and agent tools; requires its dedicated sk-sp key and Singapore subscription endpoint",
     "capabilities": {
       "vision": true
@@ -35249,7 +35249,7 @@
     "provider": "alibaba_model_studio",
     "baseUrl": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
     "requiresApiKey": true,
-    "icon": "🪶",
+    "icon": "/provider-icons/qwen.svg",
     "description": "Qwen4 Max and other Singapore pay-as-you-go models with a regular API key.",
     "capabilities": {
       "vision": true
@@ -36059,7 +36059,7 @@
     "provider": "alibaba_model_studio",
     "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
     "requiresApiKey": true,
-    "icon": "🪶",
+    "icon": "/provider-icons/alibabacloud.svg",
     "description": "Alibaba Cloud router for Qwen plus mainstream third-party DeepSeek, Kimi, GLM, and MiniMax models",
     "capabilities": {
       "vision": false
@@ -37814,7 +37814,7 @@
     "provider": "doubao",
     "baseUrl": "https://ark.cn-beijing.volces.com/api/v3",
     "requiresApiKey": true,
-    "icon": "🫘",
+    "icon": "/provider-icons/doubao.svg",
     "description": "Seed-Evolving and Seed 2.1 on the Beijing Ark API",
     "capabilities": {
       "vision": false
@@ -38621,7 +38621,7 @@
     "provider": "yi",
     "baseUrl": "https://api.lingyiwanwu.com/v1",
     "requiresApiKey": true,
-    "icon": "🧊",
+    "icon": "/provider-icons/zeroone.svg",
     "description": "01.AI Yi series",
     "capabilities": {
       "vision": false
@@ -38675,7 +38675,7 @@
     "provider": "baichuan",
     "baseUrl": "https://api.baichuan-ai.com/v1",
     "requiresApiKey": true,
-    "icon": "🌊",
+    "icon": "/provider-icons/baichuan.svg",
     "description": "General chat with Baichuan4-Turbo and specialized Baichuan medical models",
     "capabilities": {
       "vision": false
@@ -38827,7 +38827,7 @@
     "provider": "open_ai",
     "baseUrl": "https://inference.baseten.co/v1",
     "requiresApiKey": true,
-    "icon": "B",
+    "icon": "/provider-icons/baseten.svg",
     "description": "Baseten hosted language models with a Baseten API key",
     "models": [
       {
@@ -39559,7 +39559,7 @@
     "provider": "open_ai",
     "baseUrl": "https://inference.verda.com/v1",
     "requiresApiKey": true,
-    "icon": "V",
+    "icon": "/provider-icons/verda.svg",
     "description": "Verda serverless inference with a Verda inference key",
     "models": [
       {
@@ -39676,7 +39676,7 @@
     "provider": "open_ai",
     "baseUrl": "https://api.friendli.ai/serverless/v1",
     "requiresApiKey": true,
-    "icon": "F",
+    "icon": "/provider-icons/friendli.svg",
     "description": "Friendli serverless language models with a Friendli API key",
     "models": [
       {
@@ -39712,7 +39712,7 @@
     "provider": "open_ai",
     "baseUrl": "https://zenmux.ai/api/v1",
     "requiresApiKey": true,
-    "icon": "Z",
+    "icon": "/provider-icons/zenmux.svg",
     "description": "ZenMux chat models with a ZenMux API key",
     "models": [
       {
@@ -39748,7 +39748,7 @@
     "provider": "open_ai",
     "baseUrl": "https://tokenhub.tencentmaas.com/v1",
     "requiresApiKey": true,
-    "icon": "T",
+    "icon": "/provider-icons/tencentcloud.svg",
     "description": "Guangzhou pay-as-you-go endpoint for a mainland Tencent Cloud account",
     "models": [
       {
@@ -40756,7 +40756,7 @@
     "provider": "open_ai",
     "baseUrl": "https://tokenhub-intl.tencentmaas.com/v1",
     "requiresApiKey": true,
-    "icon": "T",
+    "icon": "/provider-icons/tencentcloud.svg",
     "description": "Singapore pay-as-you-go endpoint for a mainland Tencent Cloud account",
     "models": [
       {
@@ -41716,7 +41716,7 @@
     "provider": "open_ai",
     "baseUrl": "https://tokenhub-intl.tencentcloudmaas.com/v1",
     "requiresApiKey": true,
-    "icon": "T",
+    "icon": "/provider-icons/tencentcloud.svg",
     "description": "Singapore pay-as-you-go endpoint for an international Tencent Cloud account",
     "models": [
       {
@@ -42651,7 +42651,7 @@
     "provider": "open_ai",
     "baseUrl": "https://tokenhub.tencentmaas.com/plan/v3",
     "requiresApiKey": true,
-    "icon": "T",
+    "icon": "/provider-icons/tencentcloud.svg",
     "description": "Mainland General or Hy Token Plan key for interactive coding and agent tools",
     "models": [
       {
@@ -43121,7 +43121,7 @@
     "provider": "open_ai",
     "baseUrl": "https://tokenhub-intl.tencentcloudmaas.com/plan/v3",
     "requiresApiKey": true,
-    "icon": "T",
+    "icon": "/provider-icons/tencentcloud.svg",
     "description": "International Token Plan key for interactive coding and agent tools",
     "models": [
       {
@@ -43476,7 +43476,7 @@
     "provider": "open_ai",
     "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
     "requiresApiKey": true,
-    "icon": "V",
+    "icon": "/provider-icons/volcengine.svg",
     "description": "Beijing Coding Plan key for interactive development in compatible AI tools",
     "models": [
       {
@@ -43862,7 +43862,7 @@
     "provider": "open_ai",
     "baseUrl": "https://ark.cn-beijing.volces.com/api/plan/v3",
     "requiresApiKey": true,
-    "icon": "V",
+    "icon": "/provider-icons/volcengine.svg",
     "description": "Beijing Agent Plan key for use in compatible interactive AI tools",
     "models": [
       {

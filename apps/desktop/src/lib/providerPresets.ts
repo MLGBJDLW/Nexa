@@ -1,9 +1,9 @@
-import providerPresets from "../../../../shared/provider-presets.json";
+import providerPresets from "../../../../shared/provider-presets.json" with { type: "json" };
 import { isChatModelId } from "../../../../shared/chat-model-ids.mjs";
 export { isChatModelId };
-import subscriptionPresets from "../../../../shared/subscription-runtime-presets.json";
-import externalAgentPresets from "../../../../shared/external-agent-presets.json";
-import retiredExternalAgents from "../../../../shared/retired-external-agents.json";
+import subscriptionPresets from "../../../../shared/subscription-runtime-presets.json" with { type: "json" };
+import externalAgentPresets from "../../../../shared/external-agent-presets.json" with { type: "json" };
+import retiredExternalAgents from "../../../../shared/retired-external-agents.json" with { type: "json" };
 import { projectSnapshotModels, type ProviderModelCatalogSnapshot } from './providerModelCatalog';
 import type { ProviderStreamingConfig } from '../types/conversation';
 import type {

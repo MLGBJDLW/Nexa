@@ -8,7 +8,7 @@ import type { UsageBreakdownRow } from '../../lib/api';
 import { ProviderIcon, resolveProviderIconMeta } from '../../lib/providerIcons';
 
 export function usageProviderLabel(provider: string): string {
-  const meta = resolveProviderIconMeta({ provider, providerId: provider, label: provider });
+  const meta = resolveProviderIconMeta({ provider, providerId: provider });
   return meta.label === 'Custom provider' ? provider : meta.label;
 }
 
@@ -61,7 +61,7 @@ export function UsageModelBreakdown({ rows }: { rows: UsageBreakdownRow[] }) {
           {groups.map((group) => <details key={`${groupBy}:${group.key}`} open className="group/usage" data-testid="usage-model-group">
             <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-4 py-3 hover:bg-surface-2">
               <ChevronDown size={14} className="shrink-0 text-text-tertiary transition-transform group-not-open/usage:-rotate-90" />
-              {groupBy === 'provider' && <ProviderIcon provider={group.key} providerId={group.key} label={group.key} size="sm" />}
+              {groupBy === 'provider' && <ProviderIcon provider={group.key} providerId={group.key} size="sm" />}
               <span className="min-w-0 flex-1 break-all text-sm font-medium text-text-primary">{groupBy === 'provider' ? usageProviderLabel(group.key) : group.key}</span>
               <span className="rounded-md bg-surface-2 px-1.5 py-0.5 text-[10px] text-text-tertiary">{group.rows.length}</span>
               <span className="ml-auto text-right text-xs tabular-nums text-text-secondary" data-testid="usage-group-total">{number.format(group.tokens)} <span className="text-text-tertiary">{t('usage.tokens')}</span><span className="ml-3">{number.format(group.requests)} <span className="text-text-tertiary">{t('usage.requests')}</span></span></span>

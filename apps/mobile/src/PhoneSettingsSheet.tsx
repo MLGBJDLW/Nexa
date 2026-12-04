@@ -7,6 +7,7 @@ import { useTranslation } from '../../desktop/src/i18n';
 import { findProviderPreset, PROVIDER_PRESETS, removedProviderModel, type ProviderPreset } from '../../desktop/src/lib/providerPresets';
 import { hasVisibleContributorDisclosure, selectImplicitDefault } from '../../desktop/src/lib/modelCatalog';
 import { MobileDialog } from '../../desktop/src/features/remote/MobileChatShell';
+import { ProviderIcon } from '../../desktop/src/lib/providerIcons';
 import { NexaCombobox } from '../../desktop/src/components/ui/overlay/Combobox';
 import type { ConnectionSyncSummary, MobileState, PhoneConnection } from './MobileApp';
 import { hostLabel, type NativeHost } from './nativeClient';
@@ -246,14 +247,14 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
         else onClose();
       }); }}>
         <label>{t('settings.providerName')}<input aria-label={t('settings.providerName')} value={name} onChange={event => setName(event.target.value)} placeholder={model}/></label>
-        <label>{t('settings.provider')}<NexaCombobox ariaLabel={t('settings.provider')} value={provider} disabled={busy} options={choices.map(item => ({value:item.id,label:item.name,description:item.baseUrl,keywords:[item.provider]}))} searchPlaceholder={t('settings.modelSearchPlaceholder')} emptyLabel={t('settings.modelSearchNoResults')} onValueChange={value => { const next = choices.find(item => item.id === value)!; setProvider(next.id); setBaseUrl(next.baseUrl); setModel(selectImplicitDefault(next.models)?.id ?? ''); setCustomModel(false); setApiKey(''); }}/></label>
+        <label>{t('settings.provider')}<NexaCombobox ariaLabel={t('settings.provider')} value={provider} disabled={busy} options={choices.map(item => ({value:item.id,label:item.name,description:item.baseUrl,keywords:[item.provider],badge:<ProviderIcon provider={item.provider} providerId={item.id} baseUrl={item.baseUrl} size="sm"/>}))} searchPlaceholder={t('settings.modelSearchPlaceholder')} emptyLabel={t('settings.modelSearchNoResults')} onValueChange={value => { const next = choices.find(item => item.id === value)!; setProvider(next.id); setBaseUrl(next.baseUrl); setModel(selectImplicitDefault(next.models)?.id ?? ''); setCustomModel(false); setApiKey(''); }}/></label>
         <label>{t('remote.model')}
           {customModel || !catalogModels.length
             ? <input aria-label={t('remote.model')} value={model} required pattern=".*\S.*" onChange={event => setModel(event.target.value)} autoCapitalize="none" spellCheck={false}/>
             : <NexaCombobox ariaLabel={t('remote.model')} disabled={busy} onValueChange={setModel}
                 value={catalogSelection?.id ?? ''}
                 placeholder={t('settings.selectModel')} searchPlaceholder={t('settings.modelSearchPlaceholder')} emptyLabel={t('settings.modelSearchNoResults')}
-                options={catalogModels.map(item => ({ value: item.id, label: item.name, description: item.id, keywords: item.descriptor.aliases, wrapLabel: hasVisibleContributorDisclosure(item) }))}/>}
+                options={catalogModels.map(item => ({ value: item.id, label: item.name, description: item.id, keywords: item.descriptor.aliases, badge: <ProviderIcon provider={preset.provider} providerId={preset.id} model={item.id} size="xs"/>, wrapLabel: hasVisibleContributorDisclosure(item) }))}/>}
         </label>
         {retired && <p className="mobile-section-hint" role="status">
           {t('settings.retiredModelSelection', { model })}

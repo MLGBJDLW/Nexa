@@ -3,6 +3,7 @@ import { MobileFleet } from './MobileFleet';
 import { MobileMeeting } from './MobileMeeting';
 import { remoteAttachmentsFit } from '../../lib/chatAttachments';
 import { blobFromBase64, DraftAttachment, encodeDraftAttachments } from '../../lib/draftAttachments';
+import { ProviderIcon } from '../../lib/providerIcons';
 import { findProviderPreset } from '../../lib/providerPresets';
 import { portableCommands } from '../../lib/portableChatCommands';
 import { resolveSlashCommandSelection } from '../../lib/slashCommands';
@@ -46,6 +47,14 @@ import { RemoteTranscript, type ChatMessage } from './RemoteTranscript';
 import { completeReplayText, mergeRemoteHistory, remoteCharacterCount } from './remoteHistory';
 import { useMobileChatProjects } from './useMobileChatProjects';
 import { recoveredDeltaSuffix, utf8ByteLength } from '../../lib/streaming/blockTrace';
+
+// Older hosts expose only the transport name, which cannot identify an OpenAI-compatible gateway.
+function iconRoute(connection: Connection) {
+  return {
+    provider: connection.provider ?? 'custom',
+    providerId: connection.presetId ?? (connection.provider === 'open_ai' ? 'custom' : undefined),
+  };
+}
 
 // Durable fragments are at most 64 KiB. Retain enough UTF-16 units to validate
 // that entire overlap even after the independently bounded visible prefix.
@@ -1190,7 +1199,10 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
   const modelRefinement = client.paired.manifest.capabilities?.includes('chat-refine-v1') && (!selectedProvider || !findProviderPreset({provider:selectedProvider})?.runtime);
   const draftProject = !conversationId && projectView?.projects.find(project => project.id === projectView.selectedId);
   const providerControls = <>
-      {connections.length > 0 && (mobile ? <NexaCombobox ariaLabel={t('remote.providerConnection')} className={remoteField} value={connectionId} disabled={sending} onValueChange={id=>chooseRoute(id,null)} options={connections.map(item=>({value:item.id,label:item.name,description:item.model}))} searchPlaceholder={t('settings.modelSearchPlaceholder')} emptyLabel={t('settings.modelSearchNoResults')}/> : <select
+      {connections.length > 0 && (mobile ? <NexaCombobox ariaLabel={t('remote.providerConnection')} className={remoteField} value={connectionId} disabled={sending} onValueChange={id=>chooseRoute(id,null)} options={connections.map(item=>({value:item.id,label:item.name,description:item.model,
+        badge:<ProviderIcon {...iconRoute(item)} size="sm"/>}))} searchPlaceholder={t('settings.modelSearchPlaceholder')} emptyLabel={t('settings.modelSearchNoResults')}/> : <div className="flex min-w-0 items-center gap-1.5">
+        {selectedConnection && <ProviderIcon {...iconRoute(selectedConnection)} size="sm"/>}
+        <select
         aria-label={t("remote.providerConnection")}
         className={remoteField}
         value={connectionId}
@@ -1203,8 +1215,8 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
             {item.name} · {item.model}
           </option>
         ))}
-      </select>)}
-      {client.modelPickerAvailable !== false && <ConnectionModelPicker key={catalogRevision} connectionId={connectionId} defaultModel={selectedConnection?.model || ''}
+      </select></div>)}
+      {client.modelPickerAvailable !== false && <ConnectionModelPicker key={catalogRevision} connectionId={connectionId} {...(selectedConnection ? iconRoute(selectedConnection) : {})} defaultModel={selectedConnection?.model || ''}
         value={modelSelection ?? selectedConnection?.defaultSelection ?? null} onChange={selection => chooseRoute(connectionId, selection)} load={client.models} label={t('remote.model')} disabled={sending || !connectionId} allowServiceTiers />}
     </>;
   const conversationControls = <>
@@ -1632,7 +1644,7 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
               <option value="ask">{t('settings.toolApprovalAsk')}</option><option value="allow_all">{t('settings.toolApprovalAllowAll')}</option><option value="deny_all">{t('settings.toolApprovalDenyAll')}</option>
             </select>
           </label>}
-          {mobile && <><button type="button" ref={optionsTrigger} className="mobile-icon-button native-plus" aria-controls="remote-composer-options" aria-expanded={optionsOpen} aria-label={client.composerOptionsAvailable === false ? t('remote.mobileFiles') : t('remote.addAttachments')} onClick={() => client.composerOptionsAvailable === false ? mobile.onFiles() : setOptionsOpen(value => !value)}>{client.composerOptionsAvailable === false ? <FolderOpen size={20}/> : <Plus size={20}/>}</button><button type="button" className="mobile-model-chip" onClick={() => client.modelPickerAvailable === false ? mobile.onConfigure() : setModelOpen(true)}>{modelSelection?.model || connections.find(item => item.id === connectionId)?.model || t('remote.model')}<ChevronDown size={13}/></button><span className="native-composer-spacer"/></>}
+          {mobile && <><button type="button" ref={optionsTrigger} className="mobile-icon-button native-plus" aria-controls="remote-composer-options" aria-expanded={optionsOpen} aria-label={client.composerOptionsAvailable === false ? t('remote.mobileFiles') : t('remote.addAttachments')} onClick={() => client.composerOptionsAvailable === false ? mobile.onFiles() : setOptionsOpen(value => !value)}>{client.composerOptionsAvailable === false ? <FolderOpen size={20}/> : <Plus size={20}/>}</button><button type="button" className="mobile-model-chip" onClick={() => client.modelPickerAvailable === false ? mobile.onConfigure() : setModelOpen(true)}>{selectedConnection && <ProviderIcon {...iconRoute(selectedConnection)} size="xs"/>}<span className="min-w-0 truncate">{modelSelection?.model || selectedConnection?.model || t('remote.model')}</span><ChevronDown size={13}/></button><span className="native-composer-spacer"/></>}
           <DuplexMicrophone>{client.nativeSpeech && <NativeDictationInput controls={dictationControls} key={conversationId} speech={client.nativeSpeech} disabled={sending || duplexActive} onBusy={setDictating} onEvent={event => {
             const projected = applyVoiceDictationEvent(draftRef.current, voiceDraft.current, event);
             voiceDraft.current = projected.session; draftRef.current = projected.draft; setDraft(projected.draft);

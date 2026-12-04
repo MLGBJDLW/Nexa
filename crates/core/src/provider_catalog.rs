@@ -515,6 +515,22 @@ pub fn find_provider_preset(
         .map(|position| &presets[*position])
 }
 
+/// Public brand shown to a phone, including exact endpoints saved using a generic adapter.
+pub fn display_preset_id(provider: &str, base_url: Option<&str>) -> Option<&'static str> {
+    find_provider_preset(provider, base_url)
+        .or_else(|| {
+            if !matches!(provider, "custom" | "open_ai" | "qwen") {
+                return None;
+            }
+            let url = reqwest::Url::parse(base_url?.trim()).ok()?;
+            if url.scheme() != "https" {
+                return None;
+            }
+            find_provider_preset(provider_for_preset_endpoint(base_url)?, base_url)
+        })
+        .map(|preset| preset.id.as_str())
+}
+
 /// Retirement is an exact endpoint/model fact. A familiar ID on a private
 /// endpoint or another inference host is not evidence that its model retired.
 pub fn retired_model_for_endpoint(
@@ -1136,6 +1152,29 @@ fn normalize_endpoint_model_id(model: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_provider_brand_requires_a_known_route_for_generic_connections() {
+        let route = Some("https://AI-GATEWAY.VERCEL.SH:443/v1/");
+        for provider in ["open_ai", "custom"] {
+            assert_eq!(
+                display_preset_id(provider, route),
+                Some("vercel-ai-gateway")
+            );
+            assert_eq!(
+                display_preset_id(provider, Some("https://ai-gateway.vercel.sh/private")),
+                None
+            );
+        }
+        assert_eq!(
+            display_preset_id("custom", Some("http://127.0.0.1:8080/v1")),
+            None
+        );
+        assert_eq!(
+            display_preset_id("strata", Some("http://127.0.0.1:8080/v1")),
+            Some("strata")
+        );
+    }
 
     #[test]
     fn runtime_catalog_lookups_share_storage_and_owned_exports_are_isolated() {

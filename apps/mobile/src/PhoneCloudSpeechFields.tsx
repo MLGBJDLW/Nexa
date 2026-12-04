@@ -1,3 +1,4 @@
+import { ProviderIcon } from '../../desktop/src/lib/providerIcons';
 import { useId } from 'react';
 import { useTranslation } from '../../desktop/src/i18n';
 import { STT_PROVIDER_PRESETS, defaultSttItem, type SttProviderPreset } from '../../desktop/src/lib/sttProviderPresets';
@@ -67,7 +68,7 @@ export function PhoneCloudSpeechFields({ output = false, config, connections, di
       {accounts.map(account => <option key={account.id} value={account.id}>{account.name}</option>)}
       <option value="">{t('settings.customProvider')}</option>
     </select></label>}
-    <label>{t('settings.provider')}<select aria-label={t('settings.provider')} value={available ? preset?.id ?? '' : ''} onChange={event => {
+    <label><span className="inline-flex items-center gap-1.5">{preset && <ProviderIcon provider={preset.provider} providerId={preset.id} baseUrl={preset.baseUrl} size="xs"/>}{t('settings.provider')}</span><select aria-label={t('settings.provider')} value={available ? preset?.id ?? '' : ''} onChange={event => {
       const next = choices.find(item => item.id === event.target.value);
       if (next) onChange(selectPhoneSpeechRoute(config, next, routes?.find(route => route.presetId === next.id)?.baseUrl ?? next.baseUrl, selected?.id));
     }}>{(!preset || !available) && <option value="" disabled>{available ? config.provider : t('settings.shellUnavailable')}</option>}{choices.map(preset => <option key={preset.id} value={preset.id}>{preset.name}</option>)}</select></label>

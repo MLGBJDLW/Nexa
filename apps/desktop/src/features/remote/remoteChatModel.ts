@@ -6,6 +6,7 @@ export interface ChatConnection {
   model: string;
   isDefault: boolean;
   provider?: string;
+  presetId?: string | null;
   defaultSelection?: TurnModelSelection;
 }
 

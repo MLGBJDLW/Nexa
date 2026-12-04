@@ -1,3 +1,4 @@
+import { ProviderIcon } from '../../lib/providerIcons';
 import { SettingsRow } from './SettingsRow';
 import { useId, useState } from 'react';
 import { Eye, EyeOff, Save } from 'lucide-react';
@@ -40,14 +41,17 @@ export function SystemOneSettingsPanel({ appConfig, agentConfigs, loading, onCha
         <div className="space-y-1">
           <div className="space-y-1.5">
             <SettingsRow label={t('settings.systemOneProvider')} htmlFor={`${id}-provider`}>
-              <NexaSelect aria-label={t('settings.systemOneProvider')} id={`${id}-provider`} value={config.provider} disabled={loading} className="w-full rounded-md border border-border bg-surface-1 px-3 py-2 text-sm text-text-primary" onChange={event => {
-                const next = changeSystemOneProvider(config, event.target.value, agentConfigs);
-                setShowKey(false);
-                onChange({ ...appConfig, systemOne: next }); onMarkDirty();
-              }}>
-                {!preset && <option value={config.provider}>{config.provider}</option>}
-                {SYSTEM_ONE_PROVIDERS.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-              </NexaSelect>
+              <div className="flex min-w-0 items-center gap-1.5">
+                <ProviderIcon provider={config.provider} providerId={preset?.id} baseUrl={preset?.baseUrl} size="xs"/>
+                <NexaSelect aria-label={t('settings.systemOneProvider')} id={`${id}-provider`} value={config.provider} disabled={loading} className="w-full rounded-md border border-border bg-surface-1 px-3 py-2 text-sm text-text-primary" onChange={event => {
+                  const next = changeSystemOneProvider(config, event.target.value, agentConfigs);
+                  setShowKey(false);
+                  onChange({ ...appConfig, systemOne: next }); onMarkDirty();
+                }}>
+                  {!preset && <option value={config.provider}>{config.provider}</option>}
+                  {SYSTEM_ONE_PROVIDERS.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </NexaSelect>
+              </div>
             </SettingsRow>
           </div>
           <div className="space-y-1.5">

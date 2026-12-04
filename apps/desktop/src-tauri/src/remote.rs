@@ -714,6 +714,7 @@ impl RemoteHost for DesktopHost {
             Connections => state.db_executor.read(|db| {
                 Ok(db.list_agent_configs()?.into_iter().map(|config| {
                     json!({"id":config.id,"name":config.name,"provider":config.provider,"model":config.model,"isDefault":config.is_default,
+                        "presetId":nexa_core::provider_catalog::display_preset_id(&config.provider, config.base_url.as_deref()),
                         "defaultSelection":nexa_core::conversation::TurnModelSelection::from(&config)})
                 }).collect::<Vec<_>>())
             }).await.map_err(|e| e.to_string()).and_then(|result| value(result.value)),
