@@ -2,6 +2,12 @@
 
 ## [0.6.8](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.7...nexa-mobile-v0.6.8) (2026-12-04)
 
+### Highlights
+
+- Tap the waveform in an empty local or paired chat to enter the same overhead particle lake as on desktop. The scene follows speech and the active theme. A paired phone can use the computer’s custom colors.
+- Configure duplex voice and its model in a collapsible settings section. Find camera and other available visual inputs in the capture menu. Qwen Audio Live skips overlapping reply audio.
+- A paired GitHub Copilot CLI session now loads thinking options for the model you select. Local and shared connections use the thinking levels advertised by their runtime, including Qwen4 35B on a compatible Strata instance.
+- Connection lists and model pickers use bundled provider artwork. OpenRouter speech offers model-specific voices and formats on compatible connections.
 
 ### Features
 
