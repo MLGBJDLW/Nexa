@@ -13,8 +13,8 @@ import { hostLabel, type NativeHost } from './nativeClient';
 import { PhoneCapabilityLink } from './PhoneCapabilityLink';
 import { PhoneWebSettings } from './PhoneWebSettings';
 import { DuplexModelSetup } from '../../desktop/src/features/live/DuplexModelSetup';
-import { defaultDuplexSelection, legacyDuplexPreference, type DuplexSelection } from '../../desktop/src/features/live/duplexPreference';
-import type { LiveConnection } from '../../desktop/src/features/live/liveTransport';
+import { defaultDuplexSelection, duplexProviders, legacyDuplexPreference, type DuplexSelection } from '../../desktop/src/features/live/duplexPreference';
+import type { LiveConnection, LiveProtocol } from '../../desktop/src/features/live/liveTransport';
 import { phoneDuplexScope } from './localLiveTransport';
 import { PhoneSpeechSettings } from './PhoneSpeechSettings';
 import { StorageUsageCard } from '../../desktop/src/components/settings/StorageUsageCard';
@@ -115,7 +115,7 @@ function SettingsSearch({ value, onChange }: { value: string; onChange: (value: 
   </div>;
 }
 
-function PhoneDuplexSettings({ activeId, onConfigure }: { activeId?: string | null; onConfigure: () => void }) {
+function PhoneDuplexSettings({ activeId, onConfigure }: { activeId?: string | null; onConfigure: (protocol: LiveProtocol) => void }) {
   const { t } = useTranslation();
   const [accounts, setAccounts] = useState<LiveConnection[]>([]);
   const [selection, setSelection] = useState(() => legacyDuplexPreference(phoneDuplexScope));
@@ -172,8 +172,7 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
   const retired = endpointPreset && removedProviderModel(endpointPreset.id, model);
   const catalogSelection = catalogModels.find(item => item.id === model || item.descriptor.aliases.includes(model));
   const modelToSave = !retired && (customModel || !catalogModels.length || catalogSelection) ? model.trim() : '';
-  const loadRecord = (record?: PhoneConnection) => {
-    const preset = presetFor(record);
+  const loadRecord = (record?: PhoneConnection, preset = presetFor(record)) => {
     setProbeResult('');
     setSelectedId(record?.id ?? ''); setName(record?.name ?? ''); setProvider(preset.id);
     setCustomModel(Boolean(record && !preset.models.some(item => item.id === record.model || item.descriptor.aliases.includes(record.model))));
@@ -293,8 +292,9 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
         <details className="mobile-permission-help"><summary>{t('remote.mobileBackgroundHelp')}</summary><p>{t('remote.mobileBackgroundHint')}</p>{/samsung/i.test(state.capabilities.manufacturer ?? '') && <p>{t('remote.mobileSamsungBatteryHint')}</p>}{/xiaomi|redmi|poco|oppo|vivo|oneplus|huawei|honor/i.test(state.capabilities.manufacturer ?? '') && <p>{t('remote.mobileVendorBatteryHint')}</p>}{state.capabilities.backgroundRestricted && <p>{t('remote.mobileBackgroundRestricted')}</p>}<button onClick={() => void action(async () => { await invoke('mobile_permission', { permission: 'battery' }); })}>{t('remote.mobileBatterySettings')}<ChevronRight size={17}/></button></details>
         <button disabled={busy} onClick={() => void action(onChanged)}>{t('remote.mobileRefreshPermissions')}<RefreshCw size={17}/></button>
       </section>)}
-      {group('duplex', open && matches('duplex') && isExpanded('duplex') && <PhoneDuplexSettings activeId={state.activeConnectionId} onConfigure={() => {
-        setSearch(''); setExpanded({connections:true}); setEditingConnection(true);
+      {group('duplex', open && matches('duplex') && isExpanded('duplex') && <PhoneDuplexSettings activeId={state.activeConnectionId} onConfigure={protocol => {
+        loadRecord(undefined, choices.find(item => item.id === duplexProviders[protocol].preset));
+        setSavedKey(null); setSearch(''); setExpanded({connections:true}); setEditingConnection(true);
       }}/>)}
       {group('speech', <PhoneSpeechSettings open={open && matches('speech') && isExpanded('speech')}/>)}
       {group('web', open && <PhoneWebSettings connections={state.connections}/>)}

@@ -43,6 +43,11 @@ export function renderMobileSettings(kind = 'web') {
   (window as any).__TAURI_INTERNALS__ = {
     invoke: async (command: string, args: any) => {
       calls.push({ command, args });
+      if (command === 'mobile_live' && args.action === 'connections') {
+        return [{ id: 'google-personal', name: 'Personal Google', model: 'gemini-4-carbon', isDefault: true,
+          nativeProtocols: ['geminiLive'], duplexModels: { geminiLive: ['gemini-3.8-live', 'gemini-4-live'] },
+          vision: 'supported', voiceConversation: true }];
+      }
       if (command === 'mobile_service_accounts' || command === 'remote_service_accounts_cmd') {
         if (args.action === 'offer') accounts.outgoing=accounts.local.filter(row=>args.ids.includes(row.id)).map(row=>({...row,id:'offered-'+row.id}));
         if (args.action === 'accept') accounts.incoming=accounts.incoming.filter(row=>!args.ids.includes(row.id));

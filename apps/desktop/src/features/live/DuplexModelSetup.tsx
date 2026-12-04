@@ -121,7 +121,7 @@ export function DuplexModelSetup({ connections, selection, onUse, onConfigure, d
     {issue && <p role="alert" className="text-sm text-danger">{issue}</p>}
     {connection && model
       ? <button type="button" className="min-h-10 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-white" onClick={() => onUse({connectionId:connection.id, protocol, model})}>{t('common.save')}</button>
-      : <div className="space-y-2"><p className="text-xs text-text-secondary">{t('live.duplexNeedsKey')}</p>
+      : <div className="space-y-2">{!embedded && <p className="text-xs text-text-secondary">{t('live.duplexNeedsKey')}</p>}
         {onConfigure && <button type="button" className="min-h-10 rounded-lg border border-border px-3 py-2 text-sm font-medium" onClick={() => onConfigure(protocol)}>{t('live.configureKey')}</button>}</div>}
     {savedNotice && <p role="status" className="text-xs text-text-secondary">{savedNotice}</p>}
   </fieldset>;

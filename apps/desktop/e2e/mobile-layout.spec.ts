@@ -1,4 +1,5 @@
 import { expectDraft } from './draft-editor';
+import { selectControl } from './select-control';
 import { test, expect } from '@playwright/test';
 
 for (const side of ['desktop','phone'] as const) {
@@ -224,10 +225,20 @@ test('phone settings search reveals matching sections and keeps other groups col
   await expect(page.getByTestId('phone-speech-settings')).not.toBeVisible();
   await search.fill('voice');
   await expect(page.getByTestId('phone-speech-settings')).toBeVisible();
-  await expect(page.locator('.mobile-settings-group:visible')).toHaveCount(1);
+  const duplex = page.getByTestId('duplex-model-setup');
+  await expect(duplex).toBeVisible();
+  await expect(page.locator('.mobile-settings-group:visible')).toHaveCount(2);
+  await selectControl(duplex.getByRole('combobox', {name:'Live model', exact:true}), 'gemini-4-live');
+  await duplex.getByRole('button', {name:'Save', exact:true}).click();
+  await expect(duplex.getByRole('status')).toHaveText('Voice settings saved');
   await search.fill('unmatched-fixture');await expect(page.getByText('No matching settings.')).toBeVisible();
   await search.fill('');
-  await page.locator('.mobile-settings-group > summary').filter({hasText:'Voice'}).click();
+  const duplexGroup = page.locator('.mobile-settings-group > summary').filter({hasText:'Duplex voice models'});
+  await expect(duplex).toHaveCount(0);
+  await duplexGroup.click();
+  await expect(duplex.getByRole('combobox', {name:'Live model', exact:true})).toContainText('gemini-4-live');
+  await duplexGroup.click();
+  await page.locator('.mobile-settings-group > summary').filter({hasText:/^Voice$/}).click();
   await expect(page.getByTestId('phone-speech-settings')).toBeVisible();
   expect(await page.locator('.mobile-dialog').evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({path:info.outputPath('mobile-settings-search.png')});
