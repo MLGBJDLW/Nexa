@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.9](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.8...nexa-monorepo-v0.22.9) (2026-12-04)
+
+
+### Features
+
+* **chat:** upgrade duplex calls, agent sidebars and provider controls ([#644](https://github.com/MLGBJDLW/Nexa/issues/644)) ([f782c40](https://github.com/MLGBJDLW/Nexa/commit/f782c40c0e681f12ac6b78cbb7bf71deddcc0493))
+
 ## [0.22.8](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.7...nexa-monorepo-v0.22.8) (2026-12-03)
 
 ### Highlights
