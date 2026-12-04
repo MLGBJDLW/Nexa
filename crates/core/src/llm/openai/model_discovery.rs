@@ -440,7 +440,12 @@ impl OpenAiProvider {
         request: &super::CompletionRequest,
         curated: Option<super::OaiReasoning>,
     ) -> Result<Option<super::OaiReasoning>, CoreError> {
-        if request.reasoning_effort.is_none() && request.thinking_budget.is_none() {
+        // Answer-only recovery requests disable thinking without selecting an effort.
+        let recovery_off = request.reasoning_enabled == Some(false)
+            && request.reasoning_effort.is_none()
+            && request.thinking_budget.is_none_or(|tokens| tokens == 0);
+        if !recovery_off && request.reasoning_effort.is_none() && request.thinking_budget.is_none()
+        {
             return Ok(None);
         }
         let unavailable = || {
@@ -454,6 +459,9 @@ impl OpenAiProvider {
             .as_deref()
             .and_then(|rows| rows.iter().find(|row| row.id == request.model));
         let Some(row) = row else {
+            if recovery_off {
+                return Ok(None);
+            }
             // Only exact curated models retain a fallback during an outage.
             let supported = !fresh
                 && crate::provider_catalog::find_endpoint_model_preset(
@@ -480,6 +488,14 @@ impl OpenAiProvider {
         let levels = options.and_then(|r| r.supported_efforts.as_ref());
         let toggle = options.is_some_and(|r| r.mandatory == Some(false));
         let budget = options.is_some_and(|r| r.supports_max_tokens == Some(true));
+        if recovery_off {
+            let off = levels.is_some_and(|values| values.iter().any(|value| value == "none"));
+            return Ok((toggle || off).then(|| super::OaiReasoning {
+                enabled: toggle.then_some(false),
+                effort: (!toggle && off).then(|| "none".into()),
+                max_tokens: None,
+            }));
+        }
         if request.reasoning_effort.is_none() && !budget {
             return Err(unavailable());
         }
@@ -1338,6 +1354,17 @@ mod tests {
                     );
                     request.thinking_budget = None;
                     assert!(wire(&request).await.get("reasoning").is_none());
+                    let mut recovery = CompletionRequest {
+                        model: "alibaba/qwen-3-14b".into(),
+                        reasoning_enabled: Some(false),
+                        ..Default::default()
+                    };
+                    assert_eq!(
+                        wire(&recovery).await["reasoning"],
+                        serde_json::json!({"enabled":false})
+                    );
+                    recovery.model = "openai/gpt-4o".into();
+                    assert!(wire(&recovery).await.get("reasoning").is_none());
                     let mut stale = CompletionRequest {
                         model: "openai/gpt-4o".into(),
                         reasoning_effort: Some(ReasoningEffort::Low),
