@@ -21,7 +21,6 @@ function legacyPublicRoute(provider: string, baseUrl: string) {
   } catch { return undefined; }
 }
 
-
 interface ProviderIconMeta {
   label: string;
   asset?: string;

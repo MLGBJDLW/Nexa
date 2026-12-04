@@ -1195,27 +1195,27 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
   }, [running, runStatus, lastMessage, finalMessageId, timeline, t]);
   const followups = !sending && !dictating && !draft && !attachments.length && suggestions?.key !== dismissedFollowup ? suggestions : null;
   const ghostPrompt = followups?.items[0]?.prompt;
-  const selectedProvider = connections.find(item => item.id === connectionId)?.provider;
+  const selectedProvider = selectedConnection?.provider;
   const modelRefinement = client.paired.manifest.capabilities?.includes('chat-refine-v1') && (!selectedProvider || !findProviderPreset({provider:selectedProvider})?.runtime);
   const draftProject = !conversationId && projectView?.projects.find(project => project.id === projectView.selectedId);
   const providerControls = <>
-      {connections.length > 0 && (mobile ? <NexaCombobox ariaLabel={t('remote.providerConnection')} className={remoteField} value={connectionId} disabled={sending} onValueChange={id=>chooseRoute(id,null)} options={connections.map(item=>({value:item.id,label:item.name,description:item.model,
-        badge:<ProviderIcon {...iconRoute(item)} size="sm"/>}))} searchPlaceholder={t('settings.modelSearchPlaceholder')} emptyLabel={t('settings.modelSearchNoResults')}/> : <div className="flex min-w-0 items-center gap-1.5">
-        {selectedConnection && <ProviderIcon {...iconRoute(selectedConnection)} size="sm"/>}
-        <select
-        aria-label={t("remote.providerConnection")}
-        className={remoteField}
-        value={connectionId}
-        disabled={sending}
-        onChange={(event) => chooseRoute(event.target.value, null)}
-      >
-          {!connectionId && <option value="">{t('remote.providerConnection')}</option>}
-        {connections.map((item) => (
-          <option key={item.id} value={item.id}>
-            {item.name} · {item.model}
-          </option>
-        ))}
-      </select></div>)}
+      {connections.length > 0 && (mobile ? (
+        <NexaCombobox ariaLabel={t('remote.providerConnection')} className={remoteField} value={connectionId} disabled={sending}
+          onValueChange={id => chooseRoute(id, null)}
+          options={connections.map(item => ({
+            value: item.id, label: item.name, description: item.model, badge: <ProviderIcon {...iconRoute(item)} size="sm"/>,
+          }))}
+          searchPlaceholder={t('settings.modelSearchPlaceholder')} emptyLabel={t('settings.modelSearchNoResults')}/>
+      ) : (
+        <div className="flex min-w-0 items-center gap-1.5">
+          {selectedConnection && <ProviderIcon {...iconRoute(selectedConnection)} size="sm"/>}
+          <select aria-label={t('remote.providerConnection')} className={`${remoteField} min-w-0`} value={connectionId} disabled={sending}
+            onChange={event => chooseRoute(event.target.value, null)}>
+            {!connectionId && <option value="">{t('remote.providerConnection')}</option>}
+            {connections.map(item => <option key={item.id} value={item.id}>{item.name} · {item.model}</option>)}
+          </select>
+        </div>
+      ))}
       {client.modelPickerAvailable !== false && <ConnectionModelPicker key={catalogRevision} connectionId={connectionId} {...(selectedConnection ? iconRoute(selectedConnection) : {})} defaultModel={selectedConnection?.model || ''}
         value={modelSelection ?? selectedConnection?.defaultSelection ?? null} onChange={selection => chooseRoute(connectionId, selection)} load={client.models} label={t('remote.model')} disabled={sending || !connectionId} allowServiceTiers />}
     </>;
