@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.8](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.7...nexa-mobile-v0.6.8) (2026-12-04)
+
+
+### Features
+
+* **chat:** upgrade duplex calls, agent sidebars and provider controls ([#644](https://github.com/MLGBJDLW/Nexa/issues/644)) ([f782c40](https://github.com/MLGBJDLW/Nexa/commit/f782c40c0e681f12ac6b78cbb7bf71deddcc0493))
+
 ## [0.6.7](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.6...nexa-mobile-v0.6.7) (2026-12-03)
 
 ### Highlights
