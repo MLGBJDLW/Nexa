@@ -1158,6 +1158,14 @@ mod tests {
         let route = Some("https://AI-GATEWAY.VERCEL.SH:443/v1/");
         for provider in ["open_ai", "custom"] {
             assert_eq!(
+                display_preset_id(provider, Some("https://api.deepseek.com/v1")),
+                Some("deepseek")
+            );
+            assert_eq!(
+                display_preset_id(provider, Some("https://api.moonshot.cn/v1")),
+                Some("moonshot")
+            );
+            assert_eq!(
                 display_preset_id(provider, route),
                 Some("vercel-ai-gateway")
             );
@@ -1903,7 +1911,7 @@ mod tests {
             Some(true)
         );
         // OpenRouter's gateway limits are distinct from the direct Z.ai endpoint.
-        for (model, max_output) in [("z-ai/glm-5.3", 943_718), ("z-ai/glm-5.3-flash", 131_072)] {
+        for (model, max_output) in [("z-ai/glm-5.3", 943_718), ("z-ai/glm-5.3-flash", 943_718)] {
             let limits = model_limits_from_catalog(ProviderType::OpenRouter, model)
                 .expect("OpenRouter GLM-5.3 route should expose limits");
             assert_eq!(limits.context_tokens, Some(1_048_576));

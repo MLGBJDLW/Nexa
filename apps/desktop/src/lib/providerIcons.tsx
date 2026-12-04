@@ -1,7 +1,6 @@
 import type { CSSProperties } from 'react';
 import { Cable, AudioLines } from 'lucide-react';
-import { normalizeModelEndpointUrl } from './modelCatalog';
-import { findProviderPreset, PROVIDER_PRESETS } from './providerPresets';
+import { findProviderPreset, normalizePresetBaseUrl, PROVIDER_PRESETS } from './providerPresets';
 import externalAgentPresets from '../../../../shared/external-agent-presets.json' with { type: 'json' };
 import subscriptionPresets from '../../../../shared/subscription-runtime-presets.json' with { type: 'json' };
 
@@ -9,7 +8,7 @@ const bundledAgents = new Map([...externalAgentPresets, ...subscriptionPresets].
 const bundledAgentIcons = new Set([...bundledAgents.values()].map(preset => preset.icon));
 const routesById = new Map(PROVIDER_PRESETS.filter(preset => !preset.runtime).map(preset => [preset.id, preset]));
 const publicRoutesByUrl = new Map(PROVIDER_PRESETS.filter(preset => !preset.runtime && preset.baseUrl.startsWith('https://'))
-  .map(preset => [normalizeModelEndpointUrl(preset.baseUrl), preset]));
+  .map(preset => [normalizePresetBaseUrl(preset.baseUrl), preset]));
 
 // Older gateway accounts may use a generic adapter. A public catalog URL can identify their brand.
 function legacyPublicRoute(provider: string, baseUrl: string) {
@@ -17,7 +16,7 @@ function legacyPublicRoute(provider: string, baseUrl: string) {
   try {
     const url = new URL(baseUrl);
     if (url.protocol !== 'https:' || url.username || url.password || url.href.includes('?') || url.href.includes('#')) return undefined;
-    return publicRoutesByUrl.get(normalizeModelEndpointUrl(url.href));
+    return publicRoutesByUrl.get(normalizePresetBaseUrl(url.href));
   } catch { return undefined; }
 }
 

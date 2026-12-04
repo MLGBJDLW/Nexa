@@ -1,8 +1,20 @@
 import { expect, test } from '@playwright/test';
 import { readFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { applyExternalAgentPresets, PROVIDER_PRESETS } from '../src/lib/providerPresets';
-import { resolveProviderIconMeta } from '../src/lib/providerIcons';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const { build } = createRequire(import.meta.resolve('vite'))('esbuild');
+const bundle = await build({
+  stdin: {
+    contents: 'export {applyExternalAgentPresets, PROVIDER_PRESETS} from "./providerPresets"; export {resolveProviderIconMeta} from "./providerIcons";',
+    resolveDir: fileURLToPath(new URL('../src/lib/', import.meta.url)),
+  },
+  bundle: true, platform: 'node', format: 'esm', write: false,
+});
+const { applyExternalAgentPresets, PROVIDER_PRESETS, resolveProviderIconMeta } =
+  await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`) as
+    typeof import('../src/lib/providerPresets') & typeof import('../src/lib/providerIcons');
 
 const presets = ['external-agent-presets', 'subscription-runtime-presets'].flatMap(name => JSON.parse(readFileSync(new URL(`../../../shared/${name}.json`, import.meta.url), 'utf8')));
 
@@ -54,6 +66,8 @@ test('endpoint presets, saved accounts and model publishers keep their respectiv
   const gateway = { provider:'open_ai', baseUrl:'https://AI-GATEWAY.VERCEL.SH:443/v1///' };
   expect(resolveProviderIconMeta(gateway).label).toBe('Vercel AI Gateway');
   expect(resolveProviderIconMeta({...gateway,provider:'custom'}).label).toBe('Vercel AI Gateway');
+  expect(resolveProviderIconMeta({provider:'open_ai',baseUrl:'https://api.deepseek.com/v1'}).label).toBe('DeepSeek');
+  expect(resolveProviderIconMeta({provider:'custom',baseUrl:'https://api.moonshot.cn/v1'}).label).toBe('Moonshot / Kimi');
   expect(resolveProviderIconMeta({provider:'custom',baseUrl:'http://127.0.0.1:8080/v1'}).label).toBe('Custom provider');
   expect(resolveProviderIconMeta({...gateway,providerId:'openai'}).label).toBe('Vercel AI Gateway');
   expect(resolveProviderIconMeta({...gateway,providerId:'openai',baseUrl:'https://custom.invalid/v1'}).label).toBe('Custom provider');

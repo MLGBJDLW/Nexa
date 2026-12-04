@@ -1,9 +1,9 @@
-import providerPresets from "../../../../shared/provider-presets.json" with { type: "json" };
+import providerPresets from "../../../../shared/provider-presets.json";
 import { isChatModelId } from "../../../../shared/chat-model-ids.mjs";
 export { isChatModelId };
-import subscriptionPresets from "../../../../shared/subscription-runtime-presets.json" with { type: "json" };
-import externalAgentPresets from "../../../../shared/external-agent-presets.json" with { type: "json" };
-import retiredExternalAgents from "../../../../shared/retired-external-agents.json" with { type: "json" };
+import subscriptionPresets from "../../../../shared/subscription-runtime-presets.json";
+import externalAgentPresets from "../../../../shared/external-agent-presets.json";
+import retiredExternalAgents from "../../../../shared/retired-external-agents.json";
 import { projectSnapshotModels, type ProviderModelCatalogSnapshot } from './providerModelCatalog';
 import type { ProviderStreamingConfig } from '../types/conversation';
 import type {
@@ -111,8 +111,11 @@ export function applyExternalAgentPresets(presets: ProviderPreset[]): void {
   PROVIDER_PRESETS.splice(0, PROVIDER_PRESETS.length, ...retained, ...supported);
 }
 
-function normalizePresetBaseUrl(baseUrl: string | null | undefined): string {
-  return normalizeModelEndpointUrl(baseUrl);
+export function normalizePresetBaseUrl(baseUrl: string | null | undefined): string {
+  const endpoint = normalizeModelEndpointUrl(baseUrl);
+  if (endpoint === 'https://api.moonshot.cn/v1') return 'https://api.moonshot.ai/v1';
+  if (endpoint === 'https://api.deepseek.com/v1') return 'https://api.deepseek.com/';
+  return endpoint;
 }
 
 function providerKeyForPresetLookup(provider: string, normalizedBaseUrl: string): string {
@@ -161,12 +164,6 @@ export function findProviderPreset(input: {
     );
     if (exactMatch) {
       return exactMatch;
-    }
-    if (lookupProvider === 'moonshot' && normalizedBaseUrl === 'https://api.moonshot.cn/v1') {
-      return PROVIDER_PRESETS.find(preset => preset.id === 'moonshot') ?? null;
-    }
-    if (lookupProvider === 'deep_seek' && normalizedBaseUrl === 'https://api.deepseek.com/v1') {
-      return PROVIDER_PRESETS.find(preset => preset.id === 'deepseek') ?? null;
     }
     // Alibaba recommends workspace-dedicated PAYG hosts in production. They
     // share their regional model contract while credentials and cache identities
