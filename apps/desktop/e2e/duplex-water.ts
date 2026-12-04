@@ -1,4 +1,11 @@
 import type { Locator } from '@playwright/test';
+import type { CustomThemeDefinition } from '../src/lib/themeProfile';
+
+export const roseWaterTheme: CustomThemeDefinition = {
+  version:2, id:'rose-water', name:'Rose water', baseTheme:'dark', mode:'dark',
+  colors:{surface0:'#482136',textPrimary:'#ffe9e3',accent:'#dc8c99'}, effects:{surfaceOpacity:.6},
+  typography:{}, motion:{}, brand:{}, content:{}, components:{}, background:{kind:'none'},
+};
 
 /** Average a patch between the header and the first impact on the rendered water. */
 export function waterColor(dialog: Locator) {

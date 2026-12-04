@@ -1,5 +1,5 @@
 import { expectDraft } from './draft-editor';
-import { waterColor } from './duplex-water';
+import { roseWaterTheme, waterColor } from './duplex-water';
 import { draftFileBytes } from './draft-attachment-files';
 import { selectControl } from './select-control';
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
@@ -1152,12 +1152,14 @@ test("remote Chat and Live choose provider models independently of saved desktop
 
 test.describe('paired phone browser composer', () => {
   test.use({hasTouch:true});
-  test('tapping the send position starts and ends voice on a narrow screen', async ({page,context}) => {
+  test('tapping the send position starts and ends voice on a narrow screen', async ({page,context}, info) => {
     await context.grantPermissions(['microphone']);
     await page.setViewportSize({width:390,height:740});
     const app = await fixture(page);
     app.enableDuplex();
-    app.preferences({locale:'en',appearance:{version:2,initialized:true,revision:1,activeThemeId:'midnight',plugins:[]}});
+    const {version, id, name, ...theme} = roseWaterTheme;
+    app.preferences({locale:'en',appearance:{version,initialized:true,revision:1,activeThemeId:id,
+      plugins:[{manifestVersion:version,kind:'theme-resource',id,name,theme}]}});
     await page.goto('/phone.html#pair=123456&server=desktop-1');
     const slot = page.getByTestId('mobile-composer-primary');
     const draft = page.getByRole('textbox',{name:'Message',exact:true});
@@ -1178,8 +1180,10 @@ test.describe('paired phone browser composer', () => {
     }
     await start.tap();
     await expect.poll(() => app.counts().audio).toBeGreaterThan(1);
-    await expect(page.locator('html')).toHaveClass(/theme-midnight/);
-    await expect.poll(async () => Math.max(...await waterColor(page.getByRole('dialog',{name:'Voice conversation'})))).toBeLessThan(100);
+    const dialog = page.getByRole('dialog',{name:'Voice conversation'});
+    await expect(dialog.getByRole('heading')).toHaveCSS('color','rgb(255, 233, 227)');
+    await expect.poll(async () => { const [r,g] = await waterColor(dialog); return r-g; }).toBeGreaterThan(30);
+    await dialog.screenshot({path:info.outputPath('paired-water-rose.png')});
     await page.getByRole('button',{name:'Mute microphone',exact:true}).tap();
     await expect(page.getByRole('button',{name:'Unmute microphone',exact:true})).toHaveAttribute('aria-pressed','true');
     await page.getByRole('dialog',{name:'Voice conversation'}).getByRole('button',{name:'End voice chat',exact:true}).tap();

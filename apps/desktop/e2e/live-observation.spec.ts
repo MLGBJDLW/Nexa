@@ -1,5 +1,5 @@
 import { selectControl } from './select-control';
-import { waterColor } from './duplex-water';
+import { roseWaterTheme, waterColor } from './duplex-water';
 import { expect, test } from '@playwright/test';
 
 test.use({ launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] } });
@@ -222,13 +222,12 @@ test('mute keeps the call open, hang up closes the mic, and restart needs one cl
   await page.evaluate(async () => (await import('/src/lib/theme.ts')).applyTheme('midnight'));
   await expect.poll(async () => Math.max(...await waterColor(dialog))).toBeLessThan(100);
   await dialog.screenshot({path:info.outputPath('desktop-water-midnight.png')});
-  await page.evaluate(async () => {
+  await page.evaluate(async theme => {
     const { applyCustomTheme } = await import('/src/lib/themeProfile.ts');
-    applyCustomTheme({version:2,id:'rose-water',name:'Rose water',baseTheme:'dark',mode:'dark',
-      colors:{surface0:'#482136',textPrimary:'#ffe9e3',accent:'#dc8c99'}, effects:{surfaceOpacity:.6},
-      typography:{}, motion:{}, brand:{}, content:{}, components:{}, background:{kind:'none'}});
-  });
+    applyCustomTheme(theme);
+  }, roseWaterTheme);
   await expect.poll(async () => { const [r,g] = await waterColor(dialog); return r-g; }).toBeGreaterThan(30);
+  await expect(dialog.getByRole('heading')).toHaveCSS('color','rgb(255, 233, 227)');
   await dialog.screenshot({path:info.outputPath('desktop-water-rose.png')});
   expect((await state(page)).starts).toBe(1);
   await voice.getByRole('button', { name: 'Mute microphone', exact: true }).click();
