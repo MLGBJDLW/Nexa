@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.22.9](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.8...nexa-monorepo-v0.22.9) (2026-12-04)
+
+### Highlights
+
+- Start a duplex call from the waveform in an empty chat. Voice from either side sends ripples through a quiet overhead map of particles. The water follows your theme, including custom themes, and respects reduced motion.
+- Find the duplex connection and voice model in the collapsible provider settings. Choose a screen, window or camera from the capture menu. Dictation continues when that menu closes.
+- Repeated and partially overlapping Qwen Audio Live packets play once. Muting, interrupting and ending a call keep the microphone and reply audio in sync.
+- Open multi-agent orchestration from the chat menu. Inspect Fleet runs and manage the conversation’s Git worktrees in the sidebar.
+- Choose thinking levels reported by the selected ACP or local runtime model. Strata v0.2.26 supports Off, Low, High and XHigh for Qwen4 35B. GitHub Copilot CLI refreshes its controls after a model switch. Unknown local models use the server default.
+- Recognize providers by their bundled logos and find current model routes, including Qwen4 35B on OpenRouter. OpenRouter speech uses each model’s available voices and audio formats.
+
+### Features
+
+* **chat:** upgrade duplex calls, agent sidebars and provider controls ([#644](https://github.com/MLGBJDLW/Nexa/issues/644)) ([f782c40](https://github.com/MLGBJDLW/Nexa/commit/f782c40c0e681f12ac6b78cbb7bf71deddcc0493))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at f173df4efcc0059199cd2bb774a53ab6daab9ab4 -->
+
+### What's Changed
+* feat(chat): upgrade duplex calls, agent sidebars and provider controls by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/644
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.8...nexa-monorepo-v0.22.9
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.8](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.7...nexa-monorepo-v0.22.8) (2026-12-03)
 
 ### Highlights
