@@ -58,8 +58,9 @@ test('November 26 lifecycle changes respect route and announcement scope', () =>
   }
 });
 
-test('OpenRouter Chimera keeps exact hosted limits and stays explicit', () => {
+test('OpenRouter retains its retired Chimera model for saved configurations', () => {
   const hosted = model('openrouter', 'tngtech/deepseek-r1t2-chimera');
+  assert.equal(hosted.status, 'removed');
   assert.equal(hosted.contextTokens, 131_072);
   assert.equal(hosted.maxOutputTokens, 32_768);
   assert.equal(hosted.supportsTools, false);

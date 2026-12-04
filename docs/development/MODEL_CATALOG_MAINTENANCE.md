@@ -7,6 +7,23 @@ availability, a vendor's advertised capabilities, and working inference with a
 particular account are separate evidence. Never retire a saved model merely
 because a request failed or an account-scoped list omitted it.
 
+## December 4, 2026 chat inventory
+
+The shared chat catalog contains 1,306 records across 41 endpoint presets, including 343 retired records for saved configurations. All five public chat catalogs responded. OpenRouter listed 468 records, Vercel 326 language models, Qiniu 90 available models, Friendli five chat models and ZenMux 173 text-output models. All new, missing and relisted chat IDs were reconciled, including models supplied by account discovery. Per-backend token ceilings can still vary. [OpenRouter](https://openrouter.ai/api/v1/models) · [Vercel](https://ai-gateway.vercel.sh/v1/models) · [Qiniu](https://api.qnaigc.com/v1/models) · [Friendli](https://api.friendli.ai/serverless/v1/models) · [ZenMux](https://zenmux.ai/api/v1/models)
+
+| MiniMax M4 connection | Request model ID | Context | Published output limit | Request contract |
+| --- | --- | ---: | ---: | --- |
+| MiniMax API | `MiniMax-M4` | 1,000,000 | 262,144 | Top-level reasoning effort and separate assistant reasoning on tool turns. [Chat API](https://platform.minimax.io/docs/api-reference/text-chat-openai) |
+| OpenRouter | `minimax/minimax-m4` | 1,000,000 | 524,288 | Nested reasoning effort and JSON mode. The serving endpoint publishes no JSON Schema parameter. [Serving endpoint](https://openrouter.ai/api/v1/models/minimax/minimax-m4/endpoints) |
+| Vercel AI Gateway | `minimax/minimax-m4` | 1,000,000 | 262,144 | Nested reasoning effort, tool calls and structured output. [Gateway model](https://vercel.com/ai-gateway/models/minimax/minimax-m4) |
+| Tencent mainland account, Guangzhou and Singapore pay-as-you-go | `minimax-m4` | 1,000,000 | 524,288 | Tencent lists both base URLs and requires model activation. [Model limits](https://cloud.tencent.com/document/product/1823/130051) · [Regional API guide](https://cloud.tencent.com/document/product/1823/130079) |
+
+Vercel's language inventory advertised effort controls for 245 models, switches for 149 and token budgets for 30. The picker reads the controls and budget bounds for each listed ID. Chat sends the selected effort or token budget in the gateway's `reasoning` object. [Gateway reasoning API](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/reasoning)
+
+OpenRouter reports that Step 5 Preview and DeepSeek R1T2 Chimera have had no serving provider since December 3. Solar Mini 4 and its dated ID resolve to the serving Solar Mini 4.5 release. Google Cloud lists November 30 as its retirement date for the dated Sonnet 4.5 partner model. [Step 5 Preview](https://openrouter.ai/stepfun/step-5-preview) · [Chimera](https://openrouter.ai/tngtech/deepseek-r1t2-chimera) · [Solar redirect](https://openrouter.ai/api/v1/models/upstage/solar-mini4/endpoints) · [Google Cloud model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/sonnet-4-5)
+
+All 197 distinct existing documentation links outside the OpenRouter preset responded, including three on retry. Anonymous model-list requests to 28 protected endpoints required authorization. Ollama, LM Studio and Strata were offline at their default local addresses. Account entitlements and paid inference were untested. SiliconFlow's mainland public site listed 56 chat-protocol cards, including three dedicated OCR or captioning models. Its Xing4.0-29B card still appeared on its announced retirement day, so the preset retains the dated deprecation pending confirmation. [SiliconFlow inventory](https://www.siliconflow.cn/models) · [Retirement notice](https://docs.siliconflow.cn/docs/release-notes/overview)
+
 ## Daily drift monitoring
 
 The existing [model catalog drift workflow](../../.github/workflows/model-catalog-drift.yml)

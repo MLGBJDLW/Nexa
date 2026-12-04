@@ -484,20 +484,21 @@ function testContributorDisclosureSurvivesFreshAndLegacyCachedSnapshots(): void 
   const id = 'upstage/solar-pro-4-contributor';
   const sibling = 'upstage/solar-mini-4-5';
   const bareName = 'Upstage: Solar Pro 4 Contributor';
+  const refreshedAt = new Date().toISOString();
   const snapshot: ProviderModelCatalogSnapshot = {
     provider: 'openrouter',
     baseUrl: 'https://openrouter.ai/api/v1',
-    refreshedAt: '2026-11-27T00:00:00Z',
+    refreshedAt,
     liveDiscoverySucceeded: true,
     models: [
       {
         id, name: bareName, recommended: false, source: 'official', status: 'active',
-        regions: ['global'], lastVerifiedAt: '2026-11-27',
+        regions: ['global'], lastVerifiedAt: refreshedAt,
         modalities: ['text'], supportsTools: true, supportsStructuredOutput: true, reasoningEfforts: [],
       },
       {
         id: sibling, name: 'Updated Solar Mini name', recommended: false, source: 'official', status: 'active',
-        regions: ['global'], lastVerifiedAt: '2026-11-27',
+        regions: ['global'], lastVerifiedAt: refreshedAt,
         modalities: ['text'], supportsTools: true, supportsStructuredOutput: true, reasoningEfforts: [],
       },
     ],
@@ -506,7 +507,7 @@ function testContributorDisclosureSurvivesFreshAndLegacyCachedSnapshots(): void 
     undefined,
     snapshot.models.map(row => descriptor({
       id: row.id, displayName: row.name, providerId: 'openrouter', endpointIds: ['text:openrouter'],
-      lastVerifiedAt: '2026-11-27', productReadiness: 'callable', availableToCredential: true,
+      lastVerifiedAt: refreshedAt, productReadiness: 'callable', availableToCredential: true,
     })),
   ]) {
     const models = resolveProviderModelCatalog({ ...snapshot, descriptors }).models;

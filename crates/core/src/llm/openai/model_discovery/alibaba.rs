@@ -71,6 +71,7 @@ impl Model {
                 .collect()
         };
         let entry = ModelEntry {
+            functionality: None,
             id: self.model,
             name: self.name,
             architecture: self.inference_metadata.map(|metadata| Architecture {

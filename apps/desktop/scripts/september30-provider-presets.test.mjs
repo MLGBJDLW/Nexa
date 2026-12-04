@@ -26,6 +26,20 @@ test('native models project current limits and preserve gated preview identity i
   assert.equal(stable.descriptor.access, 'public');
   assert.equal(stable.capabilities.reasoning.mode, 'always');
   assert.deepEqual(stable.capabilities.reasoning.effortLevels, ['low', 'medium', 'high', 'xhigh', 'max']);
+  for (const [provider, baseUrl, model, output, structured] of [
+    ['open_ai', 'https://api.minimax.io/v1', 'MiniMax-M4', 262_144, undefined],
+    ['openrouter', 'https://openrouter.ai/api/v1', 'minimax/minimax-m4', 524_288, false],
+    ['open_ai', 'https://ai-gateway.vercel.sh/v1', 'minimax/minimax-m4', 262_144, true],
+    ['open_ai', 'https://tokenhub.tencentmaas.com/v1', 'minimax-m4', 524_288, false],
+    ['open_ai', 'https://tokenhub-intl.tencentmaas.com/v1', 'minimax-m4', 524_288, false],
+  ]) {
+    const row = find({ provider, baseUrl, model });
+    assert.equal(row.id, model);
+    assert.equal(row.recommended, false);
+    assert.equal(row.descriptor.limits.contextTokens, 1_000_000);
+    assert.equal(row.descriptor.limits.maxOutputTokens, output);
+    assert.equal(row.supportsStructuredOutput, structured);
+  }
 });
 
 test('gateway reasoning controls and regional hosted models do not leak into direct or subscription routes', () => {
@@ -35,8 +49,8 @@ test('gateway reasoning controls and regional hosted models do not leak into dir
   const qwen = find({ ...router, model: 'qwen/qwen3.8-max-prime' });
   assert.equal(qwen.capabilities.reasoning.mode, 'always');
   assert.equal(qwen.capabilities.reasoning.defaultEffort, 'xhigh');
-  assert.equal(find({ ...router, model: 'upstage/solar-mini4' }).capabilities.reasoning.defaultEnabled, false);
-  assert.equal(find({ ...router, model: 'upstage/solar-mini4' }).capabilities.reasoning.defaultEffort, 'medium');
+  assert.equal(find({ ...router, model: 'upstage/solar-mini-4-5' }).capabilities.reasoning.defaultEnabled, false);
+  assert.equal(find({ ...router, model: 'upstage/solar-mini-4-5' }).capabilities.reasoning.defaultEffort, 'medium');
   const cn = { provider: 'alibaba_model_studio', baseUrl: 'https://work.cn-beijing.maas.aliyuncs.com/compatible-mode/v1' };
   const sg = { ...cn, baseUrl: 'https://work.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1' };
   assert.equal(find({ ...cn, model: 'ZHIPU/GLM-5.3-FlashX' }).descriptor.limits.maxOutputTokens, 131_072);

@@ -1127,23 +1127,6 @@ fn build_request_body_with_config(
     let openrouter_glm53_contract =
         is_openrouter_glm53_profile(&reasoning_profile.id, &request.model);
     let openrouter_glm = reasoning_profile.id == "openrouter-normalized-reasoning-v1";
-    let openrouter_glm_alias_no_parallel = openrouter_glm
-        && request
-            .model
-            .trim()
-            .eq_ignore_ascii_case("~z-ai/glm-latest")
-        && crate::provider_catalog::find_provider_preset(
-            "openrouter",
-            config.and_then(|cfg| cfg.base_url.as_deref()),
-        )
-        .and_then(|preset| {
-            preset
-                .models
-                .iter()
-                .find(|row| row.id == "~z-ai/glm-latest")
-        })
-        .and_then(|row| row.supported_parameters.as_ref())
-        .is_some_and(|params| !params.iter().any(|field| field == "parallel_tool_calls"));
     let gateway_omits_parallel_tools = matches!(
         reasoning_profile.id.as_str(),
         "vercel-glm54-reasoning-v1"
@@ -1156,15 +1139,15 @@ fn build_request_body_with_config(
             | "tencent-catalog-chat-v1"
             | "ark-plan-catalog-chat-v1"
     ) || (openrouter_glm
-        && request.model.trim().eq_ignore_ascii_case("z-ai/glm-5.4"))
-        || openrouter_glm_alias_no_parallel;
+        && contract.catalog_parallel_tool_calls == Some(false));
     let ling31_contract = reasoning_profile.id == "alibaba-ling31-flash-v1";
     let supports_parallel_tool_calls = !native_glm_contract
         && !openrouter_glm53_contract
         && !gateway_omits_parallel_tools
         && !ling31_contract
         && reasoning_profile.id != "alibaba-moonshot-kimi-k31-pro-v1"
-        && reasoning_profile.id != "alibaba-minimax-m31-flash-v1";
+        && reasoning_profile.id != "alibaba-minimax-m31-flash-v1"
+        && reasoning_profile.id != "minimax-m31-reasoning-v1";
     let reasoning_history_encoding = reasoning_profile.reasoning_history_encoding;
     let needs_completion_tokens = reasoning_profile.use_max_completion_tokens
         && is_reasoning_model(&request.model, Some(&provider_type));
@@ -1338,8 +1321,6 @@ fn build_request_body_with_config(
                 .is_some_and(|tools| !tools.is_empty()))
         .then_some(true),
         parallel_tool_calls: match request.tools.as_ref() {
-            // These exact trusted GLM, Ling, Kimi and hosted MiniMax routes do not support
-            // `parallel_tool_calls` in their current request contract.
             Some(tools)
                 if !tools.is_empty()
                     && request.parallel_tool_calls
@@ -1657,13 +1638,18 @@ fn build_responses_request_with_tools(
         // OpenRouter normalizes reasoning on its Responses endpoint. A token
         // budget and an effort are mutually exclusive; keep an explicit budget
         // when present, then fall back to the selected effort/mode.
-        let profile = resolve_reasoning_profile(
+        let contract = resolve_model_contract(
             ProviderType::OpenRouter,
             None,
             ReasoningApiStyle::OpenAiChatCompletions,
             &request.model,
         );
-        if let Some(reasoning) = gateway_reasoning(request, &profile) {
+        if contract.catalog_parallel_tool_calls == Some(false) {
+            body.as_object_mut()
+                .expect("Responses object")
+                .remove("parallel_tool_calls");
+        }
+        if let Some(reasoning) = gateway_reasoning(request, &contract.reasoning) {
             body["reasoning"] = serde_json::to_value(reasoning)?;
         }
     } else if dialect == super::native_search::NativeSearchDialect::DeepSeekResponses {
@@ -3661,6 +3647,7 @@ impl LlmProvider for OpenAiProvider {
         }
         if self.uses_native_openai_catalog()
             || self.uses_live_capability_catalog()
+            || self.uses_gateway_picker_catalog()
             || self.alibaba_catalog_url().is_some()
         {
             return Ok(Some(self.cached_catalog_snapshot(verified_model).await));
@@ -4256,7 +4243,7 @@ mod tests {
         for (model, mandatory) in [
             ("anthropic/claude-haiku-5.5", false),
             ("inclusionai/ling-3.1-flash", false),
-            ("upstage/solar-mini4", false),
+            ("upstage/solar-mini-4-5", false),
             ("z-ai/glm-5.3", true),
             ("openai/gpt-6.1-terra", false),
             ("openai/gpt-6.1-terra-pro", true),
@@ -4303,7 +4290,7 @@ mod tests {
                 }
             }
         }
-        let mut request = endpoint_reasoning_request("upstage/solar-mini4");
+        let mut request = endpoint_reasoning_request("upstage/solar-mini-4-5");
         request.provider_type = Some(ProviderType::OpenRouter);
         let default = serde_json::to_value(build_request_body_with_config(
             &request,
@@ -5166,7 +5153,7 @@ mod tests {
     }
 
     #[test]
-    fn minimax31_preserves_tool_reasoning_and_m3_can_disable_adaptive_thinking() {
+    fn minimax_interleaved_models_preserve_tool_reasoning_and_m3_can_disable_thinking() {
         let config = endpoint_config(ProviderType::OpenAi, "https://api.minimax.io/v1");
         let provider = OpenAiProvider::new(config.clone()).unwrap();
         let mut request = endpoint_reasoning_request("MiniMax-M3.1-Flash");
@@ -5210,15 +5197,22 @@ mod tests {
             ReplayHistoryProjection::Caller(ReasoningReplayPolicy::RequiredOnToolCall)
         ));
 
-        request.model = "MiniMax-M3.1-Flash-Preview".into();
-        let preview = serde_json::to_value(build_request_body_with_config(
-            &request,
-            true,
-            Some(&config),
-        ))
-        .unwrap();
-        assert_eq!(preview["reasoning_effort"], body["reasoning_effort"]);
-        assert_eq!(preview["messages"], body["messages"]);
+        for model in ["MiniMax-M3.1-Flash-Preview", "MiniMax-M4"] {
+            request.model = model.into();
+            let next = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&config),
+            ))
+            .unwrap();
+            assert_eq!(
+                next["reasoning_effort"], body["reasoning_effort"],
+                "{model}"
+            );
+            assert_eq!(next["messages"], body["messages"], "{model}");
+            assert_eq!(next["max_completion_tokens"], 65536, "{model}");
+            assert!(next.get("thinking").is_none(), "{model}");
+        }
 
         request.model = "MiniMax-M3".into();
         let body = serde_json::to_value(build_request_body_with_config(
@@ -5230,6 +5224,27 @@ mod tests {
         assert_eq!(body["thinking"]["type"], "disabled");
         assert!(body.get("reasoning_effort").is_none());
         assert!(body["messages"][0].get("reasoning_content").is_none());
+
+        let gateway = endpoint_config(ProviderType::OpenAi, "https://ai-gateway.vercel.sh/v1");
+        request.model = "minimax/minimax-m4".into();
+        request.thinking_budget = None;
+        for (effort, wire_effort) in [(Some(ReasoningEffort::High), Some("high")), (None, None)] {
+            request.reasoning_effort = effort;
+            let body = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&gateway),
+            ))
+            .unwrap();
+            assert_eq!(body["reasoning"]["enabled"], true);
+            assert_eq!(body["reasoning"]["effort"].as_str(), wire_effort);
+            assert!(body.get("reasoning_effort").is_none());
+            assert_eq!(
+                body["messages"][0]["reasoning"],
+                "Need the file contents first"
+            );
+            assert!(body["messages"][0].get("reasoning_content").is_none());
+        }
     }
 
     #[test]

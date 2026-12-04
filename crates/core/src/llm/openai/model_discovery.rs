@@ -30,6 +30,7 @@ pub(super) struct ModelEntry {
     pub id: String,
     name: Option<String>,
     supported_parameters: Option<Vec<String>>,
+    functionality: Option<FriendliFunctionality>,
     architecture: Option<Architecture>,
     context_length: Option<u64>,
     max_output_tokens: Option<u64>,
@@ -75,7 +76,7 @@ impl RawModelEntry {
         }
     }
 
-    fn into_model(mut self, provider: Option<&OpenAiProvider>) -> ModelEntry {
+    fn into_model(mut self, preset_id: Option<&str>) -> ModelEntry {
         fn take<T: serde::de::DeserializeOwned>(
             fields: &mut serde_json::Map<String, serde_json::Value>,
             key: &str,
@@ -85,47 +86,56 @@ impl RawModelEntry {
         // OpenAI-compatible vendors add differently shaped optional metadata.
         // Keep valid IDs when an optional field uses an unfamiliar schema.
         let fields = &mut self.fields;
-        let (context_length, max_output_tokens, reasoning) =
-            if provider.is_some_and(OpenAiProvider::uses_native_deepseek_catalog) {
-                let effort: Option<DeepSeekEffort> = take(fields, "effort");
-                (
-                    take(fields, "context_window"),
-                    take(fields, "max_output_tokens"),
-                    effort.map(|effort| Reasoning {
-                        supported_efforts: effort.supported_levels,
-                        default_effort: effort.default_level,
-                        ..Reasoning::default()
-                    }),
-                )
-            } else {
-                let top: Option<TopProvider> = take(fields, "top_provider");
-                let output = if provider
-                    .is_some_and(|p| p.config.provider_type == super::super::ProviderType::Strata)
-                {
-                    fields
-                        .get("limit")
-                        .and_then(|limit| limit.get("output"))
-                        .and_then(serde_json::Value::as_u64)
-                } else {
-                    top.and_then(|top| top.max_completion_tokens)
-                };
-                (
-                    take(fields, "context_length"),
-                    output,
-                    take(fields, "reasoning"),
-                )
-            };
+        let context_key = match preset_id {
+            Some("deepseek" | "vercel-ai-gateway") => "context_window",
+            _ => "context_length",
+        };
+        let max_output_tokens = match preset_id {
+            Some("deepseek") => take(fields, "max_output_tokens"),
+            Some("vercel-ai-gateway" | "qiniu-ai" | "zenmux") => take(fields, "max_tokens"),
+            Some("friendli") => take(fields, "max_completion_tokens"),
+            Some("strata") => fields
+                .get("limit")
+                .and_then(|limit| limit.get("output"))
+                .and_then(serde_json::Value::as_u64),
+            _ => take::<TopProvider>(fields, "top_provider")
+                .and_then(|top| top.max_completion_tokens),
+        };
+        let reasoning = match preset_id {
+            Some("deepseek") => take::<DeepSeekEffort>(fields, "effort").map(|effort| Reasoning {
+                supported_efforts: effort.supported_levels,
+                default_effort: effort.default_level,
+                ..Reasoning::default()
+            }),
+            Some("vercel-ai-gateway") => {
+                take(fields, "reasoning_options").map(Reasoning::from_vercel)
+            }
+            _ => take(fields, "reasoning"),
+        };
+        let architecture_key = if preset_id == Some("vercel-ai-gateway") {
+            "modalities"
+        } else {
+            "architecture"
+        };
+        let name_key = if preset_id == Some("zenmux") {
+            "display_name"
+        } else {
+            "name"
+        };
         ModelEntry {
             id: self.id,
-            name: take(fields, "name"),
+            name: take(fields, name_key),
             supported_parameters: take(fields, "supported_parameters"),
-            architecture: take(fields, "architecture").or_else(|| {
+            functionality: (preset_id == Some("friendli"))
+                .then(|| take(fields, "functionality"))
+                .flatten(),
+            architecture: take(fields, architecture_key).or_else(|| {
                 Some(Architecture {
                     input_modalities: take(fields, "input_modalities"),
                     output_modalities: take(fields, "output_modalities"),
                 })
             }),
-            context_length,
+            context_length: take(fields, context_key),
             max_output_tokens,
             reasoning,
             endpoints: take(fields, "endpoints"),
@@ -140,8 +150,16 @@ impl RawModelEntry {
 }
 
 #[derive(Clone, Deserialize)]
+struct FriendliFunctionality {
+    tool_call: Option<bool>,
+    structured_output: Option<bool>,
+}
+
+#[derive(Clone, Deserialize)]
 struct Architecture {
+    #[serde(alias = "input")]
     input_modalities: Option<Vec<String>>,
+    #[serde(alias = "output")]
     output_modalities: Option<Vec<String>>,
 }
 
@@ -163,6 +181,21 @@ struct DeepSeekEffort {
     default_level: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum VercelReasoningOption {
+    Toggle,
+    Effort {
+        values: Vec<String>,
+    },
+    BudgetTokens {
+        min: Option<u32>,
+        max: Option<u32>,
+    },
+    #[serde(other)]
+    Other,
+}
+
 #[derive(Clone, Default, Deserialize)]
 struct Reasoning {
     mandatory: Option<bool>,
@@ -170,6 +203,29 @@ struct Reasoning {
     supported_efforts: Option<Vec<String>>,
     default_effort: Option<String>,
     supports_max_tokens: Option<bool>,
+    min_budget_tokens: Option<u32>,
+    max_budget_tokens: Option<u32>,
+}
+
+impl Reasoning {
+    fn from_vercel(options: Vec<VercelReasoningOption>) -> Self {
+        let mut reasoning = Self::default();
+        for option in options {
+            match option {
+                VercelReasoningOption::Toggle => reasoning.mandatory = Some(false),
+                VercelReasoningOption::Effort { values } => {
+                    reasoning.supported_efforts = Some(values)
+                }
+                VercelReasoningOption::BudgetTokens { min, max } => {
+                    reasoning.supports_max_tokens = Some(true);
+                    reasoning.min_budget_tokens = min;
+                    reasoning.max_budget_tokens = max;
+                }
+                VercelReasoningOption::Other => {}
+            }
+        }
+        reasoning
+    }
 }
 
 #[derive(Deserialize)]
@@ -287,6 +343,27 @@ impl ModelEntry {
 }
 
 impl OpenAiProvider {
+    fn catalog_preset_id(&self) -> Option<&'static str> {
+        if self.config.provider_type == super::super::ProviderType::Strata {
+            return Some("strata");
+        }
+        if self.config.provider_type == super::super::ProviderType::DeepSeek {
+            return self.uses_native_deepseek_catalog().then_some("deepseek");
+        }
+        find_provider_preset(
+            crate::provider_registry::canonical_provider_key(self.config.provider_type),
+            self.config.base_url.as_deref(),
+        )
+        .map(|preset| preset.id.as_str())
+    }
+
+    pub(super) fn uses_gateway_picker_catalog(&self) -> bool {
+        matches!(
+            self.catalog_preset_id(),
+            Some("vercel-ai-gateway" | "qiniu-ai" | "friendli" | "zenmux")
+        )
+    }
+
     fn uses_native_deepseek_catalog(&self) -> bool {
         self.config.provider_type == super::super::ProviderType::DeepSeek
             && super::super::provider_boundary::is_deepseek_public_endpoint(
@@ -373,11 +450,7 @@ impl OpenAiProvider {
             let mut seen = HashSet::new();
             let mut rows = Vec::new();
             let mut total = None;
-            let preset_id = find_provider_preset(
-                crate::provider_registry::canonical_provider_key(self.config.provider_type),
-                self.config.base_url.as_deref(),
-            )
-            .map(|preset| preset.id.as_str());
+            let preset_id = self.catalog_preset_id();
             let mut received = 0;
             loop {
                 if url.origin() != initial.origin()
@@ -395,7 +468,7 @@ impl OpenAiProvider {
                     page.data
                         .into_iter()
                         .filter(|row| row.available_for_gateway_chat(preset_id))
-                        .map(|row| row.into_model(Some(self))),
+                        .map(|row| row.into_model(preset_id)),
                 );
                 total = page.total_count.or(total);
                 let Some(next) = page.links.next.filter(|next| !next.is_empty()) else {
@@ -494,8 +567,8 @@ pub(super) fn snapshot_from_models(
     let Some(models) = models.filter(|rows| !rows.is_empty()) else {
         return snapshot;
     };
-    let native_openrouter = find_provider_preset(provider_key, provider.config.base_url.as_deref())
-        .is_some_and(|preset| preset.id == "openrouter");
+    let preset_id = provider.catalog_preset_id();
+    let native_openrouter = preset_id == Some("openrouter");
     let mut descriptors: HashMap<_, _> = snapshot
         .descriptors
         .iter_mut()
@@ -530,15 +603,17 @@ pub(super) fn snapshot_from_models(
                 descriptor.input_modalities = known_modalities(inputs);
                 // Nexa's GLM gateway chat adapter accepts text and images.
                 // Uploaded video is analyzed locally before the chat turn.
-                if native_openrouter
-                    && matches!(
-                        descriptor.id.as_str(),
+                if matches!(
+                    (preset_id, descriptor.id.as_str()),
+                    (
+                        Some("openrouter"),
                         "z-ai/glm-5.4"
                             | "~z-ai/glm-latest"
                             | "z-ai/glm-5.3-flash:tee"
                             | "~z-ai/glm-flash-latest:tee"
-                    )
-                {
+                    ) | (Some("friendli"), "zai-org/GLM-5.4")
+                        | (Some("zenmux"), "z-ai/glm-5.4")
+                ) {
                     descriptor
                         .input_modalities
                         .retain(|m| matches!(m, ModelModality::Text | ModelModality::Image));
@@ -573,13 +648,22 @@ pub(super) fn snapshot_from_models(
                 || (reasoning_parameters.is_none()
                     && (reasoning.default_enabled.is_some() || reasoning.default_effort.is_some()))
         });
+        if let Some(functionality) = &model.functionality {
+            if let Some(tools) = functionality.tool_call {
+                descriptor.capabilities.tool_calling = tools;
+            }
+            if let Some(structured) = functionality.structured_output {
+                descriptor.capabilities.structured_output = structured;
+            }
+        }
         if let Some(parameters) = &model.supported_parameters {
             descriptor.capabilities.tool_calling =
                 parameters.iter().any(|parameter| parameter == "tools");
-            // OpenRouter advertises JSON mode and JSON Schema independently.
+            // OpenRouter and Vercel advertise JSON mode and JSON Schema independently.
             descriptor.capabilities.structured_output = parameters.iter().any(|parameter| {
                 parameter == "structured_outputs"
-                    || (!native_openrouter && parameter == "response_format")
+                    || (!matches!(preset_id, Some("openrouter" | "vercel-ai-gateway"))
+                        && parameter == "response_format")
             });
             if reasoning_parameters == Some(false) && !reasoning_evidence {
                 descriptor.capabilities.reasoning = None;
@@ -618,6 +702,8 @@ pub(super) fn snapshot_from_models(
             if let Some(enabled) = reasoning.supports_max_tokens {
                 capability.thinking_budget = Some(ThinkingBudgetCapability {
                     enabled,
+                    min_tokens: reasoning.min_budget_tokens,
+                    max_tokens: reasoning.max_budget_tokens,
                     ..Default::default()
                 });
             }
@@ -728,7 +814,7 @@ fn apply_openai_shutdowns(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llm::{ProviderConfig, ProviderType};
+    use crate::llm::{CompletionRequest, ProviderConfig, ProviderType, ReasoningEffort};
 
     fn provider() -> OpenAiProvider {
         OpenAiProvider::new(ProviderConfig {
@@ -789,6 +875,114 @@ mod tests {
             assert_eq!(ids(Some(preset)), ["another-chat"], "{preset}");
         }
         assert_eq!(ids(None).len(), rows.len());
+    }
+
+    #[test]
+    fn public_gateway_picker_retains_endpoint_specific_model_metadata() {
+        let id = "vendor/new-chat";
+        for (url, fields, context, output) in [
+            (
+                "https://ai-gateway.vercel.sh/v1",
+                serde_json::json!({
+                    "type":"language", "context_window":1_000_000, "max_tokens":262_144,
+                    "modalities":{"input":["text","image"],"output":["text"]},
+                    "supported_parameters":["tools","reasoning","response_format"],
+                    "reasoning_options":[{"type":"toggle"},{"type":"effort","values":["low","high"]},
+                        {"type":"budget_tokens","min":1,"max":81920}]
+                }),
+                1_000_000,
+                262_144,
+            ),
+            (
+                "https://api.qnaigc.com/v1",
+                serde_json::json!({
+                    "service_status":"available", "context_length":1_000_000,"max_tokens":128_000
+                }),
+                1_000_000,
+                128_000,
+            ),
+            (
+                "https://api.friendli.ai/serverless/v1",
+                serde_json::json!({
+                    "mode":"chat", "context_length":1048576, "max_completion_tokens":65536,
+                    "functionality":{"tool_call":true,"structured_output":false}
+                }),
+                1_048_576,
+                65_536,
+            ),
+            (
+                "https://zenmux.ai/api/v1",
+                serde_json::json!({
+                    "display_name":"New model", "context_length":1_000_000,"max_tokens":128_000,
+                    "output_modalities":["text"]
+                }),
+                1_000_000,
+                128_000,
+            ),
+        ] {
+            let mut gateway = provider();
+            gateway.config.provider_type = ProviderType::OpenAi;
+            gateway.config.base_url = Some(url.to_owned());
+            assert!(gateway.uses_gateway_picker_catalog());
+            let preset_id = gateway.catalog_preset_id();
+            let mut raw = fields;
+            raw["id"] = serde_json::json!(id);
+            let row: RawModelEntry = serde_json::from_value(raw).unwrap();
+            assert!(row.available_for_gateway_chat(preset_id));
+            let snapshot =
+                snapshot_from_models(&gateway, Some(&[row.into_model(preset_id)]), None, None);
+            let model = snapshot.descriptors.iter().find(|m| m.id == id).unwrap();
+            assert_eq!(model.limits.context_tokens, Some(context), "{url}");
+            assert_eq!(model.limits.max_output_tokens, Some(output), "{url}");
+            match preset_id {
+                Some("vercel-ai-gateway") => {
+                    assert!(model.capabilities.vision && model.capabilities.tool_calling);
+                    assert!(!model.capabilities.structured_output);
+                    let reasoning = model.capabilities.reasoning.as_ref().unwrap();
+                    assert_eq!(reasoning.effort_levels, ["low", "high"]);
+                    assert_eq!(reasoning.mode.as_deref(), Some("optional"));
+                    let budget = reasoning.thinking_budget.as_ref().unwrap();
+                    assert!(budget.enabled);
+                    assert_eq!(
+                        (budget.min_tokens, budget.max_tokens),
+                        (Some(1), Some(81920))
+                    );
+                    let mut request = CompletionRequest {
+                        model: id.into(),
+                        reasoning_effort: Some(ReasoningEffort::High),
+                        thinking_budget: Some(2_048),
+                        ..Default::default()
+                    };
+                    let wire = |request: &CompletionRequest| {
+                        serde_json::to_value(super::super::build_request_body_with_config(
+                            request,
+                            true,
+                            Some(&gateway.config),
+                        ))
+                        .unwrap()
+                    };
+                    assert_eq!(
+                        wire(&request)["reasoning"],
+                        serde_json::json!({"enabled":true,"effort":"high"})
+                    );
+                    request.reasoning_effort = None;
+                    assert_eq!(
+                        wire(&request)["reasoning"],
+                        serde_json::json!({"enabled":true,"max_tokens":2048})
+                    );
+                    request.thinking_budget = None;
+                    assert!(wire(&request).get("reasoning").is_none());
+                }
+                Some("friendli") => {
+                    assert!(model.capabilities.tool_calling);
+                    assert!(!model.capabilities.structured_output);
+                }
+                Some("zenmux") => assert_eq!(model.display_name, "New model"),
+                _ => {}
+            }
+            gateway.config.base_url = Some("https://tenant.example/v1".into());
+            assert!(!gateway.uses_gateway_picker_catalog());
+        }
     }
 
     #[tokio::test]
@@ -1022,7 +1216,7 @@ mod tests {
             "architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}
         }))
         .unwrap();
-        let models = [raw.into_model(Some(&local))];
+        let models = [raw.into_model(local.catalog_preset_id())];
         let snapshot = snapshot_from_models(&local, Some(&models), None, None);
         let model = snapshot.descriptors.first().unwrap();
         assert_eq!(model.id, "served-alias");
@@ -1046,7 +1240,7 @@ mod tests {
         assert!(direct.uses_live_capability_catalog());
         let decode = |provider: &OpenAiProvider| {
             let row: RawModelEntry = serde_json::from_value(raw.clone()).unwrap();
-            row.into_model(Some(provider))
+            row.into_model(provider.catalog_preset_id())
         };
         let models = [decode(&direct)];
         let snapshot = snapshot_from_models(&direct, Some(&models), None, None);
