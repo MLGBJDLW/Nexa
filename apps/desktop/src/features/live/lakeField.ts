@@ -2,6 +2,12 @@
 // isotropic; the damped boundary lets a wave leave the viewport without a rim.
 const clamp = (n: number, hi: number) => Math.max(0, Math.min(hi, n));
 
+function slope(map: Float32Array, axis: number, a: number, b: number, c: number, d: number, u: number, v: number) {
+  const top = (1 - u) * (map[a + axis] - map[a - axis]) + u * (map[b + axis] - map[b - axis]);
+  const bottom = (1 - u) * (map[c + axis] - map[c - axis]) + u * (map[d + axis] - map[d - axis]);
+  return (1 - v) * top + v * bottom;
+}
+
 export function createLakeField(width: number, height: number) {
   const cell = Math.max(2.2, Math.min(width, height) / 174, Math.sqrt(width * height / 68000));
   const cols = Math.ceil(width / cell) + 2, rows = Math.ceil(height / cell) + 2;
@@ -37,10 +43,14 @@ export function createLakeField(width: number, height: number) {
     const swap = previous; previous = current; current = swap;
   }
   function displacement(x: number, y: number, result: {x:number; y:number}) {
-    const i = (1 + clamp(Math.floor(y / height * (rows - 2)), rows - 3)) * cols
-      + 1 + clamp(Math.floor(x / width * (cols - 2)), cols - 3);
-    result.x = current[i + 1] - current[i - 1];
-    result.y = current[i + cols] - current[i - cols];
+    const u = clamp(x / width * (cols - 2), cols - 3), v = clamp(y / height * (rows - 2), rows - 3);
+    const ix = Math.floor(u), iy = Math.floor(v), fx = u - ix, fy = v - iy;
+    const i = (iy + 1) * cols + ix + 1;
+    // Interpolate the two slopes so a moving particle crosses cell boundaries
+    // continuously. The last interior row and column repeat at the surface edge.
+    const right = ix < cols - 3 ? 1 : 0, down = iy < rows - 3 ? cols : 0;
+    result.x = slope(current, 1, i, i + right, i + down, i + down + right, fx, fy);
+    result.y = slope(current, cols, i, i + right, i + down, i + down + right, fx, fy);
   }
   return { disturb, step, displacement, waveSpeed: 60 * Math.sqrt(.148 + 2 * .037) * cell };
 }

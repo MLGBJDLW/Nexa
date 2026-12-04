@@ -1,4 +1,4 @@
-export interface TerrainPoint { x:number; y:number; phase:number; size:number; ink:number; dx:number; dy:number; vx:number; vy:number }
+export interface TerrainPoint { x:number; y:number; phase:number; size:number; ink:number; dx:number; dy:number; vx:number; vy:number; light:number }
 interface Crossing { x:number; y:number; links:Crossing[]; visited:boolean }
 
 // Sample the same landscape at every viewport size. Interpolating the contour
@@ -55,7 +55,7 @@ export function lakeContours(width: number, height: number): TerrainPoint[] {
           const phase = x * .067 + y * .043 + level * 2.38;
           const ridge = level % 4 === 0, mineral = level > 5 && Math.sin(x / span * 5 - y / span * 4) > .08;
           points.push({x,y,phase, size:(ridge ? 1.28 : .87) + .27 * Math.cos(phase * 1.84),
-            ink:mineral ? 3 : ridge ? 2 : level % 2 === 0 ? 1 : 0, dx:0,dy:0,vx:0,vy:0});
+            ink:mineral ? 3 : ridge ? 2 : level % 2 === 0 ? 1 : 0, dx:0,dy:0,vx:0,vy:0,light:0});
         }
         remaining -= len; previous = here; here = next;
       } while (here !== start && !here.visited);
