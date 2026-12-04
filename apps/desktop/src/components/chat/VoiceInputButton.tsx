@@ -95,7 +95,7 @@ function VoiceInputButton({ onDictationEvent, disabled, onBusyChange }, ref) {
   useEffect(() => {
     if (!isRecording) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         handleCancel();
       }
     };
