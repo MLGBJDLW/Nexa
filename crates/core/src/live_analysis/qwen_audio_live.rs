@@ -1,6 +1,7 @@
 //! Model Studio's Audio Live service uses a continuous PCM stream, frontend
 //! functions and client delegations. Their IDs occupy separate namespaces.
 use super::protocol::NativeEvent;
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde_json::{json, Value};
 
 pub(super) fn setup(model: &str, instructions: &str) -> Value {
@@ -26,7 +27,11 @@ pub(super) fn result(id: &str, output: &str) -> Value {
     }
 }
 
-pub(super) fn decode(value: &Value, receive_audio: bool) -> Vec<NativeEvent> {
+pub(super) fn decode(
+    value: &Value,
+    receive_audio: bool,
+    audio_end_ms: &mut Option<f64>,
+) -> Vec<NativeEvent> {
     let delta = || value["delta"].as_str().filter(|text| !text.is_empty());
     let valid_id = |id: &Value| id.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 158);
     let event = match value["type"].as_str() {
@@ -51,10 +56,34 @@ pub(super) fn decode(value: &Value, receive_audio: bool) -> Vec<NativeEvent> {
         }
         Some("session.output_audio.delta") if receive_audio => {
             let Some(data) = delta() else { return vec![] };
+            let mut data = data.to_owned();
+            // Audio Live may omit event_id. The PCM timeline is session-wide,
+            // including across user interruptions. Never deduplicate by sound.
+            if let Some((start, end)) = value["start_ms"]
+                .as_f64()
+                .zip(value["end_ms"].as_f64())
+                .filter(|(start, end)| *start >= 0.0 && end > start)
+            {
+                if let Some(previous) = *audio_end_ms {
+                    if end <= previous {
+                        return vec![];
+                    }
+                    if start < previous {
+                        let skip = (((previous - start) * 24.0).round() as usize).saturating_mul(2);
+                        if let Ok(pcm) = B64.decode(&data) {
+                            data = B64.encode(pcm.get(skip..).unwrap_or_default());
+                        }
+                    }
+                }
+                *audio_end_ms = Some(end);
+                if data.is_empty() {
+                    return vec![];
+                }
+            }
             NativeEvent::OutputAudio {
                 item_id: "continuous-audio".into(),
                 content_index: 0,
-                data: data.into(),
+                data,
             }
         }
         Some("session.event") => {

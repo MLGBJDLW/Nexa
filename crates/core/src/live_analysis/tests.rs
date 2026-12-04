@@ -14,6 +14,43 @@ fn png(value: u8) -> String {
     B64.encode(buffer.into_inner())
 }
 
+#[test]
+fn qwen_audio_live_plays_a_replayed_reply_prefix_once() {
+    let mut decoder = protocol::Decoder::new(true);
+    let audio = |from, to, pcm: &str| {
+        json!({
+            "type": "session.output_audio.delta", "start_ms": from, "end_ms": to, "delta": pcm
+        })
+    };
+    let prefix = audio(400, 420, "AwAEAA==");
+    let next = audio(420, 440, "BQAGAA==");
+    let played: Vec<_> = [prefix.clone(), prefix.clone(), next, prefix]
+        .iter()
+        .flat_map(|packet| decoder.parse(NativeLiveProtocol::QwenAudioLive, packet))
+        .filter_map(|event| match event {
+            protocol::NativeEvent::OutputAudio { data, .. } => Some(data),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(played, ["AwAEAA==", "BQAGAA=="]);
+    // One millisecond of 24 kHz mono PCM overlaps the previous packet.
+    let overlap = audio(439, 441, &B64.encode([0u8; 96]));
+    assert!(
+        matches!(decoder.parse(NativeLiveProtocol::QwenAudioLive, &overlap).as_slice(),
+        [protocol::NativeEvent::OutputAudio { data, .. }] if data == &B64.encode([0u8; 48]))
+    );
+
+    let mut omni = protocol::Decoder::new(true);
+    let chunk = |id| json!({"type":"response.audio.delta","item_id":"reply","event_id":id,"delta":"AwAEAA=="});
+    for (id, expected) in [("first", 1), ("first", 0), ("next", 1), ("first", 0)] {
+        assert_eq!(
+            omni.parse(NativeLiveProtocol::QwenRealtime, &chunk(id))
+                .len(),
+            expected
+        );
+    }
+}
+
 async fn until(mut condition: impl FnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while !condition() {

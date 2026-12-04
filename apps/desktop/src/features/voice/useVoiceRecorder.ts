@@ -223,7 +223,12 @@ export function useVoiceRecorder(deviceId?: string | null): UseVoiceRecorderRetu
 
     try {
       let stream: MediaStream;
-      const audio = options.echoCancellation ? { echoCancellation: { ideal: true } } : undefined;
+      const audio = options.echoCancellation ? {
+        echoCancellation: { ideal: true },
+        noiseSuppression: { ideal: true },
+        // Avoid boosting residual speaker output during quiet gaps in a call.
+        autoGainControl: { ideal: false },
+      } : undefined;
       if (deviceId) {
         try {
           stream = await navigator.mediaDevices.getUserMedia({

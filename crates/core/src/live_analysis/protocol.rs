@@ -524,6 +524,8 @@ pub(super) enum NativeEvent {
 #[derive(Default)]
 pub(super) struct Decoder {
     receive_audio: bool,
+    recent_audio_events: std::collections::VecDeque<String>,
+    qwen_audio_end_ms: Option<f64>,
     turn: u64,
     generating: bool,
     interrupted: bool,
@@ -572,9 +574,34 @@ impl Decoder {
     ) -> Vec<NativeEvent> {
         let mut events = Vec::new();
         let field = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default();
+        if self.receive_audio
+            && matches!(
+                field("type"),
+                "response.audio.delta"
+                    | "response.output_audio.delta"
+                    | "session.output_audio.delta"
+            )
+        {
+            // The local sequence is assigned after decoding. A redelivered
+            // provider event otherwise gets a fresh sequence and plays twice.
+            let id = field("event_id");
+            if !id.is_empty() && id.len() <= 256 {
+                if self.recent_audio_events.iter().any(|seen| seen == id) {
+                    return events;
+                }
+                if self.recent_audio_events.len() == 256 {
+                    self.recent_audio_events.pop_front();
+                }
+                self.recent_audio_events.push_back(id.to_owned());
+            }
+        }
         match protocol {
             NativeLiveProtocol::QwenAudioLive => {
-                return super::qwen_audio_live::decode(value, self.receive_audio)
+                return super::qwen_audio_live::decode(
+                    value,
+                    self.receive_audio,
+                    &mut self.qwen_audio_end_ms,
+                )
             }
             NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenRealtime => {
                 match field("type") {
