@@ -277,6 +277,10 @@ export function normalizeGatewayChatCatalog(endpointId, rows) {
     return rows.filter(row => row.output_modalities?.includes('text')).map(row => ({
       ...row,
       top_provider: { max_completion_tokens: row.max_tokens },
+      // A support flag identifies a reasoning model without declaring any controls.
+      ...(typeof row.capabilities?.reasoning === 'boolean' ? {
+        capabilities: { ...row.capabilities, reasoning: row.capabilities.reasoning ? {} : null },
+      } : {}),
     }));
   }
   return rows;

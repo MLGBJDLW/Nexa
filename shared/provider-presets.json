@@ -2203,12 +2203,12 @@
         "name": "Meta: Muse Ember",
         "tagKey": "providers.tagLatest",
         "contextTokens": 1048576,
-        "maxOutputTokens": 943718,
+        "maxOutputTokens": 524288,
         "source": "official",
         "status": "active",
         "access": "public",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-05",
         "inputModalities": [
           "text",
           "image",
@@ -3017,11 +3017,11 @@
         "id": "tngtech/deepseek-r1t2-chimera",
         "name": "TNG: DeepSeek R1T2 Chimera",
         "source": "official",
-        "status": "removed",
+        "status": "active",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-04",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/api/v1/models/tngtech/deepseek-r1t2-chimera/endpoints",
         "contextTokens": 131072,
         "maxOutputTokens": 32768,
@@ -3032,7 +3032,7 @@
           "text"
         ],
         "supportsTools": false,
-        "supportsStructuredOutput": false,
+        "supportsStructuredOutput": true,
         "capabilities": {
           "vision": false,
           "reasoning": {
@@ -3048,13 +3048,14 @@
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
+          "response_format",
           "seed",
           "stop",
+          "structured_outputs",
           "temperature",
           "top_k",
           "top_p"
-        ],
-        "deprecationDate": "2026-12-03"
+        ]
       },
       {
         "id": "upstage/solar-pro-4-contributor",
@@ -4008,10 +4009,10 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-25",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/~deepseek/deepseek-flash-latest",
         "contextTokens": 1048576,
-        "maxOutputTokens": 943718,
+        "maxOutputTokens": 384000,
         "inputModalities": [
           "text",
           "image"
@@ -4055,6 +4056,7 @@
           "response_format",
           "seed",
           "stop",
+          "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
@@ -5755,11 +5757,12 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-12-02",
+        "lastVerifiedAt": "2026-12-05",
         "releaseDate": "2026-12-02",
         "inputModalities": [
           "text",
-          "image"
+          "image",
+          "video"
         ],
         "outputModalities": [
           "text"
@@ -5889,7 +5892,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-30",
+        "lastVerifiedAt": "2026-12-05",
         "releaseDate": "2026-08-26",
         "inputModalities": [
           "text",
@@ -5902,7 +5905,7 @@
         "supportsTools": true,
         "supportsStructuredOutput": true,
         "contextTokens": 1048576,
-        "maxOutputTokens": 131072,
+        "maxOutputTokens": 943718,
         "capabilities": {
           "vision": true,
           "reasoning": {
@@ -8196,6 +8199,67 @@
         "maxOutputTokens": 65536
       },
       {
+        "id": "qwen/qwen4-35b-a3b",
+        "name": "Qwen: Qwen4 35B A3B",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "documentationRef": "https://openrouter.ai/api/v1/models/qwen/qwen4-35b-a3b/endpoints",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 65536,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logit_bias",
+          "logprobs",
+          "max_completion_tokens",
+          "max_tokens",
+          "min_p",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "none",
+              "low",
+              "high",
+              "xhigh"
+            ],
+            "defaultEffort": "high",
+            "disabledMode": "effort"
+          }
+        },
+        "lastVerifiedAt": "2026-12-05"
+      },
+      {
         "id": "qwen/qwen3.6-35b-a3b",
         "name": "Qwen: Qwen3.6 35B A3B",
         "tagKey": "providers.tagReasoning",
@@ -8245,9 +8309,9 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/qwen/qwen3.6-35b-a3b",
-        "maxOutputTokens": 235929
+        "maxOutputTokens": 65536
       },
       {
         "id": "qwen/qwen3.6-max-preview",
@@ -8348,9 +8412,9 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/qwen/qwen3.6-27b",
-        "maxOutputTokens": 81920
+        "maxOutputTokens": 65536
       },
       {
         "id": "openai/gpt-5.5-pro",
@@ -8644,6 +8708,7 @@
           "max_completion_tokens",
           "max_tokens",
           "min_p",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -8661,7 +8726,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/deepseek/deepseek-v4-flash",
         "maxOutputTokens": 393216
       },
@@ -11417,9 +11482,9 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/api/v1/models/moonshotai/kimi-k2.5/endpoints",
-        "maxOutputTokens": 131072,
+        "maxOutputTokens": 235929,
         "status": "active",
         "recommended": false
       },
@@ -11906,7 +11971,7 @@
             "defaultEnabled": true
           }
         },
-        "contextTokens": 204800,
+        "contextTokens": 202752,
         "inputModalities": [
           "text"
         ],
@@ -11936,7 +12001,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-20",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/api/v1/models",
         "maxOutputTokens": 131072,
         "status": "active",
@@ -16316,9 +16381,9 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/deepseek/deepseek-r1-0528",
-        "maxOutputTokens": 147456
+        "maxOutputTokens": 32768
       },
       {
         "id": "anthropic/claude-opus-4",
@@ -17259,9 +17324,9 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-24",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/google/gemma-3-4b-it",
-        "maxOutputTokens": 117964
+        "maxOutputTokens": 16384
       },
       {
         "id": "google/gemma-3-12b-it",
@@ -17439,9 +17504,9 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-19",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/google/gemma-3-27b-it",
-        "maxOutputTokens": 16384
+        "maxOutputTokens": 117964
       },
       {
         "id": "thedrummer/skyfall-36b-v2",
@@ -20810,7 +20875,8 @@
         "contextTokens": 1048576,
         "inputModalities": [
           "text",
-          "image"
+          "image",
+          "video"
         ],
         "outputModalities": [
           "text"
@@ -20840,7 +20906,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-02",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/~z-ai/glm-latest",
         "maxOutputTokens": 131072,
         "capabilities": {
@@ -21352,9 +21418,9 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-04",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/nvidia/nemotron-3.5-lightning",
-        "maxOutputTokens": 235929,
+        "maxOutputTokens": 32768,
         "capabilities": {
           "vision": false,
           "reasoning": {
@@ -21678,9 +21744,9 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-30",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/~deepseek/deepseek-v4-flash-latest",
-        "maxOutputTokens": 131072,
+        "maxOutputTokens": 943718,
         "capabilities": {
           "vision": false,
           "reasoning": {
@@ -22806,7 +22872,7 @@
         "status": "active",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-24",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/typesafe/jev-router",
         "inputModalities": [
           "audio",
@@ -22838,6 +22904,7 @@
           "response_format",
           "seed",
           "stop",
+          "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
@@ -22976,10 +23043,10 @@
         "access": "public",
         "recommended": false,
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-04",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/api/v1/models/stepfun/step-5/endpoints",
-        "contextTokens": 1000000,
-        "maxOutputTokens": 64000,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 943718,
         "inputModalities": [
           "text",
           "image",
@@ -23504,7 +23571,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-12-05",
         "inputModalities": [
           "text",
           "image",
@@ -23547,7 +23614,7 @@
           }
         },
         "documentationRef": "https://openrouter.ai/nvidia/nemotron-3.5-super-vl",
-        "maxOutputTokens": 131072
+        "maxOutputTokens": 943718
       },
       {
         "id": "nvidia/nemotron-3.5-super-vl:free",
@@ -23603,7 +23670,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-24",
+        "lastVerifiedAt": "2026-12-05",
         "inputModalities": [
           "text",
           "image",
@@ -23633,6 +23700,7 @@
           "response_format",
           "seed",
           "stop",
+          "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
@@ -23660,7 +23728,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-05",
         "releaseDate": "2026-10-17",
         "inputModalities": [
           "text",
@@ -23672,7 +23740,7 @@
         "supportsTools": true,
         "supportsStructuredOutput": true,
         "contextTokens": 1048576,
-        "maxOutputTokens": 393216,
+        "maxOutputTokens": 384000,
         "capabilities": {
           "vision": true,
           "reasoning": {
@@ -24141,13 +24209,14 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/api/v1/models/z-ai/glm-5.3-flash:tee/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 943718,
         "inputModalities": [
           "text",
-          "image"
+          "image",
+          "video"
         ],
         "outputModalities": [
           "text"
@@ -24198,13 +24267,14 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/~z-ai/glm-flash-latest:tee",
         "contextTokens": 1048576,
         "maxOutputTokens": 943718,
         "inputModalities": [
           "text",
-          "image"
+          "image",
+          "video"
         ],
         "outputModalities": [
           "text"
@@ -24895,17 +24965,17 @@
         "source": "official",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/api/v1/models/ricursiveai/ripple-65b-preview/endpoints",
-        "contextTokens": 1048576,
-        "maxOutputTokens": 131072,
+        "contextTokens": 131072,
+        "maxOutputTokens": 117964,
         "inputModalities": [
           "text"
         ],
         "outputModalities": [
           "text"
         ],
-        "supportsTools": true,
+        "supportsTools": false,
         "supportsStructuredOutput": true,
         "supportedParameters": [
           "frequency_penalty",
@@ -24918,12 +24988,9 @@
           "reasoning",
           "repetition_penalty",
           "response_format",
-          "seed",
           "stop",
           "structured_outputs",
           "temperature",
-          "tool_choice",
-          "tools",
           "top_k",
           "top_logprobs",
           "top_p"
@@ -24948,7 +25015,7 @@
         "source": "official",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-24",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/openrouter/auto-code",
         "contextTokens": 2000000,
         "maxOutputTokens": 128000,
@@ -24981,6 +25048,7 @@
           "response_format",
           "seed",
           "stop",
+          "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
@@ -25455,8 +25523,10 @@
         "status": "active",
         "productReadiness": "product_ready",
         "recommended": true,
-        "lastVerifiedAt": "2026-12-02",
+        "lastVerifiedAt": "2026-12-05",
         "regions": [
+          "au",
+          "eu",
           "us"
         ],
         "contextTokens": 1048576,
@@ -39616,13 +39686,14 @@
         "status": "active",
         "productReadiness": "product_ready",
         "recommended": true,
-        "lastVerifiedAt": "2026-12-02",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://friendli.ai/models/zai-org/GLM-5.4",
         "contextTokens": 1048576,
         "maxOutputTokens": 1048576,
         "inputModalities": [
           "text",
-          "image"
+          "image",
+          "video"
         ],
         "outputModalities": [
           "text"
@@ -39651,19 +39722,22 @@
         "status": "active",
         "productReadiness": "product_ready",
         "recommended": true,
-        "lastVerifiedAt": "2026-12-02",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://zenmux.ai/z-ai/glm-5.4",
         "contextTokens": 1000000,
         "maxOutputTokens": 128000,
         "inputModalities": [
           "text",
-          "image"
+          "image",
+          "video",
+          "file"
         ],
         "outputModalities": [
           "text"
         ],
         "capabilities": {
-          "vision": true
+          "vision": true,
+          "reasoning": {}
         }
       }
     ]

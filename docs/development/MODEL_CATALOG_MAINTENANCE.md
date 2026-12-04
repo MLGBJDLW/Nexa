@@ -7,9 +7,11 @@ availability, a vendor's advertised capabilities, and working inference with a
 particular account are separate evidence. Never retire a saved model merely
 because a request failed or an account-scoped list omitted it.
 
-## December 4, 2026 chat inventory
+## December 5, 2026 chat inventory
 
-The shared chat catalog contains 1,306 records across 41 endpoint presets, including 343 retired records for saved configurations. All five public chat catalogs responded. OpenRouter listed 468 records, Vercel 326 language models, Qiniu 90 available models, Friendli five chat models and ZenMux 173 text-output models. All new, missing and relisted chat IDs were reconciled, including models supplied by account discovery. Per-backend token ceilings can still vary. [OpenRouter](https://openrouter.ai/api/v1/models) · [Vercel](https://ai-gateway.vercel.sh/v1/models) · [Qiniu](https://api.qnaigc.com/v1/models) · [Friendli](https://api.friendli.ai/serverless/v1/models) · [ZenMux](https://zenmux.ai/api/v1/models)
+The shared chat catalog contains 1,307 records across 41 endpoint presets, including 342 retired records for saved configurations. All five public chat catalogs responded. OpenRouter listed 470 records, Vercel 327 language models, Qiniu 91 available models, Friendli five chat models and ZenMux 175 text-output models. Each gateway also supplies its account-specific catalog through discovery. Per-backend token ceilings can vary. [OpenRouter](https://openrouter.ai/api/v1/models) · [Vercel](https://ai-gateway.vercel.sh/v1/models) · [Qiniu](https://api.qnaigc.com/v1/models) · [Friendli](https://api.friendli.ai/serverless/v1/models) · [ZenMux](https://zenmux.ai/api/v1/models)
+
+OpenRouter lists Qwen4-35B-A3B with a 1,048,576-token context, 65,536 maximum output tokens and four reasoning levels. Its hosted route accepts `none`, `low`, `high` and `xhigh`. A local copy obtains its controls from the serving runtime. [OpenRouter route](https://openrouter.ai/api/v1/models/qwen/qwen4-35b-a3b/endpoints) · [Strata Qwen4 template](https://github.com/Niko1221/Strata/blob/v0.2.26/terminal/serve/qwen4_dialect.py)
 
 | MiniMax M4 connection | Request model ID | Context | Published output limit | Request contract |
 | --- | --- | ---: | ---: | --- |
@@ -20,9 +22,17 @@ The shared chat catalog contains 1,306 records across 41 endpoint presets, inclu
 
 Vercel's language inventory advertised effort controls for 245 models, switches for 149 and token budgets for 30. The picker reads the controls and budget bounds for each listed ID. Chat sends the selected effort or token budget in the gateway's `reasoning` object. [Gateway reasoning API](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/reasoning)
 
-OpenRouter reports that Step 5 Preview and DeepSeek R1T2 Chimera have had no serving provider since December 3. Solar Mini 4 and its dated ID resolve to the serving Solar Mini 4.5 release. Google Cloud lists November 30 as its retirement date for the dated Sonnet 4.5 partner model. [Step 5 Preview](https://openrouter.ai/stepfun/step-5-preview) · [Chimera](https://openrouter.ai/tngtech/deepseek-r1t2-chimera) · [Solar redirect](https://openrouter.ai/api/v1/models/upstage/solar-mini4/endpoints) · [Google Cloud model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/sonnet-4-5)
+Step 5 Preview has had no serving provider since December 3. DeepSeek R1T2 Chimera returned to OpenRouter through Featherless and is selectable again. Solar Mini 4 and its dated ID resolve to Solar Mini 4.5. Google Cloud lists November 30 as its retirement date for the dated Sonnet 4.5 partner model. [Step 5 Preview](https://openrouter.ai/stepfun/step-5-preview) · [Chimera routes](https://openrouter.ai/api/v1/models/tngtech/deepseek-r1t2-chimera/endpoints) · [Solar redirect](https://openrouter.ai/api/v1/models/upstage/solar-mini4/endpoints) · [Google Cloud model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/sonnet-4-5)
 
 All 197 distinct existing documentation links outside the OpenRouter preset responded, including three on retry. Anonymous model-list requests to 28 protected endpoints required authorization. Ollama, LM Studio and Strata were offline at their default local addresses. Account entitlements and paid inference were untested. SiliconFlow's mainland public site listed 56 chat-protocol cards, including three dedicated OCR or captioning models. Its Xing4.0-29B card still appeared on its announced retirement day, so the preset retains the dated deprecation pending confirmation. [SiliconFlow inventory](https://www.siliconflow.cn/models) · [Retirement notice](https://docs.siliconflow.cn/docs/release-notes/overview)
+
+## December 5, 2026 ACP model controls
+
+Desktop and paired mobile chats discover the reasoning choices for the model selected in that conversation. Each ACP discovery session selects the model and reads the returned `thought_level` option. Chat applies the selected option ID and value from the agent's response. A legacy model list or an implicit agent default can also carry a reasoning selector. [ACP session configuration](https://agentclientprotocol.com/protocol/v1/session-config-options)
+
+On the tested account, Copilot CLI 1.0.120 returned 30 model choices. All 28 models with a reasoning selector accepted a different advertised value and returned it as the current value. Auto and Claude Haiku 4.5 exposed no selector. The check opened ACP sessions and changed configuration without sending inference prompts. [GitHub Copilot CLI release](https://github.com/github/copilot-cli/releases/tag/v1.0.120)
+
+Eight bundled ACP adapters advanced in the latest registry snapshot. Their distributions cover four npm packages and 22 platform archive entries. Devin's versioned manifest supplies SHA-256 for its six archives. [ACP directory](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) · [Devin release manifest](https://static.devin.ai/cli/3000.16.16/manifest.json)
 
 ## Daily drift monitoring
 

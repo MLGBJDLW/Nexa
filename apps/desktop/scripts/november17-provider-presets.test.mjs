@@ -58,13 +58,14 @@ test('November 26 lifecycle changes respect route and announcement scope', () =>
   }
 });
 
-test('OpenRouter retains its retired Chimera model for saved configurations', () => {
+test('OpenRouter restores the Chimera route when Featherless resumes serving it', () => {
   const hosted = model('openrouter', 'tngtech/deepseek-r1t2-chimera');
-  assert.equal(hosted.status, 'removed');
+  assert.equal(hosted.status, 'active');
+  assert.equal(hosted.deprecationDate, undefined);
   assert.equal(hosted.contextTokens, 131_072);
   assert.equal(hosted.maxOutputTokens, 32_768);
   assert.equal(hosted.supportsTools, false);
-  assert.equal(hosted.supportsStructuredOutput, false);
+  assert.equal(hosted.supportsStructuredOutput, true);
   assert.equal(hosted.capabilities.reasoning.mode, 'always');
   assert.deepEqual(hosted.inputModalities, ['text']);
   assert.deepEqual(hosted.outputModalities, ['text']);

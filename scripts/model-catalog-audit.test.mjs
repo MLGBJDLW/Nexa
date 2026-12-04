@@ -21,13 +21,14 @@ for (const [endpointId, id, extra, excluded, limits] of [
   ['text:vercel-ai-gateway', 'zai/glm-5.4', {type:'language', context_window:1048576, max_tokens:262144}, {type:'reranking'}, [1048576, 262144]],
   ['text:qiniu-ai', 'z-ai/glm-5.4', {service_status:'available', context_length:1000000, max_tokens:128000}, {service_status:'unavailable'}, [1000000, 128000]],
   ['text:friendli', 'zai-org/GLM-5.4', {mode:'chat', context_length:1048576, max_completion_tokens:1048576}, {mode:'embedding'}, [1048576, 1048576]],
-  ['text:zenmux', 'z-ai/glm-5.4', {output_modalities:['text'], context_length:1000000, max_tokens:128000}, {output_modalities:['image']}, [1000000, 128000]],
+  ['text:zenmux', 'z-ai/glm-5.4', {output_modalities:['text'], context_length:1000000, max_tokens:128000, capabilities:{reasoning:true}}, {output_modalities:['image']}, [1000000, 128000]],
 ]) {
   const rows = normalizeGatewayChatCatalog(endpointId, [
     {id, ...extra}, {id:'another-chat', ...extra}, {id:'excluded', ...excluded},
   ]);
   assert.deepEqual(rows.map(row => row.id), [id, 'another-chat']);
   const model = normalizeDiscoveredModel(endpointId, rows[0]);
+  if (endpointId === 'text:zenmux') assert.deepEqual(model.capabilities.reasoning, {});
   assert.deepEqual([model.limits.contextTokens, model.limits.maxOutputTokens], limits);
   const endpoint = {endpointId, models:[{id, lifecycle:'active', capabilities:{}}]};
   const comparison = compareCatalogInventory(endpoint, rows);

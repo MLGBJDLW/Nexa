@@ -27,8 +27,8 @@ test('October additions retain native endpoint identity and exact reasoning poli
   assert.equal(router.capabilities.reasoning.defaultEffort, 'medium');
   const step = find({ provider: 'openrouter', model: 'stepfun/step-5' });
   assert.equal(step.capabilities.reasoning.defaultEffort, 'max');
-  assert.equal(step.descriptor.limits.contextTokens, 1_000_000);
-  assert.equal(step.descriptor.limits.maxOutputTokens, 64_000);
+  assert.equal(step.descriptor.limits.contextTokens, 1_048_576);
+  assert.equal(step.descriptor.limits.maxOutputTokens, 943_718);
   for (const [family, output, highestEffort] of [
     ['carbon', 943718, 'high'], ['hydrogen', 943718, 'xhigh'], ['neon', 65536, 'xhigh'],
   ]) {
