@@ -2239,7 +2239,7 @@ export function ChatInput({
             <button type="button" data-testid="chat-more-options" aria-expanded={moreOptionsOpen} aria-controls="chat-advanced-options" aria-label={t("chat.moreOptions")} title={t("chat.moreOptions")} onClick={() => setMoreOptionsOpen(!moreOptionsOpen)} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-surface-2"><Ellipsis className="h-4 w-4" /></button>
           </div>
 
-          <ScreenCaptureButton agentMode={agentMode} draftKey={draftKey} disabled={attachmentLocked} onCapture={addAttachmentFromDataUrl} />
+          <ScreenCaptureButton agentMode={agentMode} draftKey={draftKey} disabled={attachmentLocked} dictating={dictating} onCapture={addAttachmentFromDataUrl} />
           <DuplexMicrophone><VoiceInputButton
             ref={voiceInputRef}
             onDictationEvent={handleVoiceDictationEvent}

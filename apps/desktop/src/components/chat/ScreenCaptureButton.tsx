@@ -9,10 +9,11 @@ import { captureScreenSnapshot, useDesktopMonitors, useDesktopWindows } from '..
 import { NexaPopover, NexaPopoverTrigger, NexaPopoverContent } from '../ui/overlay/Popover';
 
 /** Chat captures once into its normal attachment draft. Live owns continuous capture. */
-export function ScreenCaptureButton({ draftKey, disabled, onCapture, agentMode }: {
+export function ScreenCaptureButton({ draftKey, disabled, dictating, onCapture, agentMode }: {
   draftKey: string;
   agentMode?: StartLiveRequest['agentMode'];
   disabled: boolean;
+  dictating: boolean;
   onCapture: (dataUrl: string, name: string) => boolean;
 }) {
   const { t } = useTranslation();
@@ -83,7 +84,7 @@ export function ScreenCaptureButton({ draftKey, disabled, onCapture, agentMode }
       </button>)}</div>
       {desktopWindows.supported === null && <Loader2 size={15} className="m-2 animate-spin" />}
       {browserSupported && desktopWindows.supported === false && <button type="button" className="w-full rounded-md p-2 text-left text-sm hover:bg-surface-2" onClick={() => void capture()}>{t('chat.shareWindow')}</button>}
-      {duplex?.(() => setPickerOpen(false), agentMode)}
+      {duplex?.(() => setPickerOpen(false), agentMode, dictating)}
     </NexaPopoverContent>
   </NexaPopover>;
 }

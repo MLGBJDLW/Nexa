@@ -65,7 +65,7 @@ interface VoiceRoute {
 const DuplexControls = createContext<{
   call: (className: string, disabled?: boolean, mode?: StartLiveRequest['agentMode']) => ReactNode;
   mute: ReactElement | null;
-  capture: ((onClose?: () => void, mode?: StartLiveRequest['agentMode']) => ReactNode) | null;
+  capture: ((onClose?: () => void, mode?: StartLiveRequest['agentMode'], dictating?: boolean) => ReactNode) | null;
 } | null>(null);
 
 export function DuplexCallButton({className, disabled = false, mode}: {className: string; disabled?: boolean; mode?: StartLiveRequest['agentMode']}) {
@@ -212,10 +212,10 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
     aria-label={muteLabel} title={muteLabel} className={className} onClick={() => live.setMicrophoneMuted(!live.muted)}>
     {live.muted ? <MicOff size={18} aria-hidden/> : <Mic size={18} aria-hidden/>}
   </button>;
-  const capture = !inCall && (onObserve || route?.video) ? (onClose?: () => void, mode?: StartLiveRequest['agentMode']) => <div className="w-full space-y-2 border-t border-border px-2 pt-2">
+  const capture = !inCall && (onObserve || route?.video) ? (onClose?: () => void, mode?: StartLiveRequest['agentMode'], dictating = false) => <div className="w-full space-y-2 border-t border-border px-2 pt-2">
     {route?.video && <div><span className="text-xs text-text-secondary">{t('live.visualInput')}</span>
       <LiveVideoSourcePicker nativeScreenCapture={transport.nativeScreenCapture} value={source} onChange={setSource}/></div>}
-    {route?.choice && <button type="button" disabled={!!disabledStart} className="inline-flex min-h-9 items-center gap-2 text-sm text-accent" onClick={() => { onClose?.(); start(mode); }}><AudioLines size={15}/>{voiceLabel}</button>}
+    {route?.choice && <button type="button" disabled={!!disabledStart || dictating} className="inline-flex min-h-9 items-center gap-2 text-sm text-accent" onClick={() => { onClose?.(); start(mode); }}><AudioLines size={15}/>{voiceLabel}</button>}
     {onObserve && <button type="button" className="inline-flex min-h-9 items-center gap-2 text-sm text-accent" onClick={() => { onClose?.(); onObserve(); }}>
       <Radio size={15} aria-hidden/>{t('live.title')}</button>}
   </div> : null;
