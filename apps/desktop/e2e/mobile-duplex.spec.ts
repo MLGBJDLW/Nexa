@@ -9,7 +9,7 @@ test.describe('Android duplex composer', () => {
     await page.setViewportSize({width:390,height:844});
     await page.goto('/e2e/fixtures/mobile-shell.html?kind=duplex&target=phone&workspace=1');
     await page.getByRole('button',{name:'Attach files',exact:true}).tap();
-    await page.locator('summary').filter({hasText:'Capture screen'}).tap();
+    await page.locator('summary').filter({hasText:'Take screenshot'}).tap();
     await page.getByRole('button',{name:'Live observation',exact:true}).tap();
     const workspace = page.getByTestId('live-workspace');
     const start = workspace.getByRole('button',{name:'Start Live',exact:true});

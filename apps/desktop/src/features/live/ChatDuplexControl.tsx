@@ -203,7 +203,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   }, [ended, showNotice]);
   const voiceLabel = t(inCall ? 'live.stopVoice' : started ? 'live.restartVoice' : 'live.startVoice');
   const call = (className: string, blocked = false, mode?: StartLiveRequest['agentMode']) => <button type="button" className={className}
-    data-testid="composer-voice-action" aria-label={voiceLabel} title={voiceLabel} aria-busy={!route && !inCall}
+    data-testid="composer-voice-action" aria-hidden={expanded || undefined} aria-label={voiceLabel} title={voiceLabel} aria-busy={!route && !inCall}
     onClick={inCall ? () => void end() : () => start(mode)} disabled={inCall ? ending : !!disabledStart || blocked}>
     {inCall ? <PhoneOff size={18} aria-hidden/> : <WaveIcon/>}
   </button>;
@@ -221,7 +221,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
   </div> : null;
   const receipt = live.snapshot?.entries.slice().reverse().find(entry => entry.id.startsWith('tool:'));
   const notice = showRouteIssue ? route.error || setupHint || t('live.duplexUnavailable') : live.error;
-  return <DuplexControls.Provider value={{call, mute: inCall ? muteButton('inline-flex size-9 items-center justify-center rounded-full text-accent') : null, capture}}>
+  return <DuplexControls.Provider value={{call, mute: expanded ? <span hidden/> : inCall ? muteButton('inline-flex size-9 items-center justify-center rounded-full text-accent') : null, capture}}>
     <div className="contents" data-testid="chat-duplex-control">{children}
       {expanded && <dialog ref={dialog} className="duplex-lake" aria-label={t('live.voiceConversation')}
         onCancel={event => { event.preventDefault(); setMinimized(true); }}>
@@ -246,7 +246,7 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
       {inCall && minimized && <button type="button" className="duplex-call-chip" aria-label={t('live.voiceConversation')} onClick={() => setMinimized(false)}>
         <AudioLines size={16}/>{t(`live.${status}`)}</button>}
       {!inCall && showNotice && (notice || ended) && <div className="duplex-call-chip">
-        <span role={notice ? 'alert' : 'status'}>{notice || t('live.voiceEnded')} · {t('live.voiceOff')}</span>
+        <span role={notice ? 'alert' : 'status'}><span>{notice || t('live.voiceEnded')}</span> · <span>{t('live.voiceOff')}</span></span>
         {showRouteIssue && <button type="button" onClick={() => setRevision(value => value + 1)}>{t('common.retry')}</button>}
         <button type="button" aria-label={t('common.close')} onClick={() => setShowNotice(false)}><X size={15}/></button>
       </div>}

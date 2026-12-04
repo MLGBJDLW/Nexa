@@ -66,6 +66,7 @@ test.beforeEach(async ({ page, context }) => {
           return {sessionId:chat.id,turnId:'turn1',runId:'run1',state:(window as any).__holdAgent ? 'running' : {terminal:'completed'}};
         }
         case 'agent_steer_cmd':Object.assign(window,{__voiceSteer:args});return null;
+        case 'get_agent_task_run_summary_cmd': return args.runId === 'run1' ? {run:{id:'run1',conversationId:chat.id,turnId:'turn1',status:(window as any).__runPaused ? 'paused' : 'completed',userMessageId:'prompt1'}} : null;
         case 'get_agent_task_runs_cmd':return [{id:'run1',turnId:'turn1',status:(window as any).__runPaused ? 'paused' : 'completed',userMessageId:'prompt1'}];
         case 'live_resolve_delegation_cmd':Object.assign(window,{__voiceToolResult:args});return null;
         case 'get_conversation_timeline_page_cmd':{
@@ -126,7 +127,7 @@ test('saves a voice default in Settings without starting capture; one click star
   await expect(shelf).toHaveCount(0);
   await expect(page.getByLabel('Visual input')).toHaveCount(0);
   await page.getByTestId('screen-capture-toggle').click();
-  await page.getByRole('button', {name:'Live observation'}).click();
+  await page.locator('[data-radix-popper-content-wrapper]').getByRole('button', {name:'Live observation',exact:true}).click();
   await expect(page.getByTestId('live-workspace')).toBeVisible();
   await expect(page).toHaveURL(/\/chat$/);
   await page.getByRole('region', {name:'Live observation'}).getByRole('button', {name:'Close', exact:true}).click();
@@ -315,8 +316,8 @@ test('voice corrections steer the running task after launch and keep the unsent 
   await page.evaluate(() => window.dispatchEvent(new Event('nexa:activityStopped')));
   await expect(page.getByRole('status').filter({hasText:'Voice chat ended'})).toBeVisible();
   await expect.poll(async () => (await state(page)).tracks.every(track=>track==='ended')).toBe(true);
-  await expect(page.getByRole('button',{name:'Start voice chat again'})).toBeEnabled();
   await page.getByTestId('screen-capture-toggle').click();
+  await expect(page.getByRole('button',{name:'Start voice chat again',exact:true})).toBeEnabled();
   await expect(page.getByRole('combobox',{name:'Visual input'})).toContainText('No video');
 });
 
