@@ -662,51 +662,57 @@
     "env": {},
     "docsUrl": "https://docs.devin.ai/cli",
     "registryId": "devin",
-    "registryVersion": "3000.16.11",
+    "registryVersion": "3000.16.16",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://static.devin.ai/cli/3000.16.11/devin-3000.16.11-aarch64-apple-darwin.tar.gz",
+          "archive": "https://static.devin.ai/cli/3000.16.16/devin-3000.16.16-aarch64-apple-darwin.tar.gz",
           "cmd": "./bin/devin",
           "args": [
             "acp"
-          ]
+          ],
+          "sha256": "67d056d3a49de614b63364651c0689ed740f70ec7a514cc81fba0821f49e8875"
         },
         "darwin-x86_64": {
-          "archive": "https://static.devin.ai/cli/3000.16.11/devin-3000.16.11-x86_64-apple-darwin.tar.gz",
+          "archive": "https://static.devin.ai/cli/3000.16.16/devin-3000.16.16-x86_64-apple-darwin.tar.gz",
           "cmd": "./bin/devin",
           "args": [
             "acp"
-          ]
+          ],
+          "sha256": "f59e98fa3ab0c3544d528fc25bd62e3b7993bbbbd2eabce56fc833bec022059e"
         },
         "linux-aarch64": {
-          "archive": "https://static.devin.ai/cli/3000.16.11/devin-3000.16.11-aarch64-unknown-linux.tar.gz",
+          "archive": "https://static.devin.ai/cli/3000.16.16/devin-3000.16.16-aarch64-unknown-linux.tar.gz",
           "cmd": "./bin/devin",
           "args": [
             "acp"
-          ]
+          ],
+          "sha256": "bfec88bd4d63fc91531b56f18567d07bf6553e57685b24ee26a48457e0040939"
         },
         "linux-x86_64": {
-          "archive": "https://static.devin.ai/cli/3000.16.11/devin-3000.16.11-x86_64-unknown-linux.tar.gz",
+          "archive": "https://static.devin.ai/cli/3000.16.16/devin-3000.16.16-x86_64-unknown-linux.tar.gz",
           "cmd": "./bin/devin",
           "args": [
             "acp"
-          ]
+          ],
+          "sha256": "1cb9f1395caa1b430154fd8c9420d1f174d5b6a4fa211f472a4bfe957bc84c45"
         },
         "windows-aarch64": {
-          "archive": "https://static.devin.ai/cli/3000.16.11/devin-3000.16.11-aarch64-pc-windows.zip",
+          "archive": "https://static.devin.ai/cli/3000.16.16/devin-3000.16.16-aarch64-pc-windows.zip",
           "cmd": "./bin\\devin.exe",
           "args": [
             "acp"
-          ]
+          ],
+          "sha256": "a596646b4daf8787448adeaf0f9924ce1a8637849b14c95b00bbadd4360806ee"
         },
         "windows-x86_64": {
-          "archive": "https://static.devin.ai/cli/3000.16.11/devin-3000.16.11-x86_64-pc-windows.zip",
+          "archive": "https://static.devin.ai/cli/3000.16.16/devin-3000.16.16-x86_64-pc-windows.zip",
           "cmd": "./bin\\devin.exe",
           "args": [
             "acp"
-          ]
+          ],
+          "sha256": "699b5aa193e93750c974f864ba190143ea6265ff9331fdcab6f9dc5e122522b4"
         }
       }
     }
@@ -754,17 +760,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "dirac-cli@0.6.3",
+      "dirac-cli@0.6.4",
       "--acp"
     ],
     "env": {},
     "docsUrl": "https://dirac.run",
     "registryId": "dirac",
-    "registryVersion": "0.6.3",
+    "registryVersion": "0.6.4",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "dirac-cli@0.6.3",
+        "package": "dirac-cli@0.6.4",
         "args": [
           "--acp"
         ]
@@ -784,7 +790,7 @@
     "command": "npx",
     "args": [
       "--yes",
-      "droid@1.26.0",
+      "droid@1.27.0",
       "exec",
       "--output-format",
       "acp-daemon"
@@ -795,11 +801,11 @@
     },
     "docsUrl": "https://factory.ai/product/cli",
     "registryId": "factory-droid",
-    "registryVersion": "1.26.0",
+    "registryVersion": "1.27.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "droid@1.26.0",
+        "package": "droid@1.27.0",
         "args": [
           "exec",
           "--output-format",
@@ -891,11 +897,11 @@
     "env": {},
     "docsUrl": "https://github.com/features/copilot/cli/",
     "registryId": "github-copilot-cli",
-    "registryVersion": "1.0.119",
+    "registryVersion": "1.0.120",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@github/copilot@1.0.119",
+        "package": "@github/copilot@1.0.120",
         "args": [
           "--acp"
         ]
@@ -1288,13 +1294,13 @@
     "env": {},
     "docsUrl": "https://kimchi.dev",
     "registryId": "kimchi",
-    "registryVersion": "1.45.0",
+    "registryVersion": "1.46.1",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.45.0/kimchi_darwin_arm64.tar.gz",
-          "sha256": "ad4f5ed2c8ccd79a668ffd1cdde918cb67dc786f89da33fe2258ff042f03ae29",
+          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.46.1/kimchi_darwin_arm64.tar.gz",
+          "sha256": "3877ecfe533b8002ce72a6e09a56c220757ad7ca0cf6865c5ad8266877d56abb",
           "cmd": "./bin/kimchi",
           "args": [
             "--mode",
@@ -1302,8 +1308,8 @@
           ]
         },
         "darwin-x86_64": {
-          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.45.0/kimchi_darwin_amd64.tar.gz",
-          "sha256": "ee77e4b61c34f4d3e7c6ff4f5471410fa55a76acd6edd88751af1aeb6ec1f8b3",
+          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.46.1/kimchi_darwin_amd64.tar.gz",
+          "sha256": "fb39ffda1d522e658cbc90238ad84af33e61f2a3c3ac767c8800441b6987071c",
           "cmd": "./bin/kimchi",
           "args": [
             "--mode",
@@ -1311,8 +1317,8 @@
           ]
         },
         "linux-aarch64": {
-          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.45.0/kimchi_linux_arm64.tar.gz",
-          "sha256": "1405aa2927da7ff831abd0d11aefc85adbe42a12166d6e98ba78f8556948efb9",
+          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.46.1/kimchi_linux_arm64.tar.gz",
+          "sha256": "e066bf133d91d81dcfbfae7ec73ecc762b96608683d392f90c8ce97a2f7ebb03",
           "cmd": "./bin/kimchi",
           "args": [
             "--mode",
@@ -1320,8 +1326,8 @@
           ]
         },
         "linux-x86_64": {
-          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.45.0/kimchi_linux_amd64.tar.gz",
-          "sha256": "f7e7c6c5cf553f860b444932ab374459dccd5478b7aeb9686c47617d12ad2868",
+          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.46.1/kimchi_linux_amd64.tar.gz",
+          "sha256": "d2e87f475b9d533ec0fd20781dd4a59d52a2e5cf8a2bec383ce8e66045c87b1b",
           "cmd": "./bin/kimchi",
           "args": [
             "--mode",
@@ -1329,8 +1335,8 @@
           ]
         },
         "windows-x86_64": {
-          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.45.0/kimchi_windows_amd64.zip",
-          "sha256": "1be14aeb71ed03dcf5c07b96d69b4fbefeaa913f15f1be102e80442f56ca643e",
+          "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.46.1/kimchi_windows_amd64.zip",
+          "sha256": "b77c6f4778559613032a7c47635dc3c78b15a94b28c43cb321da580176cb510e",
           "cmd": "./bin/kimchi.exe",
           "args": [
             "--mode",
@@ -1387,53 +1393,53 @@
     "env": {},
     "docsUrl": "https://kiro.dev/docs/cli/acp/",
     "registryId": "kiro",
-    "registryVersion": "3.8.1",
+    "registryVersion": "3.8.2",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://prod.download.cli.kiro.dev/stable/3.8.1/kirocli-universal-darwin.tar.gz",
-          "sha256": "55e0e97484c6557c9fdd230609780f3aeed24d22f7d4a3db3c18fec5c26bf101",
+          "archive": "https://prod.download.cli.kiro.dev/stable/3.8.2/kirocli-universal-darwin.tar.gz",
+          "sha256": "b143e864ea265e7e163aa2954f229f76963a09d84bfd599025ecc61338e82778",
           "cmd": "./kirocli/bin/kiro-cli",
           "args": [
             "acp"
           ]
         },
         "darwin-x86_64": {
-          "archive": "https://prod.download.cli.kiro.dev/stable/3.8.1/kirocli-universal-darwin.tar.gz",
-          "sha256": "55e0e97484c6557c9fdd230609780f3aeed24d22f7d4a3db3c18fec5c26bf101",
+          "archive": "https://prod.download.cli.kiro.dev/stable/3.8.2/kirocli-universal-darwin.tar.gz",
+          "sha256": "b143e864ea265e7e163aa2954f229f76963a09d84bfd599025ecc61338e82778",
           "cmd": "./kirocli/bin/kiro-cli",
           "args": [
             "acp"
           ]
         },
         "linux-aarch64": {
-          "archive": "https://prod.download.cli.kiro.dev/stable/3.8.1/kirocli-aarch64-linux.tar.gz",
-          "sha256": "5ab151c4733758073b50ff9a5081d4af82cd1d975257c9105fafad463a21d8b3",
+          "archive": "https://prod.download.cli.kiro.dev/stable/3.8.2/kirocli-aarch64-linux.tar.gz",
+          "sha256": "9c7845697cb20c2024dcba38e73f330336a6d9aaad44b955da0495f7aff0c7b7",
           "cmd": "./kirocli/bin/kiro-cli",
           "args": [
             "acp"
           ]
         },
         "linux-x86_64": {
-          "archive": "https://prod.download.cli.kiro.dev/stable/3.8.1/kirocli-x86_64-linux.tar.gz",
-          "sha256": "1c7eaf812f8dc2bdb69bc514292a6b2ed6f5b42ccb70d9062fcf8c41df44e2c1",
+          "archive": "https://prod.download.cli.kiro.dev/stable/3.8.2/kirocli-x86_64-linux.tar.gz",
+          "sha256": "70f35929ff171198e99e498ef405c50f3a589b393c832623a4fe7a90b9963aa1",
           "cmd": "./kirocli/bin/kiro-cli",
           "args": [
             "acp"
           ]
         },
         "linux-aarch64-musl": {
-          "archive": "https://prod.download.cli.kiro.dev/stable/3.8.1/kirocli-aarch64-linux-musl.zip",
-          "sha256": "9fde187a4a1390f62acb9bd64dc50e0a4db269014abd48a79e75338f62ba3072",
+          "archive": "https://prod.download.cli.kiro.dev/stable/3.8.2/kirocli-aarch64-linux-musl.zip",
+          "sha256": "29649dc29eaed38248d974d180682a1b41b96b64fc2b09ba365bdd23a9cdaa67",
           "cmd": "./kirocli/bin/kiro-cli",
           "args": [
             "acp"
           ]
         },
         "linux-x86_64-musl": {
-          "archive": "https://prod.download.cli.kiro.dev/stable/3.8.1/kirocli-x86_64-linux-musl.zip",
-          "sha256": "2c62e500ac10bd43a10ada9872887e388032badd441033ba2a71eefe575661e9",
+          "archive": "https://prod.download.cli.kiro.dev/stable/3.8.2/kirocli-x86_64-linux-musl.zip",
+          "sha256": "dcb4204a50cb0b643b3587667401fd00cc1e65b4940da750c1078a216a11f90a",
           "cmd": "./kirocli/bin/kiro-cli",
           "args": [
             "acp"
@@ -1522,34 +1528,34 @@
     "env": {},
     "docsUrl": "https://mistral.ai/products/vibe",
     "registryId": "mistral-vibe",
-    "registryVersion": "3.2.0",
+    "registryVersion": "3.2.1",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "binary": {
         "darwin-aarch64": {
-          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.0/vibe-acp-darwin-aarch64-3.2.0.tar.gz",
+          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.1/vibe-acp-darwin-aarch64-3.2.1.tar.gz",
           "cmd": "./vibe-acp",
-          "sha256": "3427003aa8d6a06c9a65b0d4e438187f0ac7aabe0d0eb5441fe78005d928eaf2"
+          "sha256": "7be49464557dd0390843b55b325a6825beba91e0f55d103b89512f8def58a9d9"
         },
         "darwin-x86_64": {
-          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.0/vibe-acp-darwin-x86_64-3.2.0.tar.gz",
+          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.1/vibe-acp-darwin-x86_64-3.2.1.tar.gz",
           "cmd": "./vibe-acp",
-          "sha256": "0723dcde2562131381fcc9229b47f7e51948c0b275aa348d5928dea35b5e411b"
+          "sha256": "2fe832a77db44904eef8954d8b999078a751a3efd87a7056f68bdaecc1d76a54"
         },
         "linux-aarch64": {
-          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.0/vibe-acp-linux-aarch64-3.2.0.tar.gz",
+          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.1/vibe-acp-linux-aarch64-3.2.1.tar.gz",
           "cmd": "./vibe-acp",
-          "sha256": "e3293694474efe4a69226f29c3237cd6646a50f1ee9b87a5a5989dce694d08a0"
+          "sha256": "b5568283e688df7f08a29e40d467a0203e49d61217ea4b74a7941f745f1cca1c"
         },
         "linux-x86_64": {
-          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.0/vibe-acp-linux-x86_64-3.2.0.tar.gz",
+          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.1/vibe-acp-linux-x86_64-3.2.1.tar.gz",
           "cmd": "./vibe-acp",
-          "sha256": "ce794df91ba1ec189369e85405500424965c356104e0ba20e6ac865196565777"
+          "sha256": "fceedafb68d3ada5825ff87641ec633237914c6374a2282a594d2b6af29823a1"
         },
         "windows-x86_64": {
-          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.0/vibe-acp-windows-x86_64-3.2.0.zip",
+          "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.1/vibe-acp-windows-x86_64-3.2.1.zip",
           "cmd": "./vibe-acp.exe",
-          "sha256": "3debbd8bb287560f60cadef656aeab93d2b8bbfe60e1cf2f7a1569aaa04f0f00"
+          "sha256": "fa6b47506d223d0d54900c48f32e6d36d38993782068e24a76626c1d07a2ba55"
         }
       }
     }
@@ -1998,11 +2004,11 @@
     "env": {},
     "docsUrl": "https://qwenlm.github.io/qwen-code-docs/en/users/overview",
     "registryId": "qwen-code",
-    "registryVersion": "0.29.3",
+    "registryVersion": "0.29.4",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@qwen-code/qwen-code@0.29.3",
+        "package": "@qwen-code/qwen-code@0.29.4",
         "args": [
           "--acp",
           "--experimental-skills"
