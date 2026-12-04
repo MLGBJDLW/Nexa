@@ -1023,6 +1023,7 @@ export function ChatPage() {
   }, [chat.activeId]);
   const [browserStatus, setBrowserStatus] = useState<BrowserDockStatus>({ tabCount: 0, state: 'empty' });
   const [advancedControlsOpened, setAdvancedControlsOpened] = useState(false);
+  useEffect(() => { setWorkspacePane(null); }, [chat.activeId, initialProjectId]);
   const openWorkspacePane = useCallback((view: 'orchestration' | 'worktree' | null) => {
     setFleetConversation(null); setSubagentView(null); setBrowserOpen(false);
     setWorkspacePane(view ? { owner: chat.activeId, view } : null);
@@ -2094,7 +2095,7 @@ export function ChatPage() {
             </div>
             <TaskBoard
               fleet={{ host: fleetHost, open: !!chat.activeId && fleetConversation === chat.activeId, setOpen: handleFleetOpenChange,
-                projectId: chat.activeConversation?.projectId, conversations: chat.conversations, running: chat.runningConversationIds, onBrowser: handleToggleBrowser, readOnly: isArchivedConversation }}
+                otherDockOpen: !!workspacePane || browserOpen || !!subagentView, projectId: chat.activeConversation?.projectId, conversations: chat.conversations, running: chat.runningConversationIds, onBrowser: handleToggleBrowser, readOnly: isArchivedConversation }}
               schedules={schedules.byConversation.get(chat.activeId ?? '')}
               onSchedulesRefresh={schedules.refresh}
               conversationId={chat.activeId}

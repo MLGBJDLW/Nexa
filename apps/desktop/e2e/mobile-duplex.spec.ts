@@ -70,6 +70,8 @@ test.describe('Android duplex composer', () => {
       const unmute = page.getByRole('button',{name:'Unmute microphone',exact:true});
       await expect(unmute).toHaveAttribute('aria-pressed','true');
       await unmute.tap();
+      await expect.poll(() => activity.locator('.duplex-ring').evaluateAll(rings => rings.some(ring =>
+        ring.getAnimations().some(animation => Number(animation.currentTime) > 350)))).toBe(true);
       await page.screenshot({path:info.outputPath('android-' + target + '-duplex.png')});
       await activity.getByRole('button', {name:'Minimize window'}).tap();
       await draft.fill('Keep the meeting notes');

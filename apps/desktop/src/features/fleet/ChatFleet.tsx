@@ -21,6 +21,7 @@ export interface ChatFleetContext {
   running: ReadonlySet<string>;
   onBrowser: () => void;
   readOnly?: boolean;
+  otherDockOpen?: boolean;
 }
 
 const presented = new Set<string>();
@@ -96,7 +97,7 @@ export function ChatFleet({ context, conversationId, liveWorkers, isolated, revi
     ...candidates.filter(candidate => candidate.status === 'ready').map(candidate => ['candidate:' + candidateKey(candidate), 0]),
     ...attention.map(item => [item.conversationId + ':' + item.id, 3000]),
   ]);
-  useFleetPresentation(events, narrow, open, setOpen);
+  useFleetPresentation(events, narrow || !!context.otherDockOpen, open, setOpen);
   const visible = runningCount >= 2 || isolated || leases.length > 0 || candidates.length > 0 || attention.length > 0;
   if (!visible && !open) return fallback;
   const close = () => setOpen(false);
@@ -132,5 +133,5 @@ export function ChatFleet({ context, conversationId, liveWorkers, isolated, revi
     </FleetLane>}
     {children}
   </div>;
-  return <>{pill}<ChatWorkspaceDock host={host} title={t('taskCenter.fleet')} onClose={close}>{content}</ChatWorkspaceDock></>;
+  return <>{pill}<ChatWorkspaceDock focusOnOpen={false} host={host} title={t('taskCenter.fleet')} onClose={close}>{content}</ChatWorkspaceDock></>;
 }

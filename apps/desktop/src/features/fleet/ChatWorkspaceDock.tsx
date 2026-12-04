@@ -13,18 +13,18 @@ const subscribe = (notify: () => void) => {
 };
 export const useNarrowDock = () => useSyncExternalStore(subscribe, () => narrowScreen().matches);
 
-export function ChatWorkspaceDock({ host, title, onClose, children }: {
-  host: HTMLElement; title: string; onClose: () => void; children: ReactNode;
+export function ChatWorkspaceDock({ host, title, onClose, children, focusOnOpen = true }: {
+  host: HTMLElement; title: string; onClose: () => void; children: ReactNode; focusOnOpen?: boolean;
 }) {
   const { t } = useTranslation();
   const narrow = useNarrowDock();
   const closeButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (narrow) return;
+    if (narrow || !focusOnOpen) return;
     const previous = document.activeElement;
     closeButton.current?.focus({preventScroll:true});
     return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus({preventScroll:true}); };
-  }, [narrow]);
+  }, [narrow, focusOnOpen]);
   return createPortal(narrow
     ? <MobileDialog title={title} onClose={onClose}><div className="chat-dock-body">{children}</div></MobileDialog>
     : <aside data-testid="fleet-dock" aria-label={title} className="flex h-full w-[clamp(20rem,32vw,35rem)] shrink-0 flex-col border-l border-border bg-surface-0"

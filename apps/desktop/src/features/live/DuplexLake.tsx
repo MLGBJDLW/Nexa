@@ -17,37 +17,36 @@ export function DuplexLake({ microphone, output }: { microphone: AnalyserNode | 
       return Math.min(1, Math.sqrt(sum / samples.length) * 4);
     };
     const rings = [...surface.querySelectorAll<HTMLElement>('.duplex-ring')];
-    let frame = 0, lastSample = 0, nextRipple = 0, index = 0;
-    const draw = (now: number) => {
+    let timer = 0, lastRipple = 0, nextRipple = 0, index = 0;
+    const draw = () => {
       if (document.hidden || reduced.matches) return;
-      if (now - lastSample >= 80) {
-        lastSample = now;
-        const energy = Math.max(level(meters.current.microphone), level(meters.current.output));
-        if (now >= nextRipple || (energy > 0.22 && now + energy * 950 >= nextRipple)) {
-          const ring = rings[index % rings.length];
-          const amplitude = index++ === 0 ? 1 : energy;
-          const radius = 0.8 + amplitude * 0.7;
-          ring.getAnimations().forEach(animation => animation.cancel());
-          ring.animate([
-            { transform:'scale(.035)', opacity:0 },
-            { transform:'scale(.16)', opacity:0.33 + amplitude * 0.6, offset:0.12 },
-            { transform:'scale(' + radius + ')', opacity:0 },
-          ], { duration:3100, easing:'cubic-bezier(.18,.5,.45,1)' });
-          nextRipple = now + 1600 - energy * 540;
-        }
+      const now = performance.now();
+      const energy = Math.max(level(meters.current.microphone), level(meters.current.output));
+      if (now >= nextRipple || (index > 0 && now - lastRipple >= 480 && energy > 0.22 && now + energy * 950 >= nextRipple)) {
+        const ring = rings[index % rings.length];
+        const amplitude = index++ === 0 ? 1 : energy;
+        const radius = 0.8 + amplitude * 0.7;
+        ring.getAnimations().forEach(animation => animation.cancel());
+        ring.animate([
+          { transform:'scale(.035)', opacity:0 },
+          { transform:'scale(.16)', opacity:0.33 + amplitude * 0.6, offset:0.12 },
+          { transform:'scale(' + radius + ')', opacity:0 },
+        ], { duration:3100, easing:'cubic-bezier(.18,.5,.45,1)' });
+        lastRipple = now;
+        nextRipple = now + 1600 - energy * 540;
       }
-      frame = requestAnimationFrame(draw);
+      timer = window.setTimeout(draw, 80);
     };
     const refresh = () => {
-      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
       rings.forEach(ring => ring.getAnimations().forEach(animation => animation.cancel()));
       nextRipple = performance.now() + (index ? 0 : 630);
-      if (!document.hidden && !reduced.matches) frame = requestAnimationFrame(draw);
+      if (!document.hidden && !reduced.matches) draw();
     };
     reduced.addEventListener('change', refresh); document.addEventListener('visibilitychange', refresh);
     refresh();
     return () => {
-      cancelAnimationFrame(frame); reduced.removeEventListener('change', refresh);
+      window.clearTimeout(timer); reduced.removeEventListener('change', refresh);
       document.removeEventListener('visibilitychange', refresh);
     };
   }, []);
