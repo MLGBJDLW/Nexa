@@ -20,7 +20,12 @@ export class LivePlayback {
   private samples = 0;
   private interruptedItems = new Set<string>();
 
-  constructor(private context: AudioContext, private onSpeaking: (active: boolean) => void) {}
+  readonly analyser: AnalyserNode;
+  constructor(private context: AudioContext, private onSpeaking: (active: boolean) => void) {
+    this.analyser = context.createAnalyser();
+    this.analyser.fftSize = 256;
+    this.analyser.connect(context.destination);
+  }
 
   play(itemId: string, contentIndex: number, encoded: string): PlaybackPosition[] | undefined {
     if (this.interruptedItems.has(itemId)) return;
@@ -52,7 +57,7 @@ export class LivePlayback {
     const source = this.context.createBufferSource();
     const chunk = { source, itemId, contentIndex, firstSample: this.samples, start };
     source.buffer = buffer;
-    source.connect(this.context.destination);
+    source.connect(this.analyser);
     source.onended = () => {
       this.chunks.delete(chunk);
       source.disconnect();
@@ -92,6 +97,7 @@ export class LivePlayback {
 
   close() {
     this.interrupt();
+    this.analyser.disconnect();
     void this.context.close().catch(() => {});
   }
 }

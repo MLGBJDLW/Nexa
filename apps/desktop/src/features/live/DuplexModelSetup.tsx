@@ -9,13 +9,14 @@ export { duplexProviders, type DuplexSelection } from './duplexPreference';
 
 const field = 'min-h-10 w-full min-w-0 rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm text-text-primary';
 
-export function DuplexModelSetup({ connections, selection, onUse, onConfigure, disabled = false, initiallyExpanded = false, initialProtocol, error, onEdit, savedNotice, onTest, onSaveAccount, onRemoveAccount }: {
+export function DuplexModelSetup({ connections, selection, onUse, onConfigure, disabled = false, embedded = false, initiallyExpanded = false, initialProtocol, error, onEdit, savedNotice, onTest, onSaveAccount, onRemoveAccount }: {
   connections: LiveConnection[];
   selection?: DuplexSelection;
   onUse: (selection: DuplexSelection) => void;
   onConfigure?: (protocol: LiveProtocol) => void;
   disabled?: boolean;
   initiallyExpanded?: boolean;
+  embedded?: boolean;
   initialProtocol?: LiveProtocol;
   onEdit?: () => void;
   onTest?: (choice: DuplexSelection) => Promise<void>;
@@ -124,6 +125,7 @@ export function DuplexModelSetup({ connections, selection, onUse, onConfigure, d
         {onConfigure && <button type="button" className="min-h-10 rounded-lg border border-border px-3 py-2 text-sm font-medium" onClick={() => onConfigure(protocol)}>{t('live.configureKey')}</button>}</div>}
     {savedNotice && <p role="status" className="text-xs text-text-secondary">{savedNotice}</p>}
   </fieldset>;
+  if (embedded) return form;
   return <div ref={panel} className="rounded-lg border border-border bg-surface-2" data-testid="duplex-settings-panel">
     <SpeechSettingsHeader icon={<Headphones size={18} />} title={t('live.duplexModels')}
       summary={activeSummary} expanded={expanded}

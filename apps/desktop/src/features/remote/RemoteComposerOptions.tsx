@@ -1,3 +1,4 @@
+import { useDuplexCaptureOptions } from '../live/ChatDuplexControl';
 import { Camera, ImagePlus, Paperclip, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useTranslation } from '../../i18n';
@@ -14,7 +15,8 @@ export interface RemoteComposerSettings {
 }
 export const defaultComposerSettings: RemoteComposerSettings = { executionMode:'normal', powerMode:'standard', collaborationMode:'direct' };
 
-export function RemoteComposerOptions({ attachments, onAttachments, settings, onSettings, disabled, extendedModes = true, imagesOnly = false, showExecutionMode = true }: {
+export function RemoteComposerOptions({ agentMode, onCaptureAction, attachments, onAttachments, settings, onSettings, disabled, extendedModes = true, imagesOnly = false, showExecutionMode = true }: {
+  agentMode?: import('../live/liveTransport').StartLiveRequest['agentMode']; onCaptureAction?: () => void;
   attachments: DraftAttachment[]; onAttachments: (items: DraftAttachment[]) => void;
   settings: RemoteComposerSettings; onSettings: (value: RemoteComposerSettings) => void;
   disabled: boolean;
@@ -22,6 +24,7 @@ export function RemoteComposerOptions({ attachments, onAttachments, settings, on
 }) {
   const { t } = useTranslation();
   const [error, setError] = useState('');
+  const duplex = useDuplexCaptureOptions();
   const input = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
@@ -54,6 +57,8 @@ export function RemoteComposerOptions({ attachments, onAttachments, settings, on
     </select>}
     {extendedModes && <><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.powerMode === 'nexus'} disabled={disabled} onChange={event => onSettings({...settings, powerMode:event.target.checked ? 'nexus' : 'standard'})} />Nexus</label>
     <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.collaborationMode === 'mixtureOfAgents'} disabled={disabled} onChange={event => onSettings({...settings, collaborationMode:event.target.checked ? 'mixtureOfAgents' : 'direct'})} />{t('remote.collaboration')}</label></>}
+    {duplex && <details className="w-full"><summary className="cursor-pointer py-2 text-sm">{t('chat.captureScreen')}</summary>
+      {duplex(onCaptureAction, agentMode)}</details>}
     {attachments.length > 0 && <div className="flex w-full flex-wrap gap-2">{attachments.map((item, index) => <span key={index} className="flex max-w-full items-center gap-2 rounded-lg border border-border p-2 text-xs">
       {item.mediaType.startsWith('image/') && <DraftImage attachment={item} alt="" className="h-12 w-12 rounded object-cover" />}
       <span className="truncate">{item.originalName}</span><button type="button" disabled={disabled} aria-label={t('chat.removeAttachment')} onClick={() => onAttachments(attachments.filter((_, i) => i !== index))}><X size={16} /></button>

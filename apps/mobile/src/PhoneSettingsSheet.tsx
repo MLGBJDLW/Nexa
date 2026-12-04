@@ -12,6 +12,10 @@ import type { ConnectionSyncSummary, MobileState, PhoneConnection } from './Mobi
 import { hostLabel, type NativeHost } from './nativeClient';
 import { PhoneCapabilityLink } from './PhoneCapabilityLink';
 import { PhoneWebSettings } from './PhoneWebSettings';
+import { DuplexModelSetup } from '../../desktop/src/features/live/DuplexModelSetup';
+import { defaultDuplexSelection, legacyDuplexPreference, type DuplexSelection } from '../../desktop/src/features/live/duplexPreference';
+import type { LiveConnection } from '../../desktop/src/features/live/liveTransport';
+import { phoneDuplexScope } from './localLiveTransport';
 import { PhoneSpeechSettings } from './PhoneSpeechSettings';
 import { StorageUsageCard } from '../../desktop/src/components/settings/StorageUsageCard';
 import type { StorageService } from '../../desktop/src/lib/api';
@@ -111,8 +115,32 @@ function SettingsSearch({ value, onChange }: { value: string; onChange: (value: 
   </div>;
 }
 
-export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncErrors, onSync, onClose, onChanged, onForgot }: {
-  open: boolean; state: MobileState; host?: NativeHost; syncBusy: Record<string, boolean>; syncErrors: Record<string, string>;
+function PhoneDuplexSettings({ activeId, onConfigure }: { activeId?: string | null; onConfigure: () => void }) {
+  const { t } = useTranslation();
+  const [accounts, setAccounts] = useState<LiveConnection[]>([]);
+  const [selection, setSelection] = useState(() => legacyDuplexPreference(phoneDuplexScope));
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void invoke<LiveConnection[]>('mobile_live', {action:'connections', input:{}}).then(items => {
+      if (current) setAccounts(items);
+    }).catch(cause => { if (current) setError(String(cause)); });
+    return () => { current = false; };
+  }, [activeId]);
+  const save = (choice: DuplexSelection) => {
+    try {
+      localStorage.setItem('nexa.chat.duplex:' + phoneDuplexScope, JSON.stringify(choice));
+      setSelection(choice); setSaved(true); setError('');
+      window.dispatchEvent(new Event('nexa:duplex-preference-changed'));
+    } catch (cause) { setError(String(cause)); }
+  };
+  return <DuplexModelSetup embedded connections={accounts} selection={selection ?? defaultDuplexSelection(accounts, activeId) ?? undefined}
+    error={error} savedNotice={saved ? t('live.duplexSaved') : undefined} onEdit={() => setSaved(false)} onUse={save} onConfigure={onConfigure}/>;
+}
+
+export default function PhoneSettingsSheet({ open, initialDuplex = false, state, host, syncBusy, syncErrors, onSync, onClose, onChanged, onForgot }: {
+  open: boolean; initialDuplex?: boolean; state: MobileState; host?: NativeHost; syncBusy: Record<string, boolean>; syncErrors: Record<string, string>;
   onSync: (id: string) => Promise<ConnectionSyncSummary>; onClose: () => void; onChanged: () => Promise<void>; onForgot: () => void;
 }) {
   const { t, locale, setLocale, availableLocales } = useTranslation();
@@ -156,14 +184,15 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
     if (open) {
       setSavedKey(null);
       loadRecord(state.connections?.find(record => record.id === state.activeConnectionId));
-      setEditingConnection(null); setExpanded(defaultExpandedGroups); setSearchCollapsed({}); setSearch(''); setTab('general');
+      setEditingConnection(null); setExpanded(initialDuplex ? {duplex:true} : defaultExpandedGroups); setSearchCollapsed({}); setSearch(''); setTab('general');
     }
-  }, [open]);
+  }, [open, initialDuplex]);
   const action = async (run: () => Promise<void>) => { setError(''); setBusy(true); try { await run(); await onChanged(); } catch (error) { setError(nativeErrorDetail(error)); } finally { setBusy(false); } };
   const groups = {
     connections: [t('remote.mobileConnections'), t('settings.provider'), t('remote.model'), t('settings.apiKey'), t('settings.baseUrl'), 'LLM', ...choices.map(item => item.name), ...(state.connections ?? []).map(item => `${item.name} ${item.model}`)],
     sync: [t('remote.mobileConnectionSync'), t('remote.mobileAllowComputerControl'), ...state.hosts.map(hostLabel)],
     permissions: [t('remote.mobilePermissions'), t('remote.mobileNotifications'), t('remote.mobileAccessibility'), t('remote.mobileFloatingAssistant'), t('remote.mobileBatterySettings')],
+    duplex: [t('live.duplexModels'), t('live.voiceSettings'), 'duplex voice 双工'],
     speech: [t('remote.mobileSpeechSettings'), t('settings.speechToText'), t('remote.mobileSpeechOutput'), t('settings.apiKey'), 'microphone voice audio 语音 麦克风'],
     web: [t('settings.webSearchTitle'), 'search fetch DeepSeek 搜索 联网'],
     agent: [t('settings.agentBehaviorGroup'), t('settings.codeMode'), t('settings.codeModeDesc')],
@@ -264,6 +293,9 @@ export default function PhoneSettingsSheet({ open, state, host, syncBusy, syncEr
         <details className="mobile-permission-help"><summary>{t('remote.mobileBackgroundHelp')}</summary><p>{t('remote.mobileBackgroundHint')}</p>{/samsung/i.test(state.capabilities.manufacturer ?? '') && <p>{t('remote.mobileSamsungBatteryHint')}</p>}{/xiaomi|redmi|poco|oppo|vivo|oneplus|huawei|honor/i.test(state.capabilities.manufacturer ?? '') && <p>{t('remote.mobileVendorBatteryHint')}</p>}{state.capabilities.backgroundRestricted && <p>{t('remote.mobileBackgroundRestricted')}</p>}<button onClick={() => void action(async () => { await invoke('mobile_permission', { permission: 'battery' }); })}>{t('remote.mobileBatterySettings')}<ChevronRight size={17}/></button></details>
         <button disabled={busy} onClick={() => void action(onChanged)}>{t('remote.mobileRefreshPermissions')}<RefreshCw size={17}/></button>
       </section>)}
+      {group('duplex', open && matches('duplex') && isExpanded('duplex') && <PhoneDuplexSettings activeId={state.activeConnectionId} onConfigure={() => {
+        setSearch(''); setExpanded({connections:true}); setEditingConnection(true);
+      }}/>)}
       {group('speech', <PhoneSpeechSettings open={open && matches('speech') && isExpanded('speech')}/>)}
       {group('web', open && <PhoneWebSettings connections={state.connections}/>)}
       {group('agent', <section className="mobile-settings-section">
