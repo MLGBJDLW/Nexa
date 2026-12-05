@@ -67,6 +67,10 @@ async fn live_wss_uses_a_connect_proxy_and_validates_the_upstream_tls_handshake(
                 .unwrap();
             let tls = rustls::ServerConnection::new(Arc::new(server_config)).unwrap();
             let stream = rustls::StreamOwned::new(tls, tcp);
+            #[allow(
+                clippy::result_large_err,
+                reason = "tungstenite fixes the callback error type to a complete HTTP response"
+            )]
             let mut websocket = tungstenite::accept_hdr(
                 stream,
                 |request: &tungstenite::handshake::server::Request, response| {
@@ -118,9 +122,9 @@ async fn live_upgrade_rejects_invalid_accept_and_redirects() {
             stream.write_all(reply.as_bytes()).await.unwrap();
         };
         let (result, ()) = tokio::join!(fixture_live_socket(url), server);
-        let error = result
-            .err()
-            .expect("the invalid upgrade should be rejected");
+        let Err(error) = result else {
+            panic!("the invalid upgrade should be rejected");
+        };
         assert!(error.contains(expected), "{error}");
     }
 }
