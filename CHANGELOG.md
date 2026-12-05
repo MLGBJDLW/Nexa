@@ -7,6 +7,16 @@
 
 * **chat:** honor self-hosted limits, repair live tools and rewind workspace steps ([#647](https://github.com/MLGBJDLW/Nexa/issues/647)) ([53e1018](https://github.com/MLGBJDLW/Nexa/commit/53e101857db924a170f77725c96277dcfd69f38b))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 10d2dd98b0227580fe0bd4f589bbfa0fa1712096 -->
+
+### What's Changed
+* feat(chat): honor self-hosted limits, repair live tools and rewind workspace steps by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/647
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.9...nexa-monorepo-v0.22.10
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.9](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.8...nexa-monorepo-v0.22.9) (2026-12-04)
 
 ### Highlights
