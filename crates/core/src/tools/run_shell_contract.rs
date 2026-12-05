@@ -221,7 +221,7 @@ pub(crate) fn argument_issue(args: &Value) -> Option<String> {
         return Some("service_id is only valid with run_shell service_action=status|wait|stop. Use activity_observe for an activityId.".into());
     }
     if !nonempty("command") && !nonempty("program") {
-        return Some("run_shell requires command (a shell command string) or program plus args (argv). Use read_file with path/start_line/max_lines to inspect files, edit_file with old_str/new_str for edits, and activity_observe for running activities. Tool names are not shell commands.".into());
+        return Some(r#"run_shell requires command (a shell command string) or program plus args (argv). Supply the command for the user's task in one shape. For example, {"command":"git status --short"} or {"program":"git","args":["status","--short"]}. Use read_file for file contents and activity_observe for an existing activity. No process was started."#.into());
     }
     if present("command") && (present("program") || present("args")) {
         return Some(command_program_mix_error().into());

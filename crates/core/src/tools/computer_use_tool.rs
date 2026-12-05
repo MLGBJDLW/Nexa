@@ -1543,7 +1543,23 @@ fn validate_desktop_observation_scope(
     Ok(())
 }
 
+pub(super) fn validate_window_title_scope(args: &serde_json::Value) -> Result<(), &'static str> {
+    if args["include_titles"] != true {
+        return Ok(());
+    }
+    let filtered = args["app_name"]
+        .as_str()
+        .is_some_and(|name| !name.trim().is_empty())
+        || args["process_id"].as_u64().is_some_and(|id| id > 0)
+        || args["window_id"].as_u64().is_some_and(|id| id > 0);
+    if !filtered || !requests_window_titles(args) || args["approval_scope"] == "window_session" {
+        return Err("For window discovery omit include_titles. To share titles, use list_windows with one exact app_name, process_id or window_id and action-scoped approval.");
+    }
+    Ok(())
+}
+
 fn parse_observe_args(value: serde_json::Value) -> Result<ObserveArgs, CoreError> {
+    validate_window_title_scope(&value).map_err(|error| CoreError::InvalidInput(error.into()))?;
     if value
         .get("include_visual_text")
         .and_then(serde_json::Value::as_bool)
@@ -1571,18 +1587,6 @@ fn parse_observe_args(value: serde_json::Value) -> Result<ObserveArgs, CoreError
             "Invalid computer_use observation arguments: {error}"
         ))
     })?;
-    if args.include_titles
-        && (!args.action.eq_ignore_ascii_case("list_windows")
-            || (args
-                .app_name
-                .as_deref()
-                .is_none_or(|name| name.trim().is_empty())
-                && args.process_id.unwrap_or(0) == 0
-                && args.window_id.unwrap_or(0) == 0)
-            || args.approval_scope == Some(DesktopApprovalScope::WindowSession))
-    {
-        return Err(CoreError::InvalidInput("To request window titles, use list_windows with an exact app_name, process_id or window_id and action-scoped approval.".into()));
-    }
     Ok(args)
 }
 

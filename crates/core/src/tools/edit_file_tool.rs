@@ -43,6 +43,44 @@ struct EditFileArgs {
 
 pub struct EditFileTool;
 
+fn replacement_match_error(call_id: &str, args: &EditFileArgs, count: usize) -> ToolResult {
+    let (code, message) = if count == 0 {
+        let range = match (args.start_line, args.end_line) {
+            (None, None) => String::new(),
+            (start, end) => format!(
+                " within lines {}..{}",
+                start.unwrap_or(1),
+                end.map(|line| line.to_string())
+                    .unwrap_or_else(|| "end".into())
+            ),
+        };
+        (
+            "edit_match_not_found",
+            format!("old_str not found in '{}'{range}.", args.path),
+        )
+    } else {
+        (
+            "edit_match_ambiguous",
+            format!(
+                "old_str found {count} times in '{}'. It must match exactly once.",
+                args.path
+            ),
+        )
+    };
+    super::structured_tool_error_result_with_side_effect(
+        call_id,
+        code,
+        message,
+        serde_json::json!({
+            "tool":"read_file","arguments":{"path":args.path},
+            "recovery":"Read the current text with read_file. Use a unique old_str from the returned lines or narrow start_line/end_line before a corrected edit. No file was changed."
+        }),
+        true,
+        super::ToolSideEffect::NotStarted,
+        None,
+    )
+}
+
 /// Return a few lines of context around the replacement site.
 fn snippet_around(content: &str, byte_offset: usize, replacement_len: usize) -> String {
     let context_lines = 3;
@@ -463,41 +501,8 @@ impl Tool for EditFileTool {
                 search_end,
             );
 
-            if matches.is_empty() {
-                let range_hint = match (args.start_line, args.end_line) {
-                    (None, None) => String::new(),
-                    (start, end) => format!(
-                        " within lines {}..{}",
-                        start
-                            .map(|n| n.to_string())
-                            .unwrap_or_else(|| "1".to_string()),
-                        end.map(|n| n.to_string())
-                            .unwrap_or_else(|| "end".to_string())
-                    ),
-                };
-                return Ok(ToolResult {
-                    call_id: call_id.clone(),
-                    content: format!(
-                        "old_str not found in '{}'{}. Make sure the string matches exactly, including whitespace. Accepted aliases: old_string/new_string; action 'replace' is treated as 'str_replace'.",
-                        args.path,
-                        range_hint
-                    ),
-                    is_error: true,
-                    artifacts: None,
-                });
-            }
-
-            if matches.len() > 1 {
-                return Ok(ToolResult {
-                    call_id: call_id.clone(),
-                    content: format!(
-                        "old_str found {} times in '{}'. It must match exactly once. Include more surrounding context or pass start_line/end_line to narrow the replacement.",
-                        matches.len(),
-                        args.path
-                    ),
-                    is_error: true,
-                    artifacts: None,
-                });
+            if matches.len() != 1 {
+                return Ok(replacement_match_error(&call_id, &args, matches.len()));
             }
 
             let matched = &matches[0];
@@ -902,6 +907,16 @@ mod tests {
             .unwrap();
         assert!(result.is_error);
         assert!(result.content.contains("old_str not found"));
+        assert_eq!(
+            result.artifacts.as_ref().unwrap()["code"],
+            "edit_match_not_found"
+        );
+        assert_eq!(
+            result.artifacts.as_ref().unwrap()["sideEffect"],
+            "not_started"
+        );
+        assert!(result.content.contains("read_file"));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "hello world\n");
     }
 
     #[tokio::test]
@@ -930,6 +945,13 @@ mod tests {
             .unwrap();
         assert!(result.is_error);
         assert!(result.content.contains("found 2 times"));
+        assert_eq!(
+            result.artifacts.as_ref().unwrap()["code"],
+            "edit_match_ambiguous"
+        );
+        assert_eq!(result.artifacts.as_ref().unwrap()["retryable"], true);
+        assert!(result.content.contains("read_file"));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "aaa\naaa\n");
     }
 
     #[tokio::test]

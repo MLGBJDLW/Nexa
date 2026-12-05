@@ -7,9 +7,10 @@ use async_trait::async_trait;
 use futures::{stream, stream::BoxStream, Stream};
 use nexa_core::error::CoreError;
 use nexa_core::llm::{
-    prompt_cache::PromptCacheProfile, provider_turn::RouteSnapshot,
-    reasoning_profile::ReasoningReplayPolicy, CompletionRequest, CompletionResponse, FinishReason,
-    LlmProvider, ProviderStreamEvent, ReplayHistoryProjection, StreamChunk, ToolCallDelta, Usage,
+    model_contract::ResolvedCatalogLimits, prompt_cache::PromptCacheProfile,
+    provider_turn::RouteSnapshot, reasoning_profile::ReasoningReplayPolicy, CompletionRequest,
+    CompletionResponse, FinishReason, LlmProvider, ProviderStreamEvent, ReplayHistoryProjection,
+    StreamChunk, ToolCallDelta, Usage,
 };
 use serde::Serialize;
 
@@ -211,6 +212,13 @@ impl LlmProvider for MeteredProvider {
     }
     async fn list_models(&self) -> Result<Vec<String>, CoreError> {
         self.inner.list_models().await
+    }
+    async fn model_limits(
+        &self,
+        model: &str,
+        load_if_needed: bool,
+    ) -> Result<Option<ResolvedCatalogLimits>, CoreError> {
+        self.inner.model_limits(model, load_if_needed).await
     }
     async fn health_check(&self) -> Result<(), CoreError> {
         self.inner.health_check().await

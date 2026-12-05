@@ -61,6 +61,8 @@ struct OllamaMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     images: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_calls: Option<Vec<OllamaToolCallOut>>,
@@ -68,11 +70,14 @@ struct OllamaMessage {
 
 #[derive(Serialize)]
 struct OllamaToolCallOut {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    id: String,
     function: OllamaFunctionOut,
 }
 
 #[derive(Serialize)]
 struct OllamaFunctionOut {
+    index: usize,
     name: String,
     arguments: serde_json::Value,
 }
@@ -137,6 +142,7 @@ impl OllamaResponse {
 
 #[derive(Deserialize)]
 struct OllamaToolCallIn {
+    id: Option<String>,
     function: OllamaFunctionIn,
 }
 
@@ -144,6 +150,32 @@ struct OllamaToolCallIn {
 struct OllamaFunctionIn {
     name: String,
     arguments: serde_json::Value,
+}
+
+impl OllamaToolCallIn {
+    fn into_request(
+        self,
+        ids: &mut std::collections::HashSet<String>,
+    ) -> Result<ToolCallRequest, CoreError> {
+        let id = self
+            .id
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| format!("call_{}", uuid::Uuid::new_v4().simple()));
+        if !ids.insert(id.clone()) {
+            return Err(CoreError::StreamIncomplete(
+                "Ollama emitted duplicate tool call IDs".into(),
+            ));
+        }
+        Ok(ToolCallRequest {
+            id,
+            name: self.function.name,
+            arguments: match self.function.arguments {
+                serde_json::Value::String(encoded) => encoded,
+                value => value.to_string(),
+            },
+            thought_signature: None,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -306,6 +338,11 @@ fn convert_message(
             .filter(|_| msg.role == Role::Tool)
             .and_then(|id| tool_names.get(id))
             .map(|name| (*name).to_owned()),
+        tool_call_id: msg
+            .name
+            .as_ref()
+            .filter(|id| msg.role == Role::Tool && tool_names.contains_key(id.as_str()))
+            .cloned(),
         images: if images.is_empty() {
             None
         } else {
@@ -318,11 +355,14 @@ fn convert_message(
         ollama_msg.tool_calls = Some(
             calls
                 .iter()
-                .map(|tc| {
+                .enumerate()
+                .map(|(index, tc)| {
                     let args: serde_json::Value =
                         serde_json::from_str(&tc.arguments).unwrap_or(serde_json::Value::Null);
                     OllamaToolCallOut {
+                        id: tc.id.clone(),
                         function: OllamaFunctionOut {
+                            index,
                             name: tc.name.clone(),
                             arguments: args,
                         },
@@ -418,24 +458,16 @@ fn extract_think_blocks(content: &str) -> (Option<String>, String) {
     (thinking, remaining.trim().to_string())
 }
 
-fn parse_finish_reason(resp: &OllamaResponse) -> FinishReason {
-    if let Some(ref reason) = resp.done_reason {
-        match reason.as_str() {
-            "stop" => return FinishReason::Stop,
-            "length" => return FinishReason::Length,
-            other => return FinishReason::Unknown(other.to_string()),
-        }
+fn parse_finish_reason(resp: &OllamaResponse, has_calls: bool) -> FinishReason {
+    if !resp.done {
+        return FinishReason::ProtocolIncomplete;
     }
-    // If there are tool calls, the stop reason is tool_calls.
-    if let Some(ref msg) = resp.message {
-        if msg.tool_calls.is_some() {
-            return FinishReason::ToolCalls;
-        }
-    }
-    if resp.done {
-        FinishReason::Stop
-    } else {
-        FinishReason::ProtocolIncomplete
+    match resp.done_reason.as_deref() {
+        Some("stop" | "tool_calls") | None if has_calls => FinishReason::ToolCalls,
+        Some("tool_calls") => FinishReason::MalformedToolCall,
+        Some("stop") | None => FinishReason::Stop,
+        Some("length") => FinishReason::Length,
+        Some(other) => FinishReason::Unknown(other.to_string()),
     }
 }
 
@@ -456,6 +488,9 @@ async fn parse_ollama_ndjson_stream(
     let mut in_think_block = false;
     // Buffer for detecting `<think>` / `</think>` tags that may be split across chunks.
     let mut tag_buffer = String::new();
+    // Native NDJSON emits whole calls, including across separate records.
+    // Older servers can omit IDs and repeat index=0 in each record.
+    let mut call_ids = std::collections::HashSet::new();
 
     loop {
         match next_stream_item_with_idle_timeout(
@@ -482,7 +517,7 @@ async fn parse_ollama_ndjson_stream(
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let resp: OllamaResponse = serde_json::from_slice(&line).map_err(|error| {
+            let mut resp: OllamaResponse = serde_json::from_slice(&line).map_err(|error| {
                 CoreError::Llm(format!("Invalid Ollama NDJSON record: {error}"))
             })?;
 
@@ -540,32 +575,31 @@ async fn parse_ollama_ndjson_stream(
                 in_think_block = !in_think_block;
             }
 
-            let finish_reason = resp.done.then(|| parse_finish_reason(&resp));
-            let usage = resp.done.then(|| resp.usage()).flatten();
-
-            let chunk = StreamChunk {
-                delta,
-                tool_call_delta: None,
-                finish_reason,
-                usage,
-                thinking_delta,
-            };
-
-            if tx.send(Ok(chunk)).await.is_err() {
-                return Ok(());
+            if !delta.is_empty() || thinking_delta.is_some() {
+                let chunk = StreamChunk {
+                    delta,
+                    thinking_delta,
+                    tool_call_delta: None,
+                    finish_reason: None,
+                    usage: None,
+                };
+                if tx.send(Ok(chunk)).await.is_err() {
+                    return Ok(());
+                }
             }
-
-            if let Some(tool_calls) = resp.message.as_ref().and_then(|m| m.tool_calls.as_ref()) {
-                for (index, tc) in tool_calls.iter().enumerate() {
+            if let Some(tool_calls) = resp.message.as_mut().and_then(|m| m.tool_calls.take()) {
+                for tc in tool_calls {
+                    let index = call_ids.len() as u32;
+                    let call = tc.into_request(&mut call_ids)?;
                     let tc_chunk = StreamChunk {
                         delta: String::new(),
                         tool_call_delta: Some(ToolCallDelta {
-                            id: format!("call_{index}"),
-                            name: Some(tc.function.name.clone()),
-                            arguments_delta: serde_json::to_string(&tc.function.arguments)
-                                .unwrap_or_default()
-                                .into(),
-                            index: Some(index as u32),
+                            id: call.id,
+                            name: Some(call.name),
+                            arguments_delta: super::ToolCallArgumentsDelta::snapshot(
+                                call.arguments,
+                            ),
+                            index: Some(index),
                             thought_signature: None,
                         }),
                         finish_reason: None,
@@ -579,6 +613,14 @@ async fn parse_ollama_ndjson_stream(
             }
 
             if resp.done {
+                let terminal = StreamChunk {
+                    delta: String::new(),
+                    thinking_delta: None,
+                    tool_call_delta: None,
+                    finish_reason: Some(parse_finish_reason(&resp, !call_ids.is_empty())),
+                    usage: resp.usage(),
+                };
+                let _ = tx.send(Ok(terminal)).await;
                 return Ok(());
             }
         }
@@ -1016,7 +1058,7 @@ impl LlmProvider for OllamaProvider {
 
         let response = self.check_response(response).await?;
 
-        let resp: OllamaResponse = response
+        let mut resp: OllamaResponse = response
             .json()
             .await
             .map_err(|e| super::transport::classify_http_error(&e, "Failed to parse response"))?;
@@ -1037,22 +1079,19 @@ impl LlmProvider for OllamaProvider {
 
         let tool_calls = resp
             .message
-            .as_ref()
-            .and_then(|m| m.tool_calls.as_ref())
-            .map(|tcs| {
-                tcs.iter()
-                    .enumerate()
-                    .map(|(i, tc)| ToolCallRequest {
-                        id: format!("call_{i}"),
-                        name: tc.function.name.clone(),
-                        arguments: serde_json::to_string(&tc.function.arguments)
-                            .unwrap_or_default(),
-                        thought_signature: None,
-                    })
-                    .collect()
-            });
+            .as_mut()
+            .and_then(|m| m.tool_calls.take())
+            .filter(|calls| !calls.is_empty())
+            .map(|calls| {
+                let mut ids = std::collections::HashSet::with_capacity(calls.len());
+                calls
+                    .into_iter()
+                    .map(|call| call.into_request(&mut ids))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
 
-        let finish_reason = parse_finish_reason(&resp);
+        let finish_reason = parse_finish_reason(&resp, tool_calls.is_some());
 
         let usage = resp.usage().unwrap_or_default();
 
@@ -1118,6 +1157,161 @@ impl LlmProvider for OllamaProvider {
         // Just check if Ollama is running by listing models.
         self.list_models().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn repair_native_tool_calls_survive_separate_ndjson_records_and_round_trip_ids() {
+    use futures::StreamExt;
+    use serde_json::json;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = ProviderConfig {
+        provider_type: super::ProviderType::Ollama,
+        base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        api_key: None,
+        org_id: None,
+        timeout_secs: Some(5),
+        streaming: Default::default(),
+    };
+    let first = json!({"function":{"index":0,"name":"read_file","arguments":{"path":"a"}}});
+    let second = json!({"id":"provider-second","function":{"index":1,"name":"read_file","arguments":r#"{"path":"b"}"#}});
+    let frame = |calls: serde_json::Value, done: bool| {
+        json!({"done":done,"done_reason":done.then_some("stop"),"message":{"role":"assistant","content":"","tool_calls":calls}}).to_string()
+    };
+    let bodies = [
+        [frame(json!([first]), false), frame(json!([second]), true)].join("\n"),
+        frame(json!([first, second]), true),
+        [frame(json!([second]), false), frame(json!([second]), true)].join("\n"),
+        frame(json!([second, second]), true),
+    ];
+    let server = tokio::spawn(async move {
+        for body in bodies {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(len) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = len.trim().parse().unwrap();
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).await.unwrap();
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let provider = OllamaProvider::new(config.clone()).unwrap();
+    let request = crate::agent::AgentExecutor::normal_request_for_test(
+        Box::new(OllamaProvider::new(config).unwrap()),
+        super::ProviderType::Ollama,
+        "fixture",
+        None,
+    );
+    let mut stream = provider.stream_events(&request).await.unwrap();
+    let mut deltas = Vec::new();
+    let mut finish = None;
+    while let Some(event) = stream.next().await {
+        let ProviderStreamEvent::Chunk { chunk } = event else {
+            panic!("unexpected event {event:?}");
+        };
+        if let Some(delta) = chunk.tool_call_delta {
+            assert!(
+                finish.is_none(),
+                "tool call arrived after the terminal event"
+            );
+            deltas.push(delta);
+        }
+        if chunk.finish_reason.is_some() {
+            finish = chunk.finish_reason;
+        }
+    }
+    let complete = provider.complete(&request).await.unwrap();
+    let mut duplicate = provider.stream_events(&request).await.unwrap();
+    let mut rejected = false;
+    while let Some(event) = duplicate.next().await {
+        match event {
+            ProviderStreamEvent::Chunk { chunk } => assert!(chunk.finish_reason.is_none()),
+            ProviderStreamEvent::RecoverableError { message, .. } => {
+                rejected = message.contains("duplicate tool call IDs")
+            }
+            _ => panic!("unexpected duplicate-call event"),
+        }
+    }
+    assert!(rejected);
+    assert!(
+        matches!(provider.complete(&request).await, Err(CoreError::StreamIncomplete(message)) if message.contains("duplicate tool call IDs"))
+    );
+    server.await.unwrap();
+    assert_eq!(finish, Some(FinishReason::ToolCalls));
+    assert_eq!(complete.finish_reason, FinishReason::ToolCalls);
+    let calls = complete.tool_calls.unwrap();
+    assert_eq!(deltas.len(), 2);
+    assert_eq!(calls.len(), 2);
+    assert_ne!(deltas[0].id, deltas[1].id);
+    assert_ne!(
+        deltas[0].id, calls[0].id,
+        "legacy ids must also distinguish separate turns"
+    );
+    for (i, path) in ["a", "b"].iter().enumerate() {
+        assert_eq!(deltas[i].index, Some(i as u32));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&deltas[i].arguments_delta).unwrap(),
+            json!({"path":path})
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&calls[i].arguments).unwrap(),
+            json!({"path":path})
+        );
+    }
+    assert_eq!(calls[1].id, "provider-second");
+    assert_eq!(deltas[1].id, calls[1].id);
+    let mut follow_up = request;
+    let mut assistant = Message::text(Role::Assistant, "");
+    assistant.tool_calls = Some(calls.clone());
+    follow_up.messages.push(assistant);
+    for call in &calls {
+        follow_up
+            .messages
+            .push(Message::text_with_name(Role::Tool, "ok", &call.id));
+    }
+    let history =
+        serde_json::to_value(provider.chat_body(&follow_up, false).await.unwrap()).unwrap();
+    let messages = history["messages"].as_array().unwrap();
+    for (i, call) in calls.iter().enumerate() {
+        assert_eq!(messages[messages.len() - 3]["tool_calls"][i]["id"], call.id);
+        assert_eq!(messages[messages.len() - 2 + i]["tool_call_id"], call.id);
+        assert_eq!(messages[messages.len() - 2 + i]["tool_name"], "read_file");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn incomplete_ollama_turns_do_not_become_successful_tool_batches() {
+    for (done, reason, calls, expected) in [
+        (false, "stop", true, FinishReason::ProtocolIncomplete),
+        (true, "stop", false, FinishReason::Stop),
+        (true, "length", true, FinishReason::Length),
+        (true, "tool_calls", false, FinishReason::MalformedToolCall),
+        (true, "tool_calls", true, FinishReason::ToolCalls),
+    ] {
+        let response =
+            serde_json::from_value(serde_json::json!({"done":done,"done_reason":reason})).unwrap();
+        assert_eq!(parse_finish_reason(&response, calls), expected);
     }
 }
 

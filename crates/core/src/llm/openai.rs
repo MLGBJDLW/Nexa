@@ -298,6 +298,10 @@ struct OaiResponse {
     model: Option<String>,
     #[serde(default)]
     openrouter_metadata: Option<serde_json::Value>,
+    #[serde(default)]
+    strata_rejected_tool_calls: serde_json::Value,
+    #[serde(default)]
+    strata_unread_tool_markup: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -3929,6 +3933,13 @@ impl LlmProvider for OpenAiProvider {
             .finish_reason
             .as_deref()
             .map(parse_finish_reason)
+            .map(|reason| {
+                super::streaming::strata_tool_finish_reason(
+                    reason,
+                    &oai.strata_rejected_tool_calls,
+                    &oai.strata_unread_tool_markup,
+                )
+            })
             .unwrap_or(FinishReason::ProtocolIncomplete);
 
         let usage = oai
@@ -6282,6 +6293,77 @@ mod tests {
             routing_session_id: None,
             parallel_tool_calls: true,
         }
+    }
+
+    #[tokio::test]
+    async fn strata_tool_rejection_markers_reach_recovery_in_both_chat_modes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for (reason, marker) in [
+                (
+                    "stop",
+                    serde_json::json!({"strata_rejected_tool_calls":[{"name":"list_directry","reason":"undeclared","closest_declared":"list_dir"}]}),
+                ),
+                (
+                    "length",
+                    serde_json::json!({"strata_unread_tool_markup":{"reason":"cut_off","chars":0}}),
+                ),
+                ("stop", serde_json::json!({"strata_rejected_tool_calls":[]})),
+                (
+                    "content_filter",
+                    serde_json::json!({"strata_unread_tool_markup":{"reason":"cut_off","chars":0}}),
+                ),
+            ] {
+                for streaming in [false, true] {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = read_json_request(&mut socket).await.unwrap();
+                    assert_eq!(request["stream"].as_bool().unwrap_or(false), streaming);
+                    let mut frame = marker.clone();
+                    let mut choice = serde_json::json!({"finish_reason":reason});
+                    choice[if streaming { "delta" } else { "message" }] =
+                        serde_json::json!({"role":"assistant","content":"draft"});
+                    frame["choices"] = serde_json::json!([choice]);
+                    let (media, body) = if streaming {
+                        (
+                            "text/event-stream",
+                            format!("data: {frame}\n\ndata: [DONE]\n\n"),
+                        )
+                    } else {
+                        ("application/json", frame.to_string())
+                    };
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {media}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            }
+        });
+        let provider = OpenAiProvider::new(endpoint_config(ProviderType::Strata, &url)).unwrap();
+        let mut request = endpoint_reasoning_request("fixture");
+        request.tools = Some(vec![ToolDefinition {
+            name: "list_dir".into(),
+            description: "List a directory".into(),
+            parameters: serde_json::json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
+        }]);
+        for expected in [
+            FinishReason::MalformedToolCall,
+            FinishReason::MalformedToolCall,
+            FinishReason::Stop,
+            FinishReason::ContentFilter,
+        ] {
+            let response = provider.complete(&request).await.unwrap();
+            assert_eq!(response.finish_reason, expected);
+            assert!(response.tool_calls.unwrap_or_default().is_empty());
+            let mut stream = provider.stream_events(&request).await.unwrap();
+            let mut finish = None;
+            while let Some(event) = stream.next().await {
+                let ProviderStreamEvent::Chunk { chunk } = event else {
+                    panic!("unexpected event {event:?}")
+                };
+                assert!(chunk.tool_call_delta.is_none());
+                finish = chunk.finish_reason.or(finish);
+            }
+            assert_eq!(finish.as_ref(), Some(&expected));
+        }
+        server.await.unwrap();
     }
 
     #[tokio::test]
