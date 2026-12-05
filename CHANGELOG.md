@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.10](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.9...nexa-monorepo-v0.22.10) (2026-12-05)
+
+
+### Features
+
+* **chat:** honor self-hosted limits, repair live tools and rewind workspace steps ([#647](https://github.com/MLGBJDLW/Nexa/issues/647)) ([53e1018](https://github.com/MLGBJDLW/Nexa/commit/53e101857db924a170f77725c96277dcfd69f38b))
+
 ## [0.22.9](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.8...nexa-monorepo-v0.22.9) (2026-12-04)
 
 ### Highlights
