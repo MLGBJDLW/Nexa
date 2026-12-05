@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.11](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.10...nexa-monorepo-v0.22.11) (2026-12-05)
+
+
+### Bug Fixes
+
+* **chat:** update context usage during streamed generation ([#651](https://github.com/MLGBJDLW/Nexa/issues/651)) ([6f47961](https://github.com/MLGBJDLW/Nexa/commit/6f47961592558fe5cdc83e00ac0e93bb009460b1))
+
 ## [0.22.10](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.9...nexa-monorepo-v0.22.10) (2026-12-05)
 
 
