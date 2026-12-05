@@ -18805,9 +18805,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/anthracite-org/magnum-v4-72b",
-        "maxOutputTokens": 4096
+        "maxOutputTokens": 4096,
+        "status": "removed",
+        "recommended": false
       },
       {
         "id": "qwen/qwen-2.5-7b-instruct",
@@ -20016,9 +20018,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/mancer/weaver",
-        "maxOutputTokens": 6000
+        "maxOutputTokens": 6000,
+        "status": "removed",
+        "recommended": false
       },
       {
         "id": "undi95/remm-slerp-l2-13b",
@@ -20055,9 +20059,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/undi95/remm-slerp-l2-13b",
-        "maxOutputTokens": 5529
+        "maxOutputTokens": 5529,
+        "status": "removed",
+        "recommended": false
       },
       {
         "id": "gryphe/mythomax-l2-13b",
@@ -20066,7 +20072,7 @@
           "vision": false,
           "reasoning": null
         },
-        "contextTokens": 8192,
+        "contextTokens": 4096,
         "inputModalities": [
           "text"
         ],
@@ -20080,23 +20086,20 @@
           "logit_bias",
           "logprobs",
           "max_tokens",
-          "min_p",
           "presence_penalty",
           "repetition_penalty",
-          "response_format",
           "seed",
           "stop",
           "structured_outputs",
           "temperature",
-          "top_a",
           "top_k",
           "top_logprobs",
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-24",
-        "documentationRef": "https://openrouter.ai/gryphe/mythomax-l2-13b",
-        "maxOutputTokens": 7372
+        "lastVerifiedAt": "2026-12-05",
+        "documentationRef": "https://openrouter.ai/api/v1/models/gryphe/mythomax-l2-13b/endpoints",
+        "maxOutputTokens": 3686
       },
       {
         "id": "openai/gpt-4-0314",

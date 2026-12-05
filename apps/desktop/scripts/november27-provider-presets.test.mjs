@@ -75,3 +75,19 @@ test('the paid Nemotron Safety retirement preserves the saved route without subs
   assert.equal(free?.deprecationDate, undefined);
   assert.equal(free?.lastVerifiedAt, '2026-11-06');
 });
+
+test('December 5 retirements retain exact OpenRouter IDs without selecting replacements', () => {
+  for (const id of ['anthracite-org/magnum-v4-72b', 'mancer/weaver', 'undi95/remm-slerp-l2-13b']) {
+    const row = chat.models.find(model => model.id === id);
+    assert.equal(row?.status, 'removed', id);
+    assert.equal(row?.lastVerifiedAt, '2026-12-05', id);
+    assert.equal(row?.recommended, false, id);
+    assert.equal(row?.replacementModelId, undefined, id);
+  }
+  const mythomax = chat.models.find(model => model.id === 'gryphe/mythomax-l2-13b');
+  assert.notEqual(mythomax?.status, 'removed');
+  assert.equal(mythomax?.contextTokens, 4096);
+  assert.equal(mythomax?.maxOutputTokens, 3686);
+  assert(mythomax?.supportedParameters.includes('structured_outputs'));
+  assert(!mythomax?.supportedParameters.includes('response_format'));
+});
