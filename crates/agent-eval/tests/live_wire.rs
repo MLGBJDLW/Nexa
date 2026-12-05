@@ -48,10 +48,13 @@ async fn verify_file_task(provider: ProviderType) {
             };
             if request_line.starts_with("GET ") {
                 let body = match request_line.split_whitespace().nth(1) {
-                    Some("/v1/models") => json!({"data":[{"id":"wire-fixture"}]}),
-                    Some("/health") => {
-                        json!({"service":"strata","model":"wire-fixture","family":"qwen4","max_context":32768})
-                    }
+                    Some("/v1/models") => json!({"data":[{"id":"wire-fixture","meta":{"n_ctx_train":131072}}]}),
+                    Some("/health") => json!({"status":"ok"}),
+                    Some("/props") => json!({
+                        "model_alias":"wire-fixture",
+                        "default_generation_settings":{"n_ctx":32768},
+                        "chat_template_caps":{"supports_reasoning_effort":true,"reasoning_effort_levels":["low","high","xhigh"]}
+                    }),
                     other => panic!("unexpected metadata request {other:?}"),
                 }
                 .to_string();
