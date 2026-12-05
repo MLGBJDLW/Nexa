@@ -251,8 +251,12 @@ impl FileChangeScope {
         // Callers supply backend-resolved absolute identities. Preserve case
         // for case-sensitive directories, including those on Windows.
         let admitted = transaction.execute(
-            "INSERT OR IGNORE INTO turn_file_change_events(conversation_id,turn_id,mutation_id,absolute_path,before_hash,after_hash) VALUES (?1,?2,?3,?4,?5,?6)",
-            params![self.owner.conversation_id, self.owner.turn_id, mutation_id, absolute_path, before.hash, after.hash])?;
+            "INSERT OR IGNORE INTO turn_file_change_events(conversation_id,turn_id,mutation_id,absolute_path,before_hash,after_hash,rewind_before)
+             VALUES (?1,?2,?3,?4,?5,?6,CASE WHEN NOT EXISTS(SELECT 1 FROM file_checkpoints WHERE id=?7)
+             AND EXISTS(SELECT 1 FROM turn_file_changes WHERE conversation_id=?1 AND turn_id=?2 AND absolute_path=?4)
+             THEN ?8 END)",
+            params![self.owner.conversation_id, self.owner.turn_id, mutation_id, absolute_path, before.hash, after.hash,
+                record.mutation_id, before.bytes.filter(|bytes| bytes.len() <= MAX_CONTENT_BYTES)])?;
         if admitted == 0 {
             return Ok(());
         }

@@ -1,4 +1,13 @@
 {
+  "rewindUntracked": "这段记录里有命令运行时没有文件快照。可恢复的文件以清单为准。",
+  "rewindTrace": "这个会话保存了步骤记录。新分支会带上原始请求和所选步骤之前已记录的工具结果。",
+  "rewindStep": "回到此步骤之前",
+  "rewindScope": "从此步骤之前的对话创建分支，原对话可随时查看。",
+  "rewindBatch": "这些工具由同一次模型响应发起，将一起回撤。",
+  "rewindFiles": "可回撤的工作区文件（{count}）",
+  "rewindExternal": "文件恢复会修改磁盘上的共享工作区。网页操作、运行中的服务和已发送的消息需要在对应应用中处理。",
+  "rewindConversation": "仅回溯对话",
+  "rewindWorkspace": "回溯对话并恢复文件",
   "followupExplainLabel": "展开解释",
   "followupExplainPrompt": "请进一步解释上面的结果，并给出一个具体例子。",
   "followupNextLabel": "下一步",

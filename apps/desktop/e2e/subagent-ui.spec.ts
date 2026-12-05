@@ -111,6 +111,14 @@ test.beforeEach(async ({ page }) => {
       ],
     };
 
+    if (new URLSearchParams(location.search).has('two-workers')) {
+      const rows = messagesByConversation['conv-subagent-controls'];
+      const assistant = clone(rows[0]);
+      assistant.id = 'assistant-second'; assistant.sortOrder = 2;
+      assistant.toolCalls[0] = { ...assistant.toolCalls[0], id: 'spawn-second', arguments: JSON.stringify({task:'Verify the second result'}) };
+      rows.push(assistant, { ...clone(rows[1]), id:'tool-second',sortOrder:3,toolCallId:'spawn-second',
+        artifacts:{...rows[1].artifacts,id:'agent-second',task:'Verify the second result'} });
+    }
     const callbackMap = new Map<number, (event: unknown) => void>();
     const listeners = new Map<number, { event: string; handlerId: number }>();
     let callbackSeq = 1;
@@ -209,6 +217,8 @@ test.beforeEach(async ({ page }) => {
       if (cmd === 'agent_chat_cmd') args = (args.request as Record<string, unknown>) ?? {};
       switch (cmd) {
         case 'read_subagent_workspace_cmd': {
+          if (args.id === 'agent-second') return { agentId:'agent-second',status:'running',canControl:true,privacyRevision:'initial',
+            legacyRun:{input:{task:'Verify the second result'}},journal:{events:[],cursor:0,hasMore:false,historyTruncated:false} };
           const events = childEvents.filter(event => Number(event.seq) > Number(args.afterSeq ?? 0));
           const result = { agentId: 'agent-controls', status: childStatus, canControl: childStatus === 'running', legacyRun: null, privacyRevision: childPrivacy,
             journal: { events: clone(events), cursor: childEvents.length, hasMore: false, historyTruncated: false, privacyRevision: childPrivacy } };
@@ -747,18 +757,26 @@ test('marks persisted nonterminal lifecycle state unverified without stale contr
   await expect(chatLog.getByTestId('subagent-parent-controls')).toHaveCount(0);
 });
 
-test('Fleet reuses the browser and worker dock slot and preserves the parent draft', async ({ page }) => {
+test('Fleet opens in the chat capsule and returns from a worker without resizing the reading area', async ({ page }) => {
   await page.goto('/chat/conv-subagent-controls');
   const draft = page.getByTestId('chat-input-textarea');
   await draft.fill('Keep this unfinished thought');
+  const reading = page.getByTestId('chat-reading-surface');
+  const width = (await reading.boundingBox())!.width;
   await expect(page.getByTestId('fleet-pill')).toHaveCount(0);
   await publishFleetCandidates(page, 'conv-subagent-controls');
   const fleet = page.getByTestId('fleet-dock');
   await expect(fleet.getByTestId('fleet-candidate')).toHaveCount(2);
-  const firstCard = await fleet.getByTestId('fleet-candidate').first().boundingBox();
-  const secondCard = await fleet.getByTestId('fleet-candidate').nth(1).boundingBox();
-  expect(secondCard!.x).toBeGreaterThan(firstCard!.x);
-  expect(secondCard!.y).toBe(firstCard!.y);
+  await expect(page.getByTestId('chat-capsule-host').getByTestId('fleet-dock')).toBeVisible();
+  expect((await reading.boundingBox())!.width).toBe(width);
+  const [firstCard, secondCard] = await fleet.getByTestId('fleet-candidate').evaluateAll(
+    (cards) => cards.map((card) => {
+      const { x, y } = card.getBoundingClientRect();
+      return { x, y };
+    }),
+  );
+  expect(secondCard.x).toBeGreaterThan(firstCard.x);
+  expect(secondCard.y).toBe(firstCard.y);
   await fleet.getByRole('button', { name: 'Close', exact: true }).click();
   await page.evaluate(() => window.dispatchEvent(new Event('nexa:workspace-changed')));
   await expect(fleet).toHaveCount(0);
@@ -766,7 +784,7 @@ test('Fleet reuses the browser and worker dock slot and preserves the parent dra
   await fleet.getByTestId('task-board-subtask').getByRole('button').click();
   await expect(page.getByTestId('subagent-workspace')).toBeVisible();
   await expect(fleet).toHaveCount(0);
-  await page.getByTestId('fleet-pill').click();
+  await page.getByTestId('subagent-workspace').getByLabel('Close panel', { exact: true }).click();
   await expect(page.getByTestId('subagent-workspace')).toHaveCount(0);
   await fleet.getByRole('button', { name: 'Toggle Browser Workspace' }).click();
   await expect(page.getByTestId('browser-dock')).toBeVisible();
@@ -826,10 +844,8 @@ test('opens the child workspace from the capsule and preserves the parent draft 
   await expect(dock.getByRole('button', { name: 'Stop subtask' })).toBeDisabled();
   await expect(dock.getByTestId('tool-call-card')).toHaveAttribute('data-tool-state', 'done');
   await expectDraft(input, 'Unsent parent draft');
-  await dock.getByRole('separator').focus();
-  await page.keyboard.press('ArrowLeft');
-  await expect(dock.getByRole('separator')).toHaveAttribute('aria-valuenow', '620');
-  await page.screenshot({ path: 'D:/coder/Nexa/target/context-source-release-verification/subagent-workspace.png' });
+  await expect(page.getByTestId('chat-capsule-host').getByTestId('subagent-workspace')).toBeVisible();
+  await expect(dock.getByRole('separator')).toHaveCount(0);
 });
 
 test('child workspace rejects a late read after privacy revocation and stops only its selected worker', async ({ page }) => {
@@ -849,4 +865,25 @@ test('child workspace rejects a late read after privacy revocation and stops onl
   await expect(dock.getByRole('button', { name: 'Stop subtask' })).toBeDisabled();
   expect(await page.evaluate(() => (window as any).__childControls)).toEqual([{ conversationId: 'conv-subagent-controls', agentId: 'agent-controls', action: 'cancel', input: null }]);
   await dock.getByLabel('Close panel', { exact: true }).click();
+});
+
+test('switches between two workers inside the same capsule and restores each draft', async ({page}) => {
+  await page.goto('/chat/conv-subagent-controls?two-workers');
+  const board = page.getByTestId('task-board');
+  await board.getByTestId('task-board-collapsed').click();
+  await board.getByTestId('task-board-subtask').first().getByRole('button').click();
+  const capsule = page.getByTestId('chat-capsule-host').getByTestId('subagent-workspace');
+  const pick = capsule.getByRole('combobox');
+  await expect(pick.locator('option')).toHaveCount(2);
+  await pick.selectOption('agent-controls');
+  const input = capsule.getByLabel('Add an instruction to this subtask');
+  await input.fill('Draft for the first worker');
+  await pick.selectOption('agent-second');
+  await expect(input).toHaveValue('');
+  await input.fill('Draft for the second worker');
+  await pick.selectOption('agent-controls');
+  await expect(input).toHaveValue('Draft for the first worker');
+  await pick.selectOption('agent-second');
+  await expect(input).toHaveValue('Draft for the second worker');
+  expect((await capsule.boundingBox())!.height).toBeLessThan(450);
 });

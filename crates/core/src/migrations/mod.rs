@@ -2940,6 +2940,7 @@ Every answer that uses knowledge base search results.
     ("v178_field_orders", include_str!("v178_field_orders.sql")),
     ("v179_field_answer_resolution", "ALTER TABLE field_answers ADD COLUMN unresolved INTEGER NOT NULL DEFAULT 0;"),
     ("v180_live_record_history", "CREATE INDEX IF NOT EXISTS idx_live_records_recent ON live_records(started_at DESC, id DESC) WHERE started_at<>'';"),
+    ("v181_tool_step_rewind", include_str!("v181_tool_step_rewind.sql")),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.

@@ -51,13 +51,14 @@ function useFleetPresentation(keys: string, narrow: boolean, open: boolean, setO
   }, [keys, narrow, open, setOpen]);
 }
 
-export function ChatFleet({ context, conversationId, liveWorkers, isolated, revision, fallback, children }: {
+export function ChatFleet({ context, conversationId, liveWorkers, streaming, isolated, revision, renderCapsule, children }: {
   context: ChatFleetContext;
   conversationId: string;
-  liveWorkers: number;
+  liveWorkers: string[];
+  streaming: boolean;
   isolated: boolean;
   revision: string;
-  fallback: ReactNode;
+  renderCapsule: (openFleet?: () => void, expanded?: boolean) => ReactNode;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -86,7 +87,7 @@ export function ChatFleet({ context, conversationId, liveWorkers, isolated, revi
     runChats.set(run.conversationId, conversationTitle || run.title);
     workerCounts.set(run.conversationId, (workerCounts.get(run.conversationId) ?? 0) + subtaskRunning);
   }
-  workerCounts.set(conversationId, Math.max(liveWorkers, workerCounts.get(conversationId) ?? 0));
+  workerCounts.set(conversationId, Math.max(liveWorkers.length, workerCounts.get(conversationId) ?? 0));
   const runningCount = runChats.size + [...workerCounts.values()].reduce((sum, count) => sum + count, 0);
   const waitingChats = new Set(activeRuns.value?.waiting.map(item => item.run.conversationId));
   const inProject = (id: string) => id === conversationId || projectChats.has(id) || runChats.has(id) || waitingChats.has(id);
@@ -94,21 +95,26 @@ export function ChatFleet({ context, conversationId, liveWorkers, isolated, revi
   const attention = useAttentionInbox().filter(item => inProject(item.conversationId));
   const narrow = useNarrowDock();
   const events = JSON.stringify([
+    ...(streaming ? liveWorkers.map(id => [`worker:${conversationId}:${id}`, 0]) : []),
     ...candidates.filter(candidate => candidate.status === 'ready').map(candidate => ['candidate:' + candidateKey(candidate), 0]),
     ...attention.map(item => [item.conversationId + ':' + item.id, 3000]),
   ]);
-  useFleetPresentation(events, narrow || !!context.otherDockOpen, open, setOpen);
-  const visible = runningCount >= 2 || isolated || leases.length > 0 || candidates.length > 0 || attention.length > 0;
-  if (!visible && !open) return fallback;
-  const close = () => setOpen(false);
-  const pill = <button type="button" data-testid="fleet-pill" aria-controls="chat-fleet" aria-expanded={open}
-    onClick={() => setOpen(!open)} className="absolute right-3 top-14 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-full border border-accent/30 bg-surface-1 px-3 py-2 text-xs font-semibold shadow-sm hover:bg-surface-2">
+  const manual = useRef(true);
+  const present = useCallback((value: boolean) => { manual.current = false; setOpen(value); }, [setOpen]);
+  useFleetPresentation(events, narrow || !!context.otherDockOpen, open, present);
+  const visible = liveWorkers.length > 0 || runningCount >= 2 || isolated || leases.length > 0 || candidates.length > 0 || attention.length > 0;
+  if (!visible && !open) return renderCapsule();
+  const close = () => { manual.current = true; setOpen(false); };
+  const toggle = () => { manual.current = true; setOpen(!open); };
+  const pill = renderCapsule(toggle, open) ?? <button type="button" data-testid="fleet-pill" aria-controls="chat-fleet" aria-expanded={open}
+    onClick={toggle} className="absolute right-3 top-14 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-full border border-accent/30 bg-surface-1 px-3 py-2 text-xs font-semibold shadow-sm hover:bg-surface-2">
     <Layers3 size={15} className="text-accent"/>{t('taskCenter.fleet')}
     {runningCount > 0 && <span className="text-text-secondary">{t('taskCenter.running')} {runningCount}</span>}
     {candidates.length + attention.length > 0 && <span className="rounded-full bg-accent/10 px-1.5 text-accent">{candidates.length + attention.length}</span>}
   </button>;
   if (!open || !host) return pill;
   const content = <div id="chat-fleet" data-testid="fleet-content" className="min-w-0 space-y-5 p-4">
+    {children}
     <nav className="flex flex-wrap gap-2 text-xs text-accent">
       <Link className="inline-flex min-h-8 items-center gap-1" to="/tasks?view=fleet"><ArrowUpRight size={14}/>{t('taskCenter.fullBoard')}</Link>
       <button className="inline-flex min-h-8 items-center gap-1" onClick={context.onBrowser}><Globe size={14}/>{t('shortcuts.toggleBrowser')}</button>
@@ -131,7 +137,6 @@ export function ChatFleet({ context, conversationId, liveWorkers, isolated, revi
         ? <button key={lease.conversationId} className="block break-all text-xs text-accent" onClick={() => { runAppCommand('chat.worktree'); }}>{lease.title || t('chat.worktreeTitle')} · {lease.branch}</button>
         : <Link key={lease.conversationId} className="block break-all text-xs text-accent" onClick={close} to={'/chat/' + encodeURIComponent(lease.conversationId)}>{lease.title} · {lease.branch}</Link>)}
     </FleetLane>}
-    {children}
   </div>;
-  return <>{pill}<ChatWorkspaceDock focusOnOpen={false} host={host} title={t('taskCenter.fleet')} onClose={close}>{content}</ChatWorkspaceDock></>;
+  return <>{pill}<ChatWorkspaceDock focusOnOpen={manual.current} host={host} title={t('taskCenter.fleet')} onClose={close}>{content}</ChatWorkspaceDock></>;
 }

@@ -90,7 +90,15 @@ impl Database {
         &self,
         conversation_id: &str,
     ) -> Result<Option<Workspace>, CoreError> {
-        if let Some(workspace) = self.chat_worktree_workspace(conversation_id)? {
+        let _guard = crate::chat_worktrees::activity(self, conversation_id)?;
+        self.workspace_under_lease(conversation_id)
+    }
+
+    pub(crate) fn workspace_under_lease(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<Workspace>, CoreError> {
+        if let Some(workspace) = self.checked_worktree_workspace(conversation_id)? {
             return Ok(Some(workspace));
         }
         let conversation = self.get_conversation(conversation_id)?;

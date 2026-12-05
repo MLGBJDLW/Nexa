@@ -5,6 +5,7 @@ import { useStreamSelector } from '../../lib/useStreamSelector';
 import { streamStore } from '../../lib/streamStore';
 import { diffPathAliasKeys, extractDiffStatsArtifact, extractFileDiffArtifacts } from './FileDiffPreview';
 import { TimelineToolCallCard, ToolCallCard } from './ToolCallCard';
+import { RewindableTool } from './ToolStepRewind';
 
 export interface FileToolGroup {
   path: string;
@@ -82,8 +83,7 @@ export const FileChangeTrace = memo(function FileChangeTrace({ group, conversati
   const stats = calls.map(call => extractDiffStatsArtifact(call.artifacts));
   const additions = stats.reduce((total, item) => total + (item?.additions ?? 0), 0);
   const deletions = stats.reduce((total, item) => total + (item?.deletions ?? 0), 0);
-  return <div className="min-w-0 max-w-full" data-testid="file-change-trace" data-file-path={group.path}>
-    <ToolCallCard
+  const card = <ToolCallCard
       {...representative}
       toolName={accumulated ? 'edit_file' : representative.toolName}
       status={failed && !pending ? 'error' : representative.status}
@@ -97,6 +97,8 @@ export const FileChangeTrace = memo(function FileChangeTrace({ group, conversati
       detailContent={accumulated ? calls.map((call, index) => (
         <TimelineToolCallCard key={`${index}:${call.callId}`} conversationId={conversationId} toolCall={call} parentRunActive={parentRunActive} trace />
       )) : undefined}
-    />
+    />;
+  return <div className="min-w-0 max-w-full" data-testid="file-change-trace" data-file-path={group.path}>
+    {accumulated ? card : <RewindableTool callId={representative.callId}>{card}</RewindableTool>}
   </div>;
 });

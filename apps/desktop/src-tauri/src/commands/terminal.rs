@@ -39,7 +39,7 @@ pub struct TerminalState {
 }
 
 struct TerminalSession {
-    _workspace_lease: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+    _workspace_lease: Option<nexa_core::chat_worktrees::WorkspaceActivity>,
     workspace_owner: Option<String>,
     wsl: Option<Arc<nexa_core::shell_environment::wsl_process::WslProcessLease>>,
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
@@ -202,7 +202,7 @@ struct TerminalProcess {
     shell_kind: String,
     bootstrap: Option<String>,
     conversation_id: Option<String>,
-    workspace_lease: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+    workspace_lease: Option<nexa_core::chat_worktrees::WorkspaceActivity>,
     wsl: Option<Arc<nexa_core::shell_environment::wsl_process::WslProcessLease>>,
 }
 

@@ -261,7 +261,11 @@ export function PlanProgressPanel({
   git,
   conversationId,
   onOpenSubagent,
+  openFleet,
+  fleetExpanded,
 }: {
+  openFleet?: () => void;
+  fleetExpanded?: boolean;
   schedules?: readonly WorkflowAutomation[];
   onSchedulesRefresh?: () => void;
   plan?: PlanArtifact | null;
@@ -272,7 +276,8 @@ export function PlanProgressPanel({
   onOpenSubagent?: (subtask: SubtaskRunArtifact) => void;
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const [localOpen, setOpen] = useState(false);
+  const open = !openFleet && localOpen;
   const panelRef = useRef<HTMLDivElement>(null);
   const dragStateRef = useRef<PlanDragState | null>(null);
   const snapAnimationRef = useRef<Animation | null>(null);
@@ -283,12 +288,13 @@ export function PlanProgressPanel({
   const current = plan ? getCurrentPlanStep(plan) : null;
   const percent = counts.total > 0 ? Math.round((counts.completed / counts.total) * 100) : 0;
   const subtaskCounts = getSubtaskCounts(subtasks);
-  const panelLabel = goal
+  const activeWorker = subtasks.find(task => task.runtimeState === 'live' && ['running', 'queued', 'cancelling'].includes(task.status));
+  const panelLabel = activeWorker ? t('chat.subtasksLabel') : goal
     ? t('chat.goalStatusTitle')
     : plan
       ? t('chat.planLabel')
       : subtasks.length ? t('chat.subtasksLabel') : schedules.length ? t('chat.scheduledTasks') : 'Git';
-  const panelTitle = compactTaskLabel(goal?.objective
+  const panelTitle = compactTaskLabel(activeWorker?.label ?? goal?.objective
     ?? current?.title
     ?? plan?.title
     ?? (subtasks.length ? t('chat.subtasksDefaultSummary') : schedules[0]?.name ?? git?.repos[0]?.branch ?? 'Git'));
@@ -430,8 +436,9 @@ export function PlanProgressPanel({
 
   const toggleOpen = useCallback(() => {
     if (suppressClickRef.current) return;
+    if (openFleet) { openFleet(); return; }
     setOpen((value) => !value);
-  }, []);
+  }, [openFleet]);
 
   useEffect(() => () => {
     const dragState = dragStateRef.current;
@@ -451,9 +458,10 @@ export function PlanProgressPanel({
     >
       <button
         type="button"
-        data-testid="task-board-collapsed"
+        data-testid={openFleet ? 'fleet-pill' : 'task-board-collapsed'}
         className="chat-plan-capsule-collapsed ml-auto flex max-w-full touch-none select-none items-center gap-1.5 rounded-full border border-border/70 bg-surface-1 px-3 py-2 text-left shadow-lg shadow-black/10 cursor-grab hover:bg-surface-2 active:cursor-grabbing"
-        aria-expanded={open}
+        aria-expanded={openFleet ? fleetExpanded : open}
+        aria-controls={openFleet ? 'chat-fleet' : undefined}
         aria-hidden={open}
         tabIndex={open ? -1 : 0}
         onPointerDown={handlePointerDown}
@@ -543,23 +551,6 @@ export function PlanProgressPanel({
           <ChevronDown className="h-3.5 w-3.5 shrink-0 rotate-180 text-text-tertiary transition-transform" />
         </button>
 
-        {open && schedules.length > 0 && <ConversationSchedules tasks={schedules} onRefresh={onSchedulesRefresh} />}
-        {open && conversationId && git && <GitWorkspaceDetails conversationId={conversationId} {...git} onRefresh={git.refresh} />}
-        {plan && (
-          <>
-            <div className="mx-1 mt-1 h-1 rounded-full bg-surface-0">
-              <div
-                className="h-full rounded-full bg-accent transition-[width] duration-300"
-                style={{ width: `${percent}%` }}
-              />
-            </div>
-            <ol className="mt-2 max-h-40 space-y-1 overflow-y-auto px-1 pr-1.5">
-              {plan.steps.map((step, index) => (
-                <PlanProgressStepRow key={step.id || `${step.title}-${index}`} step={step} />
-              ))}
-            </ol>
-          </>
-        )}
         {subtasks.length > 0 && (
           <section
             data-testid="plan-subagent-status"
@@ -585,6 +576,23 @@ export function PlanProgressPanel({
               ))}
             </ul>
           </section>
+        )}
+        {open && schedules.length > 0 && <ConversationSchedules tasks={schedules} onRefresh={onSchedulesRefresh} />}
+        {open && conversationId && git && <GitWorkspaceDetails conversationId={conversationId} {...git} onRefresh={git.refresh} />}
+        {plan && (
+          <>
+            <div className="mx-1 mt-1 h-1 rounded-full bg-surface-0">
+              <div
+                className="h-full rounded-full bg-accent transition-[width] duration-300"
+                style={{ width: `${percent}%` }}
+              />
+            </div>
+            <ol className="mt-2 max-h-40 space-y-1 overflow-y-auto px-1 pr-1.5">
+              {plan.steps.map((step, index) => (
+                <PlanProgressStepRow key={step.id || `${step.title}-${index}`} step={step} />
+              ))}
+            </ol>
+          </>
         )}
       </div>
     </div>

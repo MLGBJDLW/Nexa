@@ -1,4 +1,13 @@
 {
+  "rewindUntracked": "A command in this range ran without a file snapshot. Only the listed files can be restored.",
+  "rewindTrace": "This session saved a step trace. The new chat includes the original request and the results recorded before this step.",
+  "rewindStep": "Rewind before this step",
+  "rewindScope": "Continue in a new chat from just before this step. You can revisit the original chat.",
+  "rewindBatch": "These tools were requested together and share a rewind point.",
+  "rewindFiles": "Tracked workspace files ({count})",
+  "rewindExternal": "Restoring files changes the shared workspace on disk. Website actions, running services and sent messages are managed in their respective apps.",
+  "rewindConversation": "Rewind chat only",
+  "rewindWorkspace": "Rewind chat and files",
   "followupExplainLabel": "Explain further",
   "followupExplainPrompt": "Explain the result in more detail, with a concrete example.",
   "followupNextLabel": "Next steps",

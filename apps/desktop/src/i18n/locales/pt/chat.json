@@ -1,4 +1,13 @@
 {
+  "rewindUntracked": "Um comando foi executado sem uma cópia dos arquivos. Apenas os arquivos listados podem ser restaurados.",
+  "rewindTrace": "Esta sessão salvou um registro das etapas. A nova conversa contém a solicitação original e os resultados anteriores a esta etapa.",
+  "rewindStep": "Voltar ao ponto anterior a esta etapa",
+  "rewindScope": "Continue em uma nova conversa a partir do ponto anterior a esta etapa. A conversa original continua acessível.",
+  "rewindBatch": "Essas ferramentas foram solicitadas juntas e compartilham o mesmo ponto de retorno.",
+  "rewindFiles": "Arquivos registrados do espaço de trabalho ({count})",
+  "rewindExternal": "A restauração altera o espaço de trabalho compartilhado no disco. Ações na web, serviços em execução e mensagens enviadas são gerenciados nos respectivos aplicativos.",
+  "rewindConversation": "Voltar apenas a conversa",
+  "rewindWorkspace": "Voltar a conversa e os arquivos",
   "followupExplainLabel": "Explicar melhor",
   "followupExplainPrompt": "Explique o resultado com mais detalhes e um exemplo concreto.",
   "followupNextLabel": "Próximos passos",

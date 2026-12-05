@@ -307,6 +307,43 @@ test('renders persisted turn traces from conversation_turns data', async ({ page
   await expect(page.getByText('The retry guard was bypassed because the timeout branch did not return early.')).toBeVisible();
 });
 
+test('a saved tool step previews its workspace, protects conflicts and opens the selected chat branch', async ({ page }) => {
+  await page.goto('/chat/conv-turn-trace');
+  await page.evaluate(() => {
+    const app = (window as any).__TAURI_INTERNALS__;
+    const original = app.invoke;
+    const state = { applied: [] as any[], conflict: true, branch: null as any };
+    Object.assign(window, { rewindFixture: state });
+    app.invoke = async (cmd: string, args: any = {}) => {
+      if (cmd === 'preview_tool_step_cmd') return {revision: 'rev', recordedTrace: false, tools: ['search_knowledge_base','read_file'],
+        files: ['notes.txt'], issues: state.conflict ? ['notes.txt changed after this step'] : []};
+      if (cmd === 'rewind_tool_step_cmd') {
+        state.applied.push(args);
+        const [source] = await original('get_conversation_cmd', {id:'conv-turn-trace'});
+        return state.branch = {...source, id:args.branchId, title:'Rewound chat'};
+      }
+      if (state.branch && cmd === 'get_conversation_cmd' && args.id === state.branch.id) return [state.branch, []];
+      return original(cmd,args);
+    };
+  });
+  await page.getByRole('button',{name:/Thinking completed/}).first().click();
+  const button = page.getByTestId('rewind-tool-step').last();
+  await button.click();
+  let dialog = page.getByRole('dialog',{name:'Rewind before this step'});
+  await expect(dialog.getByRole('button',{name:'Rewind chat and files'})).toBeDisabled();
+  await expect(dialog.getByText('notes.txt changed after this step')).toBeVisible();
+  await dialog.getByRole('button',{name:'Cancel'}).click();
+  await page.evaluate(() => { (window as any).rewindFixture.conflict = false; });
+  await button.click();
+  dialog = page.getByRole('dialog',{name:'Rewind before this step'});
+  await expect(dialog.getByText('notes.txt',{exact:true})).toBeVisible();
+  await dialog.getByRole('button',{name:'Rewind chat and files'}).click();
+  await expect(page).not.toHaveURL(/conv-turn-trace/);
+  const calls = await page.evaluate(() => (window as any).rewindFixture.applied);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject({step:{conversationId:'conv-turn-trace',callId:'tool-turn-1'},revision:'rev',restoreFiles:true});
+});
+
 test('quarantines a legacy reasoning-only reply after persistence reload', async ({ page }) => {
   await page.goto('/chat/conv-turn-trace');
 

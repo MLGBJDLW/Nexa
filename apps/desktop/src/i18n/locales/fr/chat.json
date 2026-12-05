@@ -1,4 +1,13 @@
 {
+  "rewindUntracked": "Une commande a été exécutée sans instantané. Seuls les fichiers indiqués peuvent être restaurés.",
+  "rewindTrace": "Cette session contient une trace des étapes. La nouvelle discussion reprend la demande initiale et les résultats enregistrés avant cette étape.",
+  "rewindStep": "Revenir avant cette étape",
+  "rewindScope": "Reprenez dans une nouvelle discussion juste avant cette étape. La discussion d’origine reste accessible.",
+  "rewindBatch": "Ces outils ont été demandés ensemble et partagent le même point de retour.",
+  "rewindFiles": "Fichiers suivis de l’espace de travail ({count})",
+  "rewindExternal": "La restauration modifie les fichiers partagés sur le disque. Les actions web, services actifs et messages envoyés se gèrent dans leurs applications.",
+  "rewindConversation": "Revenir dans la discussion seule",
+  "rewindWorkspace": "Revenir et restaurer les fichiers",
   "followupExplainLabel": "Approfondir",
   "followupExplainPrompt": "Expliquez ce résultat plus en détail, avec un exemple concret.",
   "followupNextLabel": "Prochaines étapes",

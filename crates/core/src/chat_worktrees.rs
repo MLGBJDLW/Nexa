@@ -38,19 +38,45 @@ fn activity_lock(db: &Database, conversation: &str) -> Arc<RwLock<()>> {
     locks.insert(key, Arc::downgrade(&lock));
     lock
 }
+pub struct WorkspaceLease<G> {
+    _chat: G,
+    _checkout_owner: Option<G>,
+}
+pub type WorkspaceActivity = WorkspaceLease<OwnedRwLockReadGuard<()>>;
+
+fn lease<G>(
+    db: &Database,
+    chat: &str,
+    acquire: impl Fn(Arc<RwLock<()>>) -> Result<G, CoreError>,
+) -> Result<WorkspaceLease<G>, CoreError> {
+    // Hold the chat while resolving ownership: creating a private checkout
+    // on a rewind branch changes which owner's lease it needs.
+    let local = acquire(activity_lock(db, chat))?;
+    let source = db
+        .rewind_worktree_binding(chat)?
+        .map(|(owner, _)| acquire(activity_lock(db, &owner)))
+        .transpose()?;
+    Ok(WorkspaceLease {
+        _chat: local,
+        _checkout_owner: source,
+    })
+}
 /// Hold from before workspace resolution through the last owned write/process.
-pub fn activity(db: &Database, conversation: &str) -> Result<OwnedRwLockReadGuard<()>, CoreError> {
-    activity_lock(db, conversation)
-        .try_read_owned()
-        .map_err(|_| invalid("This chat's worktree is changing; wait for the operation to finish"))
+pub fn activity(db: &Database, conversation: &str) -> Result<WorkspaceActivity, CoreError> {
+    lease(db, conversation, |lock| {
+        lock.try_read_owned().map_err(|_| {
+            invalid("This chat's worktree is changing; wait for the operation to finish")
+        })
+    })
 }
 pub(crate) fn exclusive(
     db: &Database,
     conversation: &str,
-) -> Result<OwnedRwLockWriteGuard<()>, CoreError> {
-    activity_lock(db, conversation)
-        .try_write_owned()
+) -> Result<WorkspaceLease<OwnedRwLockWriteGuard<()>>, CoreError> {
+    lease(db, conversation, |lock| {
+        lock.try_write_owned()
         .map_err(|_| invalid("Stop the chat and its managed processes, and close its terminals before changing its worktree"))
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +107,33 @@ pub struct ProjectWorktreeBinding {
 }
 
 impl Database {
+    /// A rewind uses the same checkout until the new chat creates one of its own.
+    fn rewind_worktree_binding(&self, chat: &str) -> Result<Option<(String, String)>, CoreError> {
+        Ok(self.conn().query_row(
+            "SELECT worktree_owner,worktree_id FROM tool_step_branches WHERE branch_id=?1
+             AND worktree_owner IS NOT NULL AND NOT EXISTS(SELECT 1 FROM chat_worktrees WHERE conversation_id=?1)",
+            [chat], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+    }
+
+    pub(crate) fn effective_chat_worktree(
+        &self,
+        chat: &str,
+    ) -> Result<Option<ChatWorktree>, CoreError> {
+        let Some((owner, expected)) = self.rewind_worktree_binding(chat)? else {
+            return self.chat_worktree(chat);
+        };
+        let project = self.get_conversation(chat)?.project_id;
+        self.chat_worktree(&owner)?
+            .filter(|record| {
+                record.id == expected
+                    && project.as_ref() == Some(&record.project_id)
+                    && self
+                        .get_conversation(&owner)
+                        .is_ok_and(|source| source.project_id == project)
+            })
+            .map(Some)
+            .ok_or_else(|| invalid("The original checkout for this rewind is no longer available."))
+    }
     pub fn project_worktree_bindings(
         &self,
         project: &str,
@@ -137,7 +190,13 @@ impl Database {
         conversation: &str,
     ) -> Result<Option<Workspace>, CoreError> {
         let _guard = activity(self, conversation)?;
-        let Some(record) = self.chat_worktree(conversation)? else {
+        self.checked_worktree_workspace(conversation)
+    }
+    pub(crate) fn checked_worktree_workspace(
+        &self,
+        conversation: &str,
+    ) -> Result<Option<Workspace>, CoreError> {
+        let Some(record) = self.effective_chat_worktree(conversation)? else {
             return Ok(None);
         };
         if record.status != "ready" {

@@ -213,7 +213,7 @@ struct ManagedService {
     stderr_task: Option<tokio::task::JoinHandle<()>>,
     loopback_permit_issuer: ManagedLoopbackPermitIssuer,
     // Last field: owned process/tree teardown precedes releasing workspace ownership.
-    _workspace_activity: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+    _workspace_activity: Option<crate::chat_worktrees::WorkspaceActivity>,
 }
 
 fn new_process_activity_id() -> String {
@@ -939,7 +939,7 @@ struct ManagedServiceRequest<'a> {
     auto_promoted: bool,
     activity_runtime: ActivityRuntime,
     conversation_id: Option<&'a str>,
-    workspace_activity: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+    workspace_activity: Option<crate::chat_worktrees::WorkspaceActivity>,
 }
 
 async fn start_managed_service(request: ManagedServiceRequest<'_>) -> ToolResult {

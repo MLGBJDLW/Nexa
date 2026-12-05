@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Bot, Loader2, RefreshCw, Send, Square, X } from 'lucide-react';
+import { ArrowLeft, Bot, Loader2, RefreshCw, Send, Square } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { compactTaskLabel, type SubtaskRunArtifact } from '../../lib/taskArtifacts';
 import { subagentRecord, SubagentJournalProjection, type SubagentWorkspacePage } from '../../lib/subagentWorkspace';
@@ -9,8 +9,9 @@ import { subagentRouteIdentity } from '../../lib/subagentArtifacts';
 import { StreamingMarkdown } from './StreamingMarkdown';
 import { ToolCallCard } from './ToolCallCard';
 
-export function SubagentDock({ conversationId, subtask, onClose, onStatus, drafts }: {
+export function SubagentDock({ conversationId, subtask, onClose, onStatus, drafts, workers, onSelect }: {
   conversationId: string; subtask: SubtaskRunArtifact; onClose: () => void; onStatus: (id: string, status: string) => void; drafts: Map<string, string>;
+  workers: SubtaskRunArtifact[]; onSelect?: (task: SubtaskRunArtifact) => void;
 }) {
   const { t } = useTranslation();
   const id = subtask.rowId || subtask.lifecycleId || subtask.id;
@@ -22,7 +23,6 @@ export function SubagentDock({ conversationId, subtask, onClose, onStatus, draft
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
-  const [width, setWidth] = useState(600);
   const [visibleCount, setVisibleCount] = useState(100);
   const [truncated, setTruncated] = useState(false);
   const [, render] = useState(0);
@@ -94,15 +94,6 @@ export function SubagentDock({ conversationId, subtask, onClose, onStatus, draft
     } catch (cause) { if (serial === generation.current) setError(String(cause)); }
     finally { setBusy(false); }
   }
-  function resize(event: PointerEvent<HTMLDivElement>) {
-    event.preventDefault();
-    const start = event.clientX; const original = width;
-    const target = event.currentTarget;
-    target.setPointerCapture(event.pointerId);
-    const move = (next: globalThis.PointerEvent) => setWidth(Math.max(380, Math.min(900, original + start - next.clientX)));
-    const stop = () => { target.removeEventListener('pointermove', move); target.removeEventListener('lostpointercapture', stop); };
-    target.addEventListener('pointermove', move); target.addEventListener('lostpointercapture', stop);
-  }
   const status = page?.status ?? subtask.status;
   const statusLabel = ({ completed: t('chat.taskRunCompleted'), running: t('chat.taskRunRunning'), queued: t('chat.taskRunQueued'),
     failed: t('chat.taskRunFailed'), cancelled: t('chat.taskRunCancelled'), cancelling: t('chat.subagentStopping'),
@@ -115,12 +106,10 @@ export function SubagentDock({ conversationId, subtask, onClose, onStatus, draft
   const identity = projection.identity ?? subagentRouteIdentity(legacyOutput) ?? subagentRouteIdentity(legacyInput);
   const routeLabel = identity ? `${identity.provider} · ${identity.model}` : '';
   return (
-    <aside data-testid="subagent-workspace" aria-label={t('chat.subagentWorkspace')} className="relative z-30 flex h-full shrink-0 flex-col border-l border-border bg-surface-1 text-text-primary max-lg:absolute max-lg:inset-0 max-lg:!w-full" style={{ width, maxWidth: '100%' }}
+    <section data-testid="subagent-workspace" aria-label={t('chat.subagentWorkspace')} className="flex max-h-[min(36rem,65dvh)] min-h-0 w-full flex-col bg-surface-1 text-text-primary"
       onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
-      <div role="separator" tabIndex={0} aria-orientation="vertical" aria-label={t('chat.subagentResize')} aria-valuenow={width} aria-valuemin={380} aria-valuemax={900}
-        onPointerDown={resize} onKeyDown={event => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); setWidth(value => Math.max(380, Math.min(900, value + (event.key === 'ArrowLeft' ? 20 : -20)))); } }}
-        className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize hover:bg-accent/20 focus:bg-accent/20 max-lg:hidden" />
       <header className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-3">
+        <button ref={closeRef} type="button" className="rounded p-2 hover:bg-surface-3" aria-label={t('chat.subagentClose')} title={t('chat.subagentCloseHint')} onClick={onClose}><ArrowLeft size={16} /></button>
         <Bot className="h-5 w-5 shrink-0 text-accent" />
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold">{compactTaskLabel(task) || t('chat.subagentWorkspace')}</h2>
@@ -129,9 +118,13 @@ export function SubagentDock({ conversationId, subtask, onClose, onStatus, draft
           {projection.pendingParentVerification.length > 0 && <p className="mt-1 text-[11px] text-text-tertiary">{t('chat.subagentParentVerification')}</p>}
         </div>
         <button type="button" className="rounded p-2 hover:bg-surface-3" aria-label={t('chat.subagentRefresh')} onClick={() => setRevision(value => value + 1)}><RefreshCw size={16} /></button>
-        <button ref={closeRef} type="button" className="rounded p-2 hover:bg-surface-3" aria-label={t('chat.subagentClose')} title={t('chat.subagentCloseHint')} onClick={onClose}><X size={18} /></button>
       </header>
-      <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-sm" onScroll={event => { const el = event.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
+      {workers.length > 1 && onSelect && <select aria-label={t('chat.subtasksLabel')} value={id}
+        className="mx-3 mt-2 shrink-0 rounded-md border border-border bg-surface-2 px-2 py-1 text-xs"
+        onChange={event => { const next = workers.find(task => (task.rowId || task.lifecycleId || task.id) === event.target.value); if (next) onSelect(next); }}>
+        {workers.map(task => { const key = task.rowId || task.lifecycleId || task.id; return <option key={key} value={key}>{compactTaskLabel(task.label) || key}</option>; })}
+      </select>}
+      <div ref={scrollRef} className="min-h-0 flex-auto space-y-4 overflow-y-auto p-4 text-sm" onScroll={event => { const el = event.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
         <details open className="rounded-lg border border-border bg-surface-2 p-3"><summary className="cursor-pointer text-xs font-medium text-text-secondary">{t('chat.subagentTask')}</summary><p className="mt-2 whitespace-pre-wrap break-words">{task}</p></details>
         {(truncated || (page && !page.journal)) && <p className="text-xs text-warning">{t('chat.subagentHistoryPartial')}</p>}
         {loading && <div className="flex justify-center p-6"><Loader2 className="h-5 w-5 animate-spin" aria-label={t('chat.subagentLoading')} /></div>}
@@ -158,6 +151,6 @@ export function SubagentDock({ conversationId, subtask, onClose, onStatus, draft
           <button type="submit" disabled={!page?.canControl || busy || !draft.trim()} className="flex items-center gap-1 rounded bg-accent px-3 py-1.5 text-xs text-white disabled:opacity-40"><Send size={12} />{t('chat.subagentSend')}</button>
         </div>
       </form>
-    </aside>
+    </section>
   );
 }

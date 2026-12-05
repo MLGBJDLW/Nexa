@@ -31,6 +31,9 @@ import type { TimelineEntry } from '../../lib/conversationTimeline';
 import { observeScrollFollow } from '../../lib/scrollFollow';
 import { hasInlineChatPreview } from '../../lib/markdownCodeProtection';
 import { TurnFileChanges } from '../../components/chat/TurnFileChanges';
+import { ToolStepScope, ToolStepRewind } from '../../components/chat/ToolStepRewind';
+import type { ToolStep } from '../../lib/api';
+import type { Conversation } from '../../types/conversation';
 import { hasTimeGap } from "../../lib/relativeTime";
 import {
   buildCitationMap,
@@ -96,6 +99,7 @@ import type {
 } from "../../types/conversation";
 
 interface ChatMessagesProps {
+  onRewindBranch?: (conversation: Conversation) => void;
   conversationId?: string | null;
   messages: ConversationMessage[];
   turns: ConversationTurn[];
@@ -704,6 +708,8 @@ function collectQuestionResponses(
 }
 
 export function ChatMessages(props: ChatMessagesProps) {
+  const [rewindStep, setRewindStep] = useState<ToolStep | null>(null);
+  useEffect(() => setRewindStep(null), [props.conversationId]);
   const {
     conversationId,
     turns,
@@ -782,6 +788,11 @@ export function ChatMessages(props: ChatMessagesProps) {
     () => new Map(turns.map((turn) => [turn.userMessageId, turn])),
     [turns],
   );
+  const turnByAssistantMessageId = useMemo(
+    () => new Map(turns.map(turn => [turn.assistantMessageId, turn.id])),
+    [turns],
+  );
+  const rewindConversationId = props.onRewindBranch && !isCompacting ? conversationId : null;
   const turnNavigationItems = useMemo<TurnNavigationItem[]>(
     () => messages
       .filter((message) => message.role === 'user' && !isSteeringMessage(message))
@@ -2242,6 +2253,9 @@ export function ChatMessages(props: ChatMessagesProps) {
         {rowVirtualizer.getVirtualItems().map((virtualRow) => {
           const idx = renderableMessageIndexes[virtualRow.index];
           const msg = messages[idx];
+          const trace = messageTraceGroups.get(idx);
+          const rewindTurn = turnByUserMessageId.get(msg.id)?.id ?? turnByAssistantMessageId.get(msg.id)
+            ?? (trace?.type === 'anchor' ? turnByUserMessageId.get(trace.rootMessageId)?.id : undefined);
           const content = (() => {
           if (msg.role === "system") {
             return isCompactionSummaryMessage(msg)
@@ -2500,7 +2514,9 @@ export function ChatMessages(props: ChatMessagesProps) {
                 width: '100%',
               }}
             >
-              {content}
+              <ToolStepScope conversationId={rewindConversationId} turnId={rewindTurn} onSelect={setRewindStep}>
+                {content}
+              </ToolStepScope>
             </div>
           );
         })}
@@ -2508,6 +2524,7 @@ export function ChatMessages(props: ChatMessagesProps) {
       </div>
 
       {/* ── Interleaved per-round rendering ─────────────────────────── */}
+      <ToolStepScope conversationId={rewindConversationId} turnId={taskRun?.turnId} onSelect={setRewindStep}>
       {shouldRenderLiveTraceTimeline && collapsedLiveTrace && (
         <>
           {renderTimelineTraceNode(
@@ -2599,6 +2616,7 @@ export function ChatMessages(props: ChatMessagesProps) {
           </div>
         </motion.div>
       )}
+      </ToolStepScope>
 
       {shouldShowStreamingText &&
         streamText.trim().length > 0 &&
@@ -2742,6 +2760,8 @@ export function ChatMessages(props: ChatMessagesProps) {
     {props.conversationId && dockedFileChanges && <div className="relative z-30 flex shrink-0 justify-center px-4 pb-2 pt-1" data-testid="file-changes-dock">
       <TurnFileChanges key={`${props.conversationId}:${dockedFileChanges.turnId}`} conversationId={props.conversationId} summary={dockedFileChanges} docked />
     </div>}
+    {rewindStep?.conversationId === props.conversationId && rewindStep && props.onRewindBranch &&
+      <ToolStepRewind key={JSON.stringify(rewindStep)} step={rewindStep} onClose={() => setRewindStep(null)} onBranch={props.onRewindBranch}/>}
     </>
   );
 }

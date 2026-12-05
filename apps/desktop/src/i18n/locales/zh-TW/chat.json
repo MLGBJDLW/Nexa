@@ -1,4 +1,13 @@
 {
+  "rewindUntracked": "此範圍內有指令執行時沒有檔案快照。可還原的檔案以清單為準。",
+  "rewindTrace": "此對話保存了步驟記錄。新分支會帶入原始請求及所選步驟之前記錄的工具結果。",
+  "rewindStep": "回到此步驟之前",
+  "rewindScope": "從此步驟之前的對話建立分支，隨時可查看原對話。",
+  "rewindBatch": "這些工具由同一次模型回應發起，會一起回溯。",
+  "rewindFiles": "可回溯的工作區檔案（{count}）",
+  "rewindExternal": "還原檔案會修改磁碟上的共用工作區。網頁操作、執行中的服務及已傳送的訊息須至對應應用程式處理。",
+  "rewindConversation": "僅回溯對話",
+  "rewindWorkspace": "回溯對話並還原檔案",
   "followupExplainLabel": "展開說明",
   "followupExplainPrompt": "請進一步說明上面的結果，並給出一個具體例子。",
   "followupNextLabel": "下一步",

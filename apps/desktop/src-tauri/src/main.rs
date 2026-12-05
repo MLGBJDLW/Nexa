@@ -1167,6 +1167,8 @@ fn main() {
             async commands::list_file_checkpoints_cmd(state, conversation_id),
             async commands::get_conversation_file_changes_cmd(state, conversation_id, turn_ids),
             async commands::get_turn_file_diff_cmd(state, conversation_id, turn_id, absolute_path),
+            async commands::preview_tool_step_cmd(state, step),
+            async commands::rewind_tool_step_cmd(state, step, revision, branch_id, restore_files),
             async commands::restore_file_checkpoint_cmd(state, checkpoint_id),
             async commands::delete_file_checkpoint_cmd(state, checkpoint_id),
             // Conversation sources

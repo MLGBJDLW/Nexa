@@ -1,4 +1,5 @@
 import { memo, useState, useEffect, useMemo, useCallback } from 'react';
+import { RewindableTool } from './ToolStepRewind';
 import type { ReactNode } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { save as showSaveDialog } from '@tauri-apps/plugin-dialog';
@@ -316,7 +317,7 @@ interface ToolCallCardProps {
  * supplied history projection and never adopt another run's matching call ID. */
 export const TimelineToolCallCard = memo(function TimelineToolCallCard({ conversationId, toolCall, ...props }: Omit<ToolCallCardProps,'status'> & { conversationId?: string | null; toolCall: ToolCallEvent }) {
   const live = useStreamTool(props.parentRunActive ? conversationId ?? '' : '',toolCall.callId,toolCall);
-  return <ToolCallCard {...toolCall} {...live} {...props} />;
+  return <RewindableTool callId={toolCall.callId}><ToolCallCard {...toolCall} {...live} {...props} /></RewindableTool>;
 });
 
 export function QuestionRequestTimelineRecord({

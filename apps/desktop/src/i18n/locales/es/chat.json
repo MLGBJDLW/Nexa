@@ -1,4 +1,13 @@
 {
+  "rewindUntracked": "Se ejecutó un comando sin guardar una instantánea. Solo se pueden restaurar los archivos de la lista.",
+  "rewindTrace": "Esta sesión guardó un registro de pasos. El nuevo chat incluye la solicitud original y los resultados registrados antes de este paso.",
+  "rewindStep": "Volver al punto anterior a este paso",
+  "rewindScope": "Continúa en un chat nuevo desde el instante anterior a este paso. El chat original sigue disponible.",
+  "rewindBatch": "Estas herramientas se solicitaron juntas y comparten el mismo punto de retorno.",
+  "rewindFiles": "Archivos registrados del espacio de trabajo ({count})",
+  "rewindExternal": "Restaurar los archivos modifica el espacio compartido en disco. Las acciones web, los servicios en ejecución y los mensajes enviados se gestionan en sus aplicaciones.",
+  "rewindConversation": "Retroceder solo el chat",
+  "rewindWorkspace": "Retroceder el chat y los archivos",
   "followupExplainLabel": "Explicar más",
   "followupExplainPrompt": "Explica el resultado con más detalle y un ejemplo concreto.",
   "followupNextLabel": "Próximos pasos",

@@ -1,5 +1,35 @@
 use super::*;
+use nexa_core::conversation::rewind::{RewindPreview, ToolStep};
 use nexa_core::turn_file_changes::TurnFileChangeSummary;
+
+#[tauri::command]
+pub async fn preview_tool_step_cmd(
+    state: tauri::State<'_, AppState>,
+    step: ToolStep,
+) -> Result<RewindPreview, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.preview_tool_step(&step))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn rewind_tool_step_cmd(
+    state: tauri::State<'_, AppState>,
+    step: ToolStep,
+    revision: String,
+    branch_id: String,
+    restore_files: bool,
+) -> Result<nexa_core::conversation::Conversation, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        db.rewind_tool_step(&step, &revision, &branch_id, restore_files)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
 
 #[tauri::command]
 pub async fn get_conversation_file_changes_cmd(
