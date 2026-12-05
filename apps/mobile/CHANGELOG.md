@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.9](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.8...nexa-mobile-v0.6.9) (2026-12-05)
+
+
+### Highlights
+
+- Connect to an Ollama, Strata, LM Studio or compatible server over HTTP to see the selected model’s reported window and thinking options. In Context & compaction you can save a ceiling and an effort value per connection and model.
+- Long chats reserve room for a reply and compact or fork before reaching the configured budget. A server-reported allocation can lower a saved ceiling after the model reloads.
+- On speakerphone, duplex calls filter reply audio that the microphone picks up and keep a caller’s interruption audible. Gemini Live follows the configured proxy and can make several tool calls for the same spoken request.
+- OpenAI Realtime now accepts the Computer Use tool declaration during setup. Local tool calls preserve their arguments and get specific feedback when an input needs correcting.
+
+### Features
+
+* **chat:** honor self-hosted limits, repair live tools and rewind workspace steps ([#647](https://github.com/MLGBJDLW/Nexa/issues/647)) ([53e1018](https://github.com/MLGBJDLW/Nexa/commit/53e101857db924a170f77725c96277dcfd69f38b))
+
 ## [0.6.8](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.7...nexa-mobile-v0.6.8) (2026-12-04)
 
 ### Highlights
