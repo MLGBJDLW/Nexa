@@ -21,6 +21,7 @@ use super::ProviderType;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolSchemaDialect {
     JsonSchema,
+    ObjectRoot,
     Moonshot,
 }
 
@@ -198,6 +199,8 @@ pub fn resolve_model_contract(
             && super::moonshot_schema::uses_moonshot_schema(provider, base_url, model)
         {
             ToolSchemaDialect::Moonshot
+        } else if provider.is_local_runtime() {
+            ToolSchemaDialect::ObjectRoot
         } else {
             ToolSchemaDialect::JsonSchema
         },

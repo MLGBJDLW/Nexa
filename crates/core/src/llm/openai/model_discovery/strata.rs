@@ -1,5 +1,5 @@
 //! Metadata returned by Strata and llama.cpp-compatible runtimes.
-use super::{CoreError, ModelEntry, OpenAiProvider, Reasoning};
+use super::{CoreError, LocalServer, ModelEntry, OpenAiProvider, Reasoning};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::Value;
 use std::time::Duration;
@@ -35,8 +35,7 @@ impl StrataHealth {
                 continue;
             }
             if let Some(capacity) = self.max_context.filter(|n| *n > 0).map(u64::from) {
-                model.context_length =
-                    Some(model.context_length.map_or(capacity, |n| n.min(capacity)));
+                model.limit_context(capacity);
             }
             if levels.is_empty() {
                 continue;
@@ -60,7 +59,10 @@ impl StrataHealth {
 
 #[derive(Deserialize)]
 struct RuntimeProperties {
-    model_alias: String,
+    model_alias: Option<String>,
+    model_path: Option<String>,
+    #[serde(default)]
+    model_aliases: Value,
     #[serde(default)]
     default_generation_settings: Value,
     #[serde(default)]
@@ -70,7 +72,7 @@ struct RuntimeProperties {
 
 impl RuntimeProperties {
     fn confirms_legacy_template(&self, model: &str) -> bool {
-        self.model_alias == model
+        self.model_alias.as_deref() == Some(model)
             && self.chat_template.as_deref().is_some_and(|template| {
                 template.contains("resolved_reasoning_effort not in ('xhigh', 'medium', 'low')")
                     && template.contains("enable_thinking is undefined or enable_thinking is true")
@@ -78,20 +80,31 @@ impl RuntimeProperties {
     }
 
     fn apply(&self, models: &mut [ModelEntry]) {
-        if self.model_alias.trim().is_empty() {
-            return;
-        }
+        let names = self
+            .model_alias
+            .as_deref()
+            .into_iter()
+            .chain(
+                self.model_aliases
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            )
+            .chain(self.model_path.as_deref())
+            .filter(|name| !name.trim().is_empty())
+            .collect::<Vec<_>>();
         let caps = &self.chat_template_caps;
         let supported = caps["supports_reasoning_effort"].as_bool();
         for model in models
             .iter_mut()
-            .filter(|m| m.matches_runtime_name(&self.model_alias))
+            .filter(|m| names.iter().any(|name| m.matches_runtime_name(name)))
         {
             if let Some(window) = self.default_generation_settings["n_ctx"]
                 .as_u64()
                 .filter(|n| *n > 0)
             {
-                model.context_length = Some(model.context_length.map_or(window, |n| n.min(window)));
+                model.limit_context(window);
             }
             let levels = caps["reasoning_effort_levels"].as_array();
             if levels.is_none() && supported != Some(false) {
@@ -124,7 +137,7 @@ impl RuntimeProperties {
 }
 
 impl OpenAiProvider {
-    async fn runtime_property<T: DeserializeOwned>(&self, name: &str) -> Option<T> {
+    pub(super) async fn runtime_property<T: DeserializeOwned>(&self, name: &str) -> Option<T> {
         let read = async {
             let catalog = self.model_catalog_url().ok()?;
             let directory = if catalog.path().ends_with("/v1/models") {
@@ -170,9 +183,55 @@ impl OpenAiProvider {
 
     pub(super) async fn custom_runtime_models(&self) -> Result<Vec<ModelEntry>, CoreError> {
         let mut models = self.discover_model_entries().await?;
-        if models.iter().any(|model| model.llama_runtime) {
+        if models
+            .iter()
+            .any(|model| model.local_server == Some(LocalServer::LlamaCpp))
+        {
             if let Some(props) = self.runtime_property::<RuntimeProperties>("props").await {
                 props.apply(&mut models);
+            }
+        }
+        if models
+            .iter()
+            .any(|model| model.local_server == Some(LocalServer::TextGenerationInference))
+        {
+            #[derive(Deserialize)]
+            struct Info {
+                model_id: String,
+                max_total_tokens: u64,
+            }
+            if let Some(info) = self.runtime_property::<Info>("info").await {
+                for row in models.iter_mut().filter(|m| {
+                    m.local_server == Some(LocalServer::TextGenerationInference)
+                        && m.matches_runtime_name(&info.model_id)
+                }) {
+                    row.limit_context(info.max_total_tokens);
+                }
+            }
+        }
+        if models
+            .iter()
+            .any(|model| model.local_server == Some(LocalServer::Ollama))
+        {
+            #[derive(Deserialize)]
+            struct Running {
+                models: Vec<crate::llm::ollama::RunningModel>,
+            }
+            if let Some(running) = self.runtime_property::<Running>("api/ps").await {
+                for row in models
+                    .iter_mut()
+                    .filter(|m| m.local_server == Some(LocalServer::Ollama))
+                {
+                    if let Some(capacity) = running
+                        .models
+                        .iter()
+                        .filter(|m| m.matches(&row.id))
+                        .filter_map(|m| m.capacity())
+                        .min()
+                    {
+                        row.limit_context(u64::from(capacity));
+                    }
+                }
             }
         }
         Ok(models)
@@ -224,9 +283,16 @@ mod tests {
                 let body = match request.split_whitespace().nth(1).unwrap() {
                     "/worker/v1/models" => json!({"data":[
                         {"id":"chat-alias","aliases":["loaded-model"],"meta":{"n_ctx":262144,"n_ctx_train":1048576}},
-                        {"id":"other","meta":{"n_ctx_train":1048576}}
+                        {"id":"other","meta":{"n_ctx_train":1048576}},
+                        {"id":"engine","owned_by":"vllm","context_length":1048576,"max_model_len":16384},
+                        {"id":"sg","owned_by":"sglang","max_model_len":0,"context_window":8192},
+                        {"id":"hf/chat","owned_by":"hf/chat","object":"model","created":0},
+                        {"id":"hf/other","owned_by":"hf/other","object":"model","created":0},
+                        {"id":"local:latest","owned_by":"library"}
                     ]}),
                     "/worker/health" => json!({"status":"ok"}),
+                    "/worker/info" => json!({"model_id":"hf/chat","max_total_tokens":12288,"max_input_tokens":10240}),
+                    "/worker/api/ps" => json!({"models":[{"model":"local","context_length":6144}]}),
                     "/worker/props" => json!({"model_alias":"loaded-model",
                         "default_generation_settings":{"n_ctx":131072},
                         "chat_template_caps":{"supports_reasoning_effort":true,
@@ -264,6 +330,22 @@ mod tests {
                 .unwrap();
             assert!(other.capabilities.reasoning.is_none());
             assert_eq!(other.limits.context_tokens, None);
+            let window = |id| {
+                catalog
+                    .descriptors
+                    .iter()
+                    .find(|r| r.id == id)
+                    .unwrap()
+                    .limits
+                    .context_tokens
+            };
+            assert_eq!(window("engine"), Some(16384));
+            assert_eq!(window("sg"), Some(8192));
+            if provider_type == ProviderType::Custom {
+                assert_eq!(window("hf/chat"), Some(12288));
+                assert_eq!(window("hf/other"), None);
+                assert_eq!(window("local:latest"), Some(6144));
+            }
             let limits = local
                 .model_limits("chat-alias", false)
                 .await
@@ -273,6 +355,9 @@ mod tests {
             let request = CompletionRequest {
                 model: "chat-alias".into(),
                 reasoning_effort: Some(ReasoningEffort::XHigh),
+                tools: Some(vec![crate::tools::default_tool_registry()
+                    .definition("edit_file")
+                    .unwrap()]),
                 ..Default::default()
             };
             for streaming in [false, true] {
@@ -280,6 +365,14 @@ mod tests {
                     serde_json::to_value(local.chat_body(&request, streaming).await.unwrap())
                         .unwrap();
                 assert_eq!(body["reasoning_effort"], "xhigh");
+                let schema = &body["tools"][0]["function"]["parameters"];
+                assert_eq!(schema["type"], "object");
+                assert!(schema.get("anyOf").is_none());
+                assert_eq!(schema["properties"]["new_str"]["type"], "string");
+                assert!(schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("path")));
             }
             assert_eq!(local.declared_effort("chat-alias", "medium").await, None);
         }

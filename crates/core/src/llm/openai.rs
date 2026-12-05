@@ -981,7 +981,7 @@ fn convert_message(
     oai
 }
 
-fn convert_tools(tools: &[ToolDefinition], moonshot_schema: bool) -> Vec<OaiTool> {
+fn convert_tools(tools: &[ToolDefinition], dialect: ToolSchemaDialect) -> Vec<OaiTool> {
     tools
         .iter()
         .map(|t| OaiTool {
@@ -989,10 +989,14 @@ fn convert_tools(tools: &[ToolDefinition], moonshot_schema: bool) -> Vec<OaiTool
             function: OaiToolFunction {
                 name: t.name.clone(),
                 description: t.description.clone(),
-                parameters: if moonshot_schema {
-                    super::moonshot_schema::project_tool_parameters(&t.parameters)
-                } else {
-                    t.parameters.clone()
+                parameters: match dialect {
+                    ToolSchemaDialect::Moonshot => {
+                        super::moonshot_schema::project_tool_parameters(&t.parameters)
+                    }
+                    ToolSchemaDialect::ObjectRoot => {
+                        super::tool_schema::object_parameters(&t.parameters)
+                    }
+                    ToolSchemaDialect::JsonSchema => t.parameters.clone(),
                 },
             },
             cache_control: None,
@@ -1338,7 +1342,7 @@ fn build_request_body_with_config(
         tools: request
             .tools
             .as_ref()
-            .map(|t| convert_tools(t, contract.tool_schema == ToolSchemaDialect::Moonshot)),
+            .map(|t| convert_tools(t, contract.tool_schema)),
         tool_stream: ((native_glm_contract || ling31_contract)
             && stream
             && request
@@ -3237,6 +3241,17 @@ impl OpenAiProvider {
         stream: bool,
     ) -> Result<OaiRequest, CoreError> {
         let mut body = build_request_body_with_config(request, stream, Some(&self.config));
+        if let Some(tools) = &mut body.tools {
+            if self.config.provider_type == ProviderType::Custom
+                && self.uses_custom_efforts()
+                && self.has_discovered_local_runtime(&request.model).await
+            {
+                for tool in tools {
+                    tool.function.parameters =
+                        super::tool_schema::object_parameters(&tool.function.parameters);
+                }
+            }
+        }
         if self.catalog_preset_id() == Some("vercel-ai-gateway") {
             body.reasoning = self
                 .vercel_reasoning(request, body.reasoning.take())

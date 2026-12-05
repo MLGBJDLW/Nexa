@@ -26,13 +26,21 @@ const CATALOG_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CACHED_ACCOUNTS: usize = 32;
 const UPSTAGE_CONTRIBUTOR_MODEL_ID: &str = "upstage/solar-pro-4-contributor";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalServer {
+    LlamaCpp,
+    Ollama,
+    TextGenerationInference,
+    Other,
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(from = "RawModelEntry")]
 pub(super) struct ModelEntry {
     pub id: String,
     alias_of: Option<String>,
     aliases: Vec<String>,
-    llama_runtime: bool,
+    local_server: Option<LocalServer>,
     name: Option<String>,
     supported_parameters: Option<Vec<String>>,
     functionality: Option<FriendliFunctionality>,
@@ -131,28 +139,51 @@ impl RawModelEntry {
         } else {
             "name"
         };
-        let runtime_meta = matches!(preset_id, Some("strata" | "custom"))
-            .then(|| fields.get("meta"))
-            .flatten();
-        let live_context = runtime_meta
-            .and_then(|meta| meta["n_ctx"].as_u64())
-            .filter(|n| *n > 0);
-        let llama_runtime =
-            live_context.is_some() || runtime_meta.is_some_and(|meta| meta["n_ctx_train"].is_u64());
-        let context_length = take::<u64>(fields, context_key)
+        let local = matches!(preset_id, Some("strata" | "custom" | "lmstudio"));
+        let meta = fields.get("meta");
+        let owner = fields.get("owned_by").and_then(|v| v.as_str());
+        let local_server = if !local {
+            None
+        } else if matches!(owner, Some("llamacpp" | "llama.cpp"))
+            || meta.is_some_and(|v| v["n_ctx"].is_u64() || v["n_ctx_train"].is_u64())
+        {
+            Some(LocalServer::LlamaCpp)
+        } else if owner == Some(&self.id)
+            && fields.get("created").and_then(|v| v.as_u64()) == Some(0)
+            && fields.get("object").and_then(|v| v.as_str()) == Some("model")
+        {
+            Some(LocalServer::TextGenerationInference)
+        } else if owner == Some("ollama") || (owner == Some("library") && self.id.contains(':')) {
+            Some(LocalServer::Ollama)
+        } else if fields.get("max_model_len").is_some_and(|v| v.is_u64())
+            || matches!(owner, Some("vllm" | "sglang" | "lmstudio"))
+        {
+            Some(LocalServer::Other)
+        } else {
+            None
+        };
+        let context_length = if local {
+            // A gateway may return both its model's advertised capacity and a smaller slot.
+            [
+                fields.get("context_length"),
+                fields.get("max_model_len"),
+                fields.get("context_window"),
+                meta.and_then(|m| m.get("n_ctx")),
+                fields.get("limit").and_then(|v| v.get("context")),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_u64())
             .filter(|n| *n > 0)
-            .or_else(|| match preset_id {
-                Some("strata") => fields.get("limit")?.get("context")?.as_u64(),
-                Some("custom") => {
-                    take(fields, "max_model_len").or_else(|| take(fields, "context_window"))
-                }
-                _ => None,
-            });
+            .min()
+        } else {
+            take::<u64>(fields, context_key).filter(|n| *n > 0)
+        };
         ModelEntry {
             id: self.id,
             alias_of: take(fields, "alias_of"),
             aliases: take(fields, "aliases").unwrap_or_default(),
-            llama_runtime,
+            local_server,
             name: take(fields, name_key),
             supported_parameters: take(fields, "supported_parameters"),
             functionality: (preset_id == Some("friendli"))
@@ -164,11 +195,7 @@ impl RawModelEntry {
                     output_modalities: take(fields, "output_modalities"),
                 })
             }),
-            context_length: context_length
-                .filter(|n| *n > 0)
-                .into_iter()
-                .chain(live_context)
-                .min(),
+            context_length,
             max_output_tokens,
             reasoning,
             endpoints: take(fields, "endpoints"),
@@ -352,6 +379,15 @@ fn account_cache(provider: &OpenAiProvider) -> Arc<tokio::sync::Mutex<CachedDisc
 }
 
 impl ModelEntry {
+    fn limit_context(&mut self, capacity: u64) {
+        if capacity > 0 {
+            self.context_length = Some(
+                self.context_length
+                    .map_or(capacity, |old| old.min(capacity)),
+            );
+        }
+    }
+
     fn matches_runtime_name(&self, name: &str) -> bool {
         self.id == name
             || self.alias_of.as_deref() == Some(name)
@@ -422,6 +458,9 @@ impl OpenAiProvider {
         if self.config.provider_type == super::super::ProviderType::Strata {
             return Some("strata");
         }
+        if self.config.provider_type == super::super::ProviderType::LmStudio {
+            return Some("lmstudio");
+        }
         if self.config.provider_type == super::super::ProviderType::DeepSeek {
             return self.uses_native_deepseek_catalog().then_some("deepseek");
         }
@@ -454,6 +493,18 @@ impl OpenAiProvider {
         self.config.provider_type == super::super::ProviderType::LmStudio
             || (self.config.provider_type == super::super::ProviderType::Custom
                 && matches!(self.catalog_preset_id(), None | Some("custom")))
+    }
+
+    // The picker and context planner discover the account before chat. Keep tool
+    // serialization off the network for custom gateways that do not list models.
+    pub(super) async fn has_discovered_local_runtime(&self, model: &str) -> bool {
+        let cache = account_cache(self);
+        let cached = cache.lock().await;
+        cached.refresh_succeeded
+            && cached.models.as_deref().is_some_and(|rows| {
+                rows.iter()
+                    .any(|r| r.id == model && r.local_server.is_some())
+            })
     }
 
     pub(super) async fn vercel_reasoning(

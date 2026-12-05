@@ -62,7 +62,7 @@ pub(super) fn tool_declarations(
                 return function;
             }
             function["parameters"] = if protocol == NativeLiveProtocol::OpenAiRealtime {
-                crate::llm::tool_schema::realtime_parameters(&definition.parameters)
+                crate::llm::tool_schema::object_parameters(&definition.parameters)
             } else {
                 definition.parameters.clone()
             };

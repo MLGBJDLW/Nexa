@@ -75,7 +75,7 @@ impl Model {
             id: self.model,
             alias_of: None,
             aliases: Vec::new(),
-            llama_runtime: false,
+            local_server: None,
             name: self.name,
             architecture: self.inference_metadata.map(|metadata| Architecture {
                 input_modalities: metadata.request_modality.map(normalize),

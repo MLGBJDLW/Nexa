@@ -122,7 +122,16 @@ async fn verify_file_task(provider: ProviderType) {
         report.cases[0].reported_usage_cost, None,
         "missing pricing is not zero cost"
     );
-    assert!(requests.lock().unwrap()[1]["messages"]
+    let requests = requests.lock().unwrap();
+    let schema = &requests[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["function"]["name"] == "edit_file")
+        .unwrap()["function"]["parameters"];
+    assert!(schema.get("anyOf").is_none());
+    assert_eq!(schema["properties"]["old_str"]["type"], "string");
+    assert!(requests[1]["messages"]
         .as_array()
         .unwrap()
         .iter()

@@ -36,6 +36,10 @@ async fn execute(tool: &dyn Tool, db: &Database, args: serde_json::Value) {
 
 #[tokio::test]
 async fn edit_file_read_requests_never_create_or_modify_files() {
+    let empty = super::file_tool_contract::argument_issue("edit_file", &json!({})).unwrap();
+    assert_eq!(empty.code, "invalid_file_mutation_arguments");
+    assert_eq!(empty.recovery["tool"], "edit_file");
+    assert!(empty.recovery["arguments"]["path"].is_string());
     let dir = tempfile::tempdir().unwrap();
     let db = database(dir.path());
     for exists in [false, true] {

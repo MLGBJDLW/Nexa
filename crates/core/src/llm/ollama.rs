@@ -189,21 +189,21 @@ struct OllamaModelEntry {
 }
 
 #[derive(Deserialize)]
-struct RunningModel {
+pub(in crate::llm) struct RunningModel {
     name: Option<String>,
     model: Option<String>,
     context_length: Option<serde_json::Value>,
 }
 
 impl RunningModel {
-    fn matches(&self, model: &str) -> bool {
+    pub(in crate::llm) fn matches(&self, model: &str) -> bool {
         self.name
             .iter()
             .chain(&self.model)
             .any(|id| same_ollama_model(id, model))
     }
 
-    fn capacity(&self) -> Option<u32> {
+    pub(in crate::llm) fn capacity(&self) -> Option<u32> {
         u32::try_from(self.context_length.as_ref()?.as_u64()?)
             .ok()
             .filter(|n| *n > 0)
@@ -383,7 +383,7 @@ fn convert_tools(tools: &[ToolDefinition]) -> Vec<OllamaTool> {
             function: OllamaToolFunction {
                 name: t.name.clone(),
                 description: t.description.clone(),
-                parameters: t.parameters.clone(),
+                parameters: super::tool_schema::object_parameters(&t.parameters),
             },
         })
         .collect()

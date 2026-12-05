@@ -5,7 +5,7 @@ use serde_json::{json, Map, Value};
 const ROOT_COMBINATORS: [&str; 3] = ["oneOf", "anyOf", "allOf"];
 const ROOT_LITERALS: [&str; 3] = ["const", "enum", "not"];
 
-pub(crate) fn realtime_parameters(schema: &Value) -> Value {
+pub(crate) fn object_parameters(schema: &Value) -> Value {
     if schema.get("type").and_then(Value::as_str) == Some("object")
         && !ROOT_COMBINATORS
             .into_iter()
@@ -20,7 +20,7 @@ pub(crate) fn realtime_parameters(schema: &Value) -> Value {
     Value::Object(object_shape(schema, schema, 0, &mut remaining))
 }
 
-// Realtime requires an object at the root and rejects root composition. Leave
+// Realtime and local tool templates need a plain object at the root. Leave
 // nested schemas intact, including properties whose names are schema keywords.
 fn object_shape(
     schema: &Value,
@@ -198,7 +198,7 @@ mod realtime_tests {
             "$defs":{"click":{"type":"object","properties":{"x":{"type":"number"}},"required":["x"]}},
             "not":{"required":["forbidden"]}
         });
-        let projected = realtime_parameters(&original);
+        let projected = object_parameters(&original);
         assert_eq!(projected["type"], "object");
         assert_eq!(projected["required"], json!(["target", "action"]));
         assert_eq!(
@@ -215,8 +215,8 @@ mod realtime_tests {
         for key in ["oneOf", "allOf", "not"] {
             assert!(projected.get(key).is_none());
         }
-        assert_eq!(realtime_parameters(&projected), projected);
-        let fixed = realtime_parameters(&json!({"const":{"mode":"fixed"}}));
+        assert_eq!(object_parameters(&projected), projected);
+        let fixed = object_parameters(&json!({"const":{"mode":"fixed"}}));
         assert_eq!(fixed["properties"]["mode"]["const"], "fixed");
         assert_eq!(fixed["required"], json!(["mode"]));
     }
