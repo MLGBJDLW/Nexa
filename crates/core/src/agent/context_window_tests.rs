@@ -90,6 +90,9 @@ impl LlmProvider for ContextFixtureProvider {
         model: &str,
         _: bool,
     ) -> Result<Option<crate::llm::model_contract::ResolvedCatalogLimits>, CoreError> {
+        if model == "team/offline" {
+            return Err(CoreError::TransientLlm("fixture disconnected".into()));
+        }
         Ok((model == "tenant/served-alias").then(|| {
             crate::llm::model_contract::ResolvedCatalogLimits {
                 provider_type: ProviderType::Ollama,
@@ -371,6 +374,102 @@ async fn unknown_local_context_requires_a_window_before_sending_history() {
         );
         assert!(requests.lock().unwrap().is_empty());
     }
+}
+
+#[tokio::test]
+async fn offline_local_primary_budgets_the_authorized_fallback_before_sending_history() {
+    use crate::llm::fallback::{AutomaticFallbackCandidate, AutomaticFallbackProvider};
+    let skipped = Arc::new(Mutex::new(Vec::new()));
+    let accepted = Arc::new(Mutex::new(Vec::new()));
+    let fixture = |requests| -> Box<dyn LlmProvider> {
+        Box::new(ContextFixtureProvider {
+            requests,
+            rounds: 0,
+            tools_per_round: 0,
+            rows: 0,
+            opaque_replay: false,
+            usage: None,
+        })
+    };
+    let selections = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&selections);
+    let provider = AutomaticFallbackProvider::new(
+        0,
+        fixture(Arc::clone(&skipped)),
+        "team/offline".into(),
+        ProviderType::Strata,
+        vec![
+            AutomaticFallbackCandidate {
+                fallback_index: 1,
+                provider: fixture(Arc::clone(&skipped)),
+                model: "team/no-allocation".into(),
+                provider_type: ProviderType::Ollama,
+            },
+            AutomaticFallbackCandidate {
+                fallback_index: 2,
+                provider: fixture(Arc::clone(&accepted)),
+                model: "tenant/served-alias".into(),
+                provider_type: ProviderType::Ollama,
+            },
+        ],
+        Arc::new(move |from, to, _| {
+            recorded.lock().unwrap().push((from, to));
+            Ok(())
+        }),
+    )
+    .unwrap();
+    let executor = AgentExecutor::new(
+        Box::new(provider),
+        ToolRegistry::new(),
+        AgentConfig {
+            provider_type: Some(ProviderType::Strata),
+            model: Some("team/offline".into()),
+            ..Default::default()
+        },
+    )
+    .with_skills_override(vec![])
+    .with_auto_loaded_skills_override(vec![]);
+    let db = Database::open_memory().unwrap();
+    let (tx, mut rx) = mpsc::channel(64);
+    executor
+        .run(
+            vec![Message::text(Role::User, "Retained history")],
+            vec![ContentPart::Text {
+                text: ACTIVE_REQUEST.into(),
+            }],
+            &db,
+            None,
+            None,
+            tx,
+            0,
+        )
+        .await
+        .unwrap();
+    assert!(skipped.lock().unwrap().is_empty());
+    assert_eq!(*selections.lock().unwrap(), vec![(0, 2)]);
+    let requests = accepted.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].model, "tenant/served-alias");
+    assert!(requests[0]
+        .max_tokens
+        .is_some_and(|max| max > 0 && max < 8192));
+    assert!(requests[0]
+        .messages
+        .iter()
+        .any(|m| m.text_content().contains("Retained history")));
+    let mut capacity = None;
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::UsageUpdate {
+            context_breakdown: Some(breakdown),
+            ..
+        } = event
+        {
+            if let Some(budget) = breakdown.budget {
+                capacity = Some(budget.capacity_tokens);
+            }
+        }
+    }
+    assert_eq!(capacity, Some(8192));
 }
 
 async fn run_context_fixture(

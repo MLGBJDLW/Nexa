@@ -1096,6 +1096,12 @@ pub trait LlmProvider: Send + Sync {
         }))
     }
 
+    /// An automatic binding can budget its already-authorized alternatives
+    /// when the primary cannot safely accept history without an explicit window.
+    async fn context_fallback(&self) -> Result<Option<fallback::ContextFallback>, CoreError> {
+        Ok(None)
+    }
+
     /// Send a completion request and return the full response.
     async fn complete(&self, request: &CompletionRequest) -> Result<CompletionResponse, CoreError>;
 
@@ -1299,6 +1305,10 @@ impl LlmProvider for MessageValidatingProvider {
         load_if_needed: bool,
     ) -> Result<Option<model_contract::ResolvedCatalogLimits>, CoreError> {
         self.inner.model_limits(model, load_if_needed).await
+    }
+
+    async fn context_fallback(&self) -> Result<Option<fallback::ContextFallback>, CoreError> {
+        self.inner.context_fallback().await
     }
 
     async fn discover_picker_catalog(

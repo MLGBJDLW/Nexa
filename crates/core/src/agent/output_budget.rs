@@ -105,14 +105,6 @@ impl AgentConfig {
     /// remains authoritative; automatic reserves are model-aware and every
     /// result is clamped only by verified catalog/context capacity.
     pub(super) fn resolved_output_budget(&self, model: &str) -> OutputBudgetPlan {
-        let automatic = self.max_tokens.is_none();
-        let fallback = if self.provider_type == Some(ProviderType::DeepSeek)
-            || is_deepseek_model_family(model)
-        {
-            FALLBACK_DEEPSEEK_RESPONSE_TOKENS
-        } else {
-            FALLBACK_AGENT_RESPONSE_TOKENS
-        };
         // A familiar model alias is not sufficient authority on an edited or
         // private endpoint. The host deliberately marks those routes as
         // provider-managed; borrowing the public catalog's output/context
@@ -155,6 +147,23 @@ impl AgentConfig {
                     .and_then(|tokens| u32::try_from(tokens).ok())
             })
             .map(|capacity| capacity.max(1));
+        self.output_budget_for_limits(model, catalog_cap, context_cap)
+    }
+
+    pub(super) fn output_budget_for_limits(
+        &self,
+        model: &str,
+        catalog_cap: Option<u32>,
+        context_cap: Option<u32>,
+    ) -> OutputBudgetPlan {
+        let automatic = self.max_tokens.is_none();
+        let fallback = if self.provider_type == Some(ProviderType::DeepSeek)
+            || is_deepseek_model_family(model)
+        {
+            FALLBACK_DEEPSEEK_RESPONSE_TOKENS
+        } else {
+            FALLBACK_AGENT_RESPONSE_TOKENS
+        };
         let local = self
             .provider_type
             .is_some_and(|kind| kind.is_local_runtime() || kind == ProviderType::Custom);

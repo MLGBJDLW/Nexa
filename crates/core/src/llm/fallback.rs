@@ -40,9 +40,22 @@ struct Route {
 /// It never invents targets and never crosses an unapproved route boundary;
 /// callers supply only the frozen, policy-eligible candidates.
 pub struct AutomaticFallbackProvider {
-    routes: Vec<Route>,
+    routes: Arc<[Route]>,
     active_position: AtomicUsize,
     on_selected: FallbackSelectionCallback,
+}
+
+/// Routes which can accept this turn when its primary has no usable window.
+/// Discovery establishes the budget. The first actual response still commits selection.
+pub struct ContextFallback {
+    routes: Arc<[Route]>,
+    positions: Vec<usize>,
+    pub(crate) context_tokens: Option<u32>,
+    pub(crate) output_tokens: Option<u32>,
+}
+
+tokio::task_local! {
+    pub(crate) static TURN_CONTEXT_FALLBACK: Option<ContextFallback>;
 }
 
 impl AutomaticFallbackProvider {
@@ -74,7 +87,7 @@ impl AutomaticFallbackProvider {
             });
         }
         Ok(Self {
-            routes,
+            routes: routes.into(),
             active_position: AtomicUsize::new(0),
             on_selected,
         })
@@ -84,6 +97,20 @@ impl AutomaticFallbackProvider {
         self.active_position
             .load(Ordering::Acquire)
             .min(self.routes.len().saturating_sub(1))
+    }
+
+    fn fits_turn_budget(&self, position: usize) -> bool {
+        TURN_CONTEXT_FALLBACK
+            .try_with(|plan| {
+                plan.as_ref()
+                    .filter(|plan| Arc::ptr_eq(&plan.routes, &self.routes))
+                    .is_none_or(|plan| plan.positions.contains(&position))
+            })
+            .unwrap_or(true)
+    }
+
+    fn first_budgeted_position(&self, start: usize, end: usize) -> Option<usize> {
+        (start..end).find(|position| self.fits_turn_budget(*position))
     }
 
     fn request_for_route(&self, request: &CompletionRequest, position: usize) -> CompletionRequest {
@@ -170,6 +197,21 @@ impl AutomaticFallbackProvider {
         }
     }
 
+    fn invocation_window(&self, request: &CompletionRequest) -> Result<(usize, usize), CoreError> {
+        let (start, end) = self.route_window(request);
+        if start != self.active_position() {
+            return Err(CoreError::Conflict(
+                "The provider route changed after this tool loop was locked".to_string(),
+            ));
+        }
+        if end == start + 1 && !self.fits_turn_budget(start) {
+            return Err(CoreError::InvalidInput(
+                "The route locked to this tool loop has no verified context window".into(),
+            ));
+        }
+        Ok((start, end))
+    }
+
     fn fallback_reason(&self, from_position: usize) -> &'static str {
         if self.routes[from_position].fallback_index == 0 {
             "primary_invocation_failed_automatic_fallback"
@@ -218,6 +260,9 @@ impl AutomaticFallbackProvider {
     ) -> Result<(usize, BoxStream<'a, ProviderStreamEvent>), CoreError> {
         let mut last_retryable = None;
         for position in start_position..end_position {
+            if !self.fits_turn_budget(position) {
+                continue;
+            }
             crate::privacy::runtime::ensure_invocation_current()?;
             let route_request = self.request_for_route(request, position);
             match self.routes[position]
@@ -263,7 +308,10 @@ impl LlmProvider for AutomaticFallbackProvider {
         request: &CompletionRequest,
         document: &super::document::DocumentInput,
     ) -> bool {
-        let position = self.route_window(request).0;
+        let (start, end) = self.route_window(request);
+        let Some(position) = self.first_budgeted_position(start, end) else {
+            return false;
+        };
         let route_request = self.request_for_route(request, position);
         self.routes[position]
             .provider
@@ -311,9 +359,8 @@ impl LlmProvider for AutomaticFallbackProvider {
     }
 
     fn route_snapshot(&self, request: &CompletionRequest) -> super::provider_turn::RouteSnapshot {
-        let position = self
-            .locked_position_for_request(request)
-            .unwrap_or_else(|| self.active_position());
+        let (start, end) = self.route_window(request);
+        let position = self.first_budgeted_position(start, end).unwrap_or(start);
         let request = self.request_for_route(request, position);
         self.routes[position].provider.route_snapshot(&request)
     }
@@ -367,19 +414,54 @@ impl LlmProvider for AutomaticFallbackProvider {
             .map(|(response, _)| response)
     }
 
+    async fn context_fallback(&self) -> Result<Option<ContextFallback>, CoreError> {
+        let mut plan = ContextFallback {
+            routes: Arc::clone(&self.routes),
+            positions: Vec::new(),
+            context_tokens: None,
+            output_tokens: None,
+        };
+        let start = self.active_position().max(1);
+        for (position, route) in self.routes.iter().enumerate().skip(start) {
+            crate::privacy::runtime::ensure_invocation_current()?;
+            let limits = match route.provider.model_limits(&route.model, true).await {
+                Ok(limits) => {
+                    limits.filter(|limits| limits.matches(Some(route.provider_type), &route.model))
+                }
+                Err(error) if automatic_fallback_error(&error) => continue,
+                Err(error) if plan.positions.is_empty() => return Err(error),
+                Err(_) => break,
+            };
+            let context = limits
+                .as_ref()
+                .and_then(|l| l.context_window(None))
+                .and_then(|window| window.capacity_tokens);
+            if context.is_none()
+                && (route.provider_type.is_local_runtime()
+                    || route.provider_type == ProviderType::Custom)
+            {
+                continue;
+            }
+            let output = limits
+                .and_then(|l| u32::try_from(l.limits.max_output_tokens?).ok())
+                .filter(|n| *n > 0);
+            plan.context_tokens = plan.context_tokens.into_iter().chain(context).min();
+            plan.output_tokens = plan.output_tokens.into_iter().chain(output).min();
+            plan.positions.push(position);
+        }
+        Ok((!plan.positions.is_empty()).then_some(plan))
+    }
+
     async fn complete_with_route(
         &self,
         request: &CompletionRequest,
     ) -> Result<(CompletionResponse, super::provider_turn::RouteSnapshot), CoreError> {
-        let active_position = self.active_position();
-        let (selected_position, end_position) = self.route_window(request);
-        if selected_position != active_position {
-            return Err(CoreError::Conflict(
-                "The provider route changed after this tool loop was locked".to_string(),
-            ));
-        }
+        let (selected_position, end_position) = self.invocation_window(request)?;
         let mut last_retryable = None;
         for position in selected_position..end_position {
+            if !self.fits_turn_budget(position) {
+                continue;
+            }
             crate::privacy::runtime::ensure_invocation_current()?;
             let route_request = self.request_for_route(request, position);
             match self.routes[position]
@@ -404,13 +486,7 @@ impl LlmProvider for AutomaticFallbackProvider {
         &self,
         request: &CompletionRequest,
     ) -> Result<BoxStream<'_, ProviderStreamEvent>, CoreError> {
-        let active_position = self.active_position();
-        let (selected_position, end_position) = self.route_window(request);
-        if selected_position != active_position {
-            return Err(CoreError::Conflict(
-                "The provider route changed after this tool loop was locked".to_string(),
-            ));
-        }
+        let (selected_position, end_position) = self.invocation_window(request)?;
         let (current_position, current) = self
             .open_stream_from(request, selected_position, end_position)
             .await?;
@@ -1596,5 +1672,22 @@ mod tests {
         assert!(matches!(error, CoreError::TransientLlm(_)));
         assert_eq!(*primary_models.lock().unwrap(), vec!["primary-model"]);
         assert!(fallback_models.lock().unwrap().is_empty());
+
+        let plan = wrapper.context_fallback().await.unwrap().unwrap();
+        assert_eq!(wrapper.active_position(), 0);
+        TURN_CONTEXT_FALLBACK
+            .scope(Some(plan), async {
+                let error = wrapper.complete(&locked_request).await.unwrap_err();
+                assert!(matches!(error, CoreError::InvalidInput(_)));
+                assert!(fallback_models.lock().unwrap().is_empty());
+                assert_eq!(
+                    wrapper.complete(&request()).await.unwrap().content,
+                    "fallback-model"
+                );
+            })
+            .await;
+        assert_eq!(*primary_models.lock().unwrap(), vec!["primary-model"]);
+        assert_eq!(*fallback_models.lock().unwrap(), vec!["fallback-model"]);
+        assert_eq!(wrapper.active_position(), 1);
     }
 }
