@@ -2137,7 +2137,7 @@ impl AgentExecutor {
                 }
             };
             let model_step::ModelStepOutput {
-                request_messages,
+                context_breakdown,
                 mut full_content,
                 mut tool_calls,
                 tool_call_assembly_rejected,
@@ -2198,12 +2198,7 @@ impl AgentExecutor {
                     turn_id,
                     tx: &tx,
                     model,
-                    request_messages: &request_messages,
                     context_window,
-                    tool_defs: effective_tool_surface(
-                        tool_defs.as_slice(),
-                        suppress_tools_for_step,
-                    ),
                     loop_recorder: &mut loop_recorder,
                     persisted_trace_items: &mut persisted_trace_items,
                     trace: &mut trace,
@@ -2217,7 +2212,7 @@ impl AgentExecutor {
                     tool_call_count: tool_calls.len(),
                     finish_reason: last_finish_reason.clone(),
                     chunk_usage,
-                    api_style: route_snapshot.api_style,
+                    context_breakdown,
                     request_latency_ms,
                     time_to_first_token_ms,
                     cache_outcome_reason: prompt_cache_observation

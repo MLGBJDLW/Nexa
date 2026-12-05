@@ -391,6 +391,32 @@ pub struct Usage {
 }
 
 impl Usage {
+    fn gemini_context_tokens(&self) -> Option<u32> {
+        self.provider_raw
+            .as_ref()?
+            .get("geminiContextTokens")?
+            .as_u64()?
+            .try_into()
+            .ok()
+    }
+
+    /// Generated tokens in addition to `context_input_tokens` for one sample.
+    pub(crate) fn context_output_tokens(
+        &self,
+        api_style: reasoning_profile::ReasoningApiStyle,
+    ) -> Option<u32> {
+        if api_style == reasoning_profile::ReasoningApiStyle::GeminiGenerateContent {
+            if self.gemini_context_tokens().is_some() {
+                return Some(0); // The multi-hop occupancy already includes all output.
+            }
+            let output = self
+                .completion_tokens
+                .saturating_add(self.thinking_tokens.unwrap_or_default());
+            return (output > 0).then_some(output);
+        }
+        (self.completion_tokens > 0).then_some(self.completion_tokens)
+    }
+
     /// Current input occupancy, distinct from provider billing categories.
     /// Anthropic Messages reports uncached input, cache reads and cache writes
     /// separately; other adapters already include cached input in prompt_tokens.
@@ -399,12 +425,7 @@ impl Usage {
         api_style: reasoning_profile::ReasoningApiStyle,
     ) -> u32 {
         if api_style == reasoning_profile::ReasoningApiStyle::GeminiGenerateContent {
-            if let Some(tokens) = self
-                .provider_raw
-                .as_ref()
-                .and_then(|raw| raw["geminiContextTokens"].as_u64())
-                .and_then(|tokens| u32::try_from(tokens).ok())
-            {
+            if let Some(tokens) = self.gemini_context_tokens() {
                 return tokens;
             }
         }
@@ -1512,6 +1533,22 @@ pub fn model_declares_vision_support(provider_type: &ProviderType, model: &str) 
 mod tests {
     use super::*;
     use futures::{stream, StreamExt};
+
+    #[test]
+    fn context_output_counts_reasoning_once_across_wire_protocols() {
+        use reasoning_profile::ReasoningApiStyle::{GeminiGenerateContent, OpenAiChatCompletions};
+        let mut usage = Usage {
+            prompt_tokens: 10,
+            completion_tokens: 8,
+            thinking_tokens: Some(5),
+            ..Default::default()
+        };
+        assert_eq!(usage.context_output_tokens(OpenAiChatCompletions), Some(8));
+        assert_eq!(usage.context_output_tokens(GeminiGenerateContent), Some(13));
+        usage.provider_raw = Some(serde_json::json!({ "geminiContextTokens": 23 }));
+        assert_eq!(usage.context_input_tokens(GeminiGenerateContent), 23);
+        assert_eq!(usage.context_output_tokens(GeminiGenerateContent), Some(0));
+    }
 
     #[test]
     fn unspecified_models_follow_the_native_endpoint_and_keep_explicit_choices() {

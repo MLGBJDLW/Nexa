@@ -9,11 +9,7 @@ pub(super) struct UsageAccountingContext<'a> {
     pub(super) turn_id: Option<&'a str>,
     pub(super) tx: &'a mpsc::Sender<AgentEvent>,
     pub(super) model: &'a str,
-    /// Message projection used by the accepted physical request. This remains
-    /// stable while `messages` may be compacted for the following step.
-    pub(super) request_messages: &'a [Message],
     pub(super) context_window: ContextWindow,
-    pub(super) tool_defs: &'a [ToolDefinition],
     pub(super) loop_recorder: &'a mut TurnLoopRecorder,
     pub(super) persisted_trace_items: &'a mut Vec<PersistedTraceItem>,
     pub(super) trace: &'a mut Option<AgentTrace>,
@@ -34,7 +30,7 @@ pub(super) struct ModelStepUsageObservation<'a> {
     pub(super) tool_call_count: usize,
     pub(super) finish_reason: Option<String>,
     pub(super) chunk_usage: Option<Usage>,
-    pub(super) api_style: crate::llm::reasoning_profile::ReasoningApiStyle,
+    pub(super) context_breakdown: context::ContextUsageBreakdown,
     pub(super) request_latency_ms: u64,
     pub(super) time_to_first_token_ms: Option<u64>,
     pub(super) cache_outcome_reason: Option<&'a str>,
@@ -148,9 +144,7 @@ impl AgentExecutor {
             turn_id,
             tx,
             model,
-            request_messages,
             context_window,
-            tool_defs,
             loop_recorder,
             persisted_trace_items,
             trace,
@@ -165,26 +159,15 @@ impl AgentExecutor {
             tool_call_count,
             finish_reason,
             chunk_usage,
-            api_style,
+            mut context_breakdown,
             request_latency_ms,
             time_to_first_token_ms,
             cache_outcome_reason,
         } = observation;
 
-        let actual_prompt_tokens = chunk_usage
-            .as_ref()
-            .map(|usage| usage.context_input_tokens(api_style));
         let normalized_cache_miss_tokens = chunk_usage
             .as_ref()
             .and_then(|usage| normalized_cache_miss_tokens(self.config.provider_type, usage));
-        let mut context_breakdown =
-            self.context_usage_breakdown(model, request_messages, tool_defs, actual_prompt_tokens);
-        context_breakdown.budget = context_window.budget_snapshot();
-        context_breakdown.runtime_provider = self
-            .config
-            .provider_type
-            .map(|provider| crate::provider_registry::canonical_provider_key(provider).to_string());
-        context_breakdown.runtime_model = Some(model.to_string());
         if let Some(usage) = chunk_usage.as_ref() {
             context::GenerationMetrics::record(
                 generation_metrics,

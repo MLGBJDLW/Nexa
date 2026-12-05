@@ -65,6 +65,20 @@ test('context percent and remaining headroom use the runtime input budget', () =
   assert.equal(view.capacity, 100_000);
 });
 
+test('long local reasoning advances occupancy from 19% and the next request starts from its own prompt', () => {
+  const budget = { capacityTokens: 262144, inputBudget: 237568, responseReserve: 16384,
+    safetyReserve: 8192, compactThreshold: 213811, compactPercent: 90 };
+  const view = (promptTokens: number, sampleOutputTokens?: number) => resolveContextUsage({
+    promptTokens, contextWindow: budget.capacityTokens,
+    contextBreakdown: { totalTokens: promptTokens, segments: [], budget, sampleOutputTokens },
+  });
+  assert.equal(Math.round(view(45079).percent), 19);
+  assert.equal(view(45079, 24000).used, 69079);
+  assert.equal(Math.round(view(45079, 24000).percent), 29);
+  assert.equal(view(45425, 251).untilCompact, budget.compactThreshold - 45676);
+  assert.equal(view(45942).used, 45942);
+});
+
 test('earlier compaction policies also advance the warning threshold', () => {
   const view = resolveContextUsage({ promptTokens: 40_000, contextWindow: 100_000, contextBreakdown: {
     totalTokens: 40_000, segments: [],

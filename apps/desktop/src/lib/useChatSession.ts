@@ -17,7 +17,7 @@ import type {
 } from './api';
 import { useSessionAgentStream, useRunningConversationIds } from './useAgentStream';
 import { streamStore } from './streamStore';
-import { replaceRunUsage } from './liveUsageAggregate';
+import { replaceRunUsage, sameUsageCounters } from './liveUsageAggregate';
 import { useGenerationMetrics } from './useGenerationMetrics';
 import { findProviderPreset } from './providerPresets';
 import { usesDiscoveredReasoning } from './reasoningControls';
@@ -1573,7 +1573,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
         baselineLoaded = false;
         refreshedUsage = undefined;
       }
-      if (observed === refreshedUsage) return;
+      if (sameUsageCounters(observed, refreshedUsage)) return;
       pending = true;
       try {
         if (!baselineLoaded) {
@@ -1616,8 +1616,8 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
   // previous turn's context is not evidence about this run (billing stays below).
   const awaitingActiveUsage = activeIsStreaming && scopedLastUsage == null;
   const usageForView = awaitingActiveUsage ? null : isUsingLiveUsage ? scopedLastUsage : usageSnapshot ?? scopedLastUsage;
-  // The context ring uses the latest prompt; cache totals use the periodically
-  // refreshed durable aggregate, including confirmed steps of the active run.
+  // Context follows the current request's input and output. Cache totals use
+  // the durable aggregate, including confirmed steps of the active run.
   const cacheUsageForView = isUsingLiveUsage || awaitingActiveUsage ? usageSnapshot : usageForView;
   const contextRun = activeIsStreaming ? streamTaskRun : activeTaskRun;
   const runtimeProvider = usageForView?.contextBreakdown?.runtimeProvider ?? contextRun?.provider ?? activeConversation?.provider ?? agentConfig?.provider;

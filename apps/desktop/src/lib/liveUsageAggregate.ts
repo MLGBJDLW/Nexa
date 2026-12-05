@@ -1,7 +1,11 @@
-import type { UsageSnapshot } from '../types/conversation';
+import type { UsageSnapshot, UsageTotal } from '../types/conversation';
 
 const COUNTERS = ['promptTokens', 'completionTokens', 'totalTokens', 'thinkingTokens', 'cacheReadTokens', 'cacheMissTokens', 'cacheCreationTokens'] as const;
 type RunUsage = { runId: string; usage: Record<string, unknown> };
+
+export function sameUsageCounters(a: UsageTotal | null | undefined, b: UsageTotal | null | undefined): boolean {
+  return a === b || (a != null && b != null && COUNTERS.every(field => (a[field] ?? 0) === (b[field] ?? 0)));
+}
 
 function runsOf(snapshot: UsageSnapshot | null): RunUsage[] | null {
   const raw = snapshot?.providerRaw as { runs?: unknown } | null;

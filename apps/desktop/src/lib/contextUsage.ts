@@ -88,7 +88,9 @@ export function resolveContextUsage(usage: UsageInput | null | undefined) {
   const runtimeCapacity = typeof reported === 'number' && Number.isSafeInteger(reported) && reported > 0 ? reported : undefined;
   const capacity = budget?.capacityTokens ?? runtimeCapacity ?? usage?.contextWindow ?? 0;
   const inputBudget = budget?.inputBudget ?? capacity;
-  const used = Math.max(0, usage?.promptTokens ?? 0);
+  const sampleOutput = usage?.contextBreakdown?.sampleOutputTokens ?? 0;
+  const used = Math.max(0, usage?.promptTokens ?? 0)
+    + (Number.isSafeInteger(sampleOutput) && sampleOutput > 0 ? sampleOutput : 0);
   const percent = inputBudget > 0 ? Math.min(100, used / inputBudget * 100) : used > 0 ? 100 : 0;
   return {
     budget, capacity, inputBudget, used, percent,

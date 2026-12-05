@@ -40,6 +40,7 @@ import { EmptyState } from '../components/ui/EmptyState';
 import { Button } from '../components/ui/Button';
 import { useOverlayRoot } from '../components/ui/overlay';
 import { useChatSession } from '../lib/useChatSession';
+import { resolveContextUsage } from '../lib/contextUsage';
 import { useResizablePanel } from '../lib/useResizablePanel';
 import { undoableAction } from '../lib/undoToast';
 import * as api from '../lib/api';
@@ -2262,7 +2263,7 @@ export function ChatPage() {
                 <ContextPolicyPopover
                   key={`${selectedAgentConfig.id}:${selectedAgentConfig.model}`}
                   config={selectedAgentConfig}
-                  usedTokens={chat.tokenUsage?.promptTokens}
+                  usedTokens={chat.tokenUsage ? resolveContextUsage(chat.tokenUsage).used : undefined}
                   isStreaming={chat.isStreaming}
                   isCompacting={isCompacting}
                   historyFork={historyFork}

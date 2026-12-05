@@ -2,6 +2,7 @@
 
 use super::final_answer_hygiene::FinalAnswerHygieneScope;
 use super::steering::SteeringDrainContext;
+use super::streaming_context::StreamingOutput;
 use super::*;
 use crate::llm::native_search::NativeSearchPlan;
 use crate::llm::FinishReason;
@@ -130,9 +131,7 @@ pub(super) enum ModelStepOutcome {
 }
 
 pub(super) struct ModelStepOutput {
-    /// Exact canonical message projection used by the accepted physical
-    /// request, before provider-specific replay projection.
-    pub(super) request_messages: Vec<Message>,
+    pub(super) context_breakdown: context::ContextUsageBreakdown,
     pub(super) full_content: String,
     pub(super) tool_calls: Vec<ToolCallRequest>,
     pub(super) tool_call_assembly_rejected: bool,
@@ -187,6 +186,7 @@ fn reset_iteration_capture_for_new_sample(
     tool_input_session: &mut tool_input_session::ToolInputSession,
     tool_run_started_ids: &mut HashSet<String>,
     chunk_count: &mut usize,
+    streamed_output: &mut StreamingOutput,
 ) {
     accumulated_content.truncate(accumulated_len_before_iteration);
     full_content.clear();
@@ -201,6 +201,7 @@ fn reset_iteration_capture_for_new_sample(
     tool_input_session.reset();
     tool_run_started_ids.clear();
     *chunk_count = 0;
+    *streamed_output = StreamingOutput::default();
 }
 
 impl AgentExecutor {
@@ -460,14 +461,15 @@ impl AgentExecutor {
             },
         )?;
         let occupancy_route = self.provider.route_snapshot(&current_request);
-        let request_context = self.request_context_usage(&current_request, context_window, None);
+        let mut request_context =
+            self.request_context_usage(&current_request, context_window, None);
         *last_prompt_tokens = request_context.total_tokens;
         *last_context_breakdown = Some(request_context.clone());
         let _ = tx
             .send(AgentEvent::UsageUpdate {
                 usage_total: total_usage.clone(),
                 last_prompt_tokens: *last_prompt_tokens,
-                context_breakdown: Some(request_context),
+                context_breakdown: Some(request_context.clone()),
             })
             .await;
         // Cumulative output limits can also change reasoning controls. Validate
@@ -489,6 +491,8 @@ impl AgentExecutor {
         let mut tool_call_assembly_rejected = false;
         let mut provider_replay = None;
         let mut chunk_usage: Option<Usage> = None;
+        let mut streamed_output = StreamingOutput::default();
+        let mut refresh_request_context = false;
         let mut iteration_thinking = String::new();
         let mut answer_delta_seen = false;
         let mut thinking_delta_seen = false;
@@ -529,6 +533,7 @@ impl AgentExecutor {
                         &mut tool_input_session,
                         &mut tool_run_started_ids,
                         &mut chunk_count,
+                        &mut streamed_output,
                     );
                 }
                 let newly_bound = $first_for_sample || accepted_attempt.is_none() || sample_changed;
@@ -537,22 +542,24 @@ impl AgentExecutor {
                     .map(|attempt| &attempt.route_snapshot)
                     .unwrap_or(&occupancy_route);
                 if newly_bound
-                    && (!previous_occupancy_route.same_route_identity(&next.route_snapshot)
+                    && (std::mem::take(&mut refresh_request_context)
+                        || sample_changed
+                        || !previous_occupancy_route.same_route_identity(&next.route_snapshot)
                         || previous_occupancy_route.replay_policy
                             != next.route_snapshot.replay_policy)
                 {
-                    let breakdown = self.request_context_usage(
+                    request_context = self.request_context_usage(
                         &current_request,
                         context_window,
                         Some(&next.route_snapshot),
                     );
-                    *last_prompt_tokens = breakdown.total_tokens;
-                    *last_context_breakdown = Some(breakdown.clone());
+                    *last_prompt_tokens = request_context.total_tokens;
+                    *last_context_breakdown = Some(request_context.clone());
                     let _ = tx
                         .send(AgentEvent::UsageUpdate {
                             usage_total: total_usage.clone(),
                             last_prompt_tokens: *last_prompt_tokens,
-                            context_breakdown: Some(breakdown),
+                            context_breakdown: Some(request_context.clone()),
                         })
                         .await;
                 }
@@ -640,8 +647,10 @@ impl AgentExecutor {
                             &mut tool_input_session,
                             &mut tool_run_started_ids,
                             &mut chunk_count,
+                            &mut streamed_output,
                         );
                         accepted_attempt = None;
+                        refresh_request_context = true;
                         let reason = format!(
                             "User requested a retry with {}; restarting the current model sample.",
                             controls.description,
@@ -687,7 +696,11 @@ impl AgentExecutor {
                         first_for_sample,
                     },
                 ) => {
+                    let api_style = accepted.route_snapshot.api_style;
                     bind_accepted_attempt!(accepted, first_for_sample);
+                    let context_changed = chunk.usage.is_some()
+                        || chunk.thinking_delta.as_ref().is_some_and(|s| !s.is_empty())
+                        || stream_chunk_has_semantic_output(&chunk);
                     if stream_chunk_has_semantic_output(&chunk) {
                         *context_recovery_attempts = 0;
                     }
@@ -715,7 +728,7 @@ impl AgentExecutor {
                     }
                     // Accumulate tool-call deltas.
                     if let Some(ref tc_delta) = chunk.tool_call_delta {
-                        if !accumulate_tool_call(&mut tool_calls, tc_delta) {
+                        if !streamed_output.accumulate_tool_call(&mut tool_calls, tc_delta) {
                             tool_call_assembly_rejected = true;
                         }
 
@@ -723,7 +736,7 @@ impl AgentExecutor {
                         // still being assembled. Do not stream partial
                         // generic arguments to the UI; they are often
                         // invalid JSON until the provider finishes the call.
-                        if let Some((_tc_index, tc)) = resolve_delta_target(&tool_calls, tc_delta) {
+                        if let Some((_, tc)) = resolve_delta_target(&tool_calls, tc_delta) {
                             let first_preparing =
                                 !tc.name.is_empty() && tool_run_started_ids.insert(tc.id.clone());
                             let should_project = !tc.name.is_empty()
@@ -787,7 +800,41 @@ impl AgentExecutor {
                         finish_reason = Some(fr.clone());
                     }
                     if let Some(u) = chunk.usage {
+                        request_context.observe_input(u.context_input_tokens(api_style));
+                        if let Some(tokens) = u.context_output_tokens(api_style) {
+                            streamed_output.observe(
+                                tokens,
+                                &iteration_thinking,
+                                &full_content,
+                                &tool_calls,
+                            );
+                        }
                         chunk_usage = Some(u);
+                    }
+                    if finish_reason.is_none()
+                        && context_changed
+                        && streamed_output.publication_due()
+                    {
+                        let runtime_model =
+                            request_context.runtime_model.as_deref().unwrap_or(model);
+                        let mut live = request_context.clone();
+                        streamed_output
+                            .output(
+                                runtime_model,
+                                &iteration_thinking,
+                                &full_content,
+                                &tool_calls,
+                            )
+                            .apply(&mut live);
+                        *last_prompt_tokens = live.total_tokens;
+                        *last_context_breakdown = Some(live.clone());
+                        let _ = tx
+                            .send(AgentEvent::UsageUpdate {
+                                usage_total: total_usage.clone(),
+                                last_prompt_tokens: live.total_tokens,
+                                context_breakdown: Some(live),
+                            })
+                            .await;
                     }
                 }
                 model_attempt::ModelAttemptProgress::Provider(
@@ -858,6 +905,7 @@ impl AgentExecutor {
                         timing,
                         switched_to_non_streaming,
                     } = completion;
+                    let api_style = accepted.route_snapshot.api_style;
                     bind_accepted_attempt!(accepted, true);
                     if completion_has_semantic_output(&response) {
                         *context_recovery_attempts = 0;
@@ -875,6 +923,15 @@ impl AgentExecutor {
                     thinking_delta_seen = !iteration_thinking.is_empty();
                     tool_calls = response.tool_calls.unwrap_or_default();
                     tool_run_started_ids.clear();
+                    streamed_output = StreamingOutput::default();
+                    if let Some(tokens) = response.usage.context_output_tokens(api_style) {
+                        streamed_output.observe(
+                            tokens,
+                            &iteration_thinking,
+                            &full_content,
+                            &tool_calls,
+                        );
+                    }
                     chunk_usage = Some(response.usage);
                     finish_reason = Some(response.finish_reason);
 
@@ -1049,9 +1106,11 @@ impl AgentExecutor {
                                     &mut tool_input_session,
                                     &mut tool_run_started_ids,
                                     &mut chunk_count,
+                                    &mut streamed_output,
                                 );
                             }
                             accepted_attempt = None;
+                            refresh_request_context = true;
                             current_request.messages =
                                 prompt_ir::messages_for_model_step(messages, force_answer_only);
                             model_attempt = model_attempt::ModelAttempt::new(
@@ -1732,6 +1791,11 @@ impl AgentExecutor {
             accepted_replay_omitted_units = safe_accepted.replay_projection_omitted_units;
             accepted_route_snapshot = safe_route;
             attempt_timing = safe_timing;
+            request_context = self.request_context_usage(
+                &safe_request,
+                context_window,
+                Some(&accepted_route_snapshot),
+            );
             current_request.messages = safe_request.messages;
             if completion_has_semantic_output(&response) {
                 *context_recovery_attempts = 0;
@@ -1764,6 +1828,13 @@ impl AgentExecutor {
             thinking_delta_seen = !iteration_thinking.is_empty();
             tool_calls = recovered_tool_calls;
             tool_run_started_ids.clear();
+            streamed_output = StreamingOutput::default();
+            if let Some(tokens) = response
+                .usage
+                .context_output_tokens(accepted_route_snapshot.api_style)
+            {
+                streamed_output.observe(tokens, &iteration_thinking, &full_content, &tool_calls);
+            }
             chunk_usage = Some(response.usage);
             finish_reason = Some(response.finish_reason);
             if !iteration_thinking.is_empty() {
@@ -1832,8 +1903,20 @@ impl AgentExecutor {
             finish_reason = Some(FinishReason::ToolCalls);
         }
 
+        if let Some(usage) = &chunk_usage {
+            request_context
+                .observe_input(usage.context_input_tokens(accepted_route_snapshot.api_style));
+        }
+        streamed_output
+            .output(
+                &accepted_route_snapshot.model_id,
+                &iteration_thinking,
+                &full_content,
+                &tool_calls,
+            )
+            .apply(&mut request_context);
         Ok(ModelStepOutcome::Completed(Box::new(ModelStepOutput {
-            request_messages: current_request.messages,
+            context_breakdown: request_context,
             full_content,
             tool_calls,
             tool_call_assembly_rejected,

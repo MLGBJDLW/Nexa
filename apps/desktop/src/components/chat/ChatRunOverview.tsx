@@ -52,6 +52,7 @@ interface ChatRunOverviewProps {
 const SEGMENT_LABEL_KEYS: Record<string, TranslationKey> = {
   prompts: 'chat.contextSegmentPrompts',
   conversation: 'chat.contextSegmentConversation',
+  output: 'usage.outputTokens',
   tools: 'chat.contextSegmentTools',
   toolResults: 'chat.contextSegmentToolResults',
   mcp: 'chat.contextSegmentMcp',
@@ -79,6 +80,7 @@ const TASK_PHASE_KEYS: Record<string, TranslationKey> = {
 const CONTEXT_SEGMENT_COLOR: Record<string, string> = {
   prompts: 'bg-[var(--context-prompts)]',
   conversation: 'bg-[var(--context-conversation)]',
+  output: 'bg-[var(--context-conversation)]',
   tools: 'bg-[var(--context-tools)]',
   toolResults: 'bg-[var(--context-tool-results)]',
   mcp: 'bg-[var(--context-mcp)]',
@@ -170,18 +172,20 @@ function segmentLabel(kind: string, t: ReturnType<typeof useTranslation>['t']): 
 
 function contextSegments(usage: TokenUsage): ContextUsageSegment[] {
   const breakdown = usage.contextBreakdown;
+  const totals = new Map<string, number>();
+  const output = safeTokenCount(breakdown?.sampleOutputTokens);
+  if (output > 0) totals.set('output', output);
   if (breakdown?.segments?.length) {
-    const totals = new Map<string, number>();
     for (const segment of breakdown.segments) {
       const tokens = safeTokenCount(segment.tokens);
       if (tokens <= 0) continue;
       const key = segmentKey(segment.kind);
       totals.set(key, (totals.get(key) ?? 0) + tokens);
     }
-    return Array.from(totals.entries()).map(([kind, tokens]) => ({ kind, tokens }));
+  } else if (usage.promptTokens > 0) {
+    totals.set('estimated', safeTokenCount(usage.promptTokens));
   }
-  const promptTokens = safeTokenCount(usage.promptTokens);
-  return promptTokens > 0 ? [{ kind: 'estimated', tokens: promptTokens }] : [];
+  return Array.from(totals, ([kind, tokens]) => ({ kind, tokens }));
 }
 
 export function ChatRunOverview({
@@ -197,7 +201,7 @@ export function ChatRunOverview({
   taskPhase,
   onConfigureContext,
 }: ChatRunOverviewProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const generation = generationMetrics;
   const tps = modelTokensPerSecond(generation);
   const speedHint = t(tps == null ? 'chat.generationSpeedUnavailable' : generation?.externalTurn ? 'chat.externalTurnSpeedHint' : 'chat.generationSpeedHint');
@@ -328,8 +332,8 @@ export function ChatRunOverview({
 
   const tokenUsageLabel = usage
     ? t('chat.tokenUsage', {
-      used: formatTokens(usage.promptTokens),
-      total: formatTokens(contextUsage.inputBudget),
+      used: contextUsage.used.toLocaleString(locale),
+      total: contextUsage.inputBudget.toLocaleString(locale),
     })
     : t('chat.contextNoUsage');
   const percentLabel = usage
@@ -632,13 +636,8 @@ export function ChatRunOverview({
           ) : null}
           <div className="rounded-lg border border-border/55 bg-surface-1/75 px-2.5 py-2">
             <div className="text-[10px] text-text-tertiary">{t('chat.contextHudPromptUsage')}</div>
-            <div className="mt-0.5 flex items-baseline gap-1.5">
-              <span className="text-sm font-semibold tabular-nums text-text-primary">
-                {usage ? formatTokens(usage.promptTokens) : '—'}
-              </span>
-              {usage && (
-                <span className="text-[10px] tabular-nums text-text-tertiary">{usagePercentRounded}%</span>
-              )}
+            <div className="mt-0.5 text-sm font-semibold tabular-nums text-text-primary">
+              {usage ? formatTokens(usage.promptTokens) : '—'}
             </div>
           </div>
           <div className="rounded-lg border border-border/55 bg-surface-1/75 px-2.5 py-2">
@@ -679,7 +678,7 @@ export function ChatRunOverview({
           <div className="mt-2 border-t border-border/45 pt-2 text-[9px] tabular-nums text-text-tertiary">
             {t('chat.tokenIO', {
               input: formatTokens(usage.promptTokens),
-              output: formatTokens(usage.completionTokens),
+              output: formatTokens(usage.contextBreakdown?.sampleOutputTokens ?? usage.completionTokens),
             })}
           </div>
         )}
