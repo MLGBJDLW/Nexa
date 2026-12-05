@@ -129,7 +129,7 @@ async fn verify_file_task(provider: ProviderType) {
         .iter()
         .find(|tool| tool["function"]["name"] == "edit_file")
         .unwrap()["function"]["parameters"];
-    assert!(schema.get("anyOf").is_none());
+    assert_eq!(schema.get("anyOf").is_none(), provider.is_local_runtime());
     assert_eq!(schema["properties"]["old_str"]["type"], "string");
     assert!(requests[1]["messages"]
         .as_array()
