@@ -3,6 +3,14 @@
 ## [0.22.10](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.9...nexa-monorepo-v0.22.10) (2026-12-05)
 
 
+### Highlights
+
+- Nexa reads the active model window over HTTP from local and remote deployments, including Ollama, Strata, LM Studio, llama.cpp, vLLM, SGLang and TGI when the server exposes it. Context & compaction lets you save a window ceiling and a thinking value for each endpoint and model.
+- Long conversations reserve reply space and compact or fork within the usable window. If a local primary goes offline, an automatic binding can continue through authorized alternatives using their available capacities.
+- OpenAI Realtime accepts the Computer Use tool declaration at call setup. Gemini Live connects through the configured proxy and can continue using tools across a spoken task. Speaker echo is filtered while you talk over a reply.
+- Smaller models get simpler tool declarations and specific feedback for malformed file and Computer Use calls. Ollama preserves tool call IDs when streaming.
+- Rewind from a tool step to start a branch. Preview the recorded file changes and choose whether to restore them. Expand the chat capsule to follow subagents and orchestration, switch workers and keep each draft.
+
 ### Features
 
 * **chat:** honor self-hosted limits, repair live tools and rewind workspace steps ([#647](https://github.com/MLGBJDLW/Nexa/issues/647)) ([53e1018](https://github.com/MLGBJDLW/Nexa/commit/53e101857db924a170f77725c96277dcfd69f38b))
