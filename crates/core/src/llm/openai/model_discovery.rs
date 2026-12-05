@@ -1823,23 +1823,42 @@ mod tests {
     #[tokio::test]
     async fn strata_model_aliases_and_confirmed_templates_drive_agent_requests() {
         use crate::llm::LlmProvider;
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut local = provider();
-        local.config.provider_type = ProviderType::Strata;
-        local.config.base_url = Some(format!(
-            "http://{}/strata/v1",
-            listener.local_addr().unwrap()
-        ));
+        let local = OpenAiProvider::new(ProviderConfig {
+            provider_type: ProviderType::Strata,
+            base_url: Some(format!(
+                "http://{}/strata/v1",
+                listener.local_addr().unwrap()
+            )),
+            api_key: Some("catalog-test-key".into()),
+            org_id: None,
+            timeout_secs: None,
+            streaming: Default::default(),
+        })
+        .unwrap();
         let server = tokio::spawn(async move {
             let mut loaded = "qwen4";
             for _ in 0..5 {
                 let (mut socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut socket);
                 let mut first = String::new();
-                BufReader::new(&mut socket)
-                    .read_line(&mut first)
-                    .await
-                    .unwrap();
+                reader.read_line(&mut first).await.unwrap();
+                let mut body_size = 0;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            body_size = value.trim().parse::<usize>().unwrap();
+                        }
+                    }
+                }
+                reader.read_exact(&mut vec![0; body_size]).await.unwrap();
                 let (status, body) = match first
                     .split_whitespace()
                     .take(2)
