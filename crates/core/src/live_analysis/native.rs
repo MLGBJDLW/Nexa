@@ -585,3 +585,38 @@ fn decode(message: &Message, config: &NativeLiveConfig) -> Result<Option<Value>,
         _ => Ok(None),
     }
 }
+
+#[cfg(all(test, feature = "headless-browser"))]
+mod function_schema_tests {
+    use super::*;
+
+    #[test]
+    fn openai_realtime_accepts_the_advertised_computer_use_schema() {
+        let tools = crate::tools::default_tool_registry().definitions();
+        let config = NativeLiveConfig {
+            protocol: NativeLiveProtocol::OpenAiRealtime,
+            model: NativeLiveProtocol::OpenAiRealtime.default_model().into(),
+            api_key: String::new(),
+            base_url: None,
+        };
+        let update = config.setup_functions("Test", true, true, Some(&tools));
+        let functions = update["session"]["tools"].as_array().unwrap();
+        let computer = functions
+            .iter()
+            .find(|tool| tool["name"] == "computer_use")
+            .unwrap();
+        assert!(computer["parameters"]["properties"]["action"].is_object());
+        assert!(computer["parameters"]["properties"]["target"].is_object());
+        for function in functions {
+            let schema = &function["parameters"];
+            assert_eq!(schema["type"], "object", "{}", function["name"]);
+            for key in ["oneOf", "anyOf", "allOf", "enum", "const", "not"] {
+                assert!(
+                    schema.get(key).is_none(),
+                    "Invalid schema for function {}: top-level {key}",
+                    function["name"]
+                );
+            }
+        }
+    }
+}

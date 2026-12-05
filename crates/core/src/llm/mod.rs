@@ -29,6 +29,7 @@ pub mod provider_turn;
 pub mod reasoning_profile;
 pub mod reasoning_replay;
 pub(crate) mod request_timeout;
+pub(crate) mod tool_schema;
 mod vertex;
 pub use message::{Message, MessageData};
 #[cfg(test)]

@@ -61,7 +61,11 @@ pub(super) fn tool_declarations(
                 }
                 return function;
             }
-            function["parameters"] = definition.parameters.clone();
+            function["parameters"] = if protocol == NativeLiveProtocol::OpenAiRealtime {
+                crate::llm::tool_schema::realtime_parameters(&definition.parameters)
+            } else {
+                definition.parameters.clone()
+            };
             if protocol == NativeLiveProtocol::QwenRealtime {
                 json!({"type":"function","function":function})
             } else {
