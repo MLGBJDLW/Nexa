@@ -152,8 +152,9 @@ accepts the connection and then rejects the setup, Nexa shows the model, WebSock
 close code and Google's reason when supplied. [Google WebSocket setup guide](https://aistudio.google.com/docs/live-api/get-started-websocket)
 
 For a spoken request that needs several tools, the voice model can use each result
-to choose the next lookup or action. A model-only turn keeps the original spoken
-request available. An interruption clears it, and tools that require approval
+to choose the next lookup or action. Tools return error details so the model can
+correct a failed call or ask for the missing information. A model-only turn keeps
+the original spoken request available. An interruption clears it, and tools that require approval
 continue to use the chat's approval flow. [Gemini Live tool calling](https://aistudio.google.com/docs/live-api/tools)
 
 GPT-Live-1.1 and GPT-Live-1 listen while speaking over an audio-only primary

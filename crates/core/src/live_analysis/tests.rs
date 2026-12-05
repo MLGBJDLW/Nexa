@@ -935,6 +935,9 @@ async fn duplex_followup_tools_keep_the_original_spoken_request() {
         ) -> Result<String, String> {
             assert_eq!(args, json!({}));
             let (_, request) = speech.ok_or("Speech required")?;
+            if call == "retryable" {
+                return Err("Selection is not ready".into());
+            }
             Ok(format!("{call} for {request}"))
         }
     }
@@ -990,7 +993,7 @@ async fn duplex_followup_tools_keep_the_original_spoken_request() {
             };
             peer.send(packet(ready)).await.unwrap();
             peer.send(packet(speech)).await.unwrap();
-            for id in ["first", "second", "after-interruption"] {
+            for id in ["first", "retryable", "second", "after-interruption"] {
                 if gemini {
                     if id == "second" {
                         // A filler and a model-only turn can complete before the next tool call.
@@ -1023,8 +1026,12 @@ async fn duplex_followup_tools_keep_the_original_spoken_request() {
                     assert_eq!(resume["type"], "response.create");
                     serde_json::from_str(result["item"]["output"].as_str().unwrap()).unwrap()
                 };
-                let expected = if id == "after-interruption" { "Speech required".into() } else { format!("{id} for {request}") };
-                assert_eq!(output["result"], expected, "{protocol:?} {id}");
+                let expected = match id {
+                    "retryable" => json!({"error":"Selection is not ready"}),
+                    "after-interruption" => json!({"error":"Speech required"}),
+                    _ => json!({"result":format!("{id} for {request}")}),
+                };
+                assert_eq!(output, expected, "{protocol:?} {id}");
             }
         }).await.unwrap();
         manager.stop("desktop", &opened.id).await.unwrap();

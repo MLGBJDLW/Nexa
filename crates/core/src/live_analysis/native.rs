@@ -343,7 +343,7 @@ pub(super) async fn run_socket(
                                     Some("Unknown voice tool".into())
                                 };
                                 if let Some(error) = error {
-                                    outbound.push(super::delegation::tool_result(config.protocol, &name, &id, &error, config.schedules_tool_results()));
+                                    outbound.push(super::delegation::tool_result(config.protocol, &name, &id, Err(&error), config.schedules_tool_results()));
                                     needs_tool_response = response_control;
                                 }
                             }
@@ -415,8 +415,8 @@ pub(super) async fn run_socket(
                 if let Ok(result) = completed {
                     let receipt = if result.is_ok() { "completed" } else { "failed" };
                     session.entry(&format!("tool:{id}"), "notice", &format!("{name} · {receipt}"), false, true);
-                    let result = result.unwrap_or_else(|error| error);
-                    outbound.push(super::delegation::tool_result(config.protocol, &name, &id, &result, config.schedules_tool_results()));
+                    let outcome = result.as_deref().map_err(String::as_str);
+                    outbound.push(super::delegation::tool_result(config.protocol, &name, &id, outcome, config.schedules_tool_results()));
                     needs_tool_response = response_control;
                     last_progress = Instant::now();
                 }
@@ -424,7 +424,7 @@ pub(super) async fn run_socket(
             command = input.recv(), if !closing => match command {
                 Some(Input::DelegationResult { id, result }) => {
                     if session.finish_delegation(&id) {
-                        outbound.push(super::delegation::tool_result(config.protocol, super::delegation::TOOL, &id, &result, config.schedules_tool_results()));
+                        outbound.push(super::delegation::tool_result(config.protocol, super::delegation::TOOL, &id, Ok(&result), config.schedules_tool_results()));
                         needs_tool_response = response_control;
                         last_progress = Instant::now();
                     }
