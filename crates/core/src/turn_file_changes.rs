@@ -4,7 +4,7 @@ use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-const MAX_CONTENT_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 
 struct StoredFileVersions {
     before: Option<Vec<u8>>,
@@ -226,10 +226,17 @@ impl FileChangeScope {
         &self,
         records: impl IntoIterator<Item = FileChangeRecord<'a>>,
     ) -> Result<(), CoreError> {
+        self.record_batch_with_modes(records.into_iter().map(|record| (record, None)))
+    }
+
+    pub(crate) fn record_batch_with_modes<'a>(
+        &self,
+        records: impl IntoIterator<Item = (FileChangeRecord<'a>, Option<u32>)>,
+    ) -> Result<(), CoreError> {
         let mut conn = self.db.conn();
         let transaction = conn.transaction()?;
-        for record in records {
-            self.record_in_transaction(&transaction, record)?;
+        for (record, mode) in records {
+            self.record_in_transaction(&transaction, record, mode)?;
         }
         transaction.commit()?;
         Ok(())
@@ -239,6 +246,7 @@ impl FileChangeScope {
         &self,
         transaction: &rusqlite::Transaction<'_>,
         record: FileChangeRecord<'_>,
+        before_mode: Option<u32>,
     ) -> Result<(), CoreError> {
         let FileChangeRecord {
             mutation_id,
@@ -251,12 +259,12 @@ impl FileChangeScope {
         // Callers supply backend-resolved absolute identities. Preserve case
         // for case-sensitive directories, including those on Windows.
         let admitted = transaction.execute(
-            "INSERT OR IGNORE INTO turn_file_change_events(conversation_id,turn_id,mutation_id,absolute_path,before_hash,after_hash,rewind_before)
+            "INSERT OR IGNORE INTO turn_file_change_events(conversation_id,turn_id,mutation_id,absolute_path,before_hash,after_hash,rewind_before,before_mode)
              VALUES (?1,?2,?3,?4,?5,?6,CASE WHEN NOT EXISTS(SELECT 1 FROM file_checkpoints WHERE id=?7)
              AND EXISTS(SELECT 1 FROM turn_file_changes WHERE conversation_id=?1 AND turn_id=?2 AND absolute_path=?4)
-             THEN ?8 END)",
+             THEN ?8 END,coalesce(?9,(SELECT before_mode FROM file_checkpoints WHERE id=?7)))",
             params![self.owner.conversation_id, self.owner.turn_id, mutation_id, absolute_path, before.hash, after.hash,
-                record.mutation_id, before.bytes.filter(|bytes| bytes.len() <= MAX_CONTENT_BYTES)])?;
+                record.mutation_id, before.bytes.filter(|bytes| bytes.len() <= MAX_CONTENT_BYTES),before_mode])?;
         if admitted == 0 {
             return Ok(());
         }
@@ -280,51 +288,75 @@ impl FileChangeScope {
             .as_ref()
             .map(|row| row.0.as_deref())
             .unwrap_or(before.bytes);
-        let old_bytes = original_bytes.filter(|bytes| bytes.len() <= MAX_CONTENT_BYTES);
-        let new_bytes = after.bytes.filter(|bytes| bytes.len() <= MAX_CONTENT_BYTES);
-        let old_text = if original_hash.is_none() {
-            Some("")
-        } else {
-            old_bytes.and_then(text_content)
-        };
-        let new_text = if after.hash.is_none() {
-            Some("")
-        } else {
-            new_bytes.and_then(text_content)
-        };
-        let (kind, additions, deletions) = match (old_text, new_text) {
-            (Some(old), Some(new)) => {
-                let diff =
-                    crate::tools::diff_stats::text_diff_artifact(display_path, "edit", old, new);
-                if diff["statsExact"].as_bool() == Some(true) {
-                    (
-                        "text",
-                        diff["additions"].as_i64(),
-                        diff["deletions"].as_i64(),
-                    )
-                } else {
-                    ("unavailable", None, None)
-                }
-            }
-            _ if (original_hash.is_some() && old_bytes.is_none())
-                || (after.hash.is_some() && new_bytes.is_none()) =>
-            {
-                ("too_large", None, None)
-            }
-            _ => ("binary", None, None),
-        };
-        transaction.execute(
-            "INSERT INTO turn_file_changes(conversation_id,turn_id,absolute_path,display_path,before_content,after_content,before_hash,after_hash,
-              existed_before,exists_after,additions,deletions,content_kind,partial)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
-             ON CONFLICT(conversation_id,turn_id,absolute_path) DO UPDATE SET
-              after_content=excluded.after_content, after_hash=excluded.after_hash, exists_after=excluded.exists_after,
-              additions=excluded.additions,deletions=excluded.deletions,content_kind=excluded.content_kind,
-              partial=excluded.partial, revision=turn_file_changes.revision+1",
-            params![self.owner.conversation_id,self.owner.turn_id,absolute_path,display_path,old_bytes,new_bytes,original_hash,after.hash,
-                original_hash.is_some(),after.hash.is_some(),additions,deletions,kind,partial])?;
-        Ok(())
+        upsert_change_summary(
+            transaction,
+            (&self.owner.conversation_id, &self.owner.turn_id),
+            absolute_path,
+            display_path,
+            &FileChangeContent {
+                hash: original_hash,
+                bytes: original_bytes,
+            },
+            &after,
+            partial,
+        )
     }
+}
+
+pub(crate) fn upsert_change_summary(
+    conn: &rusqlite::Connection,
+    owner: (&str, &str),
+    absolute_path: &str,
+    display_path: &str,
+    before: &FileChangeContent<'_>,
+    after: &FileChangeContent<'_>,
+    partial: bool,
+) -> Result<(), CoreError> {
+    let old_bytes = before
+        .bytes
+        .filter(|bytes| bytes.len() <= MAX_CONTENT_BYTES);
+    let new_bytes = after.bytes.filter(|bytes| bytes.len() <= MAX_CONTENT_BYTES);
+    let old_text = if before.hash.is_none() {
+        Some("")
+    } else {
+        old_bytes.and_then(text_content)
+    };
+    let new_text = if after.hash.is_none() {
+        Some("")
+    } else {
+        new_bytes.and_then(text_content)
+    };
+    let (kind, additions, deletions) = match (old_text, new_text) {
+        (Some(old), Some(new)) => {
+            let diff = crate::tools::diff_stats::text_diff_artifact(display_path, "edit", old, new);
+            if diff["statsExact"].as_bool() == Some(true) {
+                (
+                    "text",
+                    diff["additions"].as_i64(),
+                    diff["deletions"].as_i64(),
+                )
+            } else {
+                ("unavailable", None, None)
+            }
+        }
+        _ if (before.hash.is_some() && old_bytes.is_none())
+            || (after.hash.is_some() && new_bytes.is_none()) =>
+        {
+            ("too_large", None, None)
+        }
+        _ => ("binary", None, None),
+    };
+    conn.execute(
+        "INSERT INTO turn_file_changes(conversation_id,turn_id,absolute_path,display_path,before_content,after_content,before_hash,after_hash,
+          existed_before,exists_after,additions,deletions,content_kind,partial)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+         ON CONFLICT(conversation_id,turn_id,absolute_path) DO UPDATE SET
+          after_content=excluded.after_content, after_hash=excluded.after_hash, exists_after=excluded.exists_after,
+          additions=excluded.additions,deletions=excluded.deletions,content_kind=excluded.content_kind,
+          partial=excluded.partial, revision=turn_file_changes.revision+1",
+        params![owner.0,owner.1,absolute_path,display_path,old_bytes,new_bytes,before.hash,after.hash,
+            before.hash.is_some(),after.hash.is_some(),additions,deletions,kind,partial])?;
+    Ok(())
 }
 
 fn text_content(bytes: &[u8]) -> Option<&str> {
@@ -846,6 +878,16 @@ impl Database {
         before: Option<&[u8]>,
         after: Option<&[u8]>,
     ) {
+        self.record_active_file_change_with_mode(path, before, after, None);
+    }
+
+    pub(crate) fn record_active_file_change_with_mode(
+        &self,
+        path: &std::path::Path,
+        before: Option<&[u8]>,
+        after: Option<&[u8]>,
+        before_mode: Option<u32>,
+    ) {
         let result = (|| -> Result<(), CoreError> {
             let identity = crate::file_mutation::canonical_file_identity(path)?
                 .to_string_lossy()
@@ -874,19 +916,22 @@ impl Database {
                     db: self.clone(),
                     owner,
                 };
-                let result = scope.record(
-                    &mutation,
-                    &identity,
-                    &identity,
-                    FileChangeContent {
-                        hash: before_hash.as_deref(),
-                        bytes: before,
+                let result = scope.record_batch_with_modes([(
+                    FileChangeRecord {
+                        mutation_id: &mutation,
+                        absolute_path: &identity,
+                        display_path: &identity,
+                        before: FileChangeContent {
+                            hash: before_hash.as_deref(),
+                            bytes: before,
+                        },
+                        after: FileChangeContent {
+                            hash: after_hash.as_deref(),
+                            bytes: after,
+                        },
                     },
-                    FileChangeContent {
-                        hash: after_hash.as_deref(),
-                        bytes: after,
-                    },
-                );
+                    before_mode,
+                )]);
                 scope.settle_recording(&mutation, result);
             }
             Ok(())

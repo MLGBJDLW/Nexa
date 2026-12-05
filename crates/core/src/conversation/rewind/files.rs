@@ -1,7 +1,7 @@
 //! Stage verified file versions beside their targets so the database commit
 //! and the file replacements can be rolled back together on failure.
 use crate::error::CoreError;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::{
     collections::BTreeMap,
     fs,
@@ -14,6 +14,78 @@ pub(super) struct Change {
     pub first: i64,
     pub before: Option<String>,
     pub after: Option<String>,
+}
+
+// A branch can end between two writes in a single turn. Resolve the stored
+// version by hash, including the next write's before-image, without consulting
+// the current workspace or copying the source turn's final version.
+fn summary_bytes(
+    conn: &Connection,
+    source: (&str, &str),
+    path: &str,
+    hash: Option<&str>,
+) -> Result<Option<Vec<u8>>, CoreError> {
+    let Some(hash) = hash else { return Ok(None) };
+    let limit = crate::turn_file_changes::MAX_CONTENT_BYTES;
+    let pair = conn.query_row(
+        "SELECT bytes,packed FROM (
+           SELECT before_content AS bytes,NULL AS packed FROM turn_file_changes
+             WHERE conversation_id=?1 AND turn_id=?2 AND absolute_path=?3 AND before_hash=?4
+           UNION ALL SELECT after_content,NULL FROM turn_file_changes
+             WHERE conversation_id=?1 AND turn_id=?2 AND absolute_path=?3 AND after_hash=?4
+           UNION ALL SELECT coalesce(e.rewind_before,f.content_before),f.compressed_before FROM turn_file_change_events e
+             LEFT JOIN file_checkpoints f ON f.id=substr(e.mutation_id,-36) AND f.hash_before=?4 AND f.bytes_before<=?5
+             WHERE e.conversation_id=?1 AND e.turn_id=?2 AND e.absolute_path=?3 AND e.before_hash=?4
+         ) WHERE bytes IS NOT NULL OR packed IS NOT NULL LIMIT 1",
+        params![source.0,source.1,path,hash,limit], |row| Ok((row.get::<_,Option<Vec<u8>>>(0)?,row.get::<_,Option<Vec<u8>>>(1)?)),
+    ).optional()?;
+    let bytes = match pair {
+        Some((Some(bytes), _)) => Some(bytes),
+        Some((None, Some(packed))) => crate::snapshot_store::unpack_bytes(&packed).ok(),
+        _ => None,
+    };
+    Ok(bytes.filter(|b| b.len() <= limit && blake3::hash(b).to_hex().as_str() == hash))
+}
+
+pub(super) fn rebuild_summaries(
+    conn: &Connection,
+    source: (&str, &str),
+    target: (&str, &str),
+) -> Result<(), CoreError> {
+    use crate::turn_file_changes::{upsert_change_summary, FileChangeContent};
+    let mut stmt = conn.prepare(
+        "WITH kept AS (SELECT absolute_path,MIN(id) AS first,MAX(id) AS last,MAX(partial) AS partial,COUNT(*) AS revisions
+            FROM turn_file_change_events WHERE conversation_id=?1 AND turn_id=?2 AND absolute_path IS NOT NULL GROUP BY absolute_path)
+         SELECT k.absolute_path,coalesce(s.display_path,k.absolute_path),a.before_hash,b.after_hash,k.partial,k.revisions
+         FROM kept k JOIN turn_file_change_events a ON a.id=k.first JOIN turn_file_change_events b ON b.id=k.last
+         LEFT JOIN turn_file_changes s ON s.conversation_id=?3 AND s.turn_id=?4 AND s.absolute_path=k.absolute_path")?;
+    let mut rows = stmt.query(params![target.0, target.1, source.0, source.1])?;
+    while let Some(row) = rows.next()? {
+        let path: String = row.get(0)?;
+        let display: String = row.get(1)?;
+        let before: Option<String> = row.get(2)?;
+        let after: Option<String> = row.get(3)?;
+        let before_bytes = summary_bytes(conn, source, &path, before.as_deref())?;
+        let after_bytes = summary_bytes(conn, source, &path, after.as_deref())?;
+        upsert_change_summary(
+            conn,
+            target,
+            &path,
+            &display,
+            &FileChangeContent {
+                hash: before.as_deref(),
+                bytes: before_bytes.as_deref(),
+            },
+            &FileChangeContent {
+                hash: after.as_deref(),
+                bytes: after_bytes.as_deref(),
+            },
+            row.get(4)?,
+        )?;
+        conn.execute("UPDATE turn_file_changes SET revision=?4 WHERE conversation_id=?1 AND turn_id=?2 AND absolute_path=?3",
+            params![target.0,target.1,path,row.get::<_,i64>(5)?])?;
+    }
+    Ok(())
 }
 
 fn hash(path: &Path) -> Result<Option<String>, CoreError> {
@@ -138,6 +210,19 @@ pub(super) fn stage(
             if let Some(original) = &backup {
                 file.as_file()
                     .set_permissions(original.as_file().metadata()?.permissions())?;
+            }
+            #[cfg(unix)]
+            if backup.is_none() {
+                use std::os::unix::fs::PermissionsExt;
+                let mode: Option<u32> = conn.query_row(
+                    "SELECT before_mode FROM turn_file_change_events WHERE id=?1",
+                    [change.first],
+                    |row| row.get(0),
+                )?;
+                if let Some(mode) = mode {
+                    file.as_file()
+                        .set_permissions(fs::Permissions::from_mode(mode & 0o777))?;
+                }
             }
             file.as_file().sync_all()?;
             Some(file)

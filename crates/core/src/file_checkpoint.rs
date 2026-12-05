@@ -4,6 +4,7 @@
 //! bytes immediately before a tool mutates a user file so the change can be
 //! restored later.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,19 @@ fn normalize_absolute_path(path: &Path) -> Result<PathBuf, CoreError> {
         return Ok(path.to_path_buf());
     }
     Ok(std::env::current_dir()?.join(path))
+}
+
+pub(crate) fn access_mode(metadata: &std::fs::Metadata) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Some(metadata.permissions().mode() & 0o777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
 }
 
 fn validate_restore_target_in_sources(db: &Database, target: &Path) -> Result<(), CoreError> {
@@ -120,24 +134,27 @@ impl Database {
             )));
         }
 
-        let (existed_before, content_before, compressed_before, bytes_before, hash_before) =
+        let (existed_before, content_before, compressed_before, bytes_before, hash_before, mode) =
             if absolute.exists() {
-                let bytes = std::fs::read(&absolute)?;
+                let mut file = std::fs::File::open(&absolute)?;
+                let mode = access_mode(&file.metadata()?);
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)?;
                 let hash = blake3::hash(&bytes).to_hex().to_string();
                 let size = bytes.len() as u64;
                 let frame = crate::snapshot_store::pack_bytes(&bytes)?;
                 let original = if frame.is_none() { Some(bytes) } else { None };
-                (true, original, frame, size, Some(hash))
+                (true, original, frame, size, Some(hash), mode)
             } else {
-                (false, None, None, 0, None)
+                (false, None, None, 0, None, None)
             };
 
         let conn = self.conn();
         conn.execute(
             "INSERT INTO file_checkpoints
              (id, conversation_id, tool_call_id, tool_name, operation, path, absolute_path,
-              existed_before, content_before, bytes_before, hash_before, compressed_before)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+              existed_before, content_before, bytes_before, hash_before, compressed_before,before_mode)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             rusqlite::params![
                 &id,
                 input.conversation_id,
@@ -151,6 +168,7 @@ impl Database {
                 bytes_before as i64,
                 &hash_before,
                 &compressed_before,
+                mode,
             ],
         )?;
         drop(conn);
@@ -261,10 +279,13 @@ impl Database {
         } else {
             validate_restore_target_in_sources(self, &target)?;
         }
-        let previous_bytes = if target.exists() {
-            Some(std::fs::read(&target)?)
+        let (previous_bytes, previous_mode) = if target.exists() {
+            let mut f = std::fs::File::open(&target)?;
+            let mut bytes = Vec::new();
+            f.read_to_end(&mut bytes)?;
+            (Some(bytes), access_mode(&f.metadata()?))
         } else {
-            None
+            (None, None)
         };
 
         if checkpoint.existed_before {
@@ -277,7 +298,12 @@ impl Database {
                 std::fs::create_dir_all(parent)?;
             }
             std::fs::write(&target, &bytes)?;
-            self.record_active_file_change(&target, previous_bytes.as_deref(), Some(&bytes));
+            self.record_active_file_change_with_mode(
+                &target,
+                previous_bytes.as_deref(),
+                Some(&bytes),
+                previous_mode,
+            );
             Ok(FileCheckpointRestore {
                 checkpoint,
                 action: "restored".to_string(),
@@ -293,7 +319,12 @@ impl Database {
                 }
                 std::fs::remove_file(&target)?;
             }
-            self.record_active_file_change(&target, previous_bytes.as_deref(), None);
+            self.record_active_file_change_with_mode(
+                &target,
+                previous_bytes.as_deref(),
+                None,
+                previous_mode,
+            );
             Ok(FileCheckpointRestore {
                 checkpoint,
                 action: "deleted_created_file".to_string(),

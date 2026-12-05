@@ -267,8 +267,8 @@ fn copy_prefix(
         if turn == step.turn_id && !plan.retained.contains(&id) {
             continue;
         }
-        tx.execute("INSERT INTO turn_file_change_events(conversation_id,turn_id,mutation_id,partial,pending,absolute_path,before_hash,after_hash,rewind_before)
-            SELECT ?1,?2,e.mutation_id,e.partial,0,e.absolute_path,e.before_hash,e.after_hash,coalesce(e.rewind_before,
+        tx.execute("INSERT INTO turn_file_change_events(conversation_id,turn_id,mutation_id,partial,pending,absolute_path,before_hash,after_hash,before_mode,rewind_before)
+            SELECT ?1,?2,e.mutation_id,e.partial,0,e.absolute_path,e.before_hash,e.after_hash,e.before_mode,coalesce(e.rewind_before,
             (SELECT c.before_content FROM turn_file_changes c WHERE c.conversation_id=e.conversation_id AND c.turn_id=e.turn_id
             AND c.absolute_path=e.absolute_path AND c.before_hash=e.before_hash AND NOT EXISTS(SELECT 1 FROM file_checkpoints f WHERE f.id=e.mutation_id)))
             FROM turn_file_change_events e WHERE id=?3",params![branch,copy,id])?;
@@ -283,6 +283,9 @@ fn copy_prefix(
             "INSERT INTO tool_step_boundaries VALUES(?1,?2)",
             params![message, mark],
         )?;
+    }
+    if let Some(target_turn) = turns.get(&step.turn_id) {
+        files::rebuild_summaries(tx, (chat, &step.turn_id), (branch, target_turn))?;
     }
     Ok(())
 }

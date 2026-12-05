@@ -168,6 +168,26 @@ async fn real_edits_rewind_whole_batch_preserve_history_and_allow_an_earlier_rew
         id
     );
     let turns = db.get_conversation_turns(&branch.id).unwrap();
+    let summaries = db
+        .conversation_file_changes_for_turns(&branch.id, Some(&[turns[0].id.clone()]))
+        .unwrap();
+    assert_eq!(summaries[0].files.len(), 1);
+    let kept = &summaries[0].files[0];
+    assert_eq!(
+        (
+            kept.operation.as_str(),
+            kept.additions,
+            kept.deletions,
+            kept.revision
+        ),
+        ("edit", Some(1), Some(1), 1)
+    );
+    let diff = db
+        .turn_file_diff(&branch.id, &turns[0].id, &kept.absolute_path)
+        .unwrap()
+        .to_string();
+    assert!(diff.contains("zero") && diff.contains("one"));
+    assert!(!diff.contains("three"));
     let earlier = ToolStep {
         conversation_id: id,
         turn_id: turns[0].id.clone(),
@@ -295,6 +315,59 @@ fn rewind_across_turns_removes_created_files_restores_deleted_bytes_and_validate
         .unwrap();
     assert!(!added.exists());
     assert_eq!(fs::read(removed).unwrap(), b"old\0bytes");
+}
+
+#[cfg(unix)]
+#[test]
+fn rewind_restores_the_checkpointed_execute_and_access_bits_after_deletion() {
+    use crate::file_checkpoint::CreateFileCheckpointInput;
+    use crate::turn_file_changes::{FileChangeContent, FileChangeScope};
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let chat = &f.step.conversation_id;
+    round(&f.db, chat, 1, &[("second", "delete")]);
+    let path = fs::canonicalize(f.dir.path()).unwrap().join("start.sh");
+    fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o751)).unwrap();
+    let cp =
+        f.db.create_file_checkpoint(CreateFileCheckpointInput {
+            conversation_id: Some(chat),
+            tool_call_id: "second",
+            tool_name: "delete",
+            operation: "delete",
+            path: "start.sh",
+            absolute_path: &path,
+        })
+        .unwrap();
+    fs::remove_file(&path).unwrap();
+    let ctx = crate::tools::ToolExecutionContext::new("second", "{}", &f.db, &[])
+        .with_conversation_id(Some(chat))
+        .with_turn_id(Some("turn"));
+    FileChangeScope::from_context(&ctx)
+        .unwrap()
+        .record(
+            &cp.id,
+            path.to_str().unwrap(),
+            "start.sh",
+            FileChangeContent {
+                hash: cp.hash_before.as_deref(),
+                bytes: Some(b"#!/bin/sh\nexit 0\n"),
+            },
+            FileChangeContent {
+                hash: None,
+                bytes: None,
+            },
+        )
+        .unwrap();
+    let preview = f.db.preview_tool_step(&f.step).unwrap();
+    assert!(preview.issues.is_empty());
+    f.db.rewind_tool_step(&f.step, &preview.revision, &new_id(), true)
+        .unwrap();
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o751
+    );
+    assert_eq!(fs::read(path).unwrap(), b"#!/bin/sh\nexit 0\n");
 }
 
 #[test]

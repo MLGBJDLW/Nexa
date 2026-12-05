@@ -15,6 +15,7 @@ const MAX_FILE_TRACK_DIFFS: usize = 30;
 #[derive(Debug, Clone)]
 pub(super) struct FileSnapshotEntry {
     bytes: u64,
+    mode: Option<u32>,
     hash: String,
     content: Option<Vec<u8>>,
 }
@@ -51,18 +52,23 @@ pub(super) fn persist_file_changes(
         let path = path.to_string_lossy().into_owned();
         changed.push((format!("{call_id}:{path}"), path, old, new));
     }
-    let result = scope.record_batch(changed.iter().map(|(id, path, old, new)| FileChangeRecord {
-        mutation_id: id,
-        absolute_path: path,
-        display_path: path,
-        before: FileChangeContent {
-            hash: old.map(|entry| entry.hash.as_str()),
-            bytes: old.and_then(|entry| entry.content.as_deref()),
-        },
-        after: FileChangeContent {
-            hash: new.map(|entry| entry.hash.as_str()),
-            bytes: new.and_then(|entry| entry.content.as_deref()),
-        },
+    let result = scope.record_batch_with_modes(changed.iter().map(|(id, path, old, new)| {
+        (
+            FileChangeRecord {
+                mutation_id: id,
+                absolute_path: path,
+                display_path: path,
+                before: FileChangeContent {
+                    hash: old.map(|entry| entry.hash.as_str()),
+                    bytes: old.and_then(|entry| entry.content.as_deref()),
+                },
+                after: FileChangeContent {
+                    hash: new.map(|entry| entry.hash.as_str()),
+                    bytes: new.and_then(|entry| entry.content.as_deref()),
+                },
+            },
+            old.and_then(|entry| entry.mode),
+        )
     }));
     if let Err(error) = result {
         tracing::warn!(%error, "Native shell file changes could not be recorded");
@@ -163,6 +169,7 @@ fn read_snapshot_entry(
 
     Ok(Some(FileSnapshotEntry {
         bytes: metadata.len(),
+        mode: crate::file_checkpoint::access_mode(&metadata),
         hash: hasher.finalize().to_hex().to_string(),
         content,
     }))
@@ -431,6 +438,15 @@ mod mutation_lifecycle_tests {
         for index in 0..20 {
             std::fs::write(directory.path().join(format!("{index:02}.bin")), &content).unwrap();
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                directory.path().join("00.bin"),
+                std::fs::Permissions::from_mode(0o751),
+            )
+            .unwrap();
+        }
         let snapshot = capture_file_snapshot(&[directory.path().into()]);
         assert_eq!(snapshot.files.len(), 20);
         assert!(!snapshot.truncated && snapshot.unreadable_count == 0);
@@ -470,6 +486,8 @@ mod mutation_lifecycle_tests {
         )
         .unwrap();
         persist_file_changes(&scope, "copy", &snapshot, &after);
+        #[cfg(unix)]
+        assert_eq!(db.conn().query_row("SELECT before_mode FROM turn_file_change_events WHERE absolute_path LIKE '%/00.bin'", [], |r| r.get::<_,u32>(0)).unwrap(),0o751);
         let bytes: usize = db.conn().query_row(
             "SELECT SUM(COALESCE(length(before_content),0)+COALESCE(length(after_content),0)) FROM turn_file_changes",
             [], |row| row.get(0)).unwrap();
