@@ -10,6 +10,7 @@ mod preference;
 mod protocol;
 mod qwen_audio_live;
 mod records;
+mod socket;
 mod tool_bridge;
 pub use delegation::LiveDelegation;
 pub use preference::{DuplexPreference, VOICE_ACCOUNT_PREFIX};
@@ -153,11 +154,7 @@ pub enum LiveRoute {
     #[cfg(test)]
     NativeSocket {
         config: NativeLiveConfig,
-        socket: Box<
-            tokio_tungstenite::WebSocketStream<
-                tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-            >,
-        >,
+        socket: Box<socket::Socket>,
     },
 }
 

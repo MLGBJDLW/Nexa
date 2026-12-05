@@ -144,6 +144,18 @@ identify compatible models. Account access is checked by the provider when
 the session opens. Desktop and paired phones use the same server-side connection.
 Subscription-agent logins use their own [execution path](SUBSCRIPTION_AGENTS.md).
 
+In **Duplex models**, select the Gemini account and model and use **Test connection**.
+This opens the same WebSocket and sends the same tool declarations as a call, with
+the microphone and camera off. Native Live connections use the system proxy and
+TLS settings used by chat. An HTTP status identifies an upgrade failure. If Google
+accepts the connection and then rejects the setup, Nexa shows the model, WebSocket
+close code and Google's reason when supplied. [Google WebSocket setup guide](https://aistudio.google.com/docs/live-api/get-started-websocket)
+
+For a spoken request that needs several tools, the voice model can use each result
+to choose the next lookup or action. A model-only turn keeps the original spoken
+request available. An interruption clears it, and tools that require approval
+continue to use the chat's approval flow. [Gemini Live tool calling](https://aistudio.google.com/docs/live-api/tools)
+
 GPT-Live-1.1 and GPT-Live-1 listen while speaking over an audio-only primary
 WebSocket. When a chat is attached, a spoken request can start a task in that
 chat through the service's session delegation. The desktop host runs the task

@@ -326,7 +326,7 @@ pub(crate) fn shared_http_transport(
     Ok(transport)
 }
 
-fn base_client_builder(connect_timeout: Duration) -> reqwest::ClientBuilder {
+pub(crate) fn base_client_builder(connect_timeout: Duration) -> reqwest::ClientBuilder {
     // Do not let another dependency's TLS feature unification choose our
     // backend. Windows keeps the system certificate store; other platforms
     // retain the core runtime's Rustls configuration.

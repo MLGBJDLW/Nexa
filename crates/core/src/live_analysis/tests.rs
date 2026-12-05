@@ -5,6 +5,12 @@ use async_trait::async_trait;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 
+async fn fixture_live_socket(url: String) -> Result<socket::Socket, String> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let client = socket::client_builder().no_proxy().build().unwrap();
+    socket::upgrade(&client, url.into_client_request().unwrap()).await
+}
+
 fn png(value: u8) -> String {
     let image = image::RgbImage::from_pixel(8, 8, image::Rgb([value, value, value]));
     let mut buffer = Cursor::new(Vec::new());
@@ -12,6 +18,178 @@ fn png(value: u8) -> String {
         .write_to(&mut buffer, image::ImageFormat::Png)
         .unwrap();
     B64.encode(buffer.into_inner())
+}
+
+#[tokio::test]
+async fn live_wss_uses_a_connect_proxy_and_validates_the_upstream_tls_handshake() {
+    use std::io::{BufRead, BufReader, Write};
+    use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest, Message};
+
+    let rcgen::CertifiedKey { cert, key_pair } =
+        rcgen::generate_simple_self_signed(vec!["voice.invalid".into()]).unwrap();
+    let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![cert.der().clone()],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(key_pair.serialize_der()).into(),
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy =
+        reqwest::Proxy::https(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let client = socket::client_builder()
+        .use_rustls_tls()
+        .add_root_certificate(reqwest::Certificate::from_der(cert.der()).unwrap())
+        .proxy(proxy)
+        .build()
+        .unwrap();
+    let peer = tokio::spawn(async move {
+        let (tcp, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut tcp = tcp.into_std().unwrap();
+        tokio::task::spawn_blocking(move || {
+            tcp.set_nonblocking(false).unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut headers = BufReader::new(&tcp)
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|l| !l.is_empty())
+                .collect::<Vec<_>>();
+            assert_eq!(headers.remove(0), "CONNECT voice.invalid:443 HTTP/1.1");
+            assert!(!headers.join(" ").contains("fixture-key"));
+            tcp.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                .unwrap();
+            let tls = rustls::ServerConnection::new(Arc::new(server_config)).unwrap();
+            let stream = rustls::StreamOwned::new(tls, tcp);
+            let mut websocket = tungstenite::accept_hdr(
+                stream,
+                |request: &tungstenite::handshake::server::Request, response| {
+                    assert_eq!(
+                        request.uri().path_and_query().unwrap().as_str(),
+                        "/live?key=fixture-key"
+                    );
+                    Ok(response)
+                },
+            )
+            .unwrap();
+            websocket.send(Message::Text("ready".into())).unwrap();
+        })
+        .await
+        .unwrap();
+    });
+    let request = "wss://voice.invalid/live?key=fixture-key"
+        .into_client_request()
+        .unwrap();
+    let mut ws = tokio::time::timeout(Duration::from_secs(8), socket::upgrade(&client, request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        ws.next().await.unwrap().unwrap().to_text().unwrap(),
+        "ready"
+    );
+    peer.await.unwrap();
+}
+
+#[tokio::test]
+async fn live_upgrade_rejects_invalid_accept_and_redirects() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let cases = [
+        ("101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: incorrect", "invalid WebSocket handshake"),
+        ("307 Temporary Redirect\r\nLocation: http://127.0.0.1:1/elsewhere", "HTTP 307"),
+    ];
+    for (response, expected) in cases {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/live", listener.local_addr().unwrap());
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            let reply = format!("HTTP/1.1 {response}\r\nContent-Length: 0\r\n\r\n");
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(fixture_live_socket(url), server);
+        let error = result
+            .err()
+            .expect("the invalid upgrade should be rejected");
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "opens a Gemini Live session using NEXA_GEMINI_LIVE_TEST_KEY"]
+async fn google_live_provider_acknowledges_the_selected_model() {
+    let config = NativeLiveConfig {
+        protocol: NativeLiveProtocol::GeminiLive,
+        api_key: std::env::var("NEXA_GEMINI_LIVE_TEST_KEY").expect("Set NEXA_GEMINI_LIVE_TEST_KEY"),
+        model: std::env::var("NEXA_GEMINI_LIVE_TEST_MODEL")
+            .unwrap_or_else(|_| "gemini-4-live".into()),
+        base_url: None,
+    };
+    let definition = crate::llm::ToolDefinition {
+        name: "read_selection".into(),
+        description: "Read the current selection".into(),
+        parameters: json!({"type":"object","properties":{}}),
+    };
+    config.test_handshake(&[definition]).await.unwrap();
+}
+
+#[tokio::test]
+async fn gemini_setup_reports_the_provider_close_code_and_redacts_the_key() {
+    use tokio_tungstenite::tungstenite::{
+        protocol::{frame::coding::CloseCode, CloseFrame},
+        Message,
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (client, server) = tokio::join!(
+        fixture_live_socket(format!("ws://{}", listener.local_addr().unwrap())),
+        async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await }
+    );
+    let manager = LiveSessionManager::default();
+    let opened = manager
+        .start(
+            "desktop",
+            LiveRoute::NativeSocket {
+                config: NativeLiveConfig {
+                    protocol: NativeLiveProtocol::GeminiLive,
+                    model: "gemini-4-live".into(),
+                    api_key: "fixture+/key".into(),
+                    base_url: None,
+                },
+                socket: Box::new(client.unwrap()),
+            },
+            LiveOptions::default(),
+        )
+        .unwrap();
+    let mut peer = server.unwrap();
+    let setup: Value =
+        serde_json::from_str(peer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(setup["setup"]["model"], "models/gemini-4-live");
+    peer.send(Message::Close(Some(CloseFrame {
+        code: CloseCode::Policy,
+        reason: "Model unavailable for fixture+/key (fixture%2B%2Fkey)".into(),
+    })))
+    .await
+    .unwrap();
+    until(|| manager.snapshot("desktop", &opened.id).unwrap().phase == LivePhase::Error).await;
+    let error = manager
+        .snapshot("desktop", &opened.id)
+        .unwrap()
+        .error
+        .unwrap();
+    for detail in ["setup", "gemini-4-live", "1008", "Model unavailable"] {
+        assert!(error.contains(detail), "{error}");
+    }
+    assert!(!error.contains("fixture"), "{error}");
 }
 
 #[test]
@@ -174,6 +352,15 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
         );
         let compatible = "https://generativelanguage.googleapis.com/v1beta/openai/";
         let google_models = NativeLiveProtocol::duplex_catalog(adapter, Some(compatible), true);
+        for base in [
+            "https://generativelanguage.googleapis.com",
+            "https://generativelanguage.googleapis.com/v1/",
+        ] {
+            assert_eq!(
+                NativeLiveProtocol::duplex_catalog(adapter, Some(base), true),
+                google_models
+            );
+        }
         assert!(google_models[&NativeLiveProtocol::GeminiLive].contains(&"gemini-3.8-live"));
         assert!(google_models[&NativeLiveProtocol::GeminiLive].contains(&"gemini-4-live"));
         assert!(NativeLiveConfig {
@@ -347,10 +534,9 @@ async fn gpt_live_duplex_with_delegate(host_delegate: bool) {
     assert!(request.headers().contains_key("Authorization"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let (client, server) = tokio::join!(
-        tokio_tungstenite::connect_async(format!("ws://{address}")),
-        async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await }
-    );
+    let (client, server) = tokio::join!(fixture_live_socket(format!("ws://{address}")), async {
+        tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await
+    });
     let (mut tx, rx) = server.unwrap().split();
     let peer = tokio::spawn(async move {
         let mut events = rx.map(|message| {
@@ -425,7 +611,7 @@ async fn gpt_live_duplex_with_delegate(host_delegate: bool) {
             "phone",
             LiveRoute::NativeSocket {
                 config,
-                socket: Box::new(client.unwrap().0),
+                socket: Box::new(client.unwrap()),
             },
             LiveOptions {
                 voice_conversation: true,
@@ -593,7 +779,7 @@ async fn qwen_audio_live_workspace_calls(host_delegation: bool) {
         .is_err());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (client, server) = tokio::join!(
-        tokio_tungstenite::connect_async(format!("ws://{}", listener.local_addr().unwrap())),
+        fixture_live_socket(format!("ws://{}", listener.local_addr().unwrap())),
         async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await }
     );
     let (mut tx, rx) = server.unwrap().split();
@@ -662,7 +848,7 @@ async fn qwen_audio_live_workspace_calls(host_delegation: bool) {
             "phone",
             LiveRoute::NativeSocket {
                 config: preview,
-                socket: Box::new(client.unwrap().0),
+                socket: Box::new(client.unwrap()),
             },
             LiveOptions {
                 voice_conversation: true,
@@ -724,6 +910,128 @@ async fn qwen_audio_live_workspace_calls(host_delegation: bool) {
 }
 
 #[tokio::test]
+async fn duplex_followup_tools_keep_the_original_spoken_request() {
+    use tokio_tungstenite::tungstenite::Message;
+
+    struct ReadSelection;
+    #[async_trait]
+    impl LiveToolBridge for ReadSelection {
+        fn definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+            vec![crate::llm::ToolDefinition {
+                name: "read_selection".into(),
+                description: "Read the current selection".into(),
+                parameters: json!({"type":"object","properties":{}}),
+            }]
+        }
+        async fn execute(&self, _: &str, _: &str, _: Value) -> Result<String, String> {
+            unreachable!()
+        }
+        async fn execute_for_speech(
+            &self,
+            call: &str,
+            _: &str,
+            args: Value,
+            speech: Option<(String, String)>,
+        ) -> Result<String, String> {
+            assert_eq!(args, json!({}));
+            let (_, request) = speech.ok_or("Speech required")?;
+            Ok(format!("{call} for {request}"))
+        }
+    }
+    for protocol in [
+        NativeLiveProtocol::OpenAiRealtime,
+        NativeLiveProtocol::QwenRealtime,
+        NativeLiveProtocol::GeminiLive,
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (client, server) = tokio::join!(
+            fixture_live_socket(format!("ws://{}", listener.local_addr().unwrap())),
+            async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await }
+        );
+        let manager = LiveSessionManager::default();
+        let opened = manager
+            .start(
+                "desktop",
+                LiveRoute::NativeSocket {
+                    config: NativeLiveConfig {
+                        protocol,
+                        model: protocol.default_model().into(),
+                        api_key: "fixture".into(),
+                        base_url: None,
+                    },
+                    socket: Box::new(client.unwrap()),
+                },
+                LiveOptions {
+                    tool_bridge: Some(Arc::new(ReadSelection)),
+                    voice_conversation: true,
+                    chat_tools: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut peer = server.unwrap();
+        let packet = |v: Value| Message::Text(v.to_string().into());
+        let gemini = protocol == NativeLiveProtocol::GeminiLive;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            if protocol == NativeLiveProtocol::QwenRealtime {
+                peer.send(packet(json!({"type":"session.created"}))).await.unwrap();
+            }
+            let setup: Value = serde_json::from_str(peer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            if gemini {
+                let function = &setup["setup"]["tools"][0]["functionDeclarations"][0];
+                assert_eq!(function["name"], "read_selection");
+                assert!(function.get("parametersJsonSchema").is_none());
+            }
+            let request = "Compare the two selections";
+            let (ready, speech) = if gemini {
+                (json!({"setupComplete":{}}), json!({"serverContent":{"inputTranscription":{"text":request}}}))
+            } else {
+                (json!({"type":"session.updated"}), json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"speech","transcript":request}))
+            };
+            peer.send(packet(ready)).await.unwrap();
+            peer.send(packet(speech)).await.unwrap();
+            for id in ["first", "second", "after-interruption"] {
+                if gemini {
+                    if id == "second" {
+                        // A filler and a model-only turn can complete before the next tool call.
+                        for _ in 0..2 {
+                            peer.send(packet(json!({"serverContent":{"turnComplete":true,"interactionStatus":"IN_PROGRESS"}}))).await.unwrap();
+                        }
+                    } else if id == "after-interruption" {
+                        peer.send(packet(json!({"serverContent":{"interrupted":true}}))).await.unwrap();
+                    }
+                    let mut call = json!({"id":id,"name":"read_selection"});
+                    if id != "second" { call["args"] = json!({}); }
+                    peer.send(packet(json!({"toolCall":{"functionCalls":[call]}}))).await.unwrap();
+                } else {
+                    if id == "after-interruption" {
+                        peer.send(packet(json!({"type":"response.created","response":{"id":"answer"}}))).await.unwrap();
+                        peer.send(packet(json!({"type":"response.done","response":{"id":"answer","status":"completed","output":[]}}))).await.unwrap();
+                        peer.send(packet(json!({"type":"input_audio_buffer.speech_started"}))).await.unwrap();
+                    }
+                    peer.send(packet(json!({"type":"response.created","response":{"id":id}}))).await.unwrap();
+                    peer.send(packet(json!({"type":"response.done","response":{"id":id,"status":"completed","output":[{"type":"function_call","call_id":id,"name":"read_selection","arguments":"{}"}]}}))).await.unwrap();
+                }
+                let result: Value = serde_json::from_str(peer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+                let output = if gemini {
+                    let result = &result["toolResponse"]["functionResponses"][0];
+                    assert_eq!(result["id"], id);
+                    result["response"].clone()
+                } else {
+                    assert_eq!(result["item"]["call_id"], id);
+                    let resume: Value = serde_json::from_str(peer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+                    assert_eq!(resume["type"], "response.create");
+                    serde_json::from_str(result["item"]["output"].as_str().unwrap()).unwrap()
+                };
+                let expected = if id == "after-interruption" { "Speech required".into() } else { format!("{id} for {request}") };
+                assert_eq!(output["result"], expected, "{protocol:?} {id}");
+            }
+        }).await.unwrap();
+        manager.stop("desktop", &opened.id).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
     use tokio_tungstenite::tungstenite::Message;
     for protocol in [
@@ -739,10 +1047,10 @@ async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let (client, server) = tokio::join!(
-            tokio_tungstenite::connect_async(format!("ws://{address}")),
-            async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await }
-        );
+        let (client, server) =
+            tokio::join!(fixture_live_socket(format!("ws://{address}")), async {
+                tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await
+            });
         let (mut tx, rx) = server.unwrap().split();
         let peer = tokio::spawn(async move {
             let packet = |v: Value| Message::Text(v.to_string().into());
@@ -830,7 +1138,7 @@ async fn native_tool_calls_keep_capture_open_and_return_correlated_results() {
                         model: model.into(),
                         base_url: None,
                     },
-                    socket: Box::new(client.unwrap().0),
+                    socket: Box::new(client.unwrap()),
                 },
                 LiveOptions {
                     voice_conversation: true,
@@ -918,7 +1226,7 @@ async fn live_host_reads_scoped_files_on_the_socket_without_a_renderer() {
         .is_err());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (socket, server) = tokio::join!(
-        tokio_tungstenite::connect_async(format!("ws://{}", listener.local_addr().unwrap())),
+        fixture_live_socket(format!("ws://{}", listener.local_addr().unwrap())),
         async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await }
     );
     let mut peer = server.unwrap();
@@ -933,7 +1241,7 @@ async fn live_host_reads_scoped_files_on_the_socket_without_a_renderer() {
                     api_key: "test".into(),
                     base_url: None,
                 },
-                socket: Box::new(socket.unwrap().0),
+                socket: Box::new(socket.unwrap()),
             },
             LiveOptions {
                 tool_bridge: Some(bridge),
@@ -1039,7 +1347,7 @@ async fn openai_voice_turns_use_vad_and_report_played_audio_without_saving_pcm()
                 .unwrap();
         }
     });
-    let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+    let socket = fixture_live_socket(format!("ws://{address}"))
         .await
         .unwrap();
     let manager = LiveSessionManager::default();
@@ -1135,10 +1443,10 @@ async fn qwen_and_gemini_keep_listening_after_playback_falls_behind() {
         let gemini = protocol == NativeLiveProtocol::GeminiLive;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let (socket, server) = tokio::join!(
-            tokio_tungstenite::connect_async(format!("ws://{address}")),
-            async { tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await }
-        );
+        let (socket, server) =
+            tokio::join!(fixture_live_socket(format!("ws://{address}")), async {
+                tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await
+            });
         let (mut send, mut receive) = server.unwrap().split();
         let peer = tokio::spawn(async move {
             if !gemini {
@@ -1234,7 +1542,7 @@ async fn qwen_and_gemini_keep_listening_after_playback_falls_behind() {
                         api_key: "fixture".into(),
                         base_url: None,
                     },
-                    socket: Box::new(socket.unwrap().0),
+                    socket: Box::new(socket.unwrap()),
                 },
                 LiveOptions {
                     voice_conversation: true,
@@ -1457,7 +1765,7 @@ async fn native_live_streams_before_completion_and_replaces_pending_frames() {
             }
         }
     });
-    let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+    let socket = fixture_live_socket(format!("ws://{address}"))
         .await
         .unwrap();
     let manager = LiveSessionManager::default();
@@ -1581,7 +1889,7 @@ async fn qwen_native_live_submits_audio_before_images_and_commits_each_observati
             }
         }
     });
-    let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+    let socket = fixture_live_socket(format!("ws://{address}"))
         .await
         .unwrap();
     let manager = LiveSessionManager::default();
