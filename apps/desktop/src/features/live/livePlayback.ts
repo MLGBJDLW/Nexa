@@ -65,8 +65,8 @@ export class LivePlayback {
       source.disconnect();
       if (!this.chunks.size) this.onSpeaking(false);
     };
-    source.start(start);
     this.echo.record(start, channel, OUTPUT_RATE, this.context.currentTime);
+    source.start(start);
     if (!this.chunks.size) this.onSpeaking(true);
     this.chunks.add(chunk);
     this.samples += count;

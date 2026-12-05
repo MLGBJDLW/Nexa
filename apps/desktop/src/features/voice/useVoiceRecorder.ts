@@ -253,7 +253,7 @@ export function useVoiceRecorder(deviceId?: string | null): UseVoiceRecorderRetu
         // Web Audio playback is local to the WebView. Some capture devices
         // support removing all system playback in addition to WebRTC peers.
         const modes: readonly unknown[] = activeTrack.getCapabilities?.().echoCancellation ?? [];
-        if (modes.includes('all')) {
+        if (Array.isArray(modes) && modes.includes('all')) {
           const constraints = { ...activeTrack.getConstraints(), echoCancellation: { ideal: 'all' } };
           await activeTrack.applyConstraints(constraints as MediaTrackConstraints).catch(() => {});
           if (!captureStartIsCurrent(captureGeneration)) throw new Error(CAPTURE_START_CANCELLED_MESSAGE);

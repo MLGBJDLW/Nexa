@@ -34,6 +34,8 @@ for (const rate of [16_000, 24_000]) {
     assert.ok(filtered.every(b => !b));
     const overlap = microphone(rate, 0.30, 0.1, t => echo(t) + user(t));
     assert.equal(filter.filter(overlap, rate, 0.40), overlap);
+    const consonant = microphone(rate, 0.30, 0.1, t => echo(t) + 0.15 * Math.sin(2 * Math.PI * 4000 * t));
+    assert.equal(filter.filter(consonant, rate, 0.40), consonant);
     const mixed = microphone(rate, 0.30, 0.1, t => echo(t) + (t >= 0.34 ? user(t) : 0));
     const separate = filter.filter(mixed, rate, 0.40);
     const boundary = Math.round(rate * 0.04) * 2;
