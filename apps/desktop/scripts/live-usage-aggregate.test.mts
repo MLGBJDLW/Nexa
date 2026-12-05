@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { replaceRunUsage } from '../src/lib/liveUsageAggregate.ts';
+import { replaceRunUsage, sameUsageCounters } from '../src/lib/liveUsageAggregate.ts';
 import type { UsageSnapshot } from '../src/types/conversation.ts';
 import { usageModelIdentity } from '../src/features/usage/modelIdentity.ts';
 
@@ -8,6 +8,14 @@ const run = (promptTokens: number, cacheReadTokens: number): UsageSnapshot => ({
   source: 'provider', promptTokens, cacheReadTokens, cacheMissTokens: promptTokens - cacheReadTokens,
   completionTokens: 10, totalTokens: promptTokens + 10, thinkingTokens: 0, cacheCreationTokens: 0,
   lastPromptTokens: promptTokens, providerRaw: { promptTokens, cacheReadTokens, cacheMissTokens: promptTokens - cacheReadTokens, completionTokens: 10, totalTokens: promptTokens + 10 },
+});
+
+test('context-only updates keep the run aggregate until a usage counter changes', () => {
+  const prior = run(100, 20);
+  const live = { ...prior, contextBreakdown: { totalTokens: 52, sampleOutputTokens: 700, segments: [] } };
+  assert.equal(sameUsageCounters(prior, live), true);
+  assert.equal(sameUsageCounters(live, { ...live, cacheReadTokens: 25 }), false);
+  assert.equal(sameUsageCounters(undefined, null), false);
 });
 
 test('live aggregate replaces the current run across repeated reads and reconnects', () => {

@@ -870,6 +870,10 @@ async fn provider_usage_uses_config_route_ids_without_double_counting_openai_cac
         (ProviderType::OpenAi, "open_ai"),
         (ProviderType::OpenRouter, "openrouter"),
         (ProviderType::SiliconFlow, "siliconflow"),
+        (ProviderType::Strata, "strata"),
+        (ProviderType::LmStudio, "lm_studio"),
+        (ProviderType::Ollama, "ollama"),
+        (ProviderType::Custom, "custom"),
     ] {
         check_provider_usage(provider, id, false, 5_400).await;
     }
@@ -945,6 +949,7 @@ async fn check_provider_usage(provider: ProviderType, id: &str, anthropic: bool,
         "all occupied input counts, including cached input"
     );
     assert_eq!(breakdown.total_tokens, 5_400);
+    assert_eq!(breakdown.sample_output_tokens, Some(20));
     assert_eq!(breakdown.runtime_provider.as_deref(), Some(id));
     assert_eq!(
         usage.prompt_tokens, billed,

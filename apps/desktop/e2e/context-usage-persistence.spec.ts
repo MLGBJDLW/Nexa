@@ -519,13 +519,19 @@ test.beforeEach(async ({ page }) => {
           if (controlledCacheSteps) {
             // Let the test observe baseline hydration before publishing another
             // sample; runner speed must not consume the observation window.
-            window.addEventListener('nexa-e2e-cache-step', () => {
-              streamUsage.completionTokens += 100;
-              streamUsage.totalTokens += 100;
+            const updateStep = (event: Event) => {
+              Object.assign(streamUsage, (event as CustomEvent<Partial<UsageSample>>).detail ?? {
+                completionTokens: streamUsage.completionTokens + 100,
+                totalTokens: streamUsage.totalTokens + 100,
+              });
               recordUsageSample(conversationId, streamUsage);
-              emitEvent('agent://run-event', { conversationId, runId, turnId, type: 'usageUpdate', usageTotal: { ...streamUsage }, lastPromptTokens: streamUsage.lastPromptTokens });
+              emitEvent('agent://run-event', { conversationId, runId, turnId, type: 'usageUpdate', usageTotal: { ...streamUsage }, lastPromptTokens: streamUsage.lastPromptTokens, contextBreakdown: streamUsage.contextBreakdown });
+            };
+            window.addEventListener('nexa-e2e-cache-step', updateStep);
+            window.addEventListener('nexa-e2e-cache-finish', () => {
+              window.removeEventListener('nexa-e2e-cache-step', updateStep);
+              finishResponse();
             }, { once: true });
-            window.addEventListener('nexa-e2e-cache-finish', finishResponse, { once: true });
           } else setTimeout(finishResponse, responseDelay);
 
           return { sessionId: conversationId, runId, turnId, state: 'running' };
@@ -651,6 +657,39 @@ test('context HUD refreshes confirmed conversation cache usage before the live t
   await expect(page.getByTestId('chat-run-cache-hit-summary')).toContainText('40.0%');
   await contextTrigger.hover();
   await expect(page.getByTestId('chat-run-cache-hit')).toHaveText('40.0%');
+});
+
+test('context ring follows long local reasoning, provider correction and a new turn', async ({ page }) => {
+  await page.goto('/chat/conv-e2e');
+  const input = page.getByTestId('chat-input-textarea');
+  const trigger = page.getByTestId('chat-context-trigger');
+  await input.fill('Keep streaming, multi step.');
+  await page.getByTestId('chat-send').click();
+  await expect(trigger).toHaveAttribute('aria-label', /7% context used/);
+
+  const budget = { capacityTokens: 262144, inputBudget: 237568, responseReserve: 16384,
+    safetyReserve: 8192, compactThreshold: 213811, compactPercent: 90 };
+  const publish = (prompt: number, output: number, measured: boolean) => page.evaluate(detail => {
+    window.dispatchEvent(new CustomEvent('nexa-e2e-cache-step', { detail }));
+  }, {
+    lastPromptTokens: prompt, promptTokens: measured ? prompt : 0, completionTokens: measured ? output : 0,
+    totalTokens: measured ? prompt + output : 0,
+    contextBreakdown: { totalTokens: prompt, sampleOutputTokens: output, budget, segments: [],
+      runtimeModel: 'qwen4-35b-a3b', runtimeProvider: 'strata', measurement: measured ? 'provider' : 'estimated' },
+  });
+  await publish(45079, 0, false);
+  await expect(trigger).toHaveAttribute('aria-label', /45,079.*19% context used/);
+  await publish(45079, 24000, false);
+  await expect(trigger).toHaveAttribute('aria-label', /69,079.*29% context used/);
+  await expect(page.getByTestId('chat-stop')).toBeVisible();
+  await publish(45425, 21000, true);
+  await page.evaluate(() => window.dispatchEvent(new Event('nexa-e2e-cache-finish')));
+  await expect(page.getByTestId('chat-stop')).toBeHidden();
+  await page.reload();
+  await expect(trigger).toHaveAttribute('aria-label', /66,425.*28% context used/);
+  await input.fill('Show effective budget.');
+  await page.getByTestId('chat-send').click();
+  await expect(trigger).toHaveAttribute('aria-label', /50,000.*83% context used/);
 });
 
 test('generation TPS remains visible between turns and through usage without timing', async ({ page }) => {

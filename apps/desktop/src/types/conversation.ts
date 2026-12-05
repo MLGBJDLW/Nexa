@@ -878,6 +878,7 @@ export interface ContextUsageSegment {
 export interface ContextUsageBreakdown {
   generation?: { seriesId?: string; outputTokens: number; requestDurationMs: number; externalTurn?: boolean };
   totalTokens: number;
+  sampleOutputTokens?: number;
   segments: ContextUsageSegment[];
   measurement?: 'provider' | 'provider_plus_estimate' | 'estimated';
   budget?: {

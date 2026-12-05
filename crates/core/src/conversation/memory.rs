@@ -59,9 +59,12 @@ fn tokenizer_count(model_hint: Option<&str>, text: &str) -> Option<u32> {
         .map(|bpe| bpe.count_with_special_tokens(text) as u32)
 }
 
+pub(crate) fn text_token_count(model_hint: Option<&str>, text: &str) -> u32 {
+    tokenizer_count(model_hint, text).unwrap_or_else(|| heuristic_token_count(text))
+}
+
 fn estimate_text_tokens_with_model(model_hint: Option<&str>, text: &str) -> u32 {
-    let raw = tokenizer_count(model_hint, text).unwrap_or_else(|| heuristic_token_count(text));
-    raw + 4
+    text_token_count(model_hint, text) + 4
 }
 
 /// Approximate token count for plain text with a generic tokenizer fallback.

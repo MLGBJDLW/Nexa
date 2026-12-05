@@ -191,8 +191,8 @@ pub enum AgentEvent {
         assistant_message_id: Option<String>,
         #[serde(rename = "usageTotal")]
         usage_total: Usage,
-        /// The prompt token count from the *last* LLM iteration (best
-        /// represents how full the context window currently is).
+        /// Input tokens for the last model request. Its generated output is
+        /// reported separately in the context breakdown.
         #[serde(rename = "lastPromptTokens")]
         last_prompt_tokens: u32,
         #[serde(rename = "contextBreakdown", skip_serializing_if = "Option::is_none")]
@@ -204,7 +204,7 @@ pub enum AgentEvent {
         #[serde(rename = "finishReason", skip_serializing_if = "Option::is_none")]
         finish_reason: Option<String>,
     },
-    /// Intermediate token usage update emitted after each LLM iteration.
+    /// Current request occupancy and the cumulative usage of completed requests.
     UsageUpdate {
         #[serde(rename = "usageTotal")]
         usage_total: Usage,
