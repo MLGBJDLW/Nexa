@@ -9,6 +9,7 @@ pub(super) const FALLBACK_DEEPSEEK_RESPONSE_TOKENS: u32 = 32_768;
 pub(super) enum OutputBudgetAuthority {
     SavedExplicitOverride,
     VerifiedCatalogCapability,
+    LocalContextCapacity,
     AutomaticFallbackReserve,
 }
 
@@ -17,6 +18,7 @@ impl OutputBudgetAuthority {
         match self {
             Self::SavedExplicitOverride => "saved explicit per-request setting",
             Self::VerifiedCatalogCapability => "verified model catalog capability",
+            Self::LocalContextCapacity => "local model context headroom",
             Self::AutomaticFallbackReserve => "unknown-model automatic fallback reserve",
         }
     }
@@ -33,14 +35,13 @@ pub(super) struct OutputBudgetPlan {
 
 impl OutputBudgetPlan {
     /// The internal reserve is always concrete so context trimming can remain
-    /// deterministic. It is sent to the provider only when the user or a
-    /// verified endpoint/model catalog is authoritative. Unknown/private
-    /// routes keep the reserve local and let the provider enforce its own
-    /// output boundary instead of inheriting an arbitrary Nexa cap.
+    /// deterministic. Explicit limits, advertised output limits and the
+    /// remaining space on a self-hosted route can constrain the wire request.
     pub(super) fn wire_max_tokens(self) -> Option<u32> {
         match self.authority {
             OutputBudgetAuthority::AutomaticFallbackReserve => None,
             OutputBudgetAuthority::SavedExplicitOverride
+            | OutputBudgetAuthority::LocalContextCapacity
             | OutputBudgetAuthority::VerifiedCatalogCapability => Some(
                 self.catalog_cap
                     .into_iter()
@@ -88,6 +89,17 @@ fn is_deepseek_model_family(model: &str) -> bool {
 }
 
 impl AgentConfig {
+    pub(crate) fn apply_live_model_limits(
+        &mut self,
+        limits: crate::llm::model_contract::ResolvedCatalogLimits,
+    ) {
+        if let Some(resolution) = limits.context_window(self.context_window) {
+            self.context_window_resolution = Some(resolution);
+        }
+        self.resolved_catalog_limits = Some(limits);
+        self.catalog_limits_authoritative = Some(true);
+    }
+
     /// Resolve one physical provider sample. This is not a turn, tool-round,
     /// continuation, or cumulative run budget. Explicit saved configuration
     /// remains authoritative; automatic reserves are model-aware and every
@@ -132,11 +144,6 @@ impl AgentConfig {
             .as_ref()
             .and_then(|limits| limits.max_output_tokens)
             .and_then(|tokens| u32::try_from(tokens).ok());
-        let (requested_tokens, authority) = match (self.max_tokens, catalog_cap) {
-            (Some(explicit), _) => (explicit, OutputBudgetAuthority::SavedExplicitOverride),
-            (None, Some(catalog)) => (catalog, OutputBudgetAuthority::VerifiedCatalogCapability),
-            (None, None) => (fallback, OutputBudgetAuthority::AutomaticFallbackReserve),
-        };
         let context_cap = self
             .context_window_resolution
             .and_then(|resolution| resolution.capacity_tokens)
@@ -148,6 +155,17 @@ impl AgentConfig {
                     .and_then(|tokens| u32::try_from(tokens).ok())
             })
             .map(|capacity| capacity.max(1));
+        let local = self
+            .provider_type
+            .is_some_and(|kind| kind.is_local_runtime() || kind == ProviderType::Custom);
+        let (requested_tokens, authority) = match (self.max_tokens, catalog_cap, context_cap) {
+            (Some(explicit), _, _) => (explicit, OutputBudgetAuthority::SavedExplicitOverride),
+            (None, Some(catalog), _) => (catalog, OutputBudgetAuthority::VerifiedCatalogCapability),
+            (None, None, Some(capacity)) if local => {
+                (capacity, OutputBudgetAuthority::LocalContextCapacity)
+            }
+            _ => (fallback, OutputBudgetAuthority::AutomaticFallbackReserve),
+        };
         // Reserve space before prompt construction without turning the local
         // input/output allocation into a provider output ceiling. The wire
         // limit uses the actual prompt headroom once that prompt exists.
@@ -218,19 +236,17 @@ mod route_limit_tests {
                 ..Default::default()
             },
         );
-        executor
-            .live_catalog_limits
-            .set(crate::llm::model_contract::ResolvedCatalogLimits {
-                model_id: "account-model".into(),
-                provider_type: ProviderType::GithubCopilotApi,
-                endpoint_id: "account-endpoint".into(),
-                limits: crate::model_catalog::ModelLimits {
-                    context_tokens: Some(200_000),
-                    max_output_tokens: Some(64_000),
-                    ..Default::default()
-                },
-            })
-            .unwrap();
+        let limits = crate::llm::model_contract::ResolvedCatalogLimits {
+            model_id: "account-model".into(),
+            provider_type: ProviderType::GithubCopilotApi,
+            endpoint_id: "account-endpoint".into(),
+            limits: crate::model_catalog::ModelLimits {
+                context_tokens: Some(200_000),
+                max_output_tokens: Some(64_000),
+                ..Default::default()
+            },
+        };
+        executor.config.apply_live_model_limits(limits.clone());
         assert_eq!(
             executor
                 .context_window_resolution()
@@ -242,11 +258,7 @@ mod route_limit_tests {
         assert_eq!(plan.catalog_cap, Some(64_000));
         assert_eq!(plan.wire_max_tokens_for_prompt(170_000), Some(22_000));
         executor.config.context_window = Some(100_000);
-        executor.config.context_window_resolution =
-            Some(crate::conversation::memory::ResolvedContextWindow {
-                capacity_tokens: Some(100_000),
-                authority: crate::conversation::memory::ContextWindowAuthority::UserOverride,
-            });
+        executor.config.apply_live_model_limits(limits);
         assert_eq!(
             executor
                 .context_window_resolution()

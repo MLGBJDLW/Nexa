@@ -225,7 +225,11 @@ impl AgentExecutor {
             self.config.max_actual_tokens_per_run.is_some() && max_response_tokens <= 4_096;
         // An explicit native Off is already the lowest possible effort and
         // must survive continuation and budget recovery as well as normal turns.
-        let explicit_off = self.config.reasoning_effort == Some(ReasoningEffort::None);
+        let explicit_off = self
+            .config
+            .reasoning_effort
+            .as_ref()
+            .is_some_and(ReasoningEffort::disables_thinking);
         let forced_progress_controls = (!explicit_off
             && (force_answer_only
                 || reasoning_disabled_for_tool_loop
@@ -267,8 +271,8 @@ impl AgentExecutor {
             messages: request_messages,
             temperature: self.config.temperature,
             // Local context accounting always has a deterministic reserve.
-            // Only explicit, catalog-verified, or cumulative-worker limits
-            // cross the provider boundary; unknown routes stay provider-owned.
+            // A self-hosted route can also bound the reply using the remaining
+            // space in its allocated context.
             max_tokens: wire_max_response_tokens,
             tools: if request_tools.is_empty() {
                 None

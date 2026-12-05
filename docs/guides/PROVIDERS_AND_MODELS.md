@@ -184,28 +184,45 @@ protocol, context limit, reasoning control, or credential route.
 
 ## Choose a connection
 
-**Strata** connects to the local inference server from Niko1221/Strata. Start
-your model in Strata, then choose **Strata** in onboarding or under **Settings →
-AI Providers → Add Provider**. Use **Refresh models**, choose the served model
-ID, and test the connection. The default base URL is `http://127.0.0.1:8080/v1`.
-In Settings you can change it to the address printed by your server. Enter the
-instance's API key if you enabled authentication. Nexa reads the model ID,
-context length and input modalities from `GET /v1/models` and uses
-`POST /v1/chat/completions` for chat. [Strata API reference](https://github.com/Niko1221/Strata/blob/main/docs/AI_REFERENCE.md)
+For a model running on another computer or in the cloud, open **Settings →
+AI Providers → Add Provider**, select its server type and enter the address
+reachable from the device running Nexa. Include any reverse proxy prefix and
+the instance's API key if authentication is enabled. Use **Refresh models** and
+select the served ID. The same model alias can have a different window on each
+connection.
 
-Open the reasoning menu in chat to see the selected model's settings. Strata
-can return a canonical ID and local aliases for the same loaded model. Nexa
-uses the model's advertised levels or the loaded template identified by the
-server. Strata v0.2.26 added Qwen4-35B-A3B with Off, Low, High and Extra High.
-Default leaves the choice with Strata, whose Qwen4 template uses High. Older
-builds and unrecognized templates show Provider default until the instance
-reports adjustable levels. [Strata v0.2.26 release](https://github.com/Niko1221/Strata/releases/tag/v0.2.26) · [Qwen4 template implementation](https://github.com/Niko1221/Strata/blob/v0.2.26/terminal/serve/qwen4_dialect.py)
+- **Ollama** accepts a base URL such as `http://inference.lan:11434` or
+  `https://models.example.org/team/ollama`. Nexa reads the loaded model's
+  `context_length` from `/api/ps` and can read a configured `num_ctx` from
+  `/api/show`. When allocation depends on loading the model, starting a chat
+  can preload it and read its window before sending conversation history.
+  [Running models](https://docs.ollama.com/api/ps) · [Model details](https://docs.ollama.com/api/show)
+- **Strata** accepts an OpenAI-compatible base URL such as
+  `https://models.example.org/team/strata/v1`. Nexa uses the model list and
+  the matching loaded instance's health data, including server-declared aliases.
+  [Strata API reference](https://github.com/Niko1221/Strata/blob/main/docs/AI_REFERENCE.md)
+- **LM Studio** uses the active instance configuration from its native model
+  list. When several instances serve one model key, Nexa uses the smallest
+  reported allocation for requests addressed to the shared key.
+  [LM Studio model list](https://lmstudio.ai/docs/developer/rest/list)
+- **Custom OpenAI-compatible servers** can publish limits such as
+  `context_length` or `max_model_len` on the selected `/v1/models` entry.
+  These checks also work with private model names such as `team/assistant`.
 
-**Ollama** reports the selected model's thinking options through `POST /api/show`.
-Nexa sends the selected boolean or level to `POST /api/chat`. A custom
-OpenAI-compatible connection can advertise its supported `reasoning_effort`
-values with the model's `supported_parameters` and `reasoning.supported_efforts`
-fields. [Ollama thinking](https://docs.ollama.com/capabilities/thinking)
+If the server omits its allocation, open **Context & compaction → Custom** in
+chat and enter the window configured on that instance, in tokens. This sets
+Nexa's budget for that endpoint and model. If the server later reports a
+smaller allocation, the smaller window takes effect. Nexa reserves room for
+the reply and triggers the conversation's selected compaction or history-fork
+mode against the remaining input budget.
+
+The chat reasoning menu shows the levels reported for the selected model.
+With **Provider default**, the service chooses its own setting. If a self-hosted
+service accepts an undocumented setting, enter its exact value in **Context &
+compaction**. Ollama accepts a supported level or a boolean (`true` or
+`false`). OpenAI-compatible services use `reasoning_effort`. Returned thinking
+content and token counts depend on what the service actually includes in the
+response. [Ollama thinking](https://docs.ollama.com/capabilities/thinking)
 
 **GitHub Copilot API** is available in API models, separately from the SDK and ACP
 external agents. It accepts a Copilot-enabled GitHub account token or an explicit

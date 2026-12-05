@@ -1,3 +1,4 @@
+import type { RuntimeProfile } from '../../lib/useChatSession';
 import {
   useEffect,
   useMemo,
@@ -25,18 +26,6 @@ interface TokenUsage {
   contextBreakdown?: ContextUsageBreakdown;
   isEstimated: boolean;
   source: 'live' | 'provider' | 'normalized' | 'estimated';
-}
-
-interface RuntimeProfile {
-  provider: string;
-  model: string;
-  contextWindow: number;
-  contextAuthority: 'user_override' | 'catalog' | 'model_profile' | 'provider_managed';
-  reasoningEnabled: boolean;
-  reasoningDetail: string;
-  sourceAuthority: string;
-  toolPolicy: string;
-  memoryPolicy: string;
 }
 
 interface CacheUsageStats {

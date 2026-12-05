@@ -46,9 +46,42 @@ pub struct ResolvedCatalogLimits {
 }
 
 impl ResolvedCatalogLimits {
+    pub fn from_snapshot(
+        snapshot: &crate::provider_catalog::ProviderModelCatalogSnapshot,
+        model: &str,
+    ) -> Option<Self> {
+        let descriptor = snapshot.descriptors.iter().find(|row| row.id == model)?;
+        Some(Self {
+            model_id: descriptor.id.clone(),
+            provider_type: crate::provider_registry::provider_type_from_key(&snapshot.provider)?,
+            endpoint_id: snapshot.endpoint_id.clone(),
+            limits: descriptor.limits.clone(),
+        })
+    }
+
+    /// A saved ceiling can reduce the current allocation. An instance reload
+    /// can also shrink the allocation below a previously valid saved ceiling.
+    pub fn context_window(&self, configured: Option<u32>) -> Option<ResolvedContextWindow> {
+        let live = u32::try_from(self.limits.context_tokens?)
+            .ok()
+            .filter(|n| *n > 0)?;
+        let (capacity, authority) = match configured {
+            Some(user) if user <= live => (user, ContextWindowAuthority::UserOverride),
+            _ => (live, ContextWindowAuthority::Catalog),
+        };
+        Some(ResolvedContextWindow {
+            capacity_tokens: Some(capacity),
+            authority,
+        })
+    }
+
     pub fn matches(&self, provider_type: Option<ProviderType>, model: &str) -> bool {
         provider_type == Some(self.provider_type)
-            && self.model_id.eq_ignore_ascii_case(model.trim())
+            && if self.provider_type.accepts_native_efforts() {
+                self.model_id == model.trim()
+            } else {
+                self.model_id.eq_ignore_ascii_case(model.trim())
+            }
     }
 }
 

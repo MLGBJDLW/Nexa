@@ -14,7 +14,7 @@ const AUTO_COMPACT_THRESHOLD: u8 = crate::context_policy::DEFAULT_COMPACT_PERCEN
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ContextWindow {
-    context_window: Option<u32>,
+    resolution: ResolvedContextWindow,
     max_response_tokens: u32,
     compact_percent: u8,
 }
@@ -42,16 +42,15 @@ impl ContextWindow {
         max_response_tokens: u32,
     ) -> Self {
         Self {
-            context_window: endpoint_resolution
-                .unwrap_or_else(|| resolve_context_window(model, context_window_override))
-                .capacity_tokens,
+            resolution: endpoint_resolution
+                .unwrap_or_else(|| resolve_context_window(model, context_window_override)),
             max_response_tokens,
             compact_percent: AUTO_COMPACT_THRESHOLD,
         }
     }
 
     pub(crate) fn context_budget(self) -> Option<u32> {
-        self.context_window.map(|context_window| {
+        self.resolution.capacity_tokens.map(|context_window| {
             context_window
                 .saturating_sub(self.max_response_tokens)
                 .saturating_sub(context_safety_buffer(context_window))
@@ -64,10 +63,11 @@ impl ContextWindow {
     }
 
     pub(crate) fn budget_snapshot(self) -> Option<super::context::ContextBudget> {
-        let capacity_tokens = self.context_window?;
+        let capacity_tokens = self.resolution.capacity_tokens?;
         let input_budget = self.context_budget()?;
         Some(super::context::ContextBudget {
             capacity_tokens,
+            authority: Some(self.resolution.authority),
             input_budget,
             response_reserve: self.max_response_tokens.min(capacity_tokens),
             safety_reserve: context_safety_buffer(capacity_tokens)

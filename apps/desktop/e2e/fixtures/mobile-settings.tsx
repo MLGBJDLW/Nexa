@@ -8,7 +8,7 @@ import { PhoneWebSettings } from '../../../mobile/src/PhoneWebSettings';
 import { PhoneSpeechSettings } from '../../../mobile/src/PhoneSpeechSettings';
 import { ConversationStorageManager } from '../../src/components/settings/ConversationStorageManager';
 import { inputDefaults, outputDefaults } from '../../../mobile/src/PhoneCloudSpeechFields';
-import type { StorageService, StorageUsage } from '../../src/lib/api';
+import type { ModelContextPolicy, StorageService, StorageUsage } from '../../src/lib/api';
 import { MobileDialog } from '../../src/features/remote/MobileChatShell';
 import '../../../mobile/src/mobile.css';
 
@@ -34,6 +34,7 @@ export function renderMobileSettings(kind = 'web') {
   }
   let failLink = true;
   let savedAccount: Record<string, unknown> = {};
+  let modelPolicy: ModelContextPolicy = { contextWindow: null, autoCompactPercent: null };
   let finish: ((value: {text:string})=>void) | null = null;
   const accounts = {
     local: [{id:'search-a',kind:'web',name:'Brave',endpoint:'https://search.example/api'}, {id:'voice-a',kind:'dictation',name:'STT',endpoint:'https://voice.example/v1'}],
@@ -43,6 +44,13 @@ export function renderMobileSettings(kind = 'web') {
   (window as any).__TAURI_INTERNALS__ = {
     invoke: async (command: string, args: any) => {
       calls.push({ command, args });
+      if (command === 'mobile_local' && args.action === 'modelContextPolicy') {
+        modelPolicy = args.input.policy ?? modelPolicy;
+        return { model: args.input.model, policy: modelPolicy, modelLimit: 8192,
+          effectiveContextWindow: modelPolicy.contextWindow ?? 8192, contextAuthority: 'catalog',
+          responseReserveTarget: 4096, responseReserveIsAutomatic: true, defaultCompactPercent: 80, maxCompactPercent: 80,
+          managedByProvider: false };
+      }
       if (command === 'mobile_live' && args.action === 'connections') {
         return [{ id: 'google-personal', name: 'Personal Google', model: 'gemini-4-carbon', isDefault: true,
           nativeProtocols: ['geminiLive'], duplexModels: { geminiLive: ['gemini-3.8-live', 'gemini-4-live'] },
@@ -106,7 +114,10 @@ export function renderMobileSettings(kind = 'web') {
   }
   const storage = { page:async()=>({entries:[{id:'chat',title:'Saved phone conversation'}],next:null}), archive:async(ids:string[])=>calls.push({action:'archive',ids}),remove:async(ids:string[])=>calls.push({action:'remove',ids}) } as unknown as StorageService;
   if (kind === 'all') {
-    const saved = new URLSearchParams(location.search).has('gated')
+    const params = new URLSearchParams(location.search);
+    const saved = params.has('self-hosted')
+      ? {id:'local', name:'Lab', provider:'ollama', model:'team/assistant', baseUrl:'https://models.example/ollama'}
+      : params.has('gated')
       ? {id:'imported', name:'Imported account', provider:'anthropic', model:'claude-mythos-5-2', baseUrl:'https://api.anthropic.com/v1'}
       : {id:'imported', name:'Imported account', provider:'legacy_protocol', model:'private-model', baseUrl:'https://models.example/v1'};
     createRoot(host).render(<I18nProvider><PhoneSettingsSheet open state={{version:'fixture',settings:null,activeConnectionId:saved.id,connections:[saved],hosts:[],capabilities:{accessibility:true,notifications:true}}} syncBusy={{}} syncErrors={{}} onSync={async()=>({supported:true,checkedAt:'',connections:0,received:0,sent:0,conflicts:0,deviceOnly:0})} onClose={()=>{}} onChanged={async()=>{}} onForgot={()=>{}}/></I18nProvider>);

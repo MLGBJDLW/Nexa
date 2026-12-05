@@ -68,7 +68,7 @@ test('context percent and remaining headroom use the runtime input budget', () =
 test('earlier compaction policies also advance the warning threshold', () => {
   const view = resolveContextUsage({ promptTokens: 40_000, contextWindow: 100_000, contextBreakdown: {
     totalTokens: 40_000, segments: [],
-    budget: { capacityTokens: 100_000, inputBudget: 60_000, responseReserve: 36_000, safetyReserve: 4_000, compactThreshold: 39_000, compactPercent: 65 },
+    budget: { authority: 'catalog', capacityTokens: 100_000, inputBudget: 60_000, responseReserve: 36_000, safetyReserve: 4_000, compactThreshold: 39_000, compactPercent: 65 },
   } });
   assert.equal(view.warningPercent, 65);
   assert.ok(view.percent >= view.warningPercent);

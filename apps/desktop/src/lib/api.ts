@@ -2052,6 +2052,7 @@ export interface ModelContextWindowResolution {
 }
 
 export interface ModelContextPolicy {
+  manualReasoningEffort?: string;
   contextWindow: number | null;
   autoCompactPercent: number | null;
   contextTier?: 'default' | 'long_context';
@@ -2068,6 +2069,7 @@ export interface ModelContextPolicySnapshot {
   responseReserveIsAutomatic: boolean;
   responseReserve: number;
   defaultCompactPercent: number;
+  maxCompactPercent?: number;
   safetyReserve: number;
   promptBudget: number | null;
   triggerTokens: number | null;

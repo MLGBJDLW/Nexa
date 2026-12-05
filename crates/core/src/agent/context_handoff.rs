@@ -54,7 +54,13 @@ impl AgentExecutor {
         if self.config.context_management_mode == ContextManagementMode::Seamless {
             archive = archive.with_continuity(
                 &privacy,
-                (self.config.context_window.unwrap_or(8192) as usize / 4).clamp(512, 6000),
+                (self
+                    .context_window_resolution()
+                    .and_then(|r| r.capacity_tokens)
+                    .or(self.config.context_window)
+                    .unwrap_or(8192) as usize
+                    / 4)
+                .clamp(512, 6000),
             );
         }
         let next = plan.replacement(

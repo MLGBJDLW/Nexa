@@ -77,40 +77,47 @@ test('video settings bind a model to an account of the same provider', async ({ 
   });
 });
 
-test('Strata discovers a served model and saves the instance credential', async ({ page }) => {
-  await page.goto('/settings');
-  await page.evaluate(() => {
-    const host = (window as any).__TAURI_INTERNALS__;
-    const original = host.invoke;
-    host.invoke = async (command: string, args: any) => {
-      if (command === 'refresh_provider_model_catalog_cmd' && args.config.provider === 'strata') {
-        return {
-          provider: 'strata', baseUrl: args.config.baseUrl, refreshedAt: new Date().toISOString(),
-          liveDiscoverySucceeded: true, models: [{
-            id: 'my-served-model', name: 'my-served-model', source: 'discovered', status: 'active',
-            recommended: false, regions: ['local'], lastVerifiedAt: null, modalities: ['text'],
-            supportsTools: null, supportsStructuredOutput: null, reasoningEfforts: [],
-          }],
-        };
-      }
-      return original(command, args);
-    };
+for (const [provider, placeholder, endpoint] of [
+  ['strata', 'http://127.0.0.1:8080/v1', 'https://inference.example.test/team/strata/v1'],
+  ['ollama', 'http://localhost:11434', 'https://inference.example.test/team/ollama'],
+] as const) {
+  test(`${provider} discovers and saves a remote model behind a proxy`, async ({ page }) => {
+    await page.goto('/settings');
+    await page.evaluate((provider) => {
+      const host = (window as any).__TAURI_INTERNALS__;
+      const original = host.invoke;
+      host.invoke = async (command: string, args: any) => {
+        if (command === 'refresh_provider_model_catalog_cmd' && args.config.provider === provider) {
+          (window as any).__lastDiscovery = args.config;
+          return {
+            provider, baseUrl: args.config.baseUrl, refreshedAt: new Date().toISOString(),
+            liveDiscoverySucceeded: true, models: [{
+              id: 'my-served-model', name: 'my-served-model', source: 'discovered', status: 'active',
+              recommended: false, regions: ['local'], lastVerifiedAt: null, modalities: ['text'],
+              supportsTools: null, supportsStructuredOutput: null, reasoningEfforts: [],
+            }],
+          };
+        }
+        return original(command, args);
+      };
+    }, provider);
+    await page.getByRole('tab', { name: 'AI Providers', exact: true }).click();
+    await page.getByRole('button', { name: 'Add Provider', exact: true }).click();
+    await page.locator(`[data-provider-preset-id="${provider}"]`).click();
+    const form = page.locator('form').filter({ has: page.getByRole('button', { name: 'Save', exact: true }) });
+    await form.getByPlaceholder(placeholder).fill(endpoint);
+    const refresh = form.getByTestId('refresh-provider-models');
+    await expect(refresh).toBeEnabled();
+    await form.locator('input[type="password"]').fill('local-instance-key');
+    await refresh.click();
+    await expect.poll(() => page.evaluate(() => (window as any).__lastDiscovery)).toMatchObject({ provider, baseUrl: endpoint, apiKey: 'local-instance-key' });
+    await selectControl(form.getByTestId('default-model-picker'), 'my-served-model');
+    await form.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as any).__savedAgentConfig)).toMatchObject({
+      provider, baseUrl: endpoint, model: 'my-served-model', apiKey: 'local-instance-key',
+    });
   });
-  await page.getByRole('tab', { name: 'AI Providers', exact: true }).click();
-  await page.getByRole('button', { name: 'Add Provider', exact: true }).click();
-  await page.locator('[data-provider-preset-id="strata"]').click();
-  const form = page.locator('form').filter({ has: page.getByRole('button', { name: 'Save', exact: true }) });
-  await expect(form.getByPlaceholder('http://127.0.0.1:8080/v1')).toHaveValue('http://127.0.0.1:8080/v1');
-  const refresh = form.getByTestId('refresh-provider-models');
-  await expect(refresh).toBeEnabled();
-  await form.locator('input[type="password"]').fill('local-instance-key');
-  await refresh.click();
-  await selectControl(form.getByTestId('default-model-picker'), 'my-served-model');
-  await form.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (window as any).__savedAgentConfig)).toMatchObject({
-    provider: 'strata', model: 'my-served-model', apiKey: 'local-instance-key',
-  });
-});
+}
 
 test('GLM Coding Plan shows a credential entry and does not treat ZCode sign-in as ACP authentication', async ({ page }, testInfo) => {
   await page.goto('/settings');

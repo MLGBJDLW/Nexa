@@ -20,6 +20,7 @@ import { streamStore } from './streamStore';
 import { replaceRunUsage } from './liveUsageAggregate';
 import { useGenerationMetrics } from './useGenerationMetrics';
 import { findProviderPreset } from './providerPresets';
+import { usesDiscoveredReasoning } from './reasoningControls';
 import { loadSubscriptionModels } from './subscriptionModelCatalog';
 import { mergeCurrentTurnVisualEvidence, retainMessageVisualEvidence } from './toolVisualEvidence';
 import { useTranslation } from '../i18n';
@@ -177,6 +178,7 @@ function mergeLocalMessageState(
 }
 
 interface ResolvedContextWindowState {
+  manualReasoningEffort?: string;
   contextWindow: number;
   authority: api.ContextWindowAuthority;
 }
@@ -193,7 +195,7 @@ async function resolveContextWindowForConfig(
   }
   const policy = await api.getModelContextPolicy(config.id, config.model).catch(() => null);
   if (policy && !policy.managedByProvider) {
-    return { contextWindow: policy.effectiveContextWindow ?? 0, authority: policy.contextAuthority };
+    return { contextWindow: policy.effectiveContextWindow ?? 0, authority: policy.contextAuthority, manualReasoningEffort: policy.policy.manualReasoningEffort };
   }
   if (config.contextWindow && config.contextWindow > 0) {
     return { contextWindow: config.contextWindow, authority: 'user_override' };
@@ -212,16 +214,24 @@ function buildRuntimeProfile(
   contextWindow: number,
   contextAuthority: api.ContextWindowAuthority,
   t: ReturnType<typeof useTranslation>['t'],
+  manualReasoningEffort?: string,
 ): RuntimeProfile | null {
   const provider = conversation?.provider ?? config?.provider ?? '';
   const model = conversation?.model ?? config?.model ?? '';
   if (!provider || !model) return null;
 
-  const reasoningEnabled = config?.reasoningEnabled !== false || config.reasoningEffort !== 'none';
-  const reasoningDetail = !reasoningEnabled
+  const effort = config?.reasoningEffort ?? manualReasoningEffort;
+  const selfHosted = usesDiscoveredReasoning(provider);
+  const serverDefault = selfHosted && !effort && !config?.thinkingBudget;
+  const reasoningEnabled = selfHosted
+    ? serverDefault ? null : effort !== 'none' && !(provider === 'ollama' && effort === 'false')
+    : config?.reasoningEnabled !== false || config.reasoningEffort !== 'none';
+  const reasoningDetail = serverDefault
+    ? t('workflows.providerDefault')
+    : !reasoningEnabled
     ? t('chat.contextReasoningOff')
-    : config?.reasoningEffort
-      ? t('chat.contextReasoningEffort', { effort: config.reasoningEffort })
+    : effort
+      ? t('chat.contextReasoningEffort', { effort })
       : config?.thinkingBudget
         ? t('chat.contextThinkingBudget', { tokens: config.thinkingBudget })
         : t('chat.contextReasoningOn');
@@ -276,7 +286,7 @@ export interface RuntimeProfile {
   model: string;
   contextWindow: number;
   contextAuthority: api.ContextWindowAuthority;
-  reasoningEnabled: boolean;
+  reasoningEnabled: boolean | null;
   reasoningDetail: string;
   sourceAuthority: string;
   toolPolicy: string;
@@ -1624,7 +1634,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
   const usageContextWindow = hasNativeCapacity ? nativeCapacity : localCapacity && localCapacity > 0 ? localCapacity : durableContextAuthority
     ? usageSnapshot?.contextCapacity ?? 0
     : selectedRouteMatches ? contextWindow : 0;
-  const runtimeContextAuthority = hasNativeCapacity ? 'provider_managed' : durableContextAuthority ?? contextAuthority;
+  const runtimeContextAuthority = hasNativeCapacity ? 'provider_managed' : usageForView?.contextBreakdown?.budget?.authority ?? durableContextAuthority ?? contextAuthority;
 
   const tokenUsage = usageContextWindow > 0
     ? (usageForView
@@ -1658,6 +1668,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     usageContextWindow,
     runtimeContextAuthority,
     t,
+    capacity?.key === contextKey && selectedRouteMatches ? capacity.manualReasoningEffort : undefined,
   );
 
   const loadOlderMessages = useCallback(async () => {
@@ -1728,7 +1739,7 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     applyCompactionUsage,
     applyModelContextPolicy: (snapshot: api.ModelContextPolicySnapshot) => {
       ++capacityGeneration.current;
-      setCapacity({ key: contextKey, contextWindow: snapshot.effectiveContextWindow ?? 0, authority: snapshot.contextAuthority });
+      setCapacity({ key: contextKey, contextWindow: snapshot.effectiveContextWindow ?? 0, authority: snapshot.contextAuthority, manualReasoningEffort: snapshot.policy.manualReasoningEffort });
     },
     deleteMessage,
     editAndResend,

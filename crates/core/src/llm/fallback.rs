@@ -96,6 +96,12 @@ impl AutomaticFallbackProvider {
                 .is_some_and(|kind| kind != route.provider_type)
         {
             request.service_tier = None;
+            if matches!(
+                request.reasoning_effort,
+                Some(super::ReasoningEffort::Manual { .. })
+            ) {
+                request.reasoning_effort = None;
+            }
         }
         request.model = route.model.clone();
         request.provider_type = Some(route.provider_type);
@@ -330,6 +336,24 @@ impl LlmProvider for AutomaticFallbackProvider {
         {
             // Only invocation may advance a route and commit its provenance.
             // Discovery must not preempt an already authorized fallback chain.
+            Err(error) if position + 1 < self.routes.len() && automatic_fallback_error(&error) => {
+                Ok(None)
+            }
+            result => result,
+        }
+    }
+
+    async fn model_limits(
+        &self,
+        model: &str,
+        load_if_needed: bool,
+    ) -> Result<Option<super::model_contract::ResolvedCatalogLimits>, CoreError> {
+        let position = self.active_position();
+        let route = &self.routes[position];
+        if route.model != model {
+            return Ok(None);
+        }
+        match route.provider.model_limits(model, load_if_needed).await {
             Err(error) if position + 1 < self.routes.len() && automatic_fallback_error(&error) => {
                 Ok(None)
             }

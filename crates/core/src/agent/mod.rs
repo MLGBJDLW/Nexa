@@ -786,7 +786,6 @@ pub struct AgentExecutor {
     summarization_provider: Option<Box<dyn LlmProvider>>,
     tools: ToolRegistry,
     config: AgentConfig,
-    live_catalog_limits: std::sync::OnceLock<crate::llm::model_contract::ResolvedCatalogLimits>,
     skills_override: Option<Vec<Skill>>,
     auto_loaded_skills_override: Option<Vec<Skill>>,
     cancel_token: CancellationToken,
@@ -808,36 +807,25 @@ pub struct AgentExecutor {
     anonymous_window_scope: String,
 }
 
+// One immutable budget for a turn, including compaction and tool rounds.
+// A reused executor can run concurrent turns across a local model reload.
+tokio::task_local! {
+    static TURN_MODEL_BUDGET: (Option<crate::conversation::memory::ResolvedContextWindow>, output_budget::OutputBudgetPlan);
+}
+
 impl AgentExecutor {
     fn context_window_resolution(
         &self,
     ) -> Option<crate::conversation::memory::ResolvedContextWindow> {
-        if self.config.context_window.is_none() {
-            if let Some(capacity_tokens) = self
-                .live_catalog_limits
-                .get()
-                .and_then(|limits| limits.limits.context_tokens)
-                .and_then(|n| u32::try_from(n).ok())
-            {
-                return Some(crate::conversation::memory::ResolvedContextWindow {
-                    capacity_tokens: Some(capacity_tokens),
-                    authority: crate::conversation::memory::ContextWindowAuthority::Catalog,
-                });
-            }
-        }
-        self.config.context_window_resolution
+        TURN_MODEL_BUDGET
+            .try_with(|budget| budget.0)
+            .unwrap_or(self.config.context_window_resolution)
     }
 
     fn resolved_output_budget(&self, model: &str) -> output_budget::OutputBudgetPlan {
-        if let Some(limits) = self.live_catalog_limits.get() {
-            let mut config = self.config.clone();
-            config.catalog_limits_authoritative = Some(true);
-            config.resolved_catalog_limits = Some(limits.clone());
-            config.context_window_resolution = self.context_window_resolution();
-            config.resolved_output_budget(model)
-        } else {
-            self.config.resolved_output_budget(model)
-        }
+        TURN_MODEL_BUDGET
+            .try_with(|budget| budget.1)
+            .unwrap_or_else(|_| self.config.resolved_output_budget(model))
     }
 
     /// Create a new executor from a provider, tool registry, and config.
@@ -848,7 +836,10 @@ impl AgentExecutor {
     ) -> Self {
         // Request thinking by default. A discovered local or compatible model
         // can explicitly select its native off setting.
-        let explicit_off = config.reasoning_effort == Some(ReasoningEffort::None)
+        let explicit_off = config
+            .reasoning_effort
+            .as_ref()
+            .is_some_and(ReasoningEffort::disables_thinking)
             && config.provider_type.is_some_and(|route| {
                 let model = config
                     .model
@@ -868,7 +859,9 @@ impl AgentExecutor {
         config.reasoning_enabled = Some(!explicit_off);
         if config.context_management_mode == crate::context_history::ContextManagementMode::Seamless
         {
-            config.auto_compact_percent = Some(config.auto_compact_percent.unwrap_or(80).min(80));
+            let ceiling = crate::context_policy::SEAMLESS_COMPACT_PERCENT;
+            config.auto_compact_percent =
+                Some(config.auto_compact_percent.unwrap_or(ceiling).min(ceiling));
         }
         if !explicit_off && config.reasoning_effort == Some(ReasoningEffort::None) {
             config.reasoning_effort = None;
@@ -881,7 +874,6 @@ impl AgentExecutor {
             summarization_provider: None,
             tools,
             config,
-            live_catalog_limits: std::sync::OnceLock::new(),
             skills_override: None,
             auto_loaded_skills_override: None,
             cancel_token: CancellationToken::new(),

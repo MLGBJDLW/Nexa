@@ -85,6 +85,24 @@ impl LlmProvider for ContextFixtureProvider {
         Ok(vec!["gpt-4o".into()])
     }
 
+    async fn model_limits(
+        &self,
+        model: &str,
+        _: bool,
+    ) -> Result<Option<crate::llm::model_contract::ResolvedCatalogLimits>, CoreError> {
+        Ok((model == "tenant/served-alias").then(|| {
+            crate::llm::model_contract::ResolvedCatalogLimits {
+                provider_type: ProviderType::Ollama,
+                model_id: model.into(),
+                endpoint_id: "fixture-endpoint".into(),
+                limits: crate::model_catalog::ModelLimits {
+                    context_tokens: Some(8192),
+                    ..Default::default()
+                },
+            }
+        }))
+    }
+
     async fn complete(&self, request: &CompletionRequest) -> Result<CompletionResponse, CoreError> {
         if let Some(usage) = self.usage.clone() {
             self.requests.lock().unwrap().push(request.clone());
@@ -222,6 +240,136 @@ impl LlmProvider for ContextFixtureSummarizer {
 
     async fn health_check(&self) -> Result<(), CoreError> {
         Ok(())
+    }
+}
+
+#[tokio::test]
+async fn discovered_local_context_compacts_history_before_sending_and_bounds_the_reply() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let summaries = Arc::new(AtomicUsize::new(0));
+    let executor = AgentExecutor::new(
+        Box::new(ContextFixtureProvider {
+            requests: Arc::clone(&requests),
+            rounds: 0,
+            tools_per_round: 0,
+            rows: 0,
+            opaque_replay: false,
+            usage: None,
+        }),
+        ToolRegistry::new(),
+        AgentConfig {
+            provider_type: Some(ProviderType::Ollama),
+            model: Some("tenant/served-alias".into()),
+            context_management_mode: crate::context_history::ContextManagementMode::Summary,
+            ..Default::default()
+        },
+    )
+    .with_skills_override(vec![])
+    .with_auto_loaded_skills_override(vec![])
+    .with_summarization_provider(Box::new(ContextFixtureSummarizer(Arc::clone(&summaries))));
+    let history = (0..36)
+        .flat_map(|n| {
+            [
+                Message::text(Role::User, format!("Old question {n}")),
+                Message::text(Role::Assistant, "Earlier fixture evidence. ".repeat(100)),
+            ]
+        })
+        .collect();
+    let db = Database::open_memory().unwrap();
+    let (tx, mut rx) = mpsc::channel(32);
+    let observe = tokio::spawn(async move {
+        let mut observed = None;
+        while let Some(event) = rx.recv().await {
+            if let AgentEvent::UsageUpdate {
+                context_breakdown: Some(breakdown),
+                ..
+            } = event
+            {
+                if let Some(budget) = breakdown.budget {
+                    observed = Some(budget);
+                }
+            }
+        }
+        observed
+    });
+    executor
+        .run(
+            history,
+            vec![ContentPart::Text {
+                text: ACTIVE_REQUEST.into(),
+            }],
+            &db,
+            None,
+            None,
+            tx,
+            0,
+        )
+        .await
+        .unwrap();
+    let budget = observe.await.unwrap().unwrap();
+    assert_eq!(budget.capacity_tokens, 8192);
+    assert_eq!(
+        budget.authority,
+        Some(crate::conversation::memory::ContextWindowAuthority::Catalog)
+    );
+    assert!(summaries.load(Ordering::SeqCst) > 0);
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0]
+        .messages
+        .iter()
+        .any(|m| m.text_content().contains(ACTIVE_REQUEST)));
+    assert!(sent[0]
+        .max_tokens
+        .is_some_and(|n| n > 0 && n < budget.capacity_tokens - budget.safety_reserve));
+}
+
+#[tokio::test]
+async fn unknown_local_context_requires_a_window_before_sending_history() {
+    let db = Database::open_memory().unwrap();
+    for kind in [
+        ProviderType::Ollama,
+        ProviderType::Strata,
+        ProviderType::LmStudio,
+        ProviderType::Custom,
+    ] {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let executor = AgentExecutor::new(
+            Box::new(ContextFixtureProvider {
+                requests: Arc::clone(&requests),
+                rounds: 0,
+                tools_per_round: 0,
+                rows: 0,
+                opaque_replay: false,
+                usage: None,
+            }),
+            ToolRegistry::new(),
+            AgentConfig {
+                provider_type: Some(kind),
+                model: Some("team/unknown".into()),
+                ..Default::default()
+            },
+        );
+        let (tx, _rx) = mpsc::channel(32);
+        let error = executor
+            .run(
+                vec![Message::text(Role::User, "Private history")],
+                vec![ContentPart::Text {
+                    text: ACTIVE_REQUEST.into(),
+                }],
+                &db,
+                None,
+                None,
+                tx,
+                0,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("enter its allocated window"),
+            "{kind:?}: {error}"
+        );
+        assert!(requests.lock().unwrap().is_empty());
     }
 }
 

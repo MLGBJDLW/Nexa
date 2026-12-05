@@ -3139,6 +3139,7 @@ fn project_responses_stream_event(
 pub struct OpenAiProvider {
     transport: Arc<HttpTransport>,
     config: ProviderConfig,
+    local_api_base: Option<String>,
     created_at: std::time::Instant,
     copilot_model: Option<Arc<super::copilot::Model>>,
 }
@@ -3161,9 +3162,22 @@ impl OpenAiProvider {
         }
         let transport = shared_http_transport(&config)?;
 
+        // Native servers also accept a bare origin in connection settings.
+        // Keep the configured endpoint as the identity for model preferences.
+        let local_api_base = config.base_url.as_deref().and_then(|base| {
+            let url = reqwest::Url::parse(base).ok()?;
+            (matches!(
+                config.provider_type,
+                ProviderType::Strata | ProviderType::LmStudio
+            ) && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none())
+            .then(|| format!("{}/v1", base.trim_end_matches('/')))
+        });
         Ok(Self {
             transport,
             config,
+            local_api_base,
             created_at: std::time::Instant::now(),
             copilot_model: None,
         })
@@ -3186,7 +3200,7 @@ impl OpenAiProvider {
         request: Option<&CompletionRequest>,
     ) -> Result<reqwest::RequestBuilder, CoreError> {
         let builder = match self.config.api_key.as_deref() {
-            key if self.config.provider_type == ProviderType::Strata
+            key if (self.config.provider_type.is_local_runtime() || self.uses_custom_efforts())
                 && key.is_none_or(|key| key.trim().is_empty()) =>
             {
                 builder
@@ -3226,6 +3240,20 @@ impl OpenAiProvider {
             return Ok(body);
         }
         if let Some(effort) = &request.reasoning_effort {
+            if matches!(effort, ReasoningEffort::Manual { .. }) {
+                if let Some(value) = effort.manual_value(&self.config, &request.model) {
+                    if self.uses_custom_efforts()
+                        || self.config.provider_type == ProviderType::Strata
+                    {
+                        body.reasoning_effort = Some(
+                            self.manual_effort(&request.model, value)
+                                .await
+                                .ok_or_else(|| effort.unavailable(&request.model))?,
+                        );
+                    }
+                }
+                return Ok(body);
+            }
             let gateway_off = effort == &ReasoningEffort::None
                 && self.config.provider_type == ProviderType::OpenRouter
                 && super::provider_boundary::is_openrouter_public_endpoint(
@@ -3259,9 +3287,9 @@ impl OpenAiProvider {
     }
 
     fn base_url(&self) -> &str {
-        self.config
-            .base_url
+        self.local_api_base
             .as_deref()
+            .or(self.config.base_url.as_deref())
             .unwrap_or_else(|| super::transport::default_endpoint(self.config.provider_type))
             .trim_end_matches('/')
     }
@@ -3704,7 +3732,7 @@ impl LlmProvider for OpenAiProvider {
         &self,
         verified_model: Option<&str>,
     ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
-        if self.config.provider_type == ProviderType::Strata
+        if self.config.provider_type.is_local_runtime()
             || self.uses_native_openai_catalog()
             || self.uses_live_capability_catalog()
             || self.uses_gateway_picker_catalog()

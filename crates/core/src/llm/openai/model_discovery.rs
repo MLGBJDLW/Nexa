@@ -1,6 +1,7 @@
 //! Account-scoped metadata for OpenAI-compatible model catalogs.
 
 mod alibaba;
+mod lm_studio;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -99,6 +100,10 @@ impl RawModelEntry {
                 .get("limit")
                 .and_then(|limit| limit.get("output"))
                 .and_then(serde_json::Value::as_u64),
+            Some("custom") => take(fields, "max_output_tokens").or_else(|| {
+                take::<TopProvider>(fields, "top_provider")
+                    .and_then(|top| top.max_completion_tokens)
+            }),
             _ => take::<TopProvider>(fields, "top_provider")
                 .and_then(|top| top.max_completion_tokens),
         };
@@ -123,6 +128,15 @@ impl RawModelEntry {
         } else {
             "name"
         };
+        let context_length = take::<u64>(fields, context_key)
+            .filter(|n| *n > 0)
+            .or_else(|| match preset_id {
+                Some("strata") => fields.get("limit")?.get("context")?.as_u64(),
+                Some("custom") => {
+                    take(fields, "max_model_len").or_else(|| take(fields, "context_window"))
+                }
+                _ => None,
+            });
         ModelEntry {
             id: self.id,
             alias_of: take(fields, "alias_of"),
@@ -137,7 +151,7 @@ impl RawModelEntry {
                     output_modalities: take(fields, "output_modalities"),
                 })
             }),
-            context_length: take(fields, context_key),
+            context_length,
             max_output_tokens,
             reasoning,
             endpoints: take(fields, "endpoints"),
@@ -216,6 +230,7 @@ struct StrataHealth {
     service: String,
     model: String,
     family: Option<String>,
+    max_context: Option<u32>,
     #[serde(skip)]
     legacy_template: bool,
 }
@@ -234,10 +249,17 @@ impl StrataHealth {
             Some("hy4") => (&["none", "high", "max"], "high"),
             Some("inkling2") => (&["none", "minimal", "low", "medium", "high", "max"], "low"),
             Some("ling32") => (&["none", "on"], "on"),
-            _ => return,
+            _ => (&[], ""),
         };
         for model in models {
             if model.id != self.model && model.alias_of.as_deref() != Some(&self.model) {
+                continue;
+            }
+            if let Some(capacity) = self.max_context.filter(|n| *n > 0).map(u64::from) {
+                model.context_length =
+                    Some(model.context_length.map_or(capacity, |n| n.min(capacity)));
+            }
+            if levels.is_empty() {
                 continue;
             }
             let reasoning = model.reasoning.get_or_insert_with(Reasoning::default);
@@ -258,6 +280,23 @@ impl StrataHealth {
 }
 
 impl Reasoning {
+    fn advertised_effort(&self, value: &str) -> Option<String> {
+        if value == "none" && self.mandatory == Some(true) {
+            return None;
+        }
+        self.supported_efforts
+            .as_ref()?
+            .iter()
+            .find(|level| *level == value)
+            .map(|level| {
+                if self.strata_toggle && level == "on" {
+                    "high".into()
+                } else {
+                    level.clone()
+                }
+            })
+    }
+
     fn from_vercel(options: Vec<VercelReasoningOption>) -> Self {
         let mut reasoning = Self::default();
         for option in options {
@@ -413,6 +452,9 @@ impl OpenAiProvider {
             self.config.base_url.as_deref(),
         )
         .map(|preset| preset.id.as_str())
+        .or_else(|| {
+            (self.config.provider_type == super::super::ProviderType::Custom).then_some("custom")
+        })
     }
 
     pub(super) fn uses_gateway_picker_catalog(&self) -> bool {
@@ -431,8 +473,9 @@ impl OpenAiProvider {
     }
 
     pub(super) fn uses_custom_efforts(&self) -> bool {
-        self.config.provider_type == super::super::ProviderType::Custom
-            && matches!(self.catalog_preset_id(), None | Some("custom"))
+        self.config.provider_type == super::super::ProviderType::LmStudio
+            || (self.config.provider_type == super::super::ProviderType::Custom
+                && matches!(self.catalog_preset_id(), None | Some("custom")))
     }
 
     pub(super) async fn vercel_reasoning(
@@ -554,17 +597,10 @@ impl OpenAiProvider {
                 return None;
             }
             if let Some(reasoning) = &row.reasoning {
-                if effort == "none" && reasoning.mandatory == Some(true) {
-                    return None;
-                }
-                if let Some(levels) = &reasoning.supported_efforts {
-                    return levels.iter().find(|level| *level == effort).map(|level| {
-                        if reasoning.strata_toggle && level == "on" {
-                            "high".into()
-                        } else {
-                            level.clone()
-                        }
-                    });
+                if reasoning.supported_efforts.is_some()
+                    || (effort == "none" && reasoning.mandatory == Some(true))
+                {
+                    return reasoning.advertised_effort(effort);
                 }
             }
         }
@@ -584,6 +620,33 @@ impl OpenAiProvider {
             }
         }
         None
+    }
+
+    pub(super) async fn manual_effort(&self, model: &str, effort: &str) -> Option<String> {
+        let (models, _, fresh) = self.cached_models(false).await;
+        let row = models
+            .as_deref()
+            .and_then(|rows| rows.iter().find(|row| row.id == model));
+        if let Some(row) = row.filter(|_| fresh) {
+            let excludes_effort = row
+                .supported_parameters
+                .as_ref()
+                .is_some_and(|params| !params.iter().any(|p| p == "reasoning_effort"));
+            if self.uses_custom_efforts() && excludes_effort {
+                return None;
+            }
+            if let Some(reasoning) = &row.reasoning {
+                if reasoning.supported_efforts.is_some()
+                    || (effort == "none" && reasoning.mandatory == Some(true))
+                {
+                    return reasoning.advertised_effort(effort);
+                }
+            }
+            if excludes_effort {
+                return None;
+            }
+        }
+        Some(effort.to_owned())
     }
 
     pub(super) fn uses_live_capability_catalog(&self) -> bool {
@@ -710,7 +773,7 @@ impl OpenAiProvider {
     async fn strata_picker_models(&self) -> Result<Vec<ModelEntry>, CoreError> {
         let health = async {
             let initial = self.model_catalog_url().ok()?;
-            // Respect reverse-proxy prefixes such as /inference/strata/v1.
+            // Resolve both management endpoints under the configured reverse proxy prefix.
             let path = if initial.path().ends_with("/v1/models") {
                 "../health"
             } else {
@@ -718,34 +781,44 @@ impl OpenAiProvider {
             };
             let url = initial.join(path).ok()?;
             let client = self.transport.for_request().ok()?.client();
-            let response = self
+            let mut health = self
                 .fetch_catalog_response(&client, &url)
                 .await
                 .ok()?
                 .error_for_status()
+                .ok()?
+                .json::<StrataHealth>()
+                .await
                 .ok()?;
-            let mut health = response.json::<StrataHealth>().await.ok()?;
             if health.service == "strata" && health.family.is_none() {
-                // An old server can load a file under any ID, even Qwen4 without a
-                // compatible dialect. Recognize the original Strata template only.
-                let props_url = url.join("props").ok()?;
-                let props = self
-                    .fetch_catalog_response(&client, &props_url)
-                    .await
-                    .ok()?
-                    .error_for_status()
-                    .ok()?
-                    .json::<serde_json::Value>()
-                    .await
-                    .ok()?;
-                let template = props["chat_template"].as_str()?;
-                if props["model_alias"].as_str() == Some(&health.model)
-                    && template
-                        .contains("resolved_reasoning_effort not in ('xhigh', 'medium', 'low')")
-                    && template.contains("enable_thinking is undefined or enable_thinking is true")
-                {
-                    health.legacy_template = true;
-                }
+                let legacy_template = async {
+                    let props_url = url.join("props").ok()?;
+                    let props = self
+                        .fetch_catalog_response(&client, &props_url)
+                        .await
+                        .ok()?
+                        .error_for_status()
+                        .ok()?
+                        .json::<serde_json::Value>()
+                        .await
+                        .ok()?;
+                    let template = props["chat_template"].as_str()?;
+                    Some(
+                        props["model_alias"].as_str() == Some(&health.model)
+                            && template.contains(
+                                "resolved_reasoning_effort not in ('xhigh', 'medium', 'low')",
+                            )
+                            && template.contains(
+                                "enable_thinking is undefined or enable_thinking is true",
+                            ),
+                    )
+                };
+                health.legacy_template =
+                    tokio::time::timeout(Duration::from_secs(1), legacy_template)
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or(false);
             }
             Some(health)
         };
@@ -763,6 +836,19 @@ impl OpenAiProvider {
     pub(super) async fn live_capability_catalog_snapshot(
         &self,
     ) -> Option<ProviderModelCatalogSnapshot> {
+        if self.config.provider_type.is_local_runtime() || self.uses_custom_efforts() {
+            let (models, refreshed, fresh) = self.cached_models(false).await;
+            // A local alias may now point at a different allocation. A stale
+            // picker row is unsuitable for authorizing a chat request.
+            return fresh.then(|| {
+                snapshot_from_models(
+                    self,
+                    models.as_deref().map(Vec::as_slice),
+                    refreshed.as_deref(),
+                    None,
+                )
+            });
+        }
         if !self.uses_live_capability_catalog() {
             return None;
         }
@@ -779,17 +865,20 @@ impl OpenAiProvider {
         tokio::time::timeout(CATALOG_TIMEOUT + Duration::from_millis(500), async {
             let mut cached = cache.lock().await;
             let strata = self.config.provider_type == super::super::ProviderType::Strata;
+            let local = self.config.provider_type.is_local_runtime() || self.uses_custom_efforts();
             // Local servers can replace a model while keeping the same alias and address.
-            let ttl = if strata {
+            let ttl = if local {
                 Duration::from_secs(10)
             } else {
                 CATALOG_TTL
             };
             if cached.checked_at.is_none_or(|checked| {
-                checked.elapsed() >= ttl || (strata && (refresh_local || checked < self.created_at))
+                checked.elapsed() >= ttl || (local && (refresh_local || checked < self.created_at))
             }) {
                 let fetched = if strata {
                     self.strata_picker_models().await
+                } else if self.config.provider_type == super::super::ProviderType::LmStudio {
+                    self.lm_studio_models().await
                 } else {
                     self.discover_model_entries().await
                 };
@@ -866,26 +955,43 @@ pub(super) fn snapshot_from_models(
         );
         return snapshot;
     }
+    let self_hosted =
+        provider.config.provider_type.is_local_runtime() || provider.uses_custom_efforts();
+    if self_hosted {
+        // A preset or training window cannot establish how much KV cache
+        // the selected instance allocated. Only its own row may supply limits.
+        for descriptor in &mut snapshot.descriptors {
+            descriptor.limits.context_tokens = None;
+            descriptor.limits.max_output_tokens = None;
+        }
+    }
     let Some(models) = models.filter(|rows| !rows.is_empty()) else {
         return snapshot;
     };
     let preset_id = provider.catalog_preset_id();
     let native_openrouter = preset_id == Some("openrouter");
     let custom_efforts = provider.uses_custom_efforts();
+    let model_key = |id: &str| {
+        if self_hosted {
+            id.to_owned()
+        } else {
+            id.to_ascii_lowercase()
+        }
+    };
     let mut descriptors: HashMap<_, _> = snapshot
         .descriptors
         .iter_mut()
         .rev()
-        .map(|descriptor| (descriptor.id.to_ascii_lowercase(), descriptor))
+        .map(|descriptor| (model_key(&descriptor.id), descriptor))
         .collect();
     let mut entries: HashMap<_, _> = snapshot
         .models
         .iter_mut()
         .rev()
-        .map(|entry| (entry.id.to_ascii_lowercase(), entry))
+        .map(|entry| (model_key(&entry.id), entry))
         .collect();
     for model in models {
-        let key = model.id.to_ascii_lowercase();
+        let key = model_key(&model.id);
         let Some(descriptor) = descriptors.get_mut(&key) else {
             continue;
         };
@@ -1176,6 +1282,33 @@ mod tests {
         provider.config.provider_type = ProviderType::Custom;
         provider.config.base_url = Some("https://api.siliconflow.cn/v1".into());
         assert!(provider.model_catalog_url().unwrap().query().is_none());
+    }
+
+    #[test]
+    fn custom_local_context_uses_the_served_model_row() {
+        let mut provider = provider();
+        provider.config.provider_type = ProviderType::Custom;
+        provider.config.base_url = Some("https://inference.example.test/cluster/v1".into());
+        let raw: Vec<RawModelEntry> = serde_json::from_value(serde_json::json!([
+            {"id":"research/Llama", "max_model_len": 12288, "max_output_tokens": 2048},
+            {"id":"team/Mistral", "context_window": 4096},
+            {"id":"team/Gemma", "max_context_length": 262144}
+        ]))
+        .unwrap();
+        let rows: Vec<_> = raw
+            .into_iter()
+            .map(|row| row.into_model(provider.catalog_preset_id()))
+            .collect();
+        let snapshot = snapshot_from_models(&provider, Some(&rows), None, None);
+        let limits = |id| {
+            crate::llm::model_contract::ResolvedCatalogLimits::from_snapshot(&snapshot, id)
+                .unwrap()
+                .limits
+        };
+        assert_eq!(limits("research/Llama").context_tokens, Some(12288));
+        assert_eq!(limits("research/Llama").max_output_tokens, Some(2048));
+        assert_eq!(limits("team/Mistral").context_tokens, Some(4096));
+        assert_eq!(limits("team/Gemma").context_tokens, None);
     }
 
     #[test]
@@ -1721,7 +1854,7 @@ mod tests {
                     ),
                     ["GET", "/strata/health"] => (
                         "200 OK",
-                        serde_json::json!({"service":"strata","family":loaded,"model":"Qwen4-35B-A3B"}),
+                        serde_json::json!({"service":"strata","family":loaded,"model":"Qwen4-35B-A3B","max_context":8192}),
                     ),
                     ["POST", "/strata/v1/chat/completions"] => {
                         loaded = "unrecognized-template";
@@ -1739,6 +1872,8 @@ mod tests {
         let snapshot = local.discover_picker_catalog(None).await.unwrap().unwrap();
         assert!(snapshot.live_discovery_succeeded);
         for id in ["Qwen4-35B-A3B", "my-35b"] {
+            let live = local.model_limits(id, false).await.unwrap().unwrap();
+            assert_eq!(live.limits.context_tokens, Some(8192));
             let cap = snapshot
                 .descriptors
                 .iter()
@@ -1759,6 +1894,14 @@ mod tests {
             .unwrap()
             .capabilities
             .reasoning
+            .is_none());
+        assert!(local
+            .model_limits("another-loaded-name", false)
+            .await
+            .unwrap()
+            .unwrap()
+            .limits
+            .context_tokens
             .is_none());
         let request = |effort| {
             crate::agent::AgentExecutor::normal_request_for_test(
@@ -1922,6 +2065,26 @@ mod tests {
                     assert_eq!(body["reasoning_effort"], "Slow");
                     assert!(provider
                         .chat_body(&request("other", native), stream)
+                        .await
+                        .is_err());
+                    let manual = |value: &str| {
+                        crate::context_policy::ModelContextPolicy {
+                            manual_reasoning_effort: Some(value.into()),
+                            ..Default::default()
+                        }
+                        .reasoning_fallback(
+                            ProviderType::Custom,
+                            provider.config.base_url.as_deref(),
+                            "other",
+                        )
+                    };
+                    let body = provider
+                        .chat_body(&request("other", manual("Slow")), stream)
+                        .await
+                        .unwrap();
+                    assert_eq!(body.reasoning_effort.as_deref(), Some("Slow"));
+                    assert!(provider
+                        .chat_body(&request("other", manual("Fast")), stream)
                         .await
                         .is_err());
                 }

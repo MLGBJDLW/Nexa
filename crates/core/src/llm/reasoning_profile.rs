@@ -259,7 +259,10 @@ impl ReasoningProfile {
 
     pub(crate) fn wire_effort(&self, effort: Option<&ReasoningEffort>) -> Option<String> {
         let effort = effort?;
-        if matches!(effort, ReasoningEffort::Native(_)) {
+        if matches!(
+            effort,
+            ReasoningEffort::Native(_) | ReasoningEffort::Manual { .. }
+        ) {
             return None;
         }
         let normalized = match self.effort_mapping {
@@ -274,10 +277,10 @@ impl ReasoningProfile {
                 // Omni uses this value to disable thinking; Max/Flash use
                 // enable_thinking and do not accept it in this profile.
                 ReasoningEffort::None => ReasoningEffort::None,
-                ReasoningEffort::Native(_) => return None,
+                ReasoningEffort::Native(_) | ReasoningEffort::Manual { .. } => return None,
             },
             ReasoningEffortMapping::Qwen4Max => match effort {
-                ReasoningEffort::Native(_) => return None,
+                ReasoningEffort::Native(_) | ReasoningEffort::Manual { .. } => return None,
                 ReasoningEffort::None => ReasoningEffort::None,
                 ReasoningEffort::Minimal | ReasoningEffort::Low => ReasoningEffort::Low,
                 ReasoningEffort::Medium | ReasoningEffort::High => ReasoningEffort::High,

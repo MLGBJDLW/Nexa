@@ -155,6 +155,7 @@ pub struct DesktopAgentDependencyMetrics {
 }
 
 pub struct DesktopAgentTurnConfigRequest<'a> {
+    pub live_limits: Option<nexa_core::llm::model_contract::ResolvedCatalogLimits>,
     /// Immutable scheduled scope; never rewrites the conversation's sources.
     pub source_scope_override: Option<&'a [String]>,
     pub db: &'a Database,

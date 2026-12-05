@@ -1,3 +1,4 @@
+import type { RuntimeProfile } from '../../lib/useChatSession';
 import { AlertTriangle, ArchiveRestore, BrainCircuit, ChevronDown, Clock3, Cpu, Gauge, Loader2, Plus, ShieldCheck, Wrench, Zap } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import type { ContextUsageBreakdown } from '../../types/conversation';
@@ -22,18 +23,6 @@ interface SourceSelectionSummary {
   selectedCount: number;
   totalCount: number;
   loading: boolean;
-}
-
-interface RuntimeProfile {
-  provider: string;
-  model: string;
-  contextWindow: number;
-  contextAuthority: 'user_override' | 'catalog' | 'model_profile' | 'provider_managed';
-  reasoningEnabled: boolean;
-  reasoningDetail: string;
-  sourceAuthority: string;
-  toolPolicy: string;
-  memoryPolicy: string;
 }
 
 interface ContextCockpitProps {
@@ -312,7 +301,7 @@ export function ContextCockpit({
                 {t('chat.contextReasoningLabel')}
               </div>
               <div className="text-sm text-text-primary">
-                {runtimeProfile?.reasoningEnabled
+                {runtimeProfile?.reasoningEnabled == null ? t('settings.isDefault') : runtimeProfile.reasoningEnabled
                   ? t('chat.contextReasoningEnabled')
                   : t('chat.contextReasoningDisabled')}
               </div>

@@ -1318,8 +1318,19 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                 db.validate_workflow_conversation(&definition, &conv_id).map_err(|error| error.to_string())?;
                 Some(definition.source_scope)
             } else { None };
-            let mut desktop_turn_config =
+            let live_limits = match &backend {
+                DesktopAgentBackend::Nexa(provider) if provider_type_for_config(&effective_db_config) == ProviderType::Ollama => {
+                    tokio::select! {
+                        _ = cancel_token_clone.cancelled() => return Err("Agent execution cancelled during initialization.".to_string()),
+                        result = provider.model_limits(&effective_db_config.model, false) => result.map_err(|error| error.to_string())?,
+                    }
+                }
+                _ => live_model_catalog.as_ref().and_then(|catalog|
+                    nexa_core::llm::model_contract::ResolvedCatalogLimits::from_snapshot(catalog, &effective_db_config.model)),
+            };
+            let desktop_turn_config =
                 build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
+                    live_limits,
                     source_scope_override: scheduled_source_scope.as_deref(),
                     db: &db_executor.read_handle(),
                     conversation: &conv,
@@ -1336,15 +1347,6 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                     orchestration_profile,
                     custom_orchestration: custom_orchestration.clone(),
                 });
-            if effective_db_config.context_window.is_none() {
-                if let Some(capacity) = live_model.and_then(|model| model.limits.context_tokens).and_then(|n| u32::try_from(n).ok()) {
-                    let resolution = nexa_core::conversation::memory::ResolvedContextWindow {
-                        capacity_tokens: Some(capacity), authority: nexa_core::conversation::memory::ContextWindowAuthority::Catalog,
-                    };
-                    desktop_turn_config.context_window_resolution = resolution;
-                    desktop_turn_config.executor_config.context_window_resolution = Some(resolution);
-                }
-            }
             apply_desktop_agent_turn_config_effects(&db, &desktop_turn_config.effects);
             record_turn_launch_metric(
                 &db,
