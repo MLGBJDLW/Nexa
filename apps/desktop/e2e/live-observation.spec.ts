@@ -49,7 +49,7 @@ test.beforeEach(async ({ page, context }) => {
         case 'start_live_cmd':Object.assign(window, { __liveRequest: args.request });state.starts++;if(state.snapshot.phase==='stopped'){state.snapshot.phase='connecting';state.snapshot.id='live-'+state.starts;}if(delayed)await new Promise<void>(resolve=>{release=resolve;});return structuredClone(state.snapshot);
         case 'truncate_live_playback_cmd':Object.assign(window, { __truncatedPlayback: args });return null;
         case 'live_snapshot_cmd':state.snapshots++;if(!holdReady)state.snapshot.phase='listening';return structuredClone(state.snapshot);
-        case 'live_audio_cmd':if (!(args instanceof Uint8Array) || !args.byteLength || args.byteLength % 2 || new Headers(options?.headers).get('x-nexa-live-session') !== state.snapshot.id) throw new Error('Expected session-scoped raw PCM16 bytes');state.audio++;if(state.snapshot.phase==='connecting')state.earlyAudio++;return null;
+        case 'live_audio_cmd':if (!(args instanceof Uint8Array) || !args.byteLength || args.byteLength % 2 || new Headers(options?.headers).get('x-nexa-live-session') !== state.snapshot.id) throw new Error('Expected session-scoped raw PCM16 bytes');(window as any).__measureMic?.(args);state.audio++;if(state.snapshot.phase==='connecting')state.earlyAudio++;return null;
         case 'live_frame_cmd':Object.assign(window,{__submittedFrame:args.data});state.frames++;state.snapshot.metrics.framesSubmitted=state.frames;state.snapshot.metrics.lastResponseMs=85;state.snapshot.entries=[{id:'observation',role:'assistant',text:'A diagram is visible. The speaker proposes a Friday deadline.',atMs:1400,complete:false}];emit({type:'entry',entry:state.snapshot.entries[0]});emit({type:'metrics',metrics:state.snapshot.metrics});return null;
         case 'stop_live_cmd':state.stopped++;if(failStop){failStop=false;throw new Error('Stop response lost');}state.snapshot.phase='stopped';return structuredClone(state.snapshot);
         case 'summarize_live_cmd':return {snapshot:structuredClone(state.snapshot),summary:'Decision: review the diagram by Friday. Owner remains unconfirmed.'};
@@ -205,6 +205,71 @@ test('desktop voice conversation plays PCM and truncates only the heard part on 
   await expect(page.getByText('Speaking', {exact:true})).toBeVisible();
   await page.getByRole('button', {name:'End voice chat'}).click();
   await expect(page.getByTestId('chat-auto-tts-toggle')).toHaveAttribute('aria-pressed','false');
+});
+
+test('a delayed speaker loopback stays silent on the wire and the user can talk over it', async ({ page }) => {
+  await page.goto('/chat');
+  await page.evaluate(() => {
+    // A virtual cable carries the real Web Audio output back to the captured
+    // MediaStream. An independent oscillator stands in for the person speaking.
+    const w = window as any;
+    const connect = AudioNode.prototype.connect;
+    let sink: MediaStreamAudioDestinationNode;
+    AudioNode.prototype.connect = function (this: AudioNode, ...args: any[]) {
+      const dest = args[0];
+      if (!sink && this instanceof AnalyserNode && dest instanceof AudioDestinationNode) {
+        const ctx = this.context as AudioContext;
+        sink = ctx.createMediaStreamDestination();
+        const delay = ctx.createDelay();
+        delay.delayTime.value = 0.085;
+        const meter = ctx.createAnalyser();
+        meter.fftSize = 256;
+        Reflect.apply(connect, this, [delay]);
+        delay.connect(meter).connect(sink);
+        w.__speakerLevel = () => {
+          const waveform = new Float32Array(meter.fftSize);
+          meter.getFloatTimeDomainData(waveform);
+          return Math.max(...waveform);
+        };
+        w.__talk = () => {
+          const voice = ctx.createOscillator();
+          voice.frequency.value = 877;
+          const volume = ctx.createGain();
+          volume.gain.value = 0.25;
+          voice.connect(volume).connect(sink);
+          voice.start();
+          voice.stop(ctx.currentTime + 2);
+        };
+      }
+      return Reflect.apply(connect, this, args);
+    } as typeof connect;
+    navigator.mediaDevices.getUserMedia = async () => sink.stream;
+    w.__peaks = [];
+    w.__measureMic = (bytes: Uint8Array) => {
+      const samples = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      let peak = 0;
+      for (let i = 0; i < samples.byteLength; i += 2) peak = Math.max(peak, Math.abs(samples.getInt16(i, true)));
+      w.__peaks.push(peak);
+    };
+  });
+  await page.getByRole('button', { name: 'Start voice chat', exact: true }).click();
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(2);
+  await page.evaluate(() => {
+    const pcm = new Int16Array(24_000 * 4);
+    for (let i = 0; i < pcm.length; i++) {
+      const t = i / 24_000;
+      pcm[i] = Math.round(6000 * Math.sin(2 * Math.PI * (155 * t + 25 * t * t)) + 3500 * Math.sin(2 * Math.PI * 470 * t));
+    }
+    const data = Array.from(new Uint8Array(pcm.buffer), b => String.fromCharCode(b)).join('');
+    (window as any).__emitLive({ type: 'outputAudio', itemId: 'speaker', contentIndex: 0, data: btoa(data) });
+  });
+  await expect.poll(() => page.evaluate(() => (window as any).__speakerLevel())).toBeGreaterThan(0.08);
+  await page.evaluate(() => { (window as any).__peaks.length = 0; });
+  await expect.poll(() => page.evaluate(() => (window as any).__peaks.filter((p: number) => p === 0).length)).toBeGreaterThanOrEqual(6);
+  expect(await page.evaluate(() => (window as any).__speakerLevel())).toBeGreaterThan(0.08);
+  await page.evaluate(() => { (window as any).__peaks.length = 0; (window as any).__talk(); });
+  await expect.poll(() => page.evaluate(() => (window as any).__peaks.filter((p: number) => p > 4000).length)).toBeGreaterThanOrEqual(3);
+  await page.getByRole('button', { name: 'End voice chat' }).click();
 });
 
 test('mute keeps the call open, hang up closes the mic, and restart needs one click', async ({ page }, info) => {

@@ -323,7 +323,7 @@ export function useLiveSession(
           targetSampleRate: ready.sampleRate,
           maxBatchFrames: packetFrames,
           echoCancellation: request.voiceConversation,
-          onPcmChunk: chunk => queue.append(chunk),
+          onPcmChunk: chunk => queue.append(playback.current?.filterMicrophone(chunk, ready.sampleRate) ?? chunk),
           onCaptureIssue: () => fail(new Error('Microphone disconnected. Reconnect Live to continue.')),
         });
         openingMicrophone = false;
