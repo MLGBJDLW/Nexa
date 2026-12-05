@@ -99,6 +99,6 @@ export const FileChangeTrace = memo(function FileChangeTrace({ group, conversati
       )) : undefined}
     />;
   return <div className="min-w-0 max-w-full" data-testid="file-change-trace" data-file-path={group.path}>
-    {accumulated ? card : <RewindableTool callId={representative.callId}>{card}</RewindableTool>}
+    <RewindableTool callId={accumulated ? undefined : representative.callId}>{card}</RewindableTool>
   </div>;
 });

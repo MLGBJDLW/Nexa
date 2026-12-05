@@ -25,14 +25,13 @@ export function ToolStepScope({ conversationId, turnId, onSelect, children }: {
   );
 }
 
-export function RewindableTool({ callId, children }: { callId: string; children: ReactNode }) {
+export function RewindableTool({ callId, children }: { callId?: string; children: ReactNode }) {
   const select = useContext(ToolStepContext);
   const { t } = useTranslation();
-  if (!select || !callId) return <>{children}</>;
   return (
     <div className="flex min-w-0 items-start gap-1">
       <div className="min-w-0 flex-1">{children}</div>
-      <button
+      {select && callId && <button
         type="button"
         data-testid="rewind-tool-step"
         aria-label={t('chat.rewindStep')}
@@ -41,7 +40,7 @@ export function RewindableTool({ callId, children }: { callId: string; children:
         onClick={() => select(callId)}
       >
         <RotateCcw size={14} />
-      </button>
+      </button>}
     </div>
   );
 }
