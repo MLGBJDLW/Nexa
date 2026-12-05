@@ -58,7 +58,7 @@ export function ContextCockpit({
   onCompact,
   onStartNewChat,
 }: ContextCockpitProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
 
   const usage = tokenUsage && tokenUsage.contextWindow > 0 ? tokenUsage : null;
   const contextUsage = resolveContextUsage(usage);
@@ -251,8 +251,8 @@ export function ContextCockpit({
                   </div>
                   <div className="mt-1 text-[11px] tabular-nums text-text-secondary">
                     {t('chat.tokenUsage', {
-                      used: formatTokens(usage.promptTokens),
-                      total: formatTokens(contextUsage.inputBudget),
+                      used: contextUsage.used.toLocaleString(locale),
+                      total: contextUsage.inputBudget.toLocaleString(locale),
                     })}
                   </div>
                   {(cacheReadTokens > 0 || cacheMissTokens > 0 || cacheCreationTokens > 0) && (

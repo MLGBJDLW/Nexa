@@ -86,6 +86,7 @@ mod sampling;
 pub mod scratchpad;
 mod steering;
 mod stream_recovery;
+mod streaming_context;
 mod tool_discovery;
 mod tool_dispatch;
 mod tool_input_session;

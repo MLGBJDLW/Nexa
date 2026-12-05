@@ -2731,6 +2731,92 @@ struct ScriptedProvider {
 }
 
 #[tokio::test]
+async fn long_reasoning_publishes_context_before_the_provider_returns_usage() {
+    let provider = ScriptedProvider {
+        stream_calls: Arc::new(AtomicUsize::new(0)),
+        first_chunks: vec![
+            StreamChunk {
+                thinking_delta: Some("分析已有证据，继续检查。".repeat(800)),
+                delta: String::new(),
+                tool_call_delta: None,
+                finish_reason: None,
+                usage: None,
+            },
+            StreamChunk {
+                thinking_delta: None,
+                delta: "The check is complete.".into(),
+                tool_call_delta: None,
+                finish_reason: Some(FinishReason::Stop),
+                usage: Some(Usage {
+                    prompt_tokens: 45_425,
+                    completion_tokens: 6_000,
+                    total_tokens: 51_425,
+                    ..Default::default()
+                }),
+            },
+        ],
+        final_answer: "The check is complete.",
+    };
+    let executor = AgentExecutor::new(
+        Box::new(provider),
+        ToolRegistry::new(),
+        AgentConfig {
+            model: Some("qwen4-35b-a3b".into()),
+            provider_type: Some(ProviderType::Strata),
+            context_window: Some(262_144),
+            ..Default::default()
+        },
+    );
+    let (tx, mut rx) = mpsc::channel(64);
+    let events = tokio::spawn(async move {
+        let mut answering = false;
+        let mut live_output = 0;
+        let mut completed = None;
+        while let Some(event) = rx.recv().await {
+            match event {
+                AgentEvent::TextDelta { .. } => answering = true,
+                AgentEvent::UsageUpdate {
+                    usage_total,
+                    context_breakdown: Some(breakdown),
+                    ..
+                } => {
+                    let output = breakdown.sample_output_tokens.unwrap_or(0);
+                    if !answering && usage_total.total_tokens == 0 {
+                        live_output = live_output.max(output);
+                    }
+                    if usage_total.total_tokens != 0 {
+                        completed =
+                            Some((breakdown.total_tokens, output, usage_total.total_tokens));
+                    }
+                }
+                _ => {}
+            }
+        }
+        (live_output, completed)
+    });
+    executor
+        .run(
+            vec![],
+            vec![ContentPart::Text {
+                text: "Check the evidence.".into(),
+            }],
+            &Database::open_memory().unwrap(),
+            None,
+            None,
+            tx,
+            0,
+        )
+        .await
+        .unwrap();
+    let (live_output, completed) = events.await.unwrap();
+    assert!(
+        live_output > 2_400,
+        "long thinking must move the ring before the answer"
+    );
+    assert_eq!(completed, Some((45_425, 6_000, 51_425)));
+}
+
+#[tokio::test]
 async fn completion_wait_streams_existing_process_output_before_it_finishes() {
     use crate::activity::{
         ActivityEventKind, ActivityRuntime, ActivitySpec, ActivityState, ActivitySurface,
@@ -12027,6 +12113,7 @@ impl LlmProvider for ModelProgressScriptedProvider {
 #[derive(Default)]
 struct ModelProgressEventCounts {
     thinking: usize,
+    unbilled_output: Vec<u32>,
     slow_warnings: usize,
     resets: usize,
     errors: usize,
@@ -12041,6 +12128,15 @@ async fn drain_model_progress_events(
     while let Some(event) = rx.recv().await {
         match event {
             AgentEvent::Thinking { .. } => counts.thinking += 1,
+            AgentEvent::UsageUpdate {
+                usage_total,
+                context_breakdown: Some(context),
+                ..
+            } if usage_total.total_tokens == 0 => {
+                if let Some(output) = context.sample_output_tokens {
+                    counts.unbilled_output.push(output);
+                }
+            }
             AgentEvent::ControllerStatus { ref code, .. } if code == "model_planning_slow" => {
                 counts.slow_warnings += 1;
             }
@@ -12149,6 +12245,14 @@ async fn model_progress_qwen_thinking_stream_remains_alive_until_answer() {
     assert_eq!(event_counts.errors, 0);
     assert_eq!(event_counts.done, 1);
     assert!(event_counts.thinking >= 170);
+    assert!(
+        event_counts.unbilled_output.len() >= 3,
+        "publish throughout long reasoning"
+    );
+    assert!(event_counts
+        .unbilled_output
+        .windows(2)
+        .all(|pair| pair[0] < pair[1]));
 
     let captured = requests.lock().unwrap();
     assert_eq!(captured.len(), 1, "active streams must not be replayed");

@@ -190,6 +190,7 @@ impl Projection {
         self.last_prompt_tokens = used;
         self.context_breakdown = Some(nexa_core::agent::context::ContextUsageBreakdown {
             total_tokens: used,
+            sample_output_tokens: None,
             generation: None,
             segments,
             budget: None,
@@ -216,6 +217,7 @@ impl Projection {
             self.runtime_identity.as_ref().map(|(provider, model)| {
                 nexa_core::agent::context::ContextUsageBreakdown {
                     total_tokens: self.last_prompt_tokens,
+                    sample_output_tokens: None,
                     generation: None,
                     segments: vec![],
                     budget: None,

@@ -359,6 +359,10 @@ pub struct ContextBudget {
 #[serde(rename_all = "camelCase")]
 pub struct ContextUsageBreakdown {
     pub total_tokens: u32,
+    /// Generated tokens occupying this physical sample, in addition to its input.
+    /// Native snapshots that already include output leave this absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_output_tokens: Option<u32>,
     pub segments: Vec<ContextUsageSegment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<ContextBudget>,
@@ -375,6 +379,25 @@ pub struct ContextUsageBreakdown {
     /// Measured output and elapsed time for this turn and model route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<GenerationMetrics>,
+}
+
+impl ContextUsageBreakdown {
+    /// Calibrate the same wire projection that produced the preflight estimate.
+    pub(super) fn observe_input(&mut self, tokens: u32) {
+        if tokens == 0 {
+            return;
+        }
+        if tokens != self.total_tokens {
+            let segments = self
+                .segments
+                .iter()
+                .map(|s| (s.kind.as_str(), s.tokens))
+                .collect();
+            self.segments = breakdown_from_segments(segments, Some(tokens)).segments;
+            self.total_tokens = tokens;
+        }
+        self.measurement = Some(ContextMeasurement::Provider);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -440,7 +463,7 @@ pub fn estimate_context_usage_breakdown_for_model(
 }
 
 pub(super) fn breakdown_from_segments(
-    mut segments: BTreeMap<&'static str, u32>,
+    mut segments: BTreeMap<&str, u32>,
     actual_prompt_tokens: Option<u32>,
 ) -> ContextUsageBreakdown {
     const ORDER: [&str; 24] = [
@@ -497,6 +520,7 @@ pub(super) fn breakdown_from_segments(
 
     ContextUsageBreakdown {
         total_tokens,
+        sample_output_tokens: None,
         segments,
         budget: None,
         measurement: Some(if actual_total > 0 {
@@ -681,7 +705,7 @@ pub(super) fn is_mcp_tool_definition(tool: &ToolDefinition) -> bool {
     tool.name == "mcp_tool" || tool.name.starts_with("mcp__")
 }
 
-fn add_tokens(segments: &mut BTreeMap<&'static str, u32>, kind: &'static str, tokens: u32) {
+fn add_tokens<'a>(segments: &mut BTreeMap<&'a str, u32>, kind: &'a str, tokens: u32) {
     if tokens == 0 {
         return;
     }
@@ -689,7 +713,7 @@ fn add_tokens(segments: &mut BTreeMap<&'static str, u32>, kind: &'static str, to
 }
 
 fn scale_segments_to_total(
-    segments: &mut BTreeMap<&'static str, u32>,
+    segments: &mut BTreeMap<&str, u32>,
     estimated_total: u32,
     actual_total: u32,
 ) {
