@@ -637,12 +637,91 @@ impl AgentExecutor {
         next_sort_order: i64,
     ) -> Result<Message, CoreError> {
         let privacy_lease = db.privacy_lease(&self.cancel_token)?;
+        let turn = async {
+            let model = self.config.effective_model(self.provider.as_ref())?;
+            let limits = tokio::select! {
+                _ = self.cancel_token.cancelled() => None,
+                result = self.provider.model_limits(model, true) => result?,
+            };
+            let mut config = self.config.clone();
+            let limits = limits.filter(|l| l.matches(config.provider_type, model));
+            let live_capacity = limits
+                .as_ref()
+                .and_then(|limits| limits.context_window(None));
+            if let Some(limits) = limits {
+                config.apply_live_model_limits(limits);
+            }
+            let missing_window = match config.provider_type {
+                Some(kind) if kind.is_local_runtime() => live_capacity.is_none(),
+                Some(ProviderType::Custom) => config
+                    .context_window_resolution
+                    .and_then(|r| r.capacity_tokens)
+                    .is_none(),
+                _ => false,
+            };
+            let fallback = if missing_window
+                && config.context_window.is_none()
+                && !self.cancel_token.is_cancelled()
+            {
+                let missing = || {
+                    CoreError::InvalidInput(format!(
+                        "The server did not report the context window for '{model}'. Load the model on the server or enter its allocated window under Context & compaction → Custom."
+                    ))
+                };
+                tokio::select! {
+                    _ = self.cancel_token.cancelled() => None,
+                    plan = self.provider.context_fallback() => Some(plan?.ok_or_else(missing)?),
+                }
+            } else {
+                None
+            };
+            let budget = match &fallback {
+                Some(plan) => {
+                    use crate::conversation::memory::{
+                        ContextWindowAuthority, ResolvedContextWindow,
+                    };
+                    let window = ResolvedContextWindow {
+                        capacity_tokens: plan.context_tokens,
+                        authority: if plan.context_tokens.is_some() {
+                            ContextWindowAuthority::Catalog
+                        } else {
+                            ContextWindowAuthority::ProviderManaged
+                        },
+                    };
+                    (
+                        Some(window),
+                        config.output_budget_for_limits(
+                            model,
+                            plan.output_tokens,
+                            plan.context_tokens,
+                        ),
+                    )
+                }
+                None => (
+                    config.context_window_resolution,
+                    config.resolved_output_budget(model),
+                ),
+            };
+            let run = self.run_with_privacy_lease(
+                history,
+                user_parts,
+                db,
+                conversation_id,
+                turn_id,
+                source_scope_override,
+                tx,
+                next_sort_order,
+                &privacy_lease,
+            );
+            crate::llm::fallback::TURN_CONTEXT_FALLBACK
+                .scope(fallback, TURN_MODEL_BUDGET.scope(budget, run))
+                .await
+        };
         tokio::select! {
             biased;
             _ = privacy_lease.cancelled() => Err(CoreError::Cancelled(
                 "Privacy settings changed; start a new turn to use the current policy".into())),
-            result = privacy_lease.scope(Box::pin(self.run_with_privacy_lease(history, user_parts, db, conversation_id,
-                turn_id, source_scope_override, tx, next_sort_order, &privacy_lease))) => result,
+            result = privacy_lease.scope(Box::pin(turn)) => result,
         }
     }
 
@@ -676,26 +755,6 @@ impl AgentExecutor {
             .redact_context_messages(std::slice::from_mut(&mut user));
         user_parts = user.parts.clone();
         let model = self.config.effective_model(self.provider.as_ref())?;
-        if self.live_catalog_limits.get().is_none() {
-            let snapshot = tokio::select! {
-                _ = self.cancel_token.cancelled() => None,
-                result = self.provider.model_catalog_snapshot() => result?,
-            };
-            if let Some(snapshot) = snapshot {
-                if let Some(descriptor) = snapshot.descriptors.into_iter().find(|d| d.id == model) {
-                    if let Some(provider_type) = self.config.provider_type {
-                        let _ = self.live_catalog_limits.set(
-                            crate::llm::model_contract::ResolvedCatalogLimits {
-                                model_id: descriptor.id,
-                                provider_type,
-                                endpoint_id: snapshot.endpoint_id,
-                                limits: descriptor.limits,
-                            },
-                        );
-                    }
-                }
-            }
-        }
         let output_budget_plan = self.resolved_output_budget(model);
         let max_response_tokens = output_budget_plan.effective_tokens;
         // Establish tool authority before schema selection or prompt

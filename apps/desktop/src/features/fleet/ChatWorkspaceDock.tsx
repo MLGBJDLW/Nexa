@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Layers3, X } from 'lucide-react';
+import { ChevronUp, Layers3 } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { MobileDialog } from '../remote/MobileChatShell';
 import './fleet.css';
@@ -13,8 +13,8 @@ const subscribe = (notify: () => void) => {
 };
 export const useNarrowDock = () => useSyncExternalStore(subscribe, () => narrowScreen().matches);
 
-export function ChatWorkspaceDock({ host, title, onClose, children, focusOnOpen = true }: {
-  host: HTMLElement; title: string; onClose: () => void; children: ReactNode; focusOnOpen?: boolean;
+export function ChatWorkspaceDock({ host, title, onClose, children, focusOnOpen = true, worker = false }: {
+  host: HTMLElement; title: string; onClose: () => void; children: ReactNode; focusOnOpen?: boolean; worker?: boolean;
 }) {
   const { t } = useTranslation();
   const narrow = useNarrowDock();
@@ -27,11 +27,11 @@ export function ChatWorkspaceDock({ host, title, onClose, children, focusOnOpen 
   }, [narrow, focusOnOpen]);
   return createPortal(narrow
     ? <MobileDialog title={title} onClose={onClose}><div className="chat-dock-body">{children}</div></MobileDialog>
-    : <aside data-testid="fleet-dock" aria-label={title} className="flex h-full w-[clamp(20rem,32vw,35rem)] shrink-0 flex-col border-l border-border bg-surface-0"
+    : <section data-testid={worker ? 'chat-worker-capsule' : 'fleet-dock'} aria-label={title} className="chat-workspace-capsule pointer-events-auto absolute right-0 top-0 flex max-h-full w-[min(30rem,100%)] flex-col overflow-hidden rounded-2xl border border-border/70 bg-surface-1 shadow-lg"
         onKeyDown={event => { if (!event.defaultPrevented && event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">
+        {!worker && <header className="flex min-h-10 shrink-0 items-center justify-between border-b border-border px-3">
           <h2 className="flex items-center gap-2 text-sm font-semibold"><Layers3 size={16} className="text-accent"/>{title}</h2>
-          <button ref={closeButton} type="button" className="rounded-md p-2 hover:bg-surface-2" aria-label={t('common.close')} onClick={onClose}><X size={16}/></button>
-        </header><div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
-      </aside>, host);
+          <button ref={closeButton} type="button" className="rounded-md p-2 hover:bg-surface-2" aria-label={t('common.close')} onClick={onClose}><ChevronUp size={16}/></button>
+        </header>}<div className="min-h-0 overflow-y-auto">{children}</div>
+      </section>, host);
 }

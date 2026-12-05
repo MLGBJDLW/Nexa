@@ -5,12 +5,15 @@ import { invoke } from '@tauri-apps/api/core';
 import { Check, ChevronRight, Loader2, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { useTranslation } from '../../desktop/src/i18n';
 import { findProviderPreset, PROVIDER_PRESETS, removedProviderModel, type ProviderPreset } from '../../desktop/src/lib/providerPresets';
+import { ContextPolicyPopover } from '../../desktop/src/components/chat/ContextPolicyPopover';
+import { usesDiscoveredReasoning } from '../../desktop/src/lib/reasoningControls';
+import type { ModelContextPolicy, ModelContextPolicySnapshot } from '../../desktop/src/lib/api';
 import { hasVisibleContributorDisclosure, selectImplicitDefault } from '../../desktop/src/lib/modelCatalog';
 import { MobileDialog } from '../../desktop/src/features/remote/MobileChatShell';
 import { ProviderIcon } from '../../desktop/src/lib/providerIcons';
 import { NexaCombobox } from '../../desktop/src/components/ui/overlay/Combobox';
 import type { ConnectionSyncSummary, MobileState, PhoneConnection } from './MobileApp';
-import { hostLabel, type NativeHost } from './nativeClient';
+import { hostLabel, local, type NativeHost } from './nativeClient';
 import { PhoneCapabilityLink } from './PhoneCapabilityLink';
 import { PhoneWebSettings } from './PhoneWebSettings';
 import { DuplexModelSetup } from '../../desktop/src/features/live/DuplexModelSetup';
@@ -48,7 +51,11 @@ function PhoneStorageSettings() {
 }
 
 const defaultExpandedGroups = { connections: true, storage: true };
-const presets = PROVIDER_PRESETS.filter(preset => !preset.runtime && preset.requiresApiKey && !['bedrock','vertex','github_copilot_api'].includes(preset.provider));
+const presets = PROVIDER_PRESETS.filter(preset => !preset.runtime && (preset.requiresApiKey || usesDiscoveredReasoning(preset.provider)) && !['bedrock','vertex','github_copilot_api'].includes(preset.provider));
+const phoneContextPolicy = {
+  getModelContextPolicy: (connectionId: string, model: string) => local<ModelContextPolicySnapshot>('modelContextPolicy', { connectionId, model }),
+  saveModelContextPolicy: (connectionId: string, model: string, policy: ModelContextPolicy) => local<ModelContextPolicySnapshot>('modelContextPolicy', { connectionId, model, policy }),
+};
 type PhonePreset = Pick<ProviderPreset, 'id' | 'name' | 'provider' | 'baseUrl' | 'models' | 'retired'>;
 function presetFor(record?: PhoneConnection): PhonePreset {
   if (!record) return presets.find(preset => preset.id === 'openai')!;
@@ -173,6 +180,8 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
   const retired = endpointPreset && removedProviderModel(endpointPreset.id, model);
   const catalogSelection = catalogModels.find(item => item.id === model || item.descriptor.aliases.includes(model));
   const modelToSave = !retired && (customModel || !catalogModels.length || catalogSelection) ? model.trim() : '';
+  const savedRoute = state.connections?.find(row => row.id === selectedId && row.provider === preset.provider
+    && (row.baseUrl ?? '') === baseUrl && usesDiscoveredReasoning(row.provider));
   const loadRecord = (record?: PhoneConnection, preset = presetFor(record)) => {
     setProbeResult('');
     setSelectedId(record?.id ?? ''); setName(record?.name ?? ''); setProvider(preset.id);
@@ -265,6 +274,10 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
         <details className="mobile-advanced" open={baseUrl !== preset.baseUrl || undefined}><summary>{t('remote.advancedOptions')}</summary><label>{t('settings.baseUrl')}<input aria-label={t('settings.baseUrl')} type="url" value={baseUrl} onChange={event => setBaseUrl(event.target.value)} autoCapitalize="none" spellCheck={false}/></label></details>
         <p className="mobile-section-hint">{t('remote.mobileCredentials')}</p><button className="mobile-primary" disabled={busy || !modelToSave}>{busy && <Loader2 size={16} className="animate-spin"/>}{t('common.save')}</button>
       </form>
+      {savedRoute && modelToSave && <ContextPolicyPopover config={{ ...savedRoute, model: modelToSave }}
+        policyApi={phoneContextPolicy} isStreaming={false} isCompacting={false} onSaved={() => {}}>
+        {open => <button type="button" onClick={open}>{t('chat.contextPolicyTitle')}</button>}
+      </ContextPolicyPopover>}
       {selectedId && <button className="mobile-forget" disabled={busy} onClick={() => setRemoveTarget(state.connections?.find(record => record.id === selectedId) ?? null)}>{t('remote.mobileRemoveConnection')}</button>}
       </details>
       </>)}

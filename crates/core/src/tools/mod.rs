@@ -566,18 +566,22 @@ fn build_structured_tool_error_result(
         });
     let mut content =
         format!("Error: {message}\n\nCode: {code}\nRetryable: {retryable}\nRecovery: {recovery}");
-    if matches!(
-        code.as_str(),
-        "invalid_tool_arguments"
-            | "invalid_tool_request"
-            | "unknown_tool"
-            | "invalid_argument_type"
-            | "invalid_argument_value"
-            | "invalid_arguments_shape"
-            | "invalid_arguments_json"
-    ) {
+    if let Some(effect) = side_effect {
+        content.push_str(match effect {
+            ToolSideEffect::NotStarted => "\nExecution: no side effect started.",
+            ToolSideEffect::MayHaveOccurred => "\nExecution: a side effect may have occurred.",
+        });
+    }
+    if retryable
+        && side_effect != Some(ToolSideEffect::MayHaveOccurred)
+        && (code.starts_with("invalid_")
+            || matches!(
+                code.as_str(),
+                "unknown_tool" | "missing_required_arguments" | "unknown_tool_arguments"
+            ))
+    {
         content.push_str("\nExpected input: ");
-        content.push_str(&error.expected_format.to_string());
+        content.push_str(&model_repair_input(&error.expected_format, &code));
     }
 
     ToolResult {
@@ -586,6 +590,68 @@ fn build_structured_tool_error_result(
         is_error: true,
         artifacts: serde_json::to_value(error).ok(),
     }
+}
+
+/// The sidecar retains the exact executable schema. A failed call should not
+/// spend another context window advertising every variant of a large tool.
+fn model_repair_input(expected: &serde_json::Value, code: &str) -> String {
+    const MAX_BYTES: usize = 1200;
+    let schema = expected.get("arguments").unwrap_or(expected);
+    if matches!(
+        code,
+        "missing_required_arguments"
+            | "invalid_arguments_shape"
+            | "invalid_arguments_json"
+            | "invalid_control_target"
+    ) && expected.get("tool").and_then(serde_json::Value::as_str)
+        == Some(unified_control::TOOL_NAME)
+    {
+        let examples = unified_control::discovery_examples(schema);
+        if !examples.is_empty() {
+            return format!("Choose the intended target. Available read-only calls: {}. Consult the current computer_use definition for action-specific fields.", examples.join(" or "));
+        }
+    }
+    let full = expected.to_string();
+    if full.len() <= MAX_BYTES {
+        return full;
+    }
+    let lookup = "Consult the tool definition for all fields and allowed values; tool_search can show it when enabled.";
+    let Some(properties) = schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return lookup.into();
+    };
+    let mut fields = Vec::new();
+    let mut size = lookup.len();
+    let required = schema_required_fields(schema);
+    for name in required.iter().copied().chain(
+        properties
+            .keys()
+            .map(String::as_str)
+            .filter(|name| !required.contains(name)),
+    ) {
+        let field_type = properties
+            .get(name)
+            .and_then(|p| p.get("type"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("JSON");
+        let field = format!(
+            "{}: {field_type}{}",
+            serde_json::json!(name),
+            if required.contains(&name) {
+                " (required)"
+            } else {
+                ""
+            }
+        );
+        size += field.len() + 2;
+        if size > MAX_BYTES {
+            break;
+        }
+        fields.push(field);
+    }
+    format!("{}. {lookup}", fields.join(", "))
 }
 
 pub(crate) fn tool_contract_error_result(
@@ -1800,10 +1866,16 @@ impl ToolRegistry {
         if let Some(recovery) = contract.expected_format.get("recovery") {
             expected["recovery"] = recovery.clone();
         }
+        let message = match contract.message.split_once(':') {
+            Some((prefix, detail)) if unified_control::is_backend(prefix) => {
+                format!("computer_use:{detail}")
+            }
+            _ => contract.message,
+        };
         build_structured_tool_error_result(
             &result.call_id,
             contract.code,
-            contract.message,
+            message,
             expected,
             contract.retryable,
             if admission {
@@ -1980,12 +2052,14 @@ impl ToolRegistry {
                         return Err(error);
                     }
                 }
-                Err(structured_tool_error_result(
+                Err(structured_tool_error_result_with_side_effect(
                     call_id,
                     code,
                     format!("{name}: {message}"),
                     schema,
                     true,
+                    ToolSideEffect::NotStarted,
+                    None,
                 ))
             }
         }
@@ -2436,8 +2510,17 @@ fn normalize_tool_arguments(
     } else {
         None
     };
-    if let Some(issue) = top_level_argument_issue(&value, schema) {
-        return Err(issue);
+    if let Some((code, mut message)) = top_level_argument_issue(&value, schema) {
+        if code == "unknown_tool_arguments" {
+            if let Some(help) = unified_control::press_argument_help(tool_name, &value) {
+                message.push_str(help);
+            }
+        }
+        return Err((code, message));
+    }
+    if tool_name == "computer_observe" {
+        computer_use_tool::validate_window_title_scope(&value)
+            .map_err(|message| ("invalid_window_title_scope", message.into()))?;
     }
     if let Some(sandbox) = internal_sandbox {
         value["_nexaIsolationSandbox"] = sandbox;
@@ -2914,6 +2997,41 @@ mod tests {
         )
         .await
         .is_err());
+    }
+
+    #[test]
+    fn repair_receipts_for_empty_shell_and_misspelled_fields_are_actionable() {
+        let registry = default_tool_registry();
+        let shell = registry
+            .argument_error_for_scheduling("run_shell", "empty", "{}")
+            .unwrap();
+        assert_eq!(
+            shell.artifacts.as_ref().unwrap()["code"],
+            "invalid_run_shell_arguments"
+        );
+        assert_eq!(
+            shell.artifacts.as_ref().unwrap()["sideEffect"],
+            "not_started"
+        );
+        assert!(shell
+            .content
+            .contains(r#"{"command":"git status --short"}"#));
+        assert!(shell
+            .content
+            .contains(r#"{"program":"git","args":["status","--short"]}"#));
+        assert!(shell.content.len() < 2000);
+        let file = registry
+            .argument_error_for_scheduling("read_file", "typo", r#"{"peth":"README.md"}"#)
+            .unwrap();
+        assert_eq!(
+            file.artifacts.as_ref().unwrap()["code"],
+            "unknown_tool_arguments"
+        );
+        assert!(
+            file.content.contains("Expected input:") && file.content.contains("\"path\""),
+            "{}",
+            file.content
+        );
     }
 
     #[test]

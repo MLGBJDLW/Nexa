@@ -15,6 +15,7 @@ mod storage_management;
 pub use storage_management::{
     ConversationStorageCursor, ConversationStorageEntry, ConversationStoragePage,
 };
+pub mod rewind;
 mod task_artifact_metadata;
 mod task_history;
 mod task_recovery;
@@ -4279,6 +4280,11 @@ impl Database {
 
         if let Some(message) = message {
             insert_message(&tx, message, &images)?;
+            if !envelope.tool_calls.is_empty() {
+                tx.execute("INSERT INTO tool_step_boundaries(message_id,last_file_event)
+                    SELECT ?1,coalesce(max(id),0) FROM turn_file_change_events WHERE conversation_id=?2 AND turn_id=?3",
+                    rusqlite::params![message.id, message.conversation_id, scope.conversation_turn_id])?;
+            }
             tx.execute(
                 "UPDATE conversations SET updated_at = datetime('now') WHERE id = ?1",
                 rusqlite::params![&message.conversation_id],
@@ -4842,6 +4848,22 @@ fn copy_checkpoint_messages(
     Ok(count)
 }
 
+fn insert_checkpoint_branch(
+    tx: &rusqlite::Connection,
+    source: &str,
+    branch: &str,
+    title: &str,
+) -> Result<(), CoreError> {
+    tx.execute(
+        "INSERT INTO conversations(id,title,title_is_auto,provider,model,system_prompt,system_prompt_origin,
+             collection_context_json,project_id,persona_id,agent_config_id,model_selection_json)
+         SELECT ?1,?2,0,provider,model,system_prompt,system_prompt_origin,collection_context_json,
+             project_id,NULLIF(NULLIF(trim(persona_id),'default'),''),agent_config_id,model_selection_json
+         FROM conversations WHERE id=?3",
+        rusqlite::params![branch,title,source])?;
+    Ok(())
+}
+
 impl Database {
     /// Create a checkpoint and archive its evicted messages in one transaction.
     /// If any archived row fails, the checkpoint is rolled back as well.
@@ -5082,13 +5104,11 @@ impl Database {
             [&checkpoint.conversation_id],
             |row| row.get(0),
         )?;
-        tx.execute(
-            "INSERT INTO conversations(id,title,title_is_auto,provider,model,system_prompt,system_prompt_origin,
-                 collection_context_json,project_id,persona_id,agent_config_id,model_selection_json)
-             SELECT ?1,?2,0,provider,model,system_prompt,system_prompt_origin,collection_context_json,
-                 project_id,NULLIF(NULLIF(trim(persona_id),'default'),''),agent_config_id,model_selection_json
-             FROM conversations WHERE id=?3",
-            rusqlite::params![branch_id, checkpoint_branch_title(&source_title,&checkpoint.label), checkpoint.conversation_id]
+        insert_checkpoint_branch(
+            &tx,
+            &checkpoint.conversation_id,
+            &branch_id,
+            &checkpoint_branch_title(&source_title, &checkpoint.label),
         )?;
         let message_count = copy_checkpoint_messages(&tx, &checkpoint, &branch_id)?;
         tx.commit()?;

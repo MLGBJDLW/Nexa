@@ -1719,6 +1719,8 @@ pub async fn start_context_compaction_cmd(
         .map_err(|error| error.to_string())?
         .value;
     let (conversation, config, summary_provider, mode, context_policy) = prepared;
+    let context_policy =
+        super::context_policy::current_context_policy(&config, context_policy, mode).await;
     let (provider_config, provider_label, model) = summary_provider.unwrap_or_else(|| {
         (
             db_config_to_provider_config(&config, None),

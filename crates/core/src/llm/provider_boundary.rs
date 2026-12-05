@@ -195,6 +195,7 @@ pub(crate) fn is_google_public_endpoint(provider: ProviderType, base_url: Option
 /// Google issues the same Gemini key for its native and OpenAI-compatible
 /// chat routes. An explicit first-party route can be saved under either label.
 pub(crate) fn is_gemini_live_endpoint(provider: ProviderType, base_url: Option<&str>) -> bool {
+    let base_url = base_url.map(str::trim).filter(|url| !url.is_empty());
     if is_google_public_endpoint(provider, base_url) {
         return true;
     }
@@ -207,7 +208,7 @@ pub(crate) fn is_gemini_live_endpoint(provider: ProviderType, base_url: Option<&
             provider,
             base_url,
             &["generativelanguage.googleapis.com"],
-            &["/v1beta", "/v1beta/openai"],
+            &["", "/v1", "/v1beta", "/v1beta/openai"],
         )
 }
 

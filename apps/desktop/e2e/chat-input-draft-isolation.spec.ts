@@ -91,13 +91,16 @@ test.beforeEach(async ({ page }) => {
 
     const nowIso = new Date().toISOString();
     const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+    const local = new URLSearchParams(location.search).has('local-connection');
+    const provider = local ? 'ollama' : 'open_ai';
+    const model = local ? 'team/research' : 'gpt-4.1';
 
     const conversations: Record<string, Conversation> = {
       'conv-draft-a': {
         id: 'conv-draft-a',
         title: 'Draft A',
-        provider: 'open_ai',
-        model: 'gpt-4.1',
+        provider,
+        model,
         systemPrompt: '',
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -174,13 +177,13 @@ test.beforeEach(async ({ page }) => {
     const defaultAgentConfig = {
       id: 'cfg-draft-isolation',
       name: 'Draft Isolation Config',
-      provider: 'open_ai',
+      provider,
       apiKey: '',
-      baseUrl: null,
-      model: 'gpt-4.1',
+      baseUrl: local ? 'https://models.example.test/ollama' : null,
+      model,
       temperature: 0.3,
       maxTokens: 4096,
-      contextWindow: 1047576,
+      contextWindow: local ? null : 1047576,
       isDefault: true,
       reasoningEnabled: null,
       thinkingBudget: null,
@@ -209,15 +212,16 @@ test.beforeEach(async ({ page }) => {
             localStorage.setItem(key, JSON.stringify(args.policy));
           }
           const policy = JSON.parse(localStorage.getItem(key) ?? '{"contextWindow":null,"autoCompactPercent":null}');
-          const capacity = policy.contextWindow ?? 1047576;
-          const reserve = Math.min(32768, Math.floor(capacity / 2));
-          const safety = Math.min(8192, Math.max(1024, Math.floor(capacity / 25)));
-          const budget = capacity - reserve - safety;
-          return { model: String(args.model), policy, modelLimit: 1047576,
-            effectiveContextWindow: capacity, contextAuthority: policy.contextWindow == null ? 'catalog' : 'user_override',
+          const modelLimit = local ? null : 1047576;
+          const capacity = policy.contextWindow ?? modelLimit;
+          const reserve = capacity == null ? 32768 : Math.min(32768, Math.floor(capacity / 2));
+          const safety = capacity == null ? 0 : capacity <= 8192 ? 256 : Math.min(8192, Math.max(1024, Math.floor(capacity / 25)));
+          const budget = capacity == null ? null : capacity - reserve - safety;
+          return { model: String(args.model), policy, modelLimit,
+            effectiveContextWindow: capacity, contextAuthority: policy.contextWindow != null ? 'user_override' : local ? 'provider_managed' : 'catalog',
             responseTokenLimit: 384000, responseReserveTarget: 32768, responseReserveIsAutomatic: true,
             responseReserve: reserve, safetyReserve: safety, defaultCompactPercent: 90,
-            promptBudget: budget, triggerTokens: Math.floor(budget * (policy.autoCompactPercent ?? 90) / 100),
+            promptBudget: budget, triggerTokens: budget == null ? null : Math.floor(budget * (policy.autoCompactPercent ?? 90) / 100),
             managedByProvider: localStorage.getItem('e2e-policy-managed') === 'true',
           };
         }
@@ -474,6 +478,28 @@ test('context settings preview the real budget, persist, and reset without chang
   await panel.getByTestId('context-policy-save').click();
   await expect(panel.getByRole('button', { name: 'Automatic', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(panel.getByTestId('context-policy-threshold')).toHaveValue('90');
+});
+
+test('context settings can save a 4096-token local window and preview its compaction trigger', async ({ page }) => {
+  await page.goto('/chat/conv-draft-a?local-connection');
+  await page.getByTestId('chat-context-trigger').click();
+  const panel = page.getByTestId('context-policy-panel');
+  await panel.getByRole('button', { name: 'Custom', exact: true }).click();
+  await expect(panel.getByTestId('context-policy-capacity')).toHaveValue('');
+  await panel.getByTestId('context-policy-capacity').fill('4096');
+  await panel.getByTestId('context-policy-effort').fill('Deep');
+  await expect(panel.getByTestId('context-policy-save')).toBeEnabled({ timeout: 2000 });
+  await expect(panel).toContainText('above 1.6K input tokens');
+  await panel.getByTestId('context-policy-save').click();
+  await expect(panel.getByRole('status')).toHaveText('Saved. Ready for the next turn.');
+  await page.reload();
+  await page.getByTestId('chat-context-trigger').click();
+  await expect(panel.getByTestId('context-policy-capacity')).toHaveValue('4096');
+  await expect(panel.getByTestId('context-policy-effort')).toHaveValue('Deep');
+  await panel.getByRole('button', { name: 'Reset to automatic', exact: true }).click();
+  await panel.getByTestId('context-policy-save').click();
+  await expect(panel.getByRole('status')).toHaveText('Saved. Ready for the next turn.');
+  await expect(panel.getByTestId('context-policy-effort')).toHaveValue('');
 });
 
 test('context settings remain usable at narrow widths and keep edits on save failure', async ({ page }) => {

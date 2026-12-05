@@ -289,6 +289,25 @@ test('phone links the selected speech routes to the newly saved account and retr
   });
 });
 
+test('phone settings save a self-hosted model window and show its seamless compaction threshold', async ({page}) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=all&self-hosted');
+  await page.locator('.mobile-connection-editor > summary').click();
+  await page.getByRole('button', { name: 'Context & compaction' }).click();
+  const panel = page.getByTestId('context-policy-panel');
+  await expect(panel.getByRole('button', { name: 'Balanced · 80%' })).toBeVisible();
+  await expect(panel.getByTestId('context-policy-threshold')).toHaveAttribute('max', '80');
+  await panel.getByRole('button', { name: 'Custom', exact: true }).click();
+  await panel.getByTestId('context-policy-capacity').fill('4096');
+  await panel.getByTestId('context-policy-effort').fill('false');
+  await panel.getByTestId('context-policy-save').click();
+  await expect(panel.getByRole('status')).toHaveText('Saved. Ready for the next turn.');
+  expect(await page.evaluate(() => (window as any).__MOBILE_SETTINGS__.findLast(
+    (call: any) => call.args?.action === 'modelContextPolicy').args.input)).toMatchObject({
+    connectionId: 'local', model: 'team/assistant', policy: { contextWindow: 4096, manualReasoningEffort: 'false' },
+  });
+});
+
 test('phone model defaults skip gated models and preserve saved selections', async ({page}) => {
   await page.setViewportSize({width:360,height:780});
   await page.emulateMedia({colorScheme:'light'});

@@ -106,9 +106,20 @@ impl Tool for ActivityObserveTool {
         let runtime = activity_runtime.ok_or_else(|| {
             CoreError::Internal("Activity Runtime is unavailable for this tool call".to_string())
         })?;
-        let record = runtime.get(activity_id).ok_or_else(|| {
-            CoreError::InvalidInput(format!("Activity '{activity_id}' was not found"))
-        })?;
+        let Some(record) = runtime.get(activity_id) else {
+            return Ok(super::structured_tool_error_result_with_side_effect(
+                call_id,
+                "activity_not_found",
+                "No running or recorded activity matched this activityId.",
+                serde_json::json!({
+                    "tool":"activity_observe",
+                    "recovery":"Inspect the originating tool receipt in this conversation. Copy its exact activityId and cursor. If the receipt already reports completion, use that result. Do not guess an ID or restart the process to poll it."
+                }),
+                true,
+                super::ToolSideEffect::NotStarted,
+                None,
+            ));
+        };
         if record.conversation_id.as_deref() != conversation_id {
             return Err(CoreError::InvalidInput(
                 "Activity belongs to a different conversation".to_string(),
@@ -187,6 +198,26 @@ mod tests {
     use super::*;
     use crate::activity::{ActivityEventKind, ActivityRuntime, ActivitySpec, ActivitySurface};
     use crate::db::Database;
+
+    #[tokio::test]
+    async fn repair_missing_activity_points_back_to_the_call_receipt() {
+        let db = Database::open_memory().unwrap();
+        let runtime = ActivityRuntime::new();
+        let result = crate::tools::default_tool_registry()
+            .execute(
+                "activity_observe",
+                ToolExecutionContext::new("lookup", r#"{"activityId":"unknown"}"#, &db, &[])
+                    .with_activity_runtime(&runtime),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.artifacts.as_ref().unwrap()["code"],
+            "activity_not_found"
+        );
+        assert!(result.content.contains("activityId") && result.content.contains("receipt"));
+        assert_eq!(result.artifacts.unwrap()["sideEffect"], "not_started");
+    }
 
     #[tokio::test]
     async fn persistent_service_output_wait_never_turns_into_a_completion_wait() {

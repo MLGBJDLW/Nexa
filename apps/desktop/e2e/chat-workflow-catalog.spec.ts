@@ -237,6 +237,7 @@ test('workflow catalog can prefill the chat composer', async ({ page }) => {
   await page.getByRole('button', {name:'Multi-agent orchestrator',exact:true}).click();
   const dock = page.getByTestId('fleet-dock');
   await expect(dock.getByTestId('chat-moa-preset')).toBeVisible();
+  await expect(page.getByTestId('chat-capsule-host').getByTestId('chat-moa-preset')).toBeVisible();
   await expect(page.getByTestId('chat-quality-profile')).toBeVisible();
   await expect(page).toHaveURL(/chat\/conv-workflows$/);
   await dock.getByRole('button',{name:'Close',exact:true}).click();

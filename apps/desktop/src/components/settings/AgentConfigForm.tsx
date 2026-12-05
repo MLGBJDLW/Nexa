@@ -147,9 +147,6 @@ export function AgentConfigForm({
   const presetDefaultModel =
     selectImplicitDefault(initialPreset?.models ?? [])?.id ||
     "";
-  const initialIsLocal =
-    LOCAL_PROVIDERS.includes(initialProvider) ||
-    (initialPreset ? !initialPreset.requiresApiKey : false);
   const initialModel = config?.model ?? presetDefaultModel;
   const initialPresetModel = initialPreset?.models.find((candidate) => candidate.id === initialModel);
   const initialUsesCustomModel =
@@ -269,14 +266,14 @@ export function AgentConfigForm({
   } | null>(null);
   const [useCustomModel, setUseCustomModel] = useState(initialUsesCustomModel);
   const [modelCatalog, setModelCatalog] = useState<ProviderModelCatalogSnapshot | null>(() =>
-    loadProviderModelCatalog(initialProvider, initialBaseUrl, initialIsLocal && initialProvider !== "strata" ? "" : (config?.apiKey ?? "")),
+    loadProviderModelCatalog(initialProvider, initialBaseUrl, config?.apiKey ?? ""),
   );
   const [showAdvanced, setShowAdvanced] = useState(false);
   const initialDraftRef = useRef<SaveAgentConfigInput>({
     id: config?.id ?? null,
     name: config?.name ?? preset?.name ?? "",
     provider: initialProvider,
-    apiKey: initialIsLocal && initialProvider !== "strata" ? "" : (config?.apiKey ?? ""),
+    apiKey: config?.apiKey ?? "",
     baseUrl: initialBaseUrl || null,
     model: initialModel,
     providerEndpointId: endpointIdForSavedSelection({
@@ -344,15 +341,14 @@ export function AgentConfigForm({
     },
   });
 
-  const isLocal =
-    LOCAL_PROVIDERS.includes(provider) ||
-    (preset?.provider === provider && !preset.requiresApiKey);
-  const effectiveApiKey = isLocal && provider !== "strata" ? "" : apiKey;
   const curatedPreset =
     findProviderPreset({ provider, baseUrl }) ??
     (!baseUrl.trim() && preset?.provider === provider ? preset : null);
+  const selfHosted = LOCAL_PROVIDERS.includes(provider)
+    || (provider === 'custom' && (!curatedPreset || curatedPreset.id === 'custom'));
+  const keyOptional = selfHosted || (preset?.provider === provider && !preset.requiresApiKey);
   const matchingModelCatalog = modelCatalog
-    && catalogMatchesProvider(modelCatalog, provider, baseUrl, effectiveApiKey)
+    && catalogMatchesProvider(modelCatalog, provider, baseUrl, apiKey)
     ? modelCatalog
     : null;
   const activePreset = useMemo(() => {
@@ -366,11 +362,11 @@ export function AgentConfigForm({
       provider,
       baseUrl,
       models: catalogModelsForSnapshot(matchingModelCatalog),
-      requiresApiKey: !LOCAL_PROVIDERS.includes(provider),
+      requiresApiKey: !keyOptional,
       icon: "",
       description: "",
     } satisfies ProviderPreset;
-  }, [baseUrl, curatedPreset, matchingModelCatalog, name, provider]);
+  }, [baseUrl, curatedPreset, matchingModelCatalog, name, provider, keyOptional]);
   const activePresetDefaultModel = selectImplicitDefault(activePreset?.models ?? [])?.id ?? "";
   const selectedPresetModel =
     activePreset?.models.find((candidate) => candidate.id === model) ?? null;
@@ -487,8 +483,8 @@ export function AgentConfigForm({
   }, [provider]);
 
   useEffect(() => {
-    setModelCatalog(loadProviderModelCatalog(provider, baseUrl, effectiveApiKey));
-  }, [effectiveApiKey, baseUrl, provider]);
+    setModelCatalog(loadProviderModelCatalog(provider, baseUrl, apiKey));
+  }, [apiKey, baseUrl, provider]);
 
   useEffect(() => {
     const previousProvider = previousProviderRef.current;
@@ -496,7 +492,7 @@ export function AgentConfigForm({
       return;
     }
 
-    if (provider === "strata" || previousProvider === "strata") setApiKey("");
+    if (LOCAL_PROVIDERS.includes(provider) || LOCAL_PROVIDERS.includes(previousProvider)) setApiKey("");
 
     const normalizedCurrentBaseUrl = normalizeBaseUrl(baseUrl);
     const previousPreset = findProviderPreset({
@@ -657,7 +653,7 @@ export function AgentConfigForm({
         id: config?.id ?? null,
         name: name.trim(),
         provider,
-        apiKey: effectiveApiKey,
+        apiKey,
         baseUrl: normalizeBaseUrl(baseUrl) || null,
         model: model.trim(),
         providerEndpointId: endpointIdForSavedSelection({
@@ -718,7 +714,7 @@ export function AgentConfigForm({
       config,
       name,
       provider,
-      effectiveApiKey,
+      apiKey,
       baseUrl,
       model,
       selectedPresetModel,
@@ -836,7 +832,7 @@ export function AgentConfigForm({
     onSave(buildInput());
   };
 
-  const canSubmit = name.trim() && model.trim() && (isLocal || apiKey.trim());
+  const canSubmit = name.trim() && model.trim() && (keyOptional || apiKey.trim());
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
@@ -881,10 +877,10 @@ export function AgentConfigForm({
         </NexaSelect>
       </div>
 
-      {(!isLocal || provider === "strata") && (
+      {(!keyOptional || selfHosted) && (
         <div className="space-y-2">
           <label className="text-sm font-medium text-text-primary">
-            {t("settings.apiKey")}{provider === "strata" && ` (${t("search.optional")})`}
+            {t("settings.apiKey")}{keyOptional && ` (${t("search.optional")})`}
           </label>
           <div className="relative">
             <Input
@@ -957,7 +953,7 @@ export function AgentConfigForm({
               <button
                 type="button"
                 onClick={() => void handleCatalogRefresh()}
-                disabled={catalogLoading || (!isLocal && !apiKey.trim())}
+                disabled={catalogLoading || (!keyOptional && !apiKey.trim())}
                 className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-text-secondary transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <RefreshCw size={12} className={catalogLoading ? "animate-spin" : ""} />
@@ -1008,7 +1004,7 @@ export function AgentConfigForm({
           <label className="text-sm font-medium text-text-primary">
             {t("settings.defaultModel")}
           </label>
-          <button type="button" onClick={() => void handleCatalogRefresh()} disabled={catalogLoading || (!isLocal && !apiKey.trim())}
+          <button type="button" onClick={() => void handleCatalogRefresh()} disabled={catalogLoading || (!keyOptional && !apiKey.trim())}
             className="flex items-center gap-1 text-xs text-accent disabled:opacity-50" data-testid="refresh-provider-models">
             <RefreshCw size={12} className={catalogLoading ? "animate-spin" : ""} />{t("settings.refreshModelCatalog")}
           </button>
@@ -1479,7 +1475,7 @@ export function AgentConfigForm({
           }
           loading={testLoading}
           onClick={handleTest}
-          disabled={!model.trim() || (!isLocal && !apiKey.trim())}
+          disabled={!model.trim() || (!keyOptional && !apiKey.trim())}
         >
           {testLoading ? t("settings.testing") : t("settings.testConnection")}
         </Button>

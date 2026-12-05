@@ -101,6 +101,7 @@ pub fn build_desktop_agent_turn_config(
     request: DesktopAgentTurnConfigRequest<'_>,
 ) -> DesktopAgentTurnConfig {
     let DesktopAgentTurnConfigRequest {
+        live_limits,
         source_scope_override,
         db,
         conversation,
@@ -265,16 +266,34 @@ pub fn build_desktop_agent_turn_config(
     }
     let db_config = &effective_config;
     let provider_type = provider_type_for_config(db_config);
-    let context_window_resolution = resolve_desktop_context_window(db_config);
+    let live_limits =
+        live_limits.filter(|limits| limits.matches(Some(provider_type), &db_config.model));
+    let context_window = db_config
+        .context_window
+        .and_then(|value| u32::try_from(value).ok());
+    let context_window_resolution = live_limits
+        .as_ref()
+        .and_then(|limits| limits.context_window(context_window))
+        .unwrap_or_else(|| resolve_desktop_context_window(db_config));
     let catalog_limits_authoritative =
         nexa_core::provider_catalog::endpoint_model_catalog_limits_are_authoritative(
             &db_config.provider,
             db_config.base_url.as_deref(),
             &db_config.model,
         );
-    let configured_reasoning_effort = db_config.reasoning_effort.as_deref().and_then(|value| {
-        ReasoningEffort::from_provider_wire(provider_type, db_config.base_url.as_deref(), value)
-    });
+    let configured_reasoning_effort = db_config
+        .reasoning_effort
+        .as_deref()
+        .and_then(|value| {
+            ReasoningEffort::from_provider_wire(provider_type, db_config.base_url.as_deref(), value)
+        })
+        .or_else(|| {
+            context_policy.as_ref()?.reasoning_fallback(
+                provider_type,
+                db_config.base_url.as_deref(),
+                &db_config.model,
+            )
+        });
     let goal_section = nexa_core::conversation::goal::build_conversation_goal_prompt_section(
         db,
         &conversation.id,
@@ -579,20 +598,20 @@ pub fn build_desktop_agent_turn_config(
         temperature: db_config.temperature.map(|t| t as f32),
         max_tokens: None,
         max_actual_tokens_per_run: None,
-        context_window: db_config
-            .context_window
-            .and_then(|value| u32::try_from(value).ok()),
+        context_window,
         context_window_resolution: Some(context_window_resolution),
         auto_compact_percent: context_policy
             .as_ref()
             .and_then(|policy| policy.auto_compact_percent),
-        catalog_limits_authoritative: Some(catalog_limits_authoritative),
-        resolved_catalog_limits: nexa_core::llm::model_contract::resolve_configured_model_contract(
-            provider_type,
-            db_config.base_url.as_deref(),
-            &db_config.model,
-        )
-        .catalog_limits(),
+        catalog_limits_authoritative: Some(live_limits.is_some() || catalog_limits_authoritative),
+        resolved_catalog_limits: live_limits.or_else(|| {
+            nexa_core::llm::model_contract::resolve_configured_model_contract(
+                provider_type,
+                db_config.base_url.as_deref(),
+                &db_config.model,
+            )
+            .catalog_limits()
+        }),
         reasoning_enabled: power_policy.reasoning_enabled,
         thinking_budget: power_policy.thinking_budget,
         service_tier: db_config.service_tier,

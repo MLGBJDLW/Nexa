@@ -29,6 +29,7 @@ pub mod provider_turn;
 pub mod reasoning_profile;
 pub mod reasoning_replay;
 pub(crate) mod request_timeout;
+pub(crate) mod tool_schema;
 mod vertex;
 pub use message::{Message, MessageData};
 #[cfg(test)]
@@ -151,6 +152,13 @@ pub enum ReasoningEffort {
     Max,
     XHigh,
     Ultra,
+    /// Explicit operator setting for one self-hosted route with incomplete metadata.
+    Manual {
+        provider: ProviderType,
+        endpoint_id: String,
+        model: String,
+        value: String,
+    },
     /// An exact setting published by a model's local or compatible runtime.
     #[serde(untagged)]
     Native(String),
@@ -167,19 +175,26 @@ impl std::fmt::Display for ReasoningEffort {
             Self::Max => write!(f, "max"),
             Self::XHigh => write!(f, "xhigh"),
             Self::Ultra => write!(f, "ultra"),
+            Self::Manual { value, .. } => f.write_str(value),
             Self::Native(value) => f.write_str(value),
         }
     }
 }
 
 impl ReasoningEffort {
+    pub(crate) fn disables_thinking(&self) -> bool {
+        matches!(self, Self::None)
+            || matches!(self, Self::Manual { value, .. } if value == "none")
+            || matches!(self, Self::Manual { provider: ProviderType::Ollama, value, .. } if value == "false")
+    }
+
     fn deepseek_level(&self) -> Self {
         match self {
             Self::None => Self::None,
             Self::Minimal | Self::Low => Self::Low,
             Self::Medium | Self::High | Self::XHigh => Self::High,
             Self::Max | Self::Ultra => Self::Max,
-            Self::Native(_) => Self::High,
+            Self::Native(_) | Self::Manual { .. } => Self::High,
         }
     }
 
@@ -195,6 +210,32 @@ impl ReasoningEffort {
             "ultra" => Some(Self::Ultra),
             _ => None,
         }
+    }
+
+    fn manual_value<'a>(
+        &'a self,
+        config: &ProviderConfig,
+        requested_model: &str,
+    ) -> Option<&'a str> {
+        let Self::Manual {
+            provider,
+            endpoint_id,
+            model,
+            value,
+        } = self
+        else {
+            return None;
+        };
+        let key = crate::provider_registry::canonical_provider_key(config.provider_type);
+        (provider == &config.provider_type
+            && model == requested_model
+            && endpoint_id
+                == &crate::model_catalog::resolve_or_derive_endpoint_id(
+                    "text",
+                    key,
+                    config.base_url.as_deref(),
+                ))
+            .then_some(value)
     }
 
     pub fn from_provider_wire(
@@ -900,7 +941,7 @@ impl ProviderType {
             && provider_boundary::endpoint_id(self, base_url) == "vercel-ai-gateway"
     }
     pub fn accepts_native_efforts(self) -> bool {
-        matches!(self, Self::Strata | Self::Ollama | Self::Custom)
+        self.is_local_runtime() || self == Self::Custom
     }
 
     pub(crate) fn accepts_explicit_off(self, model: &str) -> bool {
@@ -1041,6 +1082,24 @@ pub trait LlmProvider: Send + Sync {
         _verified_model: Option<&str>,
     ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
         self.model_catalog_snapshot().await
+    }
+
+    /// Limits of the selected model on this route. Settings only inspect
+    /// metadata. Starting a chat may load a cold local model to inspect its allocation.
+    async fn model_limits(
+        &self,
+        model: &str,
+        _load_if_needed: bool,
+    ) -> Result<Option<model_contract::ResolvedCatalogLimits>, CoreError> {
+        Ok(self.model_catalog_snapshot().await?.and_then(|snapshot| {
+            model_contract::ResolvedCatalogLimits::from_snapshot(&snapshot, model)
+        }))
+    }
+
+    /// An automatic binding can budget its already-authorized alternatives
+    /// when the primary cannot safely accept history without an explicit window.
+    async fn context_fallback(&self) -> Result<Option<fallback::ContextFallback>, CoreError> {
+        Ok(None)
     }
 
     /// Send a completion request and return the full response.
@@ -1238,6 +1297,18 @@ impl LlmProvider for MessageValidatingProvider {
         &self,
     ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
         self.inner.model_catalog_snapshot().await
+    }
+
+    async fn model_limits(
+        &self,
+        model: &str,
+        load_if_needed: bool,
+    ) -> Result<Option<model_contract::ResolvedCatalogLimits>, CoreError> {
+        self.inner.model_limits(model, load_if_needed).await
+    }
+
+    async fn context_fallback(&self) -> Result<Option<fallback::ContextFallback>, CoreError> {
+        self.inner.context_fallback().await
     }
 
     async fn discover_picker_catalog(

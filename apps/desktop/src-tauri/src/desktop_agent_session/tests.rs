@@ -1115,6 +1115,7 @@ fn context_policy_reaches_the_executor_and_matches_the_ui_budget() {
     let app = AppConfig::default();
     let build = || {
         build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
+            live_limits: None,
             source_scope_override: None,
             db: &db,
             conversation: &conversation,
@@ -1145,6 +1146,7 @@ fn context_policy_reaches_the_executor_and_matches_the_ui_budget() {
             context_window: Some(64_000),
             auto_compact_percent: Some(65),
             context_tier: None,
+            manual_reasoning_effort: None,
         },
     )
     .unwrap();
@@ -1270,6 +1272,7 @@ fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
         app_cfg: &'a AppConfig,
     ) -> DesktopAgentTurnConfigRequest<'a> {
         DesktopAgentTurnConfigRequest {
+            live_limits: None,
             source_scope_override: None,
             db,
             conversation,
@@ -1413,6 +1416,7 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
     db_config.tool_timeout_secs = Some(37);
     db_config.agent_timeout_secs = Some(91);
     let turn_config = build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
+        live_limits: None,
         source_scope_override: None,
         db: &db,
         conversation: &conversation,
@@ -1501,6 +1505,7 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
         ..Default::default()
     });
     let nexus = build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
+        live_limits: None,
         source_scope_override: None,
         db: &db,
         conversation: &conversation,
@@ -1546,6 +1551,7 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
     nexus_auto_db_config.delegation_limits_v2 = Some(Default::default());
     nexus_auto_db_config.subagent_max_calls_per_turn = Some(6);
     let nexus_auto = build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
+        live_limits: None,
         source_scope_override: None,
         db: &db,
         conversation: &conversation,
@@ -1585,6 +1591,7 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
         ..Default::default()
     });
     let custom = build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
+        live_limits: None,
         source_scope_override: None,
         db: &db,
         conversation: &conversation,
@@ -1714,6 +1721,7 @@ fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
     let app_cfg = AppConfig::default();
     let started = std::time::Instant::now();
     let _turn = build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
+        live_limits: None,
         source_scope_override: None,
         db: &db,
         conversation: &conversation,

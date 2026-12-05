@@ -1,6 +1,9 @@
 //! The OpenAI Live primary socket is a continuous audio stream without response
 //! items, VAD turn boundaries, or server-side playback truncation.
-use super::{native, Input, LiveEventKind, LiveOptions, LivePhase, NativeLiveConfig, Session, B64};
+use super::{
+    native, socket::Socket, Input, LiveEventKind, LiveOptions, LivePhase, NativeLiveConfig,
+    Session, B64,
+};
 use base64::Engine;
 use futures::{stream::FuturesUnordered, StreamExt};
 use native::{receive, send};
@@ -8,11 +11,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-async fn send_result(
-    socket: &mut native::Socket,
-    id: &str,
-    mut result: &str,
-) -> Result<(), String> {
+async fn send_result(socket: &mut Socket, id: &str, mut result: &str) -> Result<(), String> {
     // Each append is limited to 500 tokens. A UTF-8 byte bound also covers
     // un-tokenized non-Latin results. Preserve all text across ordered appends.
     loop {
@@ -43,13 +42,13 @@ fn start_packet(config: &NativeLiveConfig, instructions: &str) -> Value {
 }
 
 pub(super) async fn test_handshake(
-    socket: &mut native::Socket,
+    socket: &mut Socket,
     config: &NativeLiveConfig,
 ) -> Result<(), String> {
     send(socket, start_packet(config, "Voice configuration check")).await?;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let packet = receive(socket).await?;
+            let packet = receive(socket, config).await?;
             match packet["type"].as_str() {
                 Some("session.started") => send(socket, json!({"type":"session.close"})).await?,
                 Some("session.closed") => return Ok(()),
@@ -72,7 +71,7 @@ pub(super) async fn run(
     session: &Session,
     config: &NativeLiveConfig,
     options: &LiveOptions,
-    mut socket: native::Socket,
+    mut socket: Socket,
     mut input: mpsc::Receiver<Input>,
 ) -> Result<(), String> {
     let chat_attached =
@@ -106,7 +105,7 @@ pub(super) async fn run(
                 if ready { send(&mut socket, json!({"type":"session.close"})).await?; }
             }
             _ = &mut setup_deadline, if !ready => return Err("GPT-Live did not acknowledge session.start".into()),
-            message = receive(&mut socket) => {
+            message = receive(&mut socket, config) => {
                 let value = message?;
                 match value["type"].as_str().unwrap_or_default() {
                     "session.started" if !ready => {

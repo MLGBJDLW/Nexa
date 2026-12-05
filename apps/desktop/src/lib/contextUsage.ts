@@ -76,7 +76,9 @@ interface UsageInput {
 export function resolveContextUsage(usage: UsageInput | null | undefined) {
   const candidate = usage?.contextBreakdown?.budget;
   const budget = candidate
-    && Object.values(candidate).every(value => Number.isSafeInteger(value) && value >= 0)
+    && [candidate.capacityTokens, candidate.inputBudget, candidate.responseReserve,
+      candidate.safetyReserve, candidate.compactThreshold, candidate.compactPercent]
+      .every(value => Number.isSafeInteger(value) && value >= 0)
     && candidate.capacityTokens > 0
     && candidate.inputBudget + candidate.responseReserve + candidate.safetyReserve === candidate.capacityTokens
     && candidate.compactPercent >= 60 && candidate.compactPercent <= 95

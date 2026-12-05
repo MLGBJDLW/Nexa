@@ -1,4 +1,5 @@
 import type { PlaybackPosition } from './liveTransport';
+import { PlaybackEchoFilter } from './playbackEchoFilter';
 
 const OUTPUT_RATE = 24_000;
 const MAX_QUEUED_SECONDS = 45;
@@ -13,6 +14,7 @@ interface ScheduledChunk {
 
 /** Native WebSocket adapters negotiate mono, little-endian PCM16 at 24 kHz. */
 export class LivePlayback {
+  private readonly echo = new PlaybackEchoFilter();
   private readonly chunks = new Set<ScheduledChunk>();
   private nextStart = 0;
   private itemId = '';
@@ -63,6 +65,7 @@ export class LivePlayback {
       source.disconnect();
       if (!this.chunks.size) this.onSpeaking(false);
     };
+    this.echo.record(start, channel, OUTPUT_RATE, this.context.currentTime);
     source.start(start);
     if (!this.chunks.size) this.onSpeaking(true);
     this.chunks.add(chunk);
@@ -70,9 +73,15 @@ export class LivePlayback {
     this.nextStart = start + count / OUTPUT_RATE;
   }
 
+  filterMicrophone(pcm: Uint8Array, sampleRate: number): Uint8Array {
+    const now = this.context.getOutputTimestamp?.().contextTime ?? this.context.currentTime;
+    return this.echo.filter(pcm, sampleRate, now);
+  }
+
   interrupt(): PlaybackPosition[] {
     const positions: PlaybackPosition[] = [];
     const now = this.context.getOutputTimestamp?.().contextTime ?? this.context.currentTime;
+    this.echo.interrupt(now);
     for (const chunk of this.chunks) {
       let position = positions[positions.length - 1];
       if (!position || position.itemId !== chunk.itemId || position.contentIndex !== chunk.contentIndex) {

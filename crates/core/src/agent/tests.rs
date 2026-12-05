@@ -9531,6 +9531,59 @@ async fn repeated_malformed_terminals_without_calls_stop_at_the_protocol_guard()
 }
 
 #[tokio::test]
+async fn empty_shell_call_returns_a_repair_example_in_the_next_provider_request() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let provider = CapturingScriptedProvider {
+        stream_calls: Arc::new(AtomicUsize::new(0)),
+        requests: requests.clone(),
+        first_chunks: vec![StreamChunk {
+            delta: String::new(),
+            thinking_delta: None,
+            usage: None,
+            finish_reason: Some(FinishReason::ToolCalls),
+            tool_call_delta: Some(ToolCallDelta {
+                id: "empty".into(),
+                name: Some("run_shell".into()),
+                arguments_delta: "{}".into(),
+                index: Some(0),
+                thought_signature: None,
+            }),
+        }],
+        final_answer: "received tool result",
+    };
+    let mut registry = ToolRegistry::new();
+    registry.register(Box::new(crate::tools::run_shell_tool::RunShellTool));
+    let executor = AgentExecutor::new(
+        Box::new(provider),
+        registry,
+        AgentConfig {
+            model: Some("self-hosted-fixture".into()),
+            ..Default::default()
+        },
+    );
+    let db = Database::open_memory().unwrap();
+    let (tx, _rx) = mpsc::channel(256);
+    executor
+        .run(
+            vec![],
+            vec![ContentPart::Text {
+                text: "Check the current repository status.".into(),
+            }],
+            &db,
+            None,
+            None,
+            tx,
+            0,
+        )
+        .await
+        .unwrap();
+    let captured = requests.lock().unwrap();
+    assert!(captured[1].iter().any(|(role, body)| *role == Role::Tool
+        && body.contains("invalid_run_shell_arguments")
+        && body.contains(r#"{"command":"git status --short"}"#)));
+}
+
+#[tokio::test]
 async fn malformed_terminal_without_call_replans_without_persisting_a_draft() {
     let executions = Arc::new(AtomicUsize::new(0));
     let mut registry = ToolRegistry::new();

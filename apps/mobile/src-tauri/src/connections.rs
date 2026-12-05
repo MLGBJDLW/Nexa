@@ -231,7 +231,11 @@ pub async fn save_settings(
     } else {
         api_key
     };
-    if key.is_empty() {
+    let provider = nexa_core::provider_registry::provider_type_for_parts(
+        &input.provider_type,
+        input.base_url.as_deref(),
+    );
+    if key.is_empty() && !provider.accepts_native_efforts() {
         return Err("Enter an API key for this connection.".into());
     }
     let id = selected.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());

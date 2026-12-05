@@ -611,6 +611,20 @@ impl LlmProvider for MoaProvider {
         self.aggregator.model_catalog_snapshot().await
     }
 
+    async fn model_limits(
+        &self,
+        model: &str,
+        load_if_needed: bool,
+    ) -> Result<Option<crate::llm::model_contract::ResolvedCatalogLimits>, CoreError> {
+        self.aggregator.model_limits(model, load_if_needed).await
+    }
+
+    async fn context_fallback(
+        &self,
+    ) -> Result<Option<crate::llm::fallback::ContextFallback>, CoreError> {
+        self.aggregator.context_fallback().await
+    }
+
     async fn complete(&self, request: &CompletionRequest) -> Result<CompletionResponse, CoreError> {
         let (aggregator_request, advisor_usage) = self.aggregator_request(request).await?;
         let mut response = self.aggregator.complete(&aggregator_request).await?;

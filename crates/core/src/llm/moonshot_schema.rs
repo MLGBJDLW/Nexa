@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 use super::provider_boundary::{
     is_alibaba_chat_endpoint, is_alibaba_coding_chat_endpoint, is_moonshot_public_endpoint,
 };
+use super::tool_schema::{add_required, merge_object_branches, union_schema};
 use super::ProviderType;
 
 pub(super) fn uses_moonshot_schema(
@@ -400,99 +401,6 @@ fn append_rules_to_branches(out: &mut Map<String, Value>, rules: &Value) {
             append_rules(branch, rules);
         }
     }
-}
-
-fn union_schema(mut variants: Vec<Value>) -> Value {
-    variants.dedup();
-    if variants.is_empty() {
-        json!({})
-    } else {
-        json!({"anyOf":variants})
-    }
-}
-
-fn add_required(out: &mut Map<String, Value>, required: &[Value]) {
-    let mut all = out
-        .get("required")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let properties = out
-        .get_mut("properties")
-        .and_then(Value::as_object_mut)
-        .expect("object properties");
-    for field in required.iter().filter_map(Value::as_str) {
-        properties.entry(field).or_insert_with(|| json!({}));
-        let field = json!(field);
-        if !all.contains(&field) {
-            all.push(field);
-        }
-    }
-    if !all.is_empty() {
-        out.insert("required".into(), json!(all));
-    }
-}
-
-fn merge_object_branches(out: &mut Map<String, Value>, branches: &[Value], all_of: bool) {
-    let mut names = std::collections::BTreeSet::new();
-    for branch in branches {
-        if let Some(properties) = branch.get("properties").and_then(Value::as_object) {
-            names.extend(properties.keys().cloned());
-        }
-    }
-    let properties = out
-        .get_mut("properties")
-        .and_then(Value::as_object_mut)
-        .expect("object properties");
-    for name in names {
-        if properties.contains_key(&name) {
-            continue;
-        }
-        let mut variants = Vec::new();
-        for branch in branches {
-            let constraint = branch
-                .get("properties")
-                .and_then(|p| p.get(&name))
-                .or_else(|| {
-                    (!all_of)
-                        .then(|| branch.get("additionalProperties"))
-                        .flatten()
-                });
-            match constraint {
-                Some(Value::Bool(false)) => {}
-                Some(value) if value.is_object() => variants.push(value.clone()),
-                _ if !all_of => variants.push(json!({})),
-                _ => {}
-            }
-        }
-        let merged = if variants
-            .iter()
-            .any(|v| v.as_object().is_some_and(Map::is_empty))
-        {
-            json!({})
-        } else if all_of || variants.windows(2).all(|pair| pair[0] == pair[1]) {
-            variants.into_iter().next().unwrap_or_else(|| json!({}))
-        } else {
-            union_schema(variants)
-        };
-        properties.insert(name, merged);
-    }
-    let mut required = Vec::new();
-    for (index, branch) in branches.iter().enumerate() {
-        let fields = branch
-            .get("required")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        if all_of {
-            required.extend(fields);
-        } else if index == 0 {
-            required = fields;
-        } else {
-            required.retain(|field| fields.contains(field));
-        }
-    }
-    add_required(out, &required);
 }
 
 #[cfg(test)]

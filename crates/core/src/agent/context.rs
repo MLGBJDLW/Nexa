@@ -346,6 +346,8 @@ pub enum ContextMeasurement {
 #[serde(rename_all = "camelCase")]
 pub struct ContextBudget {
     pub capacity_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<crate::conversation::memory::ContextWindowAuthority>,
     pub input_budget: u32,
     pub response_reserve: u32,
     pub safety_reserve: u32,

@@ -548,6 +548,48 @@ fn public_parameter_help(name: &str) -> Option<&'static str> {
     })
 }
 
+pub(super) fn press_argument_help(tool: &str, args: &Value) -> Option<&'static str> {
+    let kind = match (tool, args["action"].as_str()?) {
+        (TOOL_NAME, "press") => args.pointer("/target/kind")?.as_str()?,
+        ("computer_control", "key") => "window",
+        ("browser_session", "press") => "browser",
+        _ => return None,
+    };
+    match kind {
+        "window" => Some(" For a window press use key_sequence for one chord or key_steps for an ordered sequence."),
+        "browser" => Some(" For a browser press use key for the requested non-text key."),
+        _ => None,
+    }
+}
+
+pub(super) fn discovery_examples(schema: &Value) -> Vec<String> {
+    let supports = |action: &str| {
+        schema
+            .pointer("/properties/action/enum")
+            .and_then(Value::as_array)
+            .is_some_and(|actions| actions.iter().any(|entry| entry == action))
+    };
+    let mut examples: Vec<_> = [
+        ("list_windows", "window"),
+        ("list_sessions", "browser"),
+        ("list_devices", "phone"),
+    ]
+    .into_iter()
+    .filter(|(action, _)| supports(action))
+    .map(|(action, kind)| json!({"action":action,"target":{"kind":kind}}).to_string())
+    .collect();
+    if examples.is_empty()
+        && supports("observe")
+        && schema
+            .pointer("/properties/target/properties/kind/enum")
+            .and_then(Value::as_array)
+            .is_some_and(|kinds| kinds.iter().any(|kind| kind == "desktop"))
+    {
+        examples.push(json!({"action":"observe","target":{"kind":"desktop"}}).to_string());
+    }
+    examples
+}
+
 /// Build from registered, already-scoped backend definitions. Disabled adapters
 /// contribute neither actions nor parameter shapes to the public interface.
 pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> {
@@ -890,6 +932,98 @@ mod tests {
             }
         }
         (registry, calls)
+    }
+
+    #[test]
+    fn repair_receipts_show_only_available_discovery_calls_and_keep_the_full_contract() {
+        let (all, calls) = registry();
+        for (adapter, action, kind) in [
+            ("computer_observe", "list_windows", "window"),
+            ("browser_session", "list_sessions", "browser"),
+            ("phone_control", "list_devices", "phone"),
+        ] {
+            let registry = all.filtered(&[adapter.into()]);
+            let result = registry
+                .argument_error_for_scheduling(TOOL_NAME, "repair", "{}")
+                .unwrap();
+            let expected = result.artifacts.unwrap();
+            assert_eq!(expected["code"], "missing_required_arguments");
+            assert_eq!(expected["sideEffect"], "not_started");
+            assert_eq!(expected["observationConsumed"], false);
+            assert_eq!(
+                expected["expectedFormat"]["arguments"],
+                registry.definition(TOOL_NAME).unwrap().parameters
+            );
+            let example = json!({"action":action,"target":{"kind":kind}}).to_string();
+            assert!(result.content.contains(&example), "{}", result.content);
+            assert!(registry
+                .argument_error_for_scheduling(TOOL_NAME, "valid", &example)
+                .is_none());
+            assert!(result.content.len() < 2000);
+            for other in ["list_windows", "list_sessions", "list_devices"] {
+                if other != action {
+                    assert!(!result.content.contains(other));
+                }
+            }
+        }
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn repair_rejects_unfiltered_window_titles_before_approval() {
+        let (registry, calls) = registry();
+        let mut args =
+            json!({"action":"list_windows","target":{"kind":"window"},"include_titles":true});
+        let rejected = registry
+            .argument_error_for_scheduling(TOOL_NAME, "titles", &args.to_string())
+            .unwrap();
+        assert_eq!(
+            rejected.artifacts.as_ref().unwrap()["code"],
+            "invalid_window_title_scope"
+        );
+        assert_eq!(
+            rejected.artifacts.as_ref().unwrap()["sideEffect"],
+            "not_started"
+        );
+        assert!(rejected.content.contains("include_titles"));
+        args["app_name"] = json!("Example");
+        assert!(registry
+            .argument_error_for_scheduling(TOOL_NAME, "filtered", &args.to_string())
+            .is_none());
+        args["approval_scope"] = json!("window_session");
+        assert!(registry
+            .argument_error_for_scheduling(TOOL_NAME, "session", &args.to_string())
+            .is_some());
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn repair_press_fields_follow_the_selected_surface() {
+        let (registry, calls) = registry();
+        for (args, expected) in [
+            (
+                json!({"action":"press","target":{"kind":"window","window_id":42},"observation_id":"fixture","key":"escape"}),
+                "key_sequence",
+            ),
+            (
+                json!({"action":"press","target":{"kind":"browser","session_id":"s","tab_id":"t"},"observation_id":"fixture","key_sequence":"escape"}),
+                "use key",
+            ),
+        ] {
+            let result = registry
+                .argument_error_for_scheduling(TOOL_NAME, "press", &args.to_string())
+                .unwrap();
+            assert_eq!(
+                result.artifacts.as_ref().unwrap()["code"],
+                "unknown_tool_arguments"
+            );
+            assert!(result.content.contains(expected), "{}", result.content);
+            assert!(
+                !result.content.contains("computer_control:")
+                    && !result.content.contains("browser_session:")
+            );
+        }
+        assert!(calls.lock().unwrap().is_empty());
     }
 
     #[test]

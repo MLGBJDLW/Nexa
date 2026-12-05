@@ -75,7 +75,13 @@ pub(super) fn argument_issue(name: &str, args: &Value) -> Option<ArgumentIssue> 
     if read_action
         || object.contains_key("max_lines")
         || object.contains_key("view_range")
-        || (action.is_none() && !has_old && !has_new)
+        || (args.get("path").is_some_and(Value::is_string)
+            && object.keys().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "path" | "start_line" | "end_line" | "wait_for_previous" | "waitForPrevious"
+                )
+            }))
     {
         return Some(ArgumentIssue {
             code: "file_tool_intent_mismatch",
@@ -132,7 +138,7 @@ pub(super) fn argument_issue(name: &str, args: &Value) -> Option<ArgumentIssue> 
         code: "invalid_file_mutation_arguments",
         message,
         recovery: json!({"tool": "edit_file", "arguments": {
-            "path": args.get("path"), "action": "str_replace", "old_str": "exact existing text", "new_str": "replacement text"},
+            "path": args.get("path").and_then(Value::as_str).unwrap_or("relative/path"), "action": "str_replace", "old_str": "exact existing text", "new_str": "replacement text"},
             "recovery": "Supply explicit mutation fields, or use read_file to inspect. No file operation was performed."}),
     })
 }

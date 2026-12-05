@@ -238,6 +238,46 @@ async fn mobile_local(
             )
             .map_err(|e| e.to_string())
         }
+        "modelContextPolicy" => {
+            use nexa_core::context_policy::{project_route_policy, ModelContextPolicy};
+            let id = string("connectionId")?;
+            let account = connections::get(&app, Some(&id)).await?;
+            let model = string("model")?;
+            let url = account.base_url.as_deref();
+            let provider = nexa_core::llm::create_provider(connections::provider_config(&account)?)
+                .map_err(|error| error.to_string())?;
+            let live = provider.model_limits(&model, false).await.ok().flatten();
+            let policy = if let Some(value) = input.get("policy") {
+                let policy: ModelContextPolicy =
+                    serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+                policy
+                    .validate(
+                        live.as_ref()
+                            .and_then(|limits| limits.context_window(None))
+                            .and_then(|r| r.capacity_tokens),
+                    )
+                    .map_err(|error| error.to_string())?;
+                state
+                    .db
+                    .save_model_context_policy(&account.provider, url, &model, &policy)
+                    .map_err(|error| error.to_string())?;
+                policy
+            } else {
+                state
+                    .db
+                    .load_model_context_policy(&account.provider, url, &model)
+                    .map_err(|error| error.to_string())?
+                    .unwrap_or_else(|| ModelContextPolicy {
+                        context_window: account
+                            .context_window
+                            .and_then(|window| window.try_into().ok()),
+                        ..Default::default()
+                    })
+            };
+            let snapshot = project_route_policy(&account.provider, url, &model, policy, live)
+                .with_mode(nexa_core::context_history::ContextManagementMode::Seamless);
+            serde_json::to_value(snapshot).map_err(|error| error.to_string())
+        }
         "schedules" => {
             let conversation_id = string("conversationId")?;
             let args = input["input"].clone();

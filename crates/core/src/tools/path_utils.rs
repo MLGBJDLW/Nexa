@@ -89,12 +89,22 @@ pub(super) fn scheduling_path(
 }
 
 fn canonicalize_with_optional_missing(path: &Path, allow_missing: bool) -> Result<PathBuf, String> {
-    if let Ok(canonical) = std::fs::canonicalize(path) {
-        return Ok(canonical);
-    }
-
-    if !allow_missing {
-        return Err(format!("Cannot resolve path '{}'.", path.display()));
+    match std::fs::canonicalize(path) {
+        Ok(canonical) => return Ok(canonical),
+        Err(error) if !allow_missing => {
+            let detail = match error.kind() {
+                std::io::ErrorKind::NotFound => {
+                    "Path not found. Check the name against an existing directory listing.".into()
+                }
+                std::io::ErrorKind::PermissionDenied => "Permission denied.".into(),
+                _ => error.to_string(),
+            };
+            return Err(format!(
+                "Cannot resolve path '{}': {detail}",
+                path.display()
+            ));
+        }
+        Err(_) => {}
     }
 
     let mut suffix_parts: Vec<OsString> = Vec::new();
@@ -391,6 +401,19 @@ mod tests {
             created_at: String::new(),
             updated_at: String::new(),
         }
+    }
+
+    #[test]
+    fn repair_missing_absolute_directory_preserves_the_filesystem_cause() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("no-such-subdirectory");
+        let error = resolve_existing_directory_for_file_access(
+            &missing,
+            &[source("test", root.path())],
+            true,
+        )
+        .unwrap_err();
+        assert!(error.to_lowercase().contains("not found"), "{error}");
     }
 
     #[test]

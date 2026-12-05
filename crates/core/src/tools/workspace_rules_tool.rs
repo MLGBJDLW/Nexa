@@ -53,15 +53,16 @@ impl Tool for WorkspaceRulesTool {
                 "Choose project workspace folders before loading file rules".into(),
             )
         })?;
-        if args.path.is_some() && args.paths.is_some() {
+        let path = args.path.filter(|path| !path.is_empty());
+        let paths = args.paths.unwrap_or_default();
+        if path.is_some() && !paths.is_empty() {
             return Err(CoreError::InvalidInput(
                 "Use either path or paths, not both".into(),
             ));
         }
-        let targets = args
-            .path
+        let targets = path
             .into_iter()
-            .chain(args.paths.unwrap_or_default())
+            .chain(paths)
             .map(PathBuf::from)
             .collect::<Vec<_>>();
         let rules = workspace_rules::load_async(workspace, targets).await?;
@@ -211,6 +212,24 @@ mod tests {
                 .with_conversation_id(Some("chat"))
                 .with_turn_id(Some("turn"))
         };
+        let read_with_defaults = registry.execute("workspace_rules", context("rules", r#"{"action":"read","path":"child/new.txt","paths":[],"revision":"","wait_for_previous":false}"#)).await.unwrap();
+        assert!(
+            !read_with_defaults.is_error,
+            "{}",
+            read_with_defaults.content
+        );
+        assert!(read_with_defaults.content.contains("Use child tests."));
+        let ambiguous = registry
+            .execute(
+                "workspace_rules",
+                context(
+                    "ambiguous",
+                    r#"{"action":"read","path":"child/new.txt","paths":["other.txt"]}"#,
+                ),
+            )
+            .await
+            .unwrap();
+        assert!(ambiguous.is_error);
         let read = registry
             .execute("read_file", context("read", r#"{"path":"child/new.txt"}"#))
             .await

@@ -62,6 +62,43 @@ async fn project_worktree_bindings_include_idle_owners_and_exclude_archived_work
 }
 
 #[tokio::test]
+async fn rewind_branch_uses_the_original_checkout_and_holds_its_activity_lease() {
+    let (_dir, db, owner, _, _) = fixture().await;
+    let worktree = create(&db, &owner, "HEAD").await.unwrap();
+    crate::turn_file_changes::seed_file_change_turn(&db, &owner, "rewind-turn");
+    db.conn().execute("INSERT INTO messages(id,conversation_id,role,sort_order,tool_calls_json) VALUES('round',?1,'assistant',1,?2)",
+        rusqlite::params![owner,json!([{"id":"read","name":"read_file","arguments":"{}"}]).to_string()]).unwrap();
+    let step = crate::conversation::rewind::ToolStep {
+        conversation_id: owner.clone(),
+        turn_id: "rewind-turn".into(),
+        call_id: "read".into(),
+    };
+    let preview = db.preview_tool_step(&step).unwrap();
+    let branch = db
+        .rewind_tool_step(
+            &step,
+            &preview.revision,
+            &uuid::Uuid::new_v4().to_string(),
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        db.conversation_workspace(&branch.id).unwrap(),
+        db.conversation_workspace(&owner).unwrap()
+    );
+    let guard = activity(&db, &branch.id).unwrap();
+    assert!(exclusive(&db, &owner).is_err());
+    drop(guard);
+    archive(&db, &owner).await.unwrap();
+    assert!(db.conversation_workspace(&branch.id).is_err());
+    restore(&db, &owner).await.unwrap();
+    assert_eq!(
+        db.effective_chat_worktree(&branch.id).unwrap().unwrap().id,
+        worktree.id
+    );
+}
+
+#[tokio::test]
 async fn worker_candidates_isolate_dirty_code_and_binary_documents_until_accepted() {
     use crate::workspace::worker::{decide, list, WorkerIsolationLease, WorkerIsolationMode};
     for mode in [

@@ -1,4 +1,5 @@
 import { findProviderPreset } from '../../lib/providerPresets';
+import { usesDiscoveredReasoning } from '../../lib/reasoningControls';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArchiveRestore, Check, ChevronDown, Gauge, Loader2, RotateCcw, Sparkles, X } from 'lucide-react';
 import { NexaPopover, NexaPopoverAnchor, NexaPopoverContent } from '../ui/overlay';
@@ -7,7 +8,8 @@ import * as api from '../../lib/api';
 import type { AgentConfig } from '../../types/conversation';
 
 interface Props {
-  config: AgentConfig;
+  config: Pick<AgentConfig, 'id' | 'provider' | 'baseUrl' | 'model'> & { maxTokens?: number | null };
+  policyApi?: Pick<typeof api, 'getModelContextPolicy' | 'saveModelContextPolicy'>;
   usedTokens?: number;
   isStreaming: boolean;
   isCompacting: boolean;
@@ -21,12 +23,13 @@ const numberLabel = (value: number) => value >= 1_000_000
   ? `${Number((value / 1_000_000).toFixed(2))}M`
   : value >= 1_000 ? `${Number((value / 1_000).toFixed(1))}K` : String(value);
 
-export function ContextPolicyPopover({ config, usedTokens = 0, isStreaming, isCompacting, historyFork = false, onCompact, onSaved, children }: Props) {
+export function ContextPolicyPopover({ config, policyApi = api, usedTokens = 0, isStreaming, isCompacting, historyFork = false, onCompact, onSaved, children }: Props) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<api.ModelContextPolicySnapshot | null>(null);
   const [automatic, setAutomatic] = useState(true);
   const [capacityText, setCapacityText] = useState('');
+  const [manualEffort, setManualEffort] = useState('');
   const [compactPercent, setCompactPercent] = useState<number | null>(null);
   const [contextTier, setContextTier] = useState<'default' | 'long_context'>('default');
   const [loading, setLoading] = useState(false);
@@ -45,12 +48,13 @@ export function ContextPolicyPopover({ config, usedTokens = 0, isStreaming, isCo
     setLoading(true);
     setError('');
     setSaved(false);
-    void api.getModelContextPolicy(config.id, config.model).then(value => {
+    void policyApi.getModelContextPolicy(config.id, config.model).then(value => {
       if (ticket !== generation.current || identityRef.current !== identity) return;
       if (!value) throw new Error('No policy snapshot');
       setSnapshot(value);
       setAutomatic(value.policy.contextWindow == null);
-      setCapacityText(String(value.policy.contextWindow ?? value.modelLimit ?? 128_000));
+      setCapacityText(String(value.policy.contextWindow ?? value.modelLimit ?? ''));
+      setManualEffort(value.policy.manualReasoningEffort ?? '');
       setCompactPercent(value.policy.autoCompactPercent);
       setContextTier(value.policy.contextTier ?? 'default');
     }).catch(() => {
@@ -59,11 +63,13 @@ export function ContextPolicyPopover({ config, usedTokens = 0, isStreaming, isCo
       if (ticket === generation.current) setLoading(false);
     });
     return () => { generation.current += 1; };
-  }, [open, identity, config.id, config.model, t]);
+  }, [open, identity, config.id, config.model, policyApi, t]);
 
   const capacity = automatic ? snapshot?.modelLimit ?? null : Number(capacityText);
-  const percent = compactPercent ?? snapshot?.defaultCompactPercent ?? 90;
-  const invalid = !automatic && (!Number.isInteger(capacity) || !capacity || capacity < 8192 || capacity > (snapshot?.modelLimit ?? 16_777_216));
+  const defaultPercent = snapshot?.defaultCompactPercent ?? 90;
+  const maxPercent = snapshot?.maxCompactPercent ?? 95;
+  const percent = Math.min(compactPercent ?? defaultPercent, maxPercent);
+  const invalid = !automatic && (!Number.isInteger(capacity) || !capacity || capacity < 1024 || capacity > (snapshot?.modelLimit ?? 16_777_216));
   const reserveTarget = snapshot?.responseReserveTarget ?? snapshot?.responseReserve ?? 16_384;
   const automaticReserve = snapshot?.responseReserveIsAutomatic ?? config.maxTokens == null;
   const responseReserve = capacity ? Math.min(reserveTarget, automaticReserve ? Math.max(1, Math.floor(capacity / 2)) : capacity) : 0;
@@ -74,7 +80,8 @@ export function ContextPolicyPopover({ config, usedTokens = 0, isStreaming, isCo
   const tiers = snapshot?.contextTiers ?? [];
   const policy: api.ModelContextPolicy = managed
     ? { contextWindow: null, autoCompactPercent: null, contextTier }
-    : { contextWindow: automatic ? null : Number(capacityText), autoCompactPercent: compactPercent };
+    : { contextWindow: automatic ? null : Number(capacityText), autoCompactPercent: compactPercent,
+        ...(manualEffort.trim() && { manualReasoningEffort: manualEffort.trim() }) };
   const dirty = snapshot && (managed ? contextTier !== (snapshot.policy.contextTier ?? 'default') : JSON.stringify(policy) !== JSON.stringify(snapshot.policy));
   const canSave = Boolean(snapshot && (managed ? tiers.some(tier => tier.id === contextTier) : !invalid) && !saving && !loading);
   const progress = capacity ? Math.min(100, Math.max(0, usedTokens / capacity * 100)) : 0;
@@ -88,7 +95,7 @@ export function ContextPolicyPopover({ config, usedTokens = 0, isStreaming, isCo
     setSaving(true);
     setError('');
     try {
-      const next = await api.saveModelContextPolicy(config.id, config.model, policy);
+      const next = await policyApi.saveModelContextPolicy(config.id, config.model, policy);
       if (identityRef.current !== owner) return false;
       setSnapshot(next);
       setSaved(true);
@@ -160,16 +167,31 @@ export function ContextPolicyPopover({ config, usedTokens = 0, isStreaming, isCo
                 <button type="button" aria-pressed={!automatic} className={optionClass(!automatic)} onClick={() => { setAutomatic(false); touch(); }}>{t('chat.contextPolicyCustom')}</button>
               </div>
               {!automatic && <div className="space-y-3" data-testid="context-policy-custom">
-                <div className="flex flex-wrap gap-1.5">{[64_000, 128_000, 256_000, 512_000].filter(value => !snapshot.modelLimit || value <= snapshot.modelLimit).map(value => <button key={value} type="button" className={`rounded-md px-2 py-1 text-[11px] ${Number(capacityText) === value ? 'bg-accent/12 text-accent' : 'bg-surface-2 text-text-secondary hover:bg-surface-3'}`} onClick={() => { setCapacityText(String(value)); touch(); }}>{numberLabel(value)}</button>)}{snapshot.modelLimit && <button type="button" className="rounded-md bg-surface-2 px-2 py-1 text-[11px] text-text-secondary" onClick={() => { setCapacityText(String(snapshot.modelLimit)); touch(); }}>{t('chat.contextPolicyMaximum')}</button>}</div>
-                <label className="flex items-center gap-2 rounded-lg border border-border bg-surface-1 px-3 py-2 focus-within:border-accent/60"><input data-testid="context-policy-capacity" aria-label={t('chat.contextPolicyCapacity')} type="number" min={8192} max={snapshot.modelLimit ?? 16_777_216} step={1} value={capacityText} onChange={event => { setCapacityText(event.target.value); touch(); }} className="min-w-0 flex-1 bg-transparent text-sm tabular-nums outline-none" /><span className="text-xs text-text-tertiary">tokens</span></label>
+                <div className="flex flex-wrap gap-1.5">{(usesDiscoveredReasoning(config.provider) ? [4_096, 8_192, 32_768, 64_000] : [64_000, 128_000, 256_000, 512_000]).filter(value => !snapshot.modelLimit || value <= snapshot.modelLimit).map(value => <button key={value} type="button" className={`rounded-md px-2 py-1 text-[11px] ${Number(capacityText) === value ? 'bg-accent/12 text-accent' : 'bg-surface-2 text-text-secondary hover:bg-surface-3'}`} onClick={() => { setCapacityText(String(value)); touch(); }}>{numberLabel(value)}</button>)}{snapshot.modelLimit && <button type="button" className="rounded-md bg-surface-2 px-2 py-1 text-[11px] text-text-secondary" onClick={() => { setCapacityText(String(snapshot.modelLimit)); touch(); }}>{t('chat.contextPolicyMaximum')}</button>}</div>
+                <label className="flex items-center gap-2 rounded-lg border border-border bg-surface-1 px-3 py-2 focus-within:border-accent/60"><input data-testid="context-policy-capacity" aria-label={t('chat.contextPolicyCapacity')} type="number" min={1024} max={snapshot.modelLimit ?? 16_777_216} step={1} value={capacityText} onChange={event => { setCapacityText(event.target.value); touch(); }} className="min-w-0 flex-1 bg-transparent text-sm tabular-nums outline-none" /><span className="text-xs text-text-tertiary">tokens</span></label>
                 {invalid && <p role="alert" className="text-xs text-danger">{t('chat.contextPolicyInvalidCapacity', { limit: snapshot.modelLimit ? numberLabel(snapshot.modelLimit) : '16M' })}</p>}
               </div>}
             </section>
 
+            {usesDiscoveredReasoning(config.provider) && <section className="space-y-1.5 border-t border-border/60 pt-4">
+              <label className="flex flex-col gap-2 text-xs font-semibold">
+                {t('chat.manualReasoningEffort')}
+                <input data-testid="context-policy-effort" value={manualEffort} maxLength={512}
+                  placeholder={t('settings.isDefault')} onChange={event => { setManualEffort(event.target.value); touch(); }}
+                  className="rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm font-normal" />
+              </label>
+              <p className="text-xs leading-5 text-text-secondary">{t('chat.manualReasoningEffortHelp')}</p>
+            </section>}
             <section className="space-y-3 border-t border-border/60 pt-4">
               <div className="flex items-center justify-between gap-2"><h3 className="text-xs font-semibold">{t(historyFork ? 'chat.contextPolicyForkTiming' : 'chat.contextPolicyTiming')}</h3><span className="text-base font-semibold tabular-nums text-accent">{percent}<span className="ml-0.5 text-xs">%</span></span></div>
-              <div className="grid grid-cols-3 gap-2">{([{ value: 65, label: 'chat.contextPolicyEarlier' }, { value: null, label: 'chat.contextPolicyBalanced' }, { value: 95, label: 'chat.contextPolicyLater' }] as const).map(item => <button type="button" key={item.label} aria-pressed={compactPercent === item.value} className={optionClass(compactPercent === item.value)} onClick={() => { setCompactPercent(item.value); touch(); }}>{t(item.label)}</button>)}</div>
-              <input data-testid="context-policy-threshold" aria-label={t(historyFork ? 'chat.contextPolicyForkTiming' : 'chat.contextPolicyTiming')} type="range" min={60} max={95} step={1} value={percent} onChange={event => { setCompactPercent(Number(event.target.value)); touch(); }} className="block h-5 w-full cursor-pointer accent-accent" />
+              <div className="flex gap-2">
+                {([{ value: 65, label: 'chat.contextPolicyEarlier' }, { value: null, label: 'chat.contextPolicyBalanced' }, { value: 95, label: 'chat.contextPolicyLater' }] as const)
+                  .filter(item => (item.value ?? defaultPercent) <= maxPercent)
+                  .map(item => <button type="button" key={item.label} aria-pressed={compactPercent === item.value}
+                    className={`flex-1 ${optionClass(compactPercent === item.value)}`}
+                    onClick={() => { setCompactPercent(item.value); touch(); }}>{t(item.label, { percent: defaultPercent })}</button>)}
+              </div>
+              <input data-testid="context-policy-threshold" aria-label={t(historyFork ? 'chat.contextPolicyForkTiming' : 'chat.contextPolicyTiming')} type="range" min={60} max={maxPercent} step={1} value={percent} onChange={event => { setCompactPercent(Number(event.target.value)); touch(); }} className="block h-5 w-full cursor-pointer accent-accent" />
               <div className="flex justify-between text-[10px] text-text-tertiary"><span>{t('chat.contextPolicyMoreRoom')}</span><span>{t('chat.contextPolicyMoreHistory')}</span></div>
               <p className="text-xs leading-5 text-text-secondary">{capacity && !invalid ? t(historyFork ? 'chat.contextPolicyForkTriggerAt' : 'chat.contextPolicyTriggerAt', { tokens: numberLabel(trigger) }) : t('chat.contextPolicyUnknownTrigger')}</p>
               <details className="group text-[11px] text-text-tertiary"><summary className="flex cursor-pointer list-none items-center gap-1"><ChevronDown className="h-3 w-3 transition-transform group-open:rotate-180" />{t('chat.contextPolicyHowCalculated')}</summary><p className="mt-2 leading-5">{t(historyFork ? 'chat.contextPolicyForkCalculation' : 'chat.contextPolicyCalculation', { input: numberLabel(promptBudget), reply: numberLabel(responseReserve), safety: numberLabel(safetyReserve) })}</p></details>
@@ -180,7 +202,7 @@ export function ContextPolicyPopover({ config, usedTokens = 0, isStreaming, isCo
             {error && <p role="alert" className="text-xs text-danger">{error}</p>}
             {saved && <p role="status" className="flex items-center gap-1.5 text-xs text-accent"><Check className="h-3.5 w-3.5" />{t('chat.contextPolicySaved')}</p>}
             <div className="flex items-center justify-between gap-2">
-              <button type="button" aria-label={t('chat.contextPolicyReset')} title={t('chat.contextPolicyReset')} onClick={() => { setAutomatic(true); setCompactPercent(null); touch(); }} className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-text-tertiary hover:bg-surface-2 hover:text-text-primary"><RotateCcw className="h-4 w-4" /></button>
+              <button type="button" aria-label={t('chat.contextPolicyReset')} title={t('chat.contextPolicyReset')} onClick={() => { setAutomatic(true); setCompactPercent(null); setManualEffort(''); touch(); }} className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-text-tertiary hover:bg-surface-2 hover:text-text-primary"><RotateCcw className="h-4 w-4" /></button>
               {onCompact && <button type="button" data-testid="context-policy-compact-now" disabled={!canSave || (!historyFork && isStreaming) || isCompacting} onClick={async () => { if (dirty && !await save()) return; onCompact(); }} className="mr-auto inline-flex min-h-9 min-w-0 items-center justify-center gap-1.5 rounded-lg border border-border/70 px-2 py-1 text-xs text-text-secondary hover:bg-surface-2 disabled:opacity-40"><ArchiveRestore className="h-3.5 w-3.5 shrink-0" /><span>{isCompacting ? t(historyFork ? 'chat.forking' : 'chat.compacting') : dirty ? t(historyFork ? 'chat.contextPolicySaveFork' : 'chat.contextPolicySaveCompact') : t(historyFork ? 'chat.forkNow' : 'chat.compactNow')}</span></button>}
               <button type="button" data-testid="context-policy-save" disabled={!canSave || !dirty} onClick={() => void save()} className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-accent px-4 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40">{saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{t('chat.contextPolicyApply')}</button>
             </div>

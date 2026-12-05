@@ -348,8 +348,14 @@ impl NativeLiveConfig {
             )
     }
     pub(super) fn safe_error(&self, message: &str) -> String {
-        message
-            .replace(self.api_key.trim(), "[redacted]")
+        let key = self.api_key.trim();
+        let message = if key.is_empty() {
+            message.to_owned()
+        } else {
+            let encoded: String = url::form_urlencoded::byte_serialize(key.as_bytes()).collect();
+            message.replace(&encoded, "[REDACTED]")
+        };
+        crate::sensitive_data::sanitize_diagnostic(&message, Some(key))
             .chars()
             .take(500)
             .collect()
@@ -769,7 +775,7 @@ impl Decoder {
                         events.push(NativeEvent::ToolCall {
                             id: call["id"].as_str().unwrap_or_default().into(),
                             name: call["name"].as_str().unwrap_or_default().into(),
-                            args: call["args"].clone(),
+                            args: call.get("args").cloned().unwrap_or_else(|| json!({})),
                         });
                     }
                 }

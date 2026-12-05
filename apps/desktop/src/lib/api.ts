@@ -2052,6 +2052,7 @@ export interface ModelContextWindowResolution {
 }
 
 export interface ModelContextPolicy {
+  manualReasoningEffort?: string;
   contextWindow: number | null;
   autoCompactPercent: number | null;
   contextTier?: 'default' | 'long_context';
@@ -2068,6 +2069,7 @@ export interface ModelContextPolicySnapshot {
   responseReserveIsAutomatic: boolean;
   responseReserve: number;
   defaultCompactPercent: number;
+  maxCompactPercent?: number;
   safetyReserve: number;
   promptBudget: number | null;
   triggerTokens: number | null;
@@ -2246,6 +2248,12 @@ export const restoreCheckpoint = (checkpointId: string) =>
 
 export const branchCheckpoint = (checkpointId: string) =>
   invoke<CheckpointBranch>('branch_checkpoint_cmd', { checkpointId });
+
+export interface ToolStep { conversationId: string; turnId: string; callId: string }
+export interface RewindPreview { revision: string; recordedTrace: boolean; untrackedCommands: boolean; tools: string[]; files: string[]; issues: string[] }
+export const previewToolStep = (step: ToolStep) => invoke<RewindPreview>('preview_tool_step_cmd', { step });
+export const rewindToolStep = (step: ToolStep, revision: string, branchId: string, restoreFiles: boolean) =>
+  invoke<Conversation>('rewind_tool_step_cmd', { step, revision, branchId, restoreFiles });
 
 export const deleteCheckpoint = (checkpointId: string) =>
   invoke<void>('delete_checkpoint_cmd', { checkpointId });

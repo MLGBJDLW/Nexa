@@ -185,10 +185,13 @@ mod tests {
         let db = fixture();
         {
             let conn = db.conn();
-            conn.execute_batch("ALTER TABLE turn_file_change_events DROP COLUMN absolute_path;
+            conn.execute_batch("DROP INDEX idx_file_events_path_before;
+                ALTER TABLE turn_file_change_events DROP COLUMN before_mode;
+                ALTER TABLE file_checkpoints DROP COLUMN before_mode;
+                ALTER TABLE turn_file_change_events DROP COLUMN absolute_path;
                 ALTER TABLE turn_file_change_events DROP COLUMN before_hash;
                 ALTER TABLE turn_file_change_events DROP COLUMN after_hash;
-                DELETE FROM _migrations WHERE name='v149_file_change_progress';
+                DELETE FROM _migrations WHERE name IN ('v149_file_change_progress','v182_rewind_permissions');
                 INSERT INTO turn_file_change_events(conversation_id,turn_id,mutation_id) VALUES('chat','turn','legacy');").unwrap();
             crate::migrations::run_migrations(&conn).unwrap();
             crate::migrations::run_migrations(&conn).unwrap();

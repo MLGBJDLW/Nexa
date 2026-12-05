@@ -87,10 +87,11 @@ export function Step3Provider({
   const [selectedModelId, setSelectedModelId] = useState('');
   const [discovering, setDiscovering] = useState(false);
   const [discoveredModels, setDiscoveredModels] = useState<ProviderPreset['models']>([]);
-  const models = selectedPreset?.id === 'strata' ? discoveredModels : selectedPreset?.models;
+  const discoverLocal = selectedPreset?.id === 'strata' || selectedPreset?.id === 'ollama';
+  const models = discoverLocal ? discoveredModels : selectedPreset?.models;
 
-  const refreshStrataModels = async () => {
-    if (selectedPreset?.id !== 'strata') return;
+  const refreshLocalModels = async () => {
+    if (!discoverLocal || !selectedPreset) return;
     setDiscovering(true);
     setDiscoveredModels([]);
     setSelectedModelId('');
@@ -202,11 +203,21 @@ export function Step3Provider({
 
       {selectedPreset && (
         <div className="mb-4 w-full space-y-2 text-left text-sm font-medium text-text-primary">
+          {discoverLocal && <label className="block space-y-1">
+            <span>{t('settings.baseUrl')}</span>
+            <Input value={selectedPreset.baseUrl} disabled={testing || discovering}
+              onChange={event => {
+                onPresetChange({ ...selectedPreset, baseUrl: event.target.value });
+                setSelectedModelId('');
+                setDiscoveredModels([]);
+                onTestResult(null, false);
+              }} />
+          </label>}
           <div className="flex items-center justify-between">
             <span>{t('settings.defaultModel')}</span>
-            {selectedPreset.id === 'strata' && (
-              <Button variant="secondary" size="sm" onClick={refreshStrataModels}
-                disabled={testing || discovering} loading={discovering}>
+            {discoverLocal && (
+              <Button variant="secondary" size="sm" onClick={refreshLocalModels}
+                disabled={testing || discovering || !selectedPreset.baseUrl.trim()} loading={discovering}>
                 {t('settings.refreshModelCatalog')}
               </Button>
             )}
@@ -223,7 +234,7 @@ export function Step3Provider({
         </div>
       )}
 
-      {selectedPreset && (needsKey || selectedPreset.id === 'strata') && (
+      {selectedPreset && (needsKey || discoverLocal) && (
         <div className="w-full space-y-3 mb-4">
           <div className="relative">
             <Input
@@ -233,7 +244,7 @@ export function Step3Provider({
               value={apiKey}
               onChange={e => {
                 onApiKeyChange(e.target.value);
-                if (selectedPreset.id === 'strata') {
+                if (discoverLocal) {
                   setDiscoveredModels([]);
                   setSelectedModelId('');
                 }

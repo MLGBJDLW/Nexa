@@ -882,6 +882,7 @@ export interface ContextUsageBreakdown {
   measurement?: 'provider' | 'provider_plus_estimate' | 'estimated';
   budget?: {
     capacityTokens: number;
+    authority?: 'user_override' | 'catalog' | 'model_profile' | 'provider_managed';
     inputBudget: number;
     responseReserve: number;
     safetyReserve: number;

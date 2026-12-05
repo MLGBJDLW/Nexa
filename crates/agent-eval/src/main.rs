@@ -36,7 +36,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if mode == EvalMode::Live && api_key.is_none() && !config.provider.is_local_runtime() {
         return Err("Set NEXA_EVAL_API_KEY for the explicitly configured live route".into());
     }
-    let report = run_suite(mode, &config, api_key.as_deref(), filter.as_deref()).await?;
+    // Poll the agent and its HTTP transport on a runtime worker. Debug builds
+    // on Windows can exhaust the executable's 1 MiB main-thread stack.
+    let report = tokio::spawn(async move {
+        run_suite(mode, &config, api_key.as_deref(), filter.as_deref()).await
+    })
+    .await??;
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent)?;
     }

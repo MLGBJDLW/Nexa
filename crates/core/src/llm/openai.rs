@@ -298,6 +298,10 @@ struct OaiResponse {
     model: Option<String>,
     #[serde(default)]
     openrouter_metadata: Option<serde_json::Value>,
+    #[serde(default)]
+    strata_rejected_tool_calls: serde_json::Value,
+    #[serde(default)]
+    strata_unread_tool_markup: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -977,7 +981,7 @@ fn convert_message(
     oai
 }
 
-fn convert_tools(tools: &[ToolDefinition], moonshot_schema: bool) -> Vec<OaiTool> {
+fn convert_tools(tools: &[ToolDefinition], dialect: ToolSchemaDialect) -> Vec<OaiTool> {
     tools
         .iter()
         .map(|t| OaiTool {
@@ -985,10 +989,14 @@ fn convert_tools(tools: &[ToolDefinition], moonshot_schema: bool) -> Vec<OaiTool
             function: OaiToolFunction {
                 name: t.name.clone(),
                 description: t.description.clone(),
-                parameters: if moonshot_schema {
-                    super::moonshot_schema::project_tool_parameters(&t.parameters)
-                } else {
-                    t.parameters.clone()
+                parameters: match dialect {
+                    ToolSchemaDialect::Moonshot => {
+                        super::moonshot_schema::project_tool_parameters(&t.parameters)
+                    }
+                    ToolSchemaDialect::ObjectRoot => {
+                        super::tool_schema::object_parameters(&t.parameters)
+                    }
+                    ToolSchemaDialect::JsonSchema => t.parameters.clone(),
                 },
             },
             cache_control: None,
@@ -1334,7 +1342,7 @@ fn build_request_body_with_config(
         tools: request
             .tools
             .as_ref()
-            .map(|t| convert_tools(t, contract.tool_schema == ToolSchemaDialect::Moonshot)),
+            .map(|t| convert_tools(t, contract.tool_schema)),
         tool_stream: ((native_glm_contract || ling31_contract)
             && stream
             && request
@@ -3139,6 +3147,7 @@ fn project_responses_stream_event(
 pub struct OpenAiProvider {
     transport: Arc<HttpTransport>,
     config: ProviderConfig,
+    local_api_base: Option<String>,
     created_at: std::time::Instant,
     copilot_model: Option<Arc<super::copilot::Model>>,
 }
@@ -3161,9 +3170,22 @@ impl OpenAiProvider {
         }
         let transport = shared_http_transport(&config)?;
 
+        // Native servers also accept a bare origin in connection settings.
+        // Keep the configured endpoint as the identity for model preferences.
+        let local_api_base = config.base_url.as_deref().and_then(|base| {
+            let url = reqwest::Url::parse(base).ok()?;
+            (matches!(
+                config.provider_type,
+                ProviderType::Strata | ProviderType::LmStudio
+            ) && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none())
+            .then(|| format!("{}/v1", base.trim_end_matches('/')))
+        });
         Ok(Self {
             transport,
             config,
+            local_api_base,
             created_at: std::time::Instant::now(),
             copilot_model: None,
         })
@@ -3186,7 +3208,7 @@ impl OpenAiProvider {
         request: Option<&CompletionRequest>,
     ) -> Result<reqwest::RequestBuilder, CoreError> {
         let builder = match self.config.api_key.as_deref() {
-            key if self.config.provider_type == ProviderType::Strata
+            key if (self.config.provider_type.is_local_runtime() || self.uses_custom_efforts())
                 && key.is_none_or(|key| key.trim().is_empty()) =>
             {
                 builder
@@ -3219,6 +3241,17 @@ impl OpenAiProvider {
         stream: bool,
     ) -> Result<OaiRequest, CoreError> {
         let mut body = build_request_body_with_config(request, stream, Some(&self.config));
+        if let Some(tools) = &mut body.tools {
+            if self.config.provider_type == ProviderType::Custom
+                && self.uses_custom_efforts()
+                && self.has_discovered_local_runtime(&request.model).await
+            {
+                for tool in tools {
+                    tool.function.parameters =
+                        super::tool_schema::object_parameters(&tool.function.parameters);
+                }
+            }
+        }
         if self.catalog_preset_id() == Some("vercel-ai-gateway") {
             body.reasoning = self
                 .vercel_reasoning(request, body.reasoning.take())
@@ -3226,6 +3259,20 @@ impl OpenAiProvider {
             return Ok(body);
         }
         if let Some(effort) = &request.reasoning_effort {
+            if matches!(effort, ReasoningEffort::Manual { .. }) {
+                if let Some(value) = effort.manual_value(&self.config, &request.model) {
+                    if self.uses_custom_efforts()
+                        || self.config.provider_type == ProviderType::Strata
+                    {
+                        body.reasoning_effort = Some(
+                            self.manual_effort(&request.model, value)
+                                .await
+                                .ok_or_else(|| effort.unavailable(&request.model))?,
+                        );
+                    }
+                }
+                return Ok(body);
+            }
             let gateway_off = effort == &ReasoningEffort::None
                 && self.config.provider_type == ProviderType::OpenRouter
                 && super::provider_boundary::is_openrouter_public_endpoint(
@@ -3259,9 +3306,9 @@ impl OpenAiProvider {
     }
 
     fn base_url(&self) -> &str {
-        self.config
-            .base_url
+        self.local_api_base
             .as_deref()
+            .or(self.config.base_url.as_deref())
             .unwrap_or_else(|| super::transport::default_endpoint(self.config.provider_type))
             .trim_end_matches('/')
     }
@@ -3704,7 +3751,7 @@ impl LlmProvider for OpenAiProvider {
         &self,
         verified_model: Option<&str>,
     ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
-        if self.config.provider_type == ProviderType::Strata
+        if self.config.provider_type.is_local_runtime()
             || self.uses_native_openai_catalog()
             || self.uses_live_capability_catalog()
             || self.uses_gateway_picker_catalog()
@@ -3901,6 +3948,13 @@ impl LlmProvider for OpenAiProvider {
             .finish_reason
             .as_deref()
             .map(parse_finish_reason)
+            .map(|reason| {
+                super::streaming::strata_tool_finish_reason(
+                    reason,
+                    &oai.strata_rejected_tool_calls,
+                    &oai.strata_unread_tool_markup,
+                )
+            })
             .unwrap_or(FinishReason::ProtocolIncomplete);
 
         let usage = oai
@@ -6254,6 +6308,77 @@ mod tests {
             routing_session_id: None,
             parallel_tool_calls: true,
         }
+    }
+
+    #[tokio::test]
+    async fn strata_tool_rejection_markers_reach_recovery_in_both_chat_modes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for (reason, marker) in [
+                (
+                    "stop",
+                    serde_json::json!({"strata_rejected_tool_calls":[{"name":"list_directry","reason":"undeclared","closest_declared":"list_dir"}]}),
+                ),
+                (
+                    "length",
+                    serde_json::json!({"strata_unread_tool_markup":{"reason":"cut_off","chars":0}}),
+                ),
+                ("stop", serde_json::json!({"strata_rejected_tool_calls":[]})),
+                (
+                    "content_filter",
+                    serde_json::json!({"strata_unread_tool_markup":{"reason":"cut_off","chars":0}}),
+                ),
+            ] {
+                for streaming in [false, true] {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = read_json_request(&mut socket).await.unwrap();
+                    assert_eq!(request["stream"].as_bool().unwrap_or(false), streaming);
+                    let mut frame = marker.clone();
+                    let mut choice = serde_json::json!({"finish_reason":reason});
+                    choice[if streaming { "delta" } else { "message" }] =
+                        serde_json::json!({"role":"assistant","content":"draft"});
+                    frame["choices"] = serde_json::json!([choice]);
+                    let (media, body) = if streaming {
+                        (
+                            "text/event-stream",
+                            format!("data: {frame}\n\ndata: [DONE]\n\n"),
+                        )
+                    } else {
+                        ("application/json", frame.to_string())
+                    };
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {media}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            }
+        });
+        let provider = OpenAiProvider::new(endpoint_config(ProviderType::Strata, &url)).unwrap();
+        let mut request = endpoint_reasoning_request("fixture");
+        request.tools = Some(vec![ToolDefinition {
+            name: "list_dir".into(),
+            description: "List a directory".into(),
+            parameters: serde_json::json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
+        }]);
+        for expected in [
+            FinishReason::MalformedToolCall,
+            FinishReason::MalformedToolCall,
+            FinishReason::Stop,
+            FinishReason::ContentFilter,
+        ] {
+            let response = provider.complete(&request).await.unwrap();
+            assert_eq!(response.finish_reason, expected);
+            assert!(response.tool_calls.unwrap_or_default().is_empty());
+            let mut stream = provider.stream_events(&request).await.unwrap();
+            let mut finish = None;
+            while let Some(event) = stream.next().await {
+                let ProviderStreamEvent::Chunk { chunk } = event else {
+                    panic!("unexpected event {event:?}")
+                };
+                assert!(chunk.tool_call_delta.is_none());
+                finish = chunk.finish_reason.or(finish);
+            }
+            assert_eq!(finish.as_ref(), Some(&expected));
+        }
+        server.await.unwrap();
     }
 
     #[tokio::test]

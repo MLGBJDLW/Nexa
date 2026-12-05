@@ -25,7 +25,7 @@ export function reasoningEffortLabel(t: (key: TranslationKey) => string, effort:
 }
 
 export function usesDiscoveredReasoning(provider?: string) {
-  return provider === 'strata' || provider === 'ollama' || provider === 'custom';
+  return provider === 'strata' || provider === 'ollama' || provider === 'lm_studio' || provider === 'custom';
 }
 
 export function defaultReasoningEffort(

@@ -444,6 +444,10 @@ impl LocalRuntime {
             .map_err(err);
         }
         let web = app_config.web_search;
+        let context_policy = self
+            .db
+            .load_model_context_policy(&saved.provider, saved.base_url.as_deref(), &settings.model)
+            .map_err(err)?;
         let conversation_prompt = self
             .db
             .get_effective_conversation_system_prompt(&conversation)
@@ -559,7 +563,10 @@ impl LocalRuntime {
             saved.base_url.as_deref(),
             &saved.model,
         );
-        let context_window = saved.context_window.and_then(|value| value.try_into().ok());
+        let context_window = match &context_policy {
+            Some(policy) => policy.context_window,
+            None => saved.context_window.and_then(|value| value.try_into().ok()),
+        };
         let mut config = AgentConfig {
             system_prompt: nexa_core::agent::build_system_prompt(Some(&conversation_prompt), &[]),
             native_search_plan:
@@ -576,6 +583,9 @@ impl LocalRuntime {
             temperature: saved.temperature.map(|value| value as f32),
             context_window,
             context_window_resolution: Some(contract.context_window(context_window)),
+            auto_compact_percent: context_policy
+                .as_ref()
+                .and_then(|policy| policy.auto_compact_percent),
             catalog_limits_authoritative: Some(contract.catalog_authoritative),
             resolved_catalog_limits: contract.catalog_limits(),
             reasoning_enabled: saved.reasoning_enabled,
@@ -583,13 +593,23 @@ impl LocalRuntime {
                 .thinking_budget
                 .and_then(|value| value.try_into().ok()),
             service_tier: saved.service_tier,
-            reasoning_effort: saved.reasoning_effort.as_deref().and_then(|value| {
-                nexa_core::llm::ReasoningEffort::from_provider_wire(
-                    provider_type,
-                    saved.base_url.as_deref(),
-                    value,
-                )
-            }),
+            reasoning_effort: saved
+                .reasoning_effort
+                .as_deref()
+                .and_then(|value| {
+                    nexa_core::llm::ReasoningEffort::from_provider_wire(
+                        provider_type,
+                        saved.base_url.as_deref(),
+                        value,
+                    )
+                })
+                .or_else(|| {
+                    context_policy.as_ref()?.reasoning_fallback(
+                        provider_type,
+                        saved.base_url.as_deref(),
+                        &settings.model,
+                    )
+                }),
             require_tool_confirmation: true,
             tool_approval_mode: options.tool_approval_mode,
             execution_mode: options.execution_mode,

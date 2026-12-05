@@ -33,7 +33,6 @@ import { useStreamSelector } from '../lib/useStreamSelector';
 import { streamStore, type StreamState, type TraceEvent } from '../lib/streamStore';
 import { ChatMessages } from '../features/chat';
 import { BrowserDock, type BrowserAgentArtifact, type BrowserDockStatus } from '../features/browser';
-import { SubagentDock } from '../components/chat/SubagentDock';
 import type { SubtaskRunArtifact } from '../lib/taskArtifacts';
 import { useApprovalQueue } from '../lib/useApprovalQueue';
 import { useTranslation } from '../i18n';
@@ -1012,7 +1011,7 @@ export function ChatPage() {
   const [fleetHost, setFleetHost] = useState<HTMLDivElement | null>(null);
   const [workspacePane, setWorkspacePane] = useState<{ owner: string | null; view: 'orchestration' | 'worktree' } | null>(null);
   const [fleetConversation, setFleetConversation] = useState<string | null>(null);
-  const [subagentView, setSubagentView] = useState<{ conversationId: string; task: SubtaskRunArtifact } | null>(null);
+  const [subagentView, setSubagentView] = useState<{ conversationId: string; task: SubtaskRunArtifact; fromFleet: boolean } | null>(null);
   const subagentDrafts = useRef(new Map<string, string>());
   const [subagentStatuses, setSubagentStatuses] = useState<{ conversationId: string; statuses: Record<string, string> }>({ conversationId: '', statuses: {} });
   const handleSubagentStatus = useCallback((id: string, status: string) => {
@@ -1023,7 +1022,7 @@ export function ChatPage() {
   }, [chat.activeId]);
   const [browserStatus, setBrowserStatus] = useState<BrowserDockStatus>({ tabCount: 0, state: 'empty' });
   const [advancedControlsOpened, setAdvancedControlsOpened] = useState(false);
-  useEffect(() => { setWorkspacePane(null); }, [chat.activeId, initialProjectId]);
+  useEffect(() => { setWorkspacePane(null); setSubagentView(null); setFleetConversation(null); }, [chat.activeId, initialProjectId]);
   const openWorkspacePane = useCallback((view: 'orchestration' | 'worktree' | null) => {
     setFleetConversation(null); setSubagentView(null); setBrowserOpen(false);
     setWorkspacePane(view ? { owner: chat.activeId, view } : null);
@@ -1894,6 +1893,7 @@ export function ChatPage() {
         data-testid="chat-workspace-surface"
         data-theme-surface="content"
       >
+        <div ref={setFleetHost} data-testid="chat-capsule-host" className="pointer-events-none absolute inset-x-3 top-14 bottom-3 z-30 md:inset-x-4"/>
         {!chat.activeId && (
           <div className="absolute top-2 left-2 z-20">
             <button
@@ -2078,6 +2078,7 @@ export function ChatPage() {
               onRetry={isArchivedConversation || !chat.activeId ? undefined : chat.retry}
               onDismissError={chat.clearError}
               onDeleteMessage={isArchivedConversation ? undefined : chat.deleteMessage}
+              onRewindBranch={isArchivedConversation ? undefined : handleCheckpointBranch}
               onEditAndResend={isArchivedConversation ? undefined : chat.editAndResend}
               onApprovePlan={isArchivedConversation ? undefined : handleApprovePlan}
               onQuestionSubmit={isArchivedConversation ? undefined : handleQuestionSubmit}
@@ -2106,7 +2107,12 @@ export function ChatPage() {
               taskRun={chat.taskRun}
               taskEvents={chat.taskEvents}
               goal={activeGoalContext}
-              onOpenSubagent={task => { if (chat.activeId) { setWorkspacePane(null); setFleetConversation(null); setBrowserOpen(false); setSubagentView({ conversationId: chat.activeId, task }); } }}
+              onOpenSubagent={task => { if (chat.activeId) { setWorkspacePane(null); setFleetConversation(null); setBrowserOpen(false);
+                setSubagentView({ conversationId: chat.activeId, task, fromFleet: fleetConversation === chat.activeId || (subagentView?.conversationId === chat.activeId && subagentView.fromFleet) }); } }}
+              workerWorkspace={chat.activeId && subagentView?.conversationId === chat.activeId ? {
+                task: subagentView.task, onStatus: handleSubagentStatus, drafts: subagentDrafts.current,
+                onClose: () => { setSubagentView(null); if (subagentView.fromFleet) setFleetConversation(chat.activeId); }
+              } : undefined}
               subagentStatuses={subagentStatuses.conversationId === chat.activeId ? Object.fromEntries(Object.entries(subagentStatuses.statuses).filter(([id, status]) =>
                 !['running', 'queued', 'cancelling'].includes(status) || (subagentView?.conversationId === chat.activeId && id === (subagentView.task.rowId || subagentView.task.lifecycleId || subagentView.task.id)))) : undefined}
             />
@@ -2294,7 +2300,6 @@ export function ChatPage() {
             )}
           </>
       </div>
-      <div ref={setFleetHost} className="contents" />
       {chat.activeId && (
         <BrowserDock
           open={browserOpen}
@@ -2304,10 +2309,6 @@ export function ChatPage() {
           onStatusChange={setBrowserStatus}
           onSendArtifactToAgent={isArchivedConversation ? undefined : handleBrowserArtifact}
         />
-      )}
-      {chat.activeId && subagentView?.conversationId === chat.activeId && (
-        <SubagentDock key={`${chat.activeId}:${subagentView.task.id}`} conversationId={chat.activeId} subtask={subagentView.task}
-          onClose={() => setSubagentView(null)} onStatus={handleSubagentStatus} drafts={subagentDrafts.current} />
       )}
     </div>
     </ImageEditProvider>

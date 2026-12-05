@@ -10,15 +10,25 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// It is not an external-model quality measurement and writes no baseline file.
 #[tokio::test]
 async fn live_mode_crosses_provider_wire_and_real_file_execution() {
+    verify_file_task(ProviderType::OpenAi).await;
+}
+
+#[tokio::test]
+async fn live_self_hosted_tools_use_the_served_context_window() {
+    verify_file_task(ProviderType::Strata).await;
+}
+
+async fn verify_file_task(provider: ProviderType) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
     let captured = requests.clone();
     let server = tokio::spawn(async move {
-        for index in 0..3 {
+        let mut index = 0;
+        while index < 3 {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut bytes = Vec::new();
-            let (header_end, content_length) = loop {
+            let (header_end, content_length, request_line) = loop {
                 let mut chunk = [0_u8; 4096];
                 let read = socket.read(&mut chunk).await.unwrap();
                 assert!(read > 0);
@@ -32,10 +42,25 @@ async fn live_mode_crosses_provider_wire_and_real_file_execution() {
                                 .filter(|(key, _)| key.eq_ignore_ascii_case("content-length"))
                                 .map(|(_, value)| value.trim().parse().unwrap())
                         })
-                        .unwrap();
-                    break (end + 4, length);
+                        .unwrap_or(0);
+                    break (end + 4, length, headers.lines().next().unwrap().to_owned());
                 }
             };
+            if request_line.starts_with("GET ") {
+                let body = match request_line.split_whitespace().nth(1) {
+                    Some("/v1/models") => json!({"data":[{"id":"wire-fixture","meta":{"n_ctx_train":131072}}]}),
+                    Some("/health") => json!({"status":"ok"}),
+                    Some("/props") => json!({
+                        "model_alias":"wire-fixture",
+                        "default_generation_settings":{"n_ctx":32768},
+                        "chat_template_caps":{"supports_reasoning_effort":true,"reasoning_effort_levels":["low","high","xhigh"]}
+                    }),
+                    other => panic!("unexpected metadata request {other:?}"),
+                }
+                .to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                continue;
+            }
             while bytes.len() < header_end + content_length {
                 let mut chunk = [0_u8; 4096];
                 let read = socket.read(&mut chunk).await.unwrap();
@@ -57,11 +82,12 @@ async fn live_mode_crosses_provider_wire_and_real_file_execution() {
             let chunk = json!({"id":format!("response-{index}"),"choices":[{"index":0,"delta":delta,"finish_reason":if index < 2 { "tool_calls" } else { "stop" }}],"usage":{"prompt_tokens":50,"completion_tokens":10,"total_tokens":60}});
             let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
             socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            index += 1;
         }
     });
     let config = EvalConfig {
         model: "wire-fixture".into(),
-        provider: ProviderType::OpenAi,
+        provider,
         base_url: Some(format!("http://{address}/v1")),
         timeout_seconds: 15,
         reasoning_enabled: Some(false),
@@ -96,7 +122,16 @@ async fn live_mode_crosses_provider_wire_and_real_file_execution() {
         report.cases[0].reported_usage_cost, None,
         "missing pricing is not zero cost"
     );
-    assert!(requests.lock().unwrap()[1]["messages"]
+    let requests = requests.lock().unwrap();
+    let schema = &requests[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["function"]["name"] == "edit_file")
+        .unwrap()["function"]["parameters"];
+    assert_eq!(schema.get("anyOf").is_none(), provider.is_local_runtime());
+    assert_eq!(schema["properties"]["old_str"]["type"], "string");
+    assert!(requests[1]["messages"]
         .as_array()
         .unwrap()
         .iter()

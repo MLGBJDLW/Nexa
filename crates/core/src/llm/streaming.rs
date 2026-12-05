@@ -200,6 +200,10 @@ struct SseChunk {
     choices: Option<Vec<SseChoice>>,
     usage: Option<SseUsage>,
     error: Option<serde_json::Value>,
+    #[serde(default)]
+    strata_rejected_tool_calls: serde_json::Value,
+    #[serde(default)]
+    strata_unread_tool_markup: serde_json::Value,
 }
 
 #[derive(serde::Deserialize)]
@@ -419,6 +423,37 @@ fn provider_observability_fragment(value: &serde_json::Value) -> Option<serde_js
 // ---------------------------------------------------------------------------
 // Mapping helpers
 // ---------------------------------------------------------------------------
+
+/// Strata can close with stop/length after its parser rejected a call. These
+/// namespaced markers are terminal metadata, including behind compatible
+/// proxies. Suggested tool names and raw markup never authorize dispatch.
+pub(super) fn strata_tool_finish_reason(
+    reason: FinishReason,
+    rejected: &serde_json::Value,
+    unread: &serde_json::Value,
+) -> FinishReason {
+    if !matches!(
+        reason,
+        FinishReason::Stop | FinishReason::ToolCalls | FinishReason::Length
+    ) {
+        return reason;
+    }
+    let has_rejected_call = rejected.as_array().is_some_and(|calls| {
+        calls.iter().any(|call| {
+            call["reason"] == "undeclared"
+                && call["name"].as_str().is_some_and(|name| !name.is_empty())
+        })
+    });
+    if has_rejected_call
+        || unread["reason"]
+            .as_str()
+            .is_some_and(|cause| !cause.is_empty())
+    {
+        FinishReason::MalformedToolCall
+    } else {
+        reason
+    }
+}
 
 fn parse_finish_reason(s: &str) -> Result<FinishReason, CoreError> {
     match s {
@@ -903,7 +938,14 @@ async fn process_sse_line_with_output(
             let finish_reason = choice
                 .and_then(|c| c.finish_reason.as_deref())
                 .map(parse_finish_reason)
-                .transpose()?;
+                .transpose()?
+                .map(|reason| {
+                    strata_tool_finish_reason(
+                        reason,
+                        &sse.strata_rejected_tool_calls,
+                        &sse.strata_unread_tool_markup,
+                    )
+                });
             *terminal_finish_seen |= finish_reason.is_some();
             let usage = sse.usage.map(|u| {
                 let prompt_details = u.prompt_tokens_details;
