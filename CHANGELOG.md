@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.22.11](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.10...nexa-monorepo-v0.22.11) (2026-12-05)
+
+
+### Highlights
+
+- The context meter now updates as reasoning, replies and tool arguments stream in, including when using a model over the network through Strata, Ollama or LM Studio. Hover over the meter to see the token count between percentage changes. Nexa adjusts its estimate when the model server reports usage.
+
+### Bug Fixes
+
+* **chat:** update context usage during streamed generation ([#651](https://github.com/MLGBJDLW/Nexa/issues/651)) ([6f47961](https://github.com/MLGBJDLW/Nexa/commit/6f47961592558fe5cdc83e00ac0e93bb009460b1))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 6f47961592558fe5cdc83e00ac0e93bb009460b1 -->
+
+### What's Changed
+* fix(chat): update context usage during streamed generation by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/651
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.10...nexa-monorepo-v0.22.11
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.10](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.9...nexa-monorepo-v0.22.10) (2026-12-05)
 
 
