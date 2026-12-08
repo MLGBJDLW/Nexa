@@ -17,6 +17,17 @@
 * **live:** absorb jitter in duplex audio playback ([6e11861](https://github.com/MLGBJDLW/Nexa/commit/6e11861c273c12cc9cd8f56caab338a7353ddafa))
 * **speech:** read answer prose without citations or URLs ([b9faa60](https://github.com/MLGBJDLW/Nexa/commit/b9faa60a1e76f34f348f89814ba6bd9bd724ef29))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 05507d8a5a601bb18044ed3e88d96274b52434fd -->
+
+### What's Changed
+* fix(catalog): retire unavailable OpenRouter routes by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/648
+* feat(live): improve duplex calls, water scenes, and conversation memory by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/655
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.11...nexa-monorepo-v0.22.12
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.11](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.10...nexa-monorepo-v0.22.11) (2026-12-05)
 
 
