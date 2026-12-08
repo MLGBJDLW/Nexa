@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.11](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.10...nexa-mobile-v0.6.11) (2026-12-08)
+
+### Highlights
+
+- On a standalone phone, OpenRouter now omits Amazon Nova Premier v1 from new chat connections. Existing connections keep their saved model IDs.
+- The bundled catalog marks the free NVIDIA Nemotron 3 embedding route as retired and preserves its original model ID and 2,048 dimensions. Ling 3.0 Flash VL remains available through DeepInfra ahead of its scheduled December 15 retirement.
+
+The catalog changes and route evidence are recorded in [PR #657](https://github.com/MLGBJDLW/Nexa/pull/657).
+
 ## [0.6.10](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.9...nexa-mobile-v0.6.10) (2026-12-08)
 
 ### Highlights
