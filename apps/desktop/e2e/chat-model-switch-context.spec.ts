@@ -1322,6 +1322,8 @@ test.describe('reasoning slider motion', () => {
     await page.mouse.move(box.x + 19, box.y + box.height / 2);
     await page.mouse.down();
     await page.mouse.move(box.x + 19 + (box.width - 38) * 0.35, box.y + box.height / 2, { steps: 12 });
+    // Motion paints pointer updates on the next animation frame.
+    await page.clock.runFor(32);
     const dragged = (await page.locator('.nexa-intensity-thumb').boundingBox())!;
     expect((dragged.x + dragged.width / 2 - box.x - 19) / (box.width - 38)).toBeCloseTo(0.35, 2);
     await page.mouse.up();
