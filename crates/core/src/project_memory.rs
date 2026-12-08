@@ -123,7 +123,22 @@ impl Database {
         project_id: &str,
         input: &CreateProjectMemoryInput,
     ) -> Result<ProjectMemory, CoreError> {
-        let _ = self.get_project(project_id)?;
+        let id = Self::insert_project_memory(&self.conn(), project_id, input)?;
+        self.get_project_memory(&id)
+    }
+
+    pub(crate) fn insert_project_memory(
+        conn: &rusqlite::Connection,
+        project_id: &str,
+        input: &CreateProjectMemoryInput,
+    ) -> Result<String, CoreError> {
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
+            params![project_id],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(CoreError::NotFound(format!("Project {project_id}")));
+        }
         let content = clamp_text(&input.content, MAX_MEMORY_CONTENT_CHARS);
         if content.is_empty() {
             return Err(CoreError::InvalidInput(
@@ -131,14 +146,11 @@ impl Database {
             ));
         }
 
-        let existing_count: i64 = {
-            let conn = self.conn();
-            conn.query_row(
-                "SELECT COUNT(*) FROM project_memories WHERE project_id = ?1 AND archived = 0",
-                params![project_id],
-                |row| row.get(0),
-            )?
-        };
+        let existing_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM project_memories WHERE project_id = ?1 AND archived = 0",
+            params![project_id],
+            |row| row.get(0),
+        )?;
         if existing_count as usize >= MAX_PROJECT_MEMORIES {
             return Err(CoreError::InvalidInput(format!(
                 "Project memory limit reached ({MAX_PROJECT_MEMORIES})"
@@ -153,7 +165,6 @@ impl Database {
         let confidence = clamp_confidence(input.confidence);
         let expires_at = normalize_optional_datetime(input.expires_at.as_deref());
         let conflict_status = normalize_conflict_status(input.conflict_status.as_deref());
-        let conn = self.conn();
         conn.execute(
             "INSERT INTO project_memories
              (id, project_id, kind, title, content, source, pinned, confidence, expires_at, conflict_status)
@@ -171,8 +182,7 @@ impl Database {
                 conflict_status
             ],
         )?;
-        drop(conn);
-        self.get_project_memory(&id)
+        Ok(id)
     }
 
     pub fn get_project_memory(&self, id: &str) -> Result<ProjectMemory, CoreError> {
@@ -280,7 +290,13 @@ impl Database {
     }
 
     pub fn delete_project_memory(&self, id: &str) -> Result<(), CoreError> {
-        let conn = self.conn();
+        Self::delete_project_memory_on(&self.conn(), id)
+    }
+
+    pub(crate) fn delete_project_memory_on(
+        conn: &rusqlite::Connection,
+        id: &str,
+    ) -> Result<(), CoreError> {
         let affected = conn.execute("DELETE FROM project_memories WHERE id = ?1", params![id])?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("Project memory {id}")));

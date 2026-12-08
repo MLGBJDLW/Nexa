@@ -375,10 +375,18 @@ impl Database {
         content: &str,
         source: MemorySource,
     ) -> Result<UserMemory, CoreError> {
+        let id = Self::insert_user_memory(&self.conn(), content, source)?;
+        self.get_user_memory(&id)
+    }
+
+    pub(crate) fn insert_user_memory(
+        conn: &rusqlite::Connection,
+        content: &str,
+        source: MemorySource,
+    ) -> Result<String, CoreError> {
         let normalized = validate_user_memory_content(content)?;
 
         let id = Uuid::new_v4().to_string();
-        let conn = self.conn();
 
         let count: i64 =
             conn.query_row("SELECT COUNT(*) FROM user_memories", [], |row| row.get(0))?;
@@ -393,8 +401,7 @@ impl Database {
              VALUES (?1, ?2, ?3)",
             rusqlite::params![&id, &normalized, source.to_string()],
         )?;
-        drop(conn);
-        self.get_user_memory(&id)
+        Ok(id)
     }
 
     /// Update an existing user memory note.
@@ -417,7 +424,13 @@ impl Database {
 
     /// Delete a user memory note.
     pub fn delete_user_memory(&self, id: &str) -> Result<(), CoreError> {
-        let conn = self.conn();
+        Self::delete_user_memory_on(&self.conn(), id)
+    }
+
+    pub(crate) fn delete_user_memory_on(
+        conn: &rusqlite::Connection,
+        id: &str,
+    ) -> Result<(), CoreError> {
         let affected = conn.execute(
             "DELETE FROM user_memories WHERE id = ?1",
             rusqlite::params![id],

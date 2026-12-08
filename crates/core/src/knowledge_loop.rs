@@ -123,6 +123,14 @@ impl Database {
 
     /// Identify knowledge gaps — topics frequently queried but with low search result quality.
     pub fn get_knowledge_gaps(&self, min_queries: i64) -> Result<Vec<KnowledgeGap>, CoreError> {
+        self.query_knowledge_gaps(min_queries, false)
+    }
+
+    pub(crate) fn query_knowledge_gaps(
+        &self,
+        min_queries: i64,
+        unseen_dream_origins_only: bool,
+    ) -> Result<Vec<KnowledgeGap>, CoreError> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT query_text, COUNT(*) as cnt, AVG(result_count) as avg_results
@@ -130,11 +138,15 @@ impl Database {
              WHERE created_at > datetime('now', '-30 days')
              GROUP BY LOWER(query_text)
              HAVING cnt >= ?1 AND avg_results < 3
-             ORDER BY cnt DESC
+                AND (NOT ?2 OR NOT EXISTS (
+                    SELECT 1 FROM dream_artifacts a
+                    WHERE a.kind = 'knowledge_gap' AND a.origin_key = json_array('query_logs', LOWER(query_logs.query_text))
+                ))
+             ORDER BY cnt DESC, LOWER(query_text)
              LIMIT 20",
         )?;
         let gaps = stmt
-            .query_map(rusqlite::params![min_queries], |row| {
+            .query_map(rusqlite::params![min_queries, unseen_dream_origins_only], |row| {
                 let topic: String = row.get(0)?;
                 let count: i64 = row.get(1)?;
                 let avg: f64 = row.get::<_, f64>(2).unwrap_or(0.0);

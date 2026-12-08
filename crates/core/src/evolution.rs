@@ -416,6 +416,14 @@ impl Database {
         &self,
         input: &CreateSkillChangeProposalInput,
     ) -> Result<SkillChangeProposal, CoreError> {
+        let id = Self::insert_skill_change_proposal(&self.conn(), input)?;
+        self.get_skill_change_proposal(&id)
+    }
+
+    pub(crate) fn insert_skill_change_proposal(
+        conn: &rusqlite::Connection,
+        input: &CreateSkillChangeProposalInput,
+    ) -> Result<String, CoreError> {
         let mut name = input.name.as_deref().unwrap_or("").trim().to_string();
         let mut description = input.description.trim().to_string();
         // Skill packages already have import-time file/package guards and the
@@ -435,7 +443,6 @@ impl Database {
                     "Built-in skills are read-only; propose a new user skill instead.".into(),
                 ));
             }
-            let conn = self.conn();
             let existing: Option<(String, String)> = conn
                 .query_row(
                     "SELECT name, description FROM skills WHERE id = ?1 AND id NOT LIKE 'builtin-%'",
@@ -485,7 +492,6 @@ impl Database {
         } else {
             Some(serde_json::to_string(&resource_bundle)?)
         };
-        let conn = self.conn();
         conn.execute(
             "INSERT INTO skill_change_proposals
              (id, action, skill_id, name, description, content, resource_bundle_json,
@@ -507,12 +513,17 @@ impl Database {
                 &evidence_json,
             ],
         )?;
-        drop(conn);
-        self.get_skill_change_proposal(&id)
+        Ok(id)
     }
 
     pub fn get_skill_change_proposal(&self, id: &str) -> Result<SkillChangeProposal, CoreError> {
-        let conn = self.conn();
+        Self::get_skill_change_proposal_on(&self.conn(), id)
+    }
+
+    fn get_skill_change_proposal_on(
+        conn: &rusqlite::Connection,
+        id: &str,
+    ) -> Result<SkillChangeProposal, CoreError> {
         conn.query_row(
             "SELECT id, action, skill_id, name, description, content, resource_bundle_json,
                     rationale, warnings_json, status, conversation_id,
@@ -576,22 +587,28 @@ impl Database {
     }
 
     pub fn reject_skill_change_proposal(&self, id: &str) -> Result<SkillChangeProposal, CoreError> {
-        let proposal = self.get_skill_change_proposal(id)?;
+        Self::reject_skill_change_proposal_on(&self.conn(), id)?;
+        self.get_skill_change_proposal(id)
+    }
+
+    pub(crate) fn reject_skill_change_proposal_on(
+        conn: &rusqlite::Connection,
+        id: &str,
+    ) -> Result<(), CoreError> {
+        let proposal = Self::get_skill_change_proposal_on(conn, id)?;
         if proposal.status != SkillProposalStatus::Pending {
             return Err(CoreError::InvalidInput(format!(
                 "Only pending proposals can be rejected; current status is {}",
                 proposal.status.as_str()
             )));
         }
-        let conn = self.conn();
         conn.execute(
             "UPDATE skill_change_proposals
              SET status = 'rejected', rejected_at = datetime('now'), updated_at = datetime('now')
-             WHERE id = ?1",
+             WHERE id = ?1 AND status = 'pending'",
             rusqlite::params![id],
         )?;
-        drop(conn);
-        self.get_skill_change_proposal(id)
+        Ok(())
     }
 
     pub fn apply_skill_change_proposal(&self, id: &str) -> Result<AppliedSkillChange, CoreError> {
@@ -646,6 +663,14 @@ impl Database {
         &self,
         input: &CreateAgentProceduralMemoryInput,
     ) -> Result<AgentProceduralMemory, CoreError> {
+        let id = Self::insert_agent_procedural_memory(&self.conn(), input)?;
+        self.get_agent_procedural_memory(&id)
+    }
+
+    pub(crate) fn insert_agent_procedural_memory(
+        conn: &rusqlite::Connection,
+        input: &CreateAgentProceduralMemoryInput,
+    ) -> Result<String, CoreError> {
         let title = normalize_required(
             &input.title,
             "Procedural memory title",
@@ -674,15 +699,13 @@ impl Database {
         let confidence = input.confidence.unwrap_or(0.7).clamp(0.0, 1.0);
 
         let id = new_id();
-        let conn = self.conn();
         conn.execute(
             "INSERT INTO agent_procedural_memories
              (id, title, content, tags_json, source, confidence)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![&id, &title, &content, &tags_json, &source, confidence],
         )?;
-        drop(conn);
-        self.get_agent_procedural_memory(&id)
+        Ok(id)
     }
 
     pub fn get_agent_procedural_memory(
@@ -787,7 +810,13 @@ impl Database {
     }
 
     pub fn delete_agent_procedural_memory(&self, id: &str) -> Result<(), CoreError> {
-        let conn = self.conn();
+        Self::delete_agent_procedural_memory_on(&self.conn(), id)
+    }
+
+    pub(crate) fn delete_agent_procedural_memory_on(
+        conn: &rusqlite::Connection,
+        id: &str,
+    ) -> Result<(), CoreError> {
         let affected = conn.execute(
             "DELETE FROM agent_procedural_memories WHERE id = ?1",
             rusqlite::params![id],
