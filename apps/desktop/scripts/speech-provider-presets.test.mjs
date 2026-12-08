@@ -17,6 +17,23 @@ const stt = await loadCatalog('sttProviderPresets');
 const playback = await loadCatalog('../features/voice/speechPlaybackRequest');
 const { finalAnswerToSpeechText, isTextToSpeechConfigured } = await loadCatalog('autoSpeech');
 
+test('read-aloud keeps prose and link labels while dropping citation targets, footnotes and bare URLs', () => {
+  const markdown = [
+    'See the [release **notes**](https://example.test/v(2)) and [guide][docs].',
+    '结论已确认[cite:chunk-a|细节][doc:notes.pdf][file:C:/data/a.txt][url:https://example.test|来源]。',
+    'More at https://example.test/results?q=5。下一句。 [1](https://example.test)[^proof]',
+    '',
+    '[docs]: https://example.test/guide',
+    '[^proof]: This source annotation has a URL and an identifier.',
+  ].join('\n');
+  assert.equal(finalAnswerToSpeechText(markdown), 'See the release notes and guide. 结论已确认。 More at。下一句。');
+  assert.equal(finalAnswerToSpeechText('Use `items[1]` and snake_case.'), 'Use items[1] and snake_case.');
+  assert.equal(finalAnswerToSpeechText('结论【1，2】已核实。[1][2]'), '结论已核实。');
+  assert.equal(finalAnswerToSpeechText('Details [source note](source:chapter) are available.'), 'Details are available.');
+  assert.equal(finalAnswerToSpeechText('[source: https://example.test] <https://example.test> www.example.test'), '');
+  assert.equal(finalAnswerToSpeechText('## Sources\n- [Paper](https://example.test)\n\n## Result\nUse [0, 1].'), 'Result Use [0, 1].');
+});
+
 test('read-aloud excludes followup metadata while keeping answer text and recommendations intact', () => {
   const items = [{ label: 'Inspect', prompt: 'Inspect the result.' }, { label: 'Extend', prompt: 'Extend the example.' }];
   for (const json of [JSON.stringify(items), items.map(item => JSON.stringify(item)).join('\n')]) {

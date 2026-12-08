@@ -470,7 +470,9 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
     setSpeakingId(message.id);
     try {
       const text = await readWhole(message, () => generation === speechGeneration.current);
-      if (generation === speechGeneration.current) await speech.speak(finalAnswerToSpeechText(text), locale);
+      if (generation !== speechGeneration.current) return;
+      const spoken = finalAnswerToSpeechText(text);
+      if (spoken) await speech.speak(spoken, locale);
     }
     catch (error) { if (generation === speechGeneration.current) setError(nativeErrorDetail(error)); }
     finally { if (generation === speechGeneration.current) setSpeakingId(null); }

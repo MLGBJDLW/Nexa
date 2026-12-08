@@ -449,6 +449,8 @@ test('read aloud reports the exact model limit without truncating or submitting 
 });
 
 test('preserves multiple thinking and tool rounds during a single streamed response', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('nexa-e2e-final-text',
+    'Final answer: add the timeout guard from the second file. [url:https://example.test/source|Source]'));
   await page.goto('/chat/conv-stream-rounds');
   await expect(page.getByTestId('chat-auto-tts-toggle')).toHaveAttribute('aria-pressed', 'true');
 
