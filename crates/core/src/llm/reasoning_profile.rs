@@ -1738,7 +1738,9 @@ pub fn resolve_reasoning_profile(
             return value;
         }
 
-        if (qwen_payg || token_plan) && model == "qwen4-max" {
+        if ((qwen_payg || token_plan) && model == "qwen4-max")
+            || (qwen_payg && model == "qwen4-35b-a3b")
+        {
             let mut value = profile(
                 key,
                 "alibaba-qwen4-max-chat-v1",
@@ -1758,8 +1760,9 @@ pub fn resolve_reasoning_profile(
             value.default_enabled = Some(true);
             value.max_budget_tokens = Some(262_144);
             value.use_max_completion_tokens = true;
-            value.preserve_reasoning_history = true;
-            value.send_preserve_thinking = true;
+            // Only the Max model documents preserve_thinking on these routes.
+            value.preserve_reasoning_history = model == "qwen4-max";
+            value.send_preserve_thinking = model == "qwen4-max";
             return value;
         }
         let qwen4_token_plan =
@@ -2026,7 +2029,12 @@ pub fn resolve_reasoning_profile(
             return value;
         }
 
-        if beijing_payg && model == "minimax/minimax-m3.1-flash" {
+        if beijing_payg
+            && matches!(
+                model.as_str(),
+                "minimax/minimax-m3.1-flash" | "minimax/minimax-m4"
+            )
+        {
             let mut value = profile(
                 key,
                 "alibaba-minimax-m31-flash-v1",
@@ -2048,6 +2056,7 @@ pub fn resolve_reasoning_profile(
             value.preserve_reasoning_history = true;
             value.omit_temperature_when_reasoning = true;
             value.omit_stop_when_reasoning = true;
+            value.use_max_completion_tokens = model == "minimax/minimax-m4";
             return value;
         }
         if model == "minimax/minimax-m3" {
@@ -2785,6 +2794,18 @@ mod tests {
             );
             assert_eq!(profile.wire_budget(Some(300_000), false), Some(262_144));
             assert!(profile.use_max_completion_tokens && profile.send_preserve_thinking);
+            if provider == ProviderType::AlibabaModelStudio {
+                let compact = resolve_reasoning_profile(
+                    provider,
+                    Some(endpoint),
+                    ReasoningApiStyle::OpenAiChatCompletions,
+                    "qwen4-35b-a3b",
+                );
+                assert_eq!(compact.default_effort, Some(ReasoningEffort::High));
+                assert_eq!(compact.wire_budget(Some(300_000), false), Some(262_144));
+                assert!(compact.use_max_completion_tokens);
+                assert!(!compact.send_preserve_thinking && !compact.preserve_reasoning_history);
+            }
             if provider == ProviderType::Qwen {
                 let preview_alias = resolve_reasoning_profile(
                     provider,

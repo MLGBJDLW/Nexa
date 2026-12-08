@@ -28,6 +28,16 @@ test('Qwen September models retain region, alias, vision and effort controls in 
     const route = { provider: 'alibaba_model_studio', baseUrl };
     assert.equal(findProviderPreset(route)?.id, presetId);
     assert.equal(findProviderPreset(route)?.models.find(model => model.recommended)?.id, 'qwen4-max');
+    const compact = findProviderModelPreset({ ...route, model: 'qwen4-35b-a3b' });
+    assert.equal(compact?.recommended, false);
+    assert.deepEqual(compact?.descriptor.regions, [region]);
+    assert.deepEqual(compact?.descriptor.inputModalities, ['text', 'image', 'video']);
+    assert.equal(compact?.descriptor.limits.contextTokens, 1_000_000);
+    assert.equal(compact?.descriptor.limits.maxOutputTokens, 262_144);
+    assert.deepEqual(compact?.capabilities.reasoning.effortLevels, ['low', 'high', 'xhigh']);
+    assert.equal(compact?.capabilities.reasoning.effortBudgetExclusive, true);
+    assert.equal(findProviderModelPreset({ ...route, model: 'MiniMax/MiniMax-M4' })?.id ?? null,
+      region === 'cn-beijing' ? 'MiniMax/MiniMax-M4' : null);
     const max = findProviderModelPreset({ ...route, model: 'qwen3.8-max-2026-09-02' });
     assert.equal(max?.id, 'qwen3.8-max-0902');
     assert.equal(max?.descriptor.limits.contextTokens, 1_000_000);
@@ -46,6 +56,9 @@ test('Qwen September models retain region, alias, vision and effort controls in 
 
 test('Qwen4 Max exposes its GA chat controls in both Token Plan regions', () => {
   for (const region of ['cn-beijing', 'ap-southeast-1']) {
+    assert.equal(findProviderModelPreset({
+      provider: 'qwen', baseUrl: `https://token-plan.${region}.maas.aliyuncs.com/compatible-mode/v1`, model: 'qwen4-35b-a3b',
+    }), null);
     const model = findProviderModelPreset({
       provider: 'qwen', baseUrl: `https://token-plan.${region}.maas.aliyuncs.com/compatible-mode/v1`, model: 'qwen4-max',
     });

@@ -835,6 +835,20 @@ async fn mobile_speech(
     speech_to_text: Option<nexa_core::app_settings::SpeechToTextConfig>,
     text_to_speech: Option<nexa_core::app_settings::TextToSpeechConfig>,
 ) -> Result<Value, String> {
+    if action == "publicVoiceCatalog" {
+        use nexa_core::tts_provider_catalog::{
+            build_tts_voice_catalog, discover_tts_voices, is_openrouter_speech_endpoint,
+        };
+        let config = text_to_speech.as_ref().ok_or("speech_configuration")?;
+        if !is_openrouter_speech_endpoint(config) {
+            return Err("speech_configuration".into());
+        }
+        let voices = discover_tts_voices(config)
+            .await
+            .map_err(|error| error.to_string())?;
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        return Ok(json!(build_tts_voice_catalog(config, Some(voices), now)));
+    }
     if !matches!(
         action.as_str(),
         "prepare"

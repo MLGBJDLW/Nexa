@@ -327,6 +327,11 @@ pub fn supports_dynamic_tts_voice_catalog(api_style: &str) -> bool {
     )
 }
 
+pub fn is_openrouter_speech_endpoint(config: &TextToSpeechConfig) -> bool {
+    config.provider == "openrouter"
+        && tts_catalog_preset_for_endpoint(config).is_some_and(|preset| preset.id == "openrouter")
+}
+
 pub fn build_tts_voice_catalog(
     config: &TextToSpeechConfig,
     discovered: Option<Vec<TtsVoiceCatalogEntry>>,
@@ -339,7 +344,10 @@ pub fn build_tts_voice_catalog(
             preset.provider == config.provider && preset.api_style == config.api_style
         });
     let first = matches.next();
-    let curated = if matches.next().is_some() {
+    let curated = if config.provider == "openrouter" && discovered.is_some() {
+        // A successful operation-specific listing also reports withdrawn voices.
+        None
+    } else if matches.next().is_some() || config.provider == "openrouter" {
         tts_catalog_preset_for_endpoint(config)
     } else {
         first
@@ -401,7 +409,8 @@ pub fn build_tts_voice_catalog(
 pub async fn discover_tts_voices(
     config: &TextToSpeechConfig,
 ) -> Result<Vec<TtsVoiceCatalogEntry>, CoreError> {
-    if config.api_key.trim().is_empty() {
+    let openrouter = is_openrouter_speech_endpoint(config);
+    if !openrouter && config.api_key.trim().is_empty() {
         return Err(CoreError::InvalidInput(
             "A provider API key is required to refresh voices.".into(),
         ));
@@ -414,6 +423,18 @@ pub async fn discover_tts_voices(
             CoreError::InvalidInput(format!("Failed to build HTTP client: {error}"))
         })?;
 
+    if openrouter {
+        // This public directory is sufficient. Keep the account key off this request.
+        let response = client
+            .get("https://openrouter.ai/api/v1/audio/speech/models")
+            .send()
+            .await
+            .map_err(|error| {
+                CoreError::TransientLlm(format!("OpenRouter voice discovery failed: {error}"))
+            })?;
+        let catalog = read_json_response(response, "OpenRouter").await?;
+        return openrouter_catalog_voices(&catalog, config);
+    }
     match config.api_style.trim() {
         "elevenlabs_speech" => discover_elevenlabs_voices(&client, config).await,
         "azure_speech" => discover_azure_voices(&client, config).await,
@@ -423,6 +444,74 @@ pub async fn discover_tts_voices(
             "Provider style '{value}' does not expose a dynamic voice catalog."
         ))),
     }
+}
+
+fn openrouter_catalog_voices(
+    catalog: &Value,
+    config: &TextToSpeechConfig,
+) -> Result<Vec<TtsVoiceCatalogEntry>, CoreError> {
+    fn voice_values(row: &Value) -> Result<&[Value], CoreError> {
+        let voice = row["output_modalities"]
+            .as_array()
+            .and_then(|outputs| outputs.iter().find(|output| output["type"] == "speech"))
+            .and_then(|output| output["supported_parameters"].get("voice"));
+        match voice.and_then(|parameter| parameter["type"].as_str()) {
+            Some("unknown") => Ok(&[]),
+            Some("enum") => voice
+                .and_then(|parameter| parameter["values"].as_array())
+                .map(Vec::as_slice)
+                .ok_or_else(|| {
+                    CoreError::Parse("OpenRouter speech directory lacks voice values.".into())
+                }),
+            _ => Err(CoreError::Parse(
+                "OpenRouter speech directory lacks voice capabilities.".into(),
+            )),
+        }
+    }
+    let model_id = config.model.trim();
+    let model = catalog["data"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"].as_str() == Some(model_id)))
+        .ok_or_else(|| {
+            CoreError::InvalidInput("Model is absent from OpenRouter's speech directory.".into())
+        })?;
+    let endpoints = model["endpoints"].as_array().ok_or_else(|| {
+        CoreError::Parse("OpenRouter speech directory lacks serving endpoints.".into())
+    })?;
+    let mut backends = Vec::new();
+    for endpoint in endpoints {
+        let slug = endpoint["provider_slug"].as_str().ok_or_else(|| {
+            CoreError::Parse("OpenRouter speech directory lacks a provider slug.".into())
+        })?;
+        backends.push((slug, voice_values(endpoint)?));
+    }
+    let curated = tts_catalog_model(config, model_id);
+    let mut voices = Vec::new();
+    for value in voice_values(model)? {
+        let Some(id) = value.as_str().filter(|id| !id.trim().is_empty()) else {
+            continue;
+        };
+        // A voice available on just one backend needs the same provider pin as synthesis.
+        let pins = curated.and_then(|item| item.voice_providers.get(id));
+        let mut routed = backends
+            .iter()
+            .filter(|(slug, _)| pins.is_none_or(|pins| pins.iter().any(|pin| pin == slug)))
+            .peekable();
+        if routed.peek().is_some() && routed.all(|(_, ids)| ids.contains(value)) {
+            voices.push(TtsVoiceCatalogEntry {
+                id: id.into(),
+                name: id.into(),
+                source: "discovered".into(),
+                model_ids: vec![model_id.into()],
+                recommended: false,
+                languages: vec![],
+                gender: None,
+                description: None,
+                preview_url: None,
+            });
+        }
+    }
+    Ok(voices)
 }
 
 async fn discover_elevenlabs_voices(
@@ -913,18 +1002,58 @@ mod tests {
             base_url: Some("https://OPENROUTER.AI:443/api/v1/".into()),
             ..Default::default()
         };
-        assert_eq!(
-            tts_catalog_preset_for_endpoint(&config).unwrap().id,
-            "openrouter"
-        );
+        assert!(is_openrouter_speech_endpoint(&config));
         for endpoint in [
             "https://user@openrouter.ai/api/v1",
             "https://openrouter.ai/api/v1?",
             "https://openrouter.ai/other",
         ] {
             config.base_url = Some(endpoint.into());
-            assert!(tts_catalog_preset_for_endpoint(&config).is_none());
+            assert!(!is_openrouter_speech_endpoint(&config));
+            assert!(build_tts_voice_catalog(&config, None, "now")
+                .voices
+                .is_empty());
         }
+    }
+
+    #[test]
+    fn openrouter_catalog_uses_exact_model_and_eligible_backend_voices() {
+        let config = TextToSpeechConfig {
+            provider: "openrouter".into(),
+            api_style: "openai_speech".into(),
+            model: "canopylabs/orpheus-3b-0.1-ft".into(),
+            base_url: Some("https://openrouter.ai/api/v1".into()),
+            ..Default::default()
+        };
+        let speech = |voices: &[&str]| json!([{"type":"speech","supported_parameters":{"voice":{"type":"enum","values":voices}}}]);
+        let mut catalog = json!({"data": [
+            {"id":"different-model","output_modalities":speech(&["wrong"])},
+            {"id":config.model,"output_modalities":speech(&["zoe","new-shared","only-one"]),
+             "endpoints":[{"provider_slug":"together","output_modalities":speech(&["zoe","new-shared","only-one"])},
+                          {"provider_slug":"deepinfra/us","output_modalities":speech(&["new-shared"])}]}
+        ]});
+        let discovered = openrouter_catalog_voices(&catalog, &config).unwrap();
+        let snapshot = build_tts_voice_catalog(&config, Some(discovered), "now");
+        assert_eq!(
+            snapshot
+                .voices
+                .iter()
+                .map(|v| v.id.as_str())
+                .collect::<Vec<_>>(),
+            ["zoe", "new-shared"]
+        );
+        catalog["data"][1]["endpoints"] = json!([]);
+        assert!(openrouter_catalog_voices(&catalog, &config)
+            .unwrap()
+            .is_empty());
+        catalog["data"][1]["output_modalities"] =
+            json!([{"type":"speech","supported_parameters":{"voice":{"type":"unknown"}}}]);
+        assert!(openrouter_catalog_voices(&catalog, &config)
+            .unwrap()
+            .is_empty());
+        catalog["data"][1]["output_modalities"] = json!([]);
+        assert!(openrouter_catalog_voices(&catalog, &config).is_err());
+        assert!(openrouter_catalog_voices(&json!({"data":[]}), &config).is_err());
     }
 
     #[test]

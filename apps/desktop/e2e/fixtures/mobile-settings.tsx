@@ -81,6 +81,11 @@ export function renderMobileSettings(kind = 'web') {
         database: { allocatedBytes: 1024, reusableBytes: 0, mainFileBytes: 1024, walBytes: 0 },
       } satisfies StorageUsage;
       if (command === 'mobile_speech') {
+        if (args.action === 'publicVoiceCatalog') {
+          const { provider, apiStyle, baseUrl, model } = args.textToSpeech;
+          return { provider, apiStyle, baseUrl, model, refreshedAt: new Date().toISOString(),
+            liveDiscoverySucceeded: true, voices: [{ id: 'aai-new-voice', name: 'New voice', source: 'discovered', modelIds: [model] }] };
+        }
         if (args.action === 'configure') { speech = { ...speech, ...args }; return speech; }
         if (args.action === 'listen') return new Promise(resolve => { finish = resolve; });
         if (args.action === 'finish') { finish?.({text:'你好，手机自配语音已转写'}); finish = null; return {}; }
