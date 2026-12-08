@@ -1,6 +1,7 @@
 import { createContext, useContext, type ReactElement, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AudioLines, Minimize2, Mic, MicOff, PhoneOff, Radio, Wrench, X } from 'lucide-react';
+import { AudioLines, Minimize2, Mic, MicOff, PhoneOff, Radio, Waves, Wrench, X } from 'lucide-react';
 import { DuplexLake } from './DuplexLake';
+import { lakeScenes, savedLakeScene, type LakeScene } from './lakeScenery';
 import { useTranslation } from '../../i18n';
 import { observeScrollFollow } from '../../lib/scrollFollow';
 import { resolveDuplexPreference, sessionDelegationHandler, type DuplexSelection } from './duplexPreference';
@@ -90,6 +91,7 @@ export function ComposerDuplexProvider({options, children}: {options?: Omit<Chat
 
 export function ChatDuplexControl({ transport, children, onObserve, onDelegate, conversationId, requestedDuplex, chatConnectionId, onConfigure, setupHint, disabled, onActiveChange, ensureConversation, onFinish }: ChatDuplexProps) {
   const { t } = useTranslation();
+  const [lakeScene, setLakeScene] = useState(savedLakeScene);
   const owner = useRef(conversationId);
   const bindConversation = useCallback((id: string) => { owner.current ??= id; }, []);
   const prepare = useCallback((signal: AbortSignal) => {
@@ -225,11 +227,17 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
     <div className="contents" data-testid="chat-duplex-control">{children}
       {expanded && <dialog ref={dialog} className="duplex-lake" aria-label={t('live.voiceConversation')}
         onCancel={event => { event.preventDefault(); setMinimized(true); }}>
-        <DuplexLake microphone={live.muted ? null : live.analyser} output={live.outputAnalyser}/>
+        <DuplexLake microphone={live.muted ? null : live.analyser} output={live.outputAnalyser} scene={lakeScene}/>
         <header className="duplex-lake-head"><div>
           <h2>{t('live.voiceConversation')}</h2>
           <p className="duplex-lake-meta">{[displayedRoute?.accountName, displayedRoute?.choice?.model].filter(Boolean).join(' · ')}</p>
-        </div><button type="button" className="duplex-lake-button" aria-label={t('app.minimizeWindow')} title={t('app.minimizeWindow')} onClick={() => setMinimized(true)}><Minimize2 size={19}/></button></header>
+        </div><div className="duplex-lake-tools"><label className="duplex-scene-picker">
+          <Waves size={16} aria-hidden/><select aria-label={t('live.waterScene')} value={lakeScene} onChange={event => {
+            const next = event.target.value as LakeScene;
+            setLakeScene(next);
+            try { localStorage.setItem('nexa.live.water', next); } catch { /* Storage may be unavailable. */ }
+          }}>{lakeScenes.map(scene => <option key={scene} value={scene}>{t(`live.waterScene.${scene}`)}</option>)}</select>
+        </label><button type="button" className="duplex-lake-button" aria-label={t('app.minimizeWindow')} title={t('app.minimizeWindow')} onClick={() => setMinimized(true)}><Minimize2 size={19}/></button></div></header>
         <div className="duplex-lake-footer">
           {live.previewImage && <img src={live.previewImage} alt={t('live.preview')} className="max-h-16 rounded-lg"/>}
           {live.preview && <video ref={preview} muted autoPlay playsInline aria-label={t('live.preview')} className="max-h-16 rounded-lg"/>}

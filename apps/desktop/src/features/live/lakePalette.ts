@@ -29,10 +29,13 @@ export function lakeThemeReader(node: HTMLElement) {
   };
 }
 
-function mix(a: number, b: number, fraction: number) {
-  const channel = (shift: number) => Math.round(((a >> shift) & 255) * (1 - fraction) + ((b >> shift) & 255) * fraction);
-  return (channel(16) << 16) | (channel(8) << 8) | channel(0);
+export function mixLakeColor(a: number, b: number, fraction: number) {
+  const w = 1 - fraction;
+  return (Math.round((a >> 16) * w + (b >> 16) * fraction) << 16)
+    | (Math.round(((a >> 8) & 255) * w + ((b >> 8) & 255) * fraction) << 8)
+    | Math.round((a & 255) * w + (b & 255) * fraction);
 }
+const mix = mixLakeColor;
 
 export function blendLakeTheme(from: LakeTheme, to: LakeTheme, t: number): LakeTheme {
   return [mix(from[0],to[0],t),mix(from[1],to[1],t),mix(from[2],to[2],t),mix(from[3],to[3],t)];
@@ -44,11 +47,11 @@ export function lakePalette([surface,text,accent,warning]: LakeTheme) {
   const shallow = mix(base,accent,.17), echo = mix(accent,warning,.48);
   const ink = mix(text,accent,.50), mineral = mix(text,echo,.54);
   const water = (tint: number, amount: number) => hex(mix(shallow, tint, amount));
-  const crests = (lead: number, other: number) => [water(lead,.54),water(lead,.84),water(other,.49),water(other,.72),water(ink,.49)];
+  const crests = (lead: number) => [water(lead,.54),water(lead,.84)];
   return {
-    deep:hex(mix(base,accent,.035)), shallow:hex(shallow), mid:hex(mix(base,accent,.095)),
-    inks:[water(ink,.35),water(ink,.47),water(ink,.68),water(mineral,.64)],
-    voice:crests(ink,mineral), reply:crests(mineral,ink),
+    mid:hex(mix(base,accent,.095)),
+    inks:[water(ink,.68),water(mineral,.64)],
+    voice:crests(ink), reply:crests(mineral),
     glints:[water(ink,.84),water(mineral,.80)],
   };
 }

@@ -1,4 +1,8 @@
 {
+  "waterScene": "물 풍경",
+  "waterScene.shoal": "햇살 비친 여울",
+  "waterScene.stream": "숲속 개울",
+  "waterScene.moonpool": "달빛 연못",
   "standaloneVoice": "독립 음성 세션",
   "workspaceId": "작업 공간 ID",
   "dedicatedKey": "음성 전용 키",

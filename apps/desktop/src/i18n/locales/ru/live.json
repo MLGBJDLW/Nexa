@@ -1,4 +1,8 @@
 {
+  "waterScene": "Водный пейзаж",
+  "waterScene.shoal": "Солнечная отмель",
+  "waterScene.stream": "Лесной ручей",
+  "waterScene.moonpool": "Лунный пруд",
   "standaloneVoice": "Самостоятельный голосовой сеанс",
   "workspaceId": "Идентификатор рабочего пространства",
   "dedicatedKey": "Отдельный ключ для голоса",

@@ -18,6 +18,8 @@ export function lakeContours(width: number, height: number): TerrainPoint[] {
   const points: TerrainPoint[] = [];
   const spacing = Math.max(3.7, Math.sqrt(width * height / 24000));
   for (let level = -11; level <= 11; level++) {
+    const ridge = level % 4 === 0;
+    if (!ridge && level <= 5) continue;
     const threshold = level * .092, nodes = new Map<number, Crossing>();
     function edge(key: number, x: number, y: number, dx: number, dy: number, a: number, b: number) {
       let p = nodes.get(key);
@@ -53,9 +55,10 @@ export function lakeContours(width: number, height: number): TerrainPoint[] {
         for (; remaining < len; remaining += spacing) {
           const x = here.x + dx * remaining / len, y = here.y + dy * remaining / len;
           const phase = x * .067 + y * .043 + level * 2.38;
-          const ridge = level % 4 === 0, mineral = level > 5 && Math.sin(x / span * 5 - y / span * 4) > .08;
+          const mineral = level > 5 && Math.sin(x / span * 5 - y / span * 4) > .08;
+          if (!mineral && !ridge) continue;
           points.push({x,y,phase, size:(ridge ? 1.28 : .87) + .27 * Math.cos(phase * 1.84),
-            ink:mineral ? 3 : ridge ? 2 : level % 2 === 0 ? 1 : 0, dx:0,dy:0,vx:0,vy:0,light:0});
+            ink:mineral ? 1 : 0, dx:0,dy:0,vx:0,vy:0,light:0});
         }
         remaining -= len; previous = here; here = next;
       } while (here !== start && !here.visited);

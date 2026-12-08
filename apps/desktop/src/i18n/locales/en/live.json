@@ -1,4 +1,8 @@
 {
+  "waterScene": "Water scene",
+  "waterScene.shoal": "Sunlit shoal",
+  "waterScene.stream": "Forest stream",
+  "waterScene.moonpool": "Moonlit pool",
   "standaloneVoice": "Standalone voice session",
   "workspaceId": "Workspace ID",
   "dedicatedKey": "Dedicated voice key",

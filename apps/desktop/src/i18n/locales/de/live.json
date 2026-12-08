@@ -1,4 +1,8 @@
 {
+  "waterScene": "Wasserlandschaft",
+  "waterScene.shoal": "Sonnige Untiefe",
+  "waterScene.stream": "Waldbach",
+  "waterScene.moonpool": "Mondlichtteich",
   "standaloneVoice": "Eigenständiges Sprachgespräch",
   "workspaceId": "Arbeitsbereich-ID",
   "dedicatedKey": "Eigener Sprachschlüssel",

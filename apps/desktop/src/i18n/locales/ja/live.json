@@ -1,4 +1,8 @@
 {
+  "waterScene": "水景",
+  "waterScene.shoal": "陽だまりの浅瀬",
+  "waterScene.stream": "森のせせらぎ",
+  "waterScene.moonpool": "月明かりの淵",
   "standaloneVoice": "単独の音声セッション",
   "workspaceId": "ワークスペース ID",
   "dedicatedKey": "音声専用キー",

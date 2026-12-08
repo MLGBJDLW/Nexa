@@ -75,8 +75,13 @@ In Chat, an empty message box shows **Start voice chat** in the send button's
 place. Select it once to call with the matched settings. If
 your device asks for microphone access, allow it and wait for the call to
 connect. A drop of particles lands on a topographic map as the call opens. The
-microphone and reply audio send ripples through its dotted contours. Two particle
-strands wind around each crest, scatter and settle. The water, ripples and controls
+microphone and reply audio send ripples through its dotted contours. Tap or
+click the water to send out another ripple. The water scene selector switches
+between a sunlit shoal, a forest stream and a moonlit pool during a call.
+Your device remembers the selection. Drag a finger or move the pointer
+across the surface to leave a wake. The waves meet in the same water. Expand
+**Transcript** to read or scroll through earlier turns during the call.
+The water, ripples and controls
 follow the active theme on desktop and phone, including during a call. Reduced
 motion keeps a still view. Minimize the call to work in the chat, or end it to release the
 microphone. Choose a camera or screen from **Take screenshot** before starting

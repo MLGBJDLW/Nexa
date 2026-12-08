@@ -1,19 +1,45 @@
 import { useEffect, useRef } from 'react';
 import { createLakeSurface } from './lakeSurface';
 import { lakeThemeReader } from './lakePalette';
+import type { LakeScene } from './lakeScenery';
 import './duplexLake.css';
 
-export function DuplexLake({ microphone, output }: { microphone: AnalyserNode | null; output: AnalyserNode | null }) {
+export function DuplexLake({ microphone, output, scene }: { microphone: AnalyserNode | null; output: AnalyserNode | null; scene: LakeScene }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const initialScene = useRef(scene);
+  const switchScene = useRef<((scene: LakeScene) => void) | null>(null);
   const meters = useRef({ microphone, output });
   meters.current = { microphone, output };
   useEffect(() => {
     const canvasNode = canvas.current!;
     const readTheme = lakeThemeReader(canvasNode);
     let theme = readTheme();
-    const surface = createLakeSurface(canvasNode, theme);
-    if (!surface) return;
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    const surface = createLakeSurface(canvasNode, theme, initialScene.current, (): void => {
+      if (reduced.matches && !document.hidden) refresh();
+    });
+    if (!surface) return;
+    const taps: { x:number; y:number }[] = [];
+    const pointers = new Map<number, { fromX:number; fromY:number; x:number; y:number }>();
+    const track = (event: PointerEvent) => {
+      if (reduced.matches || document.hidden) return;
+      const x = event.offsetX, y = event.offsetY;
+      const point = pointers.get(event.pointerId);
+      if (point) { point.x = x; point.y = y; }
+      else pointers.set(event.pointerId, { fromX:x, fromY:y, x, y });
+    };
+    const tap = (event: PointerEvent) => {
+      if (event.button !== 0 || reduced.matches || document.hidden) return;
+      pointers.delete(event.pointerId);
+      track(event);
+      if (taps.length < 4) taps.push({ x:event.offsetX, y:event.offsetY });
+    };
+    const release = (event: PointerEvent) => { pointers.delete(event.pointerId); };
+    canvasNode.addEventListener('pointerdown', tap);
+    canvasNode.addEventListener('pointermove', track);
+    canvasNode.addEventListener('pointerleave', release);
+    canvasNode.addEventListener('pointerup', release);
+    canvasNode.addEventListener('pointercancel', release);
     const samples = new Uint8Array(256);
     const level = (meter: AnalyserNode | null) => {
       if (!meter) return 0;
@@ -28,14 +54,24 @@ export function DuplexLake({ microphone, output }: { microphone: AnalyserNode | 
         const delta = last === null ? 0 : Math.min(.15, (now - last) / 1000);
         elapsed += delta;
         const mic = level(meters.current.microphone), playback = level(meters.current.output);
+        let interacting = taps.length > 0;
+        for (const {x,y} of taps) surface.touch(elapsed, x, y);
+        taps.length = 0;
+        for (const point of pointers.values()) {
+          if (surface.drag(elapsed, point.fromX, point.fromY, point.x, point.y)) {
+            point.fromX = point.x; point.fromY = point.y;
+            interacting = true;
+          }
+        }
         surface.draw(elapsed, mic, playback, false);
-        interval = elapsed < 2 || Math.max(mic, playback) > .07 ? 1000 / 30 : 1000 / 20;
+        interval = interacting || elapsed < 2 || Math.max(mic, playback) > .07 ? 1000 / 30 : 1000 / 20;
         last = now;
       }
       frame = requestAnimationFrame(animate);
     };
     const refresh = () => {
       cancelAnimationFrame(frame);
+      pointers.clear(); taps.length = 0;
       last = null;
       if (document.hidden) return;
       if (reduced.matches) {
@@ -47,6 +83,10 @@ export function DuplexLake({ microphone, output }: { microphone: AnalyserNode | 
       const { width, height } = canvasNode.getBoundingClientRect();
       surface.resize(width, height);
       refresh();
+    };
+    switchScene.current = next => {
+      surface.setScene(next, reduced.matches || document.hidden);
+      if (reduced.matches) refresh();
     };
     const observer = new ResizeObserver(resize);
     observer.observe(canvasNode);
@@ -68,12 +108,20 @@ export function DuplexLake({ microphone, output }: { microphone: AnalyserNode | 
     document.addEventListener('visibilitychange', refresh);
     resize();
     return () => {
+      switchScene.current = null;
+      surface.dispose();
       cancelAnimationFrame(frame); observer.disconnect(); appearance.disconnect();
+      canvasNode.removeEventListener('pointerdown', tap);
+      canvasNode.removeEventListener('pointermove', track);
+      canvasNode.removeEventListener('pointerleave', release);
+      canvasNode.removeEventListener('pointerup', release);
+      canvasNode.removeEventListener('pointercancel', release);
       scheme.removeEventListener('change', syncTheme);
       reduced.removeEventListener('change', refresh);
       document.removeEventListener('visibilitychange', refresh);
       canvasNode.width = canvasNode.height = 1;
     };
   }, []);
+  useEffect(() => { switchScene.current?.(scene); }, [scene]);
   return <div className="duplex-water" aria-hidden="true"><canvas ref={canvas}/></div>;
 }

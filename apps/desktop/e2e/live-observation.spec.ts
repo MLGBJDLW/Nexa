@@ -173,6 +173,7 @@ test('desktop voice conversation plays PCM and truncates only the heard part on 
   });
   await page.getByRole('dialog', {name:'Voice conversation'}).locator('summary').click();
   await expect(page.getByRole('log', {name:'Transcript'})).toContainText('Check the records.');
+  expect(await page.getByRole('log', {name:'Transcript'}).evaluate(log => parseFloat(getComputedStyle(log).maxHeight))).toBeGreaterThan(240);
   await expect.poll(() => page.evaluate(() => (window as any).__voiceAgentRequest)).toMatchObject({conversationId:'voice-chat',message:'Check the records.',agentConfigId:'openai'});
   await expect.poll(() => page.evaluate(() => (window as any).__voiceToolResult)).toMatchObject({id:'call1',result:'The background check found two records.'});
   const emitOutput = () => page.evaluate(() => (window as any).__emitLive({
@@ -284,9 +285,11 @@ test('mute keeps the call open, hang up closes the mic, and restart needs one cl
   await page.evaluate(async () => (await import('/src/lib/theme.ts')).applyTheme('light'));
   await expect.poll(async () => Math.min(...await waterColor(dialog))).toBeGreaterThan(175);
   await dialog.screenshot({path:info.outputPath('desktop-water-light.png')});
+  await dialog.getByRole('combobox',{name:'Water scene'}).selectOption('stream');
   await page.evaluate(async () => (await import('/src/lib/theme.ts')).applyTheme('midnight'));
   await expect.poll(async () => Math.max(...await waterColor(dialog))).toBeLessThan(100);
   await dialog.screenshot({path:info.outputPath('desktop-water-midnight.png')});
+  await dialog.getByRole('combobox',{name:'Water scene'}).selectOption('moonpool');
   await page.evaluate(async theme => {
     const { applyCustomTheme } = await import('/src/lib/themeProfile.ts');
     applyCustomTheme(theme);
