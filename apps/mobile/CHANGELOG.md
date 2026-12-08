@@ -2,6 +2,12 @@
 
 ## [0.6.10](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.9...nexa-mobile-v0.6.10) (2026-12-08)
 
+### Highlights
+
+- Choose a voice for supported duplex models on a standalone phone or through a paired desktop. Reopen the same chat to continue with its saved conversation and recent task outcomes.
+- GPT Live absorbs short gaps in incoming audio. If a Gemini call briefly loses its connection between turns, it can resume with a valid provider checkpoint.
+- Tap or drag across Sunlit shoal, Forest stream or Moonlit pool during a call. The expanded transcript provides more space to read on a phone.
+- Read aloud skips citation markers, footnotes and raw URLs. OpenRouter speech settings can refresh the voices available for the selected model.
 
 ### Features
 
