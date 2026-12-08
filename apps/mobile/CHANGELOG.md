@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.6.10](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.9...nexa-mobile-v0.6.10) (2026-12-08)
+
+
+### Features
+
+* **catalog:** update serving models, video contracts, and speech voices ([9ccaf9f](https://github.com/MLGBJDLW/Nexa/commit/9ccaf9f057e96cb28a1b63886954b34a5baac7a7))
+* **live:** restore chat history and honor duplex voice choices ([05507d8](https://github.com/MLGBJDLW/Nexa/commit/05507d8a5a601bb18044ed3e88d96274b52434fd))
+
+
+### Bug Fixes
+
+* **catalog:** retire unavailable OpenRouter routes ([#648](https://github.com/MLGBJDLW/Nexa/issues/648)) ([e09d7da](https://github.com/MLGBJDLW/Nexa/commit/e09d7daf0f9d8913f30ac1492b45d8f6cf87f47c))
+
 ## [0.6.9](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.8...nexa-mobile-v0.6.9) (2026-12-05)
 
 
