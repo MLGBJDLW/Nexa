@@ -50,7 +50,9 @@ existing segmented-file path; their final-only delivery is shown in Settings.
 ## Voice conversation in Chat
 
 On the desktop, go to **Settings → Providers → Duplex voice models**. Choose a
-voice connection and model, then save them as your default. **Dedicated voice key**
+connection and model. Under **Voice**, select a supported voice or keep the
+provider default. Models with custom voices also accept a provider voice ID.
+Save the selection to use it on the next call. **Dedicated voice key**
 stores an encrypted credential for voice independently of the text agent. For
 Qwen, choose the region or enter the HTTPS compatible-mode URL from the
 official workspace. **Test Connection** performs the provider handshake with
@@ -110,8 +112,13 @@ run ID, approval requests and completion while you continue speaking.
 
 Select **End voice chat** to hang up. Nexa stops the microphone, playback, and
 any visual sharing. The chat shows **Voice chat ended** and keeps the transcript
-from the last call. Select **Start voice chat again** to call with the same
-settings. If the phone loses its connection to the desktop, reconnect it before
+from the last call. Completed turns are saved during the call. Select
+**Start voice chat again** in the same chat to reuse its voice settings and
+restore context from its saved messages, available summary and task results.
+If an active Gemini Live call loses its provider connection between turns,
+Nexa uses the latest resumable checkpoint to reconnect when available. After
+you hang up, the microphone stays off until you start another call.
+If the phone loses its connection to the desktop, reconnect it before
 calling again. If the saved provider connection or model is unavailable, choose
 an available connection and model in desktop Settings and save the new default.
 

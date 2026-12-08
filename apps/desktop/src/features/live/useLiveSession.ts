@@ -48,9 +48,11 @@ export function useLiveSession(
   const [playbackOverrun, setPlaybackOverrun] = useState(false);
   const playback = useRef<LivePlayback | null>(null);
   const playbackProtocol = useRef<StartLiveRequest['protocol']>(null);
+  const continuousPlayback = useRef(false);
   const deferredTruncations = useRef<PlaybackPosition[]>([]);
   const eventSequence = useRef(0);
   const connected = useRef(true);
+  const providerReady = useRef(true);
   const captureTransition = useRef<Promise<void>>(Promise.resolve());
   const reconnectDeadline = useRef<ReturnType<typeof setTimeout> | null>(null);
   const voice = useVoiceRecorder();
@@ -78,6 +80,7 @@ export function useLiveSession(
     screenCapture.current?.stop(); screenCapture.current = null;
     if (video.current) { video.current.srcObject = null; video.current = null; }
     muteRequested.current = false;
+    providerReady.current = true;
     if (mounted.current) { setPreview(null); setPreviewImage(null); setMuted(false); setSpeaking(false); }
   }, []);
   const stopSession = useCallback((id: string) => {
@@ -120,11 +123,11 @@ export function useLiveSession(
   const syncMicrophone = useCallback(() => {
     const id = active.current;
     if (!id) return;
-    const sending = connected.current && !muteRequested.current;
+    const sending = connected.current && providerReady.current && !muteRequested.current;
     if (sending) audioQueue.current?.resume(); else audioQueue.current?.pause();
     captureTransition.current = captureTransition.current.then(async () => {
       if (active.current !== id) return;
-      if (connected.current && !muteRequested.current) await voiceRef.current.resumeRecording();
+      if (connected.current && providerReady.current && !muteRequested.current) await voiceRef.current.resumeRecording();
       else await voiceRef.current.pauseRecording();
     }).catch(err => { if (active.current === id) fail(err); });
   }, [fail]);
@@ -134,6 +137,13 @@ export function useLiveSession(
     setMuted(value);
     syncMicrophone();
   }, [syncMicrophone]);
+  useEffect(() => {
+    if (!snapshot || snapshot.id !== active.current || liveEnded(snapshot.phase)) return;
+    const ready = snapshot.phase !== 'connecting';
+    if (providerReady.current === ready) return;
+    providerReady.current = ready;
+    if (audioQueue.current) syncMicrophone();
+  }, [snapshot?.id, snapshot?.phase, syncMicrophone]);
   const interruptPlayback = useCallback((id: string) => {
     const positions = playback.current?.interrupt() ?? [];
     if (playbackProtocol.current !== 'openAiRealtime' && playbackProtocol.current !== 'qwenAudioLive') return;
@@ -163,7 +173,8 @@ export function useLiveSession(
       return;
     }
     if (!active.current) return;
-    if (!connected.current || deferredTruncations.current.length) interruptPlayback(active.current);
+    if (!connected.current && continuousPlayback.current) playback.current?.interrupt(false);
+    else if (!connected.current || deferredTruncations.current.length) interruptPlayback(active.current);
     for (const track of media.current?.getTracks() ?? []) track.enabled = connected.current;
     if (reconnectDeadline.current) clearTimeout(reconnectDeadline.current); reconnectDeadline.current = null;
     if (connected.current) void refresh(active.current);
@@ -175,7 +186,9 @@ export function useLiveSession(
     void transport.subscribe(event => {
       if (active.current !== event.sessionId || event.sequence <= eventSequence.current) return;
       if (event.sequence > eventSequence.current + 1) {
-        interruptPlayback(event.sessionId);
+        // Continuous streams have no provider item boundary. A missing metric,
+        // caption or audio event must not mute all subsequent PCM on this stream.
+        if (!continuousPlayback.current) interruptPlayback(event.sessionId);
         void refresh(event.sessionId);
       }
       eventSequence.current = event.sequence;
@@ -240,8 +253,10 @@ export function useLiveSession(
       let outputReady: Promise<void> | undefined;
       if (request.voiceConversation) {
         const context = new AudioContext();
-        playback.current = new LivePlayback(context, active => { if (mounted.current) setSpeaking(active); });
         playbackProtocol.current = request.protocol;
+        continuousPlayback.current = request.protocol === 'qwenAudioLive'
+          || (request.protocol === 'openAiRealtime' && !!request.nativeModel?.startsWith('gpt-live-'));
+        playback.current = new LivePlayback(context, active => { if (mounted.current) setSpeaking(active); }, continuousPlayback.current);
         outputReady = context.resume();
         // Surface a rejection below even if it arrives while the source picker is open.
         void outputReady.catch(() => {});
@@ -317,7 +332,7 @@ export function useLiveSession(
         const packetFrames = Math.round(ready.sampleRate / 10);
         const queue = new LiveAudioQueue(packetFrames * 2, bytes => transport.audio(opened.id, bytes), fail, transport.audioWindow, transport.recoverAudio);
         audioQueue.current = queue;
-        if (!connected.current || muteRequested.current) queue.pause();
+        if (!connected.current || !providerReady.current || muteRequested.current) queue.pause();
         openingMicrophone = true;
         await voiceRef.current.startRecording({
           targetSampleRate: ready.sampleRate,
@@ -327,7 +342,7 @@ export function useLiveSession(
           onCaptureIssue: () => fail(new Error('Microphone disconnected. Reconnect Live to continue.')),
         });
         openingMicrophone = false;
-        if (mine === generation.current && (!connected.current || muteRequested.current)) syncMicrophone();
+        if (mine === generation.current && (!connected.current || !providerReady.current || muteRequested.current)) syncMicrophone();
       }
       if (generation.current !== mine) return;
       let sample: (() => Promise<string | null>) | undefined;
@@ -343,7 +358,7 @@ export function useLiveSession(
       if (sample) {
         let sending = false;
         timer.current = setInterval(() => {
-          if (!sample || sending || generation.current !== mine || !connected.current) return;
+          if (!sample || sending || generation.current !== mine || !connected.current || !providerReady.current) return;
           sending = true;
           void sample().then(data => {
             if (data && generation.current === mine) return transport.frame(opened.id, 'image/jpeg', data);

@@ -42,7 +42,7 @@ test.beforeEach(async ({ page, context }) => {
         case 'live_connections_cmd':{
           const voice = sessionStorage.getItem('test.workspaceVoice');
           if (voice) return [JSON.parse(voice)];
-          return [{id:'qwen',name:'Qwen',model:'qwen-vl',isDefault:true,nativeProtocols:['qwenRealtime'],vision:'supported'},{id:'openai',name:'OpenAI',model:'chat',isDefault:false,nativeProtocols:['openAiRealtime'],voiceConversation:true,vision:'supported'},{id:'summary',name:'Summary',model:'deepseek',isDefault:false,nativeProtocols:[],vision:'unsupported'}];
+          return [{id:'qwen',name:'Qwen',model:'qwen-vl',isDefault:true,nativeProtocols:['qwenRealtime'],vision:'supported'},{id:'openai',name:'OpenAI',model:'chat',isDefault:false,nativeProtocols:['openAiRealtime'],duplexVoices:{openAiRealtime:{'gpt-realtime-2.1':{presets:['marin','cedar'],custom:true}}},voiceConversation:true,vision:'supported'},{id:'summary',name:'Summary',model:'deepseek',isDefault:false,nativeProtocols:[],vision:'unsupported'}];
         }
         case 'live_duplex_preference_cmd':return JSON.parse(localStorage.getItem('test.hostVoiceRoute') ?? 'null');
         case 'save_live_duplex_preference_cmd':localStorage.setItem('test.hostVoiceRoute', JSON.stringify(args.selection));return null;
@@ -157,13 +157,14 @@ test('desktop voice conversation plays PCM and truncates only the heard part on 
   await expect(page.getByTestId('live-workspace')).toBeVisible();
   await expect(page.getByTestId('duplex-model-setup')).toHaveCount(0);
   await expect(page.getByRole('checkbox', {name:/Voice conversation/})).toHaveCount(0);
+  await page.evaluate(() => localStorage.setItem('test.hostVoiceRoute', JSON.stringify({connectionId:'openai',protocol:'openAiRealtime',model:'gpt-realtime-2.1',voice:'cedar'})));
   await page.goto('/chat');
   await page.getByRole('button', {name:'Start voice chat',exact:true}).click();
   await expect(page).toHaveURL(/\/chat\/voice-chat$/);
   await expect(page.getByTestId('chat-auto-tts-toggle')).toHaveAttribute('aria-pressed','true');
   await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(1);
   const request = await page.evaluate(() => (window as any).__liveRequest);
-  expect(request).toMatchObject({ connectionId:'openai', protocol:'openAiRealtime', nativeModel:'gpt-realtime-2.1', microphone:true, voiceConversation:true, conversationId:'voice-chat' });
+  expect(request).toMatchObject({ connectionId:'openai', protocol:'openAiRealtime', nativeModel:'gpt-realtime-2.1', voice:'cedar', microphone:true, voiceConversation:true, conversationId:'voice-chat' });
   expect(request.chatTools).toBe(true);
   expect(request).not.toHaveProperty('apiKey');
   await page.evaluate(() => {

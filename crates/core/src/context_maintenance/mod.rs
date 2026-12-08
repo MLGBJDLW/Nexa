@@ -16,6 +16,7 @@ pub use model::{
     ContextCompactionResult, ContextProjection, StartContextCompactionRequest,
 };
 pub use service::ContextCompactionService;
+pub(crate) use store::validated_checkpoint;
 pub use store::{load_context_handoff_projection, load_context_projection};
 
 /// Automatic handoffs and manual maintenance publish the same durable context

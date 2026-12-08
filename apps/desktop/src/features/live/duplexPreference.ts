@@ -11,6 +11,7 @@ export interface DuplexSelection {
   connectionId: string;
   protocol: LiveProtocol;
   model: string;
+  voice?: string;
 }
 
 export function isLiveProtocol(value: unknown): value is LiveProtocol {
@@ -48,7 +49,8 @@ export function legacyDuplexPreference(scope?: string): DuplexSelection | null {
       if (value && (prefix === 'nexa.chat.duplex:' || value.voiceConversation === true) &&
           typeof value.connectionId === 'string' && value.connectionId && isLiveProtocol(value.protocol) &&
           typeof model === 'string' && model) {
-        return { connectionId: value.connectionId, protocol: value.protocol, model };
+        const voice = typeof value.voice === 'string' && value.voice.trim() ? value.voice.trim() : undefined;
+        return { connectionId: value.connectionId, protocol: value.protocol, model, ...(voice && { voice }) };
       }
     } catch { /* An older entry may be absent, unreadable or malformed. */ }
   }
@@ -81,12 +83,16 @@ export function defaultDuplexSelection(connections: LiveConnection[], chatConnec
 export async function resolveDuplexPreference(transport: LiveTransport, connections: LiveConnection[], requested?: DuplexSelection, chatConnectionId?: string | null): Promise<DuplexSelection | null> {
   const saved = await readDuplexPreference(transport, requested);
   if (saved) {
-    if (acceptsDuplexSelection(connections, saved)) return saved;
+    if (acceptsDuplexSelection(connections, saved)) {
+      const voices = connections.find(account => account.id === saved.connectionId)?.duplexVoices?.[saved.protocol]?.[saved.model];
+      if (!saved.voice || (voices && (voices.custom || voices.presets.includes(saved.voice)))) return saved;
+      return { connectionId: saved.connectionId, protocol: saved.protocol, model: saved.model };
+    }
     if (chatConnectionId === undefined) return null;
     const account = connections.find(connection => connection.id === saved.connectionId);
     if (account && isLiveProtocol(saved.protocol) && supportsDuplex(account, saved.protocol)) {
       const model = duplexModels(account, saved.protocol)[0];
-      if (model) return { ...saved, model };
+      if (model) return { connectionId: saved.connectionId, protocol: saved.protocol, model };
     }
   }
   return defaultDuplexSelection(connections, chatConnectionId);

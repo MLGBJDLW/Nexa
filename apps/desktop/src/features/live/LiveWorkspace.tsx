@@ -5,7 +5,8 @@ import { useTranslation, type TranslationKey } from '../../i18n';
 import type { LiveConnection, LiveProtocol, LiveRecordRef, LiveTransport } from './liveTransport';
 import { useLiveSession, type LiveVideoSource } from './useLiveSession';
 import { LiveRecordPanels } from './LiveRecordPanels';
-import { duplexModels, duplexProviders, isLiveProtocol, sessionDelegationHandler } from './duplexPreference';
+import { DuplexVoicePicker } from './DuplexVoicePicker';
+import { duplexModels, duplexProviders, isLiveProtocol, readDuplexPreference, sessionDelegationHandler, type DuplexSelection } from './duplexPreference';
 import { ConnectionModelPicker } from '../models/ConnectionModelPicker';
 import type { TurnModelSelection } from '../models/modelChoices';
 import { LiveVideoSourcePicker } from './LiveVideoSourcePicker';
@@ -13,7 +14,7 @@ import { LiveVideoSourcePicker } from './LiveVideoSourcePicker';
 const field = 'w-full rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm text-text-primary outline-none focus:ring-2 focus:ring-accent/50 disabled:opacity-50';
 const button = 'inline-flex items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 disabled:pointer-events-none';
 
-interface LiveSetup { connectionId?: string; summaryId?: string; purpose?: string; microphone?: boolean; interval?: number; protocol?: LiveProtocol | ''; model?: string; observerModel?: TurnModelSelection | null; summaryModel?: TurnModelSelection | null }
+interface LiveSetup { voice?: string; connectionId?: string; summaryId?: string; purpose?: string; microphone?: boolean; interval?: number; protocol?: LiveProtocol | ''; model?: string; observerModel?: TurnModelSelection | null; summaryModel?: TurnModelSelection | null }
 type HistoryCursor = [startedAt: string, id: string];
 function workspaceProtocols(connection: LiveConnection, clientTasks: boolean) {
   return connection.nativeProtocols.filter(value => isLiveProtocol(value) && workspaceModel(connection, value, clientTasks) !== '');
@@ -33,7 +34,7 @@ function savedSetup(key?: string): LiveSetup {
       const record = input as Partial<TurnModelSelection>;
       return {model:input.model,reasoningEnabled:typeof record.reasoningEnabled === 'boolean' ? record.reasoningEnabled : null,reasoningEffort:typeof record.reasoningEffort === 'string' ? record.reasoningEffort : null,thinkingBudget:typeof record.thinkingBudget === 'number' && Number.isFinite(record.thinkingBudget) && record.thinkingBudget >= 0 ? Math.floor(record.thinkingBudget) : null};
     };
-    return {connectionId:text('connectionId'),summaryId:text('summaryId'),purpose:text('purpose'),model:value.voiceConversation ? '' : text('model'),protocol:!value.voiceConversation && isLiveProtocol(value.protocol) ? value.protocol : '',observerModel:selection(value.observerModel),summaryModel:selection(value.summaryModel),microphone: typeof value.microphone === 'boolean' ? value.microphone : true, interval: Number.isFinite(value.interval) ? Math.min(30,Math.max(1,value.interval)) : 2};
+    return {voice:text('voice'),connectionId:text('connectionId'),summaryId:text('summaryId'),purpose:text('purpose'),model:value.voiceConversation ? '' : text('model'),protocol:!value.voiceConversation && isLiveProtocol(value.protocol) ? value.protocol : '',observerModel:selection(value.observerModel),summaryModel:selection(value.summaryModel),microphone: typeof value.microphone === 'boolean' ? value.microphone : true, interval: Number.isFinite(value.interval) ? Math.min(30,Math.max(1,value.interval)) : 2};
   } catch { return {}; }
 }
 
@@ -50,6 +51,15 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const [summaryModel, setSummaryModel] = useState<TurnModelSelection | null>(saved.summaryModel ?? null);
   const [protocol, setProtocol] = useState<LiveProtocol | ''>(saved.protocol || '');
   const [model, setModel] = useState(saved.model || '');
+  const [voiceSelection, setVoiceSelection] = useState<DuplexSelection | null>(() => saved.connectionId && saved.protocol && saved.model && saved.voice
+    ? { connectionId: saved.connectionId, protocol: saved.protocol, model: saved.model, voice: saved.voice } : null);
+  useEffect(() => {
+    let current = true;
+    void readDuplexPreference(transport).then(choice => {
+      if (current) setVoiceSelection(existing => existing ?? choice);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [transport]);
   const [microphone, setMicrophone] = useState(saved.microphone ?? true);
   const [source, setSource] = useState<LiveVideoSource>('none');
   const [purpose, setPurpose] = useState(saved.purpose || '');
@@ -93,6 +103,9 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const canBind = Boolean(protocol && selected && transport.recentChats && (selected.toolModels?.includes(model.trim())
     || taskHandler === 'host' || clientHandlesTasks));
   const voiceChat = canBind && boundChat && chatChoices.some(chat => chat.id === boundChat) ? boundChat : undefined;
+  const voiceChoices = protocol && selected?.duplexVoices?.[protocol]?.[model.trim()];
+  const voice = voiceSelection?.connectionId === connectionId && voiceSelection.protocol === protocol && voiceSelection.model === model.trim()
+    ? voiceSelection.voice ?? '' : '';
   useEffect(() => {
     if (!canBind || !transport.recentChats || background) return;
     let current = true;
@@ -105,10 +118,10 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   useEffect(() => {
     if (!transport.preferenceKey) return;
     const timer = window.setTimeout(() => {
-      try { localStorage.setItem(`nexa.live.setup:${transport.preferenceKey}`, JSON.stringify({connectionId,summaryId,observerModel,summaryModel,protocol,model,purpose,microphone,interval})); } catch { /* Storage may be disabled. */ }
+      try { localStorage.setItem(`nexa.live.setup:${transport.preferenceKey}`, JSON.stringify({connectionId,summaryId,observerModel,summaryModel,protocol,model,voice,purpose,microphone,interval})); } catch { /* Storage may be disabled. */ }
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [connectionId, summaryId, observerModel, summaryModel, protocol, model, purpose, microphone, interval, transport.preferenceKey]);
+  }, [connectionId, summaryId, observerModel, summaryModel, protocol, model, voice, purpose, microphone, interval, transport.preferenceKey]);
   useEffect(() => {
     if (!selected || live.active) return;
     if (selected.duplexOnly && !protocol) {
@@ -221,6 +234,8 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
           {protocol && <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.model')}</span>{voiceService && selected
             ? <NexaSelect className={field} value={model} onChange={e => setModel(e.target.value)}>{duplexModels(selected, protocol).map(id => <option key={id} value={id}>{id}</option>)}</NexaSelect>
             : <input className={field} value={model} placeholder={duplexProviders[protocol].model} maxLength={160} onChange={event => setModel(event.target.value)} />}</label>}
+          {(voiceService || voiceChat) && voiceChoices && protocol && <DuplexVoicePicker key={JSON.stringify([connectionId, protocol, model])} className={field}
+            choices={voiceChoices} value={voice} onChange={value => setVoiceSelection({ connectionId, protocol, model: model.trim(), voice: value })}/>}
           {canBind && !!chatChoices.length && <label className="block space-y-1.5 text-xs font-medium text-text-secondary">
             <span>{t('live.voiceConversation')}</span><NexaSelect className={field} value={boundChat} onChange={e => setBoundChat(e.target.value)}>
               <option value="">{t(voiceService ? 'live.standaloneVoice' : 'live.observation')}</option>{chatChoices.map(chat => <option key={chat.id} value={chat.id}>{chat.title || t('chat.newChat')}</option>)}
@@ -233,7 +248,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
           <label className="flex items-center justify-between gap-3 text-xs font-medium text-text-secondary"><span>{t('live.interval')}</span><input aria-label={t('live.interval')} className={`${field} !w-20`} type="number" min={1} max={30} value={interval} onChange={event => setInterval(Math.min(30, Math.max(1, Number(event.target.value) || 1)))} /></label>
         </fieldset>
         </details>
-        {live.active ? <button className={`${button} w-full border-danger/40 text-danger`} onClick={() => void stop()}><CircleStop size={17} />{t('live.stop')}</button> : <button className={`${button} w-full !border-accent !bg-accent text-white`} disabled={deleting || summarizing || !connectionId || loading || (!captureAudio && videoSource === 'none') || (audioOnly && !voiceChat && !voiceService) || (protocol === 'qwenRealtime' && !captureAudio)} onClick={() => { closeRecord(); void live.start({ connectionId, modelSelection: protocol ? null : observerModel, protocol: protocol || null, nativeModel: model || null, nativeEndpoint: null, ...(voiceService ? { voiceConversation:true, chatTools:false } : {}), ...(voiceChat ? { conversationId:voiceChat, voiceConversation:true, chatTools:true } : {}), microphone: captureAudio, images: videoSource !== 'none', purpose, intervalSeconds: interval }, videoSource, Boolean(voiceChat && clientHandlesTasks)); }}><Radio size={17} />{t('live.start')}</button>}
+        {live.active ? <button className={`${button} w-full border-danger/40 text-danger`} onClick={() => void stop()}><CircleStop size={17} />{t('live.stop')}</button> : <button className={`${button} w-full !border-accent !bg-accent text-white`} disabled={deleting || summarizing || !connectionId || loading || (!captureAudio && videoSource === 'none') || (audioOnly && !voiceChat && !voiceService) || (protocol === 'qwenRealtime' && !captureAudio)} onClick={() => { closeRecord(); void live.start({ connectionId, modelSelection: protocol ? null : observerModel, protocol: protocol || null, nativeModel: model || null, nativeEndpoint: null, ...((voiceService || voiceChat) && voiceChoices && voice.trim() && { voice: voice.trim() }), ...(voiceService ? { voiceConversation:true, chatTools:false } : {}), ...(voiceChat ? { conversationId:voiceChat, voiceConversation:true, chatTools:true } : {}), microphone: captureAudio, images: videoSource !== 'none', purpose, intervalSeconds: interval }, videoSource, Boolean(voiceChat && clientHandlesTasks)); }}><Radio size={17} />{t('live.start')}</button>}
         <p className="text-xs leading-relaxed text-text-tertiary">{t('live.privacy')}</p>
       </section>
       <div className="min-w-0 space-y-5">

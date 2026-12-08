@@ -29,8 +29,8 @@ async fn send_result(socket: &mut Socket, id: &str, mut result: &str) -> Result<
     }
 }
 
-fn start_packet(config: &NativeLiveConfig, instructions: &str) -> Value {
-    json!({
+fn start_packet(config: &NativeLiveConfig, instructions: &str, voice: Option<&str>) -> Value {
+    let mut packet = json!({
         "type":"session.start",
         "session":{
             "model":config.model,
@@ -38,14 +38,23 @@ fn start_packet(config: &NativeLiveConfig, instructions: &str) -> Value {
             "audio":{"format":{"type":"audio/pcm","rate":24000},"output":{"voice":"marin"}},
             "delegation":{"type":"client"}
         }
-    })
+    });
+    config
+        .protocol
+        .apply_voice(&config.model, &mut packet, voice);
+    packet
 }
 
 pub(super) async fn test_handshake(
     socket: &mut Socket,
     config: &NativeLiveConfig,
+    voice: Option<&str>,
 ) -> Result<(), String> {
-    send(socket, start_packet(config, "Voice configuration check")).await?;
+    send(
+        socket,
+        start_packet(config, "Voice configuration check", voice),
+    )
+    .await?;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let packet = receive(socket, config).await?;
@@ -85,7 +94,9 @@ pub(super) async fn run(
         },
         options.purpose
     );
-    send(&mut socket, start_packet(config, &instructions)).await?;
+    let mut setup = start_packet(config, &instructions, options.voice.as_deref());
+    options.history.setup(config, &mut setup);
+    send(&mut socket, setup).await?;
     let mut ready = false;
     let mut closing = false;
     let mut captions = native::ContinuousCaptions::default();

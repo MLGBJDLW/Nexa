@@ -85,6 +85,7 @@ async fn paired_phone_reads_source_model_choices_without_transferring_credential
         )
         .unwrap();
     let selection = DuplexPreference {
+        voice: Some("Kore".into()),
         connection_id: voice.clone(),
         protocol: NativeLiveProtocol::GeminiLive,
         model: NativeLiveProtocol::GeminiLive.default_model().into(),

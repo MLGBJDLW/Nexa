@@ -58,8 +58,8 @@ pub(crate) fn load_compaction_snapshot(
         checkpoint_generations(&conn, conversation_id)?.0
     };
     let messages = model_history_messages(database.get_messages(conversation_id)?);
-    let fresh_handoff_is_current =
-        active_checkpoint(database, conversation_id)?.is_some_and(|checkpoint| {
+    let fresh_handoff_is_current = active_checkpoint(&database.conn(), conversation_id)?
+        .is_some_and(|checkpoint| {
             checkpoint
                 .summary
                 .starts_with(crate::context_history::FRESH_HISTORY_HEADER)
@@ -341,12 +341,12 @@ fn source_prefix_matches(
 }
 
 #[derive(Debug)]
-struct ActiveCheckpoint {
+pub(crate) struct ActiveCheckpoint {
     id: String,
-    summary: String,
-    snapshot_high_watermark: i64,
-    retained_start_sort_order: i64,
-    retained_tail_message_ids: Vec<String>,
+    pub(crate) summary: String,
+    pub(crate) snapshot_high_watermark: i64,
+    pub(crate) retained_start_sort_order: i64,
+    pub(crate) retained_tail_message_ids: Vec<String>,
     source_message_ids: Vec<String>,
     source_start_sort_order: i64,
     source_boundary_sort_order: i64,
@@ -395,7 +395,7 @@ fn load_context_projection_inner(
     conversation_id: &str,
     max_bytes: Option<usize>,
 ) -> Result<ContextProjection, CoreError> {
-    let checkpoint = active_checkpoint(database, conversation_id)?;
+    let checkpoint = validated_checkpoint(&database.conn(), conversation_id)?;
     let Some(checkpoint) = checkpoint else {
         return Ok(ContextProjection {
             messages: uncompacted_projection_messages(database, conversation_id, max_bytes)?,
@@ -403,59 +403,7 @@ fn load_context_projection_inner(
             projected: false,
         });
     };
-
-    if !checkpoint.source_message_ids.is_empty() {
-        let source_is_current = {
-            let conn = database.conn();
-            source_prefix_matches(
-                &conn,
-                conversation_id,
-                &checkpoint.source_message_ids,
-                checkpoint.source_start_sort_order,
-                checkpoint.source_boundary_sort_order,
-                &checkpoint.source_digest,
-                None,
-            )?
-        };
-        if !source_is_current {
-            tracing::warn!(
-                conversation_id,
-                checkpoint_id = %checkpoint.id,
-                "Active context checkpoint source changed; falling back to canonical transcript"
-            );
-            return Ok(ContextProjection {
-                messages: uncompacted_projection_messages(database, conversation_id, max_bytes)?,
-                checkpoint_id: None,
-                projected: false,
-            });
-        }
-    }
-
-    let expected_tail = checkpoint
-        .retained_tail_message_ids
-        .iter()
-        .map(String::as_str)
-        .collect::<HashSet<_>>();
     let retained_ids_json = serde_json::to_string(&checkpoint.retained_tail_message_ids)?;
-    let present_tail: usize = database.conn().query_row(
-        "SELECT COUNT(*) FROM messages WHERE conversation_id=?1 AND sort_order>=?2 AND sort_order<=?3
-         AND id IN (SELECT value FROM json_each(?4))",
-        rusqlite::params![conversation_id, checkpoint.retained_start_sort_order, checkpoint.snapshot_high_watermark, retained_ids_json],
-        |row| row.get(0),
-    )?;
-    if present_tail != expected_tail.len() {
-        tracing::warn!(
-            conversation_id,
-            checkpoint_id = %checkpoint.id,
-            "Active context checkpoint tail changed; falling back to canonical transcript"
-        );
-        return Ok(ContextProjection {
-            messages: uncompacted_projection_messages(database, conversation_id, max_bytes)?,
-            checkpoint_id: None,
-            projected: false,
-        });
-    }
-
     let fresh_handoff = checkpoint
         .summary
         .starts_with(crate::context_history::FRESH_HISTORY_HEADER);
@@ -486,18 +434,6 @@ fn load_context_projection_inner(
         thinking: None,
         image_attachments: None,
     };
-    if !conversation_message_is_model_history(&summary) {
-        tracing::warn!(
-            conversation_id,
-            checkpoint_id = %checkpoint.id,
-            "Active context checkpoint contains legacy runtime metadata; falling back to canonical transcript"
-        );
-        return Ok(ContextProjection {
-            messages: uncompacted_projection_messages(database, conversation_id, max_bytes)?,
-            checkpoint_id: None,
-            projected: false,
-        });
-    }
     let tail = model_history_messages(tail);
     let mut messages = Vec::with_capacity(tail.len() + 1);
     messages.push(summary);
@@ -509,18 +445,70 @@ fn load_context_projection_inner(
     })
 }
 
-fn active_checkpoint(
-    database: &Database,
+/// Verify the exact source and retained tail before reusing a summary on a new
+/// provider session. Both normal model history and duplex history use this fence.
+pub(crate) fn validated_checkpoint(
+    conn: &rusqlite::Connection,
     conversation_id: &str,
 ) -> Result<Option<ActiveCheckpoint>, CoreError> {
-    let conn = database.conn();
+    let Some(checkpoint) = active_checkpoint(conn, conversation_id)? else {
+        return Ok(None);
+    };
+    if !checkpoint.source_message_ids.is_empty()
+        && !source_prefix_matches(
+            conn,
+            conversation_id,
+            &checkpoint.source_message_ids,
+            checkpoint.source_start_sort_order,
+            checkpoint.source_boundary_sort_order,
+            &checkpoint.source_digest,
+            None,
+        )?
+    {
+        tracing::warn!(conversation_id, checkpoint_id = %checkpoint.id,
+            "Active context checkpoint source changed; falling back to canonical transcript");
+        return Ok(None);
+    }
+    let expected = checkpoint
+        .retained_tail_message_ids
+        .iter()
+        .collect::<HashSet<_>>()
+        .len();
+    let retained_ids_json = serde_json::to_string(&checkpoint.retained_tail_message_ids)?;
+    let present: usize = conn.query_row(
+        "SELECT COUNT(*) FROM messages WHERE conversation_id=?1 AND sort_order>=?2 AND sort_order<=?3
+         AND id IN (SELECT value FROM json_each(?4))",
+        rusqlite::params![conversation_id, checkpoint.retained_start_sort_order, checkpoint.snapshot_high_watermark, retained_ids_json],
+        |row| row.get(0),
+    )?;
+    if present != expected {
+        tracing::warn!(conversation_id, checkpoint_id = %checkpoint.id,
+            "Active context checkpoint tail changed; falling back to canonical transcript");
+        return Ok(None);
+    }
+    if !conversation_record_is_model_history(
+        &Role::System,
+        &checkpoint.summary,
+        Some(&serde_json::json!({"kind":"contextCompaction"})),
+    ) {
+        tracing::warn!(conversation_id, checkpoint_id = %checkpoint.id,
+            "Active context checkpoint contains legacy runtime metadata; falling back to canonical transcript");
+        return Ok(None);
+    }
+    Ok(Some(checkpoint))
+}
+
+fn active_checkpoint(
+    conn: &rusqlite::Connection,
+    conversation_id: &str,
+) -> Result<Option<ActiveCheckpoint>, CoreError> {
     conn.query_row(
         "SELECT cc.id, cc.summary, cc.snapshot_high_watermark,
                 cc.retained_start_sort_order, cc.retained_tail_json,
                 cc.source_message_ids_json, cc.source_start_sort_order,
                 cc.source_boundary_sort_order, cc.source_digest
          FROM conversations c
-         JOIN context_compactions cc ON cc.id = c.active_context_compaction_id
+         JOIN context_compactions cc ON cc.id = c.active_context_compaction_id AND cc.conversation_id=c.id
          WHERE c.id = ?1 AND cc.status = 'completed'",
         rusqlite::params![conversation_id],
         |row| {
@@ -1493,7 +1481,7 @@ mod tests {
         database
             .update_message_vision_context("message-0", &[image.clone()], "content 0")
             .unwrap();
-        assert!(active_checkpoint(&database, &conversation)
+        assert!(active_checkpoint(&database.conn(), &conversation)
             .unwrap()
             .is_none());
         let snapshot = load_compaction_snapshot(&database, &conversation).unwrap();

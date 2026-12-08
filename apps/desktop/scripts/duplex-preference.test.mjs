@@ -42,3 +42,14 @@ test('only legacy clients use local voice preferences and old observation sessio
   assert.deepEqual(await resolveDuplexPreference(phone, [openai, gemini]), secondary);
   assert.deepEqual(await resolveDuplexPreference({ ...phone, duplexPreference: async () => null }, [openai, gemini]), primary);
 });
+
+test('saved voices follow the advertised account and model across local and paired clients', async () => {
+  const route = { ...openai, duplexVoices: { openAiRealtime: { 'audio-1': { presets: ['ash'], custom: false } } } };
+  const saved = { ...primary, voice: 'ash' };
+  const resolve = (selection, accounts) => resolveDuplexPreference({ duplexPreference: async () => selection }, accounts, undefined, null);
+  assert.deepEqual(await resolve(saved, [route]), saved);
+  assert.deepEqual(await resolve(saved, [openai]), primary);
+  assert.deepEqual(await resolve({ ...saved, voice: 'Kore' }, [route]), primary);
+  assert.deepEqual(await resolve({ ...saved, model: 'retired' }, [route]), primary);
+  assert.deepEqual(await resolve(saved, [gemini]), secondary);
+});

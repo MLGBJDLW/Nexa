@@ -16,6 +16,7 @@ export interface LiveConnection {
   id: string; name: string; model: string; isDefault: boolean; externalAgent?: boolean;
   nativeProtocols: LiveProtocol[];
   duplexModels?: Partial<Record<LiveProtocol, string[]>>;
+  duplexVoices?: Partial<Record<LiveProtocol, Record<string, { presets: string[]; custom: boolean }>>>;
   audioOnlyModels?: string[];
   toolModels?: string[];
   sessionDelegationModels?: string[];
@@ -24,6 +25,7 @@ export interface LiveConnection {
   vision: 'supported' | 'unsupported' | 'unknown';
 }
 export interface StartLiveRequest {
+  voice?: string;
   chatTools?: boolean;
   agentMode?: { executionMode: 'normal' | 'plan'; powerMode?: 'standard' | 'nexus'; collaborationMode?: 'direct' | 'mixtureOfAgents' };
   conversationId?: string;

@@ -2632,6 +2632,7 @@ test("duplex settings save the selected connection and model across reloads and 
   const qwen = {
     id: "qwen", name: "My Qwen", model: "text", isDefault: false, voiceConversation: true,
     nativeProtocols: ["qwenRealtime"], duplexModels: { qwenRealtime: ["qwen3.5-omni-flash-realtime", "qwen3.5-omni-plus-realtime"] },
+    duplexVoices: { qwenRealtime: { "qwen3.5-omni-plus-realtime": { presets: ["Tina", "Ryan"], custom: false } } },
   };
   await page.goto("/settings");
   await page.evaluate(items => sessionStorage.setItem("nexa-e2e-voice-connections", JSON.stringify(items)), [openai, qwen]);
@@ -2642,6 +2643,7 @@ test("duplex settings save the selected connection and model across reloads and 
   await expect(provider).toHaveAttribute("data-value", "openAiRealtime");
   await selectControl(provider, "qwenRealtime");
   await selectControl(panel.getByLabel("Live model"), "qwen3.5-omni-plus-realtime");
+  await selectControl(panel.getByRole("combobox", {name:"Voice", exact:true}), "Ryan");
   await expect(summary).toContainText("OpenAI Realtime");
   await panel.getByRole("button", { name: "Save", exact: true }).click();
   await expect(panel.getByRole("status")).toHaveText("Voice settings saved");
@@ -2649,6 +2651,7 @@ test("duplex settings save the selected connection and model across reloads and 
   await expect(page).toHaveURL(/\/settings\?/);
   await page.reload();
   await expect(provider).toHaveAttribute("data-value", "qwenRealtime");
+  await expect(panel.getByRole("combobox", {name:"Voice", exact:true})).toHaveAttribute("data-value", "Ryan");
   await expect(panel.getByLabel("Saved API connection")).toHaveAttribute("data-value", "qwen");
   await expect(panel.getByLabel("Live model")).toHaveAttribute("data-value", "qwen3.5-omni-plus-realtime");
   await page.evaluate(item => sessionStorage.setItem("nexa-e2e-voice-connections", JSON.stringify([item])), openai);
@@ -2656,7 +2659,7 @@ test("duplex settings save the selected connection and model across reloads and 
   await expect(panel.getByRole("alert")).toHaveText("Choose an available voice connection and model in Settings.");
   await expect(summary).toContainText("Choose an available voice connection and model in Settings.");
   expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("nexa-e2e-voice-preference") ?? "null"))).toEqual({
-    connectionId: "qwen", protocol: "qwenRealtime", model: "qwen3.5-omni-plus-realtime",
+    connectionId: "qwen", protocol: "qwenRealtime", model: "qwen3.5-omni-plus-realtime", voice: "Ryan",
   });
 });
 

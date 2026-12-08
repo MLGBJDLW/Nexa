@@ -47,6 +47,7 @@ pub struct LiveConnection {
     external_agent: bool,
     native_protocols: Vec<NativeLiveProtocol>,
     duplex_models: std::collections::BTreeMap<NativeLiveProtocol, Vec<&'static str>>,
+    duplex_voices: DuplexVoiceCatalog,
     duplex_only: bool,
     tool_models: Vec<&'static str>,
     session_delegation_models: Vec<&'static str>,
@@ -64,6 +65,7 @@ pub struct StartLiveRequest {
     pub model_selection: Option<nexa_core::conversation::TurnModelSelection>,
     pub protocol: Option<NativeLiveProtocol>,
     pub native_model: Option<String>,
+    pub voice: Option<String>,
     pub native_endpoint: Option<String>,
     pub microphone: bool,
     #[serde(default)]
@@ -309,6 +311,7 @@ fn connection(config: &DbAgentConfig) -> LiveConnection {
                     .filter(move |model| protocol.is_voice_only(model))
             })
             .collect(),
+        duplex_voices: duplex_voice_catalog(&duplex_models),
         duplex_models,
         vision,
     }
@@ -378,23 +381,20 @@ pub async fn start(
     if input.chat_tools && input.conversation_id.is_none() {
         return Err("Chat tools require a bound conversation".into());
     }
-    if let Some(id) = input.conversation_id.clone() {
+    let history = if let Some(id) = input.conversation_id.clone() {
         if !input.voice_conversation {
             return Err("A chat can only be attached to a voice conversation".into());
         }
         let remote = owner != "desktop";
         app.state::<AppState>()
             .db_executor
-            .read(move |db| {
-                if remote {
-                    db.require_remote_conversation(&id)
-                } else {
-                    db.get_conversation(&id).map(|_| ())
-                }
-            })
+            .read(move |db| db.duplex_history(&id, remote))
             .await
-            .map_err(|e| e.to_string())?;
-    }
+            .map_err(|e| e.to_string())?
+            .value
+    } else {
+        DuplexHistory::default()
+    };
     let saved = if input.protocol.is_some() {
         let connection_id = input.connection_id.clone();
         app.state::<AppState>()
@@ -523,6 +523,8 @@ pub async fn start(
         owner,
         route,
         LiveOptions {
+            history,
+            voice: input.voice,
             tool_bridge,
             conversation_id: input.conversation_id.clone(),
             voice_conversation: input.voice_conversation,
@@ -600,60 +602,27 @@ pub async fn start(
     let manager = live.manager.clone();
     let chat_bound = input.conversation_id.is_some();
     tokio::spawn(async move {
-        forward_live_events(
+        let db = app.state::<AppState>().db_executor.clone();
+        forward_persisted_live_events(
+            manager,
+            actor_owner.clone(),
+            actor_id.clone(),
+            chat_bound,
+            db,
             events,
-            || terminal_live_event(&manager, &actor_owner, &actor_id),
-            |event| deliver_live_event(&app, &manager, &actor_owner, &actor_id, chat_bound, event),
+            |event| {
+                if actor_owner == "desktop" {
+                    crate::app_events::emit_app_event(&app, "live:event", event);
+                } else if let Some(remote) = app.try_state::<crate::remote::RemoteState>() {
+                    remote.publish_live(&actor_owner, event);
+                }
+            },
         )
         .await;
         cleanup_asr(&app, &actor_id).await;
     });
     pending.armed = false;
     live.manager.snapshot(owner, &id)
-}
-
-async fn deliver_live_event(
-    app: &AppHandle,
-    manager: &LiveSessionManager,
-    owner: &str,
-    id: &str,
-    chat_bound: bool,
-    event: LiveEvent,
-) {
-    let terminal = matches!(&event.kind, LiveEventKind::State { phase, .. } if phase.is_terminal());
-    let checkpoint = chat_bound
-        && (matches!(&event.kind, LiveEventKind::Entry { entry } if entry.complete)
-            || matches!(&event.kind, LiveEventKind::Delegations { pending } if !pending.is_empty()));
-    if terminal || checkpoint {
-        if let Ok(snapshot) = manager.snapshot(owner, id) {
-            let write_owner = owner.to_owned();
-            let result = app
-                .state::<AppState>()
-                .db_executor
-                .write(move |db| {
-                    if terminal {
-                        db.save_live_record(
-                            &write_owner,
-                            &LiveRecord {
-                                snapshot,
-                                summary: None,
-                            },
-                        )
-                    } else {
-                        db.save_duplex_transcript(&write_owner, &snapshot)
-                    }
-                })
-                .await;
-            if let Err(error) = result {
-                log::warn!("Failed to save Live transcript for {id}: {error}");
-            }
-        }
-    }
-    if owner == "desktop" {
-        crate::app_events::emit_app_event(app, "live:event", &event);
-    } else if let Some(remote) = app.try_state::<crate::remote::RemoteState>() {
-        remote.publish_live(owner, &event);
-    }
 }
 
 async fn cleanup_asr(app: &AppHandle, id: &str) {
@@ -847,7 +816,7 @@ pub async fn test_live_handshake_cmd(
             .protocol
             .connection_endpoint(saved.base_url.as_deref(), None)?,
     }
-    .test_handshake(&definitions)
+    .test_handshake(&definitions, selection.voice.as_deref())
     .await
 }
 

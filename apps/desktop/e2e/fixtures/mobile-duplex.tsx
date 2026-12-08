@@ -52,6 +52,7 @@ export async function renderMobileDuplex() {
       case 'currentRun': return {run,checkpoint:verified ? {id:'checkpoint'} : null};
       case 'live.connections': return workspace ? [{...account,id:'voice-only',model:'qwen-audio-4.0-realtime-preview',
         nativeProtocols:['qwenAudioLive'],duplexModels:{qwenAudioLive:['qwen-audio-4.0-realtime-preview']},duplexOnly:true,
+        duplexVoices:{qwenAudioLive:{'qwen-audio-4.0-realtime-preview':{presets:['yunshu','xiaoman'],custom:false}}},
         sessionDelegationModels:['qwen-audio-4.0-realtime-preview'],sessionDelegationHandler:'client',toolModels:['qwen-audio-4.0-realtime-preview'],voiceConversation:true}]
         : [{...account,nativeProtocols:['openAiRealtime'],duplexModels:{openAiRealtime:[model]},toolModels:[model],voiceConversation:true}];
       case 'live.duplexPreference': return null;

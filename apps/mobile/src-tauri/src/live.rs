@@ -22,6 +22,7 @@ struct Start {
     model_selection: Option<TurnModelSelection>,
     protocol: Option<NativeLiveProtocol>,
     native_model: Option<String>,
+    voice: Option<String>,
     microphone: bool,
     images: bool,
     #[serde(default)]
@@ -87,12 +88,16 @@ async fn start(
     {
         return Err("Voice tools require a bound chat.".into());
     }
-    if let Some(chat) = &input.conversation_id {
+    let history = if let Some(chat) = input.conversation_id.clone() {
         runtime
-            .db
-            .require_remote_conversation(chat)
-            .map_err(message)?;
-    }
+            .db_executor
+            .read(move |db| db.duplex_history(&chat, true))
+            .await
+            .map_err(message)?
+            .value
+    } else {
+        DuplexHistory::default()
+    };
     let saved = selected(app, &input.connection_id, input.model_selection).await?;
     let config = connections::provider_config(&saved)?;
     let route = if let Some(protocol) = input.protocol {
@@ -153,6 +158,8 @@ async fn start(
         OWNER,
         route,
         LiveOptions {
+            history,
+            voice: input.voice,
             conversation_id: input.conversation_id,
             voice_conversation: input.voice_conversation,
             chat_tools: input.chat_tools,
@@ -175,40 +182,9 @@ async fn start(
     let db = runtime.db_executor.clone();
     let chat = snapshot.conversation_id.is_some();
     tokio::spawn(async move {
-        forward_live_events(
-            rx,
-            || terminal_live_event(&manager, OWNER, &id),
-            |event| {
-                let terminal =
-                    matches!(&event.kind, LiveEventKind::State {phase, ..} if phase.is_terminal());
-                let checkpoint =
-                    chat && matches!(&event.kind, LiveEventKind::Entry {entry} if entry.complete);
-                let snapshot = (terminal || checkpoint)
-                    .then(|| manager.snapshot(OWNER, &id).ok())
-                    .flatten();
-                let _ = app.emit("mobile:live", &event);
-                let db = db.clone();
-                async move {
-                    if let Some(snapshot) = snapshot {
-                        let _ = db
-                            .write(move |db| {
-                                if terminal {
-                                    db.save_live_record(
-                                        OWNER,
-                                        &LiveRecord {
-                                            snapshot,
-                                            summary: None,
-                                        },
-                                    )
-                                } else {
-                                    db.save_duplex_transcript(OWNER, &snapshot)
-                                }
-                            })
-                            .await;
-                    }
-                }
-            },
-        )
+        forward_persisted_live_events(manager, OWNER.into(), id, chat, db, rx, |event| {
+            let _ = app.emit("mobile:live", event);
+        })
         .await;
     });
     Ok(snapshot)

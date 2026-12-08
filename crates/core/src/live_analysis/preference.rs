@@ -25,6 +25,8 @@ pub struct DuplexPreference {
     pub connection_id: String,
     pub protocol: NativeLiveProtocol,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
 }
 
 /// Voice-only accounts never enter the text agent configuration registry.
@@ -201,6 +203,10 @@ impl Database {
     }
 
     pub fn save_duplex_preference(&self, choice: &DuplexPreference) -> Result<(), CoreError> {
+        choice
+            .protocol
+            .validate_voice(&choice.model, choice.voice.as_deref())
+            .map_err(CoreError::InvalidInput)?;
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let config = voice_config_on(&tx, &choice.connection_id)?;
@@ -248,6 +254,7 @@ mod tests {
             .is_err());
         let id = db.save_voice_account(protocol, base.clone(), key).unwrap();
         let choice = DuplexPreference {
+            voice: Some("Zane".into()),
             connection_id: id.clone(),
             protocol,
             model: "qwen3.8-omni-flash-realtime".into(),
@@ -279,6 +286,7 @@ mod tests {
             "INSERT INTO agent_configs (id,name,provider,model,api_key) VALUES ('voice','Voice','open_ai','text','test-only')", [],
         ).unwrap();
         let selected = DuplexPreference {
+            voice: Some("cedar".into()),
             connection_id: "voice".into(),
             protocol: NativeLiveProtocol::OpenAiRealtime,
             model: "gpt-realtime-2.1".into(),

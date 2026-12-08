@@ -11,6 +11,418 @@ async fn fixture_live_socket(url: String) -> Result<socket::Socket, String> {
     socket::upgrade(&client, url.into_client_request().unwrap()).await
 }
 
+#[test]
+fn duplex_history_is_bounded_scoped_and_never_replays_a_tool_call() {
+    use crate::{conversation::CreateConversationInput, db::Database};
+    let db = Database::open_memory().unwrap();
+    let make = || {
+        db.create_conversation(&CreateConversationInput {
+            provider: "openai".into(),
+            model: "test".into(),
+            system_prompt: None,
+            collection_context: None,
+            project_id: None,
+            persona_id: None,
+        })
+        .unwrap()
+        .id
+    };
+    let chat = make();
+    let other = make();
+    let add = |id: &str,
+               conversation: &str,
+               role: &str,
+               text: &str,
+               order: i64,
+               kind: Option<&str>| {
+        db.conn().execute("INSERT INTO messages(id,conversation_id,role,content,sort_order,display_artifact_kind) VALUES(?1,?2,?3,?4,?5,?6)",
+            rusqlite::params![id,conversation,role,text,order,kind]).unwrap();
+    };
+    add(
+        "duplex:earlier-call:goal",
+        &chat,
+        "user",
+        "What did we name the file?",
+        1,
+        None,
+    );
+    add(
+        "a",
+        &chat,
+        "assistant",
+        "The file was called lake.txt.",
+        2,
+        None,
+    );
+    add("t", &chat, "tool", "Created lake.txt", 3, None);
+    add(
+        "private",
+        &chat,
+        "user",
+        "internal runtime detail",
+        4,
+        Some("replayableRuntimeContext"),
+    );
+    add("other", &other, "user", "other chat", 1, None);
+    let history = db.duplex_history(&chat, true).unwrap();
+    let cfg = |protocol, model: &str| NativeLiveConfig {
+        protocol,
+        model: model.into(),
+        base_url: None,
+        api_key: String::new(),
+    };
+    let gpt = cfg(NativeLiveProtocol::OpenAiRealtime, "gpt-live-1.1");
+    let mut setup = json!({"session":{}});
+    history.setup(&gpt, &mut setup);
+    let items = setup["session"]["input"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["content"][0]["type"], "input_text");
+    assert_eq!(items[1]["content"][0]["type"], "output_text");
+    assert!(items[2]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Created lake.txt"));
+    assert!(items.iter().all(|i| i["type"] == "message"));
+    assert!(
+        !setup.to_string().contains("other chat")
+            && !setup.to_string().contains("internal runtime detail")
+    );
+    assert!(history.after_setup(&gpt).is_empty());
+    for (protocol, model) in [
+        (NativeLiveProtocol::OpenAiRealtime, "gpt-realtime-2.1"),
+        (NativeLiveProtocol::GeminiLive, "gemini-3.8-live"),
+        (NativeLiveProtocol::GeminiLive, "gemini-4-live"),
+        (
+            NativeLiveProtocol::QwenAudioLive,
+            "qwen-audio-3.1-realtime-flash",
+        ),
+        (
+            NativeLiveProtocol::QwenRealtime,
+            "qwen-audio-3.1-realtime-flash",
+        ),
+        (
+            NativeLiveProtocol::QwenRealtime,
+            "qwen3.8-omni-flash-realtime",
+        ),
+    ] {
+        let config = cfg(protocol, model);
+        let mut seed = config.setup("Voice", true, false);
+        history.setup(&config, &mut seed);
+        let packets = history.after_setup(&config);
+        let mut wire = format!("{seed}{}", json!(packets));
+        if model == "qwen3.8-omni-flash-realtime" {
+            assert!(!seed["session"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("lake.txt"));
+            assert!(seed["session"]["tools"]
+                .to_string()
+                .contains(history::RECALL_TOOL));
+            wire.push_str(
+                &history
+                    .recall_result(&config, history::RECALL_TOOL)
+                    .unwrap(),
+            );
+        }
+        assert!(
+            wire.contains("Created lake.txt") && !wire.contains("other chat"),
+            "{model}"
+        );
+        if protocol == NativeLiveProtocol::GeminiLive {
+            assert_eq!(packets[0]["clientContent"]["turnComplete"], false);
+            assert_eq!(
+                seed["setup"]["historyConfig"]["initialHistoryInClientContent"].as_bool(),
+                model.starts_with("gemini-3.8").then_some(true)
+            );
+        }
+        assert!(!wire.contains("response.create"));
+    }
+    for n in 0..50 {
+        add(
+            &format!("long-{n}"),
+            &chat,
+            "user",
+            &"文".repeat(4000),
+            10 + n,
+            None,
+        );
+    }
+    add(
+        "lengthy",
+        &chat,
+        "assistant",
+        &format!("Long answer{}receipt-42", "文".repeat(70000)),
+        70,
+        None,
+    );
+    db.conn().execute("INSERT INTO context_compactions(id,operation_id,conversation_id,idempotency_key,
+        snapshot_high_watermark,snapshot_hash,summary,retained_tail_json,retained_start_sort_order,tokens_before,tokens_after,provider,model,status)
+        VALUES('cp','operation',?1,'key',4,'hash','Earlier decision: use the lakeside site.','[]',2,10,4,'test','test','completed')", [&chat]).unwrap();
+    db.conn()
+        .execute(
+            "UPDATE conversations SET active_context_compaction_id='cp' WHERE id=?1",
+            [&chat],
+        )
+        .unwrap();
+    let anchor = db
+        .get_messages(&chat)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.id == "duplex:earlier-call:goal")
+        .unwrap();
+    let run = db.create_live_tool_turn(&anchor, "lake-task").unwrap();
+    db.finish_agent_task_run(
+        &run.run_id,
+        "completed",
+        Some("Old lake task result"),
+        None,
+        None,
+    )
+    .unwrap();
+    let mut bounded = json!({});
+    db.duplex_history(&chat, false)
+        .unwrap()
+        .setup(&gpt, &mut bounded);
+    let items = bounded["session"]["input"].as_array().unwrap();
+    let text = bounded.to_string();
+    assert!(
+        text.contains("use the lakeside site")
+            && text.contains("What did we name")
+            && text.contains("receipt-42")
+            && text.contains("Old lake task result")
+    );
+    assert!(
+        items
+            .iter()
+            .map(|m| m["content"][0]["text"].as_str().unwrap().chars().count())
+            .sum::<usize>()
+            <= 8000
+    );
+    db.conn().execute("UPDATE context_compactions SET retained_tail_json='[\"removed-message\"]' WHERE id='cp'", []).unwrap();
+    let mut stale = json!({});
+    db.duplex_history(&chat, false)
+        .unwrap()
+        .setup(&gpt, &mut stale);
+    assert!(!stale.to_string().contains("use the lakeside site"));
+    let fresh_summary = format!(
+        "{}\nRetain the later design task.",
+        crate::context_history::FRESH_HISTORY_HEADER
+    );
+    db.conn()
+        .execute(
+            "UPDATE context_compactions SET summary=?1, retained_tail_json='[\"long-49\"]',
+        retained_start_sort_order=59,snapshot_high_watermark=60 WHERE id='cp'",
+            [fresh_summary],
+        )
+        .unwrap();
+    let mut fresh = json!({});
+    db.duplex_history(&chat, true)
+        .unwrap()
+        .setup(&gpt, &mut fresh);
+    let text = fresh.to_string();
+    assert!(text.contains("later design task") && text.contains("receipt-42"));
+    assert!(!text.contains("What did we name") && !text.contains("Old lake task result"));
+    db.conn()
+        .execute(
+            "UPDATE conversations SET parent_conversation_id=?1 WHERE id=?2",
+            [&chat, &other],
+        )
+        .unwrap();
+    assert!(db.duplex_history(&other, true).is_err());
+}
+
+#[test]
+fn duplex_voices_use_the_model_and_the_negotiated_protocol() {
+    use NativeLiveProtocol::*;
+    let cases = [
+        (
+            OpenAiRealtime,
+            "gpt-live-1.1",
+            "pearl",
+            "/session/audio/output/voice",
+        ),
+        (
+            OpenAiRealtime,
+            "gpt-realtime-2.1",
+            "cedar",
+            "/session/audio/output/voice",
+        ),
+        (
+            GeminiLive,
+            "gemini-3.8-live",
+            "Kore",
+            "/setup/generationConfig/speechConfig/voiceConfig/prebuiltVoiceConfig/voiceName",
+        ),
+        (
+            GeminiLive,
+            "gemini-4-live",
+            "New catalog voice",
+            "/setup/generationConfig/speechConfig/voiceConfig/prebuiltVoiceConfig/voiceName",
+        ),
+        (
+            QwenRealtime,
+            "qwen3.8-omni-flash-realtime",
+            "Zane",
+            "/session/audio/output/voice",
+        ),
+        (
+            QwenRealtime,
+            "qwen3.5-omni-flash-realtime",
+            "Tina",
+            "/session/voice",
+        ),
+        (
+            QwenRealtime,
+            "qwen-audio-3.1-realtime-flash",
+            "longanlingxin_v3.1",
+            "/session/voice",
+        ),
+        (
+            QwenRealtime,
+            "qwen-audio-3.0-realtime-plus",
+            "longanlufeng",
+            "/session/voice",
+        ),
+        (
+            QwenAudioLive,
+            "qwen-audio-3.1-realtime-flash",
+            "wulong",
+            "/session/voice",
+        ),
+    ];
+    for (protocol, model, voice, path) in cases {
+        protocol.validate_voice(model, Some(voice)).unwrap();
+        let mut packet = json!({});
+        protocol.apply_voice(model, &mut packet, Some(voice));
+        assert_eq!(packet.pointer(path).unwrap(), voice);
+    }
+    assert!(QwenAudioLive
+        .validate_voice("qwen-audio-3.1-realtime-flash", Some("longanqian_v3.1"))
+        .is_err());
+    assert!(OpenAiRealtime
+        .validate_voice("gpt-realtime-2.1", Some("quartz"))
+        .is_err());
+    assert!(GeminiLive
+        .validate_voice("gemini-3.8-live", Some("wrong model voice"))
+        .is_err());
+    let mut custom = json!({});
+    OpenAiRealtime.apply_voice("gpt-realtime", &mut custom, Some("voice_example"));
+    assert_eq!(
+        custom["session"]["audio"]["output"]["voice"],
+        json!({"id":"voice_example"})
+    );
+}
+
+#[tokio::test]
+async fn gemini_reconnects_only_at_a_resumable_checkpoint_without_replaying_media_or_history() {
+    use tokio_tungstenite::tungstenite::Message;
+    let packet = |value: Value| Message::Text(value.to_string().into());
+    for resumable in [true, false] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let pair = || async {
+            let (client, server) = tokio::join!(fixture_live_socket(url.clone()), async {
+                tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await
+            });
+            (Box::new(client.unwrap()), server.unwrap())
+        };
+        let (socket, mut first) = pair().await;
+        let (replacement, mut second) = pair().await;
+        let protocol = NativeLiveProtocol::GeminiLive;
+        let config = NativeLiveConfig {
+            protocol,
+            model: protocol.default_model().into(),
+            api_key: "test".into(),
+            base_url: None,
+        };
+        let manager = LiveSessionManager::default();
+        let call = manager
+            .start(
+                "desktop",
+                LiveRoute::ResumableSocket {
+                    config,
+                    socket,
+                    replacement,
+                },
+                LiveOptions {
+                    voice_conversation: true,
+                    voice: Some("Kore".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let initial: Value =
+            serde_json::from_str(first.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(initial["setup"]["sessionResumption"], json!({}));
+        first
+            .send(packet(json!({"setupComplete":{}})))
+            .await
+            .unwrap();
+        until(|| manager.input_state("desktop", &call.id).unwrap().1 == LivePhase::Listening).await;
+        first.send(packet(json!({"sessionResumptionUpdate":{"resumable":true,"newHandle":"only-this-session"}}))).await.unwrap();
+        if !resumable {
+            first
+                .send(packet(
+                    json!({"sessionResumptionUpdate":{"resumable":false}}),
+                ))
+                .await
+                .unwrap();
+        }
+        first.send(Message::Close(None)).await.unwrap();
+        if !resumable {
+            until(|| {
+                manager
+                    .input_state("desktop", &call.id)
+                    .unwrap()
+                    .1
+                    .is_terminal()
+            })
+            .await;
+            assert_eq!(
+                manager.input_state("desktop", &call.id).unwrap().1,
+                LivePhase::Error
+            );
+            continue;
+        }
+        let resume = tokio::time::timeout(Duration::from_secs(5), second.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let resumed: Value = serde_json::from_str(resume.to_text().unwrap()).unwrap();
+        assert_eq!(
+            resumed["setup"]["sessionResumption"]["handle"],
+            "only-this-session"
+        );
+        assert_eq!(
+            resumed["setup"]["generationConfig"],
+            initial["setup"]["generationConfig"]
+        );
+        assert!(resumed["setup"].get("historyConfig").is_none());
+        manager.audio("desktop", &call.id, vec![1, 0]).unwrap();
+        second
+            .send(packet(json!({"setupComplete":{}})))
+            .await
+            .unwrap();
+        until(|| manager.input_state("desktop", &call.id).unwrap().1 == LivePhase::Listening).await;
+        manager.audio("desktop", &call.id, vec![2, 0]).unwrap();
+        let fresh = tokio::time::timeout(Duration::from_secs(5), second.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(fresh.to_text().unwrap()).unwrap(),
+            protocol::audio(protocol, &[2, 0])
+        );
+        let session = manager.stop("desktop", &call.id).await.unwrap();
+        assert_eq!(session.phase, LivePhase::Stopped);
+        assert!(!serde_json::to_string(&session)
+            .unwrap()
+            .contains("only-this-session"));
+    }
+}
+
 fn png(value: u8) -> String {
     let image = image::RgbImage::from_pixel(8, 8, image::Rgb([value, value, value]));
     let mut buffer = Cursor::new(Vec::new());
@@ -144,7 +556,7 @@ async fn google_live_provider_acknowledges_the_selected_model() {
         description: "Read the current selection".into(),
         parameters: json!({"type":"object","properties":{}}),
     };
-    config.test_handshake(&[definition]).await.unwrap();
+    config.test_handshake(&[definition], None).await.unwrap();
 }
 
 #[tokio::test]
@@ -517,6 +929,36 @@ async fn gpt_live_duplex_with_delegate(host_delegate: bool) {
             }))
         }
     }
+    let db = crate::db::Database::open_memory().unwrap();
+    let chat = db
+        .create_conversation(&crate::conversation::CreateConversationInput {
+            provider: "openai".into(),
+            model: "test".into(),
+            system_prompt: None,
+            collection_context: None,
+            project_id: None,
+            persona_id: None,
+        })
+        .unwrap()
+        .id;
+    db.conn().execute("INSERT INTO messages(id,conversation_id,role,content,sort_order) VALUES
+        ('prior-task',?1,'user','Create the chart',0), ('prior-result',?1,'tool','Saved chart.svg',1)", [&chat]).unwrap();
+    let history = db.duplex_history(&chat, true).unwrap();
+    let executor = crate::db_executor::DatabaseExecutor::new(db.clone(), 1).unwrap();
+    // Hold the checkpoint lane through a completed caption and the next PCM frame.
+    let (entered, blocked) = tokio::sync::oneshot::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let busy = executor.clone();
+    let occupied = tokio::spawn(async move {
+        busy.write_control(move |_| {
+            entered.send(()).unwrap();
+            gate.recv_timeout(Duration::from_secs(10)).unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap()
+    });
+    blocked.await.unwrap();
     let expected = if host_delegate {
         "accepted run-1".into()
     } else {
@@ -550,6 +992,15 @@ async fn gpt_live_duplex_with_delegate(host_delegate: bool) {
         let setup = events.next().await.unwrap();
         assert_eq!(setup["type"], "session.start");
         assert_eq!(setup["session"]["model"], "gpt-live-1.1");
+        assert_eq!(setup["session"]["audio"]["output"]["voice"], "quartz");
+        let history = setup["session"]["input"].as_array().unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0]["content"][0]["text"], "Create the chart");
+        assert!(history[1]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Saved chart.svg"));
+        assert!(history.iter().all(|item| item["type"] == "message"));
         assert!(setup["session"].get("tools").is_none());
         assert_eq!(
             setup["session"]["audio"]["format"],
@@ -620,14 +1071,28 @@ async fn gpt_live_duplex_with_delegate(host_delegate: bool) {
             LiveOptions {
                 voice_conversation: true,
                 chat_tools: true,
-                conversation_id: Some("chat".into()),
+                conversation_id: Some(chat.clone()),
+                history,
+                voice: Some("quartz".into()),
                 tool_bridge: host_delegate
                     .then(|| Arc::new(HostDelegate) as Arc<dyn LiveToolBridge>),
                 ..Default::default()
             },
         )
         .unwrap();
-    let mut events = manager.subscribe("phone", &started.id).unwrap();
+    let (emit, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let subscription = manager.subscribe("phone", &started.id).unwrap();
+    let stream = tokio::spawn(forward_persisted_live_events(
+        manager.clone(),
+        "phone".into(),
+        started.id.clone(),
+        true,
+        executor,
+        subscription,
+        move |event| {
+            let _ = emit.send(event.clone());
+        },
+    ));
     until(|| manager.input_state("phone", &started.id).unwrap().1 == LivePhase::Listening).await;
     assert!(manager
         .frame("phone", &started.id, "image/png", &png(1))
@@ -656,6 +1121,8 @@ async fn gpt_live_duplex_with_delegate(host_delegate: bool) {
     })
     .await
     .unwrap();
+    release.send(()).unwrap();
+    occupied.await.unwrap();
     if !host_delegate {
         until(|| {
             !manager
@@ -703,6 +1170,23 @@ async fn gpt_live_duplex_with_delegate(host_delegate: bool) {
         .unwrap()
         .contains("BQAGAA=="));
     peer.await.unwrap();
+    stream.await.unwrap();
+    let mut reopened = json!({});
+    let config = NativeLiveConfig {
+        protocol: NativeLiveProtocol::OpenAiRealtime,
+        model: "gpt-live-1.1".into(),
+        api_key: String::new(),
+        base_url: None,
+    };
+    db.duplex_history(&chat, true)
+        .unwrap()
+        .setup(&config, &mut reopened);
+    let text = reopened.to_string();
+    assert!(
+        text.contains("Saved chart.svg") && text.contains("Listening.") && text.contains("Wait")
+    );
+    assert_eq!(text.matches("Create the chart").count(), 1);
+    assert!(!text.contains("delegation.created"));
 }
 
 #[tokio::test]
