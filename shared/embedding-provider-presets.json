@@ -1690,9 +1690,9 @@
         "documentationRef": "https://openrouter.ai/api/v1/models/nvidia/nemotron-3-embed-1b:free/endpoints",
         "supportsDimensionOverride": false,
         "source": "official",
-        "status": "active",
+        "status": "removed",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-16",
+        "lastVerifiedAt": "2026-12-08",
         "availableToCredential": null,
         "recommended": false,
         "inputModalities": [
@@ -1700,7 +1700,8 @@
         ],
         "outputModalities": [
           "embedding"
-        ]
+        ],
+        "deprecationDate": "2026-12-08"
       },
       {
         "id": "google/gemini-embedding-2",

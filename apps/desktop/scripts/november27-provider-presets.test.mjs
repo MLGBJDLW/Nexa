@@ -130,3 +130,31 @@ test('OpenRouter Qwen3.8 Flash keeps advertised tools and limits without stale p
     assert(!row?.supportedParameters.includes(param), param);
   }
 });
+
+test('December 8 OpenRouter retirements preserve saved chat and vector identities', () => {
+  const find = id => chat.models.find(row => row.id === id);
+  const nova = find('amazon/nova-premier-v1');
+  assert.equal(nova?.status, 'removed');
+  assert.equal(nova?.deprecationDate, '2026-12-08');
+  assert.equal(nova?.recommended, false);
+  assert.equal(nova?.replacementModelId, undefined);
+  assert.notEqual(find('amazon/nova-pro-v1')?.status, 'removed');
+
+  const ling = find('inclusionai/ling-3.0-flash-vl');
+  assert.equal(ling?.status, 'deprecated');
+  assert.equal(ling?.deprecationDate, '2026-12-15');
+  assert.equal(ling?.replacementModelId, undefined);
+  assert.equal(find('inclusionai/ling-3.0-flash-vl:free')?.status, 'removed');
+
+  const embedding = readCatalog('embedding-provider-presets.json').find(preset => preset.id === 'openrouter');
+  const old = embedding.models.find(row => row.id === 'nvidia/nemotron-3-embed-1b:free');
+  assert.equal(old?.status, 'removed');
+  assert.equal(old?.deprecationDate, '2026-12-08');
+  assert.equal(old?.dimensions, 2048);
+  assert.equal(old?.supportsDimensionOverride, false);
+  assert.equal(old?.recommended, false);
+  assert.equal(old?.replacementModelId, undefined);
+  const other = embedding.models.find(row => row.id === 'nvidia/nemotron-3.5-embed-1b:free');
+  assert.equal(other?.status, 'active');
+  assert(!other?.aliases?.includes(old.id));
+});

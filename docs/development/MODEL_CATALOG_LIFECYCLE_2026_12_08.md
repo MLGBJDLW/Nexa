@@ -1,0 +1,13 @@
+# OpenRouter lifecycle follow-up, December 8, 2026
+
+This follows the [earlier full inventory](MODEL_CATALOG_EVIDENCE_2026_12_08.md) and is scoped to the OpenRouter route, not the publisher's native runtime.
+
+| Operation and exact model ID | Read-only evidence after 02:40 UTC | Bundled action |
+| --- | --- | --- |
+| Chat: `amazon/nova-premier-v1` | Absent from the public chat inventory; [exact endpoint](https://openrouter.ai/api/v1/models/amazon/nova-premier-v1/endpoints) returned the same ID with zero providers; [model card](https://openrouter.ai/amazon/nova-premier-v1) says last served December 8. | Retain the saved ID and mark removed; no Amazon Bedrock change. |
+| Embedding: `nvidia/nemotron-3-embed-1b:free` | Absent from the [embedding operation inventory](https://openrouter.ai/api/v1/embeddings/models); [exact endpoint](https://openrouter.ai/api/v1/models/nvidia/nemotron-3-embed-1b:free/endpoints) returned the same ID with zero providers; [model card](https://openrouter.ai/nvidia/nemotron-3-embed-1b:free) says last served December 8. | Retain the saved ID and 2,048 dimensions; mark removed with no substitute or index migration. Nemotron 3.5 is a different model. |
+| Chat: `inclusionai/ling-3.0-flash-vl` | The public list and [model card](https://openrouter.ai/inclusionai/ling-3.0-flash-vl) date retirement December 15; [exact endpoint](https://openrouter.ai/api/v1/models/inclusionai/ling-3.0-flash-vl/endpoints) still listed DeepInfra at 131,072 / 32,768 tokens. | Mark deprecated with the published date. Preserve current limits, route and the already retired free sibling. |
+
+The repository audit checked 1,914 records across 112 presets with zero static errors; 12 anonymous endpoint inventories succeeded and the separate OpenRouter speech inventory returned 46 contracts. Of the 100 not probed, 38 require configured credentials, 55 did not expose a supported operation inventory, six did not expose supported discovery, and one requires a local runtime. Sign-in, paid inference, account entitlements, and installed-agent models were not tested.
+
+No lifecycle change was made for the still-listed Tinsel Alpha on its scheduled retirement date or the undated Baidu free route with no serving backend. The three Mythos IDs and GPT-5.6 Cyber also had no exact serving endpoints. The changed Nemotron 3.5 Lightning aggregate limit is not a uniform backend limit: ModelRun still covers both saved limits. The other differences without exact evidence for a global change retain the earlier audit's treatment. The next Together notice is serverless-only on December 9; OpenRouter still lists alternative backends, so this does not retire an OpenRouter ID.

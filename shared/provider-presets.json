@@ -4450,9 +4450,9 @@
         "id": "inclusionai/ling-3.0-flash-vl",
         "name": "inclusionAI: Ling 3.0 Flash VL",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/inclusionai/ling-3.0-flash-vl",
         "contextTokens": 131072,
         "maxOutputTokens": 32768,
@@ -4496,7 +4496,8 @@
           "tools",
           "top_k",
           "top_p"
-        ]
+        ],
+        "deprecationDate": "2026-12-15"
       },
       {
         "id": "inclusionai/ling-3.0-flash-vl:free",
@@ -13129,9 +13130,12 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/amazon/nova-premier-v1",
-        "maxOutputTokens": 32000
+        "maxOutputTokens": 32000,
+        "status": "removed",
+        "recommended": false,
+        "deprecationDate": "2026-12-08"
       },
       {
         "id": "perplexity/sonar-pro-search",
