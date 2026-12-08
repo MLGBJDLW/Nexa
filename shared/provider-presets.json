@@ -6105,7 +6105,7 @@
         "maxOutputTokens": 131072,
         "source": "official",
         "status": "active",
-        "lastVerifiedAt": "2026-11-25",
+        "lastVerifiedAt": "2026-12-06",
         "modalities": [
           "text",
           "image",
@@ -6138,10 +6138,8 @@
           "include_reasoning",
           "logprobs",
           "max_tokens",
-          "min_p",
           "presence_penalty",
           "reasoning",
-          "repetition_penalty",
           "response_format",
           "seed",
           "stop",
@@ -12327,9 +12325,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-06",
         "documentationRef": "https://openrouter.ai/mistralai/devstral-2512",
-        "maxOutputTokens": 209715
+        "maxOutputTokens": 209715,
+        "status": "removed",
+        "recommended": false
       },
       {
         "id": "relace/relace-search",
@@ -17700,9 +17700,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-06",
         "documentationRef": "https://openrouter.ai/mistralai/mistral-saba",
-        "maxOutputTokens": 26214
+        "maxOutputTokens": 26214,
+        "status": "removed",
+        "recommended": false
       },
       {
         "id": "meta-llama/llama-guard-3-8b",
@@ -18583,9 +18585,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-06",
         "documentationRef": "https://openrouter.ai/mistralai/mistral-large-2407",
-        "maxOutputTokens": 104857
+        "maxOutputTokens": 104857,
+        "status": "removed",
+        "recommended": false
       },
       {
         "id": "mistralai/pixtral-large-2411",
@@ -18805,9 +18809,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/anthracite-org/magnum-v4-72b",
-        "maxOutputTokens": 4096
+        "maxOutputTokens": 4096,
+        "status": "removed",
+        "recommended": false
       },
       {
         "id": "qwen/qwen-2.5-7b-instruct",
@@ -19664,9 +19670,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-06",
         "documentationRef": "https://openrouter.ai/mistralai/mixtral-8x22b-instruct",
-        "maxOutputTokens": 52428
+        "maxOutputTokens": 52428,
+        "status": "removed",
+        "recommended": false
       },
       {
         "id": "microsoft/wizardlm-2-8x22b",
@@ -19785,9 +19793,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-06",
         "documentationRef": "https://openrouter.ai/mistralai/mistral-large",
-        "maxOutputTokens": 102400
+        "maxOutputTokens": 102400,
+        "status": "removed",
+        "recommended": false
       },
       {
         "id": "openai/gpt-3.5-turbo-0613",
@@ -19822,9 +19832,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-06",
         "documentationRef": "https://openrouter.ai/openai/gpt-3.5-turbo-0613",
-        "maxOutputTokens": 3685
+        "maxOutputTokens": 3685,
+        "status": "removed",
+        "recommended": false
       },
       {
         "id": "openai/gpt-4-turbo-preview",
@@ -19978,9 +19990,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-06",
         "documentationRef": "https://openrouter.ai/openai/gpt-3.5-turbo-16k",
-        "maxOutputTokens": 4096
+        "maxOutputTokens": 4096,
+        "status": "removed",
+        "recommended": false
       },
       {
         "id": "mancer/weaver",
@@ -20016,9 +20030,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/mancer/weaver",
-        "maxOutputTokens": 6000
+        "maxOutputTokens": 6000,
+        "status": "removed",
+        "recommended": false
       },
       {
         "id": "undi95/remm-slerp-l2-13b",
@@ -20055,9 +20071,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-05",
         "documentationRef": "https://openrouter.ai/undi95/remm-slerp-l2-13b",
-        "maxOutputTokens": 5529
+        "maxOutputTokens": 5529,
+        "status": "removed",
+        "recommended": false
       },
       {
         "id": "gryphe/mythomax-l2-13b",
@@ -20066,7 +20084,7 @@
           "vision": false,
           "reasoning": null
         },
-        "contextTokens": 8192,
+        "contextTokens": 4096,
         "inputModalities": [
           "text"
         ],
@@ -20080,23 +20098,20 @@
           "logit_bias",
           "logprobs",
           "max_tokens",
-          "min_p",
           "presence_penalty",
           "repetition_penalty",
-          "response_format",
           "seed",
           "stop",
           "structured_outputs",
           "temperature",
-          "top_a",
           "top_k",
           "top_logprobs",
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-24",
-        "documentationRef": "https://openrouter.ai/gryphe/mythomax-l2-13b",
-        "maxOutputTokens": 7372
+        "lastVerifiedAt": "2026-12-05",
+        "documentationRef": "https://openrouter.ai/api/v1/models/gryphe/mythomax-l2-13b/endpoints",
+        "maxOutputTokens": 3686
       },
       {
         "id": "openai/gpt-4-0314",
@@ -20179,9 +20194,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-06",
         "documentationRef": "https://openrouter.ai/openai/gpt-4",
-        "maxOutputTokens": 4096
+        "maxOutputTokens": 4096,
+        "status": "removed",
+        "recommended": false
       },
       {
         "id": "anthropic/claude-haiku-5.5",

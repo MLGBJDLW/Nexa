@@ -75,3 +75,58 @@ test('the paid Nemotron Safety retirement preserves the saved route without subs
   assert.equal(free?.deprecationDate, undefined);
   assert.equal(free?.lastVerifiedAt, '2026-11-06');
 });
+
+test('December 5 retirements retain exact OpenRouter IDs without selecting replacements', () => {
+  for (const id of ['anthracite-org/magnum-v4-72b', 'mancer/weaver', 'undi95/remm-slerp-l2-13b']) {
+    const row = chat.models.find(model => model.id === id);
+    assert.equal(row?.status, 'removed', id);
+    assert.equal(row?.lastVerifiedAt, '2026-12-05', id);
+    assert.equal(row?.recommended, false, id);
+    assert.equal(row?.replacementModelId, undefined, id);
+  }
+  const mythomax = chat.models.find(model => model.id === 'gryphe/mythomax-l2-13b');
+  assert.notEqual(mythomax?.status, 'removed');
+  assert.equal(mythomax?.contextTokens, 4096);
+  assert.equal(mythomax?.maxOutputTokens, 3686);
+  assert(mythomax?.supportedParameters.includes('structured_outputs'));
+  assert(!mythomax?.supportedParameters.includes('response_format'));
+});
+
+test('the eight additional OpenRouter retirements do not redirect saved IDs or tombstone adjacent routes', () => {
+  const ids = [
+    'mistralai/devstral-2512',
+    'mistralai/mistral-large',
+    'mistralai/mistral-large-2407',
+    'mistralai/mistral-saba',
+    'mistralai/mixtral-8x22b-instruct',
+    'openai/gpt-3.5-turbo-0613',
+    'openai/gpt-3.5-turbo-16k',
+    'openai/gpt-4',
+  ];
+  for (const id of ids) {
+    const matches = chat.models.filter(model => model.id === id);
+    assert.equal(matches.length, 1, id);
+    assert.equal(matches[0].status, 'removed', id);
+    assert.equal(matches[0].recommended, false, id);
+    assert.equal(matches[0].replacementModelId, undefined, id);
+  }
+  for (const id of ['openai/gpt-5', 'openai/o3']) {
+    assert.equal(chat.models.find(model => model.id === id)?.status, 'deprecated', id);
+  }
+  const original = chat.models.find(model => model.id === 'upstage/solar-mini4');
+  assert.equal(original?.status, 'removed');
+  assert.equal(original?.recommended, false);
+});
+
+test('OpenRouter Qwen3.8 Flash keeps advertised tools and limits without stale penalties', () => {
+  const row = chat.models.find(model => model.id === 'qwen/qwen3.8-flash');
+  assert.equal(row?.status, 'active');
+  assert.equal(row?.contextTokens, 1000000);
+  assert.equal(row?.maxOutputTokens, 131072);
+  for (const param of ['tools', 'reasoning', 'structured_outputs', 'presence_penalty', 'frequency_penalty']) {
+    assert(row?.supportedParameters.includes(param), param);
+  }
+  for (const param of ['min_p', 'repetition_penalty']) {
+    assert(!row?.supportedParameters.includes(param), param);
+  }
+});

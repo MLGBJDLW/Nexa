@@ -9,6 +9,7 @@
 | [Agent task evaluation](AGENT_TASK_EVALUATION.md) | Contract, replay, scripted and opt-in live task evidence |
 | [Model catalog audit](MODEL_CATALOG_AUDIT.md) | Provider coverage, verified model metadata and discovery limits |
 | [Runtime and architecture audit follow-up](RUNTIME_AUDIT_2026_12_01.md) | Findings, implementation evidence and outstanding architecture work across both audits |
+| [Model catalog evidence, December 5](MODEL_CATALOG_EVIDENCE_2026_12_05.md) | OpenRouter retirements, MythoMax limits and endpoint coverage |
 | [Model catalog evidence, December 3](MODEL_CATALOG_EVIDENCE_2026_12_03.md) | Exact OpenRouter chat additions, unavailable routes and public coverage |
 | [Model catalog evidence, December 2](MODEL_CATALOG_EVIDENCE_2026_12_02.md) | Ergo routes, withdrawals, realtime contracts and provider audit coverage |
 | [Model catalog evidence, December 1](MODEL_CATALOG_EVIDENCE_2026_12_01.md) | Direct Anthropic retirement, exact OpenRouter chat and Decisions routes, and scope of scheduled cutovers |
