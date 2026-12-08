@@ -427,7 +427,7 @@ fn find_entity_on(conn: &rusqlite::Connection, name: &str) -> Result<Entity, Cor
         .map_err(|_| CoreError::NotFound("Entity not found".into()))
 }
 
-fn upsert_entity_link_on(
+pub(crate) fn upsert_entity_link_on(
     conn: &rusqlite::Connection,
     source_id: &str,
     target_id: &str,

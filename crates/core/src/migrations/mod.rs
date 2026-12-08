@@ -2944,6 +2944,7 @@ Every answer that uses knowledge base search results.
     ("v182_rewind_permissions", "ALTER TABLE turn_file_change_events ADD COLUMN before_mode INTEGER;
         ALTER TABLE file_checkpoints ADD COLUMN before_mode INTEGER;
         CREATE INDEX idx_file_events_path_before ON turn_file_change_events(conversation_id,turn_id,absolute_path,before_hash) WHERE absolute_path IS NOT NULL;"),
+    ("v183_dream_artifact_origins", include_str!("v183_dream_artifact_origins.sql")),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.
@@ -3483,6 +3484,42 @@ mod baseline_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dream_origins_upgrade_keeps_legacy_reviews_and_suppresses_seen_evidence() {
+        let conn = Connection::open_in_memory().unwrap();
+        let last = FUTURE_MIGRATIONS
+            .iter()
+            .position(|(name, _)| *name == "v183_dream_artifact_origins")
+            .unwrap();
+        apply_migrations(&conn, &FUTURE_MIGRATIONS[..last], true).unwrap();
+        conn.execute_batch(
+            "INSERT INTO dream_runs(id, trigger_kind, scope_json, status) VALUES('run', 'manual', '{}', 'completed');
+             INSERT INTO dream_artifacts(id, run_id, kind, status, title, summary, confidence, payload_json, evidence_json, application_json)
+             VALUES ('first','run','project_memory_candidate','applied','','',0.7,'{\"projectId\":\"p1\"}',
+                     '[{\"kind\":\"conversation_excerpt\",\"messageId\":\"m1\"}]','{\"id\":\"applied-memory\"}'),
+                    ('second','run','project_memory_candidate','rejected','','',0.7,
+                     '{\"source\":\"conversation\",\"projectId\":\"p1\",\"messageId\":\"m1\"}','[]','{}'),
+                    ('legacy','run','custom','pending','','',0.7,'legacy text','malformed','{}');",
+        ).unwrap();
+
+        run_migrations(&conn).unwrap();
+        run_migrations(&conn).unwrap();
+        let rows: usize = conn
+            .query_row("SELECT count(*) FROM dream_artifacts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 3);
+        let receipt: String = conn.query_row("SELECT application_json FROM dream_artifacts WHERE id='first' AND status='applied'", [], |row| row.get(0)).unwrap();
+        assert_eq!(receipt, r#"{"id":"applied-memory"}"#);
+        let inserted = conn.execute(
+            "INSERT INTO dream_artifacts(id, run_id, kind, status, title, summary, confidence, payload_json, evidence_json)
+             VALUES('again','run','project_memory_candidate','pending','','',0.7,
+                    '{\"source\":\"conversation\",\"projectId\":\"p1\",\"messageId\":\"m1\",\"content\":\"new draft\"}','[]')
+             ON CONFLICT(kind, origin_key) DO NOTHING",
+            [],
+        ).unwrap();
+        assert_eq!(inserted, 0);
+    }
 
     #[test]
     fn concurrent_fresh_openers_commit_each_schema_change_once() {

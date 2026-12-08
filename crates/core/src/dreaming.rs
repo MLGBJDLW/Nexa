@@ -1,6 +1,7 @@
 //! Background knowledge consolidation runs and reviewable artifacts.
 
-use rusqlite::params;
+use crate::compile::{upsert_entity_link_on, EntityLinkEvidence};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -19,6 +20,7 @@ use crate::project_memory::CreateProjectMemoryInput;
 const MAX_HEALTH_ARTIFACTS_PER_RUN: usize = 8;
 const MAX_GAP_ARTIFACTS_PER_RUN: usize = 8;
 const MAX_PROJECT_MEMORY_ARTIFACTS_PER_RUN: usize = 8;
+const DREAM_MESSAGE_BATCH_SIZE: usize = 80;
 const MAX_GRAPH_RELATION_ARTIFACTS_PER_RUN: usize = 8;
 const MAX_ENTITY_MERGE_ARTIFACTS_PER_RUN: usize = 8;
 const MAX_ARTIFACT_TEXT_CHARS: usize = 4_000;
@@ -133,8 +135,14 @@ impl DreamScope {
         !self.source_limited() || self.source_ids.iter().any(|id| id == source_id)
     }
 
-    fn includes_project(&self, project_id: &str) -> bool {
-        !self.project_limited() || self.project_ids.iter().any(|id| id == project_id)
+    fn source_filter_json(&self) -> Option<String> {
+        self.source_limited()
+            .then(|| json!(self.source_ids).to_string())
+    }
+
+    fn project_filter_json(&self) -> Option<String> {
+        self.project_limited()
+            .then(|| json!(self.project_ids).to_string())
     }
 }
 
@@ -156,7 +164,8 @@ impl Database {
             )?;
         }
 
-        self.record_dream_run_event(
+        Self::record_dream_run_event(
+            &self.conn(),
             &run_id,
             "phase",
             Some("running"),
@@ -216,7 +225,8 @@ impl Database {
             )?;
         }
 
-        self.record_dream_run_event(
+        Self::record_dream_run_event(
+            &self.conn(),
             &run_id,
             "completed",
             Some("completed"),
@@ -297,7 +307,10 @@ impl Database {
     }
 
     pub fn get_dream_artifact(&self, id: &str) -> Result<DreamArtifact, CoreError> {
-        let conn = self.conn();
+        Self::get_dream_artifact_on(&self.conn(), id)
+    }
+
+    fn get_dream_artifact_on(conn: &Connection, id: &str) -> Result<DreamArtifact, CoreError> {
         conn.query_row(
             "SELECT id, run_id, kind, status, title, summary, payload_json,
                     evidence_json, application_json, confidence, review_required, created_at,
@@ -315,13 +328,26 @@ impl Database {
         })
     }
 
-    pub fn apply_dream_artifact(&self, id: &str) -> Result<DreamArtifact, CoreError> {
-        let artifact = self.get_dream_artifact(id)?;
-        ensure_pending(&artifact)?;
-        let application_json = self.apply_dream_artifact_payload(&artifact)?;
+    fn review_dream_artifact(
+        &self,
+        id: &str,
+        update: impl FnOnce(&Connection, &DreamArtifact) -> Result<(), CoreError>,
+    ) -> Result<DreamArtifact, CoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let artifact = Self::get_dream_artifact_on(&tx, id)?;
+        update(&tx, &artifact)?;
+        let reviewed = Self::get_dream_artifact_on(&tx, id)?;
+        tx.commit()?;
+        Ok(reviewed)
+    }
 
-        {
-            let conn = self.conn();
+    pub fn apply_dream_artifact(&self, id: &str) -> Result<DreamArtifact, CoreError> {
+        self.review_dream_artifact(id, |conn, artifact| {
+            ensure_pending(artifact)?;
+            ensure_current_dream_source(conn, artifact)?;
+            let application_json = Self::apply_dream_artifact_payload(conn, artifact)?;
+
             conn.execute(
                 "UPDATE dream_artifacts
                  SET status = 'applied',
@@ -330,16 +356,16 @@ impl Database {
                  WHERE id = ?1",
                 params![id, application_json.to_string()],
             )?;
-        }
 
-        self.record_dream_run_event(
-            &artifact.run_id,
-            "artifact",
-            Some("applied"),
-            Some(&format!("Applied suggestion: {}", artifact.title)),
-            json!({ "artifactId": id, "kind": artifact.kind, "application": application_json }),
-        )?;
-        self.get_dream_artifact(id)
+            Self::record_dream_run_event(
+                conn,
+                &artifact.run_id,
+                "artifact",
+                Some("applied"),
+                Some(&format!("Applied suggestion: {}", artifact.title)),
+                json!({ "artifactId": id, "kind": artifact.kind, "application": application_json }),
+            )
+        })
     }
 
     pub fn update_dream_artifact(
@@ -347,33 +373,32 @@ impl Database {
         id: &str,
         input: UpdateDreamArtifactInput,
     ) -> Result<DreamArtifact, CoreError> {
-        let artifact = self.get_dream_artifact(id)?;
-        ensure_pending(&artifact)?;
+        self.review_dream_artifact(id, |conn, artifact| {
+            ensure_pending(artifact)?;
 
-        let title = match input.title {
-            Some(value) => normalize_artifact_text(&value, "Dream artifact title")?,
-            None => artifact.title.clone(),
-        };
-        let summary = match input.summary {
-            Some(value) => normalize_artifact_text(&value, "Dream artifact summary")?,
-            None => artifact.summary.clone(),
-        };
-        let payload_json = input
-            .payload_json
-            .unwrap_or_else(|| artifact.payload_json.clone());
-        let evidence_json = input
-            .evidence_json
-            .unwrap_or_else(|| artifact.evidence_json.clone());
-        let confidence = input
-            .confidence
-            .unwrap_or(artifact.confidence)
-            .clamp(0.0, 1.0);
+            let title = match input.title {
+                Some(value) => normalize_artifact_text(&value, "Dream artifact title")?,
+                None => artifact.title.clone(),
+            };
+            let summary = match input.summary {
+                Some(value) => normalize_artifact_text(&value, "Dream artifact summary")?,
+                None => artifact.summary.clone(),
+            };
+            let payload_json = input
+                .payload_json
+                .unwrap_or_else(|| artifact.payload_json.clone());
+            let evidence_json = input
+                .evidence_json
+                .unwrap_or_else(|| artifact.evidence_json.clone());
+            let confidence = input
+                .confidence
+                .unwrap_or(artifact.confidence)
+                .clamp(0.0, 1.0);
 
-        {
-            let conn = self.conn();
             conn.execute(
                 "UPDATE dream_artifacts
-                 SET title = ?2,
+                 SET pinned_origin_key = origin_key,
+                     title = ?2,
                      summary = ?3,
                      payload_json = ?4,
                      evidence_json = ?5,
@@ -388,50 +413,45 @@ impl Database {
                     confidence
                 ],
             )?;
-        }
 
-        self.record_dream_run_event(
-            &artifact.run_id,
-            "artifact",
-            Some("updated"),
-            Some(&format!("Edited suggestion: {}", artifact.title)),
-            json!({ "artifactId": id, "kind": artifact.kind }),
-        )?;
-        self.get_dream_artifact(id)
+            Self::record_dream_run_event(
+                conn,
+                &artifact.run_id,
+                "artifact",
+                Some("updated"),
+                Some(&format!("Edited suggestion: {}", artifact.title)),
+                json!({ "artifactId": id, "kind": artifact.kind }),
+            )
+        })
     }
 
     pub fn undo_dream_artifact(&self, id: &str) -> Result<DreamArtifact, CoreError> {
-        let artifact = self.get_dream_artifact(id)?;
-        ensure_applied(&artifact)?;
-        self.undo_dream_artifact_application(&artifact)?;
+        self.review_dream_artifact(id, |conn, artifact| {
+        ensure_applied(artifact)?;
+        Self::undo_dream_artifact_application(conn, artifact)?;
 
-        {
-            let conn = self.conn();
-            conn.execute(
+        conn.execute(
                 "UPDATE dream_artifacts
                  SET status = 'undone',
                      undone_at = datetime('now')
                  WHERE id = ?1",
                 params![id],
             )?;
-        }
 
-        self.record_dream_run_event(
+        Self::record_dream_run_event(conn,
             &artifact.run_id,
             "artifact",
             Some("undone"),
             Some(&format!("Undid suggestion: {}", artifact.title)),
             json!({ "artifactId": id, "kind": artifact.kind, "application": artifact.application_json }),
-        )?;
-        self.get_dream_artifact(id)
+        )
+        })
     }
 
     pub fn reject_dream_artifact(&self, id: &str) -> Result<DreamArtifact, CoreError> {
-        let artifact = self.get_dream_artifact(id)?;
-        ensure_pending(&artifact)?;
+        self.review_dream_artifact(id, |conn, artifact| {
+            ensure_pending(artifact)?;
 
-        {
-            let conn = self.conn();
             conn.execute(
                 "UPDATE dream_artifacts
                  SET status = 'rejected',
@@ -439,16 +459,16 @@ impl Database {
                  WHERE id = ?1",
                 params![id],
             )?;
-        }
 
-        self.record_dream_run_event(
-            &artifact.run_id,
-            "artifact",
-            Some("rejected"),
-            Some(&format!("Ignored suggestion: {}", artifact.title)),
-            json!({ "artifactId": id, "kind": artifact.kind }),
-        )?;
-        self.get_dream_artifact(id)
+            Self::record_dream_run_event(
+                conn,
+                &artifact.run_id,
+                "artifact",
+                Some("rejected"),
+                Some(&format!("Ignored suggestion: {}", artifact.title)),
+                json!({ "artifactId": id, "kind": artifact.kind }),
+            )
+        })
     }
 
     fn create_health_dream_artifacts(
@@ -489,7 +509,7 @@ impl Database {
         if cap == 0 {
             return Ok(0);
         }
-        let candidates = self.find_project_memory_candidates(scope)?;
+        let candidates = self.find_project_memory_candidates(scope, cap)?;
         let mut created = 0usize;
         for candidate in candidates {
             if created >= cap {
@@ -554,14 +574,15 @@ impl Database {
     fn create_gap_dream_artifacts(
         &self,
         run_id: &str,
-        _scope: &DreamScope,
+        scope: &DreamScope,
         remaining_budget: &mut usize,
     ) -> Result<usize, CoreError> {
         let cap = (*remaining_budget).min(MAX_GAP_ARTIFACTS_PER_RUN);
-        if cap == 0 {
+        // Query counts aggregate the whole log and carry no source or project attribution.
+        if cap == 0 || scope.source_limited() || scope.project_limited() {
             return Ok(0);
         }
-        let gaps = self.get_knowledge_gaps(2)?;
+        let gaps = self.query_knowledge_gaps(2, true)?;
         let mut created = 0usize;
         for gap in gaps {
             if created >= cap {
@@ -579,69 +600,117 @@ impl Database {
     fn find_project_memory_candidates(
         &self,
         scope: &DreamScope,
+        limit: usize,
     ) -> Result<Vec<NewDreamArtifact>, CoreError> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT c.project_id, c.id, m.id, m.content, m.created_at
-             FROM messages m
-             JOIN conversations c ON c.id = m.conversation_id
-             WHERE c.project_id IS NOT NULL
-               AND c.parent_conversation_id IS NULL
-               AND m.role = 'user'
-               AND TRIM(m.content) <> ''
-               AND m.created_at > datetime('now', '-30 days')
-             ORDER BY m.created_at DESC
-             LIMIT 80",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-            ))
-        })?;
-
+        let filter = scope.project_filter_json();
+        let mut cursor: Option<(String, String)> = None;
         let mut candidates = Vec::new();
-        for row in rows {
-            let (project_id, conversation_id, message_id, content, created_at) = row?;
-            if !scope.includes_project(&project_id) {
-                continue;
-            }
-            let Some((kind, title)) = classify_project_memory_candidate(&content) else {
-                continue;
-            };
-            let memory_content = normalize_memory_candidate_content(&content);
-            if memory_content.is_empty() {
-                continue;
-            }
-            candidates.push(NewDreamArtifact {
-                kind: "project_memory_candidate".to_string(),
-                title: title.clone(),
-                summary: format!(
+        loop {
+            let mut conn = self.conn();
+            let mut classifications = Vec::new();
+            let mut scanned = 0;
+            {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT c.project_id, c.id, m.id, m.content, m.created_at, m.dream_content_revision, m.dream_memory_kind
+                     FROM messages m
+                     JOIN conversations c ON c.id = m.conversation_id
+                     WHERE c.project_id IS NOT NULL
+                       AND c.parent_conversation_id IS NULL
+                       AND (?1 IS NULL OR c.project_id IN (SELECT value FROM json_each(?1)))
+                       AND m.role = 'user'
+                       AND (m.dream_memory_kind IS NULL OR m.dream_memory_kind <> '')
+                       AND m.created_at > datetime('now', '-30 days')
+                       AND (?2 IS NULL OR m.created_at < ?2 OR (m.created_at = ?2 AND m.id > ?3))
+                       AND NOT EXISTS (
+                           SELECT 1 FROM dream_artifacts a
+                           WHERE a.kind = 'project_memory_candidate'
+                             AND a.origin_key = json_array('conversation', c.project_id, m.id, m.dream_content_revision)
+                       )
+                     ORDER BY m.created_at DESC, m.id
+                     LIMIT ?4",
+                )?;
+                let mut rows = stmt.query(params![
+                    filter,
+                    cursor.as_ref().map(|c| &c.0),
+                    cursor.as_ref().map(|c| &c.1),
+                    DREAM_MESSAGE_BATCH_SIZE
+                ])?;
+                while let Some(row) = rows.next()? {
+                    scanned += 1;
+                    let message_id: String = row.get(2)?;
+                    let content = row.get_ref(3)?.as_str().map_err(rusqlite::Error::from)?;
+                    let created_at: String = row.get(4)?;
+                    let message_revision: i64 = row.get(5)?;
+                    let cached: Option<String> = row.get(6)?;
+                    let kind = cached
+                        .as_deref()
+                        .or_else(|| classify_project_memory_candidate(content));
+                    let memory_content = kind
+                        .map(|_| normalize_memory_candidate_content(content))
+                        .unwrap_or_default();
+                    let kind = kind.filter(|_| !memory_content.is_empty());
+                    if cached.is_none() {
+                        classifications.push((
+                            message_id.clone(),
+                            message_revision,
+                            kind.unwrap_or("").to_owned(),
+                        ));
+                    }
+                    cursor = Some((created_at.clone(), message_id.clone()));
+                    let Some(kind) = kind else { continue };
+                    let project_id: String = row.get(0)?;
+                    let conversation_id: String = row.get(1)?;
+                    let title = format!("Dreaming suggestion: {kind}");
+                    candidates.push(NewDreamArtifact {
+                        kind: "project_memory_candidate".to_string(),
+                        title: title.clone(),
+                        summary: format!(
                     "Suggested project memory from an explicit user message: {memory_content}"
                 ),
-                payload_json: json!({
-                    "source": "conversation",
-                    "projectId": project_id,
-                    "conversationId": conversation_id,
-                    "messageId": message_id,
-                    "kind": kind,
-                    "title": title,
-                    "content": memory_content,
-                    "conflictStatus": "clear"
-                }),
-                evidence_json: json!([{
-                    "kind": "conversation_excerpt",
-                    "conversationId": conversation_id,
-                    "messageId": message_id,
-                    "excerpt": memory_content,
-                    "createdAt": created_at
-                }]),
-                confidence: 0.72,
-                review_required: true,
-            });
+                        payload_json: json!({
+                            "source": "conversation",
+                            "projectId": project_id,
+                            "conversationId": conversation_id,
+                            "messageId": message_id,
+                            "messageRevision": message_revision,
+                            "kind": kind,
+                            "title": title,
+                            "content": memory_content,
+                            "conflictStatus": "clear"
+                        }),
+                        evidence_json: json!([{
+                            "kind": "conversation_excerpt",
+                            "projectId": project_id,
+                            "conversationId": conversation_id,
+                            "messageId": message_id,
+                            "messageRevision": message_revision,
+                            "excerpt": memory_content,
+                            "createdAt": created_at
+                        }]),
+                        confidence: 0.72,
+                        review_required: true,
+                    });
+                    if candidates.len() == limit {
+                        break;
+                    }
+                }
+            }
+            if !classifications.is_empty() {
+                let tx = conn.transaction()?;
+                {
+                    let mut update = tx.prepare_cached(
+                        "UPDATE messages SET dream_memory_kind = ?3
+                    WHERE id = ?1 AND dream_content_revision = ?2 AND dream_memory_kind IS NULL",
+                    )?;
+                    for (message, revision, kind) in classifications {
+                        update.execute(params![message, revision, kind])?;
+                    }
+                }
+                tx.commit()?;
+            }
+            if candidates.len() == limit || scanned < DREAM_MESSAGE_BATCH_SIZE {
+                break;
+            }
         }
         Ok(candidates)
     }
@@ -664,10 +733,17 @@ impl Database {
              LEFT JOIN documents da ON da.id = a.first_seen_doc
              LEFT JOIN documents db ON db.id = b.first_seen_doc
              WHERE TRIM(a.name) <> ''
-             ORDER BY (a.mention_count + b.mention_count) DESC
+               AND (?1 IS NULL OR (da.source_id IN (SELECT value FROM json_each(?1))
+                               AND db.source_id IN (SELECT value FROM json_each(?1))))
+               AND NOT EXISTS (
+                   SELECT 1 FROM dream_artifacts seen
+                   WHERE seen.kind = 'entity_merge_candidate'
+                     AND seen.origin_key = json_array('entity_name_match', a.id, b.id)
+               )
+             ORDER BY (a.mention_count + b.mention_count) DESC, a.id, b.id
              LIMIT 40",
         )?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map([scope.source_filter_json()], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -700,16 +776,6 @@ impl Database {
                 a_source_id,
                 b_source_id,
             ) = row?;
-            if scope.source_limited()
-                && !a_source_id
-                    .as_deref()
-                    .is_some_and(|source_id| scope.includes_source(source_id))
-                && !b_source_id
-                    .as_deref()
-                    .is_some_and(|source_id| scope.includes_source(source_id))
-            {
-                continue;
-            }
             let (canonical_id, canonical_name, duplicate_id, duplicate_name) =
                 if a_mentions >= b_mentions {
                     (a_id, a_name, b_id, b_name)
@@ -784,12 +850,18 @@ impl Database {
                  WHERE (el.source_entity_id = de1.entity_id AND el.target_entity_id = de2.entity_id)
                     OR (el.source_entity_id = de2.entity_id AND el.target_entity_id = de1.entity_id)
              )
+               AND (?1 IS NULL OR d.source_id IN (SELECT value FROM json_each(?1)))
+               AND NOT EXISTS (
+                   SELECT 1 FROM dream_artifacts a
+                   WHERE a.kind = 'graph_relation_candidate'
+                     AND a.origin_key = json_array('document_cooccurrence', d.id, de1.entity_id, de2.entity_id)
+               )
                AND TRIM(e1.name) <> ''
                AND TRIM(e2.name) <> ''
-             ORDER BY d.modified_at DESC, strength DESC
+             ORDER BY d.modified_at DESC, strength DESC, d.id, de1.entity_id, de2.entity_id
              LIMIT 40",
         )?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map([scope.source_filter_json()], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -824,9 +896,6 @@ impl Database {
                 target_context,
                 strength,
             ) = row?;
-            if !scope.includes_source(&source_id) {
-                continue;
-            }
             let strength = strength.clamp(0.35, 0.9);
             candidates.push(NewDreamArtifact {
                 kind: "graph_relation_candidate".to_string(),
@@ -873,24 +942,18 @@ impl Database {
         let payload_raw = artifact.payload_json.to_string();
         let evidence_raw = artifact.evidence_json.to_string();
         let conn = self.conn();
-        let duplicate_existing: bool = conn.query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM dream_artifacts
-                WHERE kind = ?1
-                  AND payload_json = ?2
-            )",
-            params![&artifact.kind, &payload_raw],
-            |row| row.get(0),
-        )?;
-        if duplicate_existing {
-            return Ok(false);
-        }
-
-        conn.execute(
+        let inserted = conn.execute(
             "INSERT INTO dream_artifacts
              (id, run_id, kind, status, title, summary, payload_json,
               evidence_json, confidence, review_required)
-             VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?8, ?9)",
+             SELECT ?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?8, ?9
+             WHERE ?3 <> 'project_memory_candidate' OR ?6 ->> 'source' IS NOT 'conversation' OR EXISTS (
+                 SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
+                 WHERE m.id = ?6 ->> 'messageId' AND m.role = 'user'
+                   AND m.dream_content_revision = ?6 ->> 'messageRevision'
+                   AND c.project_id = ?6 ->> 'projectId' AND c.parent_conversation_id IS NULL
+             )
+             ON CONFLICT(kind, origin_key) DO NOTHING",
             params![
                 &id,
                 run_id,
@@ -903,17 +966,20 @@ impl Database {
                 review_required
             ],
         )?;
-        Ok(true)
+        Ok(inserted == 1)
     }
 
-    fn apply_dream_artifact_payload(&self, artifact: &DreamArtifact) -> Result<Value, CoreError> {
+    fn apply_dream_artifact_payload(
+        conn: &Connection,
+        artifact: &DreamArtifact,
+    ) -> Result<Value, CoreError> {
         match artifact.kind.as_str() {
-            "project_memory_candidate" => self.apply_project_memory_artifact(artifact),
-            "user_memory_candidate" => self.apply_user_memory_artifact(artifact),
-            "graph_relation_candidate" => self.apply_graph_relation_artifact(artifact),
-            "entity_merge_candidate" => self.apply_entity_merge_artifact(artifact),
-            "procedural_memory_candidate" => self.apply_procedural_memory_artifact(artifact),
-            "skill_proposal_candidate" => self.apply_skill_proposal_artifact(artifact),
+            "project_memory_candidate" => Self::apply_project_memory_artifact(conn, artifact),
+            "user_memory_candidate" => Self::apply_user_memory_artifact(conn, artifact),
+            "graph_relation_candidate" => Self::apply_graph_relation_artifact(conn, artifact),
+            "entity_merge_candidate" => Self::apply_entity_merge_artifact(conn, artifact),
+            "procedural_memory_candidate" => Self::apply_procedural_memory_artifact(conn, artifact),
+            "skill_proposal_candidate" => Self::apply_skill_proposal_artifact(conn, artifact),
             "health_fix" => Ok(json!({
                 "target": "health_check",
                 "mode": "acknowledged",
@@ -930,10 +996,14 @@ impl Database {
         }
     }
 
-    fn apply_project_memory_artifact(&self, artifact: &DreamArtifact) -> Result<Value, CoreError> {
+    fn apply_project_memory_artifact(
+        conn: &Connection,
+        artifact: &DreamArtifact,
+    ) -> Result<Value, CoreError> {
         let project_id = required_string(&artifact.payload_json, "projectId")?;
         let content = required_string(&artifact.payload_json, "content")?;
-        let memory = self.create_project_memory(
+        let id = Self::insert_project_memory(
+            conn,
             &project_id,
             &CreateProjectMemoryInput {
                 kind: optional_string(&artifact.payload_json, "kind"),
@@ -949,22 +1019,28 @@ impl Database {
         Ok(json!({
             "target": "project_memory",
             "action": "created",
-            "id": memory.id,
-            "projectId": memory.project_id
+            "id": id,
+            "projectId": project_id
         }))
     }
 
-    fn apply_user_memory_artifact(&self, artifact: &DreamArtifact) -> Result<Value, CoreError> {
+    fn apply_user_memory_artifact(
+        conn: &Connection,
+        artifact: &DreamArtifact,
+    ) -> Result<Value, CoreError> {
         let content = required_string(&artifact.payload_json, "content")?;
-        let memory = self.create_user_memory_with_source(&content, MemorySource::Dream)?;
+        let id = Self::insert_user_memory(conn, &content, MemorySource::Dream)?;
         Ok(json!({
             "target": "user_memory",
             "action": "created",
-            "id": memory.id
+            "id": id
         }))
     }
 
-    fn apply_graph_relation_artifact(&self, artifact: &DreamArtifact) -> Result<Value, CoreError> {
+    fn apply_graph_relation_artifact(
+        conn: &Connection,
+        artifact: &DreamArtifact,
+    ) -> Result<Value, CoreError> {
         let source_entity_id = required_string(&artifact.payload_json, "sourceEntityId")?;
         let target_entity_id = required_string(&artifact.payload_json, "targetEntityId")?;
         let relation_type = required_string(&artifact.payload_json, "relationType")?;
@@ -973,16 +1049,21 @@ impl Database {
             optional_f64(&artifact.payload_json, "strength").unwrap_or(artifact.confidence as f64);
 
         let existing =
-            self.find_entity_link(&source_entity_id, &target_entity_id, &relation_type)?;
-        self.upsert_entity_link(
+            Self::find_entity_link_on(conn, &source_entity_id, &target_entity_id, &relation_type)?;
+        upsert_entity_link_on(
+            conn,
             &source_entity_id,
             &target_entity_id,
             &relation_type,
-            strength.clamp(0.0, 1.0),
-            evidence_doc_id.as_deref(),
+            EntityLinkEvidence {
+                strength: strength.clamp(0.0, 1.0),
+                evidence_doc: evidence_doc_id.as_deref(),
+                evidence_snippet: None,
+                confidence: None,
+            },
         )?;
         let applied =
-            self.find_entity_link(&source_entity_id, &target_entity_id, &relation_type)?;
+            Self::find_entity_link_on(conn, &source_entity_id, &target_entity_id, &relation_type)?;
         let Some(link) = applied else {
             return Err(CoreError::Internal(
                 "Graph relation was not found after applying dream artifact".to_string(),
@@ -999,7 +1080,10 @@ impl Database {
         }))
     }
 
-    fn apply_entity_merge_artifact(&self, artifact: &DreamArtifact) -> Result<Value, CoreError> {
+    fn apply_entity_merge_artifact(
+        conn: &Connection,
+        artifact: &DreamArtifact,
+    ) -> Result<Value, CoreError> {
         let canonical_entity_id = required_string(&artifact.payload_json, "canonicalEntityId")?;
         let duplicate_entity_id = required_string(&artifact.payload_json, "duplicateEntityId")?;
         if canonical_entity_id == duplicate_entity_id {
@@ -1011,17 +1095,30 @@ impl Database {
             .unwrap_or_else(|| "same_as".to_string());
         let strength =
             optional_f64(&artifact.payload_json, "strength").unwrap_or(artifact.confidence as f64);
-        let existing =
-            self.find_entity_link(&canonical_entity_id, &duplicate_entity_id, &relation_type)?;
-        self.upsert_entity_link(
+        let existing = Self::find_entity_link_on(
+            conn,
             &canonical_entity_id,
             &duplicate_entity_id,
             &relation_type,
-            strength.clamp(0.0, 1.0),
-            None,
         )?;
-        let applied =
-            self.find_entity_link(&canonical_entity_id, &duplicate_entity_id, &relation_type)?;
+        upsert_entity_link_on(
+            conn,
+            &canonical_entity_id,
+            &duplicate_entity_id,
+            &relation_type,
+            EntityLinkEvidence {
+                strength: strength.clamp(0.0, 1.0),
+                evidence_doc: None,
+                evidence_snippet: None,
+                confidence: None,
+            },
+        )?;
+        let applied = Self::find_entity_link_on(
+            conn,
+            &canonical_entity_id,
+            &duplicate_entity_id,
+            &relation_type,
+        )?;
         let Some(link) = applied else {
             return Err(CoreError::Internal(
                 "Entity merge marker was not found after applying dream artifact".to_string(),
@@ -1039,74 +1136,91 @@ impl Database {
     }
 
     fn apply_procedural_memory_artifact(
-        &self,
+        conn: &Connection,
         artifact: &DreamArtifact,
     ) -> Result<Value, CoreError> {
-        let memory = self.create_agent_procedural_memory(&CreateAgentProceduralMemoryInput {
-            title: required_string(&artifact.payload_json, "title")?,
-            content: required_string(&artifact.payload_json, "content")?,
-            tags: optional_string_array(&artifact.payload_json, "tags"),
-            source: Some("dream".to_string()),
-            confidence: Some(artifact.confidence),
-        })?;
+        let id = Self::insert_agent_procedural_memory(
+            conn,
+            &CreateAgentProceduralMemoryInput {
+                title: required_string(&artifact.payload_json, "title")?,
+                content: required_string(&artifact.payload_json, "content")?,
+                tags: optional_string_array(&artifact.payload_json, "tags"),
+                source: Some("dream".to_string()),
+                confidence: Some(artifact.confidence),
+            },
+        )?;
         Ok(json!({
             "target": "agent_procedural_memory",
             "action": "created",
-            "id": memory.id
+            "id": id
         }))
     }
 
-    fn apply_skill_proposal_artifact(&self, artifact: &DreamArtifact) -> Result<Value, CoreError> {
+    fn apply_skill_proposal_artifact(
+        conn: &Connection,
+        artifact: &DreamArtifact,
+    ) -> Result<Value, CoreError> {
         let action = optional_string(&artifact.payload_json, "action")
             .unwrap_or_else(|| "create".to_string());
-        let proposal = self.create_skill_change_proposal(&CreateSkillChangeProposalInput {
-            action: SkillChangeAction::try_from(action.as_str())?,
-            skill_id: optional_string(&artifact.payload_json, "skillId"),
-            name: optional_string(&artifact.payload_json, "name"),
-            description: optional_string(&artifact.payload_json, "description").unwrap_or_default(),
-            content: required_string(&artifact.payload_json, "content")?,
-            resource_bundle: artifact
-                .payload_json
-                .get("resourceBundle")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|err| {
-                    CoreError::InvalidInput(format!("Invalid skill proposal resourceBundle: {err}"))
-                })?
-                .unwrap_or_default(),
-            rationale: optional_string(&artifact.payload_json, "rationale").unwrap_or_default(),
-            conversation_id: optional_string(&artifact.payload_json, "conversationId"),
-            source: "dream".to_string(),
-            confidence: artifact.confidence,
-            evidence: artifact.evidence_json.clone(),
-        })?;
+        let id = Self::insert_skill_change_proposal(
+            conn,
+            &CreateSkillChangeProposalInput {
+                action: SkillChangeAction::try_from(action.as_str())?,
+                skill_id: optional_string(&artifact.payload_json, "skillId"),
+                name: optional_string(&artifact.payload_json, "name"),
+                description: optional_string(&artifact.payload_json, "description")
+                    .unwrap_or_default(),
+                content: required_string(&artifact.payload_json, "content")?,
+                resource_bundle: artifact
+                    .payload_json
+                    .get("resourceBundle")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|err| {
+                        CoreError::InvalidInput(format!(
+                            "Invalid skill proposal resourceBundle: {err}"
+                        ))
+                    })?
+                    .unwrap_or_default(),
+                rationale: optional_string(&artifact.payload_json, "rationale").unwrap_or_default(),
+                conversation_id: optional_string(&artifact.payload_json, "conversationId"),
+                source: "dream".to_string(),
+                confidence: artifact.confidence,
+                evidence: artifact.evidence_json.clone(),
+            },
+        )?;
         Ok(json!({
             "target": "skill_change_proposal",
             "action": "created_pending_proposal",
-            "id": proposal.id,
+            "id": id,
             "undoable": true
         }))
     }
 
-    fn undo_dream_artifact_application(&self, artifact: &DreamArtifact) -> Result<(), CoreError> {
+    fn undo_dream_artifact_application(
+        conn: &Connection,
+        artifact: &DreamArtifact,
+    ) -> Result<(), CoreError> {
         let target = required_string(&artifact.application_json, "target")?;
         match target.as_str() {
-            "project_memory" => {
-                self.delete_project_memory(&required_string(&artifact.application_json, "id")?)
-            }
-            "user_memory" => {
-                self.delete_user_memory(&required_string(&artifact.application_json, "id")?)
-            }
-            "agent_procedural_memory" => self.delete_agent_procedural_memory(&required_string(
-                &artifact.application_json,
-                "id",
-            )?),
+            "project_memory" => Self::delete_project_memory_on(
+                conn,
+                &required_string(&artifact.application_json, "id")?,
+            ),
+            "user_memory" => Self::delete_user_memory_on(
+                conn,
+                &required_string(&artifact.application_json, "id")?,
+            ),
+            "agent_procedural_memory" => Self::delete_agent_procedural_memory_on(
+                conn,
+                &required_string(&artifact.application_json, "id")?,
+            ),
             "skill_change_proposal" => {
-                self.reject_skill_change_proposal(&required_string(
-                    &artifact.application_json,
-                    "id",
-                )?)?;
+                Self::reject_skill_change_proposal_on(
+                    conn,
+                    &required_string(&artifact.application_json, "id")?,
+                )?;
                 Ok(())
             }
             "knowledge_graph" => {
@@ -1122,7 +1236,7 @@ impl Database {
                             .to_string(),
                     ));
                 }
-                self.delete_entity_link(&id)
+                Self::delete_entity_link_on(conn, &id)
             }
             "entity_merge" => {
                 let id = required_string(&artifact.application_json, "id")?;
@@ -1137,7 +1251,7 @@ impl Database {
                             .to_string(),
                     ));
                 }
-                self.delete_entity_link(&id)
+                Self::delete_entity_link_on(conn, &id)
             }
             "health_check" | "insights_inbox" => Ok(()),
             other => Err(CoreError::InvalidInput(format!(
@@ -1213,13 +1327,12 @@ impl Database {
         Ok(false)
     }
 
-    fn find_entity_link(
-        &self,
+    fn find_entity_link_on(
+        conn: &Connection,
         source_entity_id: &str,
         target_entity_id: &str,
         relation_type: &str,
     ) -> Result<Option<EntityLink>, CoreError> {
-        let conn = self.conn();
         match conn.query_row(
             "SELECT id, source_entity_id, target_entity_id, relation_type, strength, evidence_doc_id
              FROM entity_links
@@ -1233,8 +1346,7 @@ impl Database {
         }
     }
 
-    fn delete_entity_link(&self, id: &str) -> Result<(), CoreError> {
-        let conn = self.conn();
+    fn delete_entity_link_on(conn: &Connection, id: &str) -> Result<(), CoreError> {
         let affected = conn.execute("DELETE FROM entity_links WHERE id = ?1", params![id])?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("Entity link {id}")));
@@ -1243,7 +1355,7 @@ impl Database {
     }
 
     fn record_dream_run_event(
-        &self,
+        conn: &Connection,
         run_id: &str,
         event_type: &str,
         status: Option<&str>,
@@ -1251,7 +1363,6 @@ impl Database {
         payload_json: Value,
     ) -> Result<(), CoreError> {
         let id = Uuid::new_v4().to_string();
-        let conn = self.conn();
         conn.execute(
             "INSERT INTO dream_run_events
              (id, run_id, event_type, status, summary, payload_json)
@@ -1333,82 +1444,55 @@ fn knowledge_gap_to_artifact(gap: KnowledgeGap) -> NewDreamArtifact {
     }
 }
 
-fn classify_project_memory_candidate(content: &str) -> Option<(&'static str, String)> {
-    let normalized = content.trim();
-    let lower = normalized.to_ascii_lowercase();
-    if contains_any(
-        normalized,
-        &[
-            "决定",
-            "决策",
-            "以后都",
-            "以后要",
-            "记住",
-            "we decided",
-            "decision:",
-            "decide that",
-            "from now on",
-        ],
-    ) || lower.contains("we decided")
-    {
-        return Some(("decision", "Dreaming suggestion: decision".to_string()));
-    }
-    if contains_any(
-        normalized,
-        &[
-            "约束",
-            "必须",
-            "不要",
-            "不能",
-            "constraint:",
-            "must ",
-            "must not",
-            "never ",
-            "do not ",
-        ],
-    ) {
-        return Some(("constraint", "Dreaming suggestion: constraint".to_string()));
-    }
-    if contains_any(
-        normalized,
-        &[
-            "待办",
-            "TODO",
+fn classify_project_memory_candidate(content: &str) -> Option<&'static str> {
+    // A migration must clear cached classifications when these markers change.
+    const RULES: &[(&str, &[&str])] = &[
+        (
+            "decision",
+            &[
+                "决定",
+                "决策",
+                "以后都",
+                "以后要",
+                "记住",
+                "we decided",
+                "decision:",
+                "decide that",
+                "from now on",
+            ],
+        ),
+        (
+            "constraint",
+            &[
+                "约束",
+                "必须",
+                "不要",
+                "不能",
+                "constraint:",
+                "must ",
+                "never ",
+                "do not ",
+            ],
+        ),
+        (
             "todo",
-            "需要做",
-            "下一步",
-            "follow up",
-            "next step",
-        ],
-    ) {
-        return Some(("todo", "Dreaming suggestion: todo".to_string()));
-    }
-    if contains_any(
-        normalized,
-        &[
-            "风格",
-            "语气",
-            "偏好",
-            "style:",
-            "tone:",
-            "prefer",
-            "preference",
-        ],
-    ) {
-        return Some(("style", "Dreaming suggestion: style".to_string()));
-    }
-    None
-}
-
-fn contains_any(value: &str, needles: &[&str]) -> bool {
-    let lower = value.to_ascii_lowercase();
-    needles
-        .iter()
-        .any(|needle| lower.contains(&needle.to_ascii_lowercase()))
+            &["待办", "todo", "需要做", "下一步", "follow up", "next step"],
+        ),
+        (
+            "style",
+            &["风格", "语气", "偏好", "style:", "tone:", "prefer"],
+        ),
+    ];
+    let lower = content.trim().to_ascii_lowercase();
+    RULES.iter().find_map(|(kind, markers)| {
+        markers
+            .iter()
+            .any(|marker| lower.contains(marker))
+            .then_some(*kind)
+    })
 }
 
 fn normalize_memory_candidate_content(content: &str) -> String {
-    let mut normalized = content.split_whitespace().collect::<Vec<_>>().join(" ");
     const PREFIXES: &[&str] = &[
         "请记住",
         "记住",
@@ -1418,23 +1502,25 @@ fn normalize_memory_candidate_content(content: &str) -> String {
         "style:",
         "tone:",
     ];
+    let mut text = content.trim();
     for prefix in PREFIXES {
-        if normalized
-            .to_ascii_lowercase()
-            .starts_with(&prefix.to_ascii_lowercase())
+        if text
+            .get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
         {
-            normalized = normalized.chars().skip(prefix.chars().count()).collect();
-            normalized = normalized
-                .trim_start_matches([':', '：', ' ', '-'])
-                .to_string();
+            text = text[prefix.len()..]
+                .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '：' | '-'));
             break;
         }
     }
-    if normalized.chars().count() > 600 {
-        normalized.chars().take(600).collect()
-    } else {
-        normalized
-    }
+    let mut words = text.split_whitespace();
+    words
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .chain(words.flat_map(|word| std::iter::once(' ').chain(word.chars())))
+        .take(600)
+        .collect()
 }
 
 fn normalize_artifact_text(value: &str, field: &str) -> Result<String, CoreError> {
@@ -1476,6 +1562,32 @@ fn normalize_optional_filter(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| value.to_ascii_lowercase())
+}
+
+fn ensure_current_dream_source(
+    conn: &Connection,
+    artifact: &DreamArtifact,
+) -> Result<(), CoreError> {
+    if artifact.kind != "project_memory_candidate" {
+        return Ok(());
+    }
+    let stale: bool = conn.query_row(
+        "SELECT a.origin_key ->> '$[0]' = 'conversation' AND NOT EXISTS (
+             SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
+             WHERE c.project_id = a.origin_key ->> '$[1]' AND m.id = a.origin_key ->> '$[2]'
+               AND m.dream_content_revision = a.origin_key ->> '$[3]'
+               AND m.role = 'user' AND c.parent_conversation_id IS NULL
+         ) FROM dream_artifacts a WHERE a.id = ?1",
+        [&artifact.id],
+        |row| row.get(0),
+    )?;
+    if stale {
+        return Err(CoreError::InvalidInput(
+            "The source message changed or moved. Run Dreaming to review the current version."
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 fn ensure_pending(artifact: &DreamArtifact) -> Result<(), CoreError> {
@@ -1702,6 +1814,18 @@ mod tests {
             .expect("insert query 2");
         }
 
+        for scope in [
+            json!({"sourceIds": ["source-a"]}),
+            json!({"projectIds": []}),
+        ] {
+            let scoped = db
+                .start_dream_run(StartDreamInput {
+                    scope_json: Some(scope),
+                    ..Default::default()
+                })
+                .expect("start scoped run");
+            assert_eq!(scoped.stats_json["knowledgeGapArtifacts"], 0);
+        }
         let run = db
             .start_dream_run(StartDreamInput::default())
             .expect("start dream run");
@@ -1715,10 +1839,30 @@ mod tests {
         assert_eq!(artifacts[0].status, "pending");
         assert_eq!(artifacts[0].payload_json["source"], "query_logs");
 
+        db.reject_dream_artifact(&artifacts[0].id).unwrap();
+        db.conn().execute(
+            "INSERT INTO query_logs (id, query_text, result_count) VALUES ('q3', 'MEMORY provenance', 1)",
+            [],
+        ).unwrap();
         let second = db
             .start_dream_run(StartDreamInput::default())
             .expect("start second dream run");
         assert_eq!(second.stats_json["artifactsCreated"], 0);
+    }
+
+    #[test]
+    fn dream_runs_advance_past_the_first_page_of_query_gaps() {
+        let db = Database::open_memory().unwrap();
+        db.conn().execute_batch(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<25)
+             INSERT INTO query_logs(id,query_text,result_count)
+             SELECT i || '-' || seq, 'topic ' || i, 0 FROM n CROSS JOIN (SELECT 1 AS seq UNION ALL SELECT 2);"
+        ).unwrap();
+        for expected in [8, 8, 8, 1, 0] {
+            let run = db.start_dream_run(StartDreamInput::default()).unwrap();
+            assert_eq!(run.stats_json["knowledgeGapArtifacts"], expected);
+        }
+        assert_eq!(db.get_knowledge_gaps(2).unwrap().len(), 20);
     }
 
     #[test]
@@ -1775,6 +1919,57 @@ mod tests {
     }
 
     #[test]
+    fn dream_run_finds_older_decisions_beneath_ordinary_messages_and_caches_the_scan() {
+        let db = Database::open_memory().unwrap();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO projects(id,name) VALUES('p','Project');
+             INSERT INTO conversations(id,provider,model,project_id) VALUES('c','test','test','p');
+             INSERT INTO messages(id,conversation_id,role,content,created_at)
+             VALUES('wanted','c','user','We decided to publish weekly.',datetime('now','-1 hour'));
+             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<241)
+             INSERT INTO messages(id,conversation_id,role,content)
+             SELECT 'noise-' || i,'c','user','How is the build going?' FROM n;",
+            )
+            .unwrap();
+        let run = db.start_dream_run(StartDreamInput::default()).unwrap();
+        assert_eq!(run.stats_json["projectMemoryArtifacts"], 1);
+        let artifact = db
+            .list_dream_artifacts(Some("pending"), None, 10)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(artifact.evidence_json[0]["messageId"], "wanted");
+        let ordinary: usize = db
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM messages WHERE dream_memory_kind=''",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ordinary, 241);
+        assert_eq!(
+            db.start_dream_run(StartDreamInput::default())
+                .unwrap()
+                .stats_json["projectMemoryArtifacts"],
+            0
+        );
+        db.conn()
+            .execute(
+                "UPDATE messages SET content='记住  以后用简体中文。' WHERE id='noise-1'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            db.start_dream_run(StartDreamInput::default())
+                .unwrap()
+                .stats_json["projectMemoryArtifacts"],
+            1
+        );
+    }
+
+    #[test]
     fn dream_run_respects_project_scope_for_project_memory_candidates() {
         let db = Database::open_memory().expect("open memory db");
         let project_a = db
@@ -1825,6 +2020,12 @@ mod tests {
                 [],
             )
             .expect("insert message b");
+            conn.execute_batch(
+                "UPDATE messages SET created_at = datetime('now', '-1 hour') WHERE id = 'msg-b';
+                 WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 81)
+                 INSERT INTO messages(id, conversation_id, role, content, sort_order)
+                 SELECT 'noise-' || i, 'conv-a', 'user', 'Decision: unrelated project', i+1 FROM n;",
+            ).unwrap();
         }
 
         let configured = crate::app_settings::DreamingConfig {
@@ -1838,8 +2039,7 @@ mod tests {
             let merged =
                 crate::dreaming_scope::merge_configured_dream_scope(&configured, requested);
             let parsed = DreamScope::from_json(&merged);
-            assert!(!parsed.includes_project(&project_a.id));
-            assert!(!parsed.includes_project(&project_b.id));
+            assert!(parsed.project_limited() && parsed.project_ids.is_empty());
             let rejected = db
                 .start_dream_run(StartDreamInput {
                     scope_json: Some(merged),
@@ -1853,13 +2053,12 @@ mod tests {
             json!({ "projectId": project_a.id, "projectIds": [project_b.id] }),
         );
         let parsed = DreamScope::from_json(&mixed);
-        assert!(!parsed.includes_project(&project_a.id));
-        assert!(parsed.includes_project(&project_b.id));
+        assert_eq!(parsed.project_ids, [project_b.id.as_str()]);
         let unrestricted = crate::dreaming_scope::merge_configured_dream_scope(
             &crate::app_settings::DreamingConfig::default(),
             json!({}),
         );
-        assert!(DreamScope::from_json(&unrestricted).includes_project(&project_a.id));
+        assert!(!DreamScope::from_json(&unrestricted).project_limited());
 
         let run = db
             .start_dream_run(StartDreamInput {
@@ -1880,34 +2079,14 @@ mod tests {
     }
 
     #[test]
-    fn dream_run_does_not_recreate_applied_project_memory_candidate() {
+    fn dream_run_does_not_recreate_edited_and_applied_project_memory_candidate() {
         let db = Database::open_memory().expect("open memory db");
-        let project = db
-            .create_project(&CreateProjectInput {
-                workspace_roots: None,
-                name: "Product".to_string(),
-                description: None,
-                icon: None,
-                color: None,
-                system_prompt: None,
-                source_scope: None,
-            })
-            .expect("create project");
-        {
-            let conn = db.conn();
-            conn.execute(
-                "INSERT INTO conversations (id, provider, model, project_id)
-                 VALUES ('conv-1', 'openai', 'gpt-test', ?1)",
-                rusqlite::params![project.id],
-            )
-            .expect("insert conversation");
-            conn.execute(
-                "INSERT INTO messages (id, conversation_id, role, content, sort_order)
-                 VALUES ('msg-1', 'conv-1', 'user', 'Constraint: keep all generated reports in Markdown.', 1)",
-                [],
-            )
-            .expect("insert message");
-        }
+        db.conn().execute_batch(
+            "INSERT INTO projects(id,name) VALUES('product','Product'),('docs','Docs');
+             INSERT INTO conversations(id,provider,model,project_id) VALUES('conv-1','openai','gpt-test','product');
+             INSERT INTO messages(id,conversation_id,role,content,sort_order)
+             VALUES('msg-1','conv-1','user','Constraint: keep all generated reports in Markdown.',1);"
+        ).unwrap();
 
         db.start_dream_run(StartDreamInput::default())
             .expect("start first dream run");
@@ -1916,9 +2095,26 @@ mod tests {
             .expect("list pending")
             .pop()
             .expect("artifact");
+        db.update_dream_artifact(
+            &artifact.id,
+            UpdateDreamArtifactInput {
+                payload_json: Some(
+                    json!({"projectId": "product", "content": "Publish reports as Markdown."}),
+                ),
+                evidence_json: Some(json!([])),
+                ..Default::default()
+            },
+        )
+        .expect("review the original suggestion");
         db.apply_dream_artifact(&artifact.id)
             .expect("apply project memory");
 
+        db.conn()
+            .execute(
+                "UPDATE messages SET content = content WHERE id = 'msg-1'",
+                [],
+            )
+            .unwrap();
         let second = db
             .start_dream_run(StartDreamInput::default())
             .expect("start second dream run");
@@ -1929,6 +2125,113 @@ mod tests {
                 .len(),
             1
         );
+        db.conn()
+            .execute(
+                "UPDATE messages SET content = 'Decision: publish as PDF' WHERE id = 'msg-1'",
+                [],
+            )
+            .unwrap();
+        let stale = db
+            .find_project_memory_candidates(&DreamScope::default(), 1)
+            .unwrap()
+            .pop()
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE messages SET content = 'Decision: publish as HTML' WHERE id = 'msg-1'",
+                [],
+            )
+            .unwrap();
+        assert!(!db.insert_dream_artifact(&second.id, stale).unwrap());
+        let revised = db.start_dream_run(StartDreamInput::default()).unwrap();
+        assert_eq!(revised.stats_json["projectMemoryArtifacts"], 1);
+        let pending = db
+            .list_dream_artifacts(Some("pending"), Some("project_memory_candidate"), 10)
+            .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].evidence_json[0]["messageRevision"], 2);
+        assert_eq!(pending[0].payload_json["content"], "publish as HTML");
+        db.move_conversation_to_project("conv-1", "docs").unwrap();
+        assert!(db.apply_dream_artifact(&pending[0].id).is_err());
+        let moved = db
+            .start_dream_run(StartDreamInput {
+                scope_json: Some(json!({"projectId": "docs"})),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(moved.stats_json["projectMemoryArtifacts"], 1);
+    }
+
+    #[test]
+    fn competing_dream_reviews_commit_one_decision_and_one_side_effect() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("review.sqlite");
+        let db = Database::new(&path).unwrap();
+        let other = Database::new(&path).unwrap();
+        let run = db.start_dream_run(StartDreamInput::default()).unwrap();
+        for (id, race_rejection) in [("both-apply", false), ("apply-reject", true)] {
+            db.conn().execute(
+                "INSERT INTO dream_artifacts(id,run_id,kind,status,title,summary,payload_json,evidence_json,confidence)
+                 VALUES(?1,?2,'user_memory_candidate','pending','','',json_object('content',?1),'[]',0.8)",
+                params![id, run.id],
+            ).unwrap();
+            let barrier = std::sync::Barrier::new(2);
+            let (first, second) = std::thread::scope(|scope| {
+                let contender = scope.spawn(|| {
+                    barrier.wait();
+                    if race_rejection {
+                        other.reject_dream_artifact(id)
+                    } else {
+                        other.apply_dream_artifact(id)
+                    }
+                });
+                barrier.wait();
+                (db.apply_dream_artifact(id), contender.join().unwrap())
+            });
+            assert_ne!(first.is_ok(), second.is_ok());
+            let applied = db.get_dream_artifact(id).unwrap().status == "applied";
+            let matches: usize = db
+                .conn()
+                .query_row(
+                    "SELECT count(*) FROM user_memories WHERE content=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(matches, usize::from(applied));
+            let events = db.list_dream_run_events(&run.id).unwrap();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| event.payload_json["artifactId"] == id)
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn dream_review_rolls_back_the_target_when_recording_the_decision_fails() {
+        let db = Database::open_memory().unwrap();
+        let run = db.start_dream_run(StartDreamInput::default()).unwrap();
+        db.conn().execute(
+            "INSERT INTO dream_artifacts(id,run_id,kind,status,title,summary,payload_json,evidence_json,confidence)
+             VALUES('review',?1,'user_memory_candidate','pending','','','{\"content\":\"fixture\"}','[]',0.8)", [&run.id],
+        ).unwrap();
+        db.conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_receipt BEFORE INSERT ON dream_run_events
+            WHEN NEW.status='applied' BEGIN SELECT RAISE(ABORT,'test receipt failure'); END;",
+            )
+            .unwrap();
+        assert!(db.apply_dream_artifact("review").is_err());
+        assert!(db.list_user_memories().unwrap().is_empty());
+        assert_eq!(db.get_dream_artifact("review").unwrap().status, "pending");
+        db.conn()
+            .execute_batch("DROP TRIGGER fail_receipt")
+            .unwrap();
+        assert_eq!(db.apply_dream_artifact("review").unwrap().status, "applied");
+        assert_eq!(db.list_user_memories().unwrap().len(), 1);
     }
 
     #[test]
@@ -2140,6 +2443,14 @@ mod tests {
                 .expect("link source two a");
             db.link_document_entity("doc-2", &b2.id, 0.9, "Delta appears with Cipher.")
                 .expect("link source two b");
+            db.conn().execute_batch(
+                "UPDATE documents SET modified_at = datetime('now', '-1 hour') WHERE id = 'doc-2';
+                 WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 10)
+                 INSERT INTO entities(id, name, entity_type, first_seen_doc)
+                 SELECT 'noise-' || i, 'Noise ' || i, 'concept', 'doc-1' FROM n;
+                 INSERT INTO document_entities(document_id, entity_id)
+                 SELECT 'doc-1', id FROM entities WHERE id LIKE 'noise-%';",
+            ).unwrap();
         }
 
         let configured = crate::app_settings::DreamingConfig {
@@ -2233,9 +2544,20 @@ mod tests {
             (canonical, duplicate_id)
         };
 
+        db.conn().execute_batch(
+            "INSERT INTO sources(id, root_path) VALUES ('outside', 'C:/outside');
+             INSERT INTO documents(id, source_id, path, mime_type, file_size, modified_at, content_hash)
+             VALUES ('outside-doc', 'outside', 'other.md', 'text/markdown', 1, datetime('now'), 'h');
+             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 11)
+             INSERT INTO entities(id, name, entity_type, first_seen_doc, mention_count)
+             SELECT 'outside-' || i, 'Aster' || printf('%*s', i, ''), 'concept', 'outside-doc', 100 FROM n;",
+        ).unwrap();
         let run = db
-            .start_dream_run(StartDreamInput::default())
-            .expect("start dream run");
+            .start_dream_run(StartDreamInput {
+                scope_json: Some(json!({"sourceIds": ["source-1"]})),
+                ..Default::default()
+            })
+            .expect("start scoped dream run");
         assert_eq!(run.stats_json["entityMergeArtifacts"], 1);
 
         let artifact = db
@@ -2252,17 +2574,19 @@ mod tests {
             .expect("apply entity merge marker");
         assert_eq!(applied.application_json["target"], "entity_merge");
         assert_eq!(applied.application_json["undoable"], true);
-        assert!(db
-            .find_entity_link(&canonical.id, &duplicate_id, "same_as")
-            .expect("find applied same_as link")
-            .is_some());
+        assert!(
+            Database::find_entity_link_on(&db.conn(), &canonical.id, &duplicate_id, "same_as")
+                .expect("find applied same_as link")
+                .is_some()
+        );
 
         db.undo_dream_artifact(&artifact.id)
             .expect("undo entity merge marker");
-        assert!(db
-            .find_entity_link(&canonical.id, &duplicate_id, "same_as")
-            .expect("find link after undo")
-            .is_none());
+        assert!(
+            Database::find_entity_link_on(&db.conn(), &canonical.id, &duplicate_id, "same_as")
+                .expect("find link after undo")
+                .is_none()
+        );
     }
 
     #[test]
@@ -2426,16 +2750,18 @@ mod tests {
             .expect("apply relation");
         assert_eq!(applied.application_json["target"], "knowledge_graph");
         assert_eq!(applied.application_json["undoable"], true);
-        assert!(db
-            .find_entity_link(&entity_a.id, &entity_b.id, "supports")
-            .expect("find applied link")
-            .is_some());
+        assert!(
+            Database::find_entity_link_on(&db.conn(), &entity_a.id, &entity_b.id, "supports")
+                .expect("find applied link")
+                .is_some()
+        );
 
         db.undo_dream_artifact(&artifact.id).expect("undo relation");
-        assert!(db
-            .find_entity_link(&entity_a.id, &entity_b.id, "supports")
-            .expect("find after undo")
-            .is_none());
+        assert!(
+            Database::find_entity_link_on(&db.conn(), &entity_a.id, &entity_b.id, "supports")
+                .expect("find after undo")
+                .is_none()
+        );
     }
 
     #[test]
