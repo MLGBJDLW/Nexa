@@ -1,10 +1,37 @@
 import { LiveAudioQueue } from '../src/features/live/liveAudioQueue';
+import { LivePlayback } from '../src/features/live/livePlayback';
 import { DuplexDelegations } from '../src/features/live/duplexDelegations';
 import { TerminalPcmDelivery } from '../src/features/voice/terminalPcmDelivery';
 import { applyLiveEvent, type LiveSnapshot } from '../src/features/live/liveTransport';
 
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 async function run() {
+  const starts: number[] = [];
+  const output = {
+    state: 'running', currentTime: 0, destination: {},
+    createAnalyser: () => ({ connect() {}, disconnect() {} }),
+    createBuffer: (_channels: number, length: number) => ({ length, getChannelData: () => new Float32Array(length) }),
+    createBufferSource: () => ({ connect() {}, disconnect() {}, stop() {}, start: (time: number) => starts.push(time) }),
+  };
+  const playback = new LivePlayback(output as unknown as AudioContext, () => {});
+  const chunk = btoa('\0'.repeat(960)); // 20 ms of mono PCM16 at 24 kHz
+  for (const arrival of [0, 0.035, 0.043, 0.066]) {
+    output.currentTime = arrival;
+    playback.play('live-audio-0', 0, chunk);
+  }
+  check(starts.every((time, index) => index === 0 || Math.abs(time - starts[index - 1] - 0.02) < 0.000001),
+    `network jitter inserted a gap in GPT-Live PCM playback: ${starts.join(', ')}`);
+  playback.interrupt(false);
+  playback.play('live-audio-0', 0, chunk);
+  check(starts.length === 5, 'paired reconnect must play fresh PCM from the same continuous provider item');
+  const continuous = new LivePlayback(output as unknown as AudioContext, () => {}, true);
+  for (let i = 0; i < 45; i++) continuous.play('live-audio-1', 0, chunk);
+  const cutoffs = continuous.play('live-audio-1', 0, btoa('\0'.repeat(72_000)));
+  check(cutoffs?.length === 1 && cutoffs[0].audioEndMs === 0, 'a stalled continuous socket discards its backlog and reports exactly what was heard');
+  const beforeRecovery = starts.length;
+  continuous.play('live-audio-1', 0, chunk);
+  continuous.play('live-audio-2', 0, chunk);
+  check(starts.length === beforeRecovery + 2, 'fresh PCM plays before and after the continuous socket acknowledges a cutoff');
   const pending = [{ id: 'call1', prompt: 'Start the background job' }];
   const calls: string[] = [];
   const results: string[] = [];
