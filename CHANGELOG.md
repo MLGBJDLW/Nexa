@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.22.12](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.11...nexa-monorepo-v0.22.12) (2026-12-08)
+
+### Highlights
+
+- Voice chat now remembers the goal, recent turns, a saved conversation summary and task results when you reopen the same chat. Completed speech is saved during the call. Gemini can resume an eligible call after a brief connection loss between turns.
+- Select a voice for OpenAI, Gemini and supported Qwen duplex models on desktop or phone. GPT Live playback absorbs short delivery gaps and recovers when audio falls behind.
+- Switch between Sunlit shoal, Forest stream and Moonlit pool during a call. Tap the water, trail a finger or move the pointer to send waves through the scene. Expand the transcript to read more of the conversation.
+- Read aloud skips citation markers, footnotes and raw URLs while keeping meaningful link labels and the answer text.
+- Dreaming can find an older project decision even behind hundreds of ordinary messages. Edits, rejections and simultaneous reviews are tracked against the original evidence so a single suggestion writes one memory.
+- Updated regional chat, transcription, synthesis and video models follow their serving endpoints. OpenRouter speech can refresh model-specific voices. Runway and OpenRouter offer new HappyWan video models.
+
+### Features
+
+* **catalog:** update serving models, video contracts, and speech voices ([9ccaf9f](https://github.com/MLGBJDLW/Nexa/commit/9ccaf9f057e96cb28a1b63886954b34a5baac7a7))
+* **dreaming:** consolidate scoped evidence and apply reviews atomically ([0b8b768](https://github.com/MLGBJDLW/Nexa/commit/0b8b7689317123b5283f61028c45b8585b2dc1f4))
+* **live:** draw interactive water scenes and expand the transcript ([058e377](https://github.com/MLGBJDLW/Nexa/commit/058e37746d3dcb91e7309b16bdb5719da0614f5b))
+* **live:** restore chat history and honor duplex voice choices ([05507d8](https://github.com/MLGBJDLW/Nexa/commit/05507d8a5a601bb18044ed3e88d96274b52434fd))
+
+
+### Bug Fixes
+
+* **catalog:** retire unavailable OpenRouter routes ([#648](https://github.com/MLGBJDLW/Nexa/issues/648)) ([e09d7da](https://github.com/MLGBJDLW/Nexa/commit/e09d7daf0f9d8913f30ac1492b45d8f6cf87f47c))
+* **live:** absorb jitter in duplex audio playback ([6e11861](https://github.com/MLGBJDLW/Nexa/commit/6e11861c273c12cc9cd8f56caab338a7353ddafa))
+* **speech:** read answer prose without citations or URLs ([b9faa60](https://github.com/MLGBJDLW/Nexa/commit/b9faa60a1e76f34f348f89814ba6bd9bd724ef29))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 05507d8a5a601bb18044ed3e88d96274b52434fd -->
+
+### What's Changed
+* fix(catalog): retire unavailable OpenRouter routes by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/648
+* feat(live): improve duplex calls, water scenes, and conversation memory by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/655
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.11...nexa-monorepo-v0.22.12
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.11](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.10...nexa-monorepo-v0.22.11) (2026-12-05)
 
 
