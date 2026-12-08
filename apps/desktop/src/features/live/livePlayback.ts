@@ -2,6 +2,8 @@ import type { PlaybackPosition } from './liveTransport';
 import { PlaybackEchoFilter } from './playbackEchoFilter';
 
 const OUTPUT_RATE = 24_000;
+// A short playout lead absorbs ordinary WebSocket and WebView scheduling jitter.
+const START_LEAD_SECONDS = 0.06;
 const MAX_QUEUED_SECONDS = 45;
 
 interface ScheduledChunk {
@@ -23,7 +25,7 @@ export class LivePlayback {
   private interruptedItems = new Set<string>();
 
   readonly analyser: AnalyserNode;
-  constructor(private context: AudioContext, private onSpeaking: (active: boolean) => void) {
+  constructor(private context: AudioContext, private onSpeaking: (active: boolean) => void, private continuous = false) {
     this.analyser = context.createAnalyser();
     this.analyser.fftSize = 256;
     this.analyser.connect(context.destination);
@@ -35,14 +37,18 @@ export class LivePlayback {
     const binary = atob(encoded);
     if (!binary.length || binary.length % 2) throw new Error('Invalid PCM16 audio from the Live provider');
     const count = binary.length / 2;
-    const start = Math.max(this.context.currentTime, this.nextStart);
-    if (this.chunks.size >= 1024 || start + count / OUTPUT_RATE - this.context.currentTime > MAX_QUEUED_SECONDS) {
-      const positions = this.interrupt();
+    const now = this.context.currentTime;
+    const start = this.nextStart > now ? this.nextStart : now + START_LEAD_SECONDS;
+    // The primary Live socket runs on a real-time clock. A large backlog there
+    // is stale conversation, while turn-based models may generate ahead of playback.
+    const maxLead = this.continuous ? 2 : MAX_QUEUED_SECONDS;
+    if (this.chunks.size >= 1024 || start + count / OUTPUT_RATE - now > maxLead) {
+      const positions = this.interrupt(!this.continuous);
       if (!positions.some(position => position.itemId === itemId && position.contentIndex === contentIndex)) {
         const heard = this.itemId === itemId && this.contentIndex === contentIndex ? this.samples : 0;
         positions.push({ itemId, contentIndex, audioEndMs: Math.floor(heard * 1000 / OUTPUT_RATE) });
       }
-      this.interruptedItems = new Set(positions.map(position => position.itemId));
+      if (!this.continuous) this.interruptedItems = new Set(positions.map(position => position.itemId));
       return positions;
     }
     const buffer = this.context.createBuffer(1, count, OUTPUT_RATE);
@@ -78,7 +84,7 @@ export class LivePlayback {
     return this.echo.filter(pcm, sampleRate, now);
   }
 
-  interrupt(): PlaybackPosition[] {
+  interrupt(muteRemainingItem = true): PlaybackPosition[] {
     const positions: PlaybackPosition[] = [];
     const now = this.context.getOutputTimestamp?.().contextTime ?? this.context.currentTime;
     this.echo.interrupt(now);
@@ -97,8 +103,10 @@ export class LivePlayback {
       chunk.source.disconnect();
     }
     this.chunks.clear();
-    if (positions.length) this.interruptedItems = new Set(positions.map(position => position.itemId));
-    if (this.itemId) this.interruptedItems.add(this.itemId);
+    if (muteRemainingItem) {
+      if (positions.length) this.interruptedItems = new Set(positions.map(position => position.itemId));
+      if (this.itemId) this.interruptedItems.add(this.itemId);
+    } else this.interruptedItems.clear();
     this.nextStart = 0;
     this.onSpeaking(false);
     return positions;
