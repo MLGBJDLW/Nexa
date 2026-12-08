@@ -27,7 +27,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
   let audio = 0;
   let frames = 0;
   let starts = 0;
-  const desktopVoice = { connectionId: 'voice-openai', protocol: 'openAiRealtime', model: 'gpt-realtime-2.1' };
+  const desktopVoice: {connectionId: string; protocol: string; model: string; voice?: string} = { connectionId: 'voice-openai', protocol: 'openAiRealtime', model: 'gpt-realtime-2.1' };
   let duplexPreference: typeof desktopVoice | null = desktopVoice;
   let voiceAccountsAvailable = true;
   let sessionRoute: {model: string; handler?: 'host' | 'client'} | undefined;
@@ -352,6 +352,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
               isDefault: duplexPreference?.connectionId === 'removed-connection',
               nativeProtocols: [desktopVoice.protocol],
               duplexModels: { [desktopVoice.protocol]: [desktopVoice.model] },
+              ...(desktopVoice.voice && { duplexVoices: { [desktopVoice.protocol]: { [desktopVoice.model]: { presets: [desktopVoice.voice], custom: false } } } }),
               ...(sessionRoute && { toolModels: desktopVoice.protocol === 'qwenAudioLive' ? [sessionRoute.model] : [], audioOnlyModels: [sessionRoute.model] }),
               ...(sessionRoute?.handler && { sessionDelegationModels: [sessionRoute.model], sessionDelegationHandler: sessionRoute.handler }),
               voiceConversation: true,
@@ -492,7 +493,8 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
     },
     setVoiceAccountsAvailable: (available: boolean) => { voiceAccountsAvailable = available; },
     scopeModelOptions: () => { modelScopedOptions = true; },
-    selectSessionDelegationModel: (model: string, handler?: 'host' | 'client', protocol = 'openAiRealtime') => {
+    selectSessionDelegationModel: (model: string, handler?: 'host' | 'client', protocol = 'openAiRealtime', voice?: string) => {
+      desktopVoice.voice = voice;
       desktopVoice.protocol = protocol;
       desktopVoice.model = model;
       sessionRoute = {model, handler};
@@ -1229,10 +1231,10 @@ test("paired chat plays native voice, delegates work and interrupts without endi
   await context.grantPermissions(['microphone']);
   const app = await fixture(page);
   app.enableDuplex();
-  app.selectSessionDelegationModel('gpt-live-1.1');
+  app.selectSessionDelegationModel('gpt-live-1.1', undefined, 'openAiRealtime', 'quartz');
   await page.addInitScript(() => {
     localStorage.setItem('nexa.chat.duplex:remote:desktop-1', JSON.stringify({
-      connectionId: 'qwen', protocol: 'qwenRealtime', model: 'qwen3.5-omni-flash-realtime',
+      connectionId: 'qwen', protocol: 'qwenRealtime', model: 'qwen3.5-omni-flash-realtime', voice: 'Ryan',
     }));
   });
   await page.goto('/phone.html#pair=123456&server=desktop-1');
@@ -1244,7 +1246,7 @@ test("paired chat plays native voice, delegates work and interrupts without endi
   await capture.getByRole('button', {name: 'Start voice chat', exact: true}).click();
   await expect.poll(() => app.counts().audio).toBeGreaterThan(1);
   expect(app.counts().actions.find(item => item.method === 'live.start').params.request).toMatchObject({
-    connectionId: 'voice-openai', protocol: 'openAiRealtime', nativeModel: 'gpt-live-1.1',
+    connectionId: 'voice-openai', protocol: 'openAiRealtime', nativeModel: 'gpt-live-1.1', voice: 'quartz',
     voiceConversation: true, chatTools: true, conversationId: 'chat-1', images: false, microphone: true,
   });
   const pending = [{id: 'tool-1', prompt: 'Prepare the report'}];

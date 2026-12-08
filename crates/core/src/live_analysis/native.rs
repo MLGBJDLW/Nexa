@@ -45,6 +45,25 @@ impl ContinuousCaptions {
     }
 }
 
+pub(super) enum Reconnect {
+    Provider,
+    #[cfg(test)]
+    Fixture(Option<Box<Socket>>),
+}
+
+impl Reconnect {
+    async fn open(&mut self, config: &NativeLiveConfig) -> Result<Socket, String> {
+        match self {
+            Self::Provider => connect(config).await,
+            #[cfg(test)]
+            Self::Fixture(next) => next
+                .take()
+                .map(|socket| *socket)
+                .ok_or_else(|| "No fixture replacement socket".into()),
+        }
+    }
+}
+
 pub(super) async fn run(
     session: &Session,
     config: NativeLiveConfig,
@@ -56,7 +75,16 @@ pub(super) async fn run(
         _ = session.cancel.cancelled() => return Ok(()),
         result = connect(&config) => result?,
     };
-    run_socket(session, &config, options, socket, input, frames).await
+    run_socket(
+        session,
+        &config,
+        options,
+        socket,
+        input,
+        frames,
+        Reconnect::Provider,
+    )
+    .await
 }
 
 async fn handshake(
@@ -125,20 +153,19 @@ impl NativeLiveConfig {
     pub async fn test_handshake(
         &self,
         definitions: &[crate::llm::ToolDefinition],
+        voice: Option<&str>,
     ) -> Result<(), String> {
+        self.protocol.validate_voice(&self.model, voice)?;
         let mut socket = connect(self).await?;
         if self.protocol == NativeLiveProtocol::OpenAiRealtime
             && self.protocol.is_voice_only(&self.model)
         {
-            super::gpt_live::test_handshake(&mut socket, self).await?;
+            super::gpt_live::test_handshake(&mut socket, self, voice).await?;
         } else {
-            handshake(
-                &mut socket,
-                self,
-                &mut Decoder::new(true),
-                self.setup_functions("Voice configuration check", true, true, Some(definitions)),
-            )
-            .await?;
+            let mut setup =
+                self.setup_functions("Voice configuration check", true, true, Some(definitions));
+            self.protocol.apply_voice(&self.model, &mut setup, voice);
+            handshake(&mut socket, self, &mut Decoder::new(true), setup).await?;
         }
         if self.protocol == NativeLiveProtocol::QwenAudioLive {
             send(&mut socket, super::qwen_audio_live::close()).await?;
@@ -172,6 +199,7 @@ pub(super) async fn run_socket(
     mut socket: Socket,
     mut input: mpsc::Receiver<Input>,
     mut frames: watch::Receiver<Option<Frame>>,
+    mut reconnect: Reconnect,
 ) -> Result<(), String> {
     if config.protocol == NativeLiveProtocol::OpenAiRealtime
         && config.protocol.is_voice_only(&config.model)
@@ -194,18 +222,28 @@ pub(super) async fn run_socket(
     };
     let definitions = host.map(|bridge| bridge.definitions());
     let mut decoder = Decoder::new(voice);
-    handshake(
-        &mut socket,
-        config,
-        &mut decoder,
-        config.setup_functions(
-            &instructions,
-            voice,
-            options.chat_tools,
-            definitions.as_deref(),
-        ),
-    )
-    .await?;
+    let mut setup = config.setup_functions(
+        &instructions,
+        voice,
+        options.chat_tools,
+        definitions.as_deref(),
+    );
+    let gemini_resume = voice && config.protocol == NativeLiveProtocol::GeminiLive;
+    if gemini_resume {
+        setup["setup"]["sessionResumption"] = serde_json::json!({});
+    }
+    if voice {
+        config
+            .protocol
+            .apply_voice(&config.model, &mut setup, options.voice.as_deref());
+        options.history.setup(config, &mut setup);
+    }
+    handshake(&mut socket, config, &mut decoder, setup.clone()).await?;
+    if voice {
+        for packet in options.history.after_setup(config) {
+            send(&mut socket, packet).await?;
+        }
+    }
     session.phase(LivePhase::Listening, None);
     let (mut sink, mut source) = socket.split();
     let mut ticker = tokio::time::interval(options.interval);
@@ -244,6 +282,9 @@ pub(super) async fn run_socket(
     let mut qwen_audio_epoch = 0u64;
     let mut active_audio_item: Option<String> = None;
     let mut muted_item: Option<String> = None;
+    let mut resume_handle = None;
+    let mut resume_count = 0;
+    let mut write_failed = false;
     loop {
         let mut outbound = Vec::new();
         tokio::select! {
@@ -251,10 +292,49 @@ pub(super) async fn run_socket(
                 closing = true;
                 outbound.push(super::qwen_audio_live::close());
             }
-            message = source.next() => {
+            message = async { if write_failed { None } else { source.next().await } } => {
+                let transport_lost = match &message {
+                    None | Some(Err(_)) | Some(Ok(Message::Close(None))) => true,
+                    Some(Ok(Message::Close(Some(frame)))) => matches!(u16::from(frame.code), 1000 | 1001 | 1006 | 1011 | 1012 | 1013),
+                    _ => false,
+                };
+                if transport_lost && gemini_resume && resume_count < 2 && !responding && active_calls.is_empty()
+                    && session.snapshot().pending_delegations.is_empty() {
+                    if let Some(handle) = resume_handle.take() {
+                        session.phase(LivePhase::Connecting, None);
+                        session.update(|_| LiveEventKind::PlaybackInterrupted);
+                        let mut update = setup.clone();
+                        update["setup"].as_object_mut().unwrap().remove("historyConfig");
+                        update["setup"]["sessionResumption"]["handle"] = Value::String(handle);
+                        let mut next = reconnect.open(config).await?;
+                        handshake(&mut next, config, &mut Decoder::new(voice), update).await?;
+                        // A resume handle already contains history. The former transport's
+                        // media and playback cutoffs describe the disconnected timeline.
+                        while input.try_recv().is_ok() {}
+                        if let Some(frame) = frames.borrow_and_update().as_ref() { frame_sequence = frame.sequence; }
+                        (sink, source) = next.split();
+                        write_failed = false;
+                        resume_count += 1;
+                        speech_id = None;
+                        session.phase(LivePhase::Listening, None);
+                        continue;
+                    }
+                }
                 let message = message.ok_or("Live connection ended; reconnect to continue")?.map_err(|_| "Live provider connection was interrupted")?;
                 if let Message::Ping(bytes) = message { sink.send(Message::Pong(bytes)).await.map_err(|_| "Live connection closed")?; continue; }
                 if let Some(value) = decode(&message, config)? {
+                    if gemini_resume {
+                        // A handle from before a tool call or a spoken turn can roll
+                        // that work back. Use only the latest resumable checkpoint.
+                        if value.get("serverContent").is_some() || value.get("toolCall").is_some() {
+                            resume_handle = None;
+                        }
+                        if let Some(update) = value.get("sessionResumptionUpdate") {
+                            resume_handle = update["newHandle"].as_str()
+                                .filter(|s| update["resumable"] == true && !s.is_empty() && s.len() <= 65536)
+                                .map(str::to_owned);
+                        }
+                    }
                     if value["type"] == "error" {
                         if let Some(event_id) = value.pointer("/error/event_id").and_then(Value::as_str) {
                             // Generation can finish while a cancellation is in flight.
@@ -312,9 +392,23 @@ pub(super) async fn run_socket(
                         };
                         match event {
                             NativeEvent::ToolCall { id, name, args } => {
-                                if !options.chat_tools || id.is_empty() || id.len() > 160 || name.len() > 128 { continue; }
-                                let error = if let Some(bridge) = host {
-                                    if !seen_calls.insert(id.clone()) { continue; }
+                                if let Some(history) = options.history.recall_result(config, &name) {
+                                    if !id.is_empty() && id.len() <= 160 && seen_calls.insert(id.clone()) {
+                                        outbound.push(super::delegation::tool_result(config.protocol, &name, &id, Ok(&history), false));
+                                        needs_tool_response = response_control;
+                                    }
+                                    continue;
+                                }
+                                if !options.chat_tools || id.is_empty() || id.len() > 160 || name.len() > 128 || seen_calls.contains(&id) { continue; }
+                                // Archived user turns and tool results carry no authority to
+                                // issue a new action before this call hears its caller.
+                                let restored = !options.history.is_empty() || resume_count > 0;
+                                let speech = speech_id.as_deref().and_then(|id| session.user_speech(id));
+                                let error = if restored && speech.is_none() {
+                                    seen_calls.insert(id.clone());
+                                    Some("Wait for a new spoken request before using tools.".into())
+                                } else if let Some(bridge) = host {
+                                    seen_calls.insert(id.clone());
                                     if !definitions.as_ref().is_some_and(|defs| defs.iter().any(|def| def.name == name)) {
                                         Some("This tool is unavailable in the current voice session".into())
                                     } else if qwen_live && name == "delegate_agent_task" && speech_revision == delegated_revision {
@@ -330,7 +424,6 @@ pub(super) async fn run_socket(
                                         let call_id = id.clone();
                                         let tool_name = name.clone();
                                         let bridge = bridge.clone();
-                                        let speech = speech_id.as_deref().and_then(|id| session.user_speech(id));
                                         host_calls.push(async move {
                                             let result = futures::future::Abortable::new(bridge.execute_for_speech(&call_id, &tool_name, args, speech), registration).await;
                                             (call_id, tool_name, result)
@@ -518,13 +611,20 @@ pub(super) async fn run_socket(
             session.phase(LivePhase::Analyzing, None);
         }
         for value in outbound {
-            tokio::time::timeout(
+            let sent = tokio::time::timeout(
                 Duration::from_secs(5),
                 sink.send(Message::Text(value.to_string().into())),
             )
-            .await
-            .map_err(|_| "Live provider is not accepting input; reconnect to continue")?
-            .map_err(|_| "Unable to stream input to the live provider")?;
+            .await;
+            if !matches!(sent, Ok(Ok(()))) {
+                if gemini_resume && resume_handle.is_some() {
+                    write_failed = true;
+                    break;
+                }
+                return Err(
+                    "Unable to stream input to the live provider; reconnect to continue".into(),
+                );
+            }
         }
     }
 }

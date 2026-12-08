@@ -11,6 +11,7 @@ mod refine_draft;
 pub use refine_draft::refine_draft;
 pub(crate) mod image_store;
 mod remote_views;
+pub(crate) use remote_views::require_conversation_scope;
 mod storage_management;
 pub use storage_management::{
     ConversationStorageCursor, ConversationStorageEntry, ConversationStoragePage,

@@ -1,7 +1,11 @@
 //! Live observation sessions. Raw audio/video are ephemeral; observations are bounded.
 
+mod checkpoint;
 mod delegation;
+pub use checkpoint::forward_persisted_live_events;
 mod gpt_live;
+mod history;
+pub use history::DuplexHistory;
 mod host;
 pub use host::{forward_live_events, summarize_live_record, terminal_live_event};
 mod incremental;
@@ -12,10 +16,12 @@ mod qwen_audio_live;
 mod records;
 mod socket;
 mod tool_bridge;
+mod voices;
 pub use delegation::LiveDelegation;
 pub use preference::{DuplexPreference, VOICE_ACCOUNT_PREFIX};
 pub use records::LiveRecord;
 pub use tool_bridge::{live_tool_text_result, LiveTaskStatus, LiveToolBridge, LocalLiveTools};
+pub use voices::{duplex_voice_catalog, DuplexVoiceCatalog};
 
 use crate::llm::{CompletionRequest, LlmProvider};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -156,9 +162,17 @@ pub enum LiveRoute {
         config: NativeLiveConfig,
         socket: Box<socket::Socket>,
     },
+    #[cfg(test)]
+    ResumableSocket {
+        config: NativeLiveConfig,
+        socket: Box<socket::Socket>,
+        replacement: Box<socket::Socket>,
+    },
 }
 
 pub struct LiveOptions {
+    pub history: DuplexHistory,
+    pub voice: Option<String>,
     pub tool_bridge: Option<Arc<dyn LiveToolBridge>>,
     pub conversation_id: Option<String>,
     pub voice_conversation: bool,
@@ -170,6 +184,8 @@ pub struct LiveOptions {
 impl Default for LiveOptions {
     fn default() -> Self {
         Self {
+            voice: None,
+            history: DuplexHistory::default(),
             tool_bridge: None,
             conversation_id: None,
             voice_conversation: false,
@@ -346,6 +362,11 @@ impl LiveSessionManager {
         route: LiveRoute,
         options: LiveOptions,
     ) -> Result<LiveSnapshot, String> {
+        if let LiveRoute::Native(config) = &route {
+            config
+                .protocol
+                .validate_voice(&config.model, options.voice.as_deref())?;
+        }
         if owner.is_empty() || options.purpose.chars().count() > 4_000 {
             return Err("Invalid live session owner or purpose".into());
         }
@@ -373,7 +394,7 @@ impl LiveSessionManager {
                 options.transcription_sample_rate,
             ),
             #[cfg(test)]
-            LiveRoute::NativeSocket { config, .. } => (
+            LiveRoute::NativeSocket { config, .. } | LiveRoute::ResumableSocket { config, .. } => (
                 config.protocol.mode(),
                 config.model.clone(),
                 config.protocol.sample_rate(),
@@ -456,8 +477,33 @@ impl LiveSessionManager {
                     }
                     #[cfg(test)]
                     LiveRoute::NativeSocket { config, socket } => {
-                        native::run_socket(&session, &config, options, *socket, input_rx, frame_rx)
-                            .await
+                        native::run_socket(
+                            &session,
+                            &config,
+                            options,
+                            *socket,
+                            input_rx,
+                            frame_rx,
+                            native::Reconnect::Fixture(None),
+                        )
+                        .await
+                    }
+                    #[cfg(test)]
+                    LiveRoute::ResumableSocket {
+                        config,
+                        socket,
+                        replacement,
+                    } => {
+                        native::run_socket(
+                            &session,
+                            &config,
+                            options,
+                            *socket,
+                            input_rx,
+                            frame_rx,
+                            native::Reconnect::Fixture(Some(replacement)),
+                        )
+                        .await
                     }
                 }
             };
@@ -592,15 +638,14 @@ impl LiveSessionManager {
     pub fn audio(&self, owner: &str, id: &str, pcm: Vec<u8>) -> Result<(), String> {
         validate_pcm(&pcm)?;
         let session = self.session(owner, id)?;
-        if session
-            .snapshot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .mode
-            == LiveMode::Incremental
-        {
+        let state = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        if state.mode == LiveMode::Incremental {
             return Err("Incremental observation requires the streaming transcription adapter for microphone input".into());
         }
+        if state.mode == LiveMode::GeminiLive && state.phase == LivePhase::Connecting {
+            return Ok(());
+        }
+        drop(state);
         let length = pcm.len();
         session
             .input

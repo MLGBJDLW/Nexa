@@ -23,6 +23,7 @@ export class LivePlayback {
   private contentIndex = 0;
   private samples = 0;
   private interruptedItems = new Set<string>();
+  private reportedOverrunItem = '';
 
   readonly analyser: AnalyserNode;
   constructor(private context: AudioContext, private onSpeaking: (active: boolean) => void, private continuous = false) {
@@ -38,18 +39,24 @@ export class LivePlayback {
     if (!binary.length || binary.length % 2) throw new Error('Invalid PCM16 audio from the Live provider');
     const count = binary.length / 2;
     const now = this.context.currentTime;
-    const start = this.nextStart > now ? this.nextStart : now + START_LEAD_SECONDS;
+    let start = this.nextStart > now ? this.nextStart : now + START_LEAD_SECONDS;
     // The primary Live socket runs on a real-time clock. A large backlog there
     // is stale conversation, while turn-based models may generate ahead of playback.
-    const maxLead = this.continuous ? 2 : MAX_QUEUED_SECONDS;
-    if (this.chunks.size >= 1024 || start + count / OUTPUT_RATE - now > maxLead) {
+    const maxLead = this.continuous ? 2 + START_LEAD_SECONDS : MAX_QUEUED_SECONDS;
+    let cutoffs: PlaybackPosition[] | undefined;
+    if (this.chunks.size >= 1024 || start - now + count / OUTPUT_RATE > maxLead + 0.000001) {
       const positions = this.interrupt(!this.continuous);
-      if (!positions.some(position => position.itemId === itemId && position.contentIndex === contentIndex)) {
+      const dropCurrent = !this.continuous || count / OUTPUT_RATE > 2;
+      if (dropCurrent && !positions.some(position => position.itemId === itemId && position.contentIndex === contentIndex)) {
         const heard = this.itemId === itemId && this.contentIndex === contentIndex ? this.samples : 0;
         positions.push({ itemId, contentIndex, audioEndMs: Math.floor(heard * 1000 / OUTPUT_RATE) });
       }
       if (!this.continuous) this.interruptedItems = new Set(positions.map(position => position.itemId));
-      return positions;
+      const interruptedId = positions[0]?.itemId ?? itemId;
+      if (!this.continuous || interruptedId !== this.reportedOverrunItem) cutoffs = positions;
+      this.reportedOverrunItem = interruptedId;
+      if (dropCurrent) return cutoffs;
+      start = now + START_LEAD_SECONDS;
     }
     const buffer = this.context.createBuffer(1, count, OUTPUT_RATE);
     const channel = buffer.getChannelData(0);
@@ -77,6 +84,7 @@ export class LivePlayback {
     this.chunks.add(chunk);
     this.samples += count;
     this.nextStart = start + count / OUTPUT_RATE;
+    return cutoffs;
   }
 
   filterMicrophone(pcm: Uint8Array, sampleRate: number): Uint8Array {

@@ -11,7 +11,7 @@ fn has_duplex_allocations(conn: &rusqlite::Connection) -> Result<bool, CoreError
     )?)
 }
 
-fn require_conversation_scope(
+pub(crate) fn require_conversation_scope(
     conn: &rusqlite::Connection,
     id: &str,
     remote: bool,

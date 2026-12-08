@@ -174,11 +174,11 @@ export function ChatDuplexControl({ transport, children, onObserve, onDelegate, 
       else { setShowSetup(true); setShowNotice(true); }
       return;
     }
-    const { connectionId, protocol, model } = route.choice;
+    const { connectionId, protocol, model, voice } = route.choice;
     setCallRoute(route);
     const video = route.video ? source : 'none';
     setSource('none'); setMinimized(false); setShowSetup(false); setEndRequested(false); setShowNotice(true); setStarted(true);
-    void live.start({ connectionId, protocol, nativeModel: model, nativeEndpoint: null, microphone: true,
+    void live.start({ connectionId, protocol, nativeModel: model, ...(voice && { voice }), nativeEndpoint: null, microphone: true,
       images: video !== 'none', chatTools: !!route.sessionDelegation || route.tools,
       agentMode: route.tools || route.sessionDelegation === 'host' ? mode : undefined,
       voiceConversation: true, purpose: '', intervalSeconds: 2 }, video, route.sessionDelegation === 'client');

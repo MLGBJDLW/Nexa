@@ -17,14 +17,17 @@ test.describe('Android duplex composer', () => {
     const pending = () => page.evaluate(() => (window as any).phoneDuplex.requestTask());
     const actions = (method:string) => page.evaluate(method =>
       (window as any).phoneDuplex.actions.filter((action:{method:string}) => action.method === method),method);
+    await selectControl(workspace.getByRole('combobox',{name:'Voice',exact:true}), 'xiaoman');
     await start.tap();
     await expect.poll(() => page.evaluate(() => (window as any).phoneDuplex.audio())).toBeGreaterThan(0);
+    expect((await actions('live.start')).at(-1)?.input.voice).toBe('xiaoman');
     await pending();
     await workspace.getByRole('button',{name:'Stop capture'}).tap();
     expect(await actions('chat.start')).toHaveLength(0);
     await selectControl(workspace.getByRole('combobox',{name:'Voice conversation'}),'chat');
     await start.tap();
     await expect.poll(async () => (await actions('live.start')).at(-1)?.input.conversationId).toBe('chat');
+    expect((await actions('live.start')).at(-1)?.input.voice).toBe('xiaoman');
     await pending(); await pending();
     await expect.poll(async () => (await actions('live.resolveDelegation')).length).toBe(1);
     const launches = await actions('chat.start');
