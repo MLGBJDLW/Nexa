@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.22.13](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.12...nexa-monorepo-v0.22.13) (2026-12-08)
+
+### Highlights
+
+- OpenRouter retired Amazon Nova Premier v1 and the free NVIDIA Nemotron 3 embedding route. Both are hidden from new selections. Saved configurations and vector indexes retain their original model IDs.
+- Ling 3.0 Flash VL remains available through DeepInfra on OpenRouter. Its model entry now shows the announced retirement date of December 15, 2026.
+
+### Bug Fixes
+
+* **catalog:** mark OpenRouter route retirements ([#657](https://github.com/MLGBJDLW/Nexa/issues/657)) ([d496383](https://github.com/MLGBJDLW/Nexa/commit/d496383a80cf598b2630198f8114e4f24ad1118a))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 5da785c111d5b5ac88731e4028dcedb259ff62d5 -->
+
+### What's Changed
+* fix(catalog): mark OpenRouter route retirements by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/657
+* test(chat): sample the reasoning thumb after the final drag frame by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/656
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.12...nexa-monorepo-v0.22.13
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.12](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.11...nexa-monorepo-v0.22.12) (2026-12-08)
 
 ### Highlights
