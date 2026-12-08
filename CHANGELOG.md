@@ -2,6 +2,14 @@
 
 ## [0.22.12](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.11...nexa-monorepo-v0.22.12) (2026-12-08)
 
+### Highlights
+
+- Voice chat now remembers the goal, recent turns, a saved conversation summary and task results when you reopen the same chat. Completed speech is saved during the call. Gemini can resume an eligible call after a brief connection loss between turns.
+- Select a voice for OpenAI, Gemini and supported Qwen duplex models on desktop or phone. GPT Live playback absorbs short delivery gaps and recovers when audio falls behind.
+- Switch between Sunlit shoal, Forest stream and Moonlit pool during a call. Tap the water, trail a finger or move the pointer to send waves through the scene. Expand the transcript to read more of the conversation.
+- Read aloud skips citation markers, footnotes and raw URLs while keeping meaningful link labels and the answer text.
+- Dreaming can find an older project decision even behind hundreds of ordinary messages. Edits, rejections and simultaneous reviews are tracked against the original evidence so a single suggestion writes one memory.
+- Updated regional chat, transcription, synthesis and video models follow their serving endpoints. OpenRouter speech can refresh model-specific voices. Runway and OpenRouter offer new HappyWan video models.
 
 ### Features
 
