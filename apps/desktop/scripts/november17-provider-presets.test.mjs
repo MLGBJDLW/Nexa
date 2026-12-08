@@ -65,13 +65,27 @@ test('OpenRouter restores the Chimera route when Featherless resumes serving it'
   assert.equal(hosted.contextTokens, 131_072);
   assert.equal(hosted.maxOutputTokens, 32_768);
   assert.equal(hosted.supportsTools, false);
-  assert.equal(hosted.supportsStructuredOutput, true);
+  assert.equal(hosted.supportsStructuredOutput, false);
+  assert.ok(!hosted.supportedParameters.includes('structured_outputs'));
   assert.equal(hosted.capabilities.reasoning.mode, 'always');
   assert.deepEqual(hosted.inputModalities, ['text']);
   assert.deepEqual(hosted.outputModalities, ['text']);
   assert.equal(hosted.recommended, false);
   assert.equal(hosted.productReadiness, 'known');
   assert.equal(model('deepseek', hosted.id), undefined);
+});
+
+test('OpenRouter advertises current parameters on physical and moving routes', () => {
+  for (const id of [
+    'deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4-flash', 'deepseek/deepseek-v4-flash-0731',
+    'z-ai/glm-4.7', '~deepseek/deepseek-v4-flash-latest', 'openrouter/pareto-code',
+    'typesafe/jev-router', 'openrouter/auto-beta', 'openrouter/auto-code',
+  ]) {
+    assert.ok(!model('openrouter', id).supportedParameters.includes('top_a'), id);
+  }
+  const v31 = model('openrouter', 'deepseek/deepseek-chat-v3.1').supportedParameters;
+  assert.ok(!v31.includes('logprobs') && !v31.includes('top_logprobs'));
+  assert.ok(model('openrouter', 'openrouter/free').supportedParameters.includes('logit_bias'));
 });
 
 test('stable Alibaba Decision Model is opt-in on the two supported workspace routes', () => {

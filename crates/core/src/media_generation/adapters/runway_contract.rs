@@ -341,6 +341,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn happywan_reference_limits_and_distinct_input_video_prices() {
+        let adapter = RunwayVideoAdapter::for_test("http://127.0.0.1");
+        for (id, cost) in [("happywan", 2_400_000), ("happywan_prime", 3_136_000)] {
+            let mut request = NormalizedVideoRequest {
+                idempotency_key: "happywan-fixture".into(),
+                model_id: id.into(),
+                operation: MediaOperation::VideoToVideo,
+                prompt: "Use the reference video.".into(),
+                duration_seconds: 10,
+                resolution: "1080P".into(),
+                aspect_ratio: "16:9".into(),
+                input_assets: vec![input(VideoInputRole::InputVideo, 2)],
+                seed: None,
+                generate_audio: Some(false),
+                callback_url: None,
+            };
+            assert!(adapter.validate(&request).valid);
+            assert_eq!(payload(&request).unwrap()["mode"], "reference");
+            assert_eq!(
+                adapter.estimate_cost(&request).await.unwrap().amount_micros,
+                Some(cost)
+            );
+            request.operation = MediaOperation::TextToVideo;
+            request.duration_seconds = 45;
+            request.input_assets = vec![input(VideoInputRole::ReferenceImage, 0)];
+            assert!(adapter.validate(&request).valid);
+            request.input_assets[0].byte_length = Some(30 * 1024 * 1024 + 1);
+            assert!(!adapter.validate(&request).valid);
+            request.input_assets = vec![
+                input(VideoInputRole::FirstFrame, 0),
+                input(VideoInputRole::LastFrame, 0),
+            ];
+            request.operation = MediaOperation::FirstLastFrame;
+            assert!(adapter.validate(&request).valid);
+            request
+                .input_assets
+                .push(input(VideoInputRole::ReferenceImage, 0));
+            assert!(!adapter.validate(&request).valid);
+            request.input_assets.pop();
+            request.seed = Some(1);
+            assert!(!adapter.validate(&request).valid);
+        }
+    }
+
+    #[tokio::test]
     async fn seedance25_flash_validates_controls_and_prices_input_video() {
         let adapter = RunwayVideoAdapter::for_test("http://127.0.0.1");
         let mut request = NormalizedVideoRequest {
@@ -640,6 +685,8 @@ pub(super) struct WireContract {
     pub max_reference_images: usize,
     pub max_reference_videos: usize,
     pub max_reference_audio: usize,
+    pub max_reference_image_bytes: Option<u64>,
+    pub audio_duration_range_ms: Option<[u64; 2]>,
     pub max_total_video_ms: Option<u64>,
     pub max_total_audio_ms: Option<u64>,
     pub min_video_edge: Option<u32>,
@@ -856,6 +903,30 @@ pub(super) fn validate(
                 "inputAssets",
                 "unsupported_input_role",
                 "This operation does not accept the supplied media role",
+            ));
+        }
+        if asset.role == VideoInputRole::ReferenceImage
+            && wire
+                .max_reference_image_bytes
+                .zip(asset.byte_length)
+                .is_some_and(|(limit, size)| size > limit)
+        {
+            issues.push(issue(
+                &format!("inputAssets[{index}].byteLength"),
+                "input_too_large",
+                "Reference image exceeds the model's per-image limit",
+            ));
+        }
+        if asset.role == VideoInputRole::ReferenceAudio
+            && wire
+                .audio_duration_range_ms
+                .zip(asset.duration_ms)
+                .is_some_and(|([min, max], duration)| !(min..=max).contains(&duration))
+        {
+            issues.push(issue(
+                &format!("inputAssets[{index}].durationMs"),
+                "unsupported_audio_duration",
+                "Reference audio duration falls outside the model contract",
             ));
         }
         if let Some([min, max]) = wire.input_aspect_ratio_range {

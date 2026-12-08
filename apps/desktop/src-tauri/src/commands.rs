@@ -97,8 +97,8 @@ use nexa_core::skills::{DiscoveredSkillBundle, SaveSkillInput, Skill};
 use nexa_core::source_tree::SourceTree;
 use nexa_core::sources::{CreateSourceInput, UpdateSourceInput};
 use nexa_core::tts_provider_catalog::{
-    build_tts_voice_catalog, discover_tts_voices, supports_dynamic_tts_voice_catalog,
-    TtsVoiceCatalogSnapshot,
+    build_tts_voice_catalog, discover_tts_voices, is_openrouter_speech_endpoint,
+    supports_dynamic_tts_voice_catalog, TtsVoiceCatalogSnapshot,
 };
 #[cfg(test)]
 use nexa_core::watcher::WatcherEventKind;

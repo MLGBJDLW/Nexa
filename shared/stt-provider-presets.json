@@ -76,6 +76,8 @@
       {"id": "openai/whisper-1", "name": "OpenAI · Whisper 1", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
       {"id": "openai/whisper-large-v3", "name": "OpenAI · Whisper Large V3", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
       {"id": "openai/whisper-large-v3-turbo", "name": "OpenAI · Whisper Large V3 Turbo", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "recommended": true},
+      {"id": "qwen/qwen-audio-3.1-asr-flash", "name": "Qwen · Qwen-Audio-3.1-ASR Flash", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-08"},
+      {"id": "qwen/qwen-audio-3.1-asr-flash-filetrans", "name": "Qwen · Qwen-Audio-3.1-ASR Flash Filetrans", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-08"},
       {"id": "qwen/qwen3-asr-0.6b", "name": "Qwen · Qwen3 ASR 0.6B", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
       {"id": "qwen/qwen3-asr-1.7b", "name": "Qwen · Qwen3 ASR 1.7B", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"},
       {"id": "x-ai/grok-stt-2.0", "name": "SpaceXSI · Grok STT 2.0", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04"}

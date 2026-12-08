@@ -169,6 +169,16 @@ test('phone TTS model changes replace incompatible preset voices and retain priv
   await voice.fill('private-user-voice');
   await model.fill('qwen-audio-3.0-tts-flash');
   await expect(voice).toHaveValue('private-user-voice');
+  await output.locator('select').selectOption('openrouter');
+  await model.fill('assemblyai/assemblyai-tts-1-1');
+  await output.locator('input[type=password]').fill('fixture-synthesis-key');
+  await output.getByRole('button', { name: 'Refresh voices' }).click();
+  await expect(output.locator('datalist[id$="-voices"] option')).toHaveCount(1);
+  await expect(output.locator('datalist[id$="-voices"] option')).toHaveAttribute('value', 'aai-new-voice');
+  const call = await page.evaluate(() => (window as any).__MOBILE_SETTINGS__.find((entry: any) => entry.args?.action === 'publicVoiceCatalog'));
+  expect(call.args.textToSpeech.apiKey).toBe('');
+  await output.locator('input[type=url]').fill('https://private.example/v1');
+  await expect(output.getByRole('button', { name: 'Refresh voices' })).toHaveCount(0);
 });
 
 test('left swipe offers archive without dismissing the history drawer',async({page})=>{

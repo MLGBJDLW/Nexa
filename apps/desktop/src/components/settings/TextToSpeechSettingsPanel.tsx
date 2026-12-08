@@ -13,7 +13,7 @@ import {
   featureCredential,
   providerCredentialScope,
 } from '../../lib/providerCredentials';
-import { defaultTtsItem, findTtsProviderPreset, TTS_PROVIDER_PRESETS, ttsOutputFormatForModel, ttsOutputFormats, ttsSpeedRange, ttsVoiceForModel, ttsVoiceSupportsModel } from '../../lib/ttsProviderPresets';
+import { defaultTtsItem, findTtsProviderPreset, TTS_PROVIDER_PRESETS, ttsOutputFormatForModel, ttsOutputFormats, ttsPresetEndpointMatches, ttsSpeedRange, ttsVoiceForModel, ttsVoiceSupportsModel } from '../../lib/ttsProviderPresets';
 import {
   bindTtsVoiceCatalogCredential,
   isTtsVoiceCatalogStale,
@@ -111,6 +111,7 @@ export function TextToSpeechSettingsPanel({
     ? featureCredential(agentConfigs, 'tts', TTS_PROVIDER_PRESETS.filter(p => p.provider === config.provider && p.apiStyle === config.apiStyle), config.provider, config.baseUrl, config.connectionId)
     : null;
   const resolvedApiKey = config.apiKey.trim() || sharedKeySource?.apiKey.trim() || '';
+  const publicVoiceCatalog = matchedPreset?.id === 'openrouter' && ttsPresetEndpointMatches(matchedPreset, config.baseUrl);
   const materializedConfig = { ...config, apiKey: resolvedApiKey };
   const previewIdentity = JSON.stringify([previewText, materializedConfig]);
   const previewIdentityRef = useRef(previewIdentity);
@@ -365,7 +366,7 @@ export function TextToSpeechSettingsPanel({
                     size="sm"
                     icon={<RefreshCw size={13} />}
                     loading={voiceCatalogLoading}
-                    disabled={!resolvedApiKey}
+                    disabled={!resolvedApiKey && !publicVoiceCatalog}
                     onClick={() => void refreshVoiceCatalog()}
                   >
                     {t('settings.ttsRefreshVoices')}

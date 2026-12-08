@@ -5414,6 +5414,23 @@ mod tests {
         assert_eq!(body["messages"][0]["tool_calls"][0]["id"], "call-hosted-31");
         assert_eq!(body["tools"][0]["function"]["name"], "read_file");
 
+        request.model = "MiniMax/MiniMax-M4".into();
+        request.max_tokens = Some(16_384);
+        let m4 = serde_json::to_value(build_request_body_with_config(
+            &request,
+            true,
+            Some(&config),
+        ))
+        .unwrap();
+        assert_eq!(m4["reasoning_effort"], "high");
+        assert_eq!(m4["max_completion_tokens"], 16_384);
+        assert!(m4.get("max_tokens").is_none());
+        assert_eq!(
+            m4["messages"][0]["reasoning_content"],
+            body["messages"][0]["reasoning_content"]
+        );
+        assert!(m4.get("parallel_tool_calls").is_none());
+
         let private = endpoint_config(
             ProviderType::AlibabaModelStudio,
             "https://private.example/compatible-mode/v1",

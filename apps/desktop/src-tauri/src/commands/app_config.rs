@@ -241,7 +241,9 @@ pub async fn refresh_tts_voice_catalog_cmd(
     config: TextToSpeechConfig,
 ) -> Result<TtsVoiceCatalogSnapshot, String> {
     let refreshed_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-    if !supports_dynamic_tts_voice_catalog(&config.api_style) {
+    if !supports_dynamic_tts_voice_catalog(&config.api_style)
+        && !is_openrouter_speech_endpoint(&config)
+    {
         return Ok(build_tts_voice_catalog(&config, None, refreshed_at));
     }
     match discover_tts_voices(&config).await {

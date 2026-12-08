@@ -30,8 +30,9 @@ test('native models project current limits and preserve gated preview identity i
     ['open_ai', 'https://api.minimax.io/v1', 'MiniMax-M4', 262_144, undefined],
     ['openrouter', 'https://openrouter.ai/api/v1', 'minimax/minimax-m4', 524_288, false],
     ['open_ai', 'https://ai-gateway.vercel.sh/v1', 'minimax/minimax-m4', 262_144, true],
-    ['open_ai', 'https://tokenhub.tencentmaas.com/v1', 'minimax-m4', 524_288, false],
-    ['open_ai', 'https://tokenhub-intl.tencentmaas.com/v1', 'minimax-m4', 524_288, false],
+    ['open_ai', 'https://tokenhub.tencentmaas.com/v1', 'minimax-m4', 262_144, false],
+    ['open_ai', 'https://tokenhub-intl.tencentmaas.com/v1', 'minimax-m4', 262_144, false],
+    ['open_ai', 'https://tokenhub-intl.tencentcloudmaas.com/v1', 'minimax-m4', 262_144, false],
   ]) {
     const row = find({ provider, baseUrl, model });
     assert.equal(row.id, model);

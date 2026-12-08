@@ -1,8 +1,10 @@
 import { ProviderIcon } from '../../desktop/src/lib/providerIcons';
-import { useId } from 'react';
+import { useId, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from '../../desktop/src/i18n';
 import { STT_PROVIDER_PRESETS, defaultSttItem, type SttProviderPreset } from '../../desktop/src/lib/sttProviderPresets';
-import { TTS_PROVIDER_PRESETS, defaultTtsItem, ttsOutputFormatForModel, ttsSpeedRange, ttsVoiceSupportsModel, ttsVoiceForModel, type TtsProviderPreset } from '../../desktop/src/lib/ttsProviderPresets';
+import { TTS_PROVIDER_PRESETS, defaultTtsItem, ttsOutputFormatForModel, ttsPresetEndpointMatches, ttsSpeedRange, ttsVoiceSupportsModel, ttsVoiceForModel, type TtsProviderPreset } from '../../desktop/src/lib/ttsProviderPresets';
+import { loadTtsVoiceCatalog, saveTtsVoiceCatalog, type TtsVoiceCatalogSnapshot } from '../../desktop/src/lib/ttsVoiceCatalog';
 import type { SpeechToTextConfig, TextToSpeechConfig } from '../../desktop/src/types/conversation';
 
 export const phoneInputPresets = STT_PROVIDER_PRESETS.filter(preset => !preset.local && ['openai_transcription', 'dashscope_asr', 'dashscope_audio_asr', 'gemini_interactions_asr', 'meta_asr'].includes(preset.apiStyle));
@@ -86,6 +88,40 @@ export function PhoneCloudSpeechFields({ output = false, config, connections, di
       <label>{t('settings.apiKey')}<input type="password" value={config.apiKey} autoComplete="off" onChange={event => patch({ apiKey: event.target.value })}/></label>
       <label>{t('settings.baseUrl')}<input type="url" value={config.baseUrl ?? ''} autoCapitalize="none" spellCheck={false} onChange={event => patch({ baseUrl: event.target.value })}/></label>
     </>}
-    {output && 'voice' in config && <label>{t('settings.ttsVoice')}<input list={`${id}-voices`} value={config.voice} onChange={event => patch({ voice: event.target.value })}/><datalist id={`${id}-voices`}>{outputPreset?.voices.filter(voice => ttsVoiceSupportsModel(voice, config.model)).map(voice => <option key={voice.id} value={voice.id}>{voice.name}</option>)}</datalist></label>}
+    {output && 'voice' in config && <PhoneOutputVoice key={JSON.stringify([preset?.id, config.baseUrl, config.model])}
+      config={config} preset={outputPreset} onChange={voice => patch({ voice })}/>}
   </fieldset>;
+}
+
+function PhoneOutputVoice({ config, preset, onChange }: {
+  config: PhoneSpeechOutput; preset?: TtsProviderPreset; onChange: (voice: string) => void;
+}) {
+  const { t } = useTranslation();
+  const listId = `${useId()}-voices`;
+  const publicCatalog = preset?.id === 'openrouter' && ttsPresetEndpointMatches(preset, config.baseUrl);
+  const publicConfig = { ...config, apiKey: '' };
+  const [catalog, setCatalog] = useState(() => publicCatalog ? loadTtsVoiceCatalog(publicConfig) : null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const voices = catalog?.voices ?? preset?.voices.filter(voice => ttsVoiceSupportsModel(voice, config.model));
+  async function refresh() {
+    setLoading(true);
+    setError('');
+    try {
+      const snapshot = await invoke<TtsVoiceCatalogSnapshot>('mobile_speech', { action: 'publicVoiceCatalog', textToSpeech: publicConfig });
+      saveTtsVoiceCatalog(snapshot, publicConfig);
+      setCatalog(snapshot);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoading(false);
+    }
+  }
+  return <>
+    <label>{t('settings.ttsVoice')}<input list={listId} value={config.voice} onChange={event => onChange(event.target.value)}/>
+      <datalist id={listId}>{voices?.map(voice => <option key={voice.id} value={voice.id}>{voice.name}</option>)}</datalist>
+    </label>
+    {publicCatalog && <button type="button" disabled={loading} onClick={() => void refresh()}>{t('settings.ttsRefreshVoices')}</button>}
+    {error && <p role="alert">{error}</p>}
+  </>;
 }

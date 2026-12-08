@@ -42,6 +42,7 @@
     "baseUrl": "https://openrouter.ai/api/v1",
     "description": "Generate speech with OpenRouter. Available voices and playback formats depend on the selected model.",
     "models": [
+      {"id": "assemblyai/assemblyai-tts-1-1", "name": "AssemblyAI: TTS 1.1", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-08", "outputFormats": ["mp3"], "speedRange": [1,1]},
       {"id": "assemblyai/assemblyai-tts-1", "name": "AssemblyAI: TTS 1", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [1,1]},
       {"id": "bytedance-seed/seed-audio-1-0", "name": "ByteDance Seed: Seed Audio 1.0", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2], "voiceOptional": true},
       {"id": "bytedance-seed/seed-audio-1-5", "name": "ByteDance Seed: Seed Audio 1.5", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2]},
@@ -83,6 +84,7 @@
       {"id": "mistralai/voxtral-mini-tts-3-0", "name": "Mistral: Voxtral TTS 3", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [1,1]},
       {"id": "qwen/qwen-audio-3.0-tts-flash", "name": "Qwen: Qwen-Audio-3.0-TTS Flash", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2]},
       {"id": "qwen/qwen-audio-3.0-tts-plus", "name": "Qwen: Qwen-Audio-3.0-TTS Plus", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2]},
+      {"id": "qwen/qwen-audio-3.1-tts-next", "name": "Qwen: Qwen-Audio-3.1-TTS Next", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-08", "outputFormats": ["mp3","wav"], "speedRange": [0.5,2], "voiceOptional": true},
       {"id": "qwen/qwen-audio-3.1-tts-flash", "name": "Qwen: Qwen-Audio-3.1-TTS Flash", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2]},
       {"id": "qwen/qwen-audio-3.1-tts-plus", "name": "Qwen: Qwen-Audio-3.1-TTS Plus", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2]},
       {"id": "qwen/qwen3-tts-1.7b", "name": "Qwen: Qwen3 TTS 1.7B", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.25,4]},
@@ -95,7 +97,7 @@
     ],
     "voiceGroups": [
       {
-        "modelIds": ["assemblyai/assemblyai-tts-1"],
+        "modelIds": ["assemblyai/assemblyai-tts-1", "assemblyai/assemblyai-tts-1-1"],
         "voices": [
           "aai-antonioluis", "aai-audrey", "aai-carrie", "aai-constanza", "aai-donatien", "aai-ernest", "aai-ewald",
           "aai-gunther", "aai-hailey", "aai-jorg", "aai-kyla", "aai-magdalena", "aai-malvina", "aai-nancy", "aai-oriol",

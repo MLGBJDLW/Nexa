@@ -146,7 +146,7 @@ test('December OpenRouter routes are explicit opt-ins and unavailable saved IDs 
   }
   assert.equal(models.find(row => row.id === 'recursive/flint-v1.1:free')?.supportsStructuredOutput, false);
   for (const id of [
-    'inclusionai/ling-3.0-tiny', 'inclusionai/ling-3.2-flash', 'inclusionai/ling-3.2-flash:free',
+    'inclusionai/ling-3.0-tiny', 'inclusionai/ling-3.2-flash:free',
     'moondream/moondream3-preview', 'moondream/moondream3.1-9b-a2b', 'moonshotai/kimi-k2-0905',
     'nex-agi/nex-n2.5-mini', 'nex-agi/nex-n2.5-pro', 'nex-agi/nex-n2.6', 'recursive/flint-v1.0:free',
   ]) {
@@ -154,6 +154,7 @@ test('December OpenRouter routes are explicit opt-ins and unavailable saved IDs 
     assert(removedProviderModel('openrouter', id));
   }
   assert.equal(removedProviderModel('openrouter', 'moonshotai/kimi-k2-0905')?.deprecationDate, '2026-12-31');
+  assert.equal(models.find(row => row.id === 'inclusionai/ling-3.2-flash')?.descriptor.limits.contextTokens, 262_144);
   assert.equal(removedProviderModel('openrouter', 'particle-ai/particle-1:free'), undefined);
   for (const [id, target] of [
     ['~recursive/flint-latest:free', 'recursive/flint-v1.1:free'],

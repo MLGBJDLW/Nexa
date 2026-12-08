@@ -97,6 +97,13 @@ impl OpenRouterVideoAdapter {
             request.operation,
             MediaOperation::VideoToVideo | MediaOperation::ReferenceToVideo
         ) {
+            if matches!(
+                request.model_id.as_str(),
+                "alibaba/happywan" | "alibaba/happywan-prime"
+            ) && request.operation == MediaOperation::ReferenceToVideo
+            {
+                body["provider"] = json!({"options":{"alibaba":{"parameters":{"reference_task_type":"reference"}}}});
+            }
             body["input_references"] = json!(request
                 .input_assets
                 .iter()
@@ -466,6 +473,32 @@ mod tests {
         assert_eq!(body["seed"], 123);
         assert_eq!(body["resolution"], "720p");
         assert!(body.get("input_references").is_none());
+        for id in ["alibaba/happywan", "alibaba/happywan-prime"] {
+            let mut happywan = request.clone();
+            happywan.model_id = id.into();
+            happywan.generate_audio = Some(true);
+            happywan.duration_seconds = 45;
+            assert!(adapter.validate(&happywan).valid);
+            let body = OpenRouterVideoAdapter::body(&happywan);
+            assert_eq!(body["generate_audio"], true);
+            assert!(body.get("provider").is_none());
+            happywan.operation = MediaOperation::ReferenceToVideo;
+            assert!(!adapter.validate(&happywan).valid);
+            happywan.input_assets[0].role = VideoInputRole::ReferenceImage;
+            assert!(adapter.validate(&happywan).valid);
+            let reference = OpenRouterVideoAdapter::body(&happywan);
+            assert_eq!(
+                reference["provider"]["options"]["alibaba"]["parameters"]["reference_task_type"],
+                "reference"
+            );
+            assert_eq!(
+                reference["input_references"][0]["image_url"]["url"],
+                happywan.input_assets[0].uri
+            );
+            assert!(reference.get("frame_images").is_none());
+            happywan.duration_seconds = 1;
+            assert!(!adapter.validate(&happywan).valid);
+        }
         request.operation = MediaOperation::TextToVideo;
         request.input_assets.clear();
         assert!(!adapter.validate(&request).valid);

@@ -35,7 +35,9 @@ test('aggregator availability follows current endpoint evidence and announced re
     ['thinkingmachines/inkling-2-small:free', '2026-11-19', 'removed'],
     ['meta-llama/llama-3.2-1b-instruct', '2026-11-20', 'removed'],
     ['meta-llama/llama-3.2-3b-instruct', undefined, 'active'],
-    ['mistralai/mistral-medium-3-5', '2027-01-31', 'deprecated'],
+    ['mistralai/mistral-medium-3-5', undefined, 'active'],
+    ['mistralai/codestral-2508', '2026-12-31', 'deprecated'],
+    ['openai/gpt-4o-2024-05-13', '2027-01-13', 'deprecated'],
   ]) {
     const m = provider('openrouter').models.find(m => m.id === id);
     assert.equal(m.status, status);

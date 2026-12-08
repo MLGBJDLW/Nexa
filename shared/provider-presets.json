@@ -3021,7 +3021,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-05",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/api/v1/models/tngtech/deepseek-r1t2-chimera/endpoints",
         "contextTokens": 131072,
         "maxOutputTokens": 32768,
@@ -3032,7 +3032,7 @@
           "text"
         ],
         "supportsTools": false,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "capabilities": {
           "vision": false,
           "reasoning": {
@@ -3048,10 +3048,8 @@
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
-          "response_format",
           "seed",
           "stop",
-          "structured_outputs",
           "temperature",
           "top_k",
           "top_p"
@@ -3599,7 +3597,7 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-04",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/api/v1/models/xiaomi/mimo-v2.6-flash-mopd/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 32768,
@@ -3613,7 +3611,7 @@
           "text"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true,
+        "supportsStructuredOutput": false,
         "capabilities": {
           "vision": true,
           "reasoning": {
@@ -3633,10 +3631,8 @@
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
-          "response_format",
           "seed",
           "stop",
-          "structured_outputs",
           "temperature",
           "tool_choice",
           "tools",
@@ -7401,11 +7397,10 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-18",
-        "documentationRef": "https://openrouter.ai/api/v1/models",
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://openrouter.ai/api/v1/models/mistralai/mistral-medium-3-5/endpoints",
         "maxOutputTokens": 209715,
-        "status": "deprecated",
-        "deprecationDate": "2027-01-31",
+        "status": "active",
         "recommended": false
       },
       {
@@ -8529,7 +8524,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-12-08",
         "releaseDate": "2026-09-10",
         "inputModalities": [
           "text",
@@ -8580,7 +8575,6 @@
           "temperature",
           "tool_choice",
           "tools",
-          "top_a",
           "top_k",
           "top_logprobs",
           "top_p"
@@ -8718,13 +8712,12 @@
           "temperature",
           "tool_choice",
           "tools",
-          "top_a",
           "top_k",
           "top_logprobs",
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-05",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/deepseek/deepseek-v4-flash",
         "maxOutputTokens": 393216
       },
@@ -9031,14 +9024,13 @@
           "temperature",
           "tool_choice",
           "tools",
-          "top_a",
           "top_k",
           "top_logprobs",
           "top_p",
           "verbosity"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/openrouter/pareto-code"
       },
       {
@@ -11372,6 +11364,7 @@
         "supportedParameters": [
           "frequency_penalty",
           "include_reasoning",
+          "logit_bias",
           "logprobs",
           "max_completion_tokens",
           "max_tokens",
@@ -11392,7 +11385,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/openrouter/free"
       },
       {
@@ -11994,12 +11987,11 @@
           "temperature",
           "tool_choice",
           "tools",
-          "top_a",
           "top_k",
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-05",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/api/v1/models",
         "maxOutputTokens": 131072,
         "status": "active",
@@ -14814,7 +14806,6 @@
           "frequency_penalty",
           "include_reasoning",
           "logit_bias",
-          "logprobs",
           "max_tokens",
           "min_p",
           "presence_penalty",
@@ -14828,11 +14819,10 @@
           "tool_choice",
           "tools",
           "top_k",
-          "top_logprobs",
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/deepseek/deepseek-chat-v3.1",
         "maxOutputTokens": 147456
       },
@@ -15390,9 +15380,12 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
-        "documentationRef": "https://openrouter.ai/mistralai/codestral-2508",
-        "maxOutputTokens": 204800
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://openrouter.ai/api/v1/models/mistralai/codestral-2508/endpoints",
+        "maxOutputTokens": 204800,
+        "status": "deprecated",
+        "deprecationDate": "2026-12-31",
+        "recommended": false
       },
       {
         "id": "qwen/qwen3-coder-30b-a3b-instruct",
@@ -16063,7 +16056,7 @@
           "vision": true,
           "reasoning": null
         },
-        "contextTokens": 256000,
+        "contextTokens": 131072,
         "inputModalities": [
           "image",
           "text"
@@ -16093,7 +16086,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-18",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/mistralai/mistral-small-3.2-24b-instruct",
         "maxOutputTokens": 16384
       },
@@ -19615,9 +19608,12 @@
           "web_search_options"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
-        "documentationRef": "https://openrouter.ai/openai/gpt-4o-2024-05-13",
-        "maxOutputTokens": 4096
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://openrouter.ai/api/v1/models/openai/gpt-4o-2024-05-13/endpoints",
+        "maxOutputTokens": 4096,
+        "status": "deprecated",
+        "deprecationDate": "2027-01-13",
+        "recommended": false
       },
       {
         "id": "meta-llama/llama-3-70b-instruct",
@@ -20549,12 +20545,10 @@
         "supportedParameters": [
           "frequency_penalty",
           "include_reasoning",
-          "max_completion_tokens",
           "max_tokens",
           "reasoning",
           "reasoning_effort",
           "response_format",
-          "stop",
           "structured_outputs",
           "temperature",
           "tool_choice",
@@ -20563,9 +20557,9 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-01",
-        "documentationRef": "https://openrouter.ai/tencent/hy4-preview",
-        "maxOutputTokens": 64000,
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://openrouter.ai/api/v1/models/tencent/hy4-preview/endpoints",
+        "maxOutputTokens": 262144,
         "capabilities": {
           "vision": false,
           "reasoning": {
@@ -21755,13 +21749,12 @@
           "temperature",
           "tool_choice",
           "tools",
-          "top_a",
           "top_k",
           "top_logprobs",
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-05",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/~deepseek/deepseek-v4-flash-latest",
         "maxOutputTokens": 943718,
         "capabilities": {
@@ -21818,13 +21811,12 @@
           "temperature",
           "tool_choice",
           "tools",
-          "top_a",
           "top_k",
           "top_logprobs",
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-24",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/deepseek/deepseek-v4-flash-0731",
         "maxOutputTokens": 943718,
         "capabilities": {
@@ -22889,7 +22881,7 @@
         "status": "active",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-05",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/typesafe/jev-router",
         "inputModalities": [
           "audio",
@@ -22926,7 +22918,6 @@
           "temperature",
           "tool_choice",
           "tools",
-          "top_a",
           "top_k",
           "top_logprobs",
           "top_p",
@@ -23687,7 +23678,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-05",
+        "lastVerifiedAt": "2026-12-08",
         "inputModalities": [
           "text",
           "image",
@@ -23722,7 +23713,6 @@
           "temperature",
           "tool_choice",
           "tools",
-          "top_a",
           "top_k",
           "top_logprobs",
           "top_p",
@@ -24808,8 +24798,8 @@
         "status": "active",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-28",
-        "documentationRef": "https://openrouter.ai/particle-ai/particle-1",
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://openrouter.ai/api/v1/models/particle-ai/particle-1/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 943718,
         "inputModalities": [
@@ -24845,6 +24835,7 @@
         "supportedParameters": [
           "frequency_penalty",
           "include_reasoning",
+          "logit_bias",
           "logprobs",
           "max_tokens",
           "min_p",
@@ -25032,7 +25023,7 @@
         "source": "official",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-05",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/openrouter/auto-code",
         "contextTokens": 2000000,
         "maxOutputTokens": 128000,
@@ -25070,7 +25061,6 @@
           "temperature",
           "tool_choice",
           "tools",
-          "top_a",
           "top_k",
           "top_logprobs",
           "top_p",
@@ -25139,7 +25129,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/api/v1/models/particle-ai/particle-1:free/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 943718,
@@ -25155,6 +25145,7 @@
         "supportedParameters": [
           "frequency_penalty",
           "include_reasoning",
+          "logit_bias",
           "logprobs",
           "max_tokens",
           "min_p",
@@ -25376,14 +25367,14 @@
         "id": "inclusionai/ling-3.2-flash",
         "name": "inclusionAI: Ling 3.2 Flash",
         "source": "official",
-        "status": "removed",
+        "status": "active",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://openrouter.ai/api/v1/models/inclusionai/ling-3.2-flash/endpoints",
-        "contextTokens": 1048576,
-        "maxOutputTokens": 262144,
+        "contextTokens": 262144,
+        "maxOutputTokens": 235929,
         "inputModalities": [
           "text",
           "image"
@@ -25396,10 +25387,12 @@
         "supportedParameters": [
           "frequency_penalty",
           "include_reasoning",
+          "logit_bias",
           "max_tokens",
+          "min_p",
           "presence_penalty",
           "reasoning",
-          "response_format",
+          "repetition_penalty",
           "seed",
           "stop",
           "structured_outputs",
@@ -25519,6 +25512,371 @@
           "reasoning": {
             "mode": "optional",
             "defaultEnabled": true
+          }
+        }
+      },
+      {
+        "id": "baidu/ernie-5.5-flash-preview",
+        "name": "Baidu: ERNIE-5.5-Flash-Preview",
+        "source": "official",
+        "status": "preview",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://openrouter.ai/api/v1/models/baidu/ernie-5.5-flash-preview/endpoints",
+        "contextTokens": 1024000,
+        "maxOutputTokens": 921600,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "include_reasoning",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "none",
+              "low",
+              "medium",
+              "high"
+            ],
+            "disabledMode": "effort",
+            "defaultEffort": "high"
+          }
+        }
+      },
+      {
+        "id": "google/gemma-4-26b-a4b-it:tee",
+        "name": "Google: Gemma 4 26B A4B (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://openrouter.ai/api/v1/models/google/gemma-4-26b-a4b-it:tee/endpoints",
+        "contextTokens": 262144,
+        "maxOutputTokens": 65536,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": false
+          }
+        }
+      },
+      {
+        "id": "qwen/qwen4-35b-a3b:tee",
+        "name": "Qwen: Qwen4 35B A3B (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://openrouter.ai/api/v1/models/qwen/qwen4-35b-a3b:tee/endpoints",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 65536,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "none",
+              "low",
+              "high",
+              "xhigh"
+            ],
+            "disabledMode": "effort",
+            "defaultEffort": "high"
+          }
+        }
+      },
+      {
+        "id": "stealth/tinsel-alpha",
+        "name": "Tinsel Alpha",
+        "source": "official",
+        "status": "deprecated",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://openrouter.ai/api/v1/models/stealth/tinsel-alpha/endpoints",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 943718,
+        "inputModalities": [
+          "text",
+          "image",
+          "file",
+          "audio",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "include_reasoning",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "max"
+            ],
+            "defaultEffort": "max"
+          }
+        },
+        "deprecationDate": "2026-12-08"
+      },
+      {
+        "id": "thinkingmachines/inkling-2-mini:tee",
+        "name": "Thinking Machines: Inkling 2 Mini (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://openrouter.ai/api/v1/models/thinkingmachines/inkling-2-mini:tee/endpoints",
+        "contextTokens": 262144,
+        "maxOutputTokens": 65536,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "max"
+            ],
+            "disabledMode": "effort",
+            "defaultEffort": "high"
+          }
+        }
+      },
+      {
+        "id": "z-ai/glm-5.1:tee",
+        "name": "Z.ai: GLM 5.1 (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://openrouter.ai/api/v1/models/z-ai/glm-5.1:tee/endpoints",
+        "contextTokens": 202752,
+        "maxOutputTokens": 65535,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true
+          }
+        }
+      },
+      {
+        "id": "z-ai/glm-5.2:tee",
+        "name": "Z.ai: GLM 5.2 (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://openrouter.ai/api/v1/models/z-ai/glm-5.2:tee/endpoints",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 65535,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "effortLevels": [
+              "none",
+              "high",
+              "xhigh"
+            ],
+            "disabledMode": "effort",
+            "defaultEffort": "high"
           }
         }
       }
@@ -36067,6 +36425,52 @@
         "deprecationDate": "2026-10-10",
         "lastVerifiedAt": "2026-12-03",
         "documentationRef": "https://www.alibabacloud.com/en/notice/model_studionotice_on_the_decommissioning_of_certain_historical_mainline_models_731"
+      },
+      {
+        "id": "qwen4-35b-a3b",
+        "name": "Qwen4 35B A3B",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "regions": [
+          "ap-southeast-1"
+        ],
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://help.aliyun.com/en/model-studio/qwen4-35b-a3b",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 262144,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true,
+          "videoInput": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [
+              "low",
+              "high",
+              "xhigh"
+            ],
+            "defaultEffort": "high",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": true,
+              "maxTokens": 262144,
+              "defaultTokens": 131072
+            },
+            "effortBudgetExclusive": true
+          },
+          "promptCache": true
+        },
+        "recommended": false
       }
     ]
   },
@@ -37822,6 +38226,97 @@
           "vision": true,
           "videoInput": true
         }
+      },
+      {
+        "id": "qwen4-35b-a3b",
+        "name": "Qwen4 35B A3B",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "regions": [
+          "cn-beijing"
+        ],
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://help.aliyun.com/en/model-studio/qwen4-35b-a3b",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 262144,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true,
+          "videoInput": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [
+              "low",
+              "high",
+              "xhigh"
+            ],
+            "defaultEffort": "high",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": true,
+              "maxTokens": 262144,
+              "defaultTokens": 131072
+            },
+            "effortBudgetExclusive": true
+          },
+          "promptCache": true
+        },
+        "recommended": false
+      },
+      {
+        "id": "MiniMax/MiniMax-M4",
+        "name": "MiniMax M4",
+        "status": "active",
+        "access": "account_enablement",
+        "regions": [
+          "cn-beijing"
+        ],
+        "contextTokens": 1048576,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "documentationRef": "https://help.aliyun.com/en/model-studio/minimax-m4",
+        "releaseDate": "2026-12-04",
+        "capabilities": {
+          "vision": true,
+          "videoInput": true,
+          "promptCache": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "defaultEffort": "max",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "source": "official",
+        "lastVerifiedAt": "2026-12-08",
+        "productReadiness": "known",
+        "recommended": false,
+        "supportsStructuredOutput": true
       }
     ]
   },
@@ -39853,10 +40348,10 @@
         "id": "hy4-preview",
         "name": "Hy4 preview",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://www.tencentcloud.com/announce/detail/101604",
         "inputModalities": [
           "text"
@@ -39872,7 +40367,8 @@
         "replacementModelId": "hy4",
         "regions": [
           "cn-mainland"
-        ]
+        ],
+        "recommended": false
       },
       {
         "id": "hy3",
@@ -40533,7 +41029,7 @@
         "status": "active",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-04",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
         "inputModalities": [
           "text",
@@ -40548,7 +41044,7 @@
           "vision": true
         },
         "contextTokens": 1000000,
-        "maxOutputTokens": 524288,
+        "maxOutputTokens": 262144,
         "regions": [
           "cn-mainland"
         ],
@@ -40861,10 +41357,10 @@
         "id": "hy4-preview",
         "name": "Hy4 preview",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://www.tencentcloud.com/announce/detail/101604",
         "inputModalities": [
           "text"
@@ -40880,7 +41376,8 @@
         "replacementModelId": "hy4",
         "regions": [
           "singapore"
-        ]
+        ],
+        "recommended": false
       },
       {
         "id": "hy3",
@@ -41472,7 +41969,7 @@
         "status": "active",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-04",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
         "inputModalities": [
           "text",
@@ -41487,7 +41984,7 @@
           "vision": true
         },
         "contextTokens": 1000000,
-        "maxOutputTokens": 524288,
+        "maxOutputTokens": 262144,
         "regions": [
           "singapore"
         ],
@@ -41821,10 +42318,10 @@
         "id": "hy4-preview",
         "name": "Hy4 preview",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://www.tencentcloud.com/announce/detail/101604",
         "inputModalities": [
           "text"
@@ -41840,7 +42337,8 @@
         "replacementModelId": "hy4",
         "regions": [
           "singapore"
-        ]
+        ],
+        "recommended": false
       },
       {
         "id": "hy3",
@@ -42659,6 +43157,62 @@
         "regions": [
           "singapore"
         ]
+      },
+      {
+        "id": "minimax-m4",
+        "name": "MiniMax M4",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://www-sg.tencentcloud.com/document/product/1300/78934",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": false,
+        "capabilities": {
+          "vision": true
+        },
+        "contextTokens": 1000000,
+        "maxOutputTokens": 262144,
+        "regions": [
+          "singapore"
+        ],
+        "recommended": false
+      },
+      {
+        "id": "step-5",
+        "name": "Step 5",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://www-sg.tencentcloud.com/document/product/1300/78934",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true
+        },
+        "contextTokens": 1000000,
+        "maxOutputTokens": 65536,
+        "regions": [
+          "singapore"
+        ],
+        "recommended": false
       }
     ]
   },
@@ -42822,10 +43376,10 @@
         "id": "hy4-preview",
         "name": "Hy4 preview",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://www.tencentcloud.com/announce/detail/101604",
         "inputModalities": [
           "text"
@@ -42838,7 +43392,8 @@
         "replacementModelId": "hy4",
         "regions": [
           "cn-mainland"
-        ]
+        ],
+        "recommended": false
       },
       {
         "id": "minimax-m3.1-flash",
@@ -42950,10 +43505,10 @@
         "id": "kimi-k2.7-code",
         "name": "Kimi K2.7 Code",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://cloud.tencent.com/document/product/1823/130060",
         "inputModalities": [
           "text"
@@ -42964,7 +43519,9 @@
         "supportsTools": true,
         "regions": [
           "cn-mainland"
-        ]
+        ],
+        "deprecationDate": "2027-01-07",
+        "recommended": false
       },
       {
         "id": "kimi-k3",
@@ -43129,6 +43686,48 @@
         "regions": [
           "cn-mainland"
         ]
+      },
+      {
+        "id": "minimax-m4",
+        "name": "MiniMax M4",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/130060",
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "regions": [
+          "cn-mainland"
+        ],
+        "recommended": false
+      },
+      {
+        "id": "step-5",
+        "name": "Step 5",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/130060",
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "regions": [
+          "cn-mainland"
+        ],
+        "supportsTools": true,
+        "access": "account_enablement"
       }
     ]
   },
@@ -43212,10 +43811,10 @@
         "id": "hy4-preview",
         "name": "Hy4 preview",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-08",
         "documentationRef": "https://www.tencentcloud.com/announce/detail/101604",
         "inputModalities": [
           "text"
@@ -43228,7 +43827,8 @@
         "replacementModelId": "hy4",
         "regions": [
           "singapore"
-        ]
+        ],
+        "recommended": false
       },
       {
         "id": "glm-5.3-flash",
@@ -43484,6 +44084,48 @@
         "regions": [
           "singapore"
         ]
+      },
+      {
+        "id": "minimax-m4",
+        "name": "MiniMax M4",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://www-sg.tencentcloud.com/document/product/1300/81315",
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "regions": [
+          "singapore"
+        ],
+        "recommended": false
+      },
+      {
+        "id": "step-5",
+        "name": "Step 5",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://www-sg.tencentcloud.com/document/product/1300/81315",
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "regions": [
+          "singapore"
+        ],
+        "supportsTools": true,
+        "access": "account_enablement"
       }
     ]
   },
