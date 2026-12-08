@@ -3310,7 +3310,7 @@ dependencies = [
 
 [[package]]
 name = "nexa-mobile"
-version = "0.6.9"
+version = "0.6.10"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
