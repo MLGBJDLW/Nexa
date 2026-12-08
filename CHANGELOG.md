@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.13](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.12...nexa-monorepo-v0.22.13) (2026-12-08)
+
+
+### Bug Fixes
+
+* **catalog:** mark OpenRouter route retirements ([#657](https://github.com/MLGBJDLW/Nexa/issues/657)) ([d496383](https://github.com/MLGBJDLW/Nexa/commit/d496383a80cf598b2630198f8114e4f24ad1118a))
+
 ## [0.22.12](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.11...nexa-monorepo-v0.22.12) (2026-12-08)
 
 ### Highlights
