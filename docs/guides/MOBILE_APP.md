@@ -188,7 +188,8 @@ use the Android-keystore-wrapped settings key and remain local to this phone.
 
 Both modes request microphone permission only when needed. Tests and system
 configuration links are available in phone settings. Language preferences survive
-restart. Read-aloud excludes tool output, thinking and suggestion metadata.
+restart. Read-aloud speaks the answer and descriptive link labels. URLs,
+citations, footnotes, tool output, thinking and follow-up suggestions stay silent.
 Stop/cancel and activity teardown release speech sessions. Live voice
 conversation and desktop-only terminal/browser automation are not local phone tools.
 Opening another app and interacting with its visible controls is supported;
