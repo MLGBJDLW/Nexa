@@ -1,4 +1,8 @@
 {
+  "waterScene": "水景",
+  "waterScene.shoal": "日光淺灘",
+  "waterScene.stream": "林間溪流",
+  "waterScene.moonpool": "月下幽潭",
   "standaloneVoice": "獨立語音工作階段",
   "workspaceId": "工作區 ID",
   "dedicatedKey": "專用語音金鑰",

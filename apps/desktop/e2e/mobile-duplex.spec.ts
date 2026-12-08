@@ -72,6 +72,9 @@ test.describe('Android duplex composer', () => {
       await expect(unmute).toHaveAttribute('aria-pressed','true');
       await unmute.tap();
       const surface = activity.locator('canvas');
+      const scenery = activity.getByRole('combobox',{name:'Water scene'});
+      await scenery.selectOption('stream');
+      await surface.tap({position:{x:70,y:215}});
       const sampleWater = () => surface.evaluate(canvas => {
         const sample = document.createElement('canvas');
         sample.width = 36; sample.height = 48;
@@ -91,6 +94,7 @@ test.describe('Android duplex composer', () => {
       await draft.fill('Keep the meeting notes');
       await expect(slot.getByRole('button',{name:'Send',exact:true})).toBeEnabled();
       await page.getByRole('button',{name:'Voice conversation',exact:true}).tap();
+      await expect(scenery).toHaveValue('stream');
       await expect(activity.getByRole('button',{name:'End voice chat'})).toBeEnabled();
       await activity.getByRole('button',{name:'Minimize window'}).tap();
       await draft.fill('');

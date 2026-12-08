@@ -1,4 +1,8 @@
 {
+  "waterScene": "Paysage aquatique",
+  "waterScene.shoal": "Haut-fond ensoleillé",
+  "waterScene.stream": "Ruisseau forestier",
+  "waterScene.moonpool": "Bassin au clair de lune",
   "standaloneVoice": "Session vocale indépendante",
   "workspaceId": "Identifiant de l’espace de travail",
   "dedicatedKey": "Clé vocale dédiée",

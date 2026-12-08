@@ -1,9 +1,10 @@
 import { createLakeField } from './lakeField';
 import { lakeContours, type TerrainPoint } from './lakeContours';
 import { blendLakeTheme, lakePalette, type LakeTheme } from './lakePalette';
+import { paintLakeBed, type LakeScene } from './lakeScenery';
 
 const TAU = 2 * Math.PI;
-interface Wave { at:number; x:number; y:number; power:number; phase:number; warm:boolean; turns:number; samples:number }
+interface Wave { at:number; x:number; y:number; power:number; phase:number; warm:boolean; turns:number; samples:number; heading?:number }
 interface Spray { at: number; life: number; x: number; y: number; dx: number; dy: number; size: number; warm: boolean }
 interface Impulse { time: number; x: number; y: number; radius: number; strength: number }
 
@@ -18,38 +19,21 @@ function spark(color: string, sprite = document.createElement('canvas')) {
   return sprite;
 }
 
-function underwaterLight(width: number, height: number, terrain: TerrainPoint[]) {
-  const plane = document.createElement('canvas');
-  const scale = Math.min(1, Math.sqrt(440000 / (width * height)));
-  plane.width = Math.max(1, Math.round(width * scale)); plane.height = Math.max(1, Math.round(height * scale));
-  const ctx = plane.getContext('2d')!;
-  ctx.scale(scale,scale);
-  // Paired specks under the larger isobaths give the water depth. Their light
-  // is baked once on resize, so the floor stays stable under passing waves.
-  for (const p of terrain) {
-    if (p.ink < 2) continue;
-    ctx.fillStyle = '#0c142530'; ctx.fillRect(p.x + 1.1, p.y + 2.1, 1.8, 1.15);
-    ctx.fillStyle = '#e2ebe418'; ctx.fillRect(p.x - 1.3, p.y - 1.2, 1.15, .9);
-  }
-  ctx.fillStyle = '#abc7c31a';
-  for (let i = 0, n = Math.min(16000, width * height / 70); i < n; i++) {
-    ctx.fillRect(Math.random() * width, Math.random() * height, .85, .65);
-  }
-  return plane;
-}
-
-export function createLakeSurface(canvas: HTMLCanvasElement, initialTheme: LakeTheme) {
+export function createLakeSurface(canvas: HTMLCanvasElement, initialTheme: LakeTheme, initialScene: LakeScene, onBedReady: () => void) {
   const ctx = canvas.getContext('2d', {alpha:false});
   if (!ctx) return null;
   let theme = initialTheme, from = initialTheme, target = initialTheme, transition = 1;
   let palette = lakePalette(theme);
   const droplets = palette.glints.map(color => spark(color));
-  let waterColor: CanvasGradient;
+  let scene = initialScene;
   let width = 0, height = 0, extent = 1, ratio = 1;
   let field: ReturnType<typeof createLakeField>;
   let terrain: TerrainPoint[] = [];
-  let floor: HTMLCanvasElement;
+  let floor: HTMLCanvasElement | undefined, previousFloor: HTMLCanvasElement | undefined;
+  let floorBlend = 1, cancelBed: (() => void) | undefined;
+  let refracted: CanvasPattern | null = null;
   const waves: Wave[] = [];
+  const wakes: Wave[] = [];
   const dust = Array.from({length:110}, () => ({x:Math.random(),y:Math.random(),phase:Math.random() * TAU,size:Math.random()}));
   const spray: Spray[] = Array.from({length:160}, () => ({at:-10,life:0,x:0,y:0,dx:0,dy:0,size:0,warm:false}));
   let sprayIndex = 0;
@@ -59,13 +43,28 @@ export function createLakeSurface(canvas: HTMLCanvasElement, initialTheme: LakeT
   let speaking = false;
 
   function shade() {
-    waterColor = ctx!.createRadialGradient(width * .37,height * .42,0,width * .45,height * .47,Math.max(width,height) * .8);
-    waterColor.addColorStop(0,palette.shallow); waterColor.addColorStop(.48,palette.mid); waterColor.addColorStop(1,palette.deep);
     palette.glints.forEach((color,i) => spark(color,droplets[i]));
+  }
+  function paintFloor(instant: boolean) {
+    cancelBed?.();
+    cancelBed = paintLakeBed(width,height,scene,target, bed => {
+      previousFloor = instant ? undefined : floor;
+      floorBlend = previousFloor ? 0 : 1;
+      floor = bed;
+      refracted = ctx!.createPattern(bed,'no-repeat');
+      refracted?.setTransform(new DOMMatrix([width / bed.width,0,0,height / bed.height,2.5,1.8]));
+      onBedReady();
+    });
+  }
+  function setScene(next: LakeScene, instant: boolean) {
+    if (scene === next) return;
+    scene = next; from = theme; transition = instant ? 1 : 0;
+    if (width) paintFloor(instant);
   }
   function setTheme(next: LakeTheme, instant: boolean) {
     if (next.every((value,i) => value === target[i]) && (!instant || transition === 1)) return;
     from = theme; target = next; transition = instant ? 1 : 0;
+    if (width) paintFloor(instant);
     if (instant) { theme = next; palette = lakePalette(theme); shade(); }
   }
 
@@ -77,25 +76,30 @@ export function createLakeSurface(canvas: HTMLCanvasElement, initialTheme: LakeT
     canvas.width = Math.max(1, Math.round(w * ratio)); canvas.height = Math.max(1, Math.round(h * ratio));
     shade();
     field = createLakeField(w, h);
-    terrain = lakeContours(w, h); floor = underwaterLight(w,h,terrain); waves.length = 0;
-    echoes.length = 0; ordinal = 0;
+    terrain = lakeContours(w, h);
+    paintFloor(true); waves.length = 0;
+    echoes.length = 0; wakes.length = 0; ordinal = 0;
     for (const s of spray) s.life = 0;
   }
 
-  function drop(time: number, power: number, playback: boolean) {
+  function voiceDrop(time: number, power: number, playback: boolean) {
     const angle = ordinal++ * 2.40;
     const x = width * .5 + (ordinal === 1 ? 0 : Math.cos(angle) * extent * (.025 + .065 * power));
     const y = height * .485 + (ordinal === 1 ? 0 : Math.sin(angle) * extent * (.025 + .065 * power));
+    drop(time, power, playback, x, y, angle);
+    lastImpact = time;
+  }
+
+  function drop(time: number, power: number, playback: boolean, x: number, y: number, angle: number) {
     const radius = extent * (.008 + power * .010);
     const strength = .62 + 2.7 * power;
     field.disturb(x, y, radius, strength);
     echoes.push({time:time + .12, x, y, radius:radius * .72, strength:-strength * .78},
       {time:time + .26, x, y, radius:radius * .67, strength:strength * .35});
     const reach = extent * (.12 + power * .26);
-    // Keep the same angular coordinates and twists throughout a wave's life.
-    // Redistributing all particles as its radius changes produces visible shimmer.
     const turns = 8 + Math.round(6 * power);
-    waves.push({at:time,x,y,power,phase:angle,warm:playback,turns,samples:turns * 24});
+    if (waves.length >= 8) waves.shift();
+    waves.push({at:time,x,y,power,phase:angle,warm:playback,turns,samples:turns * 10});
     for (const p of terrain) {
       const dx = p.x + p.dx - x, dy = p.y + p.dy - y, d = Math.hypot(dx,dy);
       if (d < 1 || d >= reach) continue;
@@ -113,45 +117,76 @@ export function createLakeSurface(canvas: HTMLCanvasElement, initialTheme: LakeT
       if (i < 3 && power > .38) echoes.push({ time:time + s.life * .79, x:x + s.dx, y:y + s.dy,
         radius:Math.max(2, radius * .43), strength:strength * .20 });
     }
-    lastImpact = time;
+  }
+
+  function touch(time: number, x: number, y: number) {
+    drop(time, .68, false, x, y, x * .013 + y * .019);
+  }
+
+  function drag(time: number, fromX: number, fromY: number, x: number, y: number) {
+    const dx = x - fromX, dy = y - fromY, distance = Math.hypot(dx, dy);
+    const spacing = Math.max(9, extent * .026);
+    if (distance < spacing) return false;
+    // Sample the swept path into the same height field as speech and taps.
+    // Bound work per frame even if a pen reports a large jump between samples.
+    const steps = Math.min(4, Math.ceil(distance / spacing));
+    const power = Math.min(.45, .16 + .07 * distance / spacing);
+    for (let i = 1; i <= steps; i++) {
+      field.disturb(fromX + dx * i / steps, fromY + dy * i / steps, extent * .012, power * 2.4);
+    }
+    const heading = Math.atan2(dy, dx);
+    if (wakes.length >= 18) wakes.shift();
+    wakes.push({at:time,x,y,power,phase:heading,warm:false,turns:3,samples:40,heading});
+    return true;
   }
 
   function drawWave(brush: CanvasRenderingContext2D, wave: Wave, age: number, wake: boolean) {
-    const radius = Math.max(0, field.waveSpeed * age), life = Math.max(0, 1 - age / 4.9);
+    const moving = wave.heading !== undefined;
+    const radius = Math.max(0, field.waveSpeed * age), life = Math.max(0, 1 - age / (moving ? 1.25 : 4.9));
     if (radius < 2 || !life) return;
     const steps = wake ? wave.samples / 2 : wave.samples;
-    const width = Math.min(radius * .17, (wake ? 1.6 : 3.8 + wave.power * 4.3) * life);
-    const strand = Array.from({length:5}, () => new Path2D());
-    for (let i = 0; i < steps; i++) {
-      const a = TAU * i / steps, dx = Math.cos(a), dy = Math.sin(a);
+    const crest = new Path2D(), glints = new Path2D();
+    let wasLit = false;
+    for (let i = 0; i <= steps; i++) {
+      const a = moving ? wave.heading! + Math.PI * (.45 + 1.1 * i / steps) : TAU * i / steps;
+      const dx = Math.cos(a), dy = Math.sin(a);
       const x = wave.x + dx * radius, y = wave.y + dy * radius;
       field.displacement(x, y, normal);
       const slope = (normal.x * dx + normal.y * dy);
       const r = radius + Math.min(radius * .016, extent * .003) * Math.sin(a * 5 + wave.phase + age)
         + Math.max(-1, Math.min(1, slope)) * extent * .010;
-      const twist = a * wave.turns + age * .65 + wave.phase;
-      const spread = Math.sin(twist) * width, depth = Math.cos(twist);
       const cx = wave.x + dx * r, cy = wave.y + dy * r;
-      const light = .83 + .26 * Math.max(0, -.75 * dx - .56 * dy) + .19 * Math.min(1, Math.abs(slope));
-      for (let side = 0; side < 2; side++) {
-        const z = side === 0 ? -depth : depth;
-        const s = (1.38 + z * .27) * light * (wake ? .82 : 1);
-        const offset = side === 0 ? spread : -spread;
-        const px = cx + dx * offset, py = cy + dy * offset;
-        strand[side * 2].rect(px - s / 2, py - s / 2, s, s);
-        const highlight = s * (.5 + z * .5);
-        strand[side * 2 + 1].rect(px - highlight / 2, py - highlight / 2, highlight, highlight);
-      }
-      // A few individual particles bridge each twist. Their spacing opens as
-      // the pressure front expands, keeping the two strands distinguishable.
-      if (!wake && i % 3 === 0 && Math.abs(spread) > 2) {
-        for (let j = -1; j <= 1; j++) strand[4].rect(cx + dx * spread * j * .47, cy + dy * spread * j * .47, .9, .9);
-      }
+      if (i) crest.lineTo(cx,cy); else crest.moveTo(cx,cy);
+      const lit = -.58*dx - .65*dy + .48*Math.sin(a*wave.turns + age*.45 + wave.phase) + .6*slope > .06;
+      if (i && lit && wasLit) glints.lineTo(cx,cy); else glints.moveTo(cx,cy);
+      wasLit = lit;
     }
-    const rise = Math.min(1, Math.max(0, age / .72));
-    brush.globalAlpha = rise * rise * (3 - 2 * rise) * life ** .84 * (.5 + wave.power * .35) * (wake ? .42 : 1);
+    const rise = Math.min(1, Math.max(0, age / (moving ? .12 : .72)));
+    const alpha = rise * rise * (3 - 2 * rise) * life ** .84 * (wake ? .50 : 1);
     const colors = wave.warm ? palette.reply : palette.voice;
-    for (let i = 0; i < strand.length; i++) { brush.fillStyle = colors[i]; brush.fill(strand[i]); }
+    if (refracted) {
+      brush.globalAlpha = alpha; brush.strokeStyle = refracted;
+      brush.lineWidth = (moving ? 3 : 4 + 5*wave.power) * life; brush.stroke(crest);
+    }
+    brush.lineCap = 'round';
+    brush.globalAlpha = .39*alpha; brush.strokeStyle = colors[0]; brush.lineWidth = moving ? .85 : 1.35; brush.stroke(crest);
+    brush.globalAlpha = .91*alpha; brush.strokeStyle = colors[1]; brush.lineWidth = moving ? 1 : 1.8; brush.stroke(glints);
+  }
+
+  function drawBed(brush: CanvasRenderingContext2D, time: number, still: boolean) {
+    if (!floor) { brush.fillStyle = palette.mid; brush.fillRect(0,0,width,height); return; }
+    if (still) { brush.drawImage(floor,0,0,width,height); return; }
+    // Refract narrow bands of the cached bed. The extra border keeps the
+    // viewport covered as neighbouring bands drift by fractions of a pixel.
+    const bands = Math.min(40, floor.height);
+    const amplitude = scene === 'moonpool' ? 2.3 : 1.5;
+    for (let band = 0; band < bands; band++) {
+      const top = Math.floor(band * floor.height / bands);
+      const bottom = Math.floor((band + 1) * floor.height / bands);
+      const t = top / floor.height;
+      const shift = amplitude * (.66 * Math.sin(t*13 + time*.40) + .34 * Math.sin(t*23 - time*.64));
+      brush.drawImage(floor,0,top,floor.width,bottom-top,-3+shift,t*height,width+6,(bottom-top)*height/floor.height+.25);
+    }
   }
 
   function draw(time: number, mic: number, output: number, still: boolean) {
@@ -169,13 +204,13 @@ export function createLakeSurface(canvas: HTMLCanvasElement, initialTheme: LakeT
     const onset = !speaking && energy > .064;
     speaking = energy > (speaking ? .032 : .064);
     if (!ordinal && (time >= .48 || still)) {
-      drop(time, .66, false);
+      voiceDrop(time, .66, false);
       if (still) {
-        waves[0].at -= .86;
+        waves[waves.length - 1].at -= .86;
         for (let i = 0; i < 45; i++) field.step();
       }
     } else if (!still && ordinal && (time - lastImpact > (speaking ? 2.35 - 1.25 * energy : 5.8)
-      || ((onset || energy - recent > .12) && time - lastImpact > .78))) drop(time, .15 + .85 * energy, output > mic);
+      || ((onset || energy - recent > .12) && time - lastImpact > .78))) voiceDrop(time, .15 + .85 * energy, output > mic);
     recent += (energy - recent) * (1 - Math.exp(-dt / .36));
 
     remainder += dt;
@@ -189,8 +224,12 @@ export function createLakeSurface(canvas: HTMLCanvasElement, initialTheme: LakeT
       field.step(); remainder -= 1 / 60;
     }
     brush.setTransform(ratio,0,0,ratio,0,0);
-    brush.globalAlpha = 1; brush.fillStyle = waterColor; brush.fillRect(0,0,width,height);
-    brush.drawImage(floor,0,0,width,height);
+    brush.globalAlpha = 1;
+    floorBlend = still ? 1 : Math.min(1, floorBlend + dt / .55);
+    if (previousFloor && floorBlend < 1) {
+      brush.drawImage(previousFloor,0,0,width,height); brush.globalAlpha = floorBlend;
+    } else previousFloor = undefined;
+    drawBed(brush,time,still);
     const drag = Math.exp(-dt * 4.8);
     const lightMix = 1 - Math.exp(-dt * 6);
     const inks = palette.inks;
@@ -206,6 +245,7 @@ export function createLakeSurface(canvas: HTMLCanvasElement, initialTheme: LakeT
       const size = p.size + .65 * p.light;
       land[p.ink].rect(x + normal.x * extent * .031 - size / 2, y + normal.y * extent * .031 - size / 2, size, size);
     }
+    brush.globalAlpha = .23;
     for (let i = 0; i < land.length; i++) { brush.fillStyle = inks[i]; brush.fill(land[i]); }
     for (const mote of dust) {
       const x = (mote.x * width + time * (.7 + mote.size)) % width;
@@ -220,6 +260,8 @@ export function createLakeSurface(canvas: HTMLCanvasElement, initialTheme: LakeT
       drawWave(brush, wave, age, false);
       if (wave.power > .30 && age > .24) drawWave(brush, wave, age - .24, true);
     }
+    while (wakes.length && time - wakes[0].at > 1.25) wakes.shift();
+    for (const wake of wakes) drawWave(brush, wake, time - wake.at, false);
     for (const s of spray) {
       if (!s.life) continue;
       const progress = (time - s.at) / s.life;
@@ -243,5 +285,5 @@ export function createLakeSurface(canvas: HTMLCanvasElement, initialTheme: LakeT
     }
     brush.globalAlpha = 1;
   }
-  return {resize, draw, setTheme};
+  return {resize, draw, setTheme, setScene, touch, drag, dispose: () => cancelBed?.()};
 }
