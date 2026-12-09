@@ -368,3 +368,69 @@ assert.equal(liquidD13Ultra?.resolvedModel, undefined);
 assert.ok(openRouterDecision.models.some(model => model.id === 'liquid/d1.2-ultra'));
 assert.ok(decisionPresets.filter(preset => preset !== openRouterDecision)
   .every(preset => !preset.models.some(model => model.id === 'liquid/d1.3-ultra')));
+
+// OpenRouter aliases, provider-specific limits, and operation scope must not leak
+// into existing saved routes or turn optional paid models into defaults.
+const textPresets = (await import('../shared/provider-presets.json', { with: { type: 'json' } })).default;
+const orChat = textPresets.find(preset => preset.id === 'openrouter').models;
+const orText = id => orChat.find(model => model.id === id);
+const museFree = orText('meta/muse-ember-1.1:free');
+assert.equal(museFree.contextTokens, 1_048_576);
+assert.equal(museFree.maxOutputTokens, 524_288);
+assert.equal(museFree.recommended, false);
+assert.equal(museFree.capabilities.reasoning.mode, 'always');
+assert.equal(museFree.capabilities.reasoning.defaultEffort, 'max');
+assert.ok(!museFree.supportedParameters.some(param => ['seed', 'top_k', 'repetition_penalty'].includes(param)));
+assert.equal(orText('meta/muse-ember').status, 'active');
+assert.equal(orText('stealth/tinsel-alpha').status, 'removed');
+assert.equal(orText('stealth/tinsel-alpha').replacementModelId, undefined);
+assert.equal(orText('tencent/hy4-preview').status, 'deprecated');
+assert.equal(orText('tencent/hy4-preview').deprecationDate, '2026-12-09');
+assert.equal(orText('tencent/hy4-preview').replacementModelId, undefined);
+
+for (const [id, ctx, out] of [
+  ['qwen/qwen3.5-27b', 262_144, 235_929],
+  ['qwen/qwen3.6-27b', 262_144, 65_536],
+  ['qwen/qwen3.8-27b', 262_144, 65_536],
+  ['amazon/ergo-1.0', 1_048_576, 131_072],
+  ['google/gemma-4-31b-it', 131_072, 65_536],
+]) {
+  const route = orText(id + ':tee');
+  assert.equal(route.recommended, false);
+  assert.deepEqual([route.contextTokens, route.maxOutputTokens], [ctx, out]);
+  assert.ok(!route.aliases?.includes(id));
+  assert.ok(orText(id));
+  assert.deepEqual(textPresets.filter(p => p.models.some(m => m.id === route.id)).map(p => p.id), ['openrouter']);
+}
+
+const imagePresets = (await import('../shared/image-provider-presets.json', { with: { type: 'json' } })).default;
+const nativeGoogle = imagePresets.find(preset => preset.id === 'google-gemini');
+const orImages = imagePresets.find(preset => preset.id === 'openrouter-images');
+const nativeBanana = nativeGoogle.models.find(model => model.id === 'gemini-nano-banana-3');
+const orBanana = orImages.models.find(model => model.id === 'google/gemini-nano-banana-3');
+assert.equal(nativeBanana.recommended, false);
+assert.equal(orBanana.recommended, false);
+assert.equal(nativeGoogle.models.find(model => model.recommended).id, 'gemini-nano-banana-2.1');
+assert.deepEqual(orBanana.supportedParameters.resolution.values, ['1K', '2K', '4K']);
+assert.deepEqual([orBanana.supportedParameters.n.max, orBanana.supportedParameters.input_references.max], [1, 14]);
+assert.ok((nativeBanana.sizeOptions ?? nativeGoogle.sizeOptions).every(size => !size.value.includes('8K')));
+assert.ok(!orBanana.sizeOptions.some(size => size.value.includes('8K')));
+assert.equal(orText(orBanana.id), undefined);
+
+const sttPresets = (await import('../shared/stt-provider-presets.json', { with: { type: 'json' } })).default;
+const orStt = sttPresets.find(preset => preset.id === 'openrouter');
+for (const id of ['cohere/transcribe-2', 'cohere/transcribe-2-nano']) {
+  assert.equal(orStt.models.find(model => model.id === id).recommended, false);
+  assert.equal(orText(id), undefined);
+}
+assert.equal(orStt.transcription.transcriptDelivery, 'finalOnly');
+assert.equal(orStt.transcription.engineStreamingCapable, false);
+assert.equal(orStt.models.find(model => model.recommended).id, 'openai/whisper-large-v3-turbo');
+for (const id of ['nace-ai/drex-v1.5', 'nace-ai/drex-v2.0']) {
+  const model = openRouterDecision.models.find(model => model.id === id);
+  assert.equal(model.status, 'deprecated');
+  assert.equal(model.deprecationDate, '2026-12-15');
+  assert.equal(model.replacementModelId, undefined);
+  assert.equal(orText(id), undefined);
+}
+assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~perplexity/pplx-decider-flash-latest');

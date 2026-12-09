@@ -2258,6 +2258,62 @@
         "documentationRef": "https://openrouter.ai/meta/muse-ember"
       },
       {
+        "id": "meta/muse-ember-1.1:free",
+        "name": "Meta: Muse Ember 1.1 (free)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-09",
+        "documentationRef": "https://openrouter.ai/api/v1/models/meta/muse-ember-1.1:free/endpoints",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 524288,
+        "inputModalities": [
+          "text",
+          "image",
+          "video",
+          "file",
+          "audio"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "include_reasoning",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "defaultEffort": "max",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
         "id": "motif-technologies/motif-3",
         "name": "Motif Technologies: Motif 3",
         "tagKey": "providers.tagLatest",
@@ -6280,6 +6336,64 @@
         "documentationRef": "https://openrouter.ai/qwen/qwen3.8-27b"
       },
       {
+        "id": "qwen/qwen3.8-27b:tee",
+        "name": "Qwen: Qwen3.8 27B (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-09",
+        "documentationRef": "https://openrouter.ai/api/v1/models/qwen/qwen3.8-27b:tee/endpoints",
+        "contextTokens": 262144,
+        "maxOutputTokens": 65536,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "strict_tool_schemas",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [
+              "none",
+              "low",
+              "medium",
+              "xhigh"
+            ],
+            "defaultEffort": "xhigh",
+            "defaultEnabled": true
+          }
+        }
+      },
+      {
         "id": "moonshotai/kimi-k2.7-code",
         "name": "MoonshotAI: Kimi K2.7 Code",
         "tagKey": "providers.tagCoding",
@@ -8411,6 +8525,55 @@
         "maxOutputTokens": 65536
       },
       {
+        "id": "qwen/qwen3.6-27b:tee",
+        "name": "Qwen: Qwen3.6 27B (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-09",
+        "documentationRef": "https://openrouter.ai/api/v1/models/qwen/qwen3.6-27b:tee/endpoints",
+        "contextTokens": 262144,
+        "maxOutputTokens": 65536,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true
+          }
+        }
+      },
+      {
         "id": "openai/gpt-5.5-pro",
         "name": "OpenAI: GPT-5.5 Pro",
         "tagKey": "providers.tagMostIntelligent",
@@ -9435,6 +9598,55 @@
         "lastVerifiedAt": "2026-11-14",
         "documentationRef": "https://openrouter.ai/google/gemma-4-31b-it",
         "maxOutputTokens": 16384
+      },
+      {
+        "id": "google/gemma-4-31b-it:tee",
+        "name": "Google: Gemma 4 31B (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-09",
+        "documentationRef": "https://openrouter.ai/api/v1/models/google/gemma-4-31b-it:tee/endpoints",
+        "contextTokens": 131072,
+        "maxOutputTokens": 65536,
+        "inputModalities": [
+          "image",
+          "text",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": false
+          }
+        }
       },
       {
         "id": "qwen/qwen3.6-plus",
@@ -10617,6 +10829,54 @@
         "lastVerifiedAt": "2026-11-24",
         "documentationRef": "https://openrouter.ai/qwen/qwen3.5-27b",
         "maxOutputTokens": 81920
+      },
+      {
+        "id": "qwen/qwen3.5-27b:tee",
+        "name": "Qwen: Qwen3.5-27B (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-09",
+        "documentationRef": "https://openrouter.ai/api/v1/models/qwen/qwen3.5-27b:tee/endpoints",
+        "contextTokens": 262144,
+        "maxOutputTokens": 235929,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional"
+          }
+        }
       },
       {
         "id": "qwen/qwen3.5-122b-a10b",
@@ -20533,7 +20793,7 @@
       {
         "id": "tencent/hy4-preview",
         "name": "Tencent: Hy4 preview",
-        "status": "preview",
+        "status": "deprecated",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
@@ -20561,7 +20821,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-08",
+        "lastVerifiedAt": "2026-12-09",
         "documentationRef": "https://openrouter.ai/api/v1/models/tencent/hy4-preview/endpoints",
         "maxOutputTokens": 262144,
         "capabilities": {
@@ -20580,7 +20840,8 @@
             "defaultEffort": "high",
             "defaultEnabled": true
           }
-        }
+        },
+        "deprecationDate": "2026-12-09"
       },
       {
         "id": "inclusionai/ling-3.0-flash-fin",
@@ -23044,6 +23305,53 @@
             "thinkingBudget": {
               "enabled": false
             }
+          }
+        }
+      },
+      {
+        "id": "amazon/ergo-1.0:tee",
+        "name": "Amazon Ergo (TEE)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-09",
+        "documentationRef": "https://openrouter.ai/api/v1/models/amazon/ergo-1.0:tee/endpoints",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_logprobs",
+          "top_p"
+        ],
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "always",
+            "defaultEnabled": true
           }
         }
       },
@@ -25678,11 +25986,11 @@
         "id": "stealth/tinsel-alpha",
         "name": "Tinsel Alpha",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-08",
+        "lastVerifiedAt": "2026-12-09",
         "documentationRef": "https://openrouter.ai/api/v1/models/stealth/tinsel-alpha/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 943718,
