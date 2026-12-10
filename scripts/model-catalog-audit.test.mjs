@@ -384,9 +384,35 @@ assert.ok(!museFree.supportedParameters.some(param => ['seed', 'top_k', 'repetit
 assert.equal(orText('meta/muse-ember').status, 'active');
 assert.equal(orText('stealth/tinsel-alpha').status, 'removed');
 assert.equal(orText('stealth/tinsel-alpha').replacementModelId, undefined);
-assert.equal(orText('tencent/hy4-preview').status, 'deprecated');
+assert.equal(orText('tencent/hy4-preview').status, 'removed');
 assert.equal(orText('tencent/hy4-preview').deprecationDate, '2026-12-09');
 assert.equal(orText('tencent/hy4-preview').replacementModelId, undefined);
+assert.equal(orText('tencent/hy4-preview').recommended, false);
+assert.notEqual(orText('tencent/hy4').status, 'removed');
+
+// The new FLUX route always returns a soundtrack, but does not accept an audio toggle.
+// Do not inherit FLUX 3's last-frame input or any native BFL-only request fields.
+const videoPresets = (await import('../shared/video-provider-presets.json', { with: { type: 'json' } })).default;
+const orVideo = videoPresets.find(preset => preset.id === 'openrouter-video');
+const fluxVideo = orVideo.models.find(model => model.modelId === 'black-forest-labs/flux-3-1-video');
+assert.equal(fluxVideo.selectable, true);
+assert.equal(fluxVideo.pricing.kind, 'unavailable');
+assert.deepEqual(fluxVideo.operationCapabilities.map(op => [op.operation, op.inputRoles]), [
+  ['text_to_video', []],
+  ['image_to_video', ['first_frame']],
+  ['reference_to_video', ['reference_image', 'reference_video', 'reference_audio']],
+]);
+for (const op of fluxVideo.operationCapabilities) {
+  assert.deepEqual(op.aspectRatios, ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', '2:1', '9:21']);
+  assert.equal(op.supportsAudio, false);
+  assert.equal(op.supportsSeed, false);
+  assert.deepEqual(op.durationOptions.map(row => row.resolution), ['720p', '1080p', '2K', '4K']);
+  for (const row of op.durationOptions) {
+    assert.deepEqual(row.durationsSeconds, Array.from({ length: 16 }, (_, i) => i + 5));
+  }
+}
+assert.ok(orVideo.models.find(model => model.modelId === 'black-forest-labs/flux-3-video')
+  .operationCapabilities.some(op => op.operation === 'first_last_frame'));
 
 for (const [id, ctx, out] of [
   ['qwen/qwen3.5-27b', 262_144, 235_929],

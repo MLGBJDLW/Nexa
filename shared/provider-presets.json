@@ -20793,7 +20793,7 @@
       {
         "id": "tencent/hy4-preview",
         "name": "Tencent: Hy4 preview",
-        "status": "deprecated",
+        "status": "removed",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
@@ -20821,8 +20821,8 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-09",
-        "documentationRef": "https://openrouter.ai/api/v1/models/tencent/hy4-preview/endpoints",
+        "lastVerifiedAt": "2026-12-10",
+        "documentationRef": "https://openrouter.ai/tencent/hy4-preview",
         "maxOutputTokens": 262144,
         "capabilities": {
           "vision": false,
