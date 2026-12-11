@@ -41,6 +41,9 @@ export function useLiveSession(
   onFinish?: (conversationId: string) => void,
 ) {
   const { t } = useTranslation();
+  // Changing the UI language must not tear down the capture effect.
+  const deliveryTimeout = useRef('');
+  deliveryTimeout.current = t('live.deliveryTimedOut');
   const delegateRef = useRef(onDelegate); delegateRef.current = onDelegate;
   const prepareRef = useRef(prepareConversation); prepareRef.current = prepareConversation;
   const finishRef = useRef(onFinish); finishRef.current = onFinish;
@@ -115,7 +118,7 @@ export function useLiveSession(
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           await Promise.race([queue.finish(), new Promise<void>((_, reject) => {
-            timer = setTimeout(() => reject(new Error('Live audio delivery timed out')), 3_000);
+            timer = setTimeout(() => reject(new Error(deliveryTimeout.current)), 3_000);
           })]);
         } catch (error) { if (mounted.current) setError(message(error)); }
         finally { clearTimeout(timer); queue.close(); }
@@ -240,7 +243,7 @@ export function useLiveSession(
   }, [syncMicrophone]);
   useEffect(() => {
     if (!snapshot || snapshot.id !== active.current || liveEnded(snapshot.phase)) return;
-    const ready = snapshot.phase !== 'connecting';
+    const ready = snapshot.phase === 'listening' || snapshot.phase === 'analyzing';
     if (providerReady.current === ready) return;
     providerReady.current = ready;
     if (audioQueue.current) syncMicrophone();
@@ -468,47 +471,61 @@ export function useLiveSession(
       }
       meetingId.current = request.meeting && !request.voiceConversation ? opened.id : null;
       active.current = opened.id; eventSequence.current = opened.sequence; setSnapshot(opened);
+      const startMicrophone = async (session: LiveSnapshot) => {
+        if (finishingAudio.current) await finishingAudio.current;
+        if (mine !== generation.current) return;
+        const packetFrames = Math.round(session.sampleRate / 10);
+        const archive = keepAudio && !request.voiceConversation
+          ? new MeetingAudioRecorder(transport.preferenceKey ?? 'preview', session, sessionClock, trackRecording(mine, false)) : null;
+        recording.current = archive;
+        const queue = new LiveAudioQueue(packetFrames * 2, bytes => transport.audio(opened.id, bytes),
+          err => { if (mine === generation.current) fail(err); }, transport.audioWindow, transport.recoverAudio);
+        audioQueue.current = queue;
+        archive?.pause('muted', muteRequested.current);
+        archive?.setSending(connected.current && providerReady.current);
+        if (!connected.current || !providerReady.current || muteRequested.current) queue.pause();
+        microphoneOpening.current = openingMicrophone = true;
+        await voiceRef.current.startRecording({
+          targetSampleRate: session.sampleRate,
+          maxBatchFrames: packetFrames,
+          echoCancellation: request.voiceConversation,
+          onPcmChunk: chunk => {
+            archive?.append(chunk);
+            const sent = queue.append(playback.current?.filterMicrophone(chunk, session.sampleRate) ?? chunk);
+            return Boolean(archive) || sent;
+          },
+          onCaptureStateChange: state => archive?.pause('interrupted', state === 'interrupted'),
+          onCaptureIssue: () => {
+            archive?.pause('interrupted', true);
+            if (mine === generation.current) fail(new Error(t('live.microphoneLost')));
+          },
+        });
+        if (mine !== generation.current) return;
+        microphoneOpening.current = openingMicrophone = false;
+        if (!connected.current || !providerReady.current || muteRequested.current) syncMicrophone();
+      };
+      // The host has assigned the ID and negotiated the PCM rate. Only an
+      // explicitly saved meeting can capture during the model's ready wait.
+      // A paused queue drops those frames and never sends them on resume.
+      const early = opened.phase === 'connecting' && request.microphone && keepAudio && !!meetingId.current;
+      if (early) {
+        providerReady.current = false;
+        await startMicrophone(opened);
+      }
       let ready = opened;
       const deadline = Date.now() + 25_000;
       while (ready.phase === 'connecting') {
         if (generation.current !== mine) return;
         if (Date.now() > deadline) throw new Error('The Live model did not become ready. Reconnect to continue.');
         await new Promise(resolve => setTimeout(resolve, 200));
+        if (generation.current !== mine) return;
         ready = await transport.snapshot(opened.id);
       }
       if (generation.current !== mine) return;
-      if (liveEnded(ready.phase)) throw new Error(ready.error || 'Live session ended before capture started');
+      if (liveEnded(ready.phase) || ready.phase === 'stopping') throw new Error(ready.error || 'Live session ended before capture started');
       setSnapshot(current => mergeSnapshot(current, ready));
-      if (request.microphone) {
-        if (finishingAudio.current) await finishingAudio.current;
-        if (mine !== generation.current) return;
-        const packetFrames = Math.round(ready.sampleRate / 10);
-        const archive = keepAudio && !request.voiceConversation
-          ? new MeetingAudioRecorder(transport.preferenceKey ?? 'preview', ready, sessionClock, trackRecording(mine, false)) : null;
-        recording.current = archive;
-        const queue = new LiveAudioQueue(packetFrames * 2, bytes => transport.audio(opened.id, bytes),
-          err => { if (mine === generation.current) fail(err); }, transport.audioWindow, transport.recoverAudio);
-        audioQueue.current = queue;
-        archive?.pause('muted', muteRequested.current);
-        if (!connected.current || !providerReady.current || muteRequested.current) queue.pause();
-        microphoneOpening.current = openingMicrophone = true;
-        await voiceRef.current.startRecording({
-          targetSampleRate: ready.sampleRate,
-          maxBatchFrames: packetFrames,
-          echoCancellation: request.voiceConversation,
-          onPcmChunk: chunk => {
-            archive?.append(chunk);
-            const sent = queue.append(playback.current?.filterMicrophone(chunk, ready.sampleRate) ?? chunk);
-            return Boolean(archive) || sent;
-          },
-          onCaptureStateChange: state => archive?.pause('interrupted', state === 'interrupted'),
-          onCaptureIssue: () => {
-            archive?.pause('interrupted', true);
-            if (mine === generation.current) fail(new Error('Microphone disconnected. Reconnect Live to continue.'));
-          },
-        });
-        microphoneOpening.current = openingMicrophone = false;
-        if (mine === generation.current && (!connected.current || !providerReady.current || muteRequested.current)) syncMicrophone();
+      if (request.microphone && !early) {
+        await startMicrophone(ready);
       }
       if (generation.current !== mine) return;
       let sample: (() => Promise<string | null>) | undefined;

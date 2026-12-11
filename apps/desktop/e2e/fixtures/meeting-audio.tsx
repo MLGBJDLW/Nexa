@@ -14,7 +14,9 @@ let publish: (event: LiveEvent) => void;
 const fixture = {
   operations: [] as string[],
   cloudCalls: [] as string[],
-  onAudio: undefined as (() => Promise<void>) | undefined,
+  holdReady: false,
+  onStart: undefined as (() => Promise<void>) | undefined,
+  onAudio: undefined as ((frame: Uint8Array) => Promise<void>) | undefined,
   onLoad: undefined as (() => Promise<void>) | undefined,
   hostEnd() {
     session = { ...session, phase: 'error', sequence: session.sequence + 1, error: 'Connection closed' };
@@ -28,10 +30,11 @@ const transport: LiveTransport = {
   connections: async () => { fixture.cloudCalls.push('connections'); return []; },
   start: async request => {
     fixture.cloudCalls.push('start');
+    await fixture.onStart?.();
     sends = 0;
     session = {
       id: crypto.randomUUID(), mode: 'incremental', sampleRate: 16000, model: 'test',
-      startedAt: new Date().toISOString(), entries: [], phase: 'listening', sequence: 0, error: null,
+      startedAt: new Date().toISOString(), entries: [], phase: fixture.holdReady ? 'connecting' : 'listening', sequence: 0, error: null,
       meeting: request.meeting && { ...request.meeting, notes: { revision: 0, people: {}, edits: {} } },
       metrics: { framesReceived: 0, framesSubmitted: 0, framesReplaced: 0, audioMs: 0, lastResponseMs: null, omittedEntries: 0 },
     };
@@ -39,6 +42,7 @@ const transport: LiveTransport = {
   },
   snapshot: async () => {
     fixture.cloudCalls.push('snapshot');
+    if (!fixture.holdReady && session.phase === 'connecting') session.phase = 'listening';
     session = { ...session, sequence: session.sequence + 1 };
     return session;
   },
@@ -49,7 +53,7 @@ const transport: LiveTransport = {
   audio: async (_, data) => {
     document.body.dataset.sends = String(++sends);
     fixture.operations.push('audio ' + data.length);
-    await fixture.onAudio?.();
+    await fixture.onAudio?.(data);
   },
   frame: async () => {},
   list: async () => [],
@@ -92,7 +96,7 @@ function Fixture() {
     <output data-testid="sequence">{live.snapshot?.sequence}</output>
     <output data-testid="entries">{live.snapshot?.entries.length}</output>
     <output data-testid="id">{live.snapshot?.id}</output>
-    <MeetingAudioLibrary scope={scope} active={live.active} sessionId={live.snapshot?.id} seek={seek} />
+    <MeetingAudioLibrary scope={scope} active={live.active} muted={live.muted} sessionId={live.snapshot?.id} seek={seek} />
   </>;
 }
 

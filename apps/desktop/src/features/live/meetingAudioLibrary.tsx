@@ -1,5 +1,5 @@
 import { Pause, Play, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { NexaSelect } from '../../components/ui/overlay';
 import { useTranslation } from '../../i18n';
 import {
@@ -8,7 +8,7 @@ import {
 } from './meetingAudio';
 
 type Seek = { atMs: number; token: number };
-interface LibraryProps { scope: string; sessionId?: string; active: boolean; seek?: Seek }
+interface LibraryProps { scope: string; sessionId?: string; active: boolean; muted?: boolean; seek?: Seek }
 
 const iconButton = 'inline-flex shrink-0 items-center justify-center rounded-lg p-2.5 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-accent';
 function duration(seconds: number) {
@@ -36,7 +36,7 @@ async function playChunks(
       if (String(context.state) === 'closed') return;
       const input = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength / 2);
       const skip = sample - offset;
-      const buffer = context.createBuffer(1, input.length - skip, rate);
+      const buffer = context.createBuffer(1, Math.min(input.length - skip, recording.samples - sample), rate);
       const output = buffer.getChannelData(0);
       for (let i = 0; i < output.length; i++) output[i] = input[i + skip] / 32768;
       const source = context.createBufferSource();
@@ -58,7 +58,7 @@ async function playChunks(
   }
 }
 
-function RecordingPlayer({ record, seek }: { record: MeetingRecording; seek?: Seek }) {
+function RecordingPlayer({ record, seek, preview = false }: { record: MeetingRecording; seek?: Seek; preview?: boolean }) {
   const { t } = useTranslation();
   const [sample, setSample] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -79,20 +79,26 @@ function RecordingPlayer({ record, seek }: { record: MeetingRecording; seek?: Se
       context = player.current = new AudioContext();
       setPlaying(true);
       await context.resume();
+      if (context !== player.current) return;
       if (atMs !== undefined) position = await meetingAudioSample(record, atMs);
       if (context !== player.current) return;
       if (position >= record.samples) position = atMs === undefined ? 0 : Math.max(0, record.samples - record.sampleRate * 2);
       setSample(position);
-      await playChunks(context, record, position, value => { if (context === player.current) setSample(value); });
+      const clip = preview ? { ...record, samples: Math.min(record.samples, position + record.sampleRate * 5) } : record;
+      await playChunks(context, clip, position, value => { if (context === player.current) setSample(value); });
       if (context === player.current) setSample(0);
     } catch {
       if (context === player.current) setError('live.audioReadFailed');
     } finally { if (context === player.current) stop(); }
-  }, [record, stop]);
-  useEffect(() => stop, [stop]);
+  }, [record, stop, preview]);
+  useLayoutEffect(() => stop, [stop]);
   useEffect(() => {
     if (seek) void play(0, seek.atMs);
   }, [seek?.token]);
+  if (preview) return error ? <p role="alert" className="text-xs text-danger">{t(error)}</p> : playing ?
+    <button type="button" className={iconButton + ' min-h-11 gap-2 text-sm'} onClick={stop}>
+      <Pause size={16}/> {t('live.audioPause')}
+    </button> : null;
   return <>
     <div className="flex items-center gap-2">
       <button type="button" className={iconButton} aria-label={t(playing ? 'live.audioPause' : 'live.audioPlay')}
@@ -112,6 +118,16 @@ function RecordingPlayer({ record, seek }: { record: MeetingRecording; seek?: Se
       {[!record.finished && t('live.audioInterrupted'), record.gaps > 0 && t('live.audioGaps') + ' ' + record.gaps,
         record.captionGaps > 0 && t('live.audioCaptionGaps') + ' ' + record.captionGaps].filter(Boolean).join(' · ')}
     </p>}
+    {!!record.captionIntervals?.length && <div role="group" aria-label={t('live.audioCaptionGaps')}
+      className="flex max-h-32 flex-wrap gap-2 overflow-y-auto" data-testid="meeting-caption-gaps">
+      {record.captionIntervals.map(([start, end]) => {
+        const range = duration(start / record.sampleRate) + ' – ' + duration(Math.ceil(end / record.sampleRate));
+        return <button key={start} type="button" className={iconButton + ' min-h-10 gap-2 border border-border text-xs tabular-nums'}
+          aria-label={t('live.audioPlay') + ' · ' + range} onClick={() => void play(start)}>
+          <Play size={13} />{range}
+        </button>;
+      })}
+    </div>}
     {confirm && <div className="flex flex-wrap items-center gap-3 text-xs">
       <span>{t('live.audioDeleteConfirm')}</span>
       <button type="button" className="rounded border border-border px-3 py-2" onClick={() => setConfirm(false)}>{t('common.cancel')}</button>
@@ -124,7 +140,7 @@ function RecordingPlayer({ record, seek }: { record: MeetingRecording; seek?: Se
   </>;
 }
 
-function Recordings({ scope, sessionId, seek }: LibraryProps) {
+function Recordings({ scope, sessionId, seek, active }: LibraryProps) {
   const { t, locale } = useTranslation();
   const [records, setRecords] = useState<MeetingRecording[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -137,10 +153,10 @@ function Recordings({ scope, sessionId, seek }: LibraryProps) {
         if (request === revision) { setFailed(false); setRecords(items); }
       }).catch(() => { if (request === revision) setFailed(true); });
     };
-    meetingAudioChanged.addEventListener('change', refresh);
+    if (!active) meetingAudioChanged.addEventListener('change', refresh);
     refresh();
     return () => { revision++; meetingAudioChanged.removeEventListener('change', refresh); };
-  }, [scope]);
+  }, [scope, active]);
   if (failed) return <p role="alert" className="text-xs text-danger">{t('live.audioReadFailed')}</p>;
   if (!records) return null;
   // Only the standalone library may fall back to the newest recording. An
@@ -148,6 +164,7 @@ function Recordings({ scope, sessionId, seek }: LibraryProps) {
   const current = records.find(item => item.sessionId === (sessionId ?? selection)) ?? (sessionId ? undefined : records[0]);
   if (!current) return sessionId && (records.length || seek)
     ? <p role="status" className="text-xs text-text-secondary">{t('live.audioMissing')}</p> : null;
+  if (active) return <RecordingPlayer record={current} seek={seek} preview/>;
   return <section className="min-w-0 space-y-2 rounded-xl border border-border bg-surface-1/60 px-4 py-3" data-testid="meeting-audio-library">
     {sessionId ? <h3 className="text-sm font-medium">{t('live.audioLibrary')}</h3> :
       <label className="flex flex-wrap items-center gap-2 text-sm font-medium">
@@ -162,6 +179,18 @@ function Recordings({ scope, sessionId, seek }: LibraryProps) {
 }
 
 export function MeetingAudioLibrary(props: LibraryProps) {
-  // Unmounting releases playback immediately when sharing begins or the host changes.
-  return props.active ? null : <Recordings key={JSON.stringify([props.scope, props.sessionId])} {...props} />;
+  const { scope, sessionId, active, muted, seek } = props;
+  // A seek is a one-shot gesture. A later mute, stop, or host change must
+  // never turn a stale preview into another playback request.
+  const [request, setRequest] = useState<LibraryProps>();
+  useEffect(() => {
+    setRequest(sessionId && seek && (!active || muted) ? {scope, sessionId, active, seek} : undefined);
+  }, [seek?.token]);
+  useEffect(() => {
+    if (!muted) setRequest(last => last?.active ? undefined : last);
+  }, [muted]);
+  const jump = request?.scope === scope && request.sessionId === sessionId && request.active === active &&
+    request.seek?.token === seek?.token ? request.seek : undefined;
+  if (active && (!muted || !sessionId || !jump)) return null;
+  return <Recordings key={JSON.stringify([scope, sessionId, active, active && jump?.token])} {...props} seek={jump}/>;
 }
