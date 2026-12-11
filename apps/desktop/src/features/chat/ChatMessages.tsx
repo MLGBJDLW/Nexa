@@ -1,3 +1,4 @@
+import { createStreamArtifactSelector, indexMessageTools } from './messageToolIndex';
 import { WindowedRows } from '../../components/WindowedRows';
 import { FlipStatusText } from '../../components/ui/FlipNumber';
 import { WorkspaceErrorRecovery } from '../../components/chat/WorkspaceErrorRecovery';
@@ -819,12 +820,21 @@ export function ChatMessages(props: ChatMessagesProps) {
     );
   }, [turnNavigationItems]);
 
+  const selectStreamArtifacts = useMemo(createStreamArtifactSelector, []);
+  const streamArtifacts = useMemo(() => selectStreamArtifacts(toolCalls), [selectStreamArtifacts, toolCalls]);
+  const prevMessagesLenRef = useRef(messages.length);
+  useEffect(() => {
+    chunkIdCacheRef.current.clear();
+    pendingChunkIdsRef.current = [];
+    prevMessagesLenRef.current = messages.length;
+  }, [conversationId]);
+
   useEffect(() => {
     const ids: string[] = [];
-    for (const tc of toolCalls) {
-      if (tc.status !== "done" || !tc.artifacts) continue;
+    for (const { artifacts, done } of streamArtifacts) {
+      if (!done) continue;
       const items: unknown[] = [];
-      collectArtifactValues(tc.artifacts, items);
+      collectArtifactValues(artifacts, items);
       for (const item of items) {
         if (
           item &&
@@ -838,9 +848,8 @@ export function ChatMessages(props: ChatMessagesProps) {
     if (ids.length > 0) {
       pendingChunkIdsRef.current = ids;
     }
-  }, [toolCalls]);
+  }, [streamArtifacts]);
 
-  const prevMessagesLenRef = useRef(messages.length);
   useEffect(() => {
     if (
       messages.length > prevMessagesLenRef.current &&
@@ -863,61 +872,14 @@ export function ChatMessages(props: ChatMessagesProps) {
   const displayedThinkingText = thinkingText;
 
   const streamingCitationLookup = useMemo(() => {
-    const map = buildCitationMap(toolCalls);
+    const map = buildCitationMap(streamArtifacts);
     return { getCard: (id: string) => map.get(id) };
-  }, [toolCalls]);
+  }, [streamArtifacts]);
 
-  const messageToolCalls = useMemo(() => {
-    const map = new Map<number, ConversationMessage[]>();
-    for (let i = 0; i < messages.length; i += 1) {
-      const msg = messages[i];
-      if (msg.role !== "assistant" || msg.toolCalls.length === 0) continue;
-      const toolResults: ConversationMessage[] = [];
-      for (let j = i + 1; j < messages.length; j += 1) {
-        if (messages[j].role !== "tool") break;
-        toolResults.push(messages[j]);
-      }
-      map.set(i, toolResults);
-    }
-    return map;
-  }, [messages]);
-
-  const messageCitationLookups = useMemo(() => {
-    const map = new Map<
-      number,
-      { getCard: (id: string) => CitationCardData | undefined }
-    >();
-    let turnToolResults: ConversationMessage[] = [];
-    for (let i = 0; i < messages.length; i += 1) {
-      const msg = messages[i];
-      if (msg.role === 'user' && !isSteeringMessage(msg)) {
-        turnToolResults = [];
-        continue;
-      }
-      if (msg.role === 'assistant') {
-        const directToolResults = messageToolCalls.get(i) ?? [];
-        if (directToolResults.length > 0) {
-          turnToolResults = [...turnToolResults, ...directToolResults];
-        }
-        if (turnToolResults.length > 0) {
-          const citationMap = buildCitationMap(
-            turnToolResults.map((result) => ({ artifacts: result.artifacts })),
-          );
-          map.set(i, { getCard: (id: string) => citationMap.get(id) });
-        }
-      }
-    }
-    return map;
-  }, [messageToolCalls, messages]);
-
-  const allToolCitationLookup = useMemo(() => {
-    const citationMap = buildCitationMap(
-      messages
-        .filter((message) => message.role === "tool")
-        .map((message) => ({ artifacts: message.artifacts })),
-    );
-    return { getCard: (id: string) => citationMap.get(id) };
-  }, [messages]);
+  const { messageToolCalls, messageCitationLookups, allToolCitationLookup } = useMemo(
+    () => indexMessageTools(messages),
+    [messages],
+  );
 
   const renderTraceReplyNode = useCallback(
     (
@@ -1425,9 +1387,7 @@ export function ChatMessages(props: ChatMessagesProps) {
         const msg = messages[idx];
         const thinking = messageThinkingText.get(idx) ?? "";
         const inlineToolSections = msg.toolCalls.flatMap((tc, toolIdx) => {
-          const toolResult = messageToolCalls
-            .get(idx)
-            ?.find((tr) => tr.toolCallId === tc.id);
+          const toolResult = messageToolCalls.get(idx)?.get(tc.id);
           const status: ToolCallEvent["status"] = toolResult ? "done" : "running";
           const argumentsText = tc.arguments || "";
           return toolCallToTimelineSection({
