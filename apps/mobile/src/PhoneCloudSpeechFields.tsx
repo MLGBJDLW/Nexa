@@ -8,6 +8,7 @@ import { loadTtsVoiceCatalog, saveTtsVoiceCatalog, type TtsVoiceCatalogSnapshot 
 import type { SpeechToTextConfig, TextToSpeechConfig } from '../../desktop/src/types/conversation';
 
 export const phoneInputPresets = STT_PROVIDER_PRESETS.filter(preset => !preset.local && ['openai_transcription', 'dashscope_asr', 'dashscope_audio_asr', 'gemini_interactions_asr', 'meta_asr'].includes(preset.apiStyle));
+export const phoneMeetingPresets = STT_PROVIDER_PRESETS.filter(preset => ['tencent_realtime_asr', 'deepgram_realtime_asr'].includes(preset.apiStyle));
 export const phoneOutputPresets = TTS_PROVIDER_PRESETS.filter(preset => !preset.local && ['openai_speech', 'elevenlabs_speech', 'mistral_speech', 'mistral_realtime_speech', 'minimax_speech', 'azure_speech', 'dashscope_speech', 'dashscope_audio_generation', 'gemini_interactions_speech'].includes(preset.apiStyle));
 interface SpeechRoute { presetId: string; baseUrl: string }
 export interface PhoneSpeechConnection {

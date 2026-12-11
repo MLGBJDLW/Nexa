@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ChevronRight, Mic, Square, Volume2 } from 'lucide-react';
+import { PhoneMeetingSpeech } from './PhoneMeetingSpeech';
 import { useTranslation } from '../../desktop/src/i18n';
 import { PhoneCloudSpeechFields, bindSpeechConnection, inputDefaults, outputDefaults, phoneInputPresets, phoneOutputPresets,
   type PhoneSpeechConnection, type PhoneSpeechInput, type PhoneSpeechOutput } from './PhoneCloudSpeechFields';
@@ -105,6 +106,7 @@ export function PhoneSpeechSettings({ open }: { open: boolean }) {
   const busy = saving || listening || speaking;
   return <section className="mobile-settings-section" data-testid="phone-speech-settings">
     <h3>{t('remote.mobileSpeechSettings')}</h3>
+    {open && <PhoneMeetingSpeech/>}
     <p className="mobile-section-hint">{t('remote.mobileSpeechChoiceHint')}</p>
     {error && <div className="mobile-error" role="alert"><NativeError detail={error} fallback="remote.speechFailed"/></div>}
     {state && <div className="mobile-settings-form">
