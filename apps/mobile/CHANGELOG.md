@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.12](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.11...nexa-mobile-v0.6.12) (2026-12-11)
+
+
+### Features
+
+* **live:** add editable meeting transcripts, live translation and local recording on desktop and mobile ([#662](https://github.com/MLGBJDLW/Nexa/issues/662)) ([03bca9d](https://github.com/MLGBJDLW/Nexa/commit/03bca9d4cdfda2c5d111ca577c649cf3d95d2fc1))
+
 ## [0.6.11](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.10...nexa-mobile-v0.6.11) (2026-12-08)
 
 ### Highlights
