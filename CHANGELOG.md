@@ -2,6 +2,11 @@
 
 ## [0.22.15](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.14...nexa-monorepo-v0.22.15) (2026-12-11)
 
+### Highlights
+
+- Live translation now waits for the last finalized utterance when a meeting ends. If a translation stalls, the original transcript stays available for another attempt.
+- Desktop and Android share the streaming speech engine for timed captions, speaker labels and reconnect handling. Desktop and paired meetings keep their existing capture controls.
+- Standalone Android meetings can use the phone's own speech and analysis connections. See the [meeting guide](https://github.com/MLGBJDLW/Nexa/blob/master/docs/guides/LIVE.md#standalone-android-meetings) for setup and recording options.
 
 ### Features
 
