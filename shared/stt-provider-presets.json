@@ -197,7 +197,7 @@
       {"id": "FunAudioLLM/SenseVoiceSmall", "name": "SenseVoice Small", "source": "official", "productReadiness": "known", "recommended": true, "lastVerifiedAt": "2026-09-29"},
       {"id": "TeleAI/TeleSpeechASR", "name": "TeleSpeech ASR", "lastVerifiedAt": "2026-09-29", "source": "official", "productReadiness": "known"},
       {"id": "Qwen/Qwen3-ASR-1.7B", "name": "Qwen3 ASR 1.7B", "source": "official", "productReadiness": "discoverable", "lastVerifiedAt": "2026-11-24"},
-      {"id": "XingChenAGI/XingChenGSR-V1.0", "name": "XingChen GSR V1.0", "source": "official", "productReadiness": "discoverable", "lastVerifiedAt": "2026-11-24"},
+      {"id": "XingChenAGI/XingChenGSR-V1.0", "name": "XingChen GSR V1.0", "source": "official", "productReadiness": "discoverable", "status": "deprecated", "deprecationDate": "2026-12-25", "recommended": false, "lastVerifiedAt": "2026-12-11", "documentationRef": "https://docs.siliconflow.cn/docs/release-notes/overview"},
       {"id": "XingChenAGI/XingChenASR-V3.2", "name": "XingChen ASR V3.2", "source": "official", "productReadiness": "discoverable", "lastVerifiedAt": "2026-11-24"},
       {"id": "XingChenAGI/XingChenASR-V3.2-Ultra", "name": "XingChen ASR V3.2 Ultra", "source": "official", "productReadiness": "discoverable", "lastVerifiedAt": "2026-11-24"},
       {"id": "XingChenAGI/XingChenASR-Diarize-V3.0", "name": "XingChen ASR Diarize V3.0", "source": "official", "productReadiness": "discoverable", "lastVerifiedAt": "2026-11-24"},
