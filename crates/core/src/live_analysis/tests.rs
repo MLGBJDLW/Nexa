@@ -2081,6 +2081,7 @@ async fn live_records_preserve_summary_and_enforce_device_ownership() {
     let db = crate::db::Database::open_memory().unwrap();
     let record = LiveRecord {
         snapshot: LiveSnapshot {
+            meeting: None,
             pending_delegations: vec![],
             conversation_id: None,
             voice_conversation: false,
@@ -2608,6 +2609,7 @@ fn duplex_transcript_survives_disconnect_and_repeated_stop_in_the_bound_chat() {
     let chat = db.create_conversation(&input).unwrap().id;
     let other = db.create_conversation(&input).unwrap().id;
     let entry = |id: &str, role: &str, text: &str, complete| LiveEntry {
+        speaker_id: None,
         id: id.into(),
         role: role.into(),
         text: text.into(),
@@ -2615,6 +2617,7 @@ fn duplex_transcript_survives_disconnect_and_repeated_stop_in_the_bound_chat() {
         at_ms: 125,
     };
     let mut snapshot = LiveSnapshot {
+        meeting: None,
         conversation_id: Some(chat.clone()),
         voice_conversation: true,
         id: "call-one".into(),

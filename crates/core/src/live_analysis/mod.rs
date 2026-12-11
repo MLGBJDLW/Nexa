@@ -1,5 +1,6 @@
-//! Live observation sessions. Raw audio/video are ephemeral; observations are bounded.
+//! Live observation sessions. Media is ephemeral. Only the recent text window stays in memory.
 
+mod archive;
 mod checkpoint;
 mod delegation;
 pub use checkpoint::forward_persisted_live_events;
@@ -9,6 +10,8 @@ pub use history::DuplexHistory;
 mod host;
 pub use host::{forward_live_events, summarize_live_record, terminal_live_event};
 mod incremental;
+mod meeting;
+pub use meeting::MeetingSettings;
 mod native;
 mod preference;
 mod protocol;
@@ -78,6 +81,8 @@ impl LivePhase {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_id: Option<String>,
     pub id: String,
     pub role: String,
     pub text: String,
@@ -99,6 +104,8 @@ pub struct LiveMetrics {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<MeetingSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
     #[serde(default)]
@@ -171,6 +178,8 @@ pub enum LiveRoute {
 }
 
 pub struct LiveOptions {
+    pub meeting: Option<MeetingSettings>,
+    pub archive_db: Option<crate::db_executor::DatabaseExecutor>,
     pub history: DuplexHistory,
     pub voice: Option<String>,
     pub tool_bridge: Option<Arc<dyn LiveToolBridge>>,
@@ -184,6 +193,8 @@ pub struct LiveOptions {
 impl Default for LiveOptions {
     fn default() -> Self {
         Self {
+            meeting: None,
+            archive_db: None,
             voice: None,
             history: DuplexHistory::default(),
             tool_bridge: None,
@@ -224,6 +235,7 @@ enum Input {
 }
 
 struct Session {
+    archive: Option<archive::Journal>,
     owner: String,
     audio_only: bool,
     snapshot: Mutex<LiveSnapshot>,
@@ -266,8 +278,16 @@ impl Session {
     }
     fn update(&self, apply: impl FnOnce(&mut LiveSnapshot) -> LiveEventKind) {
         let mut snapshot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        if snapshot.phase.is_terminal() {
+            return;
+        }
         let kind = apply(&mut snapshot);
         snapshot.sequence = snapshot.sequence.saturating_add(1);
+        if snapshot.phase.is_terminal() {
+            if let Some(archive) = &self.archive {
+                archive.wake.notify_one();
+            }
+        }
         // Publication is ordered under the same lock as the snapshot mutation.
         let _ = self.events.send(LiveEvent {
             session_id: snapshot.id.clone(),
@@ -302,6 +322,7 @@ impl Session {
                     snapshot.metrics.omitted_entries += 1;
                 }
                 snapshot.entries.push(LiveEntry {
+                    speaker_id: None,
                     id: id.to_string(),
                     role: role.into(),
                     text: String::new(),
@@ -318,6 +339,9 @@ impl Session {
                 entry.text = text.chars().take(MAX_ENTRY_CHARS).collect();
             }
             entry.complete = complete;
+            if let Some(archive) = &self.archive {
+                archive.queue(snapshot.metrics.omitted_entries + index as u64, entry);
+            }
             LiveEventKind::Entry {
                 entry: entry.clone(),
             }
@@ -360,7 +384,7 @@ impl LiveSessionManager {
         &self,
         owner: &str,
         route: LiveRoute,
-        options: LiveOptions,
+        mut options: LiveOptions,
     ) -> Result<LiveSnapshot, String> {
         if let LiveRoute::Native(config) = &route {
             config
@@ -369,6 +393,14 @@ impl LiveSessionManager {
         }
         if owner.is_empty() || options.purpose.chars().count() > 4_000 {
             return Err("Invalid live session owner or purpose".into());
+        }
+        if options.meeting.is_some()
+            && (options.voice_conversation || options.conversation_id.is_some())
+        {
+            return Err("Meeting skills cannot be used with a voice conversation".into());
+        }
+        if let Some(settings) = &options.meeting {
+            settings.validate_start()?;
         }
         if options.voice_conversation && matches!(&route, LiveRoute::Incremental { .. }) {
             return Err("Voice conversation requires a native Live protocol".into());
@@ -437,6 +469,7 @@ impl LiveSessionManager {
         let (frames, frame_rx) = watch::channel(None);
         let (events, _) = broadcast::channel(64);
         let snapshot = LiveSnapshot {
+            meeting: options.meeting.clone(),
             conversation_id: options.conversation_id.clone(),
             voice_conversation: options.voice_conversation,
             pending_delegations: Vec::new(),
@@ -451,7 +484,12 @@ impl LiveSessionManager {
             metrics: LiveMetrics::default(),
             error: None,
         };
+        let archive_db = options
+            .archive_db
+            .take()
+            .filter(|_| options.conversation_id.is_none());
         let session = Arc::new(Session {
+            archive: archive_db.as_ref().map(|_| archive::Journal::default()),
             owner: owner.into(),
             audio_only,
             snapshot: Mutex::new(snapshot.clone()),
@@ -465,6 +503,9 @@ impl LiveSessionManager {
             transcript_revision: AtomicU64::new(0),
         });
         sessions.insert(snapshot.id.clone(), session.clone());
+        if let Some(db) = archive_db {
+            tokio::spawn(archive::run(session.clone(), db));
+        }
         tokio::spawn(async move {
             let work = async {
                 match route {
@@ -792,6 +833,17 @@ impl LiveSessionManager {
                 continue;
             }
             session.entry(&uuid::Uuid::new_v4().to_string(), "notice", if connected { "The phone reconnected. Input capture can resume; content during the connection gap was not captured." } else { "The phone disconnected. Input capture is paused; do not infer what happens during this gap." }, false, true);
+        }
+    }
+    pub fn notice(&self, owner: &str, id: &str, text: &str) {
+        if let Ok(session) = self.session(owner, id) {
+            session.entry(
+                &uuid::Uuid::new_v4().to_string(),
+                "notice",
+                text,
+                false,
+                true,
+            );
         }
     }
     pub fn fail(&self, owner: &str, id: &str, error: &str) {

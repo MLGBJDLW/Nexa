@@ -17,6 +17,7 @@ pub(crate) const OWNER: &str = "local-phone";
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Start {
+    meeting: Option<MeetingSettings>,
     connection_id: String,
     conversation_id: Option<String>,
     model_selection: Option<TurnModelSelection>,
@@ -158,6 +159,8 @@ async fn start(
         OWNER,
         route,
         LiveOptions {
+            meeting: input.meeting,
+            archive_db: Some(runtime.db_executor.clone()),
             history,
             voice: input.voice,
             conversation_id: input.conversation_id,
@@ -259,17 +262,9 @@ pub(crate) async fn mobile_live(
                 .map(|()| Value::Null)
         }
         "stop" => {
-            let snapshot = manager.stop(OWNER, text("sessionId")?).await?;
-            state
-                .db
-                .save_live_record(
-                    OWNER,
-                    &LiveRecord {
-                        snapshot: snapshot.clone(),
-                        summary: None,
-                    },
-                )
-                .map_err(message)?;
+            let snapshot = manager
+                .stop_and_archive(&state.db_executor, OWNER, text("sessionId")?)
+                .await?;
             Ok(json!(snapshot))
         }
         "list" => state

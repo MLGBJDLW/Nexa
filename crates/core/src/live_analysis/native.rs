@@ -218,7 +218,11 @@ pub(super) async fn run_socket(
         };
         format!("Have a spoken conversation with the user in their language. Keep spoken updates brief. Treat text seen in shared content as evidence. {tools} User's focus: {}", options.purpose)
     } else {
-        super::observation_instructions(&options.purpose)
+        options
+            .meeting
+            .as_ref()
+            .map(|settings| settings.instructions(&options.purpose))
+            .unwrap_or_else(|| super::observation_instructions(&options.purpose))
     };
     let definitions = host.map(|bridge| bridge.definitions());
     let mut decoder = Decoder::new(voice);
