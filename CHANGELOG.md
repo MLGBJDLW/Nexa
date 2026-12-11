@@ -12,6 +12,17 @@
 
 * **catalog:** refresh OpenRouter and Gemini model routes ([#660](https://github.com/MLGBJDLW/Nexa/issues/660)) ([c530853](https://github.com/MLGBJDLW/Nexa/commit/c530853eb401632b5968b8347f2b82463d02157a))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 03bca9d4cdfda2c5d111ca577c649cf3d95d2fc1 -->
+
+### What's Changed
+* fix(catalog): refresh OpenRouter and Gemini model routes by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/660
+* feat(live): add editable meeting transcripts, live translation and local recording on desktop and mobile by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/662
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.13...nexa-monorepo-v0.22.14
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.13](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.12...nexa-monorepo-v0.22.13) (2026-12-08)
 
 ### Highlights
