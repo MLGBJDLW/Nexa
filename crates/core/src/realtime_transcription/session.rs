@@ -326,11 +326,12 @@ struct UtteranceBoundary {
 }
 impl UtteranceBoundary {
     fn append(&mut self, pcm: &[u8], sample_rate: u32) -> bool {
-        let frames = pcm.len() as u64 / 2;
+        let (samples, _) = pcm.as_chunks::<2>();
+        let frames = samples.len() as u64;
         self.nonzero |= pcm.iter().any(|byte| *byte != 0);
-        let speech = pcm
-            .chunks_exact(2)
-            .any(|sample| i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs() >= 400);
+        let speech = samples
+            .iter()
+            .any(|sample| i16::from_le_bytes(*sample).unsigned_abs() >= 400);
         self.frames += frames;
         self.speech |= speech;
         self.silent_frames = if speech {
@@ -477,8 +478,7 @@ pub(super) async fn run(
     run_with_audio(
         config,
         dialect,
-        task_id,
-        socket,
+        (task_id, socket),
         commands,
         events,
         session_id,
@@ -533,8 +533,7 @@ pub(super) async fn run_buffered(
     run_with_audio(
         config,
         dialect,
-        task_id.clone(),
-        socket,
+        (task_id.clone(), socket),
         commands,
         &events,
         &task_id,
@@ -589,8 +588,7 @@ pub(super) async fn replay(
     run_with_audio(
         config.clone(),
         dialect,
-        task_id,
-        socket,
+        (task_id, socket),
         commands,
         &events,
         "replay",
@@ -606,8 +604,7 @@ pub(super) async fn replay(
 async fn run_with_audio(
     config: crate::app_settings::SpeechToTextConfig,
     dialect: RealtimeDialect,
-    mut task_id: String,
-    mut socket: Socket,
+    (mut task_id, mut socket): (String, Socket),
     mut commands: mpsc::Receiver<RealtimeCommand>,
     events: &RealtimeEventSink,
     session_id: &str,
@@ -1013,8 +1010,7 @@ mod tests {
         let actor = run_with_audio(
             Default::default(),
             RealtimeDialect::Deepgram,
-            "test".into(),
-            client.unwrap().0,
+            ("test".into(), client.unwrap().0),
             commands,
             &events,
             "phone",
