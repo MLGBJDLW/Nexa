@@ -2741,14 +2741,16 @@ async fn long_incremental_translation_preserves_each_character_in_the_archive() 
         .transcript("phone", &opened.id, "speech", "Translate", false, true)
         .unwrap();
     until(|| {
-        manager
-            .snapshot("phone", &opened.id)
-            .unwrap()
-            .entries
-            .last()
-            .is_some_and(|entry| {
-                entry.role == "assistant" && entry.complete && entry.text.ends_with(" final words")
-            })
+        let snapshot = manager.snapshot("phone", &opened.id).unwrap();
+        // The last delta spans rows four and five. Verify the whole suffix
+        // after the archive barrier, once all five rows have been sealed.
+        snapshot.phase == LivePhase::Listening
+            && snapshot
+                .entries
+                .iter()
+                .filter(|e| e.role == "assistant" && e.complete)
+                .count()
+                == 5
     })
     .await;
     let record = manager
