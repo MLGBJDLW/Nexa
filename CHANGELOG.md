@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.22.14](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.13...nexa-monorepo-v0.22.14) (2026-12-11)
+
+
+### Features
+
+* **live:** add editable meeting transcripts, live translation and local recording on desktop and mobile ([#662](https://github.com/MLGBJDLW/Nexa/issues/662)) ([03bca9d](https://github.com/MLGBJDLW/Nexa/commit/03bca9d4cdfda2c5d111ca577c649cf3d95d2fc1))
+
+
+### Bug Fixes
+
+* **catalog:** refresh OpenRouter and Gemini model routes ([#660](https://github.com/MLGBJDLW/Nexa/issues/660)) ([c530853](https://github.com/MLGBJDLW/Nexa/commit/c530853eb401632b5968b8347f2b82463d02157a))
+
 ## [0.22.13](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.12...nexa-monorepo-v0.22.13) (2026-12-08)
 
 ### Highlights
