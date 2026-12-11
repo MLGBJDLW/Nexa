@@ -3597,7 +3597,7 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-11",
         "documentationRef": "https://openrouter.ai/xiaomi/mimo-v2.6-flash",
         "contextTokens": 1048576,
         "maxOutputTokens": 131072,
@@ -3630,7 +3630,6 @@
           "logprobs",
           "max_tokens",
           "min_p",
-          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
@@ -11625,7 +11624,6 @@
         "supportedParameters": [
           "frequency_penalty",
           "include_reasoning",
-          "logit_bias",
           "logprobs",
           "max_completion_tokens",
           "max_tokens",
@@ -11646,7 +11644,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-08",
+        "lastVerifiedAt": "2026-12-11",
         "documentationRef": "https://openrouter.ai/openrouter/free"
       },
       {
@@ -22830,7 +22828,7 @@
       {
         "id": "tencent/hy3",
         "name": "Tencent: Hy3",
-        "status": "active",
+        "status": "removed",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
@@ -22857,7 +22855,7 @@
           "tools"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-25",
+        "lastVerifiedAt": "2026-12-11",
         "documentationRef": "https://openrouter.ai/tencent/hy3",
         "maxOutputTokens": 128000,
         "capabilities": {
@@ -22876,7 +22874,8 @@
             "defaultEffort": "high",
             "defaultEnabled": true
           }
-        }
+        },
+        "deprecationDate": "2026-12-11"
       },
       {
         "id": "poolside/laguna-xs-2.1",
@@ -25683,7 +25682,7 @@
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-08",
+        "lastVerifiedAt": "2026-12-11",
         "documentationRef": "https://openrouter.ai/api/v1/models/inclusionai/ling-3.2-flash/endpoints",
         "contextTokens": 262144,
         "maxOutputTokens": 235929,
@@ -25705,6 +25704,7 @@
           "presence_penalty",
           "reasoning",
           "repetition_penalty",
+          "response_format",
           "seed",
           "stop",
           "structured_outputs",
@@ -38311,6 +38311,39 @@
             "thinkingBudget": {
               "enabled": false
             }
+          }
+        }
+      },
+      {
+        "id": "antdigital/ling-3.2-air",
+        "name": "AntDigital Ling 3.2 Air",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "regions": [
+          "cn-beijing"
+        ],
+        "lastVerifiedAt": "2026-12-11",
+        "documentationRef": "https://help.aliyun.com/en/model-studio/ling-3-2-air-by-antdigital",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": false,
+        "productReadiness": "known",
+        "recommended": false,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 262144,
+        "capabilities": {
+          "vision": true,
+          "promptCache": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true
           }
         }
       },

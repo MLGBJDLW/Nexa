@@ -85,7 +85,11 @@ test('OpenRouter advertises current parameters on physical and moving routes', (
   }
   const v31 = model('openrouter', 'deepseek/deepseek-chat-v3.1').supportedParameters;
   assert.ok(!v31.includes('logprobs') && !v31.includes('top_logprobs'));
-  assert.ok(model('openrouter', 'openrouter/free').supportedParameters.includes('logit_bias'));
+  assert.ok(!model('openrouter', 'openrouter/free').supportedParameters.includes('logit_bias'));
+  assert.ok(!model('openrouter', 'xiaomi/mimo-v2.6-flash').supportedParameters.includes('parallel_tool_calls'));
+  assert.ok(model('openrouter', 'inclusionai/ling-3.2-flash').supportedParameters.includes('response_format'));
+  assert.equal(model('openrouter', 'tencent/hy3').status, 'removed');
+  assert.equal(model('openrouter', 'tencent/hy3').replacementModelId, undefined);
 });
 
 test('stable Alibaba Decision Model is opt-in on the two supported workspace routes', () => {
