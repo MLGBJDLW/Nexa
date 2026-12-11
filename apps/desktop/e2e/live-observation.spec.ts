@@ -46,7 +46,18 @@ test.beforeEach(async ({ page, context }) => {
         }
         case 'live_duplex_preference_cmd':return JSON.parse(localStorage.getItem('test.hostVoiceRoute') ?? 'null');
         case 'save_live_duplex_preference_cmd':localStorage.setItem('test.hostVoiceRoute', JSON.stringify(args.selection));return null;
-        case 'start_live_cmd':Object.assign(window, { __liveRequest: args.request });state.starts++;if(state.snapshot.phase==='stopped'){state.snapshot.phase='connecting';state.snapshot.id='live-'+state.starts;}if(delayed)await new Promise<void>(resolve=>{release=resolve;});return structuredClone(state.snapshot);
+        case 'edit_live_meeting_cmd': {
+          const meeting = structuredClone(args.meeting) as any;
+          if (meeting.notes.revision !== (state.snapshot as any).meeting.notes.revision) throw new Error('conflicting edit');
+          meeting.notes.revision++;
+          Object.assign(state.snapshot, {meeting});
+          return structuredClone(meeting);
+        }
+        case 'start_live_cmd':
+          if ((args.request as any).meeting) Object.assign(state.snapshot, {
+            mode:'incremental', meeting:{...(args.request as any).meeting,notes:{people:{},edits:{},revision:0}},
+          });
+          Object.assign(window, { __liveRequest: args.request });state.starts++;if(state.snapshot.phase==='stopped'){state.snapshot.phase='connecting';state.snapshot.id='live-'+state.starts;}if(delayed)await new Promise<void>(resolve=>{release=resolve;});return structuredClone(state.snapshot);
         case 'truncate_live_playback_cmd':Object.assign(window, { __truncatedPlayback: args });return null;
         case 'live_snapshot_cmd':state.snapshots++;if(!holdReady)state.snapshot.phase='listening';return structuredClone(state.snapshot);
         case 'live_audio_cmd':if (!(args instanceof Uint8Array) || !args.byteLength || args.byteLength % 2 || new Headers(options?.headers).get('x-nexa-live-session') !== state.snapshot.id) throw new Error('Expected session-scoped raw PCM16 bytes');(window as any).__measureMic?.(args);state.audio++;if(state.snapshot.phase==='connecting')state.earlyAudio++;return null;
@@ -606,4 +617,78 @@ test('shared-window status follows changes during refresh and remains stoppable 
   await page.getByRole('button',{name:'Stop sharing',exact:true}).click();
   await expect(page.getByRole('button',{name:'Stop sharing',exact:true})).toHaveCount(0);
   expect(await page.evaluate(()=>(window as any).__screenStatus.stops)).toBe(1);
+});
+
+test('meeting skills retain speaker corrections, recordings and highlights across revisions', async ({page}) => {
+  await page.goto('/live');
+  const workspace = page.getByTestId('live-workspace');
+  await workspace.getByRole('button',{name:'Meeting assistant',exact:true}).click();
+  await workspace.getByRole('button',{name:'Live translation'}).click();
+  await selectControl(workspace.getByLabel('Output language'), 'zh-CN');
+  await workspace.getByRole('checkbox',{name:/Save microphone audio/}).check();
+  await workspace.getByRole('button',{name:'Start meeting'}).click();
+  await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
+  expect(await page.evaluate(() => (window as any).__liveRequest.meeting)).toEqual({skill:'translate',language:'zh-CN'});
+  await page.evaluate(() => {
+    const w = window as any;
+    for (const [id, speakerId, text, atMs] of [['u1','1·1','Ship the release.',100],['u2','1·1','On Friday.',320],['u3','2·1','Which build?',520]]) {
+      const entry = {id, role:'user',text,speakerId,complete:true,atMs};
+      w.__live.snapshot.entries.push(entry); w.__emitLive({type:'entry',entry});
+    }
+  });
+  const lines = workspace.getByTestId('meeting-line');
+  await expect(lines).toHaveCount(3);
+  await lines.first().getByRole('button',{name:/Edit/}).click();
+  const edit = workspace.getByTestId('meeting-edit');
+  await edit.getByRole('checkbox',{name:/Rename throughout/}).check();
+  await page.evaluate(() => {
+    const w = window as any;
+    const entry = w.__live.snapshot.entries[0];
+    entry.text = 'Ship version 1.';
+    w.__emitLive({type:'entry',entry});
+  });
+  await expect(edit.getByLabel('Transcript')).toHaveValue('Ship version 1.');
+  await edit.getByLabel('Speaker name').fill('Mei');
+  await edit.getByRole('button',{name:'Save',exact:true}).click();
+  await expect(lines.nth(1)).toContainText('Mei');
+  await expect(lines.last()).not.toContainText('Mei');
+  await lines.first().getByRole('button',{name:/Highlights/}).click();
+  await page.evaluate(() => {
+    const w = window as any;
+    const entry = w.__live.snapshot.entries[0];
+    entry.text = 'Ship version 2.';
+    w.__emitLive({type:'entry',entry});
+  });
+  await expect(lines.first()).toContainText('Ship version 2.');
+  await expect(lines.first()).toContainText('Mei');
+  await workspace.getByRole('button',{name:'Action items',exact:true}).click();
+  await expect(workspace.getByRole('button',{name:'Action items',exact:true})).toHaveAttribute('aria-pressed','true');
+  await workspace.getByRole('button',{name:'Mute microphone',exact:true}).click();
+  await workspace.getByRole('button',{name:'Unmute microphone',exact:true}).click();
+  await page.screenshot({path:'.artifacts/meeting-desktop.png',fullPage:true});
+  await page.setViewportSize({width:375,height:812});
+  await expect.poll(() => workspace.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({path:'.artifacts/meeting-phone.png',fullPage:true});
+  await workspace.getByRole('button',{name:'Stop capture',exact:true}).click();
+  await expect(workspace.getByTestId('meeting-audio-library')).toBeVisible();
+  await workspace.getByRole('button',{name:'Highlights',exact:true}).click();
+  await expect(lines).toHaveCount(1);
+  await expect(lines.first()).toContainText('Mei');
+  await workspace.getByRole('button',{name:'Generate from record'}).click();
+  await expect(workspace.getByTestId('live-summary')).toContainText('Owner remains unconfirmed');
+  await expect.poll(async () => (await state(page)).tracks.every(s => s === 'ended')).toBe(true);
+});
+
+test('local meeting capture works offline without opening a Live route', async ({page, context}) => {
+  await page.setViewportSize({width:360,height:740});
+  await page.goto('/live');
+  const workspace = page.getByTestId('live-workspace');
+  await workspace.getByRole('button',{name:'Meeting assistant',exact:true}).click();
+  await context.setOffline(true);
+  await workspace.getByRole('button',{name:'Record on this device only'}).click();
+  await expect(workspace.getByText('Local recording',{exact:true})).toBeVisible();
+  await expect(workspace.getByText(/Recordings on this device · 0:0[1-9]/)).toBeVisible();
+  await workspace.getByRole('button',{name:'Stop capture'}).click();
+  await expect(workspace.getByTestId('meeting-audio-library')).toBeVisible();
+  expect(await state(page)).toMatchObject({audio:0,starts:0,stopped:0,tracks:['ended']});
 });

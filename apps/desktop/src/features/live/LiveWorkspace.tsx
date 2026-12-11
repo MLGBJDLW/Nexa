@@ -1,6 +1,12 @@
+import { MeetingSkills, meetingSkillInstructions } from './MeetingSkills';
+import { meetingLine, stamp, type MeetingEditor } from './MeetingTranscript';
+import { deleteMeetingAudio, listMeetingAudio, meetingAudioChanged } from './meetingAudio';
+import { MeetingAudioLibrary } from './meetingAudioLibrary';
+import type { MeetingSettings, MeetingSkill } from './liveTransport';
+import { locales, type Locale } from '../../i18n/types';
 import { NexaSelect } from '../../components/ui/overlay';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Activity, CircleStop, FileText, Loader2, MessageCircle, Mic, Radio, Trash2, X } from 'lucide-react';
+import { Activity, CircleStop, FileText, MicOff, Users, Loader2, MessageCircle, Mic, Radio, Trash2, X } from 'lucide-react';
 import { useTranslation, type TranslationKey } from '../../i18n';
 import type { LiveConnection, LiveProtocol, LiveRecordRef, LiveTransport } from './liveTransport';
 import { useLiveSession, type LiveVideoSource } from './useLiveSession';
@@ -14,7 +20,7 @@ import { LiveVideoSourcePicker } from './LiveVideoSourcePicker';
 const field = 'w-full rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm text-text-primary outline-none focus:ring-2 focus:ring-accent/50 disabled:opacity-50';
 const button = 'inline-flex items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 disabled:pointer-events-none';
 
-interface LiveSetup { voice?: string; connectionId?: string; summaryId?: string; purpose?: string; microphone?: boolean; interval?: number; protocol?: LiveProtocol | ''; model?: string; observerModel?: TurnModelSelection | null; summaryModel?: TurnModelSelection | null }
+interface LiveSetup { skill?: MeetingSkill; language?: Locale; voice?: string; connectionId?: string; summaryId?: string; purpose?: string; microphone?: boolean; interval?: number; protocol?: LiveProtocol | ''; model?: string; observerModel?: TurnModelSelection | null; summaryModel?: TurnModelSelection | null }
 type HistoryCursor = [startedAt: string, id: string];
 function workspaceProtocols(connection: LiveConnection, clientTasks: boolean) {
   return connection.nativeProtocols.filter(value => isLiveProtocol(value) && workspaceModel(connection, value, clientTasks) !== '');
@@ -34,16 +40,40 @@ function savedSetup(key?: string): LiveSetup {
       const record = input as Partial<TurnModelSelection>;
       return {model:input.model,reasoningEnabled:typeof record.reasoningEnabled === 'boolean' ? record.reasoningEnabled : null,reasoningEffort:typeof record.reasoningEffort === 'string' ? record.reasoningEffort : null,thinkingBudget:typeof record.thinkingBudget === 'number' && Number.isFinite(record.thinkingBudget) && record.thinkingBudget >= 0 ? Math.floor(record.thinkingBudget) : null};
     };
-    return {voice:text('voice'),connectionId:text('connectionId'),summaryId:text('summaryId'),purpose:text('purpose'),model:value.voiceConversation ? '' : text('model'),protocol:!value.voiceConversation && isLiveProtocol(value.protocol) ? value.protocol : '',observerModel:selection(value.observerModel),summaryModel:selection(value.summaryModel),microphone: typeof value.microphone === 'boolean' ? value.microphone : true, interval: Number.isFinite(value.interval) ? Math.min(30,Math.max(1,value.interval)) : 2};
+    return {skill:['minutes','translate','actions','questions'].includes(value.skill) ? value.skill : undefined,
+      language:locales.includes(value.language) ? value.language : undefined, voice:text('voice'),connectionId:text('connectionId'),summaryId:text('summaryId'),purpose:text('purpose'),model:value.voiceConversation ? '' : text('model'),protocol:!value.voiceConversation && isLiveProtocol(value.protocol) ? value.protocol : '',observerModel:selection(value.observerModel),summaryModel:selection(value.summaryModel),microphone: typeof value.microphone === 'boolean' ? value.microphone : true, interval: Number.isFinite(value.interval) ? Math.min(30,Math.max(1,value.interval)) : 2};
   } catch { return {}; }
 }
 
 export function LiveWorkspace({ transport, onSendToChat, background = false, onReturn }: {
   transport: LiveTransport; onSendToChat: (text: string) => void; background?: boolean; onReturn?: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const live = useLiveSession(transport);
   const [saved] = useState(() => savedSetup(transport.preferenceKey));
+  const [skill, setSkill] = useState<MeetingSkill | undefined>(transport.editMeeting ? saved.skill : undefined);
+  const [language, setLanguage] = useState<Locale>(saved.language ?? locale);
+  const [keepAudio, setKeepAudio] = useState(false);
+  const [expandCapture, setExpandCapture] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [previous, setPrevious] = useState<{id:string; settings:MeetingSettings}>();
+  const [seek, setSeek] = useState<{id:string; atMs:number; token:number}>();
+  const [hasAudio, setHasAudio] = useState(false);
+  const [inspectingHistory, setInspectingHistory] = useState(false);
+  const scope = transport.preferenceKey ?? 'preview';
+  const viewedId = live.snapshot?.id;
+  const meeting = live.snapshot?.meeting;
+  useEffect(() => {
+    setHasAudio(false);
+    if (!viewedId || live.active || !meeting) return;
+    let cancelled = false;
+    const load = () => { void listMeetingAudio(scope).then(rows => {
+      if (!cancelled) setHasAudio(rows.some(r => r.sessionId === viewedId));
+    }).catch(() => {}); };
+    load();
+    meetingAudioChanged.addEventListener('change', load);
+    return () => { cancelled = true; meetingAudioChanged.removeEventListener('change', load); };
+  }, [scope, viewedId, live.active, !!meeting]);
   const [connections, setConnections] = useState<LiveConnection[]>([]);
   const [connectionId, setConnectionId] = useState(saved.connectionId || '');
   const [summaryId, setSummaryId] = useState(saved.summaryId || '');
@@ -95,14 +125,15 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const summaryConnection = connections.find(item => item.id === summaryId);
   const clientTasks = Boolean(transport.startBoundTask);
   const modes = selected ? workspaceProtocols(selected, clientTasks) : [];
+  const geminiTranslate = model.trim().replace(/^models\//, '') === 'gemini-4-live-translate' && protocol === 'geminiLive';
   const voiceService = protocol === 'qwenAudioLive';
-  const audioOnly = voiceService || Boolean(protocol && selected?.audioOnlyModels?.includes(model.trim()));
+  const audioOnly = geminiTranslate || voiceService || Boolean(protocol && selected?.audioOnlyModels?.includes(model.trim()));
   const audioAvailable = !!protocol || transport.incrementalMicrophone !== false;
   const taskHandler = protocol && selected ? sessionDelegationHandler(selected, protocol, model.trim()) : undefined;
   const clientHandlesTasks = clientTasks && taskHandler === 'client';
   const canBind = Boolean(protocol && selected && transport.recentChats && (selected.toolModels?.includes(model.trim())
     || taskHandler === 'host' || clientHandlesTasks));
-  const voiceChat = canBind && boundChat && chatChoices.some(chat => chat.id === boundChat) ? boundChat : undefined;
+  const voiceChat = !skill && canBind && boundChat && chatChoices.some(chat => chat.id === boundChat) ? boundChat : undefined;
   const voiceChoices = protocol && selected?.duplexVoices?.[protocol]?.[model.trim()];
   const voice = voiceSelection?.connectionId === connectionId && voiceSelection.protocol === protocol && voiceSelection.model === model.trim()
     ? voiceSelection.voice ?? '' : '';
@@ -113,15 +144,15 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
       .catch(err => { if (current) live.setError(String(err)); });
     return () => { current = false; };
   }, [canBind, transport, background, live.setError]);
-  const captureAudio = audioAvailable && (microphone || voiceService || !!voiceChat);
+  const captureAudio = audioAvailable && (!!skill || microphone || voiceService || !!voiceChat);
   const videoSource = audioOnly ? 'none' : source;
   useEffect(() => {
     if (!transport.preferenceKey) return;
     const timer = window.setTimeout(() => {
-      try { localStorage.setItem(`nexa.live.setup:${transport.preferenceKey}`, JSON.stringify({connectionId,summaryId,observerModel,summaryModel,protocol,model,voice,purpose,microphone,interval})); } catch { /* Storage may be disabled. */ }
+      try { localStorage.setItem(`nexa.live.setup:${transport.preferenceKey}`, JSON.stringify({skill,language,connectionId,summaryId,observerModel,summaryModel,protocol,model,voice,purpose,microphone,interval})); } catch { /* Storage may be disabled. */ }
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [connectionId, summaryId, observerModel, summaryModel, protocol, model, voice, purpose, microphone, interval, transport.preferenceKey]);
+  }, [skill, language, connectionId, summaryId, observerModel, summaryModel, protocol, model, voice, purpose, microphone, interval, transport.preferenceKey]);
   useEffect(() => {
     if (!selected || live.active) return;
     if (selected.duplexOnly && !protocol) {
@@ -161,12 +192,53 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     } catch (error) { if (revision === historyRequest.current) live.setError(String(error)); }
     finally { if (revision === historyRequest.current) setPaging(false); }
   }
+  function chooseSkill(next: MeetingSkill | undefined, lang: Locale) {
+    setSkill(next); setLanguage(lang);
+    if (geminiTranslate && next !== 'translate') setModel(selected ? workspaceModel(selected, 'geminiLive', clientTasks) : '');
+    if (next) {
+      setBoundChat('');
+      if (transport.incrementalMicrophone === false && !protocol) {
+        const native = modes.find(m => m !== 'qwenAudioLive');
+        if (native && selected) { setProtocol(native); setModel(workspaceModel(selected, native, clientTasks)); }
+      }
+    } else setKeepAudio(false);
+  }
+  async function saveMeeting(next: MeetingSettings, undo = false) {
+    if (!viewedId || !meeting || !transport.editMeeting || editing || summarizing) return false;
+    const id = viewedId;
+    const request = ++recordRequest.current;
+    setEditing(true); live.setError('');
+    try {
+      const updated = await transport.editMeeting(id, next);
+      if (recordRequest.current !== request) return false;
+      setPrevious(undo ? undefined : {id,settings:meeting});
+      live.setSnapshot(current => current?.id === id && (current.meeting?.notes.revision ?? 0) <= updated.notes.revision
+        ? {...current, meeting:updated} : current);
+      setSummary('');
+      return true;
+    } catch (reason) {
+      if (recordRequest.current === request) live.setError(String(reason));
+      return false;
+    } finally { if (mounted.current) setEditing(false); }
+  }
+  const editor: MeetingEditor | undefined = meeting && transport.editMeeting ? {
+    notes: meeting.notes, busy: editing || summarizing || deleting,
+    update: notes => saveMeeting({...meeting, notes}),
+    undo: previous && previous.id === viewedId && previous.settings.notes.revision + 1 === meeting.notes.revision
+      ? () => { void saveMeeting({...previous.settings, notes:{...previous.settings.notes, revision:meeting.notes.revision}}, true); } : undefined,
+    seek: !live.active && hasAudio && viewedId
+      ? atMs => setSeek(old => ({id:viewedId, atMs, token:(old?.token ?? 0) + 1})) : undefined,
+  } : undefined;
   async function stop() {
+    setExpandCapture(false);
+    const offline = live.localOnly;
     await live.stop();
-    if (mounted.current) await loadHistoryPage([]);
+    if (!offline && mounted.current) await loadHistoryPage([]);
   }
   function closeRecord() {
     recordRequest.current++;
+    setPrevious(undefined); setSeek(undefined);
+    setInspectingHistory(false);
     live.setSnapshot(null);
     live.setError('');
     setSummary('');
@@ -180,7 +252,10 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     try {
       const record = await transport.load(id);
       if (recordRequest.current !== request) return;
+      setPrevious(undefined); setSeek(undefined);
+      setInspectingHistory(true);
       live.setSnapshot(record.snapshot);
+      live.setError(record.snapshot.error || '');
       setSummary(record.summary || '');
     } catch (reason) { if (recordRequest.current === request) live.setError(String(reason)); }
   }
@@ -190,10 +265,13 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     setDeleting(true);
     try {
       await transport.deleteRecord(id);
+      let cleanupFailed = false;
+      try { await deleteMeetingAudio(scope,id); } catch { cleanupFailed = true; }
       if (!mounted.current) return;
       historyRequest.current++;
       setHistory(current => current.filter(item => item.id !== id));
       if (live.snapshot?.id === id) closeRecord();
+      if (cleanupFailed) live.setError(t('live.audioDeleteFailed'));
       setConfirmDelete(null);
     } catch (reason) { if (mounted.current) live.setError(String(reason)); }
     finally { if (mounted.current) setDeleting(false); }
@@ -207,24 +285,53 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     catch (error) { if (recordRequest.current === request) live.setError(String(error)); }
     finally { if (recordRequest.current === request) setSummarizing(false); }
   }
-  const status = live.reconnecting && live.active ? 'connecting' : live.speaking ? 'speaking' : live.snapshot?.phase ?? 'stopped';
-  const evidence = summary || live.snapshot?.entries.map(entry => `[${Math.floor(entry.atMs / 1000)}s · ${entry.role}${entry.complete ? '' : ' · partial'}] ${entry.text}`).join('\n') || '';
-  if (background) return live.active ? <div role="status" className="fixed bottom-5 left-1/2 z-50 flex max-w-[calc(100vw-6rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-xl border border-accent/30 bg-surface-1 p-3 text-xs shadow-xl"><Radio size={16} className="text-accent motion-safe:animate-pulse"/><span>{t('remote.liveBackground')}</span><button className={button} onClick={onReturn}>{t('remote.liveReturn')}</button><button className={button} onClick={() => void stop()}>{t('live.stop')}</button></div> : null;
-  return <div className="mx-auto flex min-w-0 w-full max-w-[1440px] flex-col gap-6 p-4 text-text-primary sm:p-7" data-testid="live-workspace">
-    <header className="flex flex-wrap items-start justify-between gap-4">
+  const status = live.localOnly ? 'offlineRecording' : live.reconnecting && live.active ? 'connecting' : live.speaking ? 'speaking' : live.snapshot?.phase ?? 'stopped';
+  const evidence = live.active ? '' : summary || live.snapshot?.entries.map(entry =>
+    meeting && entry.role === 'user' ? meetingLine(entry, meeting.notes, t('live.speaker'), t('live.partial'))
+      : '[' + stamp(entry.atMs) + ' · ' + entry.role + (entry.complete ? '' : ' · ' + t('live.partial')) + '] ' + entry.text).join('\n') || '';
+  const handoff = meeting ? meetingSkillInstructions(meeting.skill,meeting.language) : t('live.handoff');
+  const meetingUnavailable = !!skill && (!captureAudio || voiceService || (audioOnly && !geminiTranslate) || (geminiTranslate && skill !== 'translate'));
+  if (background) return live.active ? <div role="status" className="fixed bottom-5 left-1/2 z-50 flex max-w-[calc(100vw-6rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-xl border border-accent/30 bg-surface-1 p-3 text-xs shadow-xl"><Radio size={16} className="text-accent motion-safe:animate-pulse"/><span>{t(live.localOnly ? 'live.offlineRecording' : 'remote.liveBackground')}</span><button className={button} onClick={onReturn}>{t('remote.liveReturn')}</button><button className={button} onClick={() => void stop()}>{t('live.stop')}</button></div> : null;
+  return <div className="mx-auto flex min-w-0 w-full max-w-[1440px] flex-col gap-4 px-3 py-4 text-text-primary sm:gap-6 sm:p-6" data-testid="live-workspace">
+    <header className="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <h1 className="text-2xl font-semibold">{t('live.title')}</h1>
-        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-text-secondary">{t('live.subtitle')}</p>
+        <h1 className="text-lg font-semibold sm:text-2xl">{t(meeting || skill ? 'live.meeting' : 'live.title')}</h1>
+        {!meeting && !skill && <p className="mt-2 hidden max-w-2xl text-sm leading-relaxed text-text-secondary sm:block">{t('live.subtitle')}</p>}
       </div>
       <span role="status" className="flex items-center gap-2 rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm"><span className={`h-2 w-2 rounded-full ${live.active ? 'bg-success motion-safe:animate-pulse' : 'bg-text-tertiary'}`} />{t(`live.${status}` as TranslationKey)}</span>
     </header>
+    {transport.editMeeting && !live.active && !meeting && <div className="flex w-fit max-w-full gap-1 self-start rounded-xl border border-border bg-surface-1 p-1" role="group" aria-label={t('live.title')}>
+      {([false,true] as const).map(enabled => <button key={String(enabled)} type="button" aria-pressed={!!skill === enabled}
+        className={'flex min-h-10 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium ' + (!!skill === enabled ? 'bg-accent/10 text-accent' : 'text-text-secondary hover:bg-surface-2')}
+        onClick={() => chooseSkill(enabled ? skill ?? 'minutes' : undefined, language)}>
+        {enabled ? <Users size={16}/> : <Activity size={16}/>}{t(enabled ? 'live.meeting' : 'live.observation')}
+      </button>)}
+    </div>}
+    {live.active && skill && <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface-0 p-2 shadow-sm">
+      <span className="mr-auto inline-flex items-center gap-2 px-2 text-sm font-medium tabular-nums">
+        <Radio size={16} className={live.muted ? 'text-text-tertiary' : 'text-accent'}/>
+        {stamp(Math.max(live.snapshot?.metrics.audioMs ?? 0, live.audioState.seconds * 1000))}
+      </span>
+      <button type="button" aria-label={t(live.muted ? 'live.unmuteMic' : 'live.muteMic')} className={button + ' min-h-11'} disabled={live.busy} onClick={() => live.setMicrophoneMuted(!live.muted)}>
+        {live.muted ? <Mic size={16}/> : <MicOff size={16}/>}<span className="hidden sm:inline">{t(live.muted ? 'live.unmuteMic' : 'live.muteMic')}</span>
+      </button>
+      <button type="button" className={button + ' border-danger/40 text-danger'} onClick={() => void stop()}><CircleStop size={16}/>{t('live.stop')}</button>
+    </div>}
     {live.active && live.playbackOverrun && <p role="status" className="rounded-lg border border-border bg-surface-1 p-3 text-sm text-text-secondary">{t('live.playbackOverrun')}</p>}
     {live.error && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/30 bg-danger/5 p-3 text-sm text-danger"><span>{live.error}</span>{!live.active && <button className={button} onClick={() => { live.setError(''); setLoadRevision(value => value + 1); }}>{t('common.retry')}</button>}</div>}
-    {!loading && !connections.length && <p role="status" className="rounded-xl border border-border bg-surface-1 p-4 text-sm text-text-secondary">{t('live.noConnections')}</p>}
-    <div className="grid items-start gap-6 xl:grid-cols-[320px_minmax(0,1fr)]">
-      <section className="space-y-4 rounded-xl border border-border bg-surface-1/70 p-5" aria-label={t('live.setup')}>
+    {!live.active && !loading && !connections.length && <p role="status" className="rounded-xl border border-border bg-surface-1 p-4 text-sm text-text-secondary">{t('live.noConnections')}</p>}
+    <div className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-[300px_minmax(0,1fr)] xl:gap-6">
+      {!live.localOnly && (!meeting || live.active) && <section className="min-w-0 space-y-4 rounded-xl border border-border bg-surface-1/70 p-3 sm:p-4" aria-label={t('live.setup')}>
+        {meeting && live.active && <button type="button" className="flex min-h-10 w-full items-center gap-2 text-sm lg:hidden" aria-expanded={expandCapture} onClick={() => setExpandCapture(!expandCapture)}>
+          <Activity size={16} className="shrink-0 text-accent"/><span>{t(('live.' + meeting.skill) as TranslationKey)} · <span className="whitespace-nowrap">{meeting.language}</span></span>
+          <span className="ml-auto text-xs text-text-secondary">{t('live.setup')} {expandCapture ? '−' : '+'}</span>
+        </button>}
+        <div className={meeting && live.active && !expandCapture ? 'hidden space-y-4 lg:block' : 'space-y-4'}>
         <h2 className="flex items-center gap-2 font-medium"><Activity size={17} className="text-accent" />{t('live.setup')}</h2>
-        <details open={!live.active} className="space-y-4">
+        {skill && !meeting && !live.active && <MeetingSkills skill={skill} language={language} onChange={chooseSkill}/>}
+        {meeting && live.active && <MeetingSkills skill={meeting.skill} language={meeting.language} disabled={live.snapshot?.mode !== 'incremental' || editing}
+          onChange={(next,lang) => void saveMeeting({...meeting,skill:next,language:lang})}/>}
+        <details open={!live.active && !meeting && !skill} className="space-y-4">
           <summary className="cursor-pointer text-sm text-text-secondary">{protocol ? duplexProviders[protocol].name : t('live.incremental')} · {(live.active && live.snapshot?.model) || (protocol ? model || duplexProviders[protocol].model : observerModel?.model || selected?.model) || '…'}</summary>
         <fieldset disabled={live.active || loading} className="space-y-4">
           <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.observer')}</span><NexaSelect className={field} value={connectionId} onChange={event => { setConnectionId(event.target.value); setObserverModel(null); setProtocol(''); setModel(''); }}><option value="" disabled>{loading ? t('live.connecting') : t('live.selectConnection')}</option>{connections.map(item => <option key={item.id} value={item.id}>{item.name} · {item.model}</option>)}</NexaSelect></label>
@@ -236,38 +343,80 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
             : <input className={field} value={model} placeholder={duplexProviders[protocol].model} maxLength={160} onChange={event => setModel(event.target.value)} />}</label>}
           {(voiceService || voiceChat) && voiceChoices && protocol && <DuplexVoicePicker key={JSON.stringify([connectionId, protocol, model])} className={field}
             choices={voiceChoices} value={voice} onChange={value => setVoiceSelection({ connectionId, protocol, model: model.trim(), voice: value })}/>}
-          {canBind && !!chatChoices.length && <label className="block space-y-1.5 text-xs font-medium text-text-secondary">
+          {skill === 'translate' && protocol === 'geminiLive' && selected && <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={geminiTranslate} onChange={e => setModel(e.target.checked ? 'gemini-4-live-translate' : workspaceModel(selected,'geminiLive',clientTasks))}/>
+            Gemini 4 Live Translate
+          </label>}
+          {!skill && canBind && !!chatChoices.length && <label className="block space-y-1.5 text-xs font-medium text-text-secondary">
             <span>{t('live.voiceConversation')}</span><NexaSelect className={field} value={boundChat} onChange={e => setBoundChat(e.target.value)}>
               <option value="">{t(voiceService ? 'live.standaloneVoice' : 'live.observation')}</option>{chatChoices.map(chat => <option key={chat.id} value={chat.id}>{chat.title || t('chat.newChat')}</option>)}
             </NexaSelect></label>}
           <div className="grid grid-cols-2 gap-3">
-            <label className="flex items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm"><input type="checkbox" disabled={!audioAvailable || voiceService || !!voiceChat} checked={captureAudio} onChange={event => setMicrophone(event.target.checked)} /><Mic size={15} />{t('live.microphone')}</label>
+            <label className="flex items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm"><input type="checkbox" disabled={!!skill || !audioAvailable || voiceService || !!voiceChat} checked={captureAudio} onChange={event => setMicrophone(event.target.checked)} /><Mic size={15} />{t('live.microphone')}</label>
             <LiveVideoSourcePicker disabled={audioOnly} nativeScreenCapture={transport.nativeScreenCapture} value={videoSource} onChange={setSource}/>
           </div>
           <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.purpose')}</span><textarea className={`${field} resize-y`} rows={3} maxLength={4000} value={purpose} placeholder={t('live.purposeHint')} onChange={event => setPurpose(event.target.value)} /></label>
-          <label className="flex items-center justify-between gap-3 text-xs font-medium text-text-secondary"><span>{t('live.interval')}</span><input aria-label={t('live.interval')} className={`${field} !w-20`} type="number" min={1} max={30} value={interval} onChange={event => setInterval(Math.min(30, Math.max(1, Number(event.target.value) || 1)))} /></label>
+          {(!skill || videoSource !== 'none') && <label className="flex items-center justify-between gap-3 text-xs font-medium text-text-secondary"><span>{t('live.interval')}</span><input aria-label={t('live.interval')} className={`${field} !w-20`} type="number" min={1} max={30} value={interval} onChange={event => setInterval(Math.min(30, Math.max(1, Number(event.target.value) || 1)))} /></label>}
         </fieldset>
         </details>
-        {live.active ? <button className={`${button} w-full border-danger/40 text-danger`} onClick={() => void stop()}><CircleStop size={17} />{t('live.stop')}</button> : <button className={`${button} w-full !border-accent !bg-accent text-white`} disabled={deleting || summarizing || !connectionId || loading || (!captureAudio && videoSource === 'none') || (audioOnly && !voiceChat && !voiceService) || (protocol === 'qwenRealtime' && !captureAudio)} onClick={() => { closeRecord(); void live.start({ connectionId, modelSelection: protocol ? null : observerModel, protocol: protocol || null, nativeModel: model || null, nativeEndpoint: null, ...((voiceService || voiceChat) && voiceChoices && voice.trim() && { voice: voice.trim() }), ...(voiceService ? { voiceConversation:true, chatTools:false } : {}), ...(voiceChat ? { conversationId:voiceChat, voiceConversation:true, chatTools:true } : {}), microphone: captureAudio, images: videoSource !== 'none', purpose, intervalSeconds: interval }, videoSource, Boolean(voiceChat && clientHandlesTasks)); }}><Radio size={17} />{t('live.start')}</button>}
-        <p className="text-xs leading-relaxed text-text-tertiary">{t('live.privacy')}</p>
-      </section>
-      <div className="min-w-0 space-y-5">
+        </div>
+        {skill && !meeting && !live.active && <label className="flex items-start gap-2 rounded-xl border border-border p-3 text-xs leading-relaxed">
+          <input type="checkbox" className="mt-1 accent-accent" checked={keepAudio} onChange={event => setKeepAudio(event.target.checked)}/>{t('live.keepAudio')}
+        </label>}
+        {meetingUnavailable && !live.active && <p role="status" className="text-xs text-text-secondary">{t('live.needSpeech')}</p>}
+        {live.active ? !skill && <button className={button + ' w-full border-danger/40 text-danger'} onClick={() => void stop()}><CircleStop size={17} />{t('live.stop')}</button> :
+          <button type="button" className={button + ' min-h-11 w-full !border-accent !bg-accent text-white'} disabled={editing || deleting || summarizing || !connectionId || loading || meetingUnavailable || (geminiTranslate && skill !== 'translate') || (!captureAudio && videoSource === 'none') || (audioOnly && !voiceChat && !voiceService && !geminiTranslate) || (protocol === 'qwenRealtime' && !captureAudio)}
+            onClick={() => {
+              closeRecord();
+              void live.start({
+                connectionId, modelSelection: protocol ? null : observerModel, protocol: protocol || null, nativeModel: protocol ? model || null : null, nativeEndpoint: null,
+                ...((voiceService || voiceChat) && voiceChoices && voice.trim() && {voice:voice.trim()}),
+                ...(voiceService ? { voiceConversation:true, chatTools:false } : {}),
+                ...(voiceChat ? { conversationId:voiceChat, voiceConversation:true, chatTools:true } : {}),
+                ...(skill ? {meeting:{skill,language}} : {}),
+                microphone:captureAudio, images:videoSource !== 'none', purpose, intervalSeconds:interval,
+              }, videoSource, Boolean(voiceChat && clientHandlesTasks), !!skill && keepAudio);
+              setKeepAudio(false);
+            }}><Radio size={17}/>{t(skill ? 'live.startMeeting' : 'live.start')}</button>}
+        {!live.active && <p className="text-xs leading-relaxed text-text-tertiary">{t('live.privacy')}</p>}
+        {skill && !meeting && !live.active && <div className="space-y-2 border-t border-border pt-3">
+          <button type="button" className={button + ' min-h-11 w-full'} disabled={editing || deleting || summarizing}
+            onClick={() => { closeRecord(); setKeepAudio(false); void live.startLocalRecording(); }}>
+            <Mic size={16}/>{t('live.recordOffline')}
+          </button>
+          <p className="text-xs leading-relaxed text-text-secondary">{t('live.offlineHint')}</p>
+        </div>}
+      </section>}
+      {live.localOnly && <p className="rounded-xl border border-border bg-surface-1 p-4 text-sm leading-relaxed text-text-secondary">{t('live.offlineHint')}</p>}
+      <div className={meeting && !live.active ? "min-w-0 space-y-5 lg:col-span-2" : "min-w-0 space-y-5"}>
+        {live.active && live.audioState.enabled && <div role="status" className="space-y-1 text-xs tabular-nums text-text-secondary">
+          <p>{t('live.audioLibrary')} · {stamp(live.audioState.seconds * 1000)}</p>
+          {!!live.audioState.gaps && <p>{t('live.audioGaps')} · {live.audioState.gaps}</p>}
+          {!!live.audioState.captionGaps && <p>{t('live.audioCaptionGaps')} · {live.audioState.captionGaps}</p>}
+        </div>}
+        {live.audioState.error && !inspectingHistory && <p role="alert" className="text-xs text-danger">{live.audioState.error}</p>}
         {live.previewImage && <div className="overflow-hidden rounded-xl border border-border bg-black"><img src={live.previewImage} alt={t('live.preview')} className="max-h-72 w-full object-contain" /></div>}
         {live.preview && <div className="overflow-hidden rounded-xl border border-border bg-black"><video ref={preview} autoPlay muted playsInline aria-label={t('live.preview')} className="max-h-72 w-full object-contain" /></div>}
         {live.snapshot && !live.active && <header className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="min-w-0 break-words text-sm font-medium">{live.snapshot.model} · {new Date(live.snapshot.startedAt).toLocaleString()}</h2>
           <button type="button" className={button} onClick={closeRecord}><X size={16}/>{t('common.close')}</button>
         </header>}
-        <LiveRecordPanels snapshot={live.snapshot} summary={summary} summarizing={summarizing} controls={<>
-<div className="flex flex-wrap items-end gap-3"><label className="min-w-40 flex-1 space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.summaryModel')}</span><NexaSelect className={field} value={summaryId} disabled={summarizing} onChange={event => { setSummaryId(event.target.value); setSummaryModel(null); }}>{connections.filter(item => !item.duplexOnly).map(item => <option key={item.id} value={item.id}>{item.name} · {item.model}</option>)}</NexaSelect></label><button className={button} disabled={live.active || !live.snapshot?.entries.length || !summaryId || summarizing} onClick={() => void summarize()}>{summarizing && <Loader2 size={15} className="animate-spin" />}{t('live.summarize')}</button><button className={button} disabled={live.active || !evidence || summarizing} onClick={() => onSendToChat(`${t('live.handoff')}\n\n${evidence}`)}><MessageCircle size={15} />{t('live.sendToChat')}</button></div>
+        <MeetingAudioLibrary scope={scope} sessionId={viewedId} active={live.active} seek={seek?.id === viewedId ? seek : undefined}/>
+        {skill && !live.snapshot && !live.active ? <section className="space-y-3 rounded-xl border border-border bg-surface-1/60 p-5">
+          <div className="flex items-center gap-2 font-medium"><Users className="text-accent" size={18}/>{t('live.meeting')}</div>
+          <p className="text-sm leading-relaxed text-text-secondary">{t('live.meetingHint')}</p>
+          <p className="text-xs leading-relaxed text-text-tertiary">{t('live.manualSpeakers')}</p>
+        </section> : !live.localOnly && <LiveRecordPanels active={live.active} editor={editor} snapshot={live.snapshot} summary={summary} summarizing={summarizing} controls={<>
+          {meeting && <MeetingSkills skill={meeting.skill} language={meeting.language} disabled={editing || summarizing || !transport.editMeeting} onChange={(next,lang) => void saveMeeting({...meeting,skill:next,language:lang})}/>}
+<div className="flex flex-wrap items-end gap-3"><label className="min-w-40 flex-1 space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.summaryModel')}</span><NexaSelect className={field} value={summaryId} disabled={summarizing} onChange={event => { setSummaryId(event.target.value); setSummaryModel(null); }}>{connections.filter(item => !item.duplexOnly).map(item => <option key={item.id} value={item.id}>{item.name} · {item.model}</option>)}</NexaSelect></label><button className={button} disabled={editing || live.active || !live.snapshot?.entries.length || !summaryId || summarizing} onClick={() => void summarize()}>{summarizing && <Loader2 size={15} className="animate-spin" />}{t(meeting ? 'live.generateResult' : 'live.summarize')}</button><button className={button} disabled={live.active || !evidence || summarizing} onClick={() => onSendToChat(`${handoff}\n\n${evidence}`)}><MessageCircle size={15} />{t('live.sendToChat')}</button></div>
           {transport.models && <ConnectionModelPicker connectionId={summaryId} externalAgent={summaryConnection?.externalAgent} defaultModel={summaryConnection?.model || ''} value={summaryModel} onChange={setSummaryModel} load={transport.models} label={t('live.summaryModelChoice')} disabled={summarizing} />}
-        </>} />
-        <section className="space-y-2" aria-label={t('live.history')}>
+        </>} />}
+        {!(live.active && skill) && <section className="space-y-2" aria-label={t('live.history')}>
           <h2 className="text-sm font-medium text-text-secondary">{t('live.history')}</h2>
           {history.length ? <div className="grid gap-2 sm:grid-cols-2">{history.map(record => {
             const label = `${record.model} · ${new Date(record.startedAt).toLocaleString()}`;
             return <div key={record.id} className="flex flex-wrap items-center gap-1 rounded-lg border border-border p-1">
-              <button type="button" className={`${button} min-w-0 flex-1 !justify-start !border-0 text-left`} disabled={live.active || summarizing || deleting}
+              <button type="button" className={`${button} min-w-0 flex-1 !justify-start !border-0 text-left`} disabled={editing || live.active || summarizing || deleting}
                 aria-pressed={live.snapshot?.id === record.id} onClick={() => void openRecord(record.id)}>
                 <FileText size={16} className="shrink-0 text-text-tertiary"/><span className="min-w-0"><span className="block truncate">{record.model}</span><time className="block text-xs font-normal text-text-tertiary">{new Date(record.startedAt).toLocaleString()}</time></span>
               </button>
@@ -284,7 +433,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
             <button type="button" className={button} disabled={paging || deleting || !nextStart}
               onClick={() => { if (nextStart) void loadHistoryPage([...pageStarts, nextStart], true); }}>{t('search.next')}</button>
           </nav>}
-        </section>
+        </section>}
       </div>
     </div>
   </div>;

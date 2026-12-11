@@ -382,9 +382,6 @@ pub async fn start(
     owner: &str,
     input: StartLiveRequest,
 ) -> Result<LiveSnapshot, String> {
-    if input.native_model.as_deref().map(str::trim) == Some("gemini-4-live-translate") && !input.microphone {
-        return Err("Gemini Live Translate requires microphone input.".into());
-    }
     if !input.microphone && !input.images {
         return Err("Choose microphone, camera, or screen input".into());
     }
@@ -446,6 +443,9 @@ pub async fn start(
             .map(str::trim)
             .filter(|model| !model.is_empty())
             .unwrap_or_else(|| protocol.default_model());
+        if protocol.is_translation(model) && (!input.microphone || input.images || input.meeting.is_none()) {
+            return Err("Gemini Live Translate requires a microphone-only meeting.".into());
+        }
         if protocol.is_voice_only(model) && input.images {
             return Err("The selected voice model does not support camera or screen input".into());
         }

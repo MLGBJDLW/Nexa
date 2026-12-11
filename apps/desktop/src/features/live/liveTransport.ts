@@ -7,6 +7,7 @@ export type MeetingSkill = 'minutes' | 'translate' | 'actions' | 'questions';
 export interface MeetingNotes {
   revision: number;
   people: Record<string, string>;
+  aliases?: Record<string, string>;
   edits: Record<string, {speaker?: string; text?: string; marked?: boolean}>;
 }
 export interface MeetingSettings { skill: MeetingSkill; language: Locale; notes: MeetingNotes }

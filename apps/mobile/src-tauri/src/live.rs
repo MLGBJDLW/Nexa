@@ -111,9 +111,13 @@ async fn start(
             saved.base_url.as_deref(),
             !saved.api_key.trim().is_empty(),
         );
+        let translator = protocol.is_translation(model);
+        if translator && (!input.microphone || input.images || input.meeting.is_none()) {
+            return Err("Gemini Live Translate requires a microphone-only meeting.".into());
+        }
         if !catalog
             .get(&protocol)
-            .is_some_and(|models| models.contains(&model))
+            .is_some_and(|models| models.contains(&model) || (translator && !models.is_empty()))
         {
             return Err("Choose a Live model available on this phone connection.".into());
         }
