@@ -96,4 +96,10 @@ function Fixture() {
   </>;
 }
 
-createRoot(document.getElementById('root')!).render(<I18nProvider><Fixture/></I18nProvider>);
+const root = createRoot(document.getElementById('root')!);
+if (location.search === '?phone') {
+  document.body.classList.add('mobile-app');
+  const [{MobileLiveSheet}] = await Promise.all([import('../../../mobile/src/MobileLiveSheet'),import('../../../mobile/src/mobile.css')]);
+  root.render(<I18nProvider><MobileLiveSheet open onDraft={() => {}} onClose={() => root.unmount()}
+    transport={{...transport, incrementalMicrophone:false, editMeeting:async (_id, meeting) => meeting}} /></I18nProvider>);
+} else root.render(<I18nProvider><Fixture/></I18nProvider>);

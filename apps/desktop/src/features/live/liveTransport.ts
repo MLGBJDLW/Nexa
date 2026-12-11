@@ -2,7 +2,7 @@ import type { ModelChoicesLoader, TurnModelSelection } from '../models/modelChoi
 import type { DuplexSelection } from './duplexPreference';
 export type LiveProtocol = 'openAiRealtime' | 'geminiLive' | 'qwenRealtime' | 'qwenAudioLive';
 export type LivePhase = 'connecting' | 'listening' | 'analyzing' | 'stopping' | 'stopped' | 'error';
-import type { Locale } from '../../i18n';
+import type { Locale } from '../../i18n/types';
 export type MeetingSkill = 'minutes' | 'translate' | 'actions' | 'questions';
 export interface MeetingNotes {
   revision: number;

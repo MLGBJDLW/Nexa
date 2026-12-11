@@ -132,5 +132,7 @@
   "recordOffline": "仅在本机录音",
   "offlineHint": "麦克风录音仅保存在本机，不生成字幕或 AI 分析。请先征得参会人同意。",
   "offlineRecording": "本机录音中",
-  "editChanged": "这条记录有更新，请取消后重新打开编辑。"
+  "editChanged": "这条记录有更新，请取消后重新打开编辑。",
+  "meetingBackground": "会议采集中",
+  "configureMeetings": "在设置中添加可用的模型连接即可使用会议技能。现在就可以在本机录音。"
 }

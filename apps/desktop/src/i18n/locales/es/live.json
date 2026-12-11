@@ -132,5 +132,7 @@
   "recordOffline": "Grabar solo en este dispositivo",
   "offlineHint": "El audio se guarda solo en este dispositivo, sin subtítulos ni análisis de IA. Pide permiso primero.",
   "offlineRecording": "Grabación local",
-  "editChanged": "La línea cambió. Cancela y vuelve a abrirla."
+  "editChanged": "La línea cambió. Cancela y vuelve a abrirla.",
+  "meetingBackground": "Captura de reunión activa",
+  "configureMeetings": "Configura una conexión de modelo compatible para usar las funciones de reunión. Ya puedes grabar en este dispositivo."
 }

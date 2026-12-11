@@ -132,5 +132,7 @@
   "recordOffline": "Nur auf diesem Gerät aufnehmen",
   "offlineHint": "Die Mikrofonaufnahme bleibt auf diesem Gerät. Keine Untertitel oder KI-Analyse. Zuerst Einwilligung einholen.",
   "offlineRecording": "Lokale Aufnahme",
-  "editChanged": "Der Eintrag wurde geändert. Abbrechen und erneut öffnen."
+  "editChanged": "Der Eintrag wurde geändert. Abbrechen und erneut öffnen.",
+  "meetingBackground": "Meetingaufnahme aktiv",
+  "configureMeetings": "Für die Meetingfunktionen eine passende Modellverbindung einrichten. Lokale Aufnahmen sind sofort möglich."
 }

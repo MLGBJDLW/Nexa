@@ -132,5 +132,7 @@
   "recordOffline": "Enregistrer sur cet appareil uniquement",
   "offlineHint": "Le son reste sur cet appareil, sans sous-titres ni analyse IA. Demandez d’abord le consentement des participants.",
   "offlineRecording": "Enregistrement local",
-  "editChanged": "Cette ligne a changé. Annulez puis rouvrez-la."
+  "editChanged": "Cette ligne a changé. Annulez puis rouvrez-la.",
+  "meetingBackground": "Capture de réunion en cours",
+  "configureMeetings": "Ajoutez un modèle compatible dans les réglages pour les fonctions de réunion. L’enregistrement local est déjà disponible."
 }

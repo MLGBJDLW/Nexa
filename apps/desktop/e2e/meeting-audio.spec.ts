@@ -262,3 +262,23 @@ test('local storage failure stops the microphone and exposes the last committed 
   await expect(page.getByTestId('meeting-audio-library')).toContainText('Partial recording');
   expect(await page.evaluate(() => (window as any).meetingTest.operations)).toEqual([]);
 });
+
+test('closing the phone meeting sheet keeps the microphone active until stop is confirmed', async ({page}) => {
+  await page.setViewportSize({width:360,height:740});
+  await page.goto('/e2e/fixtures/meeting-audio.html?phone');
+  const workspace = page.getByTestId('live-workspace');
+  await workspace.getByRole('button',{name:'Meeting assistant'}).click();
+  await expect.poll(() => workspace.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({path:'.artifacts/meeting-mobile-sheet.png'});
+  await workspace.getByRole('button',{name:'Record on this device only'}).click();
+  await expect(workspace.getByText(/Recordings on this device · 0:0[1-9]/)).toBeVisible();
+  await page.getByRole('button',{name:'Close',exact:true}).click();
+  const confirmation = page.getByRole('dialog',{name:'Stop capture'});
+  await confirmation.getByRole('button',{name:'Cancel'}).click();
+  await expect(confirmation).toBeHidden();
+  expect(await page.evaluate(() => (window as any).meetingTest.track.readyState)).toBe('live');
+  await page.keyboard.press('Escape');
+  await confirmation.getByRole('button',{name:'Stop capture'}).click();
+  await expect(workspace.getByTestId('meeting-audio-library')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).meetingTest.track.readyState)).toBe('ended');
+});

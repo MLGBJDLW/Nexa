@@ -2,11 +2,11 @@ import { RemoteChat } from '../../desktop/src/features/remote/RemoteChat';
 import { RemotePreviewProvider } from '../../desktop/src/features/remote/RemotePreviewProvider';
 import type { MobileChatPresentation } from '../../desktop/src/features/remote/MobileChatShell';
 import type { NativeClient } from './nativeClient';
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { MobileDialog } from '../../desktop/src/features/remote/MobileChatShell';
 import { remoteLiveTransport } from '../../desktop/src/features/remote/remoteLiveTransport';
 
-const LiveWorkspace = lazy(() => import('../../desktop/src/features/live/LiveWorkspace').then(m => ({default:m.LiveWorkspace})));
+import { MobileLiveSheet } from './MobileLiveSheet';
 import { RemoteScreen, supportsRemoteScreen } from '../../desktop/src/features/remote/RemoteScreen';
 import { useTranslation } from '../../desktop/src/i18n';
 
@@ -25,9 +25,9 @@ export default function ComputerChat({ client, presentation }: { client: NativeC
   </>;
   return <RemotePreviewProvider client={client}>
     <RemoteChat client={client} liveTransport={transport} onObserve={() => setPanel('live')} mobile={{...presentation, drawerFooter:footer}} initialDraft={draft} onDraftConsumed={() => setDraft('')}/>
-    <MobileDialog open={panel !== null} title={t(panel === 'screen' ? 'remote.screenTitle' : 'live.title')} onClose={() => setPanel(null)}>
+    <MobileLiveSheet open={panel === 'live'} transport={transport} onClose={() => setPanel(null)} onDraft={setDraft}/>
+    <MobileDialog open={panel === 'screen'} title={t('remote.screenTitle')} onClose={() => setPanel(null)}>
       {panel === 'screen' && <RemoteScreen client={client} onClose={() => setPanel(null)}/>}
-      {panel === 'live' && <Suspense fallback={<p>{t('common.loading')}</p>}><LiveWorkspace transport={transport} onSendToChat={text => {setDraft(text);setPanel(null);}}/></Suspense>}
     </MobileDialog>
   </RemotePreviewProvider>;
 }

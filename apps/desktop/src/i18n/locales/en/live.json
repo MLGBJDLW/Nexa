@@ -132,5 +132,7 @@
   "recordOffline": "Record on this device only",
   "offlineHint": "Microphone audio stays on this device. No captions or AI analysis. Get consent first.",
   "offlineRecording": "Local recording",
-  "editChanged": "This line changed. Cancel and reopen it to edit the latest version."
+  "editChanged": "This line changed. Cancel and reopen it to edit the latest version.",
+  "meetingBackground": "Meeting capture is active",
+  "configureMeetings": "Add a compatible model connection in Settings to use meeting skills. You can record on this device now."
 }

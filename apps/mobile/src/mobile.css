@@ -360,6 +360,11 @@
 .mobile-field-camera video { width: 100%; max-height: 32dvh; object-fit: contain; }
 
 .mobile-dialog-body:has(> [data-testid=live-workspace]) { padding-inline: 0; }
+.mobile-dialog-body:has(> [data-testid=live-workspace]) > header { margin-bottom: 0; padding-inline: 16px 8px; }
+.mobile-app [data-testid=live-workspace] > header[data-capturing=false] { display: none; }
+.mobile-app [data-testid=live-workspace] h2 { font-size: 15px; }
+.mobile-app [data-testid=live-workspace] > [role=group] { width: 100%; }
+.mobile-app [data-testid=live-workspace] > [role=group] button { flex: 1 1 auto; padding-inline: 6px; }
 .mobile-app [data-testid=live-workspace] label:has(input[type=checkbox], input[type=search]),
 .mobile-app [data-testid=meeting-skills] > label { flex-direction: row; }
 .mobile-app [data-testid=live-workspace] input[type=search] { padding-inline: 0; border: 0; }
