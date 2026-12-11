@@ -35,7 +35,7 @@ struct Notes {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MeetingSettings {
     pub(super) skill: Skill,
-    language: String,
+    pub(super) language: String,
     #[serde(default)]
     notes: Notes,
 }

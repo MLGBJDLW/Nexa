@@ -324,6 +324,17 @@ impl SpeechToTextConfig {
                         .as_deref()
                         .is_some_and(|value| !value.trim().is_empty())
             }
+            "deepgram_realtime_asr" => {
+                self.model.trim() == "nova-3"
+                    && !self.api_key.trim().is_empty()
+                    && matches!(
+                        self.base_url.as_deref(),
+                        Some(
+                            "wss://api.deepgram.com/v1/listen"
+                                | "wss://api.eu.deepgram.com/v1/listen"
+                        )
+                    )
+            }
             "mistral_realtime_asr" => {
                 matches!(
                     self.model.trim(),

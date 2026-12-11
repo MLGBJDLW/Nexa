@@ -32,8 +32,11 @@ const REPLAY_FINAL_TRANSCRIPT_TIMEOUT: Duration = Duration::from_secs(180);
 const SESSION_READY_TIMEOUT: Duration = Duration::from_secs(15);
 
 type RealtimeSessions = Arc<Mutex<HashMap<String, mpsc::Sender<RealtimeCommand>>>>;
-pub(super) type LiveTranscriptCallback =
-    Arc<dyn Fn(&str, Option<&str>, Option<&str>, Option<&str>) + Send + Sync>;
+pub(super) type LiveTranscriptCallback = Arc<
+    dyn Fn(&str, Option<&str>, Option<&str>, Option<&str>, Option<(u64, Option<&str>)>)
+        + Send
+        + Sync,
+>;
 
 #[derive(Clone, Default)]
 pub struct RealtimeTranscriptionState {
@@ -51,6 +54,7 @@ enum RealtimeDialect {
     OpenAi,
     Gemini,
     Mistral,
+    Deepgram,
     DashScope,
     DashScopeTask,
 }
@@ -64,6 +68,7 @@ impl RealtimeDialect {
             "openai_realtime_transcription" if config.model.trim() == "gpt-live-transcribe" => {
                 Ok(Self::OpenAi)
             }
+            "deepgram_realtime_asr" => Ok(Self::Deepgram),
             "mistral_realtime_asr" => Ok(Self::Mistral),
             "gemini_realtime_asr" => Ok(Self::Gemini),
             "dashscope_realtime_asr"
@@ -92,7 +97,11 @@ impl RealtimeDialect {
     fn sample_rate(self) -> u32 {
         match self {
             Self::OpenAi => 24_000,
-            Self::Gemini | Self::Mistral | Self::DashScope | Self::DashScopeTask => 16_000,
+            Self::Gemini
+            | Self::Mistral
+            | Self::Deepgram
+            | Self::DashScope
+            | Self::DashScopeTask => 16_000,
         }
     }
 
@@ -210,6 +219,7 @@ fn build_session_update(
     task_id: &str,
 ) -> Value {
     match dialect {
+        RealtimeDialect::Deepgram => Value::Null,
         RealtimeDialect::Mistral => {
             let mut session = serde_json::json!({
                 "audio_format": {"encoding": "pcm_s16le", "sample_rate": 16000},
@@ -510,11 +520,14 @@ fn emit_live_transcript(
     utterance_id: Option<&str>,
 ) {
     if let Some(callback) = &events.live {
-        callback(kind, text, update, utterance_id);
+        callback(kind, text, update, utterance_id, None);
     }
 }
 
 fn finish_messages(dialect: RealtimeDialect, task_id: &str) -> Vec<Value> {
+    if dialect == RealtimeDialect::Deepgram {
+        return vec![serde_json::json!({"type":"CloseStream"})];
+    }
     if dialect == RealtimeDialect::Mistral {
         return vec![serde_json::json!({"type":"input_audio.end"})];
     }
@@ -543,7 +556,10 @@ fn audio_message(dialect: RealtimeDialect, audio_data: &[u8]) -> Message {
                 .to_string()
                 .into(),
         )
-    } else if dialect == RealtimeDialect::DashScopeTask {
+    } else if matches!(
+        dialect,
+        RealtimeDialect::DashScopeTask | RealtimeDialect::Deepgram
+    ) {
         Message::Binary(audio_data.to_vec().into())
     } else {
         Message::Text(append_message(audio_data).to_string().into())
@@ -990,13 +1006,14 @@ mod tests {
         let state = super::RealtimeTranscriptionState::default();
         let received = Arc::new(Mutex::new(Vec::new()));
         let captured = received.clone();
-        let callback: super::LiveTranscriptCallback = Arc::new(move |kind, text, _, utterance| {
-            captured.lock().unwrap().push((
-                kind.to_owned(),
-                text.map(str::to_owned),
-                utterance.map(str::to_owned),
-            ));
-        });
+        let callback: super::LiveTranscriptCallback =
+            Arc::new(move |kind, text, _, utterance, _| {
+                captured.lock().unwrap().push((
+                    kind.to_owned(),
+                    text.map(str::to_owned),
+                    utterance.map(str::to_owned),
+                ));
+            });
         let callback_lifetime = Arc::downgrade(&callback);
         let id = super::start_realtime_session(
             nexa_core::app_settings::SpeechToTextConfig {

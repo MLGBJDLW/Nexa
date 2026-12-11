@@ -303,6 +303,17 @@ impl Session {
         });
     }
     fn entry(&self, id: &str, role: &str, text: &str, append: bool, complete: bool) {
+        self.entry_at(id, role, text, append, complete, None);
+    }
+    fn entry_at(
+        &self,
+        id: &str,
+        role: &str,
+        text: &str,
+        append: bool,
+        complete: bool,
+        timing: Option<(u64, Option<String>)>,
+    ) {
         if text.is_empty()
             && !self
                 .snapshot
@@ -332,6 +343,10 @@ impl Session {
                 snapshot.entries.len() - 1
             });
             let entry = &mut snapshot.entries[index];
+            if let Some((at_ms, speaker)) = timing {
+                entry.at_ms = at_ms;
+                entry.speaker_id = speaker;
+            }
             if append {
                 let remaining = MAX_ENTRY_CHARS.saturating_sub(entry.text.chars().count());
                 entry.text.extend(text.chars().take(remaining));
@@ -745,6 +760,25 @@ impl LiveSessionManager {
                 playback_overrun,
             })
             .map_err(|_| "Live playback control is backpressured or closed".into())
+    }
+    pub fn timed_transcript(&self, owner: &str, id: &str, entry: LiveEntry) -> Result<(), String> {
+        if entry.role != "user"
+            || entry.text.chars().count() > MAX_ENTRY_CHARS
+            || entry.id.len() > 160
+        {
+            return Err("Invalid timed speech update".into());
+        }
+        let session = self.session(owner, id)?;
+        session.entry_at(
+            &entry.id,
+            "user",
+            &entry.text,
+            false,
+            entry.complete,
+            Some((entry.at_ms, entry.speaker_id)),
+        );
+        session.touch();
+        Ok(())
     }
     pub fn transcript(
         &self,

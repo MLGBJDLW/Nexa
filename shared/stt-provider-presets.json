@@ -391,6 +391,40 @@
     ]
   },
   {
+    "id": "deepgram-realtime",
+    "name": "Deepgram Nova-3 · Live",
+    "provider": "deepgram",
+    "apiStyle": "deepgram_realtime_asr",
+    "requiresApiKey": true,
+    "baseUrl": "wss://api.deepgram.com/v1/listen",
+    "description": "Streaming Nova-3 with per-word speaker labels in Live (experimental). Choose a language or use multilingual recognition.",
+    "transcription": {
+      "audioInput": "chunkStream",
+      "transcriptDelivery": "interimAndFinal",
+      "interimSemantics": "replaceSnapshot",
+      "finalization": "sessionFinish",
+      "transport": "websocket",
+      "sampleRateHz": 16000,
+      "engineStreamingCapable": true
+    },
+    "models": [
+      {
+        "id": "nova-3",
+        "name": "Nova-3",
+        "recommended": true,
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-11"
+      }
+    ],
+    "lastVerifiedAt": "2026-12-11",
+    "documentationUrls": [
+      "https://developers.deepgram.com/reference/speech-to-text/listen-streaming",
+      "https://developers.deepgram.com/docs/diarization"
+    ]
+  },
+  {
     "id": "mistral-realtime",
     "name": "Mistral Voxtral Realtime",
     "provider": "mistral",

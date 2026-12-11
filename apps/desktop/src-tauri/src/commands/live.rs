@@ -382,6 +382,9 @@ pub async fn start(
     owner: &str,
     input: StartLiveRequest,
 ) -> Result<LiveSnapshot, String> {
+    if input.native_model.as_deref().map(str::trim) == Some("gemini-4-live-translate") && !input.microphone {
+        return Err("Gemini Live Translate requires microphone input.".into());
+    }
     if !input.microphone && !input.images {
         return Err("Choose microphone, camera, or screen input".into());
     }
@@ -478,6 +481,7 @@ pub async fn start(
                     stt.api_style.as_str(),
                     "openai_realtime_transcription"
                         | "gemini_realtime_asr"
+                        | "deepgram_realtime_asr"
                         | "mistral_realtime_asr"
                         | "dashscope_realtime_asr"
                         | "dashscope_streaming_asr"
@@ -490,6 +494,7 @@ pub async fn start(
                 "dashscope_realtime_asr"
                     | "dashscope_streaming_asr"
                     | "gemini_realtime_asr"
+                    | "deepgram_realtime_asr"
                     | "mistral_realtime_asr"
             ) {
                 rate = 16_000;
@@ -567,27 +572,51 @@ pub async fn start(
         let callback_owner = owner.to_owned();
         let finishing = Arc::new(AtomicBool::new(false));
         let draining = finishing.clone();
-        let callback: LiveTranscriptCallback = Arc::new(move |kind, text, update, utterance| {
-            if (kind == "error" || kind == "closed") && !draining.load(Ordering::Acquire) {
-                manager.fail(
-                    &callback_owner,
-                    &live_id,
-                    "Live speech recognition disconnected; reconnect to continue",
-                );
-            }
-            if let Some(text) = text.filter(|_| matches!(kind, "interim" | "final")) {
-                if let Err(error) = manager.transcript(
-                    &callback_owner,
-                    &live_id,
-                    &format!("speech:{}", utterance.unwrap_or("current")),
-                    text,
-                    update == Some("appendDelta"),
-                    kind == "final",
-                ) {
-                    manager.fail(&callback_owner, &live_id, &error);
+        let callback: LiveTranscriptCallback = Arc::new(
+            move |kind, text, update, utterance, timing| {
+                if kind == "reconnecting" {
+                    manager.notice(&callback_owner, &live_id, "Reconnecting speech recognition. Unconfirmed audio will be replayed. Speaker labels may change.");
                 }
-            }
-        });
+                if let (Some((at_ms, speaker)), Some(text), Some(segment)) =
+                    (timing, text, utterance)
+                {
+                    if let Err(error) = manager.timed_transcript(
+                        &callback_owner,
+                        &live_id,
+                        LiveEntry {
+                            id: format!("speech:{segment}"),
+                            role: "user".into(),
+                            text: text.into(),
+                            at_ms,
+                            speaker_id: speaker.map(str::to_owned),
+                            complete: kind == "final",
+                        },
+                    ) {
+                        manager.fail(&callback_owner, &live_id, &error);
+                    }
+                    return;
+                }
+                if (kind == "error" || kind == "closed") && !draining.load(Ordering::Acquire) {
+                    manager.fail(
+                        &callback_owner,
+                        &live_id,
+                        "Live speech recognition disconnected; reconnect to continue",
+                    );
+                }
+                if let Some(text) = text.filter(|_| matches!(kind, "interim" | "final")) {
+                    if let Err(error) = manager.transcript(
+                        &callback_owner,
+                        &live_id,
+                        &format!("speech:{}", utterance.unwrap_or("current")),
+                        text,
+                        update == Some("appendDelta"),
+                        kind == "final",
+                    ) {
+                        manager.fail(&callback_owner, &live_id, &error);
+                    }
+                }
+            },
+        );
         let asr = match start_realtime_transcription(
             app.clone(),
             app.state(),

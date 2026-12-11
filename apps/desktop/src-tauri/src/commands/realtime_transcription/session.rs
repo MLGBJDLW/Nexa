@@ -2,6 +2,8 @@
 //! PCM is journaled on disk and replayed after reconnect; utterance commits
 //! advance the audio checkpoint, never stop the microphone.
 use super::*;
+#[path = "deepgram.rs"]
+mod deepgram;
 use tokio::io::AsyncWriteExt;
 use tokio::time::Instant;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -53,7 +55,9 @@ pub(super) async fn connect(
     dialect: RealtimeDialect,
     task_id: &str,
 ) -> Result<Socket, String> {
-    let endpoint = if dialect == RealtimeDialect::Gemini {
+    let endpoint = if dialect == RealtimeDialect::Deepgram {
+        deepgram::endpoint(config)?
+    } else if dialect == RealtimeDialect::Gemini {
         gemini_endpoint(config)?
     } else if dialect == RealtimeDialect::DashScopeTask {
         nexa_core::dashscope_speech::task_endpoint(config.base_url.as_deref().unwrap_or_default())?
@@ -74,9 +78,17 @@ pub(super) async fn connect(
     if dialect != RealtimeDialect::Gemini {
         request.headers_mut().insert(
             "Authorization",
-            format!("Bearer {}", config.api_key.trim())
-                .parse()
-                .map_err(|_| "Invalid realtime authorization header")?,
+            format!(
+                "{} {}",
+                if dialect == RealtimeDialect::Deepgram {
+                    "Token"
+                } else {
+                    "Bearer"
+                },
+                config.api_key.trim()
+            )
+            .parse()
+            .map_err(|_| "Invalid realtime authorization header")?,
         );
     }
     request.headers_mut().insert(
@@ -97,6 +109,9 @@ pub(super) async fn connect(
             format!("Unable to connect to realtime transcription: {error}"),
         )
     })?;
+    if dialect == RealtimeDialect::Deepgram {
+        return Ok(socket);
+    }
     if dialect == RealtimeDialect::Mistral {
         wait_for_session_ready(&mut socket, dialect, task_id, true)
             .await
@@ -253,7 +268,8 @@ fn permanent_provider_error(message: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 fn should_rotate(dialect: RealtimeDialect, elapsed: Duration) -> bool {
-    dialect == RealtimeDialect::OpenAi && elapsed >= OPENAI_ROTATE_AFTER
+    (dialect == RealtimeDialect::OpenAi && elapsed >= OPENAI_ROTATE_AFTER)
+        || (dialect == RealtimeDialect::Gemini && elapsed >= Duration::from_secs(570))
 }
 
 pub(super) async fn run(
@@ -347,6 +363,8 @@ async fn run_with_audio(
     session_id: &str,
     mut audio: AudioJournal,
 ) -> Result<(), String> {
+    let mut deepgram = deepgram::Stream::default();
+    let mut last_packet = Instant::now();
     let mut prefix = String::new();
     let mut transcript = RealtimeTranscript::default();
     let mut sequence = 0;
@@ -390,6 +408,7 @@ async fn run_with_audio(
                         }
                         if !reconnect { match tokio::time::timeout(WRITE_TIMEOUT, socket.send(audio_message(dialect, &bytes))).await {
                             Ok(Ok(())) => {
+                                last_packet = Instant::now();
                                 audio.sent += bytes.len() as u64;
                                 retry_delay = Duration::from_millis(250);
                                 // Draining a long saved recording is progress,
@@ -399,6 +418,10 @@ async fn run_with_audio(
                             _ => reconnect = true,
                         } }
                         if !reconnect && matches!(dialect, RealtimeDialect::OpenAi | RealtimeDialect::Gemini) && commit { pending_commit = Some(audio.sent); }
+                    }
+                    if dialect == RealtimeDialect::Deepgram && pending_commit.is_none() && last_packet.elapsed() >= Duration::from_secs(4) {
+                        reconnect = !matches!(tokio::time::timeout(WRITE_TIMEOUT, socket.send(Message::Text(r#"{"type":"KeepAlive"}"#.into()))).await, Ok(Ok(())));
+                        last_packet = Instant::now();
                     }
                     if !reconnect && pending_commit.is_none() && pending_final.is_some() && audio.sent == audio.end {
                         if audio.sent == audio.confirmed {
@@ -435,6 +458,21 @@ async fn run_with_audio(
                         if dialect == RealtimeDialect::OpenAi && pending_commit.is_some()
                             && event["type"] == "input_audio_buffer.committed" {
                             expected_item = event["item_id"].as_str().map(str::to_owned).or(expected_item);
+                        }
+                        if dialect == RealtimeDialect::Deepgram {
+                            match event["type"].as_str() {
+                                Some("Results") => {
+                                    deepgram.receive(&event, &mut audio, events, session_id, &mut sequence, &mut prefix).await?;
+                                    if pending_final.is_some() { final_progress_at = Some(Instant::now()); }
+                                }
+                                Some("Metadata") if pending_commit.is_some() => {
+                                    resolve_pending_final(&mut pending_final, Ok(prefix.clone()));
+                                    return Ok(());
+                                }
+                                Some("Error") => return Err("Deepgram rejected the transcription stream".into()),
+                                _ => {}
+                            }
+                            continue;
                         }
                         match parse_server_event(dialect, &event) {
                             ParsedRealtimeServerEvent::Interim { utterance_id, text, update } => {
@@ -500,6 +538,7 @@ async fn run_with_audio(
                 reconnect = dialect.waits_for_session_finished() || should_rotate(dialect, connected_at.elapsed());
             }
             if reconnect {
+                deepgram.reconnect(audio.confirmed);
                 audio.sent = audio.confirmed;
                 pending_commit = None;
                 expected_item = None;
