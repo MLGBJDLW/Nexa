@@ -36,8 +36,8 @@ export interface MeetingEditor {
   seek?: (ms: number) => void;
 }
 
-function EditSpeech({ entry, editor, people, close }: {
-  entry: LiveEntry; editor: MeetingEditor; people: Map<string, string>; close: () => void;
+function EditSpeech({ entry, entries, editor, people, close }: {
+  entry: LiveEntry; entries: LiveEntry[]; editor: MeetingEditor; people: Map<string, string>; close: () => void;
 }) {
   const { t } = useTranslation();
   const { notes } = editor;
@@ -92,6 +92,10 @@ function EditSpeech({ entry, editor, people, close }: {
       <input type="checkbox" checked={merge} onChange={e => setMerge(e.target.checked)}/>
       {t('live.mergeAll')} · {original.name} → {people.get(person)}
     </label>}
+    {canMerge && merge && <ul className="max-h-28 space-y-1 overflow-y-auto rounded-lg bg-surface-0 p-2 text-xs">
+      {entries.filter(item => identity(item, notes) === original.id).map(item =>
+        <li key={item.id} className="truncate">{stamp(item.atMs)} · {notes.edits[item.id]?.text ?? item.text}</li>)}
+    </ul>}
     <textarea className={field} aria-label={t('live.transcriptTitle')} rows={3} maxLength={8000} value={text} onChange={e => setText(e.target.value)} />
     {text !== entry.text && <details className="text-xs text-text-secondary"><summary>{t('live.original')}</summary><p className="mt-1 whitespace-pre-wrap">{entry.text}</p></details>}
     {stale && <p role="alert" className="text-xs text-danger">{t('live.editChanged')}</p>}
@@ -106,7 +110,7 @@ export function MeetingTranscript({entries, editor}: { entries: LiveEntry[]; edi
   const {t} = useTranslation();
   const [query, setQuery] = useState('');
   const [markedOnly, setMarkedOnly] = useState(false);
-  const [editing, setEditing] = useState('');
+  const [editing, setEditing] = useState<LiveEntry>();
   const [limit, setLimit] = useState(60);
   const { notes } = editor;
   const scroller = useRef<HTMLDivElement>(null);
@@ -129,6 +133,12 @@ export function MeetingTranscript({entries, editor}: { entries: LiveEntry[]; edi
     });
     return {people, filtered, marked, speakerLabels: entries.some(e => e.speakerId)};
   }, [entries, notes, query, markedOnly, t]);
+  // Keep the focused editor mounted across search changes and rolling-window eviction.
+  const visible = filtered.slice(-limit);
+  if (editing && !visible.some(({entry}) => entry.id === editing.id)) {
+    const entry = entries.find(item => item.id === editing.id) ?? editing;
+    visible.unshift({entry, row:projectedSpeech(entry,notes,t('live.speaker'))});
+  }
   const toggle = (id: string) => {
     const edit = notes.edits[id];
     void editor.update({...notes, edits: {...notes.edits, [id]: {...edit, marked: !edit?.marked}}});
@@ -153,21 +163,21 @@ export function MeetingTranscript({entries, editor}: { entries: LiveEntry[]; edi
     <div ref={scroller} className="max-h-[55dvh] min-h-36 overflow-y-auto p-3 [scrollbar-width:thin]" aria-live="polite">
       <div ref={body} className="divide-y divide-border/60">
         {filtered.length > limit && <button type="button" className={panelButton + ' w-full'} onClick={() => setLimit(n => n + 60)}>{t('live.earlier')} · {filtered.length-limit}</button>}
-        {!filtered.length && <p className="p-3 text-sm text-text-tertiary">{t(entries.length ? 'live.noMatches' : 'live.speechEmpty')}</p>}
-        {filtered.slice(-limit).map(({entry, row}) => <article key={entry.id} className="space-y-1 py-2" data-testid="meeting-line">
+        {!visible.length && <p className="p-3 text-sm text-text-tertiary">{t(entries.length ? 'live.noMatches' : 'live.speechEmpty')}</p>}
+        {visible.map(({entry, row}) => <article key={entry.id} className="space-y-1 py-2" data-testid="meeting-line">
           <div className="flex items-center gap-1">
             {editor.seek ? <button type="button" className={panelButton + ' !px-1 tabular-nums'} title={t('live.audioPlay')} onClick={() => editor.seek?.(entry.atMs)}><Headphones size={14}/>{stamp(entry.atMs)}</button>
               : <time className="px-1 text-xs tabular-nums text-text-tertiary">{stamp(entry.atMs)}</time>}
             <button type="button" className={panelButton + ' min-w-0 flex-1 !justify-start'} aria-label={t('common.edit') + ' · ' + stamp(entry.atMs)}
-              disabled={editor.busy} onClick={() => setEditing(entry.id)}>
+              disabled={editor.busy || !!editing} onClick={() => setEditing(entry)}>
               <span className="truncate">{row.name || t('live.unassigned')}</span><Pencil size={13} className="shrink-0"/>
             </button>
             <button type="button" className={panelButton + (row.marked ? ' !text-accent' : '')}
-              disabled={editor.busy} aria-pressed={row.marked} aria-label={t('live.highlights') + ' · ' + stamp(entry.atMs)} onClick={() => toggle(entry.id)}>
+              disabled={editor.busy || !!editing} aria-pressed={row.marked} aria-label={t('live.highlights') + ' · ' + stamp(entry.atMs)} onClick={() => toggle(entry.id)}>
               <Bookmark size={16} fill={row.marked ? 'currentColor' : 'none'}/>
             </button>
           </div>
-          {editing === entry.id ? <EditSpeech entry={entry} editor={editor} people={people} close={() => setEditing('')}/> :
+          {editing?.id === entry.id ? <EditSpeech entry={entry} entries={entries} editor={editor} people={people} close={() => setEditing(undefined)}/> :
             <p className="whitespace-pre-wrap break-words px-1 text-sm leading-relaxed">{!entry.complete && <span className="mr-2 text-xs text-text-tertiary">{t('live.partial')}</span>}{row.text}</p>}
         </article>)}
       </div>

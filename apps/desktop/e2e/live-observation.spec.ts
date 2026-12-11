@@ -674,6 +674,7 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await workspace.getByRole('button',{name:'Highlights',exact:true}).click();
   await expect(lines).toHaveCount(1);
   await expect(lines.first()).toContainText('Mei');
+  await workspace.getByRole('button',{name:'Summary',exact:true}).click();
   await workspace.getByRole('button',{name:'Generate from record'}).click();
   await expect(workspace.getByTestId('live-summary')).toContainText('Owner remains unconfirmed');
   await expect.poll(async () => (await state(page)).tracks.every(s => s === 'ended')).toBe(true);

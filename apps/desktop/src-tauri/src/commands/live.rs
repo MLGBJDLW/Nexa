@@ -444,7 +444,7 @@ pub async fn start(
             .filter(|model| !model.is_empty())
             .unwrap_or_else(|| protocol.default_model());
         if protocol.is_translation(model) && (!input.microphone || input.images || input.meeting.is_none()) {
-            return Err("Gemini Live Translate requires a microphone-only meeting.".into());
+            return Err("Live translation requires a microphone-only meeting.".into());
         }
         if protocol.is_voice_only(model) && input.images {
             return Err("The selected voice model does not support camera or screen input".into());

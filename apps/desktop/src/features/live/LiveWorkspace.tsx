@@ -125,9 +125,10 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const summaryConnection = connections.find(item => item.id === summaryId);
   const clientTasks = Boolean(transport.startBoundTask);
   const modes = selected ? workspaceProtocols(selected, clientTasks) : [];
-  const geminiTranslate = model.trim().replace(/^models\//, '') === 'gemini-4-live-translate' && protocol === 'geminiLive';
+  const translator = protocol === 'geminiLive' ? 'gemini-4-live-translate' : protocol === 'openAiRealtime' ? 'gpt-realtime-translate' : '';
+  const translating = !!translator && model.trim().replace(/^models\//, '') === translator;
   const voiceService = protocol === 'qwenAudioLive';
-  const audioOnly = geminiTranslate || voiceService || Boolean(protocol && selected?.audioOnlyModels?.includes(model.trim()));
+  const audioOnly = translating || voiceService || Boolean(protocol && selected?.audioOnlyModels?.includes(model.trim()));
   const audioAvailable = !!protocol || transport.incrementalMicrophone !== false;
   const taskHandler = protocol && selected ? sessionDelegationHandler(selected, protocol, model.trim()) : undefined;
   const clientHandlesTasks = clientTasks && taskHandler === 'client';
@@ -194,7 +195,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   }
   function chooseSkill(next: MeetingSkill | undefined, lang: Locale) {
     setSkill(next); setLanguage(lang);
-    if (geminiTranslate && next !== 'translate') setModel(selected ? workspaceModel(selected, 'geminiLive', clientTasks) : '');
+    if (translating && protocol && next !== 'translate') setModel(selected ? workspaceModel(selected, protocol, clientTasks) : '');
     if (next) {
       setBoundChat('');
       if (transport.incrementalMicrophone === false && !protocol) {
@@ -290,7 +291,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     meeting && entry.role === 'user' ? meetingLine(entry, meeting.notes, t('live.speaker'), t('live.partial'))
       : '[' + stamp(entry.atMs) + ' · ' + entry.role + (entry.complete ? '' : ' · ' + t('live.partial')) + '] ' + entry.text).join('\n') || '';
   const handoff = meeting ? meetingSkillInstructions(meeting.skill,meeting.language) : t('live.handoff');
-  const meetingUnavailable = !!skill && (!captureAudio || voiceService || (audioOnly && !geminiTranslate) || (geminiTranslate && skill !== 'translate'));
+  const meetingUnavailable = !!skill && (!captureAudio || voiceService || (audioOnly && !translating) || (translating && skill !== 'translate'));
   if (background) return live.active ? <div role="status" className="fixed bottom-5 left-1/2 z-50 flex max-w-[calc(100vw-6rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-xl border border-accent/30 bg-surface-1 p-3 text-xs shadow-xl"><Radio size={16} className="text-accent motion-safe:animate-pulse"/><span>{t(live.localOnly ? 'live.offlineRecording' : 'remote.liveBackground')}</span><button className={button} onClick={onReturn}>{t('remote.liveReturn')}</button><button className={button} onClick={() => void stop()}>{t('live.stop')}</button></div> : null;
   return <div className="mx-auto flex min-w-0 w-full max-w-[1440px] flex-col gap-4 px-3 py-4 text-text-primary sm:gap-6 sm:p-6" data-testid="live-workspace">
     <header className="flex flex-wrap items-center justify-between gap-2">
@@ -343,9 +344,9 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
             : <input className={field} value={model} placeholder={duplexProviders[protocol].model} maxLength={160} onChange={event => setModel(event.target.value)} />}</label>}
           {(voiceService || voiceChat) && voiceChoices && protocol && <DuplexVoicePicker key={JSON.stringify([connectionId, protocol, model])} className={field}
             choices={voiceChoices} value={voice} onChange={value => setVoiceSelection({ connectionId, protocol, model: model.trim(), voice: value })}/>}
-          {skill === 'translate' && protocol === 'geminiLive' && selected && <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={geminiTranslate} onChange={e => setModel(e.target.checked ? 'gemini-4-live-translate' : workspaceModel(selected,'geminiLive',clientTasks))}/>
-            Gemini 4 Live Translate
+          {skill === 'translate' && translator && protocol && selected && <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={translating} onChange={e => setModel(e.target.checked ? translator : workspaceModel(selected,protocol,clientTasks))}/>
+            {protocol === 'geminiLive' ? 'Gemini 4 Live Translate' : 'GPT Realtime Translate'}
           </label>}
           {!skill && canBind && !!chatChoices.length && <label className="block space-y-1.5 text-xs font-medium text-text-secondary">
             <span>{t('live.voiceConversation')}</span><NexaSelect className={field} value={boundChat} onChange={e => setBoundChat(e.target.value)}>
@@ -355,7 +356,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
             <label className="flex items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm"><input type="checkbox" disabled={!!skill || !audioAvailable || voiceService || !!voiceChat} checked={captureAudio} onChange={event => setMicrophone(event.target.checked)} /><Mic size={15} />{t('live.microphone')}</label>
             <LiveVideoSourcePicker disabled={audioOnly} nativeScreenCapture={transport.nativeScreenCapture} value={videoSource} onChange={setSource}/>
           </div>
-          <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.purpose')}</span><textarea className={`${field} resize-y`} rows={3} maxLength={4000} value={purpose} placeholder={t('live.purposeHint')} onChange={event => setPurpose(event.target.value)} /></label>
+          {!translating && <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.purpose')}</span><textarea className={`${field} resize-y`} rows={3} maxLength={4000} value={purpose} placeholder={t('live.purposeHint')} onChange={event => setPurpose(event.target.value)} /></label>}
           {(!skill || videoSource !== 'none') && <label className="flex items-center justify-between gap-3 text-xs font-medium text-text-secondary"><span>{t('live.interval')}</span><input aria-label={t('live.interval')} className={`${field} !w-20`} type="number" min={1} max={30} value={interval} onChange={event => setInterval(Math.min(30, Math.max(1, Number(event.target.value) || 1)))} /></label>}
         </fieldset>
         </details>
@@ -365,7 +366,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
         </label>}
         {meetingUnavailable && !live.active && <p role="status" className="text-xs text-text-secondary">{t('live.needSpeech')}</p>}
         {live.active ? !skill && <button className={button + ' w-full border-danger/40 text-danger'} onClick={() => void stop()}><CircleStop size={17} />{t('live.stop')}</button> :
-          <button type="button" className={button + ' min-h-11 w-full !border-accent !bg-accent text-white'} disabled={editing || deleting || summarizing || !connectionId || loading || meetingUnavailable || (geminiTranslate && skill !== 'translate') || (!captureAudio && videoSource === 'none') || (audioOnly && !voiceChat && !voiceService && !geminiTranslate) || (protocol === 'qwenRealtime' && !captureAudio)}
+          <button type="button" className={button + ' min-h-11 w-full !border-accent !bg-accent text-white'} disabled={editing || deleting || summarizing || !connectionId || loading || meetingUnavailable || (translating && skill !== 'translate') || (!captureAudio && videoSource === 'none') || (audioOnly && !voiceChat && !voiceService && !translating) || (protocol === 'qwenRealtime' && !captureAudio)}
             onClick={() => {
               closeRecord();
               void live.start({
@@ -374,7 +375,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
                 ...(voiceService ? { voiceConversation:true, chatTools:false } : {}),
                 ...(voiceChat ? { conversationId:voiceChat, voiceConversation:true, chatTools:true } : {}),
                 ...(skill ? {meeting:{skill,language}} : {}),
-                microphone:captureAudio, images:videoSource !== 'none', purpose, intervalSeconds:interval,
+                microphone:captureAudio, images:videoSource !== 'none', purpose:translating ? '' : purpose, intervalSeconds:interval,
               }, videoSource, Boolean(voiceChat && clientHandlesTasks), !!skill && keepAudio);
               setKeepAudio(false);
             }}><Radio size={17}/>{t(skill ? 'live.startMeeting' : 'live.start')}</button>}

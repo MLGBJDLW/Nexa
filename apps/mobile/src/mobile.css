@@ -358,3 +358,10 @@
 
 .mobile-field-camera { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .mobile-field-camera video { width: 100%; max-height: 32dvh; object-fit: contain; }
+
+.mobile-dialog-body:has(> [data-testid=live-workspace]) { padding-inline: 0; }
+.mobile-app [data-testid=live-workspace] label:has(input[type=checkbox], input[type=search]),
+.mobile-app [data-testid=meeting-skills] > label { flex-direction: row; }
+.mobile-app [data-testid=live-workspace] input[type=search] { padding-inline: 0; border: 0; }
+.mobile-app [data-testid=live-workspace] button { min-height: 44px; }
+.mobile-app [data-testid=live-workspace] .sticky { top: 54px; }

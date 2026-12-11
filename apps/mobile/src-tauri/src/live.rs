@@ -113,7 +113,7 @@ async fn start(
         );
         let translator = protocol.is_translation(model);
         if translator && (!input.microphone || input.images || input.meeting.is_none()) {
-            return Err("Gemini Live Translate requires a microphone-only meeting.".into());
+            return Err("Live translation requires a microphone-only meeting.".into());
         }
         if !catalog
             .get(&protocol)

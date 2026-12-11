@@ -30,7 +30,7 @@ pub(super) async fn run(
     let mut frame_sequence = 0;
     let mut transcript_revision = 0;
     let mut last_observation = String::new();
-    let mut processed = std::collections::HashMap::new();
+    let mut processed = std::collections::HashMap::<String, String>::new();
     let mut previous_task = None;
     let mut retry_at = Instant::now();
     let mut backoff = 2;
