@@ -15,6 +15,12 @@ use tokio::{
     process::{Child, ChildStdin},
 };
 
+// Account discovery and inference must use the same subscription provider.
+// A user's standalone CLI may default to a local model, in which case even
+// account/read reports no ChatGPT account. Override only this child process.
+pub(crate) const SUBSCRIPTION_SERVER_ARGS: [&str; 4] =
+    ["app-server", "--stdio", "-c", r#"model_provider="openai""#];
+
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 
@@ -172,7 +178,9 @@ impl Wire {
         if let Some(cwd) = advisor_cwd {
             command.current_dir(cwd);
         }
-        command.args(["app-server", "--stdio", "--strict-config"]);
+        command
+            .args(SUBSCRIPTION_SERVER_ARGS)
+            .arg("--strict-config");
         for (key, value) in static_config() {
             let value = if advisor_cwd.is_some() && key == "features.code_mode_host" {
                 json!(false)
@@ -609,7 +617,17 @@ fn rejects_namespace_spec(frame: &Value) -> bool {
     }
 }
 
-/// Preserve the exact request ID from the account catalog (older Codex calls Fast "priority").
+// Use the account's published efforts for both the picker and turn validation.
+// Codex advertises persistent as an effort, unlike the public Responses API.
+pub(crate) fn reasoning_efforts(model: &Value) -> impl Iterator<Item = &str> {
+    model["supportedReasoningEfforts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["reasoningEffort"].as_str())
+}
+
+/// Preserve the exact request ID from the account catalog (e.g. Fast as "priority").
 pub(crate) fn service_tiers(
     model: &Value,
 ) -> impl Iterator<Item = (nexa_core::model_catalog::ServiceTier, &str)> {
@@ -729,14 +747,7 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
             .transpose()
             .map_err(protocol_error)?;
         if let Some(effort) = &effort {
-            if !model["supportedReasoningEfforts"]
-                .as_array()
-                .is_some_and(|values| {
-                    values
-                        .iter()
-                        .any(|value| &value["reasoningEffort"] == effort)
-                })
-            {
+            if !reasoning_efforts(&model).any(|id| effort.as_str() == Some(id)) {
                 return Err(protocol_error(
                     "the selected Codex model does not support this reasoning effort",
                 ));
@@ -1198,8 +1209,24 @@ mod tests {
     }
 
     #[test]
-    fn account_service_tiers_preserve_codex_request_ids() {
+    fn account_catalog_preserves_codex_effort_and_speed_ids() {
         use nexa_core::model_catalog::ServiceTier;
+        let astra = json!({
+            "model":"gpt-6.3-astra",
+            "supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"persistent"}],
+            "serviceTiers":[{"id":"priority","name":"Fast"}],
+            "additionalSpeedTiers":["fast"]
+        });
+        let provider = nexa_core::provider_registry::provider_type_for_parts("openai_codex", None);
+        let selected =
+            nexa_core::llm::ReasoningEffort::from_provider_wire(provider, None, "persistent");
+        let effort = serde_json::to_value(selected.unwrap()).unwrap();
+        assert_eq!(effort, "persistent");
+        assert!(reasoning_efforts(&astra).any(|id| effort.as_str() == Some(id)));
+        assert_eq!(
+            service_tiers(&astra).collect::<Vec<_>>(),
+            vec![(ServiceTier::Fast, "priority")]
+        );
         assert_eq!(
             service_tiers(
                 &json!({"serviceTiers":[{"id":"default"},{"id":"priority"},{"id":"ultrafast"}]})

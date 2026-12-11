@@ -17,7 +17,7 @@ use github_copilot_sdk::rpc::AccountGetQuotaRequest;
 use github_copilot_sdk::{install_bundled_cli, Client};
 
 use super::AppState;
-use crate::agent_runtime::codex::ModelCatalogPages;
+use crate::agent_runtime::codex::{ModelCatalogPages, SUBSCRIPTION_SERVER_ARGS};
 
 const CODEX_BINARY_OVERRIDE: &str = "NEXA_CODEX_BIN";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -596,7 +596,7 @@ impl CodexAppServerClient {
         let binary = resolve_codex_binary()?;
         let mut command = Command::new(&binary.program);
         command
-            .args(["app-server", "--stdio"])
+            .args(SUBSCRIPTION_SERVER_ARGS)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -1262,17 +1262,8 @@ pub(crate) async fn native_subscription_models(
                             .and_then(Value::as_str)
                             .unwrap_or(id)
                             .to_string(),
-                        reasoning_efforts: item
-                            .get("supportedReasoningEfforts")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|effort| {
-                                effort
-                                    .get("reasoningEffort")
-                                    .and_then(Value::as_str)
-                                    .map(ToOwned::to_owned)
-                            })
+                        reasoning_efforts: crate::agent_runtime::codex::reasoning_efforts(item)
+                            .map(ToOwned::to_owned)
                             .collect(),
                     });
                 }
