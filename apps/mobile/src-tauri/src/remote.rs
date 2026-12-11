@@ -424,8 +424,9 @@ async fn reachable(http: &reqwest::Client, saved: &Value) -> Result<String, Stri
     })
 }
 
-pub fn agent_catalog_request(method: &str, params: Option<&Value>) -> bool {
-    method == "models.list" && params.is_some_and(|p| p["externalAgent"] == true)
+pub fn route_scoped_request(method: &str, params: Option<&Value>) -> bool {
+    matches!(method, "live.summarize" | "live.stop")
+        || (method == "models.list" && params.is_some_and(|p| p["externalAgent"] == true))
 }
 
 pub async fn rpc(
@@ -439,7 +440,7 @@ pub async fn rpc(
     let saved = host(app, id).await?;
     let http = client().await?;
     let endpoint = reachable(&http, &saved).await?;
-    let agent_catalog = agent_catalog_request(&method, params.as_ref());
+    let route_scoped = route_scoped_request(&method, params.as_ref());
     let outgoing = request(&http, reqwest::Method::POST, &endpoint, "/api/rpc")
         .bearer_auth(
             saved["token"]
@@ -447,9 +448,9 @@ pub async fn rpc(
                 .ok_or("Pairing token unavailable.")?,
         )
         .json(&json!({"method":method,"params":params}));
-    let outgoing = if agent_catalog {
-        // The caller cancels when its event channel disconnects. Native ACP
-        // controls the individual installation and handshake deadlines.
+    let outgoing = if route_scoped {
+        // Route changes cancel the request. The host bounds each meeting
+        // report batch or ACP handshake separately, not the combined run.
         outgoing
     } else {
         outgoing.timeout(Duration::from_secs(match method.as_str() {
@@ -501,7 +502,7 @@ impl RemoteHosts {
             .get(host)
             .filter(|entry| Some(entry.owner.as_str()) == owner)
             .map(|entry| entry.route_changes.subscribe())
-            .ok_or_else(|| "The remote route changed. Reopen the model picker.".to_string())
+            .ok_or_else(|| "The remote route changed. Reconnect and try again.".to_string())
     }
 
     pub async fn close(&self, id: &str, connection_id: Option<&str>) {
@@ -779,6 +780,19 @@ impl RemoteHosts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_long_host_jobs_share_the_paired_route_lifetime() {
+        for method in ["live.summarize", "live.stop"] {
+            assert!(route_scoped_request(method, None));
+        }
+        let params = json!({"externalAgent": true});
+        assert!(route_scoped_request("models.list", Some(&params)));
+        assert!(!route_scoped_request("models.list", None));
+        assert!(!route_scoped_request("live.start", Some(&params)));
+        assert!(!route_scoped_request("device.control.result", None));
+    }
+
     #[tokio::test]
     async fn healthy_saved_route_avoids_backup_probes_and_stalled_routes_yield() {
         let seen = std::cell::Cell::new(0);

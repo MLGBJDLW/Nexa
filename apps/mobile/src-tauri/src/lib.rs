@@ -1285,13 +1285,13 @@ async fn mobile_remote(
                 .filter(|_| deleting)
                 .and_then(|args| args["conversationId"].as_str())
                 .map(str::to_owned);
-            let result = if remote::agent_catalog_request(&method, params.as_ref()) {
+            let result = if remote::route_scoped_request(&method, params.as_ref()) {
                 let mut route = state
                     .watch_route(&host_id, connection_id.as_deref())
                     .await?;
                 tokio::select! {
                     result = remote::rpc(&app, &host_id, method, params) => result?,
-                    _ = route.changed() => return Err("The remote route changed. Reopen the model picker.".into()),
+                    _ = route.changed() => return Err("The remote route changed. Reconnect and try again.".into()),
                 }
             } else {
                 remote::rpc(&app, &host_id, method, params).await?
