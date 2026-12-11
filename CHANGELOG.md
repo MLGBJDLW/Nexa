@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.22.15](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.14...nexa-monorepo-v0.22.15) (2026-12-11)
+
+### Highlights
+
+- Live translation now waits for the last finalized utterance when a meeting ends. If a translation stalls, the original transcript stays available for another attempt.
+- Desktop and Android share the streaming speech engine for timed captions, speaker labels and reconnect handling. Desktop and paired meetings keep their existing capture controls.
+- Standalone Android meetings can use the phone's own speech and analysis connections. See the [meeting guide](https://github.com/MLGBJDLW/Nexa/blob/master/docs/guides/LIVE.md#standalone-android-meetings) for setup and recording options.
+
+### Features
+
+* **mobile:** run standalone meetings through screen lock and network interruptions ([#664](https://github.com/MLGBJDLW/Nexa/issues/664)) ([9228406](https://github.com/MLGBJDLW/Nexa/commit/922840669344455fb55f3dd2f0372bcd37f537b7))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 922840669344455fb55f3dd2f0372bcd37f537b7 -->
+
+### What's Changed
+* feat(mobile): run standalone meetings through screen lock and network interruptions by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/664
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.14...nexa-monorepo-v0.22.15
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.14](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.13...nexa-monorepo-v0.22.14) (2026-12-11)
 
 ### Highlights
