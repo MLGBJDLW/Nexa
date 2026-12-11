@@ -704,6 +704,16 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
         protocol::audio(google.protocol, &[0, 0])["realtimeInput"]["audio"]["mimeType"],
         "audio/pcm;rate=16000"
     );
+    let prompt = |meeting| {
+        let response = protocol::respond(google.protocol, meeting).unwrap();
+        assert_eq!(response["clientContent"]["turnComplete"], true);
+        response["clientContent"]["turns"][0]["parts"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(prompt(false).contains("summarize"));
+    assert!(prompt(true).contains("meeting task") && !prompt(true).contains("summarize"));
     assert!(validate_pcm(&[0]).is_err());
     assert!(validate_pcm(&vec![0; MAX_AUDIO_BYTES + 2]).is_err());
     let qwen = NativeLiveConfig {
@@ -2632,6 +2642,22 @@ impl LlmProvider for SlowObserver {
             requests.push(request.clone());
             requests.len()
         };
+        if request.model == "long-translation" {
+            let deltas = long_translation();
+            let last = deltas.len() - 1;
+            return Ok(futures::stream::iter(deltas.into_iter().enumerate().map(
+                move |(index, delta)| ProviderStreamEvent::Chunk {
+                    chunk: Box::new(StreamChunk {
+                        delta,
+                        tool_call_delta: None,
+                        finish_reason: (index == last).then_some(FinishReason::Stop),
+                        usage: None,
+                        thinking_delta: None,
+                    }),
+                },
+            ))
+            .boxed());
+        }
         let release = self.release.clone();
         Ok(futures::stream::once(async move {
             if count == 1 {
@@ -2649,6 +2675,73 @@ impl LlmProvider for SlowObserver {
         })
         .boxed())
     }
+}
+
+fn long_translation() -> [String; 4] {
+    // The first delta ends exactly on the limit. One mixed-language delta
+    // then crosses two more rows, including a split just after an emoji.
+    [
+        "a".repeat(MAX_ENTRY_CHARS),
+        "译🌐b".repeat(MAX_ENTRY_CHARS - 1),
+        " final words".into(),
+        String::new(),
+    ]
+}
+
+#[tokio::test]
+async fn long_incremental_translation_preserves_each_character_in_the_archive() {
+    let db = crate::db::Database::open_memory().unwrap();
+    let executor = crate::db_executor::DatabaseExecutor::new(db, 2).unwrap();
+    let manager = LiveSessionManager::default();
+    let opened = manager
+        .start(
+            "phone",
+            LiveRoute::Incremental {
+                provider: Arc::new(SlowObserver {
+                    requests: Default::default(),
+                    release: Default::default(),
+                }),
+                request: CompletionRequest {
+                    model: "long-translation".into(),
+                    ..Default::default()
+                },
+            },
+            LiveOptions {
+                meeting: Some(
+                    serde_json::from_value(json!({"skill":"translate","language":"en"})).unwrap(),
+                ),
+                archive_db: Some(executor.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    manager
+        .transcript("phone", &opened.id, "speech", "Translate", false, true)
+        .unwrap();
+    until(|| {
+        manager
+            .snapshot("phone", &opened.id)
+            .unwrap()
+            .entries
+            .last()
+            .is_some_and(|entry| {
+                entry.role == "assistant" && entry.complete && entry.text.ends_with(" final words")
+            })
+    })
+    .await;
+    let record = manager
+        .stop_and_archive(&executor, "phone", &opened.id)
+        .await
+        .unwrap();
+    let rows = &record.entries[1..];
+    assert_eq!(rows.len(), 5);
+    assert!(rows
+        .iter()
+        .all(|e| e.complete && e.role == "assistant" && e.text.chars().count() <= MAX_ENTRY_CHARS));
+    assert_eq!(
+        rows.iter().map(|e| e.text.as_str()).collect::<String>(),
+        long_translation().concat()
+    );
 }
 
 #[tokio::test]

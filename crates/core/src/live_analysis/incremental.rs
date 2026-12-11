@@ -115,7 +115,7 @@ pub(super) async fn run(
             match observe(session, provider.as_ref(), &request).await {
                 Ok(output) => {
                     processed.extend(batch);
-                    last_observation = output.chars().take(2_000).collect();
+                    last_observation = output;
                     backoff = 2;
                     let seconds = match settings.skill {
                         Skill::Translate => 1,
@@ -164,7 +164,7 @@ pub(super) async fn run(
             user,
         ];
         let output = observe(session, provider.as_ref(), &request).await?;
-        last_observation = output.chars().take(2_000).collect();
+        last_observation = output;
         session.phase(LivePhase::Listening, None);
     }
 }
@@ -204,14 +204,19 @@ async fn observe(
     provider: &dyn LlmProvider,
     request: &CompletionRequest,
 ) -> Result<String, String> {
-    let id = format!("observation:{}", uuid::Uuid::new_v4());
+    let turn = uuid::Uuid::new_v4();
+    let mut id = format!("observation:{turn}");
     let started = Instant::now();
     session.phase(LivePhase::Analyzing, None);
     let mut stream = tokio::time::timeout(Duration::from_secs(20), provider.stream_events(request))
         .await
         .map_err(|_| "Live observation could not connect to the model")?
         .map_err(|error| error.to_string())?;
-    let mut output = String::new();
+    // Keep only the context for the next request. The session owns the text
+    // and journals each row, even when one model delta spans several rows.
+    let mut context = String::new();
+    let mut written = 0usize;
+    let mut has_text = false;
     let mut completed = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
@@ -223,10 +228,23 @@ async fn observe(
         };
         match event {
             ProviderStreamEvent::Chunk { chunk } => {
-                if !chunk.delta.is_empty() {
-                    let remaining = super::MAX_ENTRY_CHARS.saturating_sub(output.chars().count());
-                    output.extend(chunk.delta.chars().take(remaining));
-                    session.entry(&id, "assistant", &output, false, false);
+                let mut delta = chunk.delta.as_str();
+                has_text |= !delta.trim().is_empty();
+                while !delta.is_empty() {
+                    let used = written % super::MAX_ENTRY_CHARS;
+                    if written > 0 && used == 0 {
+                        session.entry(&id, "assistant", "", true, true);
+                        id = format!("observation:{turn}:{written}");
+                    }
+                    let end = delta
+                        .char_indices()
+                        .nth(super::MAX_ENTRY_CHARS - used)
+                        .map_or(delta.len(), |(byte, _)| byte);
+                    let (part, rest) = delta.split_at(end);
+                    context.extend(part.chars().take(2_000usize.saturating_sub(written)));
+                    session.entry(&id, "assistant", part, true, false);
+                    written += part.chars().count();
+                    delta = rest;
                 }
                 if let Some(reason) = chunk.finish_reason {
                     completed = reason == crate::llm::FinishReason::Stop;
@@ -243,10 +261,10 @@ async fn observe(
             ProviderStreamEvent::ReplayState { .. } => {}
         }
     }
-    session.entry(&id, "assistant", &output, false, completed);
+    session.entry(&id, "assistant", "", true, completed);
     session.response_time(started);
-    if (!completed || output.trim().is_empty()) && session.snapshot().meeting.is_some() {
+    if (!completed || !has_text) && session.snapshot().meeting.is_some() {
         return Err("Incomplete meeting analysis".into());
     }
-    Ok(output)
+    Ok(context)
 }
