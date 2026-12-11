@@ -2,6 +2,13 @@
 
 ## [0.22.14](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.13...nexa-monorepo-v0.22.14) (2026-12-11)
 
+### Highlights
+
+- Open **Live** and choose **Meeting assistant** to follow decisions, translate speech, track action items or collect open questions. Choose an output language and generate a report from the corrected record after the meeting.
+- Search and bookmark the transcript, correct a line, rename speakers or merge labels with an undo option. Tencent Cloud ASR V2 and Deepgram Nova-3 offer experimental speaker labels. Dedicated OpenAI and Gemini translation sessions show bilingual captions.
+- Record locally without a provider, or opt in to an encrypted microphone recording alongside live analysis. Mute to preview a speaker and select a marked caption gap to hear what was recorded on this device.
+- Long meetings retain earlier transcript revisions as new speech arrives. Reports use the full archive in batches. Stopping capture gives the recognizer time to return the last words.
+- Added Qwen Audio Understanding and the Beijing route for Ling 3.2 Air. Refreshed OpenRouter and Gemini model availability. Existing saved model IDs are preserved.
 
 ### Features
 
