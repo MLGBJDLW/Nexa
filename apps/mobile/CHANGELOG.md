@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.13](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.12...nexa-mobile-v0.6.13) (2026-12-11)
+
+
+### Features
+
+* **mobile:** run standalone meetings through screen lock and network interruptions ([#664](https://github.com/MLGBJDLW/Nexa/issues/664)) ([9228406](https://github.com/MLGBJDLW/Nexa/commit/922840669344455fb55f3dd2f0372bcd37f537b7))
+
 ## [0.6.12](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.11...nexa-mobile-v0.6.12) (2026-12-11)
 
 ### Highlights
