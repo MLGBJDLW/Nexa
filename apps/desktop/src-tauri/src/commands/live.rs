@@ -955,6 +955,30 @@ pub fn truncate_live_playback_cmd(
 pub async fn stop_live_cmd(app: AppHandle, session_id: String) -> Result<LiveSnapshot, String> {
     stop(&app, "desktop", &session_id).await
 }
+pub(crate) async fn edit_meeting(
+    app: &AppHandle,
+    owner: String,
+    id: String,
+    meeting: MeetingSettings,
+) -> Result<MeetingSettings, String> {
+    let manager = app.state::<LiveState>().manager.clone();
+    app.state::<AppState>()
+        .db_executor
+        .write(move |db| manager.edit_meeting(db, &owner, &id, meeting))
+        .await
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn edit_live_meeting_cmd(
+    app: AppHandle,
+    session_id: String,
+    meeting: MeetingSettings,
+) -> Result<MeetingSettings, String> {
+    edit_meeting(&app, "desktop".into(), session_id, meeting).await
+}
+
 #[tauri::command]
 pub async fn summarize_live_cmd(
     app: AppHandle,

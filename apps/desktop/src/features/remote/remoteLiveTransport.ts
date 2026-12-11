@@ -30,6 +30,8 @@ export function remoteLiveTransport(client: Pick<RemoteClient, 'models' | 'paire
     truncatePlayback: (sessionId, position) => client.rpc('live.truncatePlayback', { sessionId, ...position }),
     resolveDelegation: (sessionId, id, result) => client.rpc('live.resolveDelegation', { sessionId, id, result }),
     stop: (sessionId) => client.rpc('live.stop', { sessionId }),
+    editMeeting: client.paired.manifest.capabilities?.includes('live-meeting-v1')
+      ? (sessionId, meeting) => client.rpc('live.editMeeting', { sessionId, meeting }) : undefined,
     summarize: (sessionId, connectionId, modelSelection) =>
       client.rpc('live.summarize', { sessionId, connectionId, modelSelection }),
     list: () => client.rpc('live.list'),

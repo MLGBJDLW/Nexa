@@ -603,6 +603,7 @@ pub(crate) fn desktop_pairing_capabilities() -> Vec<String> {
         "chat-duplex-v1".into(),
         "chat-duplex-default-v1".into(),
         "live-record-management-v1".into(),
+        "live-meeting-v1".into(),
     ]
 }
 
@@ -899,6 +900,10 @@ impl RemoteHost for DesktopHost {
                 let audio = B64.decode(data).map_err(|_| "Invalid audio encoding")?;
                 live::audio(app, owner, &session_id, audio).await?;
                 Ok(Value::Null)
+            }
+            LiveEditMeeting { session_id, meeting } => {
+                let meeting = serde_json::from_value(meeting).map_err(|e| e.to_string())?;
+                value(live::edit_meeting(app, owner.to_owned(), session_id, meeting).await?)
             }
             LiveStop { session_id } => value(live::stop(app, owner, &session_id).await?),
             LiveResolveDelegation { session_id, id, result } => value(app.state::<LiveState>().manager.resolve_delegation(owner, &session_id, id, result)?),

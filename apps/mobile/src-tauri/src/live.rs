@@ -285,6 +285,17 @@ pub(crate) async fn mobile_live(
             .delete_live_record(OWNER, text("sessionId")?)
             .map(|()| Value::Null)
             .map_err(message),
+        "editMeeting" => {
+            let id = text("sessionId")?.to_owned();
+            let meeting = serde_json::from_value(input["meeting"].clone()).map_err(message)?;
+            let manager = manager.inner().clone();
+            state
+                .db_executor
+                .write(move |db| manager.edit_meeting(db, OWNER, &id, meeting))
+                .await
+                .map(|r| json!(r.value))
+                .map_err(message)
+        }
         "summarize" => {
             let mut record = manager
                 .record_for_summary(&state.db, OWNER, text("sessionId")?)

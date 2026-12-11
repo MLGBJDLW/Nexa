@@ -2,9 +2,18 @@ import type { ModelChoicesLoader, TurnModelSelection } from '../models/modelChoi
 import type { DuplexSelection } from './duplexPreference';
 export type LiveProtocol = 'openAiRealtime' | 'geminiLive' | 'qwenRealtime' | 'qwenAudioLive';
 export type LivePhase = 'connecting' | 'listening' | 'analyzing' | 'stopping' | 'stopped' | 'error';
-export interface LiveEntry { id: string; role: string; text: string; atMs: number; complete: boolean }
+import type { Locale } from '../../i18n';
+export type MeetingSkill = 'minutes' | 'translate' | 'actions' | 'questions';
+export interface MeetingNotes {
+  revision: number;
+  people: Record<string, string>;
+  edits: Record<string, {speaker?: string; text?: string; marked?: boolean}>;
+}
+export interface MeetingSettings { skill: MeetingSkill; language: Locale; notes: MeetingNotes }
+export interface LiveEntry { speakerId?: string; id: string; role: string; text: string; atMs: number; complete: boolean }
 export interface LiveMetrics { framesReceived: number; framesSubmitted: number; framesReplaced: number; audioMs: number; lastResponseMs: number | null; omittedEntries: number }
 export interface LiveSnapshot {
+  meeting?: MeetingSettings;
   pendingDelegations?: LiveDelegation[];
   voiceConversation?: boolean;
   id: string; mode: LiveProtocol | 'incremental'; model: string; phase: LivePhase;
@@ -25,6 +34,7 @@ export interface LiveConnection {
   vision: 'supported' | 'unsupported' | 'unknown';
 }
 export interface StartLiveRequest {
+  meeting?: Pick<MeetingSettings, 'skill' | 'language'>;
   voice?: string;
   chatTools?: boolean;
   agentMode?: { executionMode: 'normal' | 'plan'; powerMode?: 'standard' | 'nexus'; collaborationMode?: 'direct' | 'mixtureOfAgents' };
@@ -65,6 +75,7 @@ export interface LiveTransport {
   truncatePlayback?(sessionId: string, position: PlaybackPosition): Promise<void>;
   resolveDelegation?(sessionId: string, id: string, result: string): Promise<void>;
   stop(sessionId: string): Promise<LiveSnapshot>;
+  editMeeting?(sessionId: string, meeting: MeetingSettings): Promise<MeetingSettings>;
   summarize(sessionId: string, connectionId: string, modelSelection?: TurnModelSelection | null): Promise<LiveRecord>;
   list(): Promise<LiveRecordRef[]>;
   olderRecords?(before: [startedAt: string, id: string]): Promise<LiveRecordRef[]>;

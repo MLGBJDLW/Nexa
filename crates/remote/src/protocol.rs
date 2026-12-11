@@ -242,6 +242,8 @@ pub enum RemoteCommand {
         id: String,
         result: String,
     },
+    #[serde(rename = "live.editMeeting")]
+    LiveEditMeeting { session_id: String, meeting: Value },
     #[serde(rename = "live.stop")]
     LiveStop { session_id: String },
     #[serde(rename = "live.summarize")]

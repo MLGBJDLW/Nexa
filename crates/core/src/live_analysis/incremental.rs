@@ -1,4 +1,7 @@
-use super::{Frame, Input, LiveOptions, LivePhase, Session};
+use super::{
+    meeting::{self, Skill},
+    Frame, Input, LiveOptions, LivePhase, LiveSnapshot, Session,
+};
 use crate::llm::{CompletionRequest, ContentPart, LlmProvider, Message, ProviderStreamEvent, Role};
 use futures::StreamExt;
 use std::{
@@ -18,11 +21,20 @@ pub(super) async fn run(
     // Live observation never inherits the agent's tool surface or side effects.
     request.tools = None;
     request.messages.clear();
-    let mut ticker = tokio::time::interval(options.interval);
+    let mut ticker = tokio::time::interval(if options.meeting.is_some() {
+        Duration::from_secs(1)
+    } else {
+        options.interval
+    });
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut frame_sequence = 0;
     let mut transcript_revision = 0;
     let mut last_observation = String::new();
+    let mut processed = std::collections::HashMap::new();
+    let mut previous_skill = None;
+    let mut retry_at = Instant::now();
+    let mut backoff = 2;
+    let mut pending = false;
     session.phase(LivePhase::Listening, None);
     loop {
         ticker.tick().await;
@@ -34,11 +46,77 @@ pub(super) async fn run(
             .as_ref()
             .is_some_and(|frame| frame.sequence > frame_sequence);
         let current_revision = session.transcript_revision.load(Ordering::Acquire);
-        if !frame_changed && current_revision == transcript_revision {
+        if Instant::now() < retry_at
+            || (!pending && !frame_changed && current_revision == transcript_revision)
+        {
+            continue;
+        }
+        let snapshot = session.snapshot();
+        if let Some(settings) = &snapshot.meeting {
+            if previous_skill != Some(settings.skill) {
+                last_observation.clear();
+                previous_skill = Some(settings.skill);
+            }
+            // Do not grow the comparison set beyond the rolling transcript.
+            processed.retain(|id, _| snapshot.entries.iter().any(|entry| &entry.id == id));
+            let (batch, more) = stable_delta(&snapshot, &processed);
+            pending = more;
+            transcript_revision = current_revision;
+            if batch.is_empty() && !frame_changed {
+                continue;
+            }
+            let speech = batch
+                .iter()
+                .map(|(_, text)| text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut user = Message::text(
+                Role::User,
+                format!(
+                    "Previous notes for reference only:\n{}\nNew or corrected evidence:\n{}",
+                    if settings.skill == Skill::Translate {
+                        ""
+                    } else {
+                        &last_observation
+                    },
+                    speech
+                ),
+            );
+            if let Some(frame) = frame.filter(|_| frame_changed) {
+                user.parts.push(ContentPart::Image {
+                    media_type: frame.mime_type.clone(),
+                    data: frame.data.clone(),
+                });
+                session.frame_sent(&frame, &mut frame_sequence);
+            }
+            request.messages = vec![
+                Message::text(Role::System, settings.instructions(&options.purpose)),
+                user,
+            ];
+            match observe(session, provider.as_ref(), &request).await {
+                Ok(output) => {
+                    processed.extend(batch);
+                    last_observation = output.chars().take(2_000).collect();
+                    backoff = 2;
+                    let seconds = match settings.skill {
+                        Skill::Translate => 1,
+                        Skill::Minutes => 30,
+                        Skill::Actions | Skill::Questions => 10,
+                    };
+                    retry_at = Instant::now() + Duration::from_secs(if more { 1 } else { seconds });
+                }
+                Err(_) => {
+                    // A failed analysis must never terminate a healthy microphone or ASR socket.
+                    session.entry("meeting-analysis-error", "notice", "Meeting analysis interrupted. Captions are still active. Retrying with backoff.", false, true);
+                    pending = true;
+                    retry_at = Instant::now() + Duration::from_secs(backoff);
+                    backoff = (backoff * 2).min(60);
+                }
+            }
+            session.phase(LivePhase::Listening, None);
             continue;
         }
         transcript_revision = current_revision;
-        let snapshot = session.snapshot();
         let mut recent_speech = snapshot
             .entries
             .iter()
@@ -66,50 +144,90 @@ pub(super) async fn run(
             ),
             user,
         ];
-        let id = format!("observation:{}", uuid::Uuid::new_v4());
-        let started = Instant::now();
-        session.phase(LivePhase::Analyzing, None);
-        let mut stream =
-            tokio::time::timeout(Duration::from_secs(20), provider.stream_events(&request))
-                .await
-                .map_err(|_| "Live observation could not connect to the model")?
-                .map_err(|error| error.to_string())?;
-        let mut output = String::new();
-        let mut completed = false;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-        loop {
-            let event = tokio::time::timeout_at(deadline, stream.next())
-                .await
-                .map_err(|_| "Live observation stopped receiving model output")?;
-            let Some(event) = event else {
-                break;
-            };
-            match event {
-                ProviderStreamEvent::Chunk { chunk } => {
-                    if !chunk.delta.is_empty() {
-                        let remaining =
-                            super::MAX_ENTRY_CHARS.saturating_sub(output.chars().count());
-                        output.extend(chunk.delta.chars().take(remaining));
-                        session.entry(&id, "assistant", &output, false, false);
-                    }
-                    if let Some(reason) = chunk.finish_reason {
-                        completed = reason == crate::llm::FinishReason::Stop;
-                    }
-                }
-                ProviderStreamEvent::RecoverableError { message, .. }
-                | ProviderStreamEvent::Cancelled { message } => return Err(message),
-                ProviderStreamEvent::TerminalError { failure } => {
-                    return Err(format!("Live observation failed: {failure:?}"))
-                }
-                ProviderStreamEvent::HostedTool { .. } => {
-                    return Err("Live observation cannot execute tools".into())
-                }
-                ProviderStreamEvent::ReplayState { .. } => {}
-            }
-        }
-        session.entry(&id, "assistant", &output, false, completed);
+        let output = observe(session, provider.as_ref(), &request).await?;
         last_observation = output.chars().take(2_000).collect();
-        session.response_time(started);
         session.phase(LivePhase::Listening, None);
     }
+}
+
+type Batch = Vec<(String, String)>;
+fn stable_delta(
+    snapshot: &LiveSnapshot,
+    processed: &std::collections::HashMap<String, String>,
+) -> (Batch, bool) {
+    let mut batch = Vec::new();
+    let mut size = 0;
+    for entry in snapshot
+        .entries
+        .iter()
+        .filter(|e| e.role == "user" && e.complete && !e.text.trim().is_empty())
+    {
+        let text = format!(
+            "[{:02}:{:02}] {}",
+            entry.at_ms / 60_000,
+            entry.at_ms / 1_000 % 60,
+            meeting::evidence_text(snapshot, entry)
+        );
+        if processed.get(&entry.id) == Some(&text) {
+            continue;
+        }
+        size += text.len();
+        if size > 24_000 && !batch.is_empty() {
+            return (batch, true);
+        }
+        batch.push((entry.id.clone(), text));
+    }
+    (batch, false)
+}
+
+async fn observe(
+    session: &Session,
+    provider: &dyn LlmProvider,
+    request: &CompletionRequest,
+) -> Result<String, String> {
+    let id = format!("observation:{}", uuid::Uuid::new_v4());
+    let started = Instant::now();
+    session.phase(LivePhase::Analyzing, None);
+    let mut stream = tokio::time::timeout(Duration::from_secs(20), provider.stream_events(request))
+        .await
+        .map_err(|_| "Live observation could not connect to the model")?
+        .map_err(|error| error.to_string())?;
+    let mut output = String::new();
+    let mut completed = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let event = tokio::time::timeout_at(deadline, stream.next())
+            .await
+            .map_err(|_| "Live observation stopped receiving model output")?;
+        let Some(event) = event else {
+            break;
+        };
+        match event {
+            ProviderStreamEvent::Chunk { chunk } => {
+                if !chunk.delta.is_empty() {
+                    let remaining = super::MAX_ENTRY_CHARS.saturating_sub(output.chars().count());
+                    output.extend(chunk.delta.chars().take(remaining));
+                    session.entry(&id, "assistant", &output, false, false);
+                }
+                if let Some(reason) = chunk.finish_reason {
+                    completed = reason == crate::llm::FinishReason::Stop;
+                }
+            }
+            ProviderStreamEvent::RecoverableError { message, .. }
+            | ProviderStreamEvent::Cancelled { message } => return Err(message),
+            ProviderStreamEvent::TerminalError { failure } => {
+                return Err(format!("Live observation failed: {failure:?}"))
+            }
+            ProviderStreamEvent::HostedTool { .. } => {
+                return Err("Live observation cannot execute tools".into())
+            }
+            ProviderStreamEvent::ReplayState { .. } => {}
+        }
+    }
+    session.entry(&id, "assistant", &output, false, completed);
+    session.response_time(started);
+    if (!completed || output.trim().is_empty()) && session.snapshot().meeting.is_some() {
+        return Err("Incomplete meeting analysis".into());
+    }
+    Ok(output)
 }

@@ -45,6 +45,7 @@ export function localLiveTransport(client: LocalClient): LiveTransport {
     olderRecords: before => live('list', { before }),
     load: sessionId => live('load', {sessionId}),
     deleteRecord: sessionId => live('delete', {sessionId}),
+    editMeeting: (sessionId, meeting) => live('editMeeting', {sessionId, meeting}),
     summarize: (sessionId, connectionId, modelSelection) => live('summarize', {sessionId, connectionId, modelSelection}),
     subscribe: listener => listen<LiveEvent>('mobile:live', event => listener(event.payload)),
   };
