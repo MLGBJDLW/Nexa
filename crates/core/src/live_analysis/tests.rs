@@ -2144,10 +2144,32 @@ async fn meeting_archive_survives_window_eviction_revisions_and_summary_races() 
         .stop_and_archive(&executor, "another-phone", &opened.id)
         .await
         .is_err());
+    // Fail the first terminal transaction, after earlier checkpoints succeeded.
+    // Retrying must preserve both the prefix and all final revisions.
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    {
+        use rusqlite::functions::FunctionFlags;
+        let attempts = attempts.clone();
+        let conn = db.conn();
+        conn.create_scalar_function(
+            "first_terminal_attempt",
+            0,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS,
+            move |_| Ok(attempts.fetch_add(1, Ordering::SeqCst) == 0),
+        )
+        .unwrap();
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER fail_once BEFORE INSERT ON live_records
+            WHEN NEW.started_at <> '' AND first_terminal_attempt()
+            BEGIN SELECT RAISE(ABORT, 'simulated transient write failure'); END;",
+        )
+        .unwrap();
+    }
     let stopped = manager
         .stop_and_archive(&executor, "phone", &opened.id)
         .await
         .unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
     assert_eq!(stopped.entries.len(), 2400);
     assert_eq!(stopped.metrics.omitted_entries, 0);
     assert!(stopped

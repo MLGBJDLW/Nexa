@@ -45,7 +45,7 @@ impl Journal {
     pub(super) async fn finish(&self) -> Result<(), String> {
         let mut done = self.done.subscribe();
         let completed =
-            tokio::time::timeout(Duration::from_secs(15), done.wait_for(Option::is_some))
+            tokio::time::timeout(Duration::from_secs(20), done.wait_for(Option::is_some))
                 .await
                 .map_err(|_| "Timed out saving the Live transcript. Check history before closing.")?
                 .map_err(|_| "Live archive writer stopped")?
@@ -84,16 +84,33 @@ pub(super) async fn run(session: Arc<Session>, db: DatabaseExecutor) {
         }
         snapshot.metrics.omitted_entries += snapshot.entries.len() as u64;
         snapshot.entries.clear();
-        let owner = session.owner.clone();
+        let snapshot = Arc::new(snapshot);
         let batch = Arc::new(batch);
-        let writes = batch.clone();
-        let result = db
-            .write_control(move |db| db.save_live_batch(&owner, &snapshot, &writes))
-            .await;
+        // A terminal batch has no later checkpoint to retry it. Keep the
+        // original header and rows together and release the SQLite lane
+        // between attempts. Tombstones always win over a delayed write.
+        let save = || {
+            let owner = session.owner.clone();
+            let header = snapshot.clone();
+            let writes = batch.clone();
+            db.write_control(move |db| db.save_live_batch(&owner, &header, &writes))
+        };
+        let mut result = save().await;
         if terminal {
+            for delay in [250, 750] {
+                if matches!(result, Ok(_) | Err(crate::error::CoreError::NotFound(_))) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                result = save().await;
+            }
             journal
                 .done
-                .send_replace(Some(result.map(|_| ()).map_err(|e| e.to_string())));
+                .send_replace(Some(result.map(|_| ()).map_err(|e| {
+                    format!(
+                        "The final transcript could not be saved. History may be incomplete. {e}"
+                    )
+                })));
             break;
         }
         if let Err(error) = result {
