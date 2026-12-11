@@ -7,6 +7,7 @@ export interface RecoveryPlan {
   destination?: string;
 }
 export interface NativeRecordings {
+  preview(sessionId: string, atMs: number, signal: AbortSignal): Promise<void>;
   recover(sessionId: string, meeting: Pick<import('./liveTransport').MeetingSettings,'skill'|'language'>, plan?: RecoveryPlan): Promise<RecoveryPlan>;
   list(): Promise<MeetingRecording[]>;
   delete(sessionId: string): Promise<void>;

@@ -30,6 +30,15 @@ export function localLiveTransport(client: LocalClient): LiveTransport {
       stop: sessionId => meeting('stop', {sessionId}),
       recordings: {
         list: () => meeting('list'),
+        async preview(sessionId, atMs, signal) {
+          const input = {sessionId, token:crypto.randomUUID()};
+          await meeting('previewBegin', input);
+          const stop = () => { void meeting('previewStop', input).catch(() => {}); };
+          if (signal.aborted) { stop(); return; }
+          signal.addEventListener('abort', stop, {once:true});
+          try { await meeting('previewPlay', {...input, atMs:Math.max(0, Math.floor(atMs))}); }
+          finally { signal.removeEventListener('abort', stop); }
+        },
         recover: (sessionId, settings, plan) => meeting('recover', {
           sessionId, meeting:settings, cursor:plan?.cursor, route:plan?.route,
         }),

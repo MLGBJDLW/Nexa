@@ -490,6 +490,26 @@ pub(crate) async fn mobile_meeting(
         return Ok(json!(meeting_asr::configured(&app).await?));
     }
     let id = input["sessionId"].as_str().unwrap_or_default().to_string();
+    if matches!(
+        action.as_str(),
+        "previewBegin" | "previewStop" | "previewPlay"
+    ) {
+        let token = input["token"].as_str().ok_or("Missing preview token")?;
+        let mut args = json!({"id":id, "action":action, "token":token});
+        if action == "previewPlay" {
+            let at = input["atMs"].as_u64().ok_or("Missing timestamp")?;
+            let path = audio_path(&app)?;
+            let key = captures.key(&app).await?;
+            args["audioBase64"] = blocking(move || {
+                let (clip, rate) = Store::open(&path)?.preview(&id, at, &key)?;
+                let wav = nexa_core::speech_to_text::phone_segment_wav(&clip, rate)
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::String(B64.encode(wav)))
+            })
+            .await?;
+        }
+        return platform::call(&app, "meetingCapture", args).await;
+    }
     if action == "recover" {
         return crate::meeting_recovery::recover(&app, &captures, id, input).await;
     }

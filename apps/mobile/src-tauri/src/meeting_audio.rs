@@ -109,6 +109,24 @@ impl Store {
             .map_err(err)
     }
 
+    pub fn preview(&self, id: &str, at: u64, key: &[u8; 32]) -> Result<(Vec<u8>, u32)> {
+        let (_, total, _, rate) = self.recovery_position(id)?;
+        let mut sample = self.seek(id, at)?;
+        if sample >= total {
+            sample = total.saturating_sub(u64::from(rate) * 2);
+        }
+        let end = (sample + u64::from(rate) * 5).min(total);
+        let mut clip = Vec::new();
+        while sample < end {
+            let (offset, _, pcm) = self.read(id, sample, key)?;
+            let skip = ((sample - offset) * 2) as usize;
+            let take = (pcm.len() - skip).min(((end - sample) * 2) as usize);
+            clip.extend_from_slice(&pcm[skip..skip + take]);
+            sample += (take / 2) as u64;
+        }
+        Ok((clip, rate))
+    }
+
     pub fn read(&self, id: &str, sample: u64, key: &[u8; 32]) -> Result<(u64, u64, Vec<u8>)> {
         let (offset, at, count, rate, nonce, mut sealed): (u64, u64, u64, u32, [u8; 12], Vec<u8>) =
             self.0
@@ -469,6 +487,9 @@ mod tests {
         assert_eq!(row["captionIntervals"], json!([[0, 32000]]));
         assert_eq!(store.seek(id, 20000).unwrap(), 32000);
         assert_eq!(store.seek(id, 32500).unwrap(), 40000);
+        let (clip, rate) = store.preview(id, 32500, &key).unwrap();
+        assert_eq!(rate, 16000);
+        assert_eq!(clip, vec![2u8; 16000]);
         assert_eq!(store.read(id, 47999, &key).unwrap().2, vec![2u8; 32000]);
         assert!(store.read(id, 48000, &key).is_err());
         assert!(store.read(id, 100, &random().unwrap()).is_err());

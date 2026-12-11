@@ -69,7 +69,10 @@ function RecordingPlayer({ record, seek, preview = false }: { record: MeetingRec
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState<'live.audioDeleteFailed' | 'live.audioReadFailed' | null>(null);
   const player = useRef<AudioContext | null>(null);
+  const clipRequest = useRef<AbortController | null>(null);
   const stop = useCallback(() => {
+    clipRequest.current?.abort();
+    clipRequest.current = null;
     const context = player.current;
     player.current = null;
     if (context) void context.close().catch(() => {});
@@ -78,6 +81,16 @@ function RecordingPlayer({ record, seek, preview = false }: { record: MeetingRec
   const play = useCallback(async (position: number, atMs?: number) => {
     stop();
     setError(null);
+    if (preview && record.native && atMs !== undefined) {
+      // Only native playback can arbitrate against an unmute from Android's
+      // notification while the WebView is suspended.
+      const request = clipRequest.current = new AbortController();
+      setPlaying(true);
+      try { await record.native.preview(record.sessionId, atMs, request.signal); }
+      catch { if (!request.signal.aborted) setError('live.audioReadFailed'); }
+      finally { if (clipRequest.current === request) stop(); }
+      return;
+    }
     let context: AudioContext | null = null;
     try {
       context = player.current = new AudioContext();

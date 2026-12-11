@@ -33,6 +33,12 @@ class MeetingCaptureService : Service() {
         // Use elapsed time for playback positions and awake time for liveness.
         val queue = MeetingPcmQueue(rate, uptimeMillis())
         var foregroundOnly = false
+        val preview = PhoneAudioPlayer()
+        var previewId: String? = null
+        fun cancelPreview() {
+            previewId = null
+            preview.stop()
+        }
         var stopped = false
         var error: String? = null
         fun controlId(action: String?) = if (action == "stop") token else "$token-${queue.epoch}"
@@ -71,7 +77,10 @@ class MeetingCaptureService : Service() {
 
         fun visibility(available: Boolean) {
             visible = available
-            if (!available) running?.checkVisibility()
+            if (!available) {
+                session?.cancelPreview()
+                running?.checkVisibility()
+            }
         }
 
         fun start(activity: Activity, invoke: Invoke) {
@@ -100,7 +109,20 @@ class MeetingCaptureService : Service() {
                     if (args.opt("muted") !is Boolean) return invoke.reject(context.getString(R.string.meeting_interrupted))
                     running?.mute(current, args.getBoolean("muted"))
                 }
-                "stop" -> current.queue.stop()
+                "previewBegin", "previewPlay" -> {
+                    if (!visible || !current.queue.muted || current.queue.stopping || current.stopped)
+                        return invoke.reject(context.getString(R.string.meeting_ended))
+                    val token = args.getString("token")
+                    if (action == "previewBegin") {
+                        current.cancelPreview()
+                        current.previewId = token
+                    } else {
+                        if (current.previewId != token) return invoke.resolve(JSObject())
+                        return current.preview.play(invoke)
+                    }
+                }
+                "previewStop" -> if (current.previewId == args.getString("token")) current.cancelPreview()
+                "stop" -> { current.cancelPreview(); current.queue.stop() }
                 "status", "read" -> Unit
                 else -> return invoke.reject(context.getString(R.string.meeting_ended))
             }
@@ -142,6 +164,9 @@ class MeetingCaptureService : Service() {
 
     private fun mute(current: Session, value: Boolean) {
         if (owner !== current || current.queue.stopping) return
+        // Notification actions and app commands run on the same looper.
+        // Release playback synchronously before AudioRecord can reopen.
+        current.cancelPreview()
         current.queue.mute(value)
         if (value) {
             releaseWakeLock()
@@ -175,7 +200,7 @@ class MeetingCaptureService : Service() {
                 when (intent.action) {
                     "mute" -> mute(current, true)
                     "resume" -> if (!getSystemService(KeyguardManager::class.java).isDeviceLocked) mute(current, false)
-                    "stop" -> current.queue.stop()
+                    "stop" -> { current.cancelPreview(); current.queue.stop() }
                 }
             }
             return START_NOT_STICKY
@@ -295,6 +320,7 @@ class MeetingCaptureService : Service() {
         if (owner !== current) return
         if (failure != null && current.error == null) current.error = getString(failure)
         current.queue.stop()
+        current.cancelPreview()
         current.stopped = true
         current.opening?.reject(current.error ?: getString(R.string.meeting_ended))
         current.opening = null
