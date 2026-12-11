@@ -161,8 +161,7 @@ function RecoverRecording({record, target}: {record:MeetingRecording; target:Rec
   const { t } = useTranslation();
   const [plan, setPlan] = useState<RecoveryPlan>();
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const [setup, setSetup] = useState(false);
+  const [issue, setIssue] = useState<'live.phoneCloudSetup' | 'remote.speechNoMatch' | 'live.phoneRecoverFailed'>();
   const pause = useRef(false);
   const mounted = useRef(false);
   const running = useRef(false);
@@ -176,7 +175,7 @@ function RecoverRecording({record, target}: {record:MeetingRecording; target:Rec
     if (!record.native || running.current) return;
     pause.current = false;
     running.current = true;
-    setBusy(true); setFailed(false); setSetup(false);
+    setBusy(true); setIssue(undefined);
     let next = consent ? plan : undefined;
     try {
       // Only a second, explicit action can send audio. Preserve the reviewed
@@ -191,8 +190,9 @@ function RecoverRecording({record, target}: {record:MeetingRecording; target:Rec
     } catch (reason) {
       if (mounted.current) {
         setPlan(undefined);
-        if (String(reason).includes('speech_configuration')) setSetup(true);
-        else setFailed(true);
+        const message = String(reason);
+        setIssue(message.includes('speech_configuration') ? 'live.phoneCloudSetup'
+          : message.includes('speech_no_match') ? 'remote.speechNoMatch' : 'live.phoneRecoverFailed');
       }
     } finally { running.current = false; if (mounted.current) setBusy(false); }
   };
@@ -211,8 +211,7 @@ function RecoverRecording({record, target}: {record:MeetingRecording; target:Rec
           <button type="button" className={iconButton + ' min-h-11 bg-accent text-white'} onClick={() => void process(true)}>{t('live.phoneApprove')}</button>
         </div>}
     </>}
-    {setup && <p role="status">{t('live.phoneCloudSetup')}</p>}
-    {failed && <p role="alert" className="text-danger">{t('live.phoneRecoverFailed')}</p>}
+    {issue && <p role="alert" className="text-danger">{t(issue)}</p>}
   </div>;
 }
 

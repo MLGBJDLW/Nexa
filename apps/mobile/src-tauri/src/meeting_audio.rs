@@ -275,6 +275,14 @@ impl Store {
         if cursor != total {
             return Err("Incomplete transcription".into());
         }
+        if output.is_empty() {
+            // A completed but entirely empty pass has no text to resume.
+            // Requiring a fresh plan makes another attempt explicit.
+            drop(query);
+            self.0
+                .execute("DELETE FROM recovery WHERE id=?1", [id])
+                .map_err(err)?;
+        }
         Ok(output)
     }
 }
@@ -495,6 +503,11 @@ mod tests {
         assert!(store.read(id, 100, &random().unwrap()).is_err());
         let first = store.next_part(id, 0, 48000, 16000, &key).unwrap();
         assert_eq!((first.start, first.end, first.at), (0, 32000, 0));
+        let last = store.next_part(id, first.end, 48000, 16000, &key).unwrap();
+        store.save_part(id, &first, "  ".into(), &key).unwrap();
+        store.save_part(id, &last, String::new(), &key).unwrap();
+        assert!(store.recovered_text(id, 48000, &key).unwrap().is_empty());
+        assert_eq!(store.recovery_position(id).unwrap().2, 0);
         store.save_part(id, &first, "opening".into(), &key).unwrap();
         drop(store);
         let store = Store::open(&db).unwrap();
