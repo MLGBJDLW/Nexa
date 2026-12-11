@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "meeting_tail.rs"]
+mod meeting_tail;
+
 #[derive(Default)]
 pub(super) struct ContinuousCaptions {
     role: &'static str,
@@ -325,6 +328,7 @@ pub(super) async fn run_socket(
     let mut frame_sequence = 0;
     let mut pending_audio_bytes: usize = 0;
     let mut awaiting_commit = false;
+    let mut pending_transcripts = 0usize;
     // Correlate delayed errors, including those for several queued output items,
     // without retaining every successful playback command in memory.
     let control_id = uuid::Uuid::new_v4().simple().to_string();
@@ -350,6 +354,7 @@ pub(super) async fn run_socket(
     loop {
         let mut outbound = Vec::new();
         tokio::select! {
+            _ = session.cancel.cancelled(), if options.meeting.is_some() => break,
             _ = session.cancel.cancelled(), if qwen_live && !closing => {
                 closing = true;
                 outbound.push(super::qwen_audio_live::close());
@@ -508,6 +513,9 @@ pub(super) async fn run_socket(
                             }
                             NativeEvent::Entry { id, role, text, append, complete } => {
                                 if role == "assistant" { last_progress = Instant::now(); }
+                                if role == "user" && complete {
+                                    pending_transcripts = pending_transcripts.saturating_sub(1);
+                                }
                                 // Gemini also closes the user side of model-only turns.
                                 // An empty completion must not replace the caller's request.
                                 if role == "user" && (!text.trim().is_empty() || !append) { speech_id = Some(id.clone()); }
@@ -541,7 +549,13 @@ pub(super) async fn run_socket(
                                     active_audio_item = None;
                                 }
                             }
-                            NativeEvent::AudioCommitted => { awaiting_commit = false; needs_response = !voice; }
+                            NativeEvent::AudioCommitted => {
+                                awaiting_commit = false;
+                                needs_response = !voice;
+                                if options.meeting.is_some() {
+                                    pending_transcripts += 1;
+                                }
+                            }
                             NativeEvent::TurnComplete => { responding = false; session.response_time(response_started); session.phase(LivePhase::Listening, None); }
                             NativeEvent::Error(error) => return Err(config.safe_error(&error)),
                             NativeEvent::Notice(notice) => session.entry("provider:go-away", "notice", notice, false, true),
@@ -665,7 +679,10 @@ pub(super) async fn run_socket(
             response_started = Instant::now();
             last_progress = response_started;
         } else if needs_response && !responding && !voice {
-            outbound.extend(protocol::respond(config.protocol));
+            outbound.extend(protocol::respond(
+                config.protocol,
+                options.meeting.is_some(),
+            ));
             responding = true;
             needs_response = false;
             response_started = Instant::now();
@@ -689,6 +706,19 @@ pub(super) async fn run_socket(
             }
         }
     }
+    if session.drains_on_stop() {
+        let mut socket = sink
+            .reunite(source)
+            .map_err(|_| "Unable to finish Live audio")?;
+        let tail = meeting_tail::Pending {
+            audio: pending_audio_bytes > 0,
+            commits: usize::from(awaiting_commit),
+            transcripts: pending_transcripts,
+        };
+        tail.finish(session, config, &mut socket, &mut decoder, input)
+            .await;
+    }
+    Ok(())
 }
 
 pub(super) async fn send(socket: &mut Socket, event: Value) -> Result<(), String> {

@@ -498,7 +498,7 @@ pub(super) fn text(protocol: NativeLiveProtocol, text: &str) -> Value {
     }
 }
 
-pub(super) fn respond(protocol: NativeLiveProtocol) -> Option<Value> {
+pub(super) fn respond(protocol: NativeLiveProtocol, meeting: bool) -> Option<Value> {
     Some(match protocol {
         NativeLiveProtocol::QwenAudioLive => return None,
         NativeLiveProtocol::QwenRealtime => {
@@ -508,7 +508,12 @@ pub(super) fn respond(protocol: NativeLiveProtocol) -> Option<Value> {
             json!({"type":"response.create","response":{"output_modalities":["text"]}})
         }
         NativeLiveProtocol::GeminiLive => {
-            json!({"clientContent":{"turns":[{"role":"user","parts":[{"text":"Briefly summarize meaningful new observations and speech since your last update. Avoid repeating unchanged details."}]}],"turnComplete":true}})
+            let prompt = if meeting {
+                "Apply the configured meeting task and output language to the new evidence only. Do not repeat previous results."
+            } else {
+                "Briefly summarize meaningful new observations and speech since your last update. Avoid repeating unchanged details."
+            };
+            json!({"clientContent":{"turns":[{"role":"user","parts":[{"text":prompt}]}],"turnComplete":true}})
         }
     })
 }

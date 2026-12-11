@@ -251,6 +251,19 @@ struct Session {
 }
 
 impl Session {
+    fn drains_on_stop(&self) -> bool {
+        let state = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        (self.audio_only
+            && matches!(
+                state.mode,
+                LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive | LiveMode::GeminiLive
+            ))
+            || (state.meeting.is_some()
+                && state.mode != LiveMode::Incremental
+                && state.phase == LivePhase::Stopping
+                && state.metrics.audio_ms > 0)
+    }
+
     fn snapshot(&self) -> LiveSnapshot {
         self.snapshot
             .lock()
@@ -298,6 +311,14 @@ impl Session {
     }
     fn phase(&self, phase: LivePhase, error: Option<String>) {
         self.update(|snapshot| {
+            // A provider reply can race stop. Never reopen input or bypass
+            // the final-caption drain by reverting to Listening/Analyzing.
+            if snapshot.phase == LivePhase::Stopping && !phase.is_terminal() {
+                return LiveEventKind::State {
+                    phase: LivePhase::Stopping,
+                    error: None,
+                };
+            }
             snapshot.phase = phase;
             snapshot.error.clone_from(&error);
             LiveEventKind::State { phase, error }
@@ -597,20 +618,13 @@ impl LiveSessionManager {
             };
             let result = match completed {
                 Some(result) => result,
-                // Continuous audio sockets need time to flush final captions
-                // and complete their provider-specific close handshake.
-                None if audio_only
-                    && matches!(
-                        mode,
-                        LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive | LiveMode::GeminiLive
-                    ) =>
-                {
-                    tokio::time::timeout(LIVE_CLOSE_TIMEOUT, work)
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err("Live provider did not confirm session closure".into())
-                        })
-                }
+                // Microphone meetings and continuous audio sockets can receive
+                // the last user transcript only after the close handshake.
+                None if session.drains_on_stop() => tokio::time::timeout(LIVE_CLOSE_TIMEOUT, work)
+                    .await
+                    .unwrap_or_else(
+                        |_| Err("Live provider did not confirm session closure".into()),
+                    ),
                 None => Ok(()),
             };
             if session.snapshot().phase != LivePhase::Error {
@@ -870,15 +884,11 @@ impl LiveSessionManager {
     pub async fn stop(&self, owner: &str, id: &str) -> Result<LiveSnapshot, String> {
         let session = self.session(owner, id)?;
         let stopped = session.stopped.notified();
-        let (mode, phase) = self.input_state(owner, id)?;
+        let (_, phase) = self.input_state(owner, id)?;
         if !phase.is_terminal() {
             session.phase(LivePhase::Stopping, None);
             session.cancel.cancel();
-            let wait = if session.audio_only
-                && matches!(
-                    mode,
-                    LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive | LiveMode::GeminiLive
-                ) {
+            let wait = if session.drains_on_stop() {
                 LIVE_CLOSE_TIMEOUT + Duration::from_secs(1)
             } else {
                 Duration::from_secs(3)
