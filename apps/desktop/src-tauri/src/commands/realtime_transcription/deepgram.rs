@@ -193,7 +193,109 @@ impl Stream {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{run, RealtimeCommand, RealtimeDialect};
     use super::*;
+    use futures::{SinkExt, StreamExt};
+    use serde_json::json;
+    use std::{sync::Arc, time::Duration};
+    use tokio::sync::{mpsc, oneshot};
+    use tokio_tungstenite::tungstenite::Message;
+
+    #[tokio::test]
+    async fn nova_pcm_socket_revises_speakers_and_drains_the_last_words_once() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (client, mut peer) = tokio::join!(
+            tokio_tungstenite::connect_async(format!("ws://{address}")),
+            async {
+                tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+                    .await
+                    .unwrap()
+            }
+        );
+        let (send, commands) = mpsc::channel(2);
+        let (finish, result) = oneshot::channel();
+        send.send(RealtimeCommand::Append(vec![7; 6_400]))
+            .await
+            .unwrap();
+        send.send(RealtimeCommand::Finish(finish)).await.unwrap();
+        let (notes, mut observed) = mpsc::unbounded_channel();
+        let events = RealtimeEventSink {
+            frontend: Arc::new(|_| {}),
+            live: Some(Arc::new(move |kind, text, _, id, timing| {
+                let (at, speaker) = timing.unwrap();
+                notes
+                    .send(format!(
+                        "{kind}/{}/{at}/{}/{}",
+                        id.unwrap(),
+                        speaker.unwrap_or("?"),
+                        text.unwrap()
+                    ))
+                    .unwrap();
+            })),
+        };
+        let service = async {
+            let packet = |v: Value| Message::Text(v.to_string().into());
+            assert_eq!(
+                peer.next().await.unwrap().unwrap(),
+                Message::Binary(vec![7; 3_200].into())
+            );
+            let mut first = json!({"type":"Results","start":0,"duration":0.1,"is_final":false,
+                "channel":{"alternatives":[{"transcript":"Hel"}]}});
+            peer.send(packet(first.clone())).await.unwrap();
+            first["is_final"] = json!(true);
+            first["channel"]["alternatives"][0] = json!({"transcript":"Hello. Yes.","words":[
+                {"start":0.01,"punctuated_word":"Hello.","speaker":0},
+                {"start":0.05,"punctuated_word":"Yes.","speaker":1}]});
+            peer.send(packet(first.clone())).await.unwrap();
+            peer.send(packet(first)).await.unwrap(); // duplicate provider final
+            assert_eq!(
+                peer.next().await.unwrap().unwrap(),
+                Message::Binary(vec![7; 3_200].into())
+            );
+            assert_eq!(
+                peer.next().await.unwrap().unwrap(),
+                packet(json!({"type":"CloseStream"}))
+            );
+            peer.send(packet(
+                json!({"type":"Results","start":0.1,"duration":0.1,"is_final":true,
+                "channel":{"alternatives":[{"transcript":"Last words."}]}}),
+            ))
+            .await
+            .unwrap();
+            peer.send(packet(json!({"type":"Metadata"}))).await.unwrap();
+        };
+        // Supply the connected loopback socket directly. Production endpoint
+        // validation stays strict, and a failed fixture cannot contact a real account.
+        let actor = run(
+            Default::default(),
+            RealtimeDialect::Deepgram,
+            "test".into(),
+            client.unwrap().0,
+            commands,
+            &events,
+            "meeting",
+        );
+        let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(actor, service)
+        })
+        .await
+        .unwrap();
+        outcome.unwrap();
+        assert_eq!(result.await.unwrap().unwrap(), "Hello. Yes. Last words.");
+        drop(events);
+        let received: Vec<_> = std::iter::from_fn(|| observed.try_recv().ok()).collect();
+        assert_eq!(
+            received,
+            [
+                "interim/audio-0/0/?/Hel",
+                "final/audio-0/10/1·1/Hello.",
+                "final/audio-0-1/50/1·2/Yes.",
+                "final/audio-3200/100/?/Last words."
+            ]
+        );
+    }
+
     #[test]
     fn word_turns_have_epoch_scoped_speakers_and_no_guessed_identity() {
         let a = serde_json::json!({"transcript":"周五发版？ Yes.","words":[
