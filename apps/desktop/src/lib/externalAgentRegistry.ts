@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { applyExternalAgentPresets, type ProviderPreset } from './providerPresets';
+import type { ProviderPreset } from './providerPresets';
+import { publishExternalAgentPresets } from './externalAgentDirectory';
 
 export interface AgentRegistryEntry {
   preset: ProviderPreset;
@@ -22,7 +23,7 @@ function accept(snapshot: RegistrySnapshot | null) {
     ...entry.preset, runtime: 'acp' as const, baseUrl: '', models: [], requiresApiKey: false,
     icon: entry.preset.icon || '/provider-icons/agents/custom.svg',
   } }));
-  applyExternalAgentPresets(entries.map(entry => entry.preset));
+  publishExternalAgentPresets(entries.map(entry => entry.preset));
   publish({ ...state, snapshot: { ...snapshot, entries }, error: null });
 }
 function load() {

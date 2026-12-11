@@ -8,19 +8,17 @@ import { legacyDuplexPreference } from './features/live/duplexPreference';
 let nativeStartupFailed = false;
 async function start() {
   runLocalStorageMigrations();
-  if (isTauri()) {
-    try {
-      await invoke('wait_for_desktop_startup');
-    } catch (error) {
-      nativeStartupFailed = true;
-      throw error;
-    }
-    if (legacyDuplexPreference('desktop')) {
-      const { readDesktopDuplexPreference } = await import('./features/live/desktopLiveTransport');
-      await readDesktopDuplexPreference().catch(error => console.warn('Could not migrate voice settings', error));
-    }
+  // Parse the UI while the host opens its databases. Mounting and all host
+  // consumers still wait for the native gate and any preference migration.
+  const ready = isTauri() ? invoke('wait_for_desktop_startup').catch(error => {
+    nativeStartupFailed = true;
+    throw error;
+  }) : Promise.resolve();
+  const [, { mountApp }] = await Promise.all([ready, import('./bootstrap')]);
+  if (isTauri() && legacyDuplexPreference('desktop')) {
+    const { readDesktopDuplexPreference } = await import('./features/live/desktopLiveTransport');
+    await readDesktopDuplexPreference().catch(error => console.warn('Could not migrate voice settings', error));
   }
-  const { mountApp } = await import('./bootstrap');
   mountApp();
 }
 
