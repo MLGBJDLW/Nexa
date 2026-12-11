@@ -86,9 +86,10 @@ pub(crate) struct LoadedActivityEntries {
 /// their evidence or switching new operations to an ephemeral runtime.
 pub(crate) fn load_entries(db: &Database) -> Result<LoadedActivityEntries, CoreError> {
     let conn = db.conn();
-    let mut records_stmt = conn.prepare(
-        "SELECT activity_id, record_json FROM activity_records ORDER BY updated_at, activity_id",
-    )?;
+    // Check the event table even when there is nothing to recover. Database
+    // errors must prevent startup, not silently disable durable journaling.
+    let mut events = conn.prepare_cached(REPLAY_SQL)?;
+    let mut records_stmt = conn.prepare("SELECT activity_id, record_json FROM activity_records")?;
     let records = records_stmt.query_map([], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
@@ -96,62 +97,95 @@ pub(crate) fn load_entries(db: &Database) -> Result<LoadedActivityEntries, CoreE
     let mut quarantined = HashSet::new();
     for row in records {
         let (id, record_json) = row?;
-        match serde_json::from_str::<ActivityRecord>(&record_json) {
-            Ok(record)
-                if record.activity_id == id
+        let Some(record) = serde_json::from_str::<ActivityRecord>(&record_json)
+            .ok()
+            .filter(|record| {
+                record.activity_id == id
                     && record.last_event_seq > 0
-                    && record.last_event_seq < i64::MAX as u64 =>
-            {
-                entries.insert(id, ActivityEntry::new(record));
-            }
-            _ => {
-                tracing::error!(activity_id=%id, "Quarantined unreadable activity record; original database row retained");
-                quarantined.insert(id);
-            }
-        }
-    }
-
-    // Explicit index ranges avoid reading or scanning a worker's complete
-    // transcript just to reconstruct the bounded runtime ring at startup.
-    let ranges: HashMap<_, _> = entries
-        .iter()
-        .map(|(id, entry)| (id, entry.record.last_event_seq))
-        .collect();
-    let mut events_stmt = conn.prepare(
-        "SELECT e.activity_id, e.seq, e.event_json
-         FROM json_each(?1) r CROSS JOIN activity_events e
-         WHERE e.activity_id = r.key AND e.seq > max(0, r.value - ?2) AND e.seq <= r.value",
-    )?;
-    let ranges = serde_json::to_string(&ranges)?;
-    let mut events = events_stmt.query(params![ranges, DEFAULT_MAX_EVENTS_PER_ACTIVITY as i64])?;
-    while let Some(row) = events.next()? {
-        let id: String = row.get(0)?;
-        if let Some(entry) = entries.get_mut(&id) {
-            let seq: i64 = row.get(1)?;
-            let event_json: String = row.get(2)?;
-            match serde_json::from_str::<ActivityEvent>(&event_json) {
-                Ok(event)
-                    if event.activity_id == id && u64::try_from(seq).ok() == Some(event.seq) =>
-                {
-                    entry.events.push_back(event);
-                }
-                _ => {
-                    // A partial journal must not look like a complete replay.
-                    entries.remove(&id);
-                    tracing::error!(activity_id=%id, seq, "Quarantined unreadable activity journal; original database rows retained");
+                    && record.last_event_seq < i64::MAX as u64
+            })
+        else {
+            tracing::error!(activity_id=%id, "Quarantined unreadable activity record; original database row retained");
+            quarantined.insert(id);
+            continue;
+        };
+        let mut entry = ActivityEntry::new(record);
+        entry.verify_replay = entry.record.state.is_terminal();
+        // Check unfinished journals before orphan recovery mutates them.
+        // Immutable history is checked on its first read.
+        if !entry.verify_replay {
+            let cursor = entry.record.last_event_seq;
+            match read_events(&mut events, &id, cursor, cursor, true) {
+                Ok(_) => {}
+                Err(CoreError::InvalidInput(_)) => {
+                    tracing::error!(activity_id=%id, "Quarantined unreadable activity journal; original database rows retained");
                     quarantined.insert(id);
+                    continue;
                 }
+                Err(error) => return Err(error),
             }
         }
-    }
-    for entry in entries.values_mut() {
-        entry
-            .events
-            .make_contiguous()
-            .sort_unstable_by_key(|event| event.seq);
+        entries.insert(id, entry);
     }
     Ok(LoadedActivityEntries {
         entries,
         quarantined,
     })
+}
+
+const REPLAY_SQL: &str = "SELECT seq,event_json FROM activity_events
+                          WHERE activity_id=?1 AND seq>?2 AND seq<=?3 ORDER BY seq";
+
+/// Read the same bounded tail as a live observer. Delegated activity history
+/// has an independent, fully paginated reader and is never trimmed here.
+pub(super) fn replay(
+    db: &Database,
+    id: &str,
+    cursor: u64,
+    after_seq: u64,
+    verify: bool,
+) -> Result<Vec<ActivityEvent>, CoreError> {
+    let conn = db.conn();
+    let mut stmt = conn.prepare_cached(REPLAY_SQL)?;
+    read_events(&mut stmt, id, cursor, after_seq, verify)
+}
+
+fn read_events(
+    stmt: &mut rusqlite::Statement<'_>,
+    id: &str,
+    cursor: u64,
+    after_seq: u64,
+    verify: bool,
+) -> Result<Vec<ActivityEvent>, CoreError> {
+    let first = cursor.saturating_sub(DEFAULT_MAX_EVENTS_PER_ACTIVITY as u64);
+    // On first access after a restart verify even the part the caller skipped.
+    let lower = if verify {
+        first
+    } else {
+        after_seq.clamp(first, cursor)
+    };
+    let mut rows = stmt.query(params![id, lower, cursor])?;
+    let mut events = Vec::with_capacity(cursor.saturating_sub(after_seq.max(lower)) as usize);
+    let unreadable = || {
+        CoreError::InvalidInput(format!(
+            "Activity {id} has an unreadable persisted journal."
+        ))
+    };
+    let mut last = lower;
+    while let Some(row) = rows.next()? {
+        let seq: u64 = row.get(0)?;
+        let raw: String = row.get(1)?;
+        let event = serde_json::from_str::<ActivityEvent>(&raw)
+            .ok()
+            .filter(|event| event.activity_id == id && event.seq == seq && seq == last + 1)
+            .ok_or_else(unreadable)?;
+        if seq > after_seq {
+            events.push(event);
+        }
+        last = seq;
+    }
+    if last != cursor {
+        return Err(unreadable());
+    }
+    Ok(events)
 }
