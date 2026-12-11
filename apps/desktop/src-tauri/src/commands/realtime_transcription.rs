@@ -65,9 +65,7 @@ impl RealtimeDialect {
                 Ok(Self::OpenAi)
             }
             "mistral_realtime_asr" => Ok(Self::Mistral),
-            "gemini_realtime_asr" if config.model.trim() == "gemini-3.5-transcribe-live" => {
-                Ok(Self::Gemini)
-            }
+            "gemini_realtime_asr" => Ok(Self::Gemini),
             "dashscope_realtime_asr"
                 if nexa_core::dashscope_speech::is_realtime_asr_model(&config.model) =>
             {
@@ -79,7 +77,6 @@ impl RealtimeDialect {
                 Ok(Self::DashScopeTask)
             }
             "openai_realtime_transcription"
-            | "gemini_realtime_asr"
             | "dashscope_realtime_asr"
             | "dashscope_streaming_asr" => Err(format!(
                 "Unsupported realtime transcription model for {}: {}",

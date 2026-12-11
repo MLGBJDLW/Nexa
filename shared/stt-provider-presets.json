@@ -295,6 +295,16 @@
         "status": "active",
         "productReadiness": "known",
         "lastVerifiedAt": "2026-10-15"
+      },
+      {
+        "id": "gemini-transcribe-1",
+        "name": "Gemini Transcribe 1",
+        "recommended": false,
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-11",
+        "documentationRef": "https://aistudio.google.com/docs/transcribe"
       }
     ],
     "documentationUrls": [
@@ -362,6 +372,16 @@
         "status": "active",
         "productReadiness": "known",
         "lastVerifiedAt": "2026-10-15"
+      },
+      {
+        "id": "gemini-transcribe-live-1",
+        "name": "Gemini Transcribe Live 1",
+        "recommended": false,
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-11",
+        "documentationRef": "https://aistudio.google.com/docs/live-api/live-transcribe"
       }
     ],
     "lastVerifiedAt": "2026-10-15",

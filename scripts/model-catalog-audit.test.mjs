@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { isChatModelId } from '../shared/chat-model-ids.mjs';
 import {
   compareEndpointModels,
   compareCatalogInventory,
@@ -444,6 +445,24 @@ assert.ok(!orBanana.sizeOptions.some(size => size.value.includes('8K')));
 assert.equal(orText(orBanana.id), undefined);
 
 const sttPresets = (await import('../shared/stt-provider-presets.json', { with: { type: 'json' } })).default;
+for (const [provider, modelId, existingDefault, apiStyle, audioInput, finalization] of [
+  ['google-transcribe', 'gemini-transcribe-1', 'gemini-3.5-transcribe', 'gemini_interactions_asr', 'completeFile', 'endOfFile'],
+  ['google-transcribe-live', 'gemini-transcribe-live-1', 'gemini-3.5-transcribe-live', 'gemini_realtime_asr', 'chunkStream', 'clientCommit'],
+]) {
+  const preset = sttPresets.find(p => p.id === provider);
+  assert.equal(preset.apiStyle, apiStyle);
+  assert.equal(preset.transcription.audioInput, audioInput);
+  assert.equal(preset.transcription.finalization, finalization);
+  assert.ok(preset.requiresApiKey);
+  assert.deepEqual(preset.models.filter(model => model.recommended).map(model => model.id), [existingDefault]);
+  const model = preset.models.find(model => model.id === modelId);
+  assert.equal(model.status, 'active');
+  assert.equal(model.recommended, false);
+  assert.equal(model.aliases, undefined);
+  assert.deepEqual(sttPresets.filter(p => p.models.some(model => model.id === modelId)).map(p => p.id), [provider]);
+  assert.ok(!isChatModelId(`models/${modelId}`));
+  assert.ok(!isChatModelId(`google/${modelId}`));
+}
 const orStt = sttPresets.find(preset => preset.id === 'openrouter');
 for (const id of ['cohere/transcribe-2', 'cohere/transcribe-2-nano']) {
   assert.equal(orStt.models.find(model => model.id === id).recommended, false);
