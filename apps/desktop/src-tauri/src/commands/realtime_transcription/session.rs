@@ -133,7 +133,56 @@ pub(super) async fn connect(
     Ok(socket)
 }
 
+#[derive(Default)]
+struct LiveClock {
+    // (absolute PCM position in ms, additional elapsed time in ms). Only keep
+    // pauses that can still affect an unconfirmed word or a reconnect replay.
+    pauses: std::collections::VecDeque<(u64, u64)>,
+}
+
+impl LiveClock {
+    fn track(
+        &mut self,
+        events: &RealtimeEventSink,
+        start_bytes: u64,
+        bytes: usize,
+        received: std::time::Instant,
+    ) {
+        let Some((started, _)) = &events.live else {
+            return;
+        };
+        // Measure before the ASR queue, so provider backpressure/replay is
+        // independent of microphone pauses. PCM16 mono 16 kHz = 32 bytes/ms.
+        let elapsed = received.saturating_duration_since(*started).as_millis() as u64;
+        let shift = elapsed.saturating_sub((start_bytes + bytes as u64) / 32);
+        // Ignore small variations in the arrival of 100 ms microphone packets.
+        if self
+            .pauses
+            .back()
+            .is_none_or(|(_, last)| shift > last + 150)
+        {
+            self.pauses.push_back((start_bytes / 32, shift));
+        }
+    }
+
+    fn meeting_ms(&self, pcm_ms: u64) -> u64 {
+        let after = self.pauses.partition_point(|(start, _)| *start <= pcm_ms);
+        pcm_ms + after.checked_sub(1).map_or(0, |i| self.pauses[i].1)
+    }
+
+    fn confirm(&mut self, pcm_ms: u64) {
+        while self
+            .pauses
+            .get(1)
+            .is_some_and(|(start, _)| *start <= pcm_ms)
+        {
+            self.pauses.pop_front();
+        }
+    }
+}
+
 struct AudioJournal {
+    clock: LiveClock,
     file: tokio::fs::File,
     origin: u64,
     confirmed: u64,
@@ -153,7 +202,20 @@ impl AudioJournal {
             end: 0,
             sent: 0,
             source_header_bytes: 0,
+            clock: LiveClock::default(),
         })
+    }
+    async fn accept(
+        &mut self,
+        bytes: &[u8],
+        received: std::time::Instant,
+        dialect: RealtimeDialect,
+        events: &RealtimeEventSink,
+    ) -> Result<(), String> {
+        if dialect == RealtimeDialect::Deepgram {
+            self.clock.track(events, self.end, bytes.len(), received);
+        }
+        self.append(bytes).await
     }
     async fn append(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.source_header_bytes != 0 {
@@ -187,6 +249,7 @@ impl AudioJournal {
     }
     async fn confirm(&mut self, end: u64) -> Result<(), String> {
         self.confirmed = end.min(self.sent);
+        self.clock.confirm(self.confirmed / 32);
         if self.source_header_bytes != 0 {
             return Ok(());
         }
@@ -243,12 +306,44 @@ impl UtteranceBoundary {
     }
 }
 
-fn join_transcript(prefix: &str, suffix: &str) -> String {
-    match (prefix.trim().is_empty(), suffix.trim().is_empty()) {
-        (true, _) => suffix.to_owned(),
-        (_, true) => prefix.to_owned(),
-        _ => format!("{} {}", prefix.trim_end(), suffix.trim_start()),
+fn append_transcript(prefix: &mut String, suffix: &str) {
+    if prefix.is_empty() {
+        prefix.push_str(suffix);
+    } else if !suffix.trim().is_empty() {
+        prefix.truncate(prefix.trim_end().len());
+        if !prefix.is_empty() {
+            prefix.push(' ');
+        }
+        prefix.push_str(suffix.trim_start());
     }
+}
+
+fn emit_interim(
+    events: &RealtimeEventSink,
+    session_id: &str,
+    sequence: &mut u64,
+    id: &str,
+    prefix: &str,
+    current: &str,
+) {
+    // Live consumes only this segment. Dictation replaces its whole draft.
+    let mut draft;
+    let text = if events.live.is_some() {
+        current
+    } else {
+        draft = prefix.to_owned();
+        append_transcript(&mut draft, current);
+        &draft
+    };
+    emit_realtime_event(
+        events,
+        session_id,
+        sequence,
+        "interim",
+        Some(text),
+        Some(TranscriptUpdate::ReplaceSnapshot),
+        Some(id),
+    );
 }
 fn permanent_provider_error(message: &str) -> bool {
     let lower = message.to_lowercase();
@@ -270,6 +365,17 @@ fn permanent_provider_error(message: &str) -> bool {
 fn should_rotate(dialect: RealtimeDialect, elapsed: Duration) -> bool {
     (dialect == RealtimeDialect::OpenAi && elapsed >= OPENAI_ROTATE_AFTER)
         || (dialect == RealtimeDialect::Gemini && elapsed >= Duration::from_secs(570))
+}
+
+// Keep the same 100 ms PCM packets. Only a Live backlog changes the cadence.
+// Deepgram throttles above 1.25x. DashScope's 16 kHz SDK example uses 1024
+// bytes / 30 ms, so we stay below that ratio even when catching up.
+fn recovery_interval(dialect: RealtimeDialect) -> Duration {
+    Duration::from_millis(match dialect {
+        RealtimeDialect::Deepgram => 85,
+        RealtimeDialect::DashScope | RealtimeDialect::DashScopeTask => 95,
+        RealtimeDialect::OpenAi | RealtimeDialect::Gemini | RealtimeDialect::Mistral => 50,
+    })
 }
 
 pub(super) async fn run(
@@ -323,6 +429,7 @@ pub(super) async fn replay(
         end,
         sent: 0,
         source_header_bytes: 44,
+        clock: LiveClock::default(),
     };
     let task_id = Uuid::new_v4().simple().to_string();
     let socket = connect(config, dialect, &task_id).await?;
@@ -378,17 +485,16 @@ async fn run_with_audio(
     let mut input_started = false;
     let mut connected_at = Instant::now();
     let mut retry_delay = Duration::from_millis(250);
-    // Qwen documents 100 ms PCM packets paced at their audio duration. A
-    // recovered backlog stays on disk and does not flood a realtime endpoint.
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let packet = dialect.sample_rate() as usize / 5;
     let work: Result<(), String> = async {
         loop {
             let mut reconnect = false;
             let mut checkpoint = false;
             tokio::select! {
                 command = commands.recv() => match command {
-                    Some(RealtimeCommand::Append(bytes)) => audio.append(&bytes).await?,
+                    Some(RealtimeCommand::Append(bytes, received)) => audio.accept(&bytes, received, dialect, events).await?,
                     Some(RealtimeCommand::Finish(response)) => {
                         if pending_final.is_some() { let _ = response.send(Err("Realtime transcription is already finishing".into())); }
                         else { pending_final = Some(response); final_progress_at = Some(Instant::now()); }
@@ -400,7 +506,7 @@ async fn run_with_audio(
                         return Err("Realtime service made no transcription progress; the recording remains saved for retry".into());
                     }
                     if pending_commit.is_none() && audio.sent < audio.end {
-                        let bytes = audio.next(dialect.sample_rate() as usize / 5).await?; // <= 100 ms PCM16
+                        let bytes = audio.next(packet).await?;
                         let commit = boundary.append(&bytes, dialect.sample_rate());
                         if dialect == RealtimeDialect::Gemini && !input_started {
                             input_started = matches!(tokio::time::timeout(WRITE_TIMEOUT, socket.send(Message::Text(serde_json::json!({"realtimeInput":{"activityStart":{}}}).to_string().into()))).await, Ok(Ok(())));
@@ -410,6 +516,9 @@ async fn run_with_audio(
                             Ok(Ok(())) => {
                                 last_packet = Instant::now();
                                 audio.sent += bytes.len() as u64;
+                                if events.live.is_some() && audio.end - audio.sent >= packet as u64 {
+                                    tick.reset_after(recovery_interval(dialect));
+                                }
                                 retry_delay = Duration::from_millis(250);
                                 // Draining a long saved recording is progress,
                                 // including silence before its first utterance.
@@ -417,7 +526,13 @@ async fn run_with_audio(
                             }
                             _ => reconnect = true,
                         } }
-                        if !reconnect && matches!(dialect, RealtimeDialect::OpenAi | RealtimeDialect::Gemini) && commit { pending_commit = Some(audio.sent); }
+                        // Voxtral sends its only final on input_audio.end. Bound
+                        // the unfinished utterance by rotating on a pause after
+                        // 15 s, or at the existing 30 s continuous speech limit.
+                        let segment = matches!(dialect, RealtimeDialect::OpenAi | RealtimeDialect::Gemini)
+                            || (events.live.is_some() && dialect == RealtimeDialect::Mistral
+                                && boundary.frames >= u64::from(dialect.sample_rate()) * 15);
+                        if !reconnect && segment && commit { pending_commit = Some(audio.sent); }
                     }
                     if dialect == RealtimeDialect::Deepgram && pending_commit.is_none() && last_packet.elapsed() >= Duration::from_secs(4) {
                         reconnect = !matches!(tokio::time::timeout(WRITE_TIMEOUT, socket.send(Message::Text(r#"{"type":"KeepAlive"}"#.into()))).await, Ok(Ok(())));
@@ -425,7 +540,7 @@ async fn run_with_audio(
                     }
                     if !reconnect && pending_commit.is_none() && pending_final.is_some() && audio.sent == audio.end {
                         if audio.sent == audio.confirmed {
-                            resolve_pending_final(&mut pending_final, Ok(prefix.clone()));
+                            resolve_pending_final(&mut pending_final, Ok(std::mem::take(&mut prefix)));
                             return Ok(());
                         }
                         pending_commit = Some(audio.sent);
@@ -466,7 +581,7 @@ async fn run_with_audio(
                                     if pending_final.is_some() { final_progress_at = Some(Instant::now()); }
                                 }
                                 Some("Metadata") if pending_commit.is_some() => {
-                                    resolve_pending_final(&mut pending_final, Ok(prefix.clone()));
+                                    resolve_pending_final(&mut pending_final, Ok(std::mem::take(&mut prefix)));
                                     return Ok(());
                                 }
                                 Some("Error") => return Err("Deepgram rejected the transcription stream".into()),
@@ -480,8 +595,7 @@ async fn run_with_audio(
                                 transcript.update(utterance_id.as_deref(), &text, update == TranscriptUpdate::AppendDelta, false);
                                 let current = transcript.snapshot();
                                 let logical_id = format!("audio-{}", audio.confirmed);
-                                emit_live_transcript(events, "interim", Some(&current), Some("replaceSnapshot"), Some(&logical_id));
-                                emit_realtime_event(events, session_id, &mut sequence, "interim", Some(&join_transcript(&prefix, &current)), Some(TranscriptUpdate::ReplaceSnapshot), Some(&logical_id));
+                                emit_interim(events, session_id, &mut sequence, &logical_id, &prefix, &current);
                             }
                             ParsedRealtimeServerEvent::Final { utterance_id, text } => {
                                 if utterance_id.as_ref().is_some_and(|id| acknowledged_items.contains(id)) { continue; }
@@ -498,8 +612,7 @@ async fn run_with_audio(
                                 if !checkpoint {
                                     let current = transcript.snapshot();
                                     let logical_id = format!("audio-{}", audio.confirmed);
-                                    emit_live_transcript(events, "interim", Some(&current), Some("replaceSnapshot"), Some(&logical_id));
-                                    emit_realtime_event(events, session_id, &mut sequence, "interim", Some(&join_transcript(&prefix, &current)), Some(TranscriptUpdate::ReplaceSnapshot), Some(&logical_id));
+                                    emit_interim(events, session_id, &mut sequence, &logical_id, &prefix, &current);
                                 }
                             }
                             ParsedRealtimeServerEvent::SessionFinished => { checkpoint = pending_commit.is_some(); if !checkpoint { reconnect = true; } }
@@ -521,21 +634,22 @@ async fn run_with_audio(
                 let text = transcript.finish()?;
                 let logical_id = format!("audio-{}", audio.confirmed);
                 let end = pending_commit.take().unwrap_or(audio.sent);
-                prefix = join_transcript(&prefix, &text);
+                append_transcript(&mut prefix, &text);
                 audio.confirm(end).await?;
                 if pending_final.is_some() { final_progress_at = Some(Instant::now()); }
-                emit_live_transcript(events, "final", Some(&text), Some("replaceSnapshot"), Some(&logical_id));
-                emit_realtime_event(events, session_id, &mut sequence, "final", Some(&prefix), Some(TranscriptUpdate::ReplaceSnapshot), Some(&logical_id));
+                let emitted = if events.live.is_some() { &text } else { &prefix };
+                emit_realtime_event(events, session_id, &mut sequence, "final", Some(emitted), Some(TranscriptUpdate::ReplaceSnapshot), Some(&logical_id));
                 transcript = RealtimeTranscript::default();
                 expected_item = None;
                 committed_at = None;
                 boundary = UtteranceBoundary::default();
                 input_started = false;
                 if pending_final.is_some() && audio.confirmed == audio.end {
-                    resolve_pending_final(&mut pending_final, Ok(prefix.clone()));
+                    resolve_pending_final(&mut pending_final, Ok(std::mem::take(&mut prefix)));
                     return Ok(());
                 }
-                reconnect = dialect.waits_for_session_finished() || should_rotate(dialect, connected_at.elapsed());
+                reconnect = dialect.waits_for_session_finished() || dialect == RealtimeDialect::Mistral
+                    || should_rotate(dialect, connected_at.elapsed());
             }
             if reconnect {
                 deepgram.reconnect(audio.confirmed);
@@ -547,13 +661,16 @@ async fn run_with_audio(
                 boundary = UtteranceBoundary::default();
                 input_started = false;
                 transcript = RealtimeTranscript::default();
-                emit_realtime_event(events, session_id, &mut sequence, "reconnecting", None, None, None);
+                let mut planned = checkpoint && events.live.is_some();
+                if !planned {
+                    emit_realtime_event(events, session_id, &mut sequence, "reconnecting", None, None, None);
+                }
                 loop {
                     if final_progress_at.is_some_and(|at| at.elapsed() >= REPLAY_FINAL_TRANSCRIPT_TIMEOUT) {
                         return Err("Realtime service is still unavailable; the recording remains saved for retry".into());
                     }
                     task_id = Uuid::new_v4().simple().to_string();
-                    let delay = retry_delay;
+                    let delay = if planned { Duration::ZERO } else { retry_delay };
                     let reconnect = async {
                         tokio::time::sleep(delay).await;
                         connect(&config, dialect, &task_id).await
@@ -563,7 +680,7 @@ async fn run_with_audio(
                         tokio::select! {
                             result = &mut reconnect => break result,
                             command = commands.recv() => match command {
-                                Some(RealtimeCommand::Append(bytes)) => audio.append(&bytes).await?,
+                                Some(RealtimeCommand::Append(bytes, received)) => audio.accept(&bytes, received, dialect, events).await?,
                                 Some(RealtimeCommand::Finish(response)) => {
                                     if pending_final.is_none() { pending_final = Some(response); final_progress_at = Some(Instant::now()); }
                                     else { let _ = response.send(Err("Realtime transcription is already finishing".into())); }
@@ -580,7 +697,13 @@ async fn run_with_audio(
                             break;
                         }
                         Err(message) if permanent_provider_error(&message) => return Err(message),
-                        Err(_) => retry_delay = (retry_delay * 2).min(Duration::from_secs(15)),
+                        Err(_) => {
+                            if planned {
+                                planned = false;
+                                emit_realtime_event(events, session_id, &mut sequence, "reconnecting", None, None, None);
+                            }
+                            retry_delay = (retry_delay * 2).min(Duration::from_secs(15));
+                        }
                     }
                 }
             }
@@ -715,7 +838,7 @@ mod tests {
             .await
         });
         sender
-            .send(RealtimeCommand::Append(vec![0; 3_200]))
+            .send(RealtimeCommand::append(vec![0; 3_200]))
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(2), seen.notified())

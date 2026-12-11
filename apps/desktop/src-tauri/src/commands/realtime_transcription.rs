@@ -45,8 +45,14 @@ pub struct RealtimeTranscriptionState {
 }
 
 enum RealtimeCommand {
-    Append(Vec<u8>),
+    Append(Vec<u8>, std::time::Instant),
     Finish(oneshot::Sender<Result<String, String>>),
+}
+
+impl RealtimeCommand {
+    fn append(bytes: Vec<u8>) -> Self {
+        Self::Append(bytes, std::time::Instant::now())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,7 +164,7 @@ struct RealtimeTranscriptionFrontendEvent<'a> {
 struct RealtimeEventSink {
     frontend: Arc<dyn Fn(&RealtimeTranscriptionFrontendEvent<'_>) + Send + Sync>,
     // The actor owns its listener before it can consume any provider event.
-    live: Option<LiveTranscriptCallback>,
+    live: Option<(std::time::Instant, LiveTranscriptCallback)>,
 }
 
 fn build_mistral_realtime_endpoint(base_url: &str, model: &str) -> Result<String, String> {
@@ -492,16 +498,18 @@ fn emit_realtime_event(
     update: Option<TranscriptUpdate>,
     utterance_id: Option<&str>,
 ) {
-    *sequence = sequence.saturating_add(1);
-    if kind != "interim" && kind != "final" {
-        emit_live_transcript(
-            events,
+    // Paired Live meetings must never broadcast text to the dictation window.
+    if let Some((_, callback)) = &events.live {
+        callback(
             kind,
             text,
             update.map(TranscriptUpdate::wire_name),
             utterance_id,
+            None,
         );
+        return;
     }
+    *sequence = sequence.saturating_add(1);
     (events.frontend)(&RealtimeTranscriptionFrontendEvent {
         session_id,
         sequence: *sequence,
@@ -510,18 +518,6 @@ fn emit_realtime_event(
         update: update.map(TranscriptUpdate::wire_name),
         utterance_id,
     });
-}
-
-fn emit_live_transcript(
-    events: &RealtimeEventSink,
-    kind: &str,
-    text: Option<&str>,
-    update: Option<&str>,
-    utterance_id: Option<&str>,
-) {
-    if let Some(callback) = &events.live {
-        callback(kind, text, update, utterance_id, None);
-    }
 }
 
 fn finish_messages(dialect: RealtimeDialect, task_id: &str) -> Vec<Value> {
@@ -675,6 +671,7 @@ pub(super) async fn start_realtime_transcription(
     live_capture: Option<bool>,
     live_callback: Option<LiveTranscriptCallback>,
 ) -> Result<String, String> {
+    let started = std::time::Instant::now();
     let config = app_state
         .db_executor
         .write(|db| Ok(db.load_speech_app_config()?.speech_to_text))
@@ -685,7 +682,7 @@ pub(super) async fn start_realtime_transcription(
         frontend: Arc::new(move |event| {
             emit_app_event(&app_handle, REALTIME_TRANSCRIPTION_EVENT, event);
         }),
-        live: live_callback,
+        live: live_callback.map(|callback| (started, callback)),
     };
     start_realtime_session(config, &realtime_state, live_capture, events).await
 }
@@ -799,7 +796,7 @@ pub async fn append_realtime_transcription_audio_cmd(
     }
     session_sender(&state, &session_id)
         .await?
-        .send(RealtimeCommand::Append(audio_data))
+        .send(RealtimeCommand::append(audio_data))
         .await
         .map_err(|_| "Realtime transcription session has closed".to_string())
 }
@@ -842,7 +839,7 @@ pub(super) async fn append_live_transcription_audio(
     nexa_core::live_analysis::validate_pcm(&pcm)?;
     session_sender(state, session_id)
         .await?
-        .send(RealtimeCommand::Append(pcm))
+        .send(RealtimeCommand::append(pcm))
         .await
         .map_err(|_| "Live microphone transcription has closed".into())
 }
@@ -908,7 +905,7 @@ mod tests {
         super::session_sender(&state, &id)
             .await
             .unwrap()
-            .send(super::RealtimeCommand::Append(vec![0; 4_800]))
+            .send(super::RealtimeCommand::append(vec![0; 4_800]))
             .await
             .unwrap();
         let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -936,7 +933,8 @@ mod tests {
             .flat_map(|_| 1_000_i16.to_le_bytes())
             .chain(std::iter::repeat_n(0, 19_200))
             .collect();
-        let second_audio: Vec<u8> = (0..2_400).flat_map(|_| 2_000_i16.to_le_bytes()).collect();
+        // A backlog outlives the first socket. Replay it in bounded packets.
+        let second_audio: Vec<u8> = (0..38_400).flat_map(|_| 2_000_i16.to_le_bytes()).collect();
         let expected_first = first_audio.clone();
         let expected_second = second_audio.clone();
         let server = tokio::spawn(async move {
@@ -944,6 +942,7 @@ mod tests {
                 let (stream, _) = listener.accept().await.unwrap();
                 let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
                 let mut received = Vec::new();
+                let mut first_packet = None;
                 let mut first_done = false;
                 while let Some(Ok(Message::Text(text))) = socket.next().await {
                     let event: Value = serde_json::from_str(&text).unwrap();
@@ -963,8 +962,10 @@ mod tests {
                             let bytes = super::BASE64
                                 .decode(event["audio"].as_str().unwrap())
                                 .unwrap();
+                            assert_eq!(bytes.len(), 4_800);
+                            first_packet.get_or_insert_with(std::time::Instant::now);
                             if connection == 0 && first_done {
-                                assert_eq!(bytes, expected_second);
+                                assert_eq!(bytes, expected_second[..4_800]);
                                 socket.close(None).await.unwrap();
                                 break;
                             }
@@ -983,6 +984,10 @@ mod tests {
                                     "only unconfirmed audio must replay"
                                 );
                                 assert!(received == expected_second);
+                                eprintln!(
+                                    "Replayed 1.6 s of unconfirmed PCM in {:?}",
+                                    first_packet.unwrap().elapsed()
+                                );
                                 ("second", "Second utterance.")
                             };
                             for value in [
@@ -1027,15 +1032,15 @@ mod tests {
             &state,
             Some(true),
             super::RealtimeEventSink {
-                frontend: Arc::new(|_| {}),
-                live: Some(callback),
+                frontend: Arc::new(|_| panic!("Live leaked into dictation")),
+                live: Some((std::time::Instant::now(), callback)),
             },
         )
         .await
         .unwrap();
         let sender = super::session_sender(&state, &id).await.unwrap();
         sender
-            .send(super::RealtimeCommand::Append(first_audio))
+            .send(super::RealtimeCommand::append(first_audio))
             .await
             .unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -1055,7 +1060,7 @@ mod tests {
             "utterance completion must not end recording"
         );
         sender
-            .send(super::RealtimeCommand::Append(second_audio))
+            .send(super::RealtimeCommand::append(second_audio))
             .await
             .unwrap();
         let (response, result) = tokio::sync::oneshot::channel();

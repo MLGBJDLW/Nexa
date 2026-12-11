@@ -140,7 +140,7 @@ impl Stream {
             .ok_or("Missing streaming finalization flag")?;
         let id = format!("audio-{}", audio.confirmed);
         if complete {
-            if let Some(callback) = &events.live {
+            if let Some((_, callback)) = &events.live {
                 for (i, span) in spans(alternative, self.epoch + 1, start_ms)
                     .into_iter()
                     .enumerate()
@@ -156,37 +156,39 @@ impl Stream {
                         Some("replaceSnapshot"),
                         Some(&part),
                         Some((
-                            self.base_bytes / 32 + span.start_ms,
+                            audio.clock.meeting_ms(self.base_bytes / 32 + span.start_ms),
                             span.speaker.as_deref(),
                         )),
                     );
                 }
             }
             audio.confirm(end).await?;
-            *prefix = super::join_transcript(prefix, text);
-        } else if let Some(callback) = &events.live {
+            super::append_transcript(prefix, text);
+            if events.live.is_none() {
+                emit_realtime_event(
+                    events,
+                    session_id,
+                    sequence,
+                    "final",
+                    Some(prefix),
+                    Some(TranscriptUpdate::ReplaceSnapshot),
+                    Some(&id),
+                );
+            }
+        } else if let Some((_, callback)) = &events.live {
             callback(
                 "interim",
                 Some(text),
                 Some("replaceSnapshot"),
                 Some(&id),
-                Some((self.base_bytes / 32 + start_ms, None)),
+                Some((
+                    audio.clock.meeting_ms(self.base_bytes / 32 + start_ms),
+                    None,
+                )),
             );
-        }
-        let preview = if complete {
-            prefix.clone()
         } else {
-            super::join_transcript(prefix, text)
-        };
-        emit_realtime_event(
-            events,
-            session_id,
-            sequence,
-            if complete { "final" } else { "interim" },
-            Some(&preview),
-            Some(TranscriptUpdate::ReplaceSnapshot),
-            Some(&id),
-        );
+            super::emit_interim(events, session_id, sequence, &id, prefix, text);
+        }
         Ok(())
     }
 }
@@ -213,26 +215,36 @@ mod tests {
                     .unwrap()
             }
         );
-        let (send, commands) = mpsc::channel(2);
+        let (send, commands) = mpsc::channel(3);
         let (finish, result) = oneshot::channel();
-        send.send(RealtimeCommand::Append(vec![7; 6_400]))
+        let started = std::time::Instant::now();
+        // A 2 s microphone setup and 5 s mute are absent from the provider clock.
+        for end_ms in [2100, 7200] {
+            send.send(RealtimeCommand::Append(
+                vec![7; 3200],
+                started + Duration::from_millis(end_ms),
+            ))
             .await
             .unwrap();
+        }
         send.send(RealtimeCommand::Finish(finish)).await.unwrap();
         let (notes, mut observed) = mpsc::unbounded_channel();
         let events = RealtimeEventSink {
-            frontend: Arc::new(|_| {}),
-            live: Some(Arc::new(move |kind, text, _, id, timing| {
-                let (at, speaker) = timing.unwrap();
-                notes
-                    .send(format!(
-                        "{kind}/{}/{at}/{}/{}",
-                        id.unwrap(),
-                        speaker.unwrap_or("?"),
-                        text.unwrap()
-                    ))
-                    .unwrap();
-            })),
+            frontend: Arc::new(|_| panic!("Live leaked into dictation")),
+            live: Some((
+                started,
+                Arc::new(move |kind, text, _, id, timing| {
+                    let (at, speaker) = timing.unwrap();
+                    notes
+                        .send(format!(
+                            "{kind}/{}/{at}/{}/{}",
+                            id.unwrap(),
+                            speaker.unwrap_or("?"),
+                            text.unwrap()
+                        ))
+                        .unwrap();
+                }),
+            )),
         };
         let service = async {
             let packet = |v: Value| Message::Text(v.to_string().into());
@@ -288,12 +300,35 @@ mod tests {
         assert_eq!(
             received,
             [
-                "interim/audio-0/0/?/Hel",
-                "final/audio-0/10/1·1/Hello.",
-                "final/audio-0-1/50/1·2/Yes.",
-                "final/audio-3200/100/?/Last words."
+                "interim/audio-0/2000/?/Hel",
+                "final/audio-0/2010/1·1/Hello.",
+                "final/audio-0-1/2050/1·2/Yes.",
+                "final/audio-3200/7100/?/Last words."
             ]
         );
+    }
+
+    #[test]
+    fn replay_keeps_gaps_inside_the_unconfirmed_tail() {
+        let mut stream = Stream::default();
+        let mut clock = super::super::LiveClock::default();
+        let start = std::time::Instant::now();
+        let events = RealtimeEventSink {
+            frontend: Arc::new(|_| {}),
+            live: Some((start, Arc::new(|_, _, _, _, _| {}))),
+        };
+        for (i, end) in [300, 410, 500, 5_600, 5_690].into_iter().enumerate() {
+            clock.track(
+                &events,
+                i as u64 * 3200,
+                3200,
+                start + Duration::from_millis(end),
+            );
+        }
+        assert_eq!(clock.pauses.len(), 2);
+        stream.reconnect(3200);
+        assert_eq!(clock.meeting_ms(stream.base_bytes / 32 + 100), 400);
+        assert_eq!(clock.meeting_ms(stream.base_bytes / 32 + 210), 5_510);
     }
 
     #[test]
