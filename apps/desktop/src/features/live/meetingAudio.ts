@@ -7,6 +7,8 @@ export interface MeetingRecording {
   samples: number;
   gaps: number;
   captionGaps: number;
+  /** Half-open sample ranges on the saved audio timeline, without muted time. */
+  captionIntervals?: [number, number][];
   finished: boolean;
 }
 
@@ -133,7 +135,8 @@ export class MeetingAudioRecorder {
   private interrupted = false;
   private sending = true;
   private gaps = 0;
-  private captionGaps = 0;
+  private captured = 0;
+  private captionIntervals: [number, number][] = [];
   private newInterval = true;
   private origin: number;
   private notify: (progress: RecordingProgress) => void;
@@ -156,7 +159,7 @@ export class MeetingAudioRecorder {
 
   private publish() {
     this.notify({
-      seconds: this.record.samples / this.record.sampleRate, gaps: this.gaps, captionGaps: this.captionGaps,
+      seconds: this.record.samples / this.record.sampleRate, gaps: this.gaps, captionGaps: this.captionIntervals.length,
       failed: this.failed, saving: Boolean(this.closing) && !this.failed,
     });
   }
@@ -170,7 +173,6 @@ export class MeetingAudioRecorder {
   }
 
   setSending(sending: boolean) {
-    if (this.sending && !sending) { this.captionGaps++; this.publish(); }
     this.sending = sending;
   }
 
@@ -190,6 +192,15 @@ export class MeetingAudioRecorder {
     const rate = this.record.sampleRate;
     const count = frame.byteLength / 2;
     if (!Number.isInteger(count) || count > rate) { this.fail(false); return; }
+    if (!this.sending) {
+      const last = this.captionIntervals[this.captionIntervals.length - 1];
+      if (last && last[1] === this.captured) last[1] += count;
+      else {
+        this.captionIntervals.push([this.captured, this.captured + count]);
+        this.publish();
+      }
+    }
+    this.captured += count;
     if (!this.frames.length) {
       this.startMs = this.newInterval ? Math.max(this.nextMs, now - this.origin - count * 1000 / rate) : this.nextMs;
       this.newInterval = false;
@@ -207,7 +218,7 @@ export class MeetingAudioRecorder {
     const count = this.samples;
     const atMs = this.startMs;
     const gaps = this.gaps;
-    const captionGaps = this.captionGaps;
+    const captionGaps = this.captionIntervals.length;
     this.nextMs = atMs + count * 1000 / this.record.sampleRate;
     this.frames = [];
     this.samples = 0;
@@ -218,7 +229,13 @@ export class MeetingAudioRecorder {
       let index = 0;
       for (const frame of frames) { pcm.set(frame, index); index += frame.byteLength; }
       const { scope, sessionId, samples } = this.record;
-      await this.commit({ ...this.record, samples: samples + count, gaps, captionGaps }, { scope, sessionId, offset: samples, atMs, pcm });
+      // The next chunk may already be extending the same gap. Keep a recovered
+      // prefix seekable even after an interrupted write.
+      const captionIntervals = this.captionIntervals.slice(0, captionGaps);
+      const last = captionIntervals[captionGaps - 1];
+      if (last) captionIntervals[captionGaps - 1] = [last[0], Math.min(last[1], samples + count)];
+      await this.commit({ ...this.record, samples: samples + count, gaps, captionGaps, captionIntervals },
+        { scope, sessionId, offset: samples, atMs, pcm });
       this.publish();
     }).catch(() => this.fail()).finally(() => { this.queued--; });
   }
@@ -242,11 +259,11 @@ export class MeetingAudioRecorder {
     this.flush();
     this.closing = this.pending.then(async () => {
       if (!this.failed) {
-        await this.commit({ ...this.record, gaps: this.gaps, captionGaps: this.captionGaps, finished: !interrupted });
+        await this.commit({ ...this.record, gaps: this.gaps, finished: !interrupted });
       }
     }).catch(() => this.fail()).finally(() => {
       this.notify({ seconds: this.record.samples / this.record.sampleRate, gaps: this.gaps,
-        captionGaps: this.captionGaps, failed: this.failed, saving: false });
+        captionGaps: this.record.captionGaps, failed: this.failed, saving: false });
       meetingAudioChanged.dispatchEvent(new Event('change'));
     });
     this.publish();
