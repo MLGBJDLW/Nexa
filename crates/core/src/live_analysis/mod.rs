@@ -788,12 +788,34 @@ impl LiveSessionManager {
     }
     pub fn timed_transcript(&self, owner: &str, id: &str, entry: LiveEntry) -> Result<(), String> {
         if entry.role != "user"
+            || entry.id.trim().is_empty()
             || entry.text.chars().count() > MAX_ENTRY_CHARS
             || entry.id.len() > 160
         {
             return Err("Invalid timed speech update".into());
         }
         let session = self.session(owner, id)?;
+        {
+            let state = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            if state.mode != LiveMode::Incremental
+                || state.phase.is_terminal()
+                || state.phase == LivePhase::Stopping
+            {
+                return Err("No active incremental speech session".into());
+            }
+            if entry.text.trim().is_empty()
+                || state.entries.iter().any(|old| {
+                    old.id == entry.id
+                        && old.complete
+                        && (!entry.complete
+                            || (old.text == entry.text
+                                && old.speaker_id == entry.speaker_id
+                                && old.at_ms == entry.at_ms))
+                })
+            {
+                return Ok(());
+            }
+        }
         session.entry_at(
             &entry.id,
             "user",

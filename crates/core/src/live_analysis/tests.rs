@@ -2652,6 +2652,74 @@ impl LlmProvider for SlowObserver {
 }
 
 #[tokio::test]
+async fn meeting_switches_to_translation_without_replaying_finalized_turns_or_waiting_for_minutes()
+{
+    let manager = LiveSessionManager::default();
+    let db = crate::db::Database::open_memory().unwrap();
+    let observer = Arc::new(SlowObserver {
+        requests: Default::default(),
+        release: Default::default(),
+    });
+    let opened = manager
+        .start(
+            "owner",
+            LiveRoute::Incremental {
+                provider: observer.clone(),
+                request: CompletionRequest {
+                    tools: Some(vec![]),
+                    ..Default::default()
+                },
+            },
+            LiveOptions {
+                meeting: Some(
+                    serde_json::from_value(json!({"skill":"minutes","language":"en"})).unwrap(),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let submit = |id: &str, text: &str, complete| {
+        manager.timed_transcript(
+            "owner",
+            &opened.id,
+            LiveEntry {
+                id: id.into(),
+                text: text.into(),
+                role: "user".into(),
+                speaker_id: Some("1·1".into()),
+                complete,
+                at_ms: 3600,
+            },
+        )
+    };
+    submit("one", "First decision", true).unwrap();
+    until(|| observer.requests.lock().unwrap().len() == 1).await;
+    submit("one", "late interim", false).unwrap();
+    submit("one", "First decision", true).unwrap();
+    submit("two", "Consider", false).unwrap();
+    manager
+        .edit_meeting(
+            &db,
+            "owner",
+            &opened.id,
+            serde_json::from_value(json!({"skill":"translate","language":"zh-CN"})).unwrap(),
+        )
+        .unwrap();
+    submit("two", "Consider the deadline.", true).unwrap();
+    observer.release.notify_one();
+    until(|| observer.requests.lock().unwrap().len() == 2).await;
+    let request = observer.requests.lock().unwrap()[1].clone();
+    assert!(request.tools.is_none());
+    assert!(request.messages[0].text_content().contains("zh-CN"));
+    let speech = request.messages[1].text_content();
+    assert!(speech.contains("[00:03] [1·1] Consider the deadline."));
+    assert!(!speech.contains("First decision") && !speech.contains("Observed change"));
+    let stopped = manager.stop("owner", &opened.id).await.unwrap();
+    assert_eq!(stopped.entries[0].text, "First decision");
+    assert!(submit("three", "late", true).is_err());
+}
+
+#[tokio::test]
 async fn slow_observer_consumes_latest_frame_and_speech_without_a_backlog() {
     let manager = LiveSessionManager::default();
     let requests = Arc::new(Mutex::new(Vec::new()));

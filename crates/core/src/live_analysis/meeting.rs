@@ -28,6 +28,7 @@ struct Correction {
 struct Notes {
     revision: u64,
     people: BTreeMap<String, String>,
+    aliases: BTreeMap<String, String>,
     edits: BTreeMap<String, Correction>,
 }
 
@@ -59,6 +60,8 @@ impl MeetingSettings {
                 || name.trim().is_empty()
                 || name.chars().count() > 80
                 || name.chars().any(char::is_control)
+        }) || self.notes.aliases.iter().any(|(id, target)| {
+            !id_ok(id) || !id_ok(target) || self.notes.aliases.contains_key(target)
         }) || self.notes.edits.iter().any(|(id, edit)| {
             !id_ok(id)
                 || edit.text.as_ref().is_some_and(|s| {
@@ -96,7 +99,10 @@ pub(super) fn evidence_text(snapshot: &LiveSnapshot, entry: &LiveEntry) -> Strin
         .and_then(|e| e.speaker.as_ref())
         .or(entry.speaker_id.as_ref())
         .filter(|s| !s.is_empty());
-    let name = speaker.map(|id| notes.people.get(id).unwrap_or(id));
+    let name = speaker.map(|source| {
+        let id = notes.aliases.get(source).unwrap_or(source);
+        notes.people.get(id).unwrap_or(id)
+    });
     let text = edit.and_then(|e| e.text.as_deref()).unwrap_or(&entry.text);
     format!(
         "{}{}{text}",

@@ -31,7 +31,7 @@ pub(super) async fn run(
     let mut transcript_revision = 0;
     let mut last_observation = String::new();
     let mut processed = std::collections::HashMap::new();
-    let mut previous_skill = None;
+    let mut previous_task = None;
     let mut retry_at = Instant::now();
     let mut backoff = 2;
     let mut pending = false;
@@ -46,19 +46,38 @@ pub(super) async fn run(
             .as_ref()
             .is_some_and(|frame| frame.sequence > frame_sequence);
         let current_revision = session.transcript_revision.load(Ordering::Acquire);
-        if Instant::now() < retry_at
-            || (!pending && !frame_changed && current_revision == transcript_revision)
-        {
+        if !pending && !frame_changed && current_revision == transcript_revision {
+            continue;
+        }
+        if options.meeting.is_some() {
+            // A new task must not inherit the 30s minutes cadence or another language's context.
+            // Avoid cloning the rolling transcript on each tick while a request is throttled.
+            let task = session
+                .snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .meeting
+                .as_ref()
+                .map(|m| (m.skill, m.language.clone()));
+            if previous_task != task {
+                last_observation.clear();
+                previous_task = task;
+                retry_at = Instant::now();
+                backoff = 2;
+            }
+        }
+        if Instant::now() < retry_at {
             continue;
         }
         let snapshot = session.snapshot();
         if let Some(settings) = &snapshot.meeting {
-            if previous_skill != Some(settings.skill) {
-                last_observation.clear();
-                previous_skill = Some(settings.skill);
-            }
             // Do not grow the comparison set beyond the rolling transcript.
-            processed.retain(|id, _| snapshot.entries.iter().any(|entry| &entry.id == id));
+            let visible: std::collections::HashSet<_> = snapshot
+                .entries
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect();
+            processed.retain(|id, _| visible.contains(id.as_str()));
             let (batch, more) = stable_delta(&snapshot, &processed);
             pending = more;
             transcript_revision = current_revision;
