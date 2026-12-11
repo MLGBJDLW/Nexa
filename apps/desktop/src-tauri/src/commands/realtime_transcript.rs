@@ -12,7 +12,14 @@ struct TranscriptItem {
 }
 
 impl RealtimeTranscript {
-    pub(super) fn update(&mut self, id: Option<&str>, text: &str, append: bool, finalized: bool) {
+    /// Return the current sentence and its ordinal within this audio segment.
+    pub(super) fn update(
+        &mut self,
+        id: Option<&str>,
+        text: &str,
+        append: bool,
+        finalized: bool,
+    ) -> (usize, &str, bool) {
         let id = id.unwrap_or("session");
         let index = self
             .items
@@ -27,15 +34,15 @@ impl RealtimeTranscript {
                 self.items.len() - 1
             });
         let item = &mut self.items[index];
-        if item.finalized && !finalized {
-            return;
+        if !item.finalized || finalized {
+            if append {
+                item.text.push_str(text);
+            } else {
+                item.text = text.to_string();
+            }
+            item.finalized = finalized;
         }
-        if append {
-            item.text.push_str(text);
-        } else {
-            item.text = text.to_string();
-        }
-        item.finalized = finalized;
+        (index, &item.text, item.finalized)
     }
 
     pub(super) fn snapshot(&self) -> String {

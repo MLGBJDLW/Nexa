@@ -326,6 +326,52 @@ fn append_transcript(prefix: &mut String, suffix: &str) {
     }
 }
 
+// DashScope seals individual sentences long before it acknowledges the whole
+// audio journal. Provider item IDs change on reconnect, so key Live rows by
+// checkpoint and sentence order, retaining the last publication across replay.
+struct LiveSentences<'a> {
+    callback: &'a LiveTranscriptCallback,
+    published: Vec<(String, bool)>,
+    seen: usize,
+}
+
+impl LiveSentences<'_> {
+    fn publish(&mut self, checkpoint: u64, (index, text, complete): (usize, &str, bool)) {
+        self.seen = self.seen.max(index + 1);
+        if self.published.len() == index {
+            self.published.push(Default::default());
+        }
+        let (previous, was_complete) = &mut self.published[index];
+        if (*was_complete && !complete) || (*was_complete == complete && previous.as_str() == text)
+        {
+            return;
+        }
+        text.clone_into(previous);
+        *was_complete = complete;
+        (self.callback)(
+            if complete { "final" } else { "interim" },
+            Some(text),
+            Some("replaceSnapshot"),
+            Some(&format!("audio-{checkpoint}-{index}")),
+            None,
+        );
+    }
+
+    fn seal(&mut self, checkpoint: u64, replayed: &str) {
+        // A replay can combine two old hypotheses into a single sentence.
+        // Do not erase a confirmed sentence if the replay omitted it entirely.
+        for index in self.seen..self.published.len() {
+            let (text, complete) = &self.published[index];
+            if *complete && !replayed.contains(text.trim()) {
+                continue;
+            }
+            self.publish(checkpoint, (index, "", true));
+        }
+        self.published.clear();
+        self.seen = 0;
+    }
+}
+
 fn emit_interim(
     events: &RealtimeEventSink,
     session_id: &str,
@@ -486,6 +532,15 @@ async fn run_with_audio(
     let mut last_packet = Instant::now();
     let mut prefix = String::new();
     let mut transcript = RealtimeTranscript::default();
+    let mut sentences = events
+        .live
+        .as_ref()
+        .filter(|_| dialect.waits_for_session_finished())
+        .map(|(_, callback)| LiveSentences {
+            callback,
+            published: Vec::new(),
+            seen: 0,
+        });
     let mut sequence = 0;
     let mut pending_final = None;
     let mut progress: Option<tokio::sync::watch::Sender<DrainProgress>> = None;
@@ -643,14 +698,18 @@ async fn run_with_audio(
                         } else { match parse_server_event(dialect, &event) {
                             ParsedRealtimeServerEvent::Interim { utterance_id, text, update } => {
                                 if utterance_id.as_ref().is_some_and(|id| acknowledged_items.contains(id)) { continue; }
-                                transcript.update(utterance_id.as_deref(), &text, update == TranscriptUpdate::AppendDelta, false);
+                                let item = transcript.update(utterance_id.as_deref(), &text, update == TranscriptUpdate::AppendDelta, false);
+                                if let Some(rows) = &mut sentences {
+                                    rows.publish(audio.confirmed, item);
+                                    continue;
+                                }
                                 let current = transcript.snapshot();
                                 let logical_id = format!("audio-{}", audio.confirmed);
                                 emit_interim(events, session_id, &mut sequence, &logical_id, &prefix, &current);
                             }
                             ParsedRealtimeServerEvent::Final { utterance_id, text } => {
                                 if utterance_id.as_ref().is_some_and(|id| acknowledged_items.contains(id)) { continue; }
-                                transcript.update(utterance_id.as_deref(), &text, false, true);
+                                let item = transcript.update(utterance_id.as_deref(), &text, false, true);
                                 if matches!(dialect, RealtimeDialect::OpenAi | RealtimeDialect::Gemini | RealtimeDialect::Mistral) {
                                     checkpoint = pending_commit.is_some() && expected_item.as_deref().is_none_or(|id| id.is_empty() || Some(id) == utterance_id.as_deref());
                                     if checkpoint { if let Some(id) = utterance_id { acknowledged_items.insert(id); } }
@@ -660,7 +719,9 @@ async fn run_with_audio(
                                     // journal so reconnection replays a short tail.
                                     pending_commit = Some(audio.sent);
                                 }
-                                if !checkpoint {
+                                if let Some(rows) = &mut sentences {
+                                    rows.publish(audio.confirmed, item);
+                                } else if !checkpoint {
                                     let current = transcript.snapshot();
                                     let logical_id = format!("audio-{}", audio.confirmed);
                                     emit_interim(events, session_id, &mut sequence, &logical_id, &prefix, &current);
@@ -683,13 +744,17 @@ async fn run_with_audio(
             }
             if checkpoint {
                 let text = transcript.finish()?;
-                let logical_id = format!("audio-{}", audio.confirmed);
+                let start = audio.confirmed;
                 let end = pending_commit.take().unwrap_or(audio.sent);
                 append_transcript(&mut prefix, &text);
                 audio.confirm(end).await?;
                 if pending_final.is_some() { final_progress_at = Some(Instant::now()); }
-                let emitted = if events.live.is_some() { &text } else { &prefix };
-                emit_realtime_event(events, session_id, &mut sequence, "final", Some(emitted), Some(TranscriptUpdate::ReplaceSnapshot), Some(&logical_id));
+                if let Some(rows) = &mut sentences {
+                    rows.seal(start, &text);
+                } else {
+                    let emitted = if events.live.is_some() { &text } else { &prefix };
+                    emit_realtime_event(events, session_id, &mut sequence, "final", Some(emitted), Some(TranscriptUpdate::ReplaceSnapshot), Some(&format!("audio-{start}")));
+                }
                 transcript = RealtimeTranscript::default();
                 expected_item = None;
                 committed_at = None;
@@ -727,6 +792,7 @@ async fn run_with_audio(
                 boundary = UtteranceBoundary::default();
                 input_started = false;
                 transcript = RealtimeTranscript::default();
+                if let Some(rows) = &mut sentences { rows.seen = 0; }
                 let mut planned = paused_stream || (checkpoint && events.live.is_some());
                 if !planned {
                     emit_realtime_event(events, session_id, &mut sequence, "reconnecting", None, None, None);
@@ -943,7 +1009,7 @@ mod tests {
                     transcript.update(utterance_id.as_deref(), &text, false, true)
                 }
                 other => panic!("unexpected sentence event: {other:?}"),
-            }
+            };
             if begin_time == 1400 {
                 assert_eq!(transcript.snapshot(), format!("第一句。 {text}"));
             }
@@ -964,90 +1030,167 @@ mod tests {
         assert!(error.contains("[redacted]"));
     }
     #[tokio::test]
-    async fn qwen_automatic_commit_does_not_block_explicit_session_finish() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-            while let Some(Ok(Message::Text(text))) = socket.next().await {
-                let event: Value = serde_json::from_str(&text).unwrap();
-                let responses = match event["type"].as_str().unwrap() {
-                    "session.update" => vec![serde_json::json!({"type":"session.updated"})],
-                    "input_audio_buffer.append" => vec![
-                        serde_json::json!({"type":"input_audio_buffer.committed", "item_id":"sentence"}),
-                        serde_json::json!({"type":"conversation.item.input_audio_transcription.completed", "item_id":"sentence", "transcript":"Complete sentence."}),
-                    ],
-                    "session.finish" => vec![serde_json::json!({"type":"session.finished"})],
-                    _ => vec![],
-                };
-                for response in responses {
-                    socket
-                        .send(Message::Text(response.to_string().into()))
+    async fn dashscope_replays_new_ids_without_duplicating_live_sentences_or_dictation() {
+        use serde_json::json;
+        for (dialect, live) in [
+            (RealtimeDialect::DashScope, true),
+            (RealtimeDialect::DashScopeTask, true),
+            (RealtimeDialect::DashScope, false),
+            (RealtimeDialect::DashScopeTask, false),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let config = nexa_core::app_settings::SpeechToTextConfig {
+                api_key: "fixture".into(),
+                base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+                model: "fixture".into(),
+                ..Default::default()
+            };
+            let (send, commands) = mpsc::channel(2);
+            let (notify, mut received) = mpsc::unbounded_channel();
+            let dictation = notify.clone();
+            let callback: LiveTranscriptCallback = Arc::new(move |kind, text, _, id, _| {
+                if let (Some(text), Some(id)) = (text, id) {
+                    notify.send(format!("{kind}/{id}/{text}")).unwrap();
+                }
+            });
+            let events = RealtimeEventSink {
+                frontend: Arc::new(move |event| {
+                    assert!(!live, "Live leaked into dictation");
+                    if event.kind == "final" || matches!(event.text, Some("A. B" | "A. B.")) {
+                        dictation
+                            .send(format!("{}/{}", event.kind, event.text.unwrap()))
+                            .unwrap();
+                    }
+                }),
+                live: live.then_some((std::time::Instant::now(), callback)),
+            };
+            let actor = async {
+                let socket = connect(&config, dialect, "fixture").await.unwrap();
+                run(
+                    config,
+                    dialect,
+                    "fixture".into(),
+                    socket,
+                    commands,
+                    &events,
+                    "meeting",
+                )
+                .await
+            };
+            let service = async {
+                let task = dialect == RealtimeDialect::DashScopeTask;
+                let frame = |value: Value| Message::Text(value.to_string().into());
+                send.send(RealtimeCommand::append(vec![7; 3200]))
+                    .await
+                    .unwrap();
+                for epoch in 0..2 {
+                    let mut peer =
+                        tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+                            .await
+                            .unwrap();
+                    let setup: Value = serde_json::from_str(
+                        &peer.next().await.unwrap().unwrap().into_text().unwrap(),
+                    )
+                    .unwrap();
+                    let header =
+                        |event: &str| json!({"event":event,"task_id":setup["header"]["task_id"]});
+                    peer.send(frame(if task {
+                        json!({"header":header("task-started")})
+                    } else {
+                        json!({"type":"session.updated"})
+                    }))
+                    .await
+                    .unwrap();
+                    let audio = peer.next().await.unwrap().unwrap();
+                    if task {
+                        assert_eq!(audio, Message::Binary(vec![7; 3200].into()));
+                    } else {
+                        let event: Value =
+                            serde_json::from_str(&audio.into_text().unwrap()).unwrap();
+                        assert_eq!(event["audio"], BASE64.encode([7; 3200]));
+                        // VAD's automatic commit must not block explicit session.finish.
+                        peer.send(frame(json!({"type":"input_audio_buffer.committed","item_id":format!("{epoch}-0")}))).await.unwrap();
+                    }
+                    let sentence = |index: usize, text: &str, complete: bool| {
+                        let id = format!("{epoch}-{index}");
+                        frame(if task {
+                            json!({"header":header("result-generated"),"payload":{"output":{"sentence":{
+                                "sentence_id":id,"text":text,"sentence_end":complete
+                            }}}})
+                        } else if complete {
+                            json!({"type":"conversation.item.input_audio_transcription.completed","item_id":id,"transcript":text})
+                        } else {
+                            json!({"type":"conversation.item.input_audio_transcription.text","item_id":id,"text":text})
+                        })
+                    };
+                    for event in [
+                        sentence(0, "A", false),
+                        sentence(0, "A.", true),
+                        sentence(0, "A.", true),
+                        sentence(0, "late", false),
+                        sentence(1, "B", false),
+                    ] {
+                        peer.send(event).await.unwrap();
+                    }
+                    // Only 100 ms of PCM. No further microphone input or finish yet.
+                    if !live {
+                        assert_eq!(received.recv().await.unwrap(), "interim/A. B");
+                    } else if epoch == 0 {
+                        for expected in [
+                            "interim/audio-0-0/A",
+                            "final/audio-0-0/A.",
+                            "interim/audio-0-1/B",
+                        ] {
+                            assert_eq!(received.recv().await.unwrap(), expected);
+                        }
+                    }
+                    if epoch == 0 {
+                        peer.close(None).await.unwrap();
+                        continue;
+                    }
+                    peer.send(sentence(1, "B.", true)).await.unwrap();
+                    assert_eq!(
+                        received.recv().await.unwrap(),
+                        if live {
+                            "final/audio-0-1/B."
+                        } else {
+                            "interim/A. B."
+                        }
+                    );
+                    let (finish, result) = oneshot::channel();
+                    send.send(RealtimeCommand::Finish(finish, None))
                         .await
                         .unwrap();
+                    let end: Value = serde_json::from_str(
+                        &peer.next().await.unwrap().unwrap().into_text().unwrap(),
+                    )
+                    .unwrap();
+                    if task {
+                        assert_eq!(end["header"]["action"], "finish-task");
+                    } else {
+                        assert_eq!(end["type"], "session.finish");
+                    }
+                    peer.send(frame(if task {
+                        json!({"header":header("task-finished")})
+                    } else {
+                        json!({"type":"session.finished"})
+                    }))
+                    .await
+                    .unwrap();
+                    assert_eq!(result.await.unwrap().unwrap(), "A. B.");
+                    if !live {
+                        assert_eq!(received.recv().await.unwrap(), "final/A. B.");
+                    }
+                    assert!(received.try_recv().is_err());
                 }
-                if event["type"] == "session.finish" {
-                    break;
-                }
-            }
-        });
-        let config = nexa_core::app_settings::SpeechToTextConfig {
-            provider: "alibaba-qwen-realtime".into(),
-            api_style: "dashscope_realtime_asr".into(),
-            api_key: "fixture".into(),
-            base_url: Some(format!("http://{address}/v1")),
-            model: "qwen3-asr-flash-realtime".into(),
-            ..Default::default()
-        };
-        let socket = connect(&config, RealtimeDialect::DashScope, "fixture")
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(actor, service)
+            })
             .await
             .unwrap();
-        let (sender, receiver) = mpsc::channel(8);
-        let seen = Arc::new(tokio::sync::Notify::new());
-        let received = seen.clone();
-        let events = RealtimeEventSink {
-            frontend: Arc::new(move |event| {
-                if event.kind == "interim" {
-                    received.notify_one();
-                }
-            }),
-            live: None,
-        };
-        let task = tokio::spawn(async move {
-            run(
-                config,
-                RealtimeDialect::DashScope,
-                "fixture".into(),
-                socket,
-                receiver,
-                &events,
-                "logical",
-            )
-            .await
-        });
-        sender
-            .send(RealtimeCommand::append(vec![0; 3_200]))
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(2), seen.notified())
-            .await
-            .unwrap();
-        let (response, result) = oneshot::channel();
-        sender
-            .send(RealtimeCommand::Finish(response, None))
-            .await
-            .unwrap();
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), result)
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap(),
-            "Complete sentence."
-        );
-        task.await.unwrap().unwrap();
-        server.await.unwrap();
+            result.unwrap();
+        }
     }
 
     #[tokio::test]
