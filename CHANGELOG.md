@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.22.14](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.13...nexa-monorepo-v0.22.14) (2026-12-11)
+
+### Highlights
+
+- Open **Live** and choose **Meeting assistant** to follow decisions, translate speech, track action items or collect open questions. Choose an output language and generate a report from the corrected record after the meeting.
+- Search and bookmark the transcript, correct a line, rename speakers or merge labels with an undo option. Tencent Cloud ASR V2 and Deepgram Nova-3 offer experimental speaker labels. Dedicated OpenAI and Gemini translation sessions show bilingual captions.
+- Record locally without a provider, or opt in to an encrypted microphone recording alongside live analysis. Mute to preview a speaker and select a marked caption gap to hear what was recorded on this device.
+- Long meetings retain earlier transcript revisions as new speech arrives. Reports use the full archive in batches. Stopping capture gives the recognizer time to return the last words.
+- Added Qwen Audio Understanding and the Beijing route for Ling 3.2 Air. Refreshed OpenRouter and Gemini model availability. Existing saved model IDs are preserved.
+
+### Features
+
+* **live:** add editable meeting transcripts, live translation and local recording on desktop and mobile ([#662](https://github.com/MLGBJDLW/Nexa/issues/662)) ([03bca9d](https://github.com/MLGBJDLW/Nexa/commit/03bca9d4cdfda2c5d111ca577c649cf3d95d2fc1))
+
+
+### Bug Fixes
+
+* **catalog:** refresh OpenRouter and Gemini model routes ([#660](https://github.com/MLGBJDLW/Nexa/issues/660)) ([c530853](https://github.com/MLGBJDLW/Nexa/commit/c530853eb401632b5968b8347f2b82463d02157a))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 03bca9d4cdfda2c5d111ca577c649cf3d95d2fc1 -->
+
+### What's Changed
+* fix(catalog): refresh OpenRouter and Gemini model routes by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/660
+* feat(live): add editable meeting transcripts, live translation and local recording on desktop and mobile by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/662
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.13...nexa-monorepo-v0.22.14
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.13](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.12...nexa-monorepo-v0.22.13) (2026-12-08)
 
 ### Highlights
