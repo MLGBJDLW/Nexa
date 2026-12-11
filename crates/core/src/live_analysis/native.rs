@@ -52,7 +52,7 @@ pub(super) enum Reconnect {
 }
 
 impl Reconnect {
-    async fn open(&mut self, config: &NativeLiveConfig) -> Result<Socket, String> {
+    pub(super) async fn open(&mut self, config: &NativeLiveConfig) -> Result<Socket, String> {
         match self {
             Self::Provider => connect(config).await,
             #[cfg(test)]
@@ -87,7 +87,7 @@ pub(super) async fn run(
     .await
 }
 
-async fn handshake(
+pub(super) async fn handshake(
     socket: &mut Socket,
     config: &NativeLiveConfig,
     decoder: &mut Decoder,
@@ -155,6 +155,9 @@ impl NativeLiveConfig {
         definitions: &[crate::llm::ToolDefinition],
         voice: Option<&str>,
     ) -> Result<(), String> {
+        if self.protocol.is_translation(&self.model) {
+            return Err("Gemini Live Translate requires a translation meeting".into());
+        }
         self.protocol.validate_voice(&self.model, voice)?;
         let mut socket = connect(self).await?;
         if self.protocol == NativeLiveProtocol::OpenAiRealtime
@@ -201,6 +204,10 @@ pub(super) async fn run_socket(
     mut frames: watch::Receiver<Option<Frame>>,
     mut reconnect: Reconnect,
 ) -> Result<(), String> {
+    if config.protocol.is_translation(&config.model) {
+        return super::gemini_translate::run(session, config, &options, socket, input, reconnect)
+            .await;
+    }
     if config.protocol == NativeLiveProtocol::OpenAiRealtime
         && config.protocol.is_voice_only(&config.model)
     {

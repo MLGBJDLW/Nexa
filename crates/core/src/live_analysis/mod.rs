@@ -3,6 +3,7 @@
 mod archive;
 mod checkpoint;
 mod delegation;
+mod gemini_translate;
 pub use checkpoint::forward_persisted_live_events;
 mod gpt_live;
 mod history;
@@ -447,7 +448,20 @@ impl LiveSessionManager {
                 config.protocol.sample_rate(),
             ),
         };
+        let translation =
+            mode == LiveMode::GeminiLive && NativeLiveProtocol::GeminiLive.is_translation(&model);
+        if translation
+            && options
+                .meeting
+                .as_ref()
+                .is_none_or(|settings| settings.skill != meeting::Skill::Translate)
+        {
+            return Err(
+                "Choose the live translation meeting skill for Gemini Live Translate".into(),
+            );
+        }
         let audio_only = match mode {
+            LiveMode::GeminiLive => translation,
             LiveMode::OpenAiRealtime => NativeLiveProtocol::OpenAiRealtime.is_voice_only(&model),
             LiveMode::QwenAudioLive => true,
             LiveMode::QwenRealtime => NativeLiveProtocol::QwenRealtime.is_voice_only(&model),
@@ -480,7 +494,9 @@ impl LiveSessionManager {
                 sessions.remove(&id);
             }
         }
-        let (input, input_rx) = mpsc::channel(8);
+        // Keep the first words during Translate setup and reconnect. Even
+        // full-size chunks are bounded to 2 MiB per translation session.
+        let (input, input_rx) = mpsc::channel(if translation { 64 } else { 8 });
         let (frames, frame_rx) = watch::channel(None);
         let (events, _) = broadcast::channel(64);
         let snapshot = LiveSnapshot {
@@ -579,10 +595,13 @@ impl LiveSessionManager {
             };
             let result = match completed {
                 Some(result) => result,
-                // Continuous audio sockets must send session.close and receive
-                // session.closed. Give the transport time to drain its final events.
+                // Continuous audio sockets need time to flush final captions
+                // and complete their provider-specific close handshake.
                 None if audio_only
-                    && matches!(mode, LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive) =>
+                    && matches!(
+                        mode,
+                        LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive | LiveMode::GeminiLive
+                    ) =>
                 {
                     tokio::time::timeout(LIVE_CLOSE_TIMEOUT, work)
                         .await
@@ -695,10 +714,16 @@ impl LiveSessionManager {
         validate_pcm(&pcm)?;
         let session = self.session(owner, id)?;
         let state = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        if state.phase.is_terminal() || state.phase == LivePhase::Stopping {
+            return Err("Live session has ended".into());
+        }
         if state.mode == LiveMode::Incremental {
             return Err("Incremental observation requires the streaming transcription adapter for microphone input".into());
         }
-        if state.mode == LiveMode::GeminiLive && state.phase == LivePhase::Connecting {
+        if state.mode == LiveMode::GeminiLive
+            && !session.audio_only
+            && state.phase == LivePhase::Connecting
+        {
             return Ok(());
         }
         drop(state);
@@ -803,6 +828,9 @@ impl LiveSessionManager {
         if session.audio_only && mode == LiveMode::OpenAiRealtime {
             return Err("GPT-Live receives transcripts directly from microphone audio".into());
         }
+        if session.audio_only && mode == LiveMode::GeminiLive {
+            return Err("Gemini Live Translate accepts only microphone audio".into());
+        }
         if mode != LiveMode::Incremental && complete {
             session
                 .input
@@ -826,8 +854,10 @@ impl LiveSessionManager {
             session.phase(LivePhase::Stopping, None);
             session.cancel.cancel();
             let wait = if session.audio_only
-                && matches!(mode, LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive)
-            {
+                && matches!(
+                    mode,
+                    LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive | LiveMode::GeminiLive
+                ) {
                 LIVE_CLOSE_TIMEOUT + Duration::from_secs(1)
             } else {
                 Duration::from_secs(3)

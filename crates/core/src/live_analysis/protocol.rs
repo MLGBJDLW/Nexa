@@ -87,8 +87,14 @@ impl NativeLiveProtocol {
             .collect()
     }
 
+    pub fn is_translation(self, model: &str) -> bool {
+        self == Self::GeminiLive
+            && model.trim().trim_start_matches("models/") == "gemini-4-live-translate"
+    }
+
     pub fn supports_function_tools(self, model: &str) -> bool {
-        !(self == Self::OpenAiRealtime && OPENAI_LIVE_MODELS.contains(&model))
+        !(self.is_translation(model)
+            || self == Self::OpenAiRealtime && OPENAI_LIVE_MODELS.contains(&model))
     }
 
     pub fn supports_session_delegation(self, model: &str) -> bool {
@@ -104,7 +110,7 @@ impl NativeLiveProtocol {
             Self::QwenAudioLive => true,
             Self::OpenAiRealtime => OPENAI_LIVE_MODELS.contains(&model),
             Self::QwenRealtime => QWEN_AUDIO_MODELS.contains(&model),
-            Self::GeminiLive => false,
+            Self::GeminiLive => self.is_translation(model),
         }
     }
 
