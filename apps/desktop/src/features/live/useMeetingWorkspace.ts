@@ -15,6 +15,8 @@ export function useMeetingWorkspace(transport: LiveTransport) {
   const [checking, setChecking] = useState(!!phone);
   const [closing, setClosing] = useState(false);
   const current = useRef<string | undefined>(undefined);
+  const visible = useRef(live.snapshot);
+  visible.current = live.snapshot;
   const version = useRef(0);
   const pending = useRef(false);
   const cancelStart = useRef(false);
@@ -60,7 +62,8 @@ export function useMeetingWorkspace(transport: LiveTransport) {
     if (!phone || pending.current || document.hidden) return;
     const request = version.current;
     try {
-      const state = await phone.status(current.current);
+      const seen = visible.current?.id === current.current ? visible.current : null;
+      const state = await phone.status(current.current, seen?.sequence, seen?.meeting?.notes.revision);
       if (request !== version.current || !mounted.current) return;
       if (state) await apply(state, request);
       else if (current.current) {

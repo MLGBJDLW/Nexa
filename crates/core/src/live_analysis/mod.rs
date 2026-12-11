@@ -683,6 +683,11 @@ impl LiveSessionManager {
         session.touch();
         Ok(session.snapshot())
     }
+    /// Refresh the native capture lease without copying the rolling transcript.
+    pub fn keep_alive(&self, owner: &str, id: &str) -> Result<(), String> {
+        self.session(owner, id)?.touch();
+        Ok(())
+    }
     pub fn input_state(&self, owner: &str, id: &str) -> Result<(LiveMode, LivePhase), String> {
         let session = self.session(owner, id)?;
         let snapshot = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());

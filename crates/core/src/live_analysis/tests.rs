@@ -2803,6 +2803,11 @@ async fn meeting_switches_to_translation_without_replaying_finalized_turns_or_wa
     submit("one", "late interim", false).unwrap();
     submit("one", "First decision", true).unwrap();
     submit("two", "Consider", false).unwrap();
+    let seen = Some((manager.snapshot("owner", &opened.id).unwrap().sequence, 0));
+    assert!(manager
+        .meeting_snapshot_since("owner", &opened.id, seen)
+        .unwrap()
+        .is_none());
     manager
         .edit_meeting(
             &db,
@@ -2811,6 +2816,11 @@ async fn meeting_switches_to_translation_without_replaying_finalized_turns_or_wa
             serde_json::from_value(json!({"skill":"translate","language":"zh-CN"})).unwrap(),
         )
         .unwrap();
+    // A speaker or skill edit changes only the notes revision.
+    assert!(manager
+        .meeting_snapshot_since("owner", &opened.id, seen)
+        .unwrap()
+        .is_some());
     submit("two", "Consider the deadline.", true).unwrap();
     observer.release.notify_one();
     until(|| observer.requests.lock().unwrap().len() == 2).await;

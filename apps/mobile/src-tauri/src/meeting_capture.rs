@@ -210,7 +210,7 @@ impl Capture {
             p.foreground_only = packet["foregroundOnly"] == true;
             if !p.local_only && last_touch.elapsed() >= Duration::from_secs(5) {
                 // Muted meetings also need a lease when WebView timers are suspended.
-                self.manager.snapshot(OWNER, &p.id)?;
+                self.manager.keep_alive(OWNER, &p.id)?;
                 last_touch = Instant::now();
             }
             if self.incremental {
@@ -330,7 +330,24 @@ impl Capture {
             }
         }
         let pending = if self.incremental {
-            self.asr.finish(&p.id).await
+            // Replaying a backlog at a recognizer's real-time cadence can
+            // exceed the ordinary session lease even without a single word.
+            let finish = self.asr.finish(&p.id);
+            tokio::pin!(finish);
+            let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
+            loop {
+                tokio::select! {
+                    pending = &mut finish => break pending,
+                    _ = heartbeat.tick() => {
+                        let _ = self.manager.keep_alive(OWNER, &p.id);
+                        if let Some(state) = self.asr.status(&p.id).await {
+                            p.buffered_ms = state.buffered_ms;
+                            p.dropped_ms = state.dropped_ms;
+                            tx.send_replace(p.clone());
+                        }
+                    }
+                }
+            }
         } else {
             0
         };
@@ -488,7 +505,8 @@ pub(crate) async fn mobile_meeting(
             let snapshot: Option<LiveSnapshot> = if p.local_only || p.finished {
                 None
             } else {
-                Some(manager.snapshot(OWNER, &p.id)?)
+                let seen = input["sequence"].as_u64().zip(input["revision"].as_u64());
+                manager.meeting_snapshot_since(OWNER, &p.id, seen)?
             };
             return Ok(json!({"capture":p,"snapshot":snapshot}));
         }
