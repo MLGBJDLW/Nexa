@@ -1,21 +1,35 @@
-//! Gemini Live Translate is an audio-only stream. It has no chat turns, tools,
-//! or resumable history. Keep its bilingual captions in the normal meeting log.
+//! Dedicated audio translation streams have no chat turns, tools or playback.
+//! Keep their bilingual captions in the normal meeting log.
 use super::{
-    native::{handshake, receive, send, Reconnect},
+    native::{handshake, receive, send, Reconnect, TranslationCaption},
     protocol::{audio, Decoder},
     socket::Socket,
-    Input, LiveOptions, LivePhase, NativeLiveConfig, Session, MAX_ENTRY_CHARS,
+    Input, LiveOptions, LivePhase, NativeLiveConfig, NativeLiveProtocol, Session, B64,
 };
+use base64::Engine;
 use futures::{stream::FuturesUnordered, StreamExt};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::{sync::mpsc, time::Instant};
 
-fn setup(options: &LiveOptions) -> Result<Value, String> {
+fn setup(protocol: NativeLiveProtocol, options: &LiveOptions) -> Result<Value, String> {
     let meeting = options
         .meeting
         .as_ref()
         .ok_or("Missing translation settings")?;
+    if protocol == NativeLiveProtocol::OpenAiRealtime {
+        let target = match meeting.language.as_str() {
+            "zh-CN" | "zh-TW" => "zh",
+            language @ ("en" | "es" | "fr" | "de" | "ja" | "ko" | "pt" | "ru") => language,
+            _ => return Err("Unsupported OpenAI translation language".into()),
+        };
+        // Translation has no prompt, voice or tool parameters. The dedicated
+        // source transcription model is required for bilingual subtitles.
+        return Ok(json!({"type":"session.update","session":{"audio":{
+            "input":{"transcription":{"model":"gpt-realtime-whisper"}},
+            "output":{"language":target}
+        }}}));
+    }
     let target = match meeting.language.as_str() {
         "zh-CN" => "zh-Hans",
         "zh-TW" => "zh-Hant",
@@ -41,44 +55,59 @@ fn setup(options: &LiveOptions) -> Result<Value, String> {
     Ok(packet)
 }
 
-#[derive(Default)]
-struct Caption {
-    id: String,
-    len: usize,
-}
-
-impl Caption {
-    fn append(&mut self, session: &Session, role: &str, mut text: &str) {
-        while !text.is_empty() {
-            if self.id.is_empty() {
-                self.id = format!("translate:{role}:{}", uuid::Uuid::new_v4().simple());
+async fn openai_handshake(
+    socket: &mut Socket,
+    config: &NativeLiveConfig,
+    setup: &Value,
+) -> Result<Option<Instant>, String> {
+    let mut created = false;
+    loop {
+        let event = receive(socket, config).await?;
+        let session = &event["session"];
+        match event["type"].as_str() {
+            Some("session.created") if !created => {
+                if session["type"] != "translation" || session["model"] != config.model.trim() {
+                    return Err("Expected an OpenAI translation session".into());
+                }
+                send(socket, setup.clone()).await?;
+                created = true;
             }
-            let end = text
-                .char_indices()
-                .nth(MAX_ENTRY_CHARS - self.len)
-                .map_or(text.len(), |(end, _)| end);
-            self.len += text[..end].chars().count();
-            session.entry(&self.id, role, &text[..end], true, false);
-            text = &text[end..];
-            if self.len == MAX_ENTRY_CHARS {
-                self.finish(session, role);
+            Some("session.updated") if created => {
+                if session["audio"]["output"]["language"]
+                    != setup["session"]["audio"]["output"]["language"]
+                {
+                    return Err("OpenAI did not confirm the requested translation language".into());
+                }
+                // OpenAI advertises a Unix expiry instead of a GoAway event.
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                return Ok(session["expires_at"].as_u64().and_then(|expires| {
+                    let remaining = expires.checked_sub(now).filter(|secs| *secs > 30)?;
+                    Instant::now().checked_add(Duration::from_secs(remaining - 20))
+                }));
             }
-        }
-    }
-
-    fn finish(&mut self, session: &Session, role: &str) {
-        if self.len > 0 {
-            session.entry(&self.id, role, "", true, true);
-            *self = Self::default();
+            Some("error") => {
+                return Err(config.safe_error(
+                    event["error"]["message"]
+                        .as_str()
+                        .unwrap_or("Translation setup failed"),
+                ))
+            }
+            Some("session.closed") => return Err("OpenAI closed translation during setup".into()),
+            _ => {}
         }
     }
 }
 
 struct Stream {
     socket: Socket,
-    source: Caption,
-    translated: Caption,
+    source: TranslationCaption,
+    translated: TranslationCaption,
     sent_audio: bool,
+    renew_at: Option<Instant>,
+    offset_ms: u64,
 }
 
 impl Stream {
@@ -87,17 +116,34 @@ impl Stream {
         config: &NativeLiveConfig,
         setup: &Value,
     ) -> Result<Self, String> {
-        handshake(&mut socket, config, &mut Decoder::new(false), setup.clone()).await?;
+        let renew_at = if config.protocol == NativeLiveProtocol::OpenAiRealtime {
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                openai_handshake(&mut socket, config, setup),
+            )
+            .await
+            .map_err(|_| "OpenAI did not acknowledge translation settings")??
+        } else {
+            handshake(&mut socket, config, &mut Decoder::new(false), setup.clone()).await?;
+            None
+        };
         Ok(Self {
             socket,
-            source: Caption::default(),
-            translated: Caption::default(),
+            source: TranslationCaption::default(),
+            translated: TranslationCaption::default(),
             sent_audio: false,
+            renew_at,
+            offset_ms: 0,
         })
     }
 
     async fn push(&mut self, config: &NativeLiveConfig, pcm: &[u8]) -> Result<(), String> {
-        send(&mut self.socket, audio(config.protocol, pcm)).await?;
+        let packet = if config.protocol == NativeLiveProtocol::OpenAiRealtime {
+            json!({"type":"session.input_audio_buffer.append","audio":B64.encode(pcm)})
+        } else {
+            audio(config.protocol, pcm)
+        };
+        send(&mut self.socket, packet).await?;
         self.sent_audio = true;
         Ok(())
     }
@@ -113,6 +159,21 @@ impl Stream {
                 config.safe_error(error["message"].as_str().unwrap_or("Translation failed"))
             );
         }
+        if config.protocol == NativeLiveProtocol::OpenAiRealtime {
+            let (caption, role) = match event["type"].as_str() {
+                Some("session.input_transcript.delta") => (&mut self.source, "user"),
+                Some("session.output_transcript.delta") => (&mut self.translated, "assistant"),
+                Some("session.closed") => return Err("OpenAI ended the translation stream".into()),
+                _ => return Ok(()),
+            };
+            if let Some(text) = event["delta"].as_str() {
+                let at_ms = event["elapsed_ms"]
+                    .as_u64()
+                    .map(|ms| ms.saturating_add(self.offset_ms));
+                caption.append(session, role, text, at_ms);
+            }
+            return Ok(());
+        }
         let content = &event["serverContent"];
         for (caption, key, role) in [
             (&mut self.source, "inputTranscription", "user"),
@@ -120,7 +181,7 @@ impl Stream {
         ] {
             let item = &content[key];
             if let Some(text) = item["text"].as_str() {
-                caption.append(session, role, text);
+                caption.append(session, role, text, None);
             }
             if item["finished"] == true || content["turnComplete"] == true {
                 caption.finish(session, role);
@@ -130,6 +191,19 @@ impl Stream {
     }
 
     async fn flush(&mut self, session: &Session, config: &NativeLiveConfig) -> Result<(), String> {
+        if config.protocol == NativeLiveProtocol::OpenAiRealtime {
+            send(&mut self.socket, json!({"type":"session.close"})).await?;
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                let event = tokio::time::timeout_at(deadline, receive(&mut self.socket, config))
+                    .await
+                    .map_err(|_| "OpenAI did not confirm translation closure")??;
+                if event["type"] == "session.closed" {
+                    return Ok(());
+                }
+                self.accept(session, config, &event)?;
+            }
+        }
         if self.sent_audio {
             send(
                 &mut self.socket,
@@ -182,7 +256,7 @@ pub(super) async fn run(
     mut input: mpsc::Receiver<Input>,
     mut reconnect: Reconnect,
 ) -> Result<(), String> {
-    let setup = setup(options)?;
+    let setup = setup(config.protocol, options)?;
     let mut active = tokio::select! {
         _ = session.cancel.cancelled() => return Ok(()),
         result = Stream::start(socket, config, &setup) => result?,
@@ -205,12 +279,14 @@ pub(super) async fn run(
             }
             Some(()) = draining.next(), if !draining.is_empty() => {}
             Some(replacement) = replacing.next(), if !replacing.is_empty() => {
-                let previous = std::mem::replace(&mut active, replacement?);
+                let mut next: Stream = replacement?;
+                next.offset_ms = session.started.elapsed().as_millis() as u64;
+                let previous = std::mem::replace(&mut active, next);
                 draining.push(previous.retire(session, config));
             }
             command = input.recv() => {
                 let Some(Input::Audio(pcm)) = command else {
-                    return Err("Gemini Live Translate accepts only microphone audio".into());
+                    return Err("Translation accepts only microphone audio".into());
                 };
                 active.push(config, &pcm).await?;
                 last_input = Instant::now();
@@ -218,17 +294,21 @@ pub(super) async fn run(
             result = receive(&mut active.socket, config) => {
                 let event = result?;
                 active.accept(session, config, &event)?;
-                if event.get("goAway").is_some() && replacing.is_empty() && draining.is_empty() {
-                    // Warm the next socket while the old one still receives
-                    // PCM. Never replay a packet or copy old meeting history.
-                    let mut next = match &mut reconnect {
-                        Reconnect::Provider => Reconnect::Provider,
-                        #[cfg(test)]
-                        Reconnect::Fixture(next) => Reconnect::Fixture(next.take()),
-                    };
-                    let setup = &setup;
-                    replacing.push(async move { Stream::start(next.open(config).await?, config, setup).await });
+                if config.protocol == NativeLiveProtocol::GeminiLive && event.get("goAway").is_some() {
+                    active.renew_at = Some(Instant::now());
                 }
+            }
+            _ = tokio::time::sleep_until(active.renew_at.unwrap_or(last_input)),
+                if active.renew_at.is_some() && replacing.is_empty() && draining.is_empty() => {
+                // Warm the next socket while the old one still receives
+                // PCM. Never replay a packet or copy old meeting history.
+                let mut next = match &mut reconnect {
+                    Reconnect::Provider => Reconnect::Provider,
+                    #[cfg(test)]
+                    Reconnect::Fixture(next) => Reconnect::Fixture(next.take()),
+                };
+                let setup = &setup;
+                replacing.push(async move { Stream::start(next.open(config).await?, config, setup).await });
             }
             _ = tokio::time::sleep_until(last_input + Duration::from_secs(100)), if replacing.is_empty() => {
                 // Leave room before the 120-second idle cutoff. A muted
@@ -242,6 +322,7 @@ pub(super) async fn run(
                     _ = session.cancel.cancelled() => return Ok(()),
                     result = async { Stream::start(reconnect.open(config).await?, config, &setup).await } => result?,
                 };
+                active.offset_ms = session.started.elapsed().as_millis() as u64;
                 active.push(config, &pcm).await?;
                 last_input = Instant::now();
             }
@@ -260,6 +341,139 @@ mod tests {
     use tokio_tungstenite::tungstenite::Message;
 
     #[tokio::test]
+    async fn openai_translation_uses_its_own_endpoint_and_drains_late_captions() {
+        let protocol = NativeLiveProtocol::OpenAiRealtime;
+        let model = "gpt-realtime-translate";
+        let config = || NativeLiveConfig {
+            protocol,
+            model: model.into(),
+            api_key: "test-token".into(),
+            base_url: None,
+        };
+        let request = config().request().unwrap();
+        assert_eq!(
+            request.uri().to_string(),
+            "wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate"
+        );
+        assert_eq!(request.headers()["Authorization"], "Bearer test-token");
+        assert!(protocol.validate_voice(model, Some("marin")).is_err());
+        assert!(NativeLiveConfig {
+            base_url: Some("https://proxy.example/v1".into()),
+            ..config()
+        }
+        .request()
+        .is_err());
+        assert!(NativeLiveConfig {
+            protocol: NativeLiveProtocol::GeminiLive,
+            ..config()
+        }
+        .request()
+        .is_err());
+        assert!(NativeLiveConfig {
+            api_key: String::new(),
+            ..config()
+        }
+        .request()
+        .is_err());
+        assert!(
+            !protocol.supports_function_tools(model)
+                && !protocol.supports_session_delegation(model)
+        );
+        let manager = LiveSessionManager::default();
+        assert!(manager
+            .start("test", LiveRoute::Native(config()), LiveOptions::default())
+            .is_err());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (client, server) = tokio::join!(fixture_live_socket(url), async {
+            tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await
+        });
+        let mut server = server.unwrap();
+        let call = manager
+            .start(
+                "test",
+                LiveRoute::NativeSocket {
+                    config: config(),
+                    socket: Box::new(client.unwrap()),
+                },
+                LiveOptions {
+                    meeting: Some(
+                        serde_json::from_value(json!({"skill":"translate","language":"zh-CN"}))
+                            .unwrap(),
+                    ),
+                    purpose: "Keep local".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut events = manager.subscribe("test", &call.id).unwrap();
+        assert_eq!(call.sample_rate, 24000);
+        assert!(manager
+            .frame("test", &call.id, "image/png", "ignored")
+            .is_err());
+        assert!(manager
+            .transcript("test", &call.id, "bad", "ignore", false, true)
+            .is_err());
+        let packet = |v: Value| Message::Text(v.to_string().into());
+        let parse = |m: Message| serde_json::from_str::<Value>(m.to_text().unwrap()).unwrap();
+        let replay = async {
+            server.send(packet(json!({"type":"session.created","session":{"type":"translation","model":model}}))).await.unwrap();
+            let update = parse(server.next().await.unwrap().unwrap());
+            assert_eq!(
+                update,
+                json!({"type":"session.update","session":{"audio":{
+                    "input":{"transcription":{"model":"gpt-realtime-whisper"}},
+                    "output":{"language":"zh"}
+                }}})
+            );
+            manager.audio("test", &call.id, vec![1, 0]).unwrap();
+            server
+                .send(packet(
+                    json!({"type":"session.updated","session":update["session"]}),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(
+                parse(server.next().await.unwrap().unwrap()),
+                json!({"type":"session.input_audio_buffer.append","audio":"AQA="})
+            );
+            for event in [
+                json!({"type":"session.input_transcript.delta","delta":"hi","elapsed_ms":200}),
+                json!({"type":"session.output_transcript.delta","delta":"你","elapsed_ms":400}),
+                json!({"type":"session.output_audio.delta","delta":"AAAB"}),
+                json!({"type":"session.input_transcript.delta","delta":" there","elapsed_ms":200}),
+            ] {
+                server.send(packet(event)).await.unwrap();
+            }
+            let (result, ()) = tokio::join!(manager.stop("test", &call.id), async {
+                assert_eq!(
+                    parse(server.next().await.unwrap().unwrap()),
+                    json!({"type":"session.close"})
+                );
+                server.send(packet(json!({"type":"session.output_transcript.delta","delta":"好","elapsed_ms":400}))).await.unwrap();
+                server
+                    .send(packet(json!({"type":"session.closed"})))
+                    .await
+                    .unwrap();
+            });
+            let ended = result.unwrap();
+            assert_eq!(ended.phase, LivePhase::Stopped);
+            assert_eq!(ended.entries.len(), 2);
+            assert_eq!(ended.entries[0].text, "hi there");
+            assert_eq!(ended.entries[0].at_ms, 200);
+            assert_eq!(ended.entries[1].text, "你好");
+            assert_eq!(ended.entries[1].at_ms, 400);
+            assert!(ended.entries.iter().all(|e| e.complete));
+            while let Ok(event) = events.try_recv() {
+                assert!(!matches!(event.kind, LiveEventKind::OutputAudio { .. }));
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(8), replay)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn gemini_translation_rotates_without_replay_and_flushes_both_transcripts() {
         let config = || NativeLiveConfig {
             protocol: NativeLiveProtocol::GeminiLive,
@@ -272,6 +486,10 @@ mod tests {
             .start("test", LiveRoute::Native(config()), LiveOptions::default())
             .is_err());
         assert!(!config().protocol.supports_function_tools(&config().model));
+        assert!(config()
+            .protocol
+            .validate_voice(&config().model, Some("Kore"))
+            .is_err());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let pair = || async {
             let url = format!("ws://{}", listener.local_addr().unwrap());

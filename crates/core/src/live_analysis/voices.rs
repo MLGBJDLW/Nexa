@@ -188,6 +188,7 @@ pub fn duplex_voice_catalog(
 impl NativeLiveProtocol {
     fn voices(self, model: &str) -> DuplexVoices {
         let (base, extra, custom): (&[&'static str], &[&'static str], bool) = match self {
+            _ if self.is_translation(model) => (&[], &[], false),
             Self::OpenAiRealtime if self.is_voice_only(model) => (GPT_LIVE, &[], true),
             Self::OpenAiRealtime => (OPENAI_REALTIME, &[], true),
             Self::GeminiLive => (GEMINI, &[], model == "gemini-4-live"),

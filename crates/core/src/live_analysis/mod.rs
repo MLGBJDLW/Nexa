@@ -3,7 +3,6 @@
 mod archive;
 mod checkpoint;
 mod delegation;
-mod gemini_translate;
 pub use checkpoint::forward_persisted_live_events;
 mod gpt_live;
 mod history;
@@ -20,6 +19,7 @@ mod qwen_audio_live;
 mod records;
 mod socket;
 mod tool_bridge;
+mod translation;
 mod voices;
 pub use delegation::LiveDelegation;
 pub use preference::{DuplexPreference, VOICE_ACCOUNT_PREFIX};
@@ -448,17 +448,18 @@ impl LiveSessionManager {
                 config.protocol.sample_rate(),
             ),
         };
-        let translation =
-            mode == LiveMode::GeminiLive && NativeLiveProtocol::GeminiLive.is_translation(&model);
+        let translation = match mode {
+            LiveMode::GeminiLive => NativeLiveProtocol::GeminiLive.is_translation(&model),
+            LiveMode::OpenAiRealtime => NativeLiveProtocol::OpenAiRealtime.is_translation(&model),
+            _ => false,
+        };
         if translation
             && options
                 .meeting
                 .as_ref()
                 .is_none_or(|settings| settings.skill != meeting::Skill::Translate)
         {
-            return Err(
-                "Choose the live translation meeting skill for Gemini Live Translate".into(),
-            );
+            return Err("Choose the live translation meeting skill for this model".into());
         }
         let audio_only = match mode {
             LiveMode::GeminiLive => translation,
@@ -468,6 +469,7 @@ impl LiveSessionManager {
             _ => false,
         };
         if audio_only
+            && !translation
             && matches!(mode, LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive)
             && !options.voice_conversation
         {
@@ -847,11 +849,8 @@ impl LiveSessionManager {
             }
             snapshot.mode
         };
-        if session.audio_only && mode == LiveMode::OpenAiRealtime {
-            return Err("GPT-Live receives transcripts directly from microphone audio".into());
-        }
-        if session.audio_only && mode == LiveMode::GeminiLive {
-            return Err("Gemini Live Translate accepts only microphone audio".into());
+        if session.audio_only && matches!(mode, LiveMode::OpenAiRealtime | LiveMode::GeminiLive) {
+            return Err("This model receives transcripts directly from microphone audio".into());
         }
         if mode != LiveMode::Incremental && complete {
             session

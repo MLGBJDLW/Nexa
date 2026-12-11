@@ -88,8 +88,14 @@ impl NativeLiveProtocol {
     }
 
     pub fn is_translation(self, model: &str) -> bool {
-        self == Self::GeminiLive
-            && model.trim().trim_start_matches("models/") == "gemini-4-live-translate"
+        match self {
+            Self::GeminiLive => matches!(
+                model.trim(),
+                "gemini-4-live-translate" | "models/gemini-4-live-translate"
+            ),
+            Self::OpenAiRealtime => model.trim() == "gpt-realtime-translate",
+            _ => false,
+        }
     }
 
     pub fn supports_function_tools(self, model: &str) -> bool {
@@ -108,7 +114,9 @@ impl NativeLiveProtocol {
     pub fn is_voice_only(self, model: &str) -> bool {
         match self {
             Self::QwenAudioLive => true,
-            Self::OpenAiRealtime => OPENAI_LIVE_MODELS.contains(&model),
+            Self::OpenAiRealtime => {
+                self.is_translation(model) || OPENAI_LIVE_MODELS.contains(&model)
+            }
             Self::QwenRealtime => QWEN_AUDIO_MODELS.contains(&model),
             Self::GeminiLive => self.is_translation(model),
         }
@@ -194,6 +202,12 @@ impl NativeLiveConfig {
         {
             return Err("Select a live model and a connection with an API key".into());
         }
+        if !self.protocol.is_translation(&self.model)
+            && (NativeLiveProtocol::OpenAiRealtime.is_translation(&self.model)
+                || NativeLiveProtocol::GeminiLive.is_translation(&self.model))
+        {
+            return Err("The translation model requires its own provider connection".into());
+        }
         let mut url = match self.protocol {
             NativeLiveProtocol::QwenAudioLive => {
                 if !QWEN_AUDIO_LIVE_MODELS.contains(&self.model.as_str()) {
@@ -223,7 +237,9 @@ impl NativeLiveConfig {
                 ) {
                     return Err("Native OpenAI Live requires a verified OpenAI endpoint; use incremental mode for other endpoints".into());
                 }
-                url::Url::parse(if self.protocol.is_voice_only(&self.model) {
+                url::Url::parse(if self.protocol.is_translation(&self.model) {
+                    "wss://api.openai.com/v1/realtime/translations"
+                } else if self.protocol.is_voice_only(&self.model) {
                     "wss://api.openai.com/v1/live/sessions"
                 } else {
                     "wss://api.openai.com/v1/realtime"
@@ -245,9 +261,11 @@ impl NativeLiveConfig {
                 url.query_pairs_mut()
                     .append_pair("model", "qwen-audio-3.1-live");
             }
-            NativeLiveProtocol::OpenAiRealtime if self.protocol.is_voice_only(&self.model) => {}
+            NativeLiveProtocol::OpenAiRealtime
+                if OPENAI_LIVE_MODELS.contains(&self.model.as_str()) => {}
             NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenRealtime => {
-                url.query_pairs_mut().append_pair("model", &self.model);
+                url.query_pairs_mut()
+                    .append_pair("model", self.model.trim());
             }
             NativeLiveProtocol::GeminiLive => {
                 url.query_pairs_mut()

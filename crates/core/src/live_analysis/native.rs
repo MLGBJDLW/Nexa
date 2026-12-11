@@ -45,6 +45,58 @@ impl ContinuousCaptions {
     }
 }
 
+// Source and translated deltas are independent streams. They can alternate
+// many times during a single phrase and share the same provider timestamp.
+#[derive(Default)]
+pub(super) struct TranslationCaption {
+    id: String,
+    len: usize,
+    start_ms: u64,
+}
+
+impl TranslationCaption {
+    pub(super) fn append(
+        &mut self,
+        session: &Session,
+        role: &str,
+        mut text: &str,
+        elapsed_ms: Option<u64>,
+    ) {
+        let at_ms = elapsed_ms.unwrap_or_else(|| session.started.elapsed().as_millis() as u64);
+        // Continuous translation may have no turn boundaries. Publish short
+        // seekable spans without splitting the UTF-8 bytes of a delta.
+        if at_ms.saturating_sub(self.start_ms) >= 15_000 {
+            self.finish(session, role);
+        }
+        while !text.is_empty() {
+            let timing = if self.id.is_empty() {
+                self.id = format!("translate:{role}:{}", uuid::Uuid::new_v4().simple());
+                self.start_ms = at_ms;
+                Some((at_ms, None))
+            } else {
+                None
+            };
+            let end = text
+                .char_indices()
+                .nth(super::MAX_ENTRY_CHARS - self.len)
+                .map_or(text.len(), |(end, _)| end);
+            self.len += text[..end].chars().count();
+            session.entry_at(&self.id, role, &text[..end], true, false, timing);
+            text = &text[end..];
+            if self.len == super::MAX_ENTRY_CHARS {
+                self.finish(session, role);
+            }
+        }
+    }
+
+    pub(super) fn finish(&mut self, session: &Session, role: &str) {
+        if self.len > 0 {
+            session.entry(&self.id, role, "", true, true);
+            *self = Self::default();
+        }
+    }
+}
+
 pub(super) enum Reconnect {
     Provider,
     #[cfg(test)]
@@ -156,7 +208,7 @@ impl NativeLiveConfig {
         voice: Option<&str>,
     ) -> Result<(), String> {
         if self.protocol.is_translation(&self.model) {
-            return Err("Gemini Live Translate requires a translation meeting".into());
+            return Err("This model requires a translation meeting".into());
         }
         self.protocol.validate_voice(&self.model, voice)?;
         let mut socket = connect(self).await?;
@@ -205,8 +257,7 @@ pub(super) async fn run_socket(
     mut reconnect: Reconnect,
 ) -> Result<(), String> {
     if config.protocol.is_translation(&config.model) {
-        return super::gemini_translate::run(session, config, &options, socket, input, reconnect)
-            .await;
+        return super::translation::run(session, config, &options, socket, input, reconnect).await;
     }
     if config.protocol == NativeLiveProtocol::OpenAiRealtime
         && config.protocol.is_voice_only(&config.model)
