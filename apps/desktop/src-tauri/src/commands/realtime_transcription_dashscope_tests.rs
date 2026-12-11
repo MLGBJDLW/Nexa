@@ -104,7 +104,10 @@ async fn dashscope_task_protocol_covers_live_capture_replay_and_failure() {
                 .await
                 .unwrap();
             let (tx, rx) = oneshot::channel();
-            sender.send(RealtimeCommand::Finish(tx)).await.unwrap();
+            sender
+                .send(RealtimeCommand::Finish(tx, None))
+                .await
+                .unwrap();
             tokio::time::timeout(Duration::from_secs(5), rx)
                 .await
                 .unwrap()

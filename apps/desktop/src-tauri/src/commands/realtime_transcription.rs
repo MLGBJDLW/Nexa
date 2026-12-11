@@ -46,9 +46,31 @@ pub struct RealtimeTranscriptionState {
 
 enum RealtimeCommand {
     Append(Vec<u8>, std::time::Instant),
-    Finish(oneshot::Sender<Result<String, String>>),
+    Finish(
+        oneshot::Sender<Result<String, String>>,
+        Option<tokio::sync::watch::Sender<DrainProgress>>,
+    ),
 }
 
+#[derive(Clone, Copy, Default)]
+struct DrainProgress {
+    sent: u64,
+    confirmed: u64,
+    remaining_ms: u64,
+}
+
+impl DrainProgress {
+    fn advance(&mut self, sent: u64, confirmed: u64, end: u64, rate: u32) -> bool {
+        // A replay of the same failed packet is not forward progress.
+        let remaining_ms = end.saturating_sub(confirmed) * 500 / u64::from(rate);
+        let changed =
+            sent > self.sent || confirmed > self.confirmed || remaining_ms != self.remaining_ms;
+        self.sent = self.sent.max(sent);
+        self.confirmed = self.confirmed.max(confirmed);
+        self.remaining_ms = remaining_ms;
+        changed
+    }
+}
 impl RealtimeCommand {
     fn append(bytes: Vec<u8>) -> Self {
         Self::Append(bytes, std::time::Instant::now())
@@ -815,7 +837,7 @@ pub async fn finish_realtime_transcription_cmd(
     let sender = session_sender(&state, &session_id).await?;
     let (response_tx, response_rx) = oneshot::channel();
     sender
-        .send(RealtimeCommand::Finish(response_tx))
+        .send(RealtimeCommand::Finish(response_tx, None))
         .await
         .map_err(|_| "Realtime transcription session has closed".to_string())?;
     // Backlog duration is not a timeout. The session owner separately bounds
@@ -823,6 +845,46 @@ pub async fn finish_realtime_transcription_cmd(
     response_rx
         .await
         .map_err(|_| "Realtime transcription session ended unexpectedly".to_string())?
+}
+
+/// Stop the meeting when its final transcript arrives, or when ASR stalls.
+/// A provider that is draining a long replay can outlive the idle timeout.
+pub(super) async fn finish_live_transcription(
+    state: &RealtimeTranscriptionState,
+    id: &str,
+) -> Result<(), String> {
+    const IDLE: Duration = Duration::from_secs(8);
+    let sender = session_sender(state, id).await?;
+    let (reply, mut result) = oneshot::channel();
+    let (updates, mut progress) = tokio::sync::watch::channel(DrainProgress::default());
+    tokio::time::timeout(
+        IDLE,
+        sender.send(RealtimeCommand::Finish(reply, Some(updates))),
+    )
+    .await
+    .map_err(|_| "The speech queue stalled before it could finish")?
+    .map_err(|_| "The speech connection ended before it could finish")?;
+    let outcome = loop {
+        tokio::select! {
+            biased;
+            done = &mut result => break done,
+            advanced = progress.changed() => {
+                if advanced.is_err() { break result.await; }
+            }
+            _ = tokio::time::sleep(IDLE) => {
+                let ms = progress.borrow().remaining_ms;
+                return Err(if ms > 0 {
+                    format!("Speech recognition stalled with {:.1} seconds of unconfirmed audio", ms as f64 / 1000.0)
+                } else {
+                    "The speech service did not confirm the end of the recording".into()
+                });
+            }
+        }
+    };
+    outcome
+        .map_err(|_| "Speech recognition ended without a final result")?
+        .map(|_| ())
+        .map_err(|_| "The speech service failed to finalize the transcript".into())
 }
 
 #[tauri::command]
@@ -918,7 +980,7 @@ mod tests {
         super::session_sender(&state, &id)
             .await
             .unwrap()
-            .send(super::RealtimeCommand::Finish(sender))
+            .send(super::RealtimeCommand::Finish(sender, None))
             .await
             .unwrap();
         let result = tokio::time::timeout(std::time::Duration::from_secs(2), receiver)
@@ -1063,19 +1125,13 @@ mod tests {
             .send(super::RealtimeCommand::append(second_audio))
             .await
             .unwrap();
-        let (response, result) = tokio::sync::oneshot::channel();
-        sender
-            .send(super::RealtimeCommand::Finish(response))
-            .await
-            .unwrap();
-        assert_eq!(
-            tokio::time::timeout(std::time::Duration::from_secs(5), result)
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap(),
-            "First utterance. Second utterance."
-        );
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            super::finish_live_transcription(&state, &id),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             while !state.sessions.lock().await.is_empty() {
                 tokio::task::yield_now().await;
@@ -1093,6 +1149,36 @@ mod tests {
         assert_eq!(finals[1].1.as_deref(), Some("Second utterance."));
         assert!(received.iter().any(|event| event.0 == "reconnecting"));
         assert!(!received.iter().any(|event| event.0 == "error"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_new_audio_progress_extends_the_meeting_drain() {
+        use super::{finish_live_transcription, RealtimeCommand, RealtimeTranscriptionState};
+        for advancing in [true, false] {
+            let state = RealtimeTranscriptionState::default();
+            let (send, mut commands) = tokio::sync::mpsc::channel(1);
+            state.sessions.lock().await.insert("test".into(), send);
+            let actor = async {
+                let Some(RealtimeCommand::Finish(reply, Some(progress))) = commands.recv().await
+                else {
+                    panic!("Missing meeting progress subscription")
+                };
+                for step in 1..=3 {
+                    let sent = if advancing { step * 64_000 } else { 64_000 };
+                    progress.send_if_modified(|p| p.advance(sent, 32_000, 352_000, 16_000));
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+                let _ = reply.send(Ok(String::new()));
+            };
+            let (result, ()) = tokio::join!(finish_live_transcription(&state, "test"), actor);
+            if advancing {
+                result.unwrap();
+            } else {
+                assert!(result
+                    .unwrap_err()
+                    .contains("10.0 seconds of unconfirmed audio"));
+            }
+        }
     }
 
     #[test]

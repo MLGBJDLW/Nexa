@@ -446,7 +446,7 @@ pub(super) async fn replay(
     let (sender, commands) = mpsc::channel(1);
     let (response, result) = oneshot::channel();
     sender
-        .send(RealtimeCommand::Finish(response))
+        .send(RealtimeCommand::Finish(response, None))
         .await
         .map_err(|error| error.to_string())?;
     let events = RealtimeEventSink {
@@ -488,6 +488,7 @@ async fn run_with_audio(
     let mut transcript = RealtimeTranscript::default();
     let mut sequence = 0;
     let mut pending_final = None;
+    let mut progress: Option<tokio::sync::watch::Sender<DrainProgress>> = None;
     let mut final_progress_at: Option<Instant> = None;
     let mut pending_commit: Option<u64> = None;
     let mut expected_item: Option<String> = None;
@@ -510,15 +511,18 @@ async fn run_with_audio(
     let packet = (dialect.sample_rate() as usize * 2 * cadence.as_millis() as usize) / 1000;
     let work: Result<(), String> = async {
         loop {
+            if let Some(progress) = &progress {
+                progress.send_if_modified(|p| p.advance(audio.sent, audio.confirmed, audio.end, dialect.sample_rate()));
+            }
             let mut reconnect = false;
             let mut checkpoint = false;
             let mut paused_stream = false;
             tokio::select! {
                 command = commands.recv() => match command {
                     Some(RealtimeCommand::Append(bytes, received)) => audio.accept(&bytes, received, dialect, events).await?,
-                    Some(RealtimeCommand::Finish(response)) => {
+                    Some(RealtimeCommand::Finish(response, updates)) => {
                         if pending_final.is_some() { let _ = response.send(Err("Realtime transcription is already finishing".into())); }
-                        else { pending_final = Some(response); final_progress_at = Some(Instant::now()); }
+                        else { pending_final = Some(response); progress = updates; final_progress_at = Some(Instant::now()); }
                     }
                     None => return Ok(()),
                 },
@@ -710,7 +714,7 @@ async fn run_with_audio(
                         }
                         match commands.recv().await {
                             Some(RealtimeCommand::Append(bytes, received)) => audio.accept(&bytes, received, dialect, events).await?,
-                            Some(RealtimeCommand::Finish(response)) => pending_final = Some(response),
+                            Some(RealtimeCommand::Finish(response, _)) => pending_final = Some(response),
                             None => return Ok(()),
                         }
                     }
@@ -743,8 +747,8 @@ async fn run_with_audio(
                             result = &mut reconnect => break result,
                             command = commands.recv() => match command {
                                 Some(RealtimeCommand::Append(bytes, received)) => audio.accept(&bytes, received, dialect, events).await?,
-                                Some(RealtimeCommand::Finish(response)) => {
-                                    if pending_final.is_none() { pending_final = Some(response); final_progress_at = Some(Instant::now()); }
+                                Some(RealtimeCommand::Finish(response, updates)) => {
+                                    if pending_final.is_none() { pending_final = Some(response); progress = updates; final_progress_at = Some(Instant::now()); }
                                     else { let _ = response.send(Err("Realtime transcription is already finishing".into())); }
                                 }
                                 None => return Ok(()),
@@ -821,7 +825,9 @@ mod tests {
             .await
             .unwrap();
         }
-        send.send(RealtimeCommand::Finish(finish)).await.unwrap();
+        send.send(RealtimeCommand::Finish(finish, None))
+            .await
+            .unwrap();
         let (notes, mut observed) = mpsc::unbounded_channel();
         let events = RealtimeEventSink {
             frontend: Arc::new(|_| panic!("Live leaked into dictation")),
@@ -1029,7 +1035,7 @@ mod tests {
             .unwrap();
         let (response, result) = oneshot::channel();
         sender
-            .send(RealtimeCommand::Finish(response))
+            .send(RealtimeCommand::Finish(response, None))
             .await
             .unwrap();
         assert_eq!(

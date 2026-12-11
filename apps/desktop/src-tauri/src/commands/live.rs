@@ -732,14 +732,15 @@ pub async fn stop(app: &AppHandle, owner: &str, id: &str) -> Result<LiveSnapshot
         if !asr.finishing.swap(true, Ordering::AcqRel)
             && !live.manager.input_state(owner, id)?.1.is_terminal()
         {
-            // The final callbacks update the current utterance before Finish returns.
-            // The returned string is cumulative and must not be appended again.
-            let finish = finish_realtime_transcription_cmd(asr.id.clone(), app.state());
-            if !matches!(
-                tokio::time::timeout(Duration::from_secs(8), finish).await,
-                Ok(Ok(_))
-            ) {
-                live.manager.notice(owner, id, "The speech service did not confirm the end of the recording. The last words may be incomplete.");
+            // Final callbacks own the transcript. Finish only waits for their delivery.
+            if let Err(reason) =
+                finish_live_transcription(&app.state::<RealtimeTranscriptionState>(), &asr.id).await
+            {
+                live.manager.notice(
+                    owner,
+                    id,
+                    &format!("{reason}. The last words may be incomplete."),
+                );
             }
         }
     }
