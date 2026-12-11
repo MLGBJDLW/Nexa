@@ -48,11 +48,24 @@ export function LocalChat({ openMeeting, onMeetingOpened, settings, presentation
     document.addEventListener('visibilitychange', refresh);
     return () => { done = true; clearTimeout(timer); document.removeEventListener('visibilitychange', refresh); };
   }, [panel]);
-  useEffect(() => { void client.start(); return () => client.close(); }, [client]);
+  const [failedClient, setFailedClient] = useState<LocalClient | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => () => client.close(), [client]);
+  useEffect(() => {
+    let stopped = false;
+    setFailedClient(null);
+    void client.start().catch(() => { if (!stopped) setFailedClient(client); });
+    return () => { stopped = true; };
+  }, [client, attempt]);
   return <RemotePreviewProvider client={client} pocketOriginals><UserMarkdownImage.Provider value={PhoneFieldPhoto}><RemoteChat client={client} liveTransport={transport}
     onObserve={() => setPanel('live')} onConfigureDuplex={presentation.onConfigureDuplex ?? presentation.onConfigure} mobile={{ ...presentation, onReplyRead: markReplyRead }} initialDraft={overlayDraft || example} onDraftConsumed={() => { setExample(''); onOverlayDraftConsumed?.(); }} emptyState={
     <div className="mobile-empty"><div className="mobile-brand"><Logo size={44}/></div><h2>{t('remote.mobilePhoneTitle')}</h2>{settings ? <button className="mobile-example" onClick={() => setExample(t('remote.mobileExample'))}>{t('remote.mobileExample')}<ArrowUpRight size={16}/></button> : <button className="mobile-example" onClick={presentation.onConfigure}>{t('remote.mobileConfigure')}<ArrowUpRight size={16}/></button>}</div>
   }/>
+  {failedClient === client && !panel && <button type="button" aria-live="assertive"
+    className="fixed inset-x-4 z-30 min-h-11 rounded-xl bg-surface-2 px-3 text-sm text-text-primary shadow-lg"
+    style={{bottom:'calc(var(--safe-bottom, 0px) + 100px)'}} onClick={() => setAttempt(current => current + 1)}>
+    {t('chat.loadError')} · {t('common.retry')}
+  </button>}
   {indicator && !panel && <button type="button" className={'fixed left-1/2 z-20 flex min-h-11 max-w-[85vw] -translate-x-1/2 items-center gap-2 rounded-full px-4 text-sm font-medium text-white shadow-lg ' + (indicator === 'error' ? 'bg-danger' : 'bg-accent')}
     style={{top:'calc(var(--safe-top, 0px) + 52px)'}} onClick={() => setPanel('live')}>
     <Radio aria-hidden size={16}/><span role="status">{indicator === 'active' ? t('live.meetingBackground') :
