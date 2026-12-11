@@ -53,6 +53,21 @@ test('one microphone, opt-in archive, local capture across a route gap, mute, se
   await expect(page.getByTestId('meeting-audio-library')).toHaveCount(0);
 });
 
+test('opening a transcript without audio never exposes playback or deletion of another meeting', async ({ page }) => {
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  await click('Archive');
+  await expect.poll(() => page.evaluate(() => Number(document.body.dataset.sends ?? 0))).toBeGreaterThan(2);
+  await click('Stop');
+  await expect(page.getByRole('button', { name: 'Play recording' })).toBeVisible();
+  await click('Other record');
+  await expect(page.getByText('No recording for this meeting on this device.')).toBeVisible();
+  await click('Seek');
+  await expect(page.getByTestId('meeting-audio-library')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Play recording|Pause playback|Delete recording/ })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Play recording' })).toBeVisible();
+});
+
 test('PCM chunks retain exact samples and map wall time through a muted interval', async ({ page }) => {
   const result = await page.evaluate(async () => {
     const { MeetingAudioRecorder, listMeetingAudio, meetingAudioSample, readMeetingChunk, deleteMeetingAudio } =

@@ -128,8 +128,7 @@ function Recordings({ scope, sessionId, seek }: LibraryProps) {
   const { t, locale } = useTranslation();
   const [records, setRecords] = useState<MeetingRecording[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const [selection, select] = useState(sessionId);
-  const [jump, setJump] = useState<Seek>();
+  const [selection, select] = useState<string>();
   useEffect(() => {
     let revision = 0;
     const refresh = () => {
@@ -142,25 +141,23 @@ function Recordings({ scope, sessionId, seek }: LibraryProps) {
     refresh();
     return () => { revision++; meetingAudioChanged.removeEventListener('change', refresh); };
   }, [scope]);
-  useEffect(() => {
-    if (seek && sessionId) { select(sessionId); setJump(seek); }
-  }, [seek?.token]);
-  const target = records?.find(item => item.sessionId === selection);
-  const current = target ?? records?.[0];
   if (failed) return <p role="alert" className="text-xs text-danger">{t('live.audioReadFailed')}</p>;
-  if (!records || (!current && !jump)) return null;
+  if (!records) return null;
+  // Only the standalone library may fall back to the newest recording. An
+  // open transcript must never expose playback or deletion for another one.
+  const current = records.find(item => item.sessionId === (sessionId ?? selection)) ?? (sessionId ? undefined : records[0]);
+  if (!current) return sessionId && (records.length || seek)
+    ? <p role="status" className="text-xs text-text-secondary">{t('live.audioMissing')}</p> : null;
   return <section className="min-w-0 space-y-2 rounded-xl border border-border bg-surface-1/60 px-4 py-3" data-testid="meeting-audio-library">
-    {jump && !target && <p role="status" className="text-xs text-text-secondary">{t('live.audioMissing')}</p>}
-    {current && <>
+    {sessionId ? <h3 className="text-sm font-medium">{t('live.audioLibrary')}</h3> :
       <label className="flex flex-wrap items-center gap-2 text-sm font-medium">
         <span>{t('live.audioLibrary')}</span>
         <NexaSelect className="min-w-0 flex-1 rounded-lg border border-border bg-surface-1 px-2 py-1.5 text-xs"
-          value={current.sessionId} onChange={event => { select(event.target.value); setJump(undefined); }}>
+          value={current.sessionId} onChange={event => select(event.target.value)}>
           {records.map(item => <option key={item.sessionId} value={item.sessionId}>{new Date(item.startedAt).toLocaleString(locale)}</option>)}
         </NexaSelect>
-      </label>
-      <RecordingPlayer key={current.sessionId} record={current} seek={target && jump} />
-    </>}
+      </label>}
+    <RecordingPlayer key={current.sessionId} record={current} seek={sessionId ? seek : undefined} />
   </section>;
 }
 
