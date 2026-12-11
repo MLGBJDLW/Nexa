@@ -74,6 +74,10 @@ export const STT_PROVIDER_PRESETS: SttProviderPreset[] =
     }) as SttCatalogItem[],
   }));
 
+export function validTencentAsrCredentials(value: string) {
+  return /^\d+:[a-zA-Z0-9]+:[^:\s]+$/.test(value.trim());
+}
+
 export function defaultSttItem(items: SttCatalogItem[]): SttCatalogItem | null {
   // Selecting a provider is an explicit settings action, just like TTS. A
   // documented public preview can be chosen without claiming account access.

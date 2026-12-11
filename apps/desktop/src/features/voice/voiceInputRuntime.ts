@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import * as api from '../../lib/api';
 import { getModelStatus, invalidate as invalidateModelStatus } from '../../lib/modelStatusCache';
 import type { SpeechToTextConfig } from '../../types/conversation';
-import { sttRuntimeCapabilities } from '../../lib/sttProviderPresets';
+import { sttRuntimeCapabilities, validTencentAsrCredentials } from '../../lib/sttProviderPresets';
 import type { VideoConfig, WhisperModel } from '../../types/video';
 import { useMicrophoneDevices } from './useMicrophoneDevices';
 import { useVoiceRecorder } from './useVoiceRecorder';
@@ -96,6 +96,10 @@ export function isRealtimeTranscriptionConfig(
 
 export function isSpeechToTextConfigured(config?: SpeechToTextConfig | null): boolean {
   if (!config || config.apiStyle === 'local_whisper') return true;
+  if (config.apiStyle === 'tencent_realtime_asr') {
+    return isRealtimeTranscriptionConfig(config) && validTencentAsrCredentials(config.apiKey)
+      && config.baseUrl === 'wss://asr.cloud.tencent.com/asr/v2' && config.model === '16k_zh_en_speaker_2.0';
+  }
   if (config.apiStyle === 'openai_realtime_transcription'
     || config.apiStyle === 'gemini_realtime_asr'
     || config.apiStyle === 'deepgram_realtime_asr'

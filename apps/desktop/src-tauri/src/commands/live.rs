@@ -443,7 +443,9 @@ pub async fn start(
             .map(str::trim)
             .filter(|model| !model.is_empty())
             .unwrap_or_else(|| protocol.default_model());
-        if protocol.is_translation(model) && (!input.microphone || input.images || input.meeting.is_none()) {
+        if protocol.is_translation(model)
+            && (!input.microphone || input.images || input.meeting.is_none())
+        {
             return Err("Live translation requires a microphone-only meeting.".into());
         }
         if protocol.is_voice_only(model) && input.images {
@@ -481,6 +483,7 @@ pub async fn start(
                     stt.api_style.as_str(),
                     "openai_realtime_transcription"
                         | "gemini_realtime_asr"
+                        | "tencent_realtime_asr"
                         | "deepgram_realtime_asr"
                         | "mistral_realtime_asr"
                         | "dashscope_realtime_asr"
@@ -494,6 +497,7 @@ pub async fn start(
                 "dashscope_realtime_asr"
                     | "dashscope_streaming_asr"
                     | "gemini_realtime_asr"
+                    | "tencent_realtime_asr"
                     | "deepgram_realtime_asr"
                     | "mistral_realtime_asr"
             ) {

@@ -391,6 +391,40 @@
     ]
   },
   {
+    "id": "tencent-realtime",
+    "name": "Tencent Cloud · ASR V2",
+    "provider": "tencent-asr",
+    "apiStyle": "tencent_realtime_asr",
+    "requiresApiKey": true,
+    "baseUrl": "wss://asr.cloud.tencent.com/asr/v2",
+    "description": "Live speaker separation for mixed Chinese and English. Requires Tencent Cloud ASR V2 access. Experimental. Speaker context sharing is off.",
+    "transcription": {
+      "audioInput": "chunkStream",
+      "transcriptDelivery": "interimAndFinal",
+      "interimSemantics": "replaceSnapshot",
+      "finalization": "sessionFinish",
+      "transport": "websocket",
+      "sampleRateHz": 16000,
+      "engineStreamingCapable": true
+    },
+    "models": [
+      {
+        "id": "16k_zh_en_speaker_2.0",
+        "name": "Chinese + English · Speaker 2.0",
+        "recommended": true,
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-11"
+      }
+    ],
+    "lastVerifiedAt": "2026-12-11",
+    "documentationUrls": [
+      "https://cloud.tencent.com/document/product/1093/131127",
+      "https://cloud.tencent.com/document/product/1093/130881"
+    ]
+  },
+  {
     "id": "deepgram-realtime",
     "name": "Deepgram Nova-3 · Live",
     "provider": "deepgram",
