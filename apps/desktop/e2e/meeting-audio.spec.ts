@@ -112,3 +112,90 @@ test('a stalled writer preserves its bounded prefix and reports an incomplete re
   });
   expect(result).toEqual({ failed: true, seconds: 10, finished: false });
 });
+
+test('a meeting without local audio waits for the last PCM acknowledgement before a single stop', async ({ page }) => {
+  await page.evaluate(() => {
+    // Supply a deterministic short frame only when the hook flushes the worklet.
+    class TailWorklet extends GainNode {
+      port = {
+        onmessage: null as null | ((event: MessageEvent) => void),
+        close() {},
+        postMessage: (request: { type: string; requestId: number }) => {
+          if (request.type !== 'flush') return;
+          this.port.onmessage?.(new MessageEvent('message', { data: { type: 'pcm', buffer: new ArrayBuffer(222) } }));
+          this.port.onmessage?.(new MessageEvent('message', { data: { type: 'flushed', requestId: request.requestId } }));
+        },
+      };
+      constructor(context: AudioContext) { super(context); document.body.dataset.worklet = 'open'; }
+    }
+    Object.assign(window, { AudioWorkletNode: TailWorklet });
+    const fixture = (window as any).meetingTest;
+    fixture.onAudio = () => new Promise(resolve => { fixture.ack = resolve; });
+  });
+  await page.getByRole('button', { name: 'No archive' }).click();
+  await expect(page.locator('body')).toHaveAttribute('data-worklet', 'open');
+  await page.getByRole('button', { name: 'Stop' }).dblclick();
+  const operations = () => page.evaluate(() => (window as any).meetingTest.operations);
+  await expect.poll(operations).toEqual(['audio 222']);
+  await page.evaluate(() => (window as any).meetingTest.ack());
+  await expect.poll(operations).toEqual(['audio 222', 'stop']);
+  await expect(page.getByTestId('phase')).toHaveText('stopped');
+});
+
+test('terminal archives recover older entries without reverting edits or replacing another record', async ({ page }) => {
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  await click('No archive');
+  await click('Edit notes');
+  await click('Online');
+  await expect(page.getByTestId('sequence')).toHaveText('1');
+  await expect(page.getByTestId('revision')).toHaveText('3');
+  await page.evaluate(() => (window as any).meetingTest.hostEnd());
+  await expect(page.getByTestId('phase')).toHaveText('error');
+  await expect(page.getByTestId('entries')).toHaveText('210');
+  await expect(page.getByTestId('revision')).toHaveText('3');
+
+  await click('No archive');
+  await expect(page.getByTestId('phase')).toHaveText('listening');
+  await page.evaluate(() => {
+    const fixture = (window as any).meetingTest;
+    fixture.onLoad = () => new Promise(resolve => { fixture.release = resolve; });
+    fixture.hostEnd();
+  });
+  await expect(page.getByTestId('phase')).toHaveText('error');
+  await click('Other record');
+  await page.evaluate(() => (window as any).meetingTest.release());
+  await expect.poll(() => page.evaluate(() => (window as any).meetingTest.operations.filter((op: string) => op === 'load').length)).toBe(2);
+  await expect(page.getByTestId('id')).toHaveText('other');
+  await expect(page.getByTestId('entries')).toHaveText('0');
+});
+
+test('stopping during a permission prompt releases a late track without cancelling the next meeting', async ({ page }) => {
+  await page.evaluate(() => {
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    let first = true;
+    navigator.mediaDevices.getUserMedia = async constraints => {
+      if (!first) return open(constraints);
+      first = false;
+      const fixture = (window as any).meetingTest;
+      await new Promise(resolve => { fixture.allow = resolve; });
+      const stream = await open(constraints);
+      fixture.lateTrack = stream.getAudioTracks()[0];
+      return stream;
+    };
+  });
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  await click('No archive');
+  await page.waitForFunction(() => !!(window as any).meetingTest.allow);
+  await click('Stop');
+  await expect(page.getByTestId('phase')).toHaveText('stopped');
+  await click('No archive');
+  const sends = () => page.evaluate(() => Number(document.body.dataset.sends ?? 0));
+  await expect.poll(sends).toBeGreaterThan(0);
+  const before = await sends();
+  await page.evaluate(() => (window as any).meetingTest.allow());
+  await expect.poll(() => page.evaluate(() => (window as any).meetingTest.lateTrack?.readyState)).toBe('ended');
+  await expect.poll(sends).toBeGreaterThan(before);
+  await click('Stop');
+  await expect(page.getByTestId('phase')).toHaveText('stopped');
+  expect(await page.evaluate(() => (window as any).meetingTest.operations.filter((op: string) => op === 'stop').length)).toBe(2);
+});

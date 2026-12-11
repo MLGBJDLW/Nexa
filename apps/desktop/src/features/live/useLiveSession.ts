@@ -15,6 +15,16 @@ const frameByteLimit = 190 * 1024;
 const nativeFrameEdgeLimit = 1280;
 const idleAudio = { enabled: false, seconds: 0, gaps: 0, captionGaps: 0, saving: false, error: null as string | null };
 
+// Audio/transcript events and user edits have independent clocks. A newer
+// transcript can still carry an older copy of the user's corrections.
+function mergeSnapshot(current: LiveSnapshot | null, incoming: LiveSnapshot) {
+  if (!current || current.id !== incoming.id) return current;
+  const next = current.sequence > incoming.sequence ? current : incoming;
+  const meeting = (current.meeting?.notes.revision ?? -1) > (incoming.meeting?.notes.revision ?? -1)
+    ? current.meeting : incoming.meeting;
+  return next.meeting === meeting ? next : { ...next, meeting };
+}
+
 async function captureFrame(video: HTMLVideoElement | HTMLImageElement): Promise<string | null> {
   const blob = await captureVideoFrame(video, 960, frameByteLimit, [0.65, 0.4, 0.2]);
   if (!blob) return null;
@@ -39,6 +49,8 @@ export function useLiveSession(
   const conversations = useRef(new Map<string, string>());
   const stopping = useRef(new Map<string, Promise<LiveSnapshot>>());
   const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
+  const viewedId = useRef(snapshot?.id);
+  viewedId.current = snapshot?.id;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<MediaStream | null>(null);
@@ -60,6 +72,7 @@ export function useLiveSession(
   const voice = useVoiceRecorder();
   const voiceRef = useRef(voice); voiceRef.current = voice;
   const active = useRef<string | null>(null);
+  const meetingId = useRef<string | null>(null);
   const opening = useRef<Promise<void> | null>(null);
   const starting = useRef(false);
   const generation = useRef(0);
@@ -79,18 +92,21 @@ export function useLiveSession(
     const archive = recording.current;
     const queue = audioQueue.current;
     audioQueue.current = null;
-    if (!archive) {
+    if (!archive && (!queue || interrupted || !meetingId.current)) {
       voiceRef.current.cancelRecording();
       queue?.close();
       return;
     }
     // Cancel a pending permission prompt. Once running, let the same worklet
     // deliver its partial frame before sealing the final local chunk.
-    if (microphoneOpening.current) voiceRef.current.cancelRecording();
+    if (microphoneOpening.current) {
+      voiceRef.current.cancelRecording();
+      microphoneOpening.current = false;
+    }
     const sendTail = !interrupted && connected.current && providerReady.current && !muteRequested.current;
     if (!sendTail) queue?.close();
     const pending = voiceRef.current.stopRecording().then(async () => {
-      const saved = archive.finish(interrupted);
+      const saved = archive?.finish(interrupted);
       if (queue && sendTail) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
@@ -104,7 +120,7 @@ export function useLiveSession(
     }).catch(async error => {
       if (mounted.current) setError(message(error));
       voiceRef.current.cancelRecording();
-      await archive.finish(true);
+      await archive?.finish(true);
     }).finally(() => {
       queue?.close();
       recording.current = null;
@@ -129,10 +145,11 @@ export function useLiveSession(
     if (mounted.current) { setPreview(null); setPreviewImage(null); setMuted(false); setSpeaking(false); }
     return pending;
   }, [closeMicrophone]);
-  const stopSession = useCallback((id: string) => {
+  const stopSession = useCallback((id: string, tail?: Promise<void>) => {
     const pending = stopping.current.get(id);
     if (pending) return pending;
-    const closing = transport.stop(id).then(ended => {
+    // Reserve the stop operation before the tail drains, including double taps.
+    const closing = (tail ? tail.then(() => transport.stop(id)) : transport.stop(id)).then(ended => {
       const conversationId = conversations.current.get(id);
       if (conversationId && liveEnded(ended.phase)) {
         conversations.current.delete(id);
@@ -148,18 +165,38 @@ export function useLiveSession(
       if (mounted.current) setError(message(err));
     });
   }, [stopSession]);
+  const endedByHost = useCallback((id: string, error: string | null, fromRefresh: boolean) => {
+    if (active.current !== id) return;
+    const mine = ++generation.current;
+    active.current = null;
+    starting.current = false;
+    clearCapture();
+    setBusy(false);
+    finishChat(id);
+    if (error) setError(error);
+    if (meetingId.current !== id || stopping.current.has(id)) return;
+    // Forwarded terminal events follow the archive commit. A polled snapshot
+    // may arrive earlier, so use the host's idempotent stop barrier in that case.
+    const full = fromRefresh ? stopSession(id) : transport.load(id).then(record => record.snapshot);
+    void full.then(ended => {
+      if (mounted.current && mine === generation.current && ended.id === id && liveEnded(ended.phase)) {
+        setSnapshot(current => mergeSnapshot(current, ended));
+      }
+    }).catch(reason => {
+      if (mounted.current && mine === generation.current && viewedId.current === id && !error) setError(message(reason));
+    });
+  }, [clearCapture, finishChat, stopSession, transport]);
   const stop = useCallback(async () => {
     generation.current++;
     const pending = clearCapture(false);
     starting.current = false;
     const id = active.current;
     if (mounted.current) setBusy(false);
-    if (pending) await pending;
     if (id) {
       try {
-        const ended = await stopSession(id);
+        const ended = await stopSession(id, pending);
         if (active.current === id && liveEnded(ended.phase)) active.current = null;
-        if (mounted.current) setSnapshot(current => current?.id === id && current.sequence <= ended.sequence ? ended : current);
+        if (mounted.current && ended.id === id) setSnapshot(current => mergeSnapshot(current, ended));
         return ended;
       }
       catch (err) { if (mounted.current && active.current === id) setError(message(err)); }
@@ -211,12 +248,12 @@ export function useLiveSession(
     refreshing.current = true;
     try {
       const next = await transport.snapshot(id);
-      if (active.current !== id || !mounted.current) return;
-      setSnapshot(current => current?.id === id && current.sequence > next.sequence ? current : next);
-      if (liveEnded(next.phase)) { active.current = null; starting.current = false; generation.current++; clearCapture(); setBusy(false); finishChat(id); if (next.error) setError(next.error); }
+      if (active.current !== id || !mounted.current || next.id !== id) return;
+      setSnapshot(current => mergeSnapshot(current, next));
+      if (liveEnded(next.phase)) endedByHost(id, next.error, true);
     } catch (err) { if (active.current === id && !transport.isTransientError?.(err)) fail(err); }
     finally { refreshing.current = false; }
-  }, [transport, clearCapture, fail, finishChat]);
+  }, [transport, endedByHost, fail]);
   useEffect(() => transport.connection?.(state => {
     connected.current = state === 'connected'; setReconnecting(state === 'reconnecting');
     if (state === 'closed') {
@@ -263,13 +300,13 @@ export function useLiveSession(
         if (!current) return current;
         return applyLiveEvent(current, event);
       });
-      if (event.type === 'state' && liveEnded(event.phase)) { active.current = null; starting.current = false; generation.current++; clearCapture(); setBusy(false); finishChat(event.sessionId); if (event.error) setError(event.error); }
+      if (event.type === 'state' && liveEnded(event.phase)) endedByHost(event.sessionId, event.error, false);
     }).then(dispose => { if (disposed) dispose(); else unlisten = dispose; }).catch(err => { if (!disposed) setError(message(err)); });
     const heartbeat = setInterval(() => { if (active.current && connected.current) void refresh(active.current); }, 10_000);
     const leave = () => { void stop(); };
     window.addEventListener('pagehide', leave);
     return () => { mounted.current = false; disposed = true; unlisten?.(); clearInterval(heartbeat); window.removeEventListener('pagehide', leave); void stop(); };
-  }, [transport, refresh, clearCapture, stop, fail, interruptPlayback, finishChat]);
+  }, [transport, refresh, endedByHost, stop, fail, interruptPlayback]);
   useEffect(() => {
     if (snapshot?.id === active.current && snapshot && !liveEnded(snapshot.phase)) {
       delegations.current?.reconcile(snapshot.pendingDelegations ?? [], connected.current);
@@ -278,6 +315,7 @@ export function useLiveSession(
   const start = useCallback(async (request: StartLiveRequest, source: LiveVideoSource, clientSessionDelegation = false, keepAudio = false) => {
     if (active.current || starting.current || opening.current) return;
     starting.current = true;
+    meetingId.current = null;
     const mine = ++generation.current;
     setBusy(true); setError(''); setSnapshot(null); setPlaybackOverrun(false); setAudioState(idleAudio);
     const nativeSource = source !== 'none' && source !== 'camera' && source !== 'screen' ? source : null;
@@ -368,6 +406,7 @@ export function useLiveSession(
         delegations.current = new DuplexDelegations(dispatch, (id, result) => transport.resolveDelegation!(opened.id, id, result),
           err => Boolean(transport.isTransientError?.(err)), err => setError(message(err)));
       }
+      meetingId.current = request.meeting && !request.voiceConversation ? opened.id : null;
       active.current = opened.id; eventSequence.current = opened.sequence; setSnapshot(opened);
       let ready = opened;
       const deadline = Date.now() + 25_000;
@@ -379,7 +418,7 @@ export function useLiveSession(
       }
       if (generation.current !== mine) return;
       if (liveEnded(ready.phase)) throw new Error(ready.error || 'Live session ended before capture started');
-      setSnapshot(current => current?.id === ready.id && current.sequence > ready.sequence ? current : ready);
+      setSnapshot(current => mergeSnapshot(current, ready));
       if (request.microphone) {
         if (finishingAudio.current) await finishingAudio.current;
         if (mine !== generation.current) return;
