@@ -4,6 +4,7 @@ import { encodeLiveAudio, type LiveEvent, type LiveTransport } from '../../deskt
 import type { LocalClient } from './localClient';
 
 const live = <T,>(action: string, input: unknown = {}) => invoke<T>('mobile_live', {action, input});
+const meeting = <T,>(action: string, input: unknown = {}) => invoke<T>('mobile_meeting', {action, input});
 export const phoneDuplexScope = 'local-phone';
 
 // Native chat.start persists UUID idempotency keys. Keep retries of the same
@@ -21,6 +22,25 @@ export function localLiveTransport(client: LocalClient): LiveTransport {
   return {
     preferenceKey: phoneDuplexScope,
     incrementalMicrophone: false,
+    phoneMeetings: {
+      speech: () => meeting('speech'),
+      start: (request, keepAudio) => meeting('start', {request, localOnly: !request, keepAudio}),
+      status: sessionId => meeting('status', {sessionId}),
+      mute: (sessionId, muted) => meeting('mute', {sessionId, muted}),
+      stop: sessionId => meeting('stop', {sessionId}),
+      recordings: {
+        list: () => meeting('list'),
+        recover: (sessionId, settings, plan) => meeting('recover', {
+          sessionId, meeting:settings, cursor:plan?.cursor, route:plan?.route,
+        }),
+        delete: sessionId => meeting('delete', {sessionId}),
+        seek: (sessionId, atMs) => meeting('seek', {sessionId, atMs}),
+        async read(sessionId, sample) {
+          const {pcm, ...position} = await meeting<{pcm:string;offset:number;atMs:number}>('read', {sessionId, sample});
+          return {...position, pcm:Uint8Array.from(atob(pcm), c => c.charCodeAt(0))};
+        },
+      },
+    },
     models: client.models,
     recentChats: async () => (await client.rpc<{items: {id: string; title: string}[]}>('chat.list', {before: null})).items,
     startBoundTask: async (conversationId, sessionId, callId, prompt, signal) => {

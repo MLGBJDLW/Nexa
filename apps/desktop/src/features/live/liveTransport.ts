@@ -55,7 +55,23 @@ export type LiveEvent = { sessionId: string; sequence: number } & (
   { type: 'state'; phase: LivePhase; error: string | null } |
   { type: 'entry'; entry: LiveEntry } | { type: 'metrics'; metrics: LiveMetrics }
 );
+export interface PhoneCapture {
+  id: string; localOnly: boolean; keepAudio: boolean; foregroundOnly: boolean;
+  muted: boolean; stopping: boolean; finished: boolean; samples: number; sampleRate: number;
+  gaps: number; captionGaps: number; disconnected: boolean; bufferedMs: number; droppedMs: number;
+  error: string | null;
+}
+export interface PhoneMeetingState { capture: PhoneCapture; snapshot: LiveSnapshot | null }
+export interface PhoneMeetings {
+  speech(): Promise<boolean>;
+  recordings: import('./meetingAudio').NativeRecordings;
+  start(request: StartLiveRequest | null, keepAudio: boolean): Promise<PhoneMeetingState>;
+  status(sessionId?: string): Promise<PhoneMeetingState | null>;
+  mute(sessionId: string, muted: boolean): Promise<void>;
+  stop(sessionId: string): Promise<PhoneMeetingState | null>;
+}
 export interface LiveTransport {
+  phoneMeetings?: PhoneMeetings;
   preferenceKey?: string;
   nativeScreenCapture?: boolean;
   incrementalMicrophone?: boolean;

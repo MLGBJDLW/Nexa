@@ -8,7 +8,7 @@ import { findProviderPreset } from '../../lib/providerPresets';
 import { portableCommands } from '../../lib/portableChatCommands';
 import { resolveSlashCommandSelection } from '../../lib/slashCommands';
 import { PromptUpgrade } from '../../components/chat/PromptUpgrade';
-import { ClipboardList, Mic, Slash } from 'lucide-react';
+import { ClipboardList, Mic, Radio, Slash } from 'lucide-react';
 import { MarkdownDraftEditor, type DraftEditorHandle } from '../../components/chat/MarkdownDraftEditor';
 import { ConversationHistorySearch, type HistoryHit, type HistoryPage } from '../../components/chat/ConversationHistorySearch';
 import { modelTokensPerSecond } from '../../lib/contextUsage';
@@ -1353,6 +1353,7 @@ function RemoteChatSession({ client, liveTransport, onObserve, onConfigureDuplex
           </>}
         </>}
         <div className="mobile-drawer-tools">{client.paired.manifest.capabilities?.includes('chat-tasks-v1') && <button className="mobile-drawer-new" onClick={() => { setDrawerOpen(false); setTasksOpen(true); }}><ClipboardList size={17}/>{t('taskCenter.title')}</button>}
+        {onObserve && liveTransport?.phoneMeetings && <button className="mobile-drawer-new" onClick={() => { setDrawerOpen(false); onObserve(); }}><Radio size={17}/>{t('live.meeting')}</button>}
         <button className="mobile-drawer-new" onClick={() => { setDrawerOpen(false); setMeetingOpen(true); }}><Mic size={17}/>{t('remote.meetingNotes')}</button>
         {client.paired.manifest.capabilities?.includes('chat-schedules-v1') && <button className="mobile-drawer-new" onClick={() => { setDrawerOpen(false); setSchedulesOpen(true); }}><CalendarClock size={17}/>{t('chat.scheduledTasks')}</button>}
         </div><div className="mobile-drawer-footer" onClick={() => setDrawerOpen(false)}>{mobile.drawerFooter}</div></MobileDialog>
