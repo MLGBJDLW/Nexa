@@ -1,0 +1,114 @@
+import { expect, test } from '@playwright/test';
+
+test.use({ launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] } });
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async constraints => {
+      document.body.dataset.opens = String(Number(document.body.dataset.opens ?? 0) + 1);
+      return open(constraints);
+    };
+  });
+  await page.goto('/e2e/fixtures/meeting-audio.html');
+});
+
+test('one microphone, opt-in archive, local capture across a route gap, mute, seek and delete', async ({ page }) => {
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  const sends = () => page.evaluate(() => Number(document.body.dataset.sends || 0));
+  const progress = async () => JSON.parse(await page.getByTestId('audio-progress').innerText());
+  await click('No archive');
+  await expect.poll(sends).toBeGreaterThan(0);
+  await click('Stop');
+  await expect(page.getByTestId('phase')).toHaveText('stopped');
+  await expect(page.getByTestId('meeting-audio-library')).toHaveCount(0);
+  await click('Archive');
+  await expect.poll(sends).toBeGreaterThan(2);
+  expect(await page.locator('body').getAttribute('data-opens')).toBe('2');
+  await click('Offline');
+  const offline = await sends();
+  await expect.poll(async () => (await progress()).seconds).toBeGreaterThan(0);
+  expect(await sends()).toBe(offline);
+  await click('Online');
+  await expect.poll(sends).toBeGreaterThan(offline);
+  await click('Mute');
+  await expect.poll(async () => (await progress()).gaps).toBe(1);
+  const muted = await sends();
+  await click('Unmute');
+  await expect.poll(sends).toBeGreaterThan(muted + 2);
+  await click('Stop');
+  await expect(page.getByTestId('phase')).toHaveText('stopped');
+  expect(await progress()).toMatchObject({ enabled: true, gaps: 1, captionGaps: 1, error: null, saving: false });
+  await click('Seek');
+  await expect(page.getByRole('button', { name: 'Pause playback' })).toBeVisible();
+  await click('Pause playback');
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Play recording' })).toBeVisible();
+  await click('Delete recording');
+  await click('Delete');
+  await expect(page.getByTestId('meeting-audio-library')).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Archive', exact: true })).toBeVisible();
+  await expect(page.getByTestId('meeting-audio-library')).toHaveCount(0);
+});
+
+test('PCM chunks retain exact samples and map wall time through a muted interval', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { MeetingAudioRecorder, listMeetingAudio, meetingAudioSample, readMeetingChunk, deleteMeetingAudio } =
+      await import('/src/features/live/meetingAudio.ts');
+    const session = { id: 'one', startedAt: new Date().toISOString(), sampleRate: 16000 };
+    for (const host of ['a', 'b']) {
+      const recorder = new MeetingAudioRecorder(host, session, 0, () => {});
+      for (let n = 1; n <= 20; n++) recorder.append(new Uint8Array(3200).fill(n), n * 100);
+      recorder.pause('muted', true);
+      recorder.append(new Uint8Array(100).fill(77), 3000);
+      recorder.pause('muted', false);
+      recorder.append(new Uint8Array(3200).fill(88), 5100);
+      recorder.append(new Uint8Array(2).fill(99), 5101);
+      await recorder.finish();
+    }
+    await deleteMeetingAudio('a', 'one');
+    const [item] = await listMeetingAudio('b');
+    return {
+      removed: await listMeetingAudio('a'), samples: item.samples, gaps: item.gaps, finished: item.finished,
+      pause: await meetingAudioSample(item, 3500), resumed: await meetingAudioSample(item, 5050),
+      first: (await readMeetingChunk(item, 0)).pcm[0], tail: (await readMeetingChunk(item, 33600)).pcm.at(-1),
+    };
+  });
+  expect(result).toEqual({ removed: [], samples: 33601, gaps: 1, finished: true, pause: 32000, resumed: 32800, first: 1, tail: 99 });
+});
+
+test('reload exposes committed prefixes and a deleted recording stays deleted after a late flush', async ({ page }) => {
+  await page.evaluate(async () => {
+    const { MeetingAudioRecorder, listMeetingAudio, deleteMeetingAudio } = await import('/src/features/live/meetingAudio.ts');
+    const settings = { id: 'old', startedAt: new Date().toISOString(), sampleRate: 16000 };
+    const late = new MeetingAudioRecorder('remote:test', settings, 0, () => {});
+    await deleteMeetingAudio('remote:test', 'old');
+    late.append(new Uint8Array(200));
+    await late.finish();
+    if (late.available || (await listMeetingAudio('remote:test')).length) throw new Error('Deleted recording reappeared');
+    await new Promise<void>(resolve => {
+      const writer = new MeetingAudioRecorder('remote:test', { ...settings, id: 'partial' }, 0,
+        state => { if (state.seconds >= 2) resolve(); });
+      for (let i = 0; i < 21; i++) writer.append(new Uint8Array(3200));
+      // Simulate process loss before the last 100 ms are sealed.
+    });
+  });
+  await page.reload();
+  await expect(page.getByTestId('meeting-audio-library')).toContainText('Partial recording');
+  await expect(page.getByRole('slider')).toHaveAttribute('max', '32000');
+});
+
+test('a stalled writer preserves its bounded prefix and reports an incomplete recording', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { MeetingAudioRecorder, listMeetingAudio } = await import('/src/features/live/meetingAudio.ts');
+    let failed = false;
+    const writer = new MeetingAudioRecorder('stall', { id: 'one', startedAt: new Date().toISOString(), sampleRate: 16000 },
+      0, progress => { failed = progress.failed; });
+    // No yield to IndexedDB while sending an entire minute.
+    for (let n = 0; n < 600; n++) writer.append(new Uint8Array(3200));
+    await writer.finish();
+    const [item] = await listMeetingAudio('stall');
+    return { failed, seconds: item.samples / item.sampleRate, finished: item.finished };
+  });
+  expect(result).toEqual({ failed: true, seconds: 10, finished: false });
+});
