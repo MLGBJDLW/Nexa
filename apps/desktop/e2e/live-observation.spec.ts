@@ -620,15 +620,21 @@ test('shared-window status follows changes during refresh and remains stoppable 
 });
 
 test('meeting skills retain speaker corrections, recordings and highlights across revisions', async ({page}) => {
+  await page.addInitScript(() => Object.assign(window, { isTauri: true }));
   await page.goto('/live');
   const workspace = page.getByTestId('live-workspace');
+  await selectControl(workspace.getByLabel('Visual input'), 'monitor:test-monitor');
   await workspace.getByRole('button',{name:'Meeting assistant',exact:true}).click();
+  await expect(workspace.getByLabel('Visual input')).toContainText('No video');
   await workspace.getByRole('button',{name:'Live translation'}).click();
   await selectControl(workspace.getByLabel('Output language'), 'zh-CN');
   await workspace.getByRole('checkbox',{name:/Save microphone audio/}).check();
   await workspace.getByRole('button',{name:'Start meeting'}).click();
   await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
-  expect(await page.evaluate(() => (window as any).__liveRequest.meeting)).toEqual({skill:'translate',language:'zh-CN'});
+  expect(await page.evaluate(() => (window as any).__liveRequest)).toMatchObject({
+    meeting:{skill:'translate',language:'zh-CN'}, images:false,
+  });
+  expect(await page.evaluate(() => (window as any).__capturedMonitor)).toBeUndefined();
   await page.evaluate(() => {
     const w = window as any;
     for (const [id, speakerId, text, atMs] of [['u1','1·1','Ship the release.',100],['u2','1·1','On Friday.',320],['u3','2·1','Which build?',520]]) {

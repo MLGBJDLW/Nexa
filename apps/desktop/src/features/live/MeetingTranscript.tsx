@@ -45,7 +45,9 @@ function EditSpeech({ entry, entries, editor, people, close }: {
   const [draft, setText] = useState<string>();
   const text = draft ?? original.text;
   const [base] = useState({revision: notes.revision, speaker: original.id});
-  const stale = notes.revision !== base.revision || base.speaker !== original.id;
+  const [draftSource, setDraftSource] = useState<string>();
+  const stale = notes.revision !== base.revision || base.speaker !== original.id
+    || (draftSource !== undefined && draftSource !== entry.text);
   const [person, setPerson] = useState(original.id);
   const [name, setName] = useState('');
   const [rename, setRename] = useState(false);
@@ -96,7 +98,10 @@ function EditSpeech({ entry, entries, editor, people, close }: {
       {entries.filter(item => identity(item, notes) === original.id).map(item =>
         <li key={item.id} className="truncate">{stamp(item.atMs)} · {notes.edits[item.id]?.text ?? item.text}</li>)}
     </ul>}
-    <textarea className={field} aria-label={t('live.transcriptTitle')} rows={3} maxLength={8000} value={text} onChange={e => setText(e.target.value)} />
+    <textarea className={field} aria-label={t('live.transcriptTitle')} rows={3} maxLength={8000} value={text} onChange={e => {
+      if (draftSource === undefined) setDraftSource(entry.text);
+      setText(e.target.value);
+    }} />
     {text !== entry.text && <details className="text-xs text-text-secondary"><summary>{t('live.original')}</summary><p className="mt-1 whitespace-pre-wrap">{entry.text}</p></details>}
     {stale && <p role="alert" className="text-xs text-danger">{t('live.editChanged')}</p>}
     <div className="flex justify-end gap-2">

@@ -150,7 +150,7 @@ export function MobileMeeting({speech, open, onClose, onInsert, draftKey, saveCa
       if (!active()) return;
       const material = titled(title, note.text);
       const prompt = summary
-        ? [instructions.trim(), meetingSkillInstructions(skill, language), material].filter(Boolean).join('\n\n')
+        ? [instructions.trim(), meetingSkillInstructions(t, skill, language), material].filter(Boolean).join('\n\n')
         : material;
       const issue = onInsert(prompt, files);
       if (issue) { setError(issue); return; }

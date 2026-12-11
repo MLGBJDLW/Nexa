@@ -148,6 +148,11 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   }, [canBind, transport, background, live.setError]);
   const captureAudio = audioAvailable && (!!skill || microphone || voiceService || !!voiceChat);
   const videoSource = audioOnly ? 'none' : source;
+  const wasActive = useRef(false);
+  useEffect(() => {
+    if (audioOnly || (wasActive.current && !live.active)) setSource('none');
+    wasActive.current = live.active;
+  }, [live.active, audioOnly]);
   useEffect(() => {
     if (!transport.preferenceKey) return;
     const timer = window.setTimeout(() => {
@@ -195,6 +200,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     finally { if (revision === historyRequest.current) setPaging(false); }
   }
   function chooseSkill(next: MeetingSkill | undefined, lang: Locale) {
+    if (Boolean(skill) !== Boolean(next)) setSource('none');
     setSkill(next); setLanguage(lang);
     if (translating && protocol && next !== 'translate') setModel(selected ? workspaceModel(selected, protocol, clientTasks) : '');
     if (next) {
@@ -241,6 +247,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   function closeRecord() {
     recordRequest.current++;
     setPrevious(undefined); setSeek(undefined);
+    setKeepAudio(false);
     setInspectingHistory(false);
     live.setSnapshot(null);
     live.setError('');
@@ -256,6 +263,8 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
       const record = await transport.load(id);
       if (recordRequest.current !== request) return;
       setPrevious(undefined); setSeek(undefined);
+      setSource('none');
+      setKeepAudio(false);
       setInspectingHistory(true);
       live.setSnapshot(record.snapshot);
       live.setError(record.snapshot.error || '');
@@ -284,15 +293,20 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     const id = live.snapshot.id;
     const request = ++recordRequest.current;
     setSummarizing(true); live.setError('');
-    try { const record = await transport.summarize(id, summaryId, summaryModel); if (recordRequest.current === request) setSummary(record.summary || ''); }
+    try {
+      const record = await transport.summarize(id, summaryId, summaryModel);
+      if (recordRequest.current !== request || record.snapshot.id !== id) return;
+      if (record.snapshot.meeting) live.setSnapshot(record.snapshot);
+      setSummary(record.summary || '');
+    }
     catch (error) { if (recordRequest.current === request) live.setError(String(error)); }
     finally { if (recordRequest.current === request) setSummarizing(false); }
   }
-  const status = live.localOnly ? 'offlineRecording' : live.reconnecting && live.active ? 'connecting' : live.speaking ? 'speaking' : live.snapshot?.phase ?? 'stopped';
+  const status = live.localOnly ? 'offlineRecording' : (live.busy && !live.snapshot) || (live.reconnecting && live.active) ? 'connecting' : live.speaking ? 'speaking' : live.snapshot?.phase ?? 'stopped';
   const evidence = live.active ? '' : summary || live.snapshot?.entries.map(entry =>
     meeting && entry.role === 'user' ? meetingLine(entry, meeting.notes, t('live.speaker'), t('live.partial'))
       : '[' + stamp(entry.atMs) + ' · ' + entry.role + (entry.complete ? '' : ' · ' + t('live.partial')) + '] ' + entry.text).join('\n') || '';
-  const handoff = meeting ? meetingSkillInstructions(meeting.skill,meeting.language) : t('live.handoff');
+  const handoff = meeting ? meetingSkillInstructions(t,meeting.skill,meeting.language) : t('live.handoff');
   const meetingUnavailable = !!skill && (!captureAudio || voiceService || (audioOnly && !translating) || (translating && skill !== 'translate'));
   const offlineSetup = skill && !live.active && !loading && !connections.length;
   if (background) return live.active ? <div role="status" className="fixed bottom-5 left-1/2 z-50 flex max-w-[calc(100vw-6rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-xl border border-accent/30 bg-surface-1 p-3 text-xs shadow-xl"><Radio size={16} className="text-accent motion-safe:animate-pulse"/><span>{t(live.localOnly ? 'live.offlineRecording' : skill ? 'live.meetingBackground' : 'remote.liveBackground')}</span><button className={button} onClick={onReturn}>{t('remote.liveReturn')}</button><button className={button} onClick={() => void stop()}>{t('live.stop')}</button></div> : null;
@@ -316,7 +330,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
         <Radio size={16} className={live.muted ? 'text-text-tertiary' : 'text-accent'}/>
         {stamp(Math.max(live.snapshot?.metrics.audioMs ?? 0, live.audioState.seconds * 1000))}
       </span>
-      <button type="button" aria-label={t(live.muted ? 'live.unmuteMic' : 'live.muteMic')} className={button + ' min-h-11'} disabled={live.busy} onClick={() => live.setMicrophoneMuted(!live.muted)}>
+      <button type="button" aria-label={t(live.muted ? 'live.unmuteMic' : 'live.muteMic')} className={button + ' min-h-11'} disabled={live.busy && !live.audioState.enabled} onClick={() => live.setMicrophoneMuted(!live.muted)}>
         {live.muted ? <Mic size={16}/> : <MicOff size={16}/>}<span className="hidden sm:inline">{t(live.muted ? 'live.unmuteMic' : 'live.muteMic')}</span>
       </button>
       <button type="button" className={button + ' border-danger/40 text-danger'} onClick={() => void stop()}><CircleStop size={16}/>{t('live.stop')}</button>
@@ -356,15 +370,19 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
             <span>{t('live.voiceConversation')}</span><NexaSelect className={field} value={boundChat} onChange={e => setBoundChat(e.target.value)}>
               <option value="">{t(voiceService ? 'live.standaloneVoice' : 'live.observation')}</option>{chatChoices.map(chat => <option key={chat.id} value={chat.id}>{chat.title || t('chat.newChat')}</option>)}
             </NexaSelect></label>}
-          <div className="grid grid-cols-2 gap-3">
-            <label className="flex items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm"><input type="checkbox" disabled={!!skill || !audioAvailable || voiceService || !!voiceChat} checked={captureAudio} onChange={event => setMicrophone(event.target.checked)} /><Mic size={15} />{t('live.microphone')}</label>
+          {!skill && <div className="grid grid-cols-2 gap-3">
+            <label className="flex items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-sm"><input type="checkbox" disabled={!audioAvailable || voiceService || !!voiceChat} checked={captureAudio} onChange={event => setMicrophone(event.target.checked)} /><Mic size={15} />{t('live.microphone')}</label>
             <LiveVideoSourcePicker disabled={audioOnly} nativeScreenCapture={transport.nativeScreenCapture} value={videoSource} onChange={setSource}/>
-          </div>
+          </div>}
           {!translating && <label className="block space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.purpose')}</span><textarea className={`${field} resize-y`} rows={3} maxLength={4000} value={purpose} placeholder={t('live.purposeHint')} onChange={event => setPurpose(event.target.value)} /></label>}
           {(!skill || videoSource !== 'none') && <label className="flex items-center justify-between gap-3 text-xs font-medium text-text-secondary"><span>{t('live.interval')}</span><input aria-label={t('live.interval')} className={`${field} !w-20`} type="number" min={1} max={30} value={interval} onChange={event => setInterval(Math.min(30, Math.max(1, Number(event.target.value) || 1)))} /></label>}
         </fieldset>
         </details>
         </div>
+        {skill && !audioOnly && !live.active && <div className="space-y-1.5">
+          <span className="text-xs font-medium text-text-secondary">{t('live.visualInput')}</span>
+          <LiveVideoSourcePicker disabled={loading} nativeScreenCapture={transport.nativeScreenCapture} value={videoSource} onChange={setSource}/>
+        </div>}
         {skill && !meeting && !live.active && <label className="flex items-start gap-2 rounded-xl border border-border p-3 text-xs leading-relaxed">
           <input type="checkbox" className="mt-1 accent-accent" checked={keepAudio} onChange={event => setKeepAudio(event.target.checked)}/>{t('live.keepAudio')}
         </label>}
