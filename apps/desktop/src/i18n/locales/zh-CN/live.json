@@ -66,7 +66,7 @@
   "stopping": "正在停止…",
   "stopped": "已停止",
   "error": "连接中断",
-  "privacy": "开始后才会向所选服务商发送输入；原始音视频不保存，结束后保留文字记录。请使用停止采集来结束共享。",
+  "privacy": "开始后，所选服务会接收你共享的内容。Nexa 会保存文字，只有你选择录音时才会在本机保存麦克风音频。视频不会保存。停止采集即可结束共享。",
   "preview": "采集预览",
   "observations": "实时记录",
   "frames": "已分析画面",
@@ -89,5 +89,18 @@
   "summaryTitle": "总结",
   "expandSummary": "展开总结窗口",
   "summaryWorking": "正在生成总结…",
-  "summaryEmpty": "停止采集后生成总结，集中查看结论、待确认问题和下一步。"
+  "summaryEmpty": "停止采集后生成总结，集中查看结论、待确认问题和下一步。",
+  "audioLibrary": "本机录音",
+  "audioInterrupted": "录音未完整保存",
+  "audioGaps": "暂停或中断次数",
+  "audioPlay": "播放录音",
+  "audioPause": "暂停播放",
+  "audioSeek": "录音播放位置",
+  "audioDelete": "删除录音",
+  "audioDeleteConfirm": "要从本机永久删除这段录音吗？",
+  "audioReadFailed": "无法打开本机录音。",
+  "audioSaveFailed": "录音已停止，请检查本机存储空间和权限。",
+  "audioMissing": "本机没有这场会议的录音。",
+  "audioDeleteFailed": "无法删除本机录音。",
+  "audioCaptionGaps": "转写可能中断的次数"
 }

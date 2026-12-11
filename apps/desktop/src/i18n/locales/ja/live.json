@@ -66,7 +66,7 @@
   "stopping": "停止中…",
   "stopped": "停止済み",
   "error": "切断されました",
-  "privacy": "開始後に選択したサービスへ入力を送信します。音声や映像は保存せず、文字の記録を残します。共有を終了するにはキャプチャを停止してください。",
+  "privacy": "開始後、共有した内容は選択したプロバイダーに送信されます。Nexa はテキストを保存し、録音を選んだ場合のみマイクの音声をこの端末に保存します。映像は保存しません。キャプチャを停止すると共有が終了します。",
   "preview": "入力プレビュー",
   "observations": "リアルタイム記録",
   "frames": "分析した画像",
@@ -89,5 +89,18 @@
   "summaryTitle": "まとめ",
   "expandSummary": "まとめを拡大",
   "summaryWorking": "まとめを作成中…",
-  "summaryEmpty": "収録を停止してまとめを作成すると、結論、未解決の問題、次の手順を確認できます。"
+  "summaryEmpty": "収録を停止してまとめを作成すると、結論、未解決の問題、次の手順を確認できます。",
+  "audioLibrary": "この端末の録音",
+  "audioInterrupted": "一部のみ保存",
+  "audioGaps": "一時停止または中断の回数",
+  "audioPlay": "録音を再生",
+  "audioPause": "再生を一時停止",
+  "audioSeek": "再生位置",
+  "audioDelete": "録音を削除",
+  "audioDeleteConfirm": "この端末から録音を完全に削除しますか？",
+  "audioReadFailed": "端末の録音を開けませんでした。",
+  "audioSaveFailed": "録音が停止しました。端末の空き容量と権限を確認してください。",
+  "audioMissing": "この会議の録音は端末にありません。",
+  "audioDeleteFailed": "端末の録音を削除できませんでした。",
+  "audioCaptionGaps": "文字起こしが中断した可能性のある箇所"
 }

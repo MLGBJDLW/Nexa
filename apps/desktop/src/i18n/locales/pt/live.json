@@ -66,7 +66,7 @@
   "stopping": "A parar…",
   "stopped": "Parado",
   "error": "Desligado",
-  "privacy": "As entradas são enviadas aos serviços escolhidos após iniciar. O áudio e vídeo originais não são guardados. Os textos são conservados. Use Parar captura para terminar a partilha.",
+  "privacy": "Ao iniciar, os provedores selecionados recebem o que você compartilha. O Nexa salva o texto e só armazena o áudio do microfone neste dispositivo se você optar por gravar. O vídeo nunca é salvo. Pare a captura para encerrar o compartilhamento.",
   "preview": "Pré-visualização",
   "observations": "Registo em direto",
   "frames": "Imagens analisadas",
@@ -89,5 +89,18 @@
   "summaryTitle": "Resumo",
   "expandSummary": "Ampliar resumo",
   "summaryWorking": "Preparando o resumo…",
-  "summaryEmpty": "Pare a captura e crie um resumo das decisões, perguntas pendentes e próximos passos."
+  "summaryEmpty": "Pare a captura e crie um resumo das decisões, perguntas pendentes e próximos passos.",
+  "audioLibrary": "Gravações neste dispositivo",
+  "audioInterrupted": "Gravação parcial",
+  "audioGaps": "Pausas ou interrupções",
+  "audioPlay": "Reproduzir gravação",
+  "audioPause": "Pausar reprodução",
+  "audioSeek": "Posição de reprodução",
+  "audioDelete": "Excluir gravação",
+  "audioDeleteConfirm": "Excluir permanentemente esta gravação do dispositivo?",
+  "audioReadFailed": "Não foi possível abrir a gravação local.",
+  "audioSaveFailed": "A gravação foi interrompida. Verifique o espaço livre e as permissões no dispositivo.",
+  "audioMissing": "Não há gravação desta reunião neste dispositivo.",
+  "audioDeleteFailed": "Não foi possível excluir a gravação local.",
+  "audioCaptionGaps": "Possíveis lacunas na transcrição"
 }

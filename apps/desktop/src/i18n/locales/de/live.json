@@ -66,7 +66,7 @@
   "stopping": "Wird beendet…",
   "stopped": "Beendet",
   "error": "Getrennt",
-  "privacy": "Eingaben werden erst nach dem Start an die gewählten Anbieter gesendet. Rohes Audio und Video werden nicht gespeichert. Textaufzeichnungen bleiben erhalten. Beenden Sie die Freigabe mit Aufnahme stoppen.",
+  "privacy": "Nach dem Start erhalten die ausgewählten Anbieter die freigegebenen Inhalte. Nexa speichert Text und nur auf Wunsch auch Mikrofonaufnahmen auf diesem Gerät. Videos werden nie gespeichert. Stoppen Sie die Erfassung, um die Freigabe zu beenden.",
   "preview": "Aufnahmevorschau",
   "observations": "Live-Protokoll",
   "frames": "Analysierte Bilder",
@@ -89,5 +89,18 @@
   "summaryTitle": "Zusammenfassung",
   "expandSummary": "Zusammenfassung vergrößern",
   "summaryWorking": "Zusammenfassung wird erstellt…",
-  "summaryEmpty": "Beenden Sie die Aufnahme und erstellen Sie eine Zusammenfassung der Entscheidungen, offenen Fragen und nächsten Schritte."
+  "summaryEmpty": "Beenden Sie die Aufnahme und erstellen Sie eine Zusammenfassung der Entscheidungen, offenen Fragen und nächsten Schritte.",
+  "audioLibrary": "Aufnahmen auf diesem Gerät",
+  "audioInterrupted": "Unvollständige Aufnahme",
+  "audioGaps": "Pausen oder Lücken",
+  "audioPlay": "Aufnahme abspielen",
+  "audioPause": "Wiedergabe pausieren",
+  "audioSeek": "Wiedergabeposition",
+  "audioDelete": "Aufnahme löschen",
+  "audioDeleteConfirm": "Diese Aufnahme endgültig von diesem Gerät löschen?",
+  "audioReadFailed": "Die lokale Aufnahme konnte nicht geöffnet werden.",
+  "audioSaveFailed": "Aufnahme gestoppt. Prüfen Sie Speicherplatz und Berechtigungen auf diesem Gerät.",
+  "audioMissing": "Auf diesem Gerät gibt es keine Aufnahme für diese Besprechung.",
+  "audioDeleteFailed": "Die lokale Aufnahme konnte nicht gelöscht werden.",
+  "audioCaptionGaps": "Mögliche Lücken in der Transkription"
 }

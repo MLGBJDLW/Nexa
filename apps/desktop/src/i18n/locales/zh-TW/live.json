@@ -66,7 +66,7 @@
   "stopping": "正在停止…",
   "stopped": "已停止",
   "error": "連線中斷",
-  "privacy": "開始後才會向所選服務商傳送輸入；原始音訊與影片不保存，結束後保留文字記錄。請使用停止擷取來結束共享。",
+  "privacy": "開始後，所選服務會接收你分享的內容。Nexa 會儲存文字，只有你選擇錄音時才會在本機儲存麥克風音訊。影片不會儲存。停止擷取即可結束分享。",
   "preview": "擷取預覽",
   "observations": "即時記錄",
   "frames": "已分析畫面",
@@ -89,5 +89,18 @@
   "summaryTitle": "總結",
   "expandSummary": "展開總結視窗",
   "summaryWorking": "正在產生總結…",
-  "summaryEmpty": "停止擷取後產生總結，集中查看結論、待確認問題和下一步。"
+  "summaryEmpty": "停止擷取後產生總結，集中查看結論、待確認問題和下一步。",
+  "audioLibrary": "本機錄音",
+  "audioInterrupted": "錄音未完整儲存",
+  "audioGaps": "暫停或中斷次數",
+  "audioPlay": "播放錄音",
+  "audioPause": "暫停播放",
+  "audioSeek": "錄音播放位置",
+  "audioDelete": "刪除錄音",
+  "audioDeleteConfirm": "要從本機永久刪除這段錄音嗎？",
+  "audioReadFailed": "無法開啟本機錄音。",
+  "audioSaveFailed": "錄音已停止，請檢查本機儲存空間和權限。",
+  "audioMissing": "本機沒有這場會議的錄音。",
+  "audioDeleteFailed": "無法刪除本機錄音。",
+  "audioCaptionGaps": "轉錄可能中斷的次數"
 }
