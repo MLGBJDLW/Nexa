@@ -28,6 +28,8 @@ tempfile = "3"
 async-trait = "0.1"
 base64 = "0.22"
 blake3 = "1"
+ring = "0.17"
+rusqlite = "0.41"
 zip = { version = "9.0.3", default-features = false, features = ["deflate"] }
 cap-primitives = "4.0.3"
 

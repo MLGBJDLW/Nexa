@@ -4,9 +4,9 @@ use super::{
     emit_realtime_event, AudioJournal, RealtimeEventSink, Socket, TranscriptUpdate,
     SESSION_READY_TIMEOUT,
 };
+use crate::app_settings::SpeechToTextConfig;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures::StreamExt;
-use nexa_core::app_settings::SpeechToTextConfig;
 use ring::hmac;
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};

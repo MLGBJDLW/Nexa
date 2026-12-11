@@ -144,7 +144,6 @@ pub use practice::*;
 mod field_orders;
 mod preview;
 pub use field_orders::*;
-mod realtime_transcript;
 mod realtime_transcription;
 pub(crate) mod remote_voice;
 mod skills_mcp;

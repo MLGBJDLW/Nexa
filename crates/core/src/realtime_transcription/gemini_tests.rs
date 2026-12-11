@@ -114,7 +114,7 @@ async fn assert_gemini_replay_contract(model: &'static str) {
     header.extend(audio);
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), &header).unwrap();
-    let config = nexa_core::app_settings::SpeechToTextConfig {
+    let config = crate::app_settings::SpeechToTextConfig {
         provider: "google".into(),
         api_style: "gemini_realtime_asr".into(),
         model: model.into(),
@@ -188,7 +188,7 @@ async fn gemini_quiet_noise_finishes_with_an_authoritative_empty_transcript() {
     }
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), &wav).unwrap();
-    let config = nexa_core::app_settings::SpeechToTextConfig {
+    let config = crate::app_settings::SpeechToTextConfig {
         provider: "google".into(),
         api_style: "gemini_realtime_asr".into(),
         model: "gemini-3.5-transcribe-live".into(),

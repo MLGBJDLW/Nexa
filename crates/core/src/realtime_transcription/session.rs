@@ -16,7 +16,7 @@ const JOURNAL_CHECKPOINT_BYTES: u64 = 1024 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn provider_diagnostic(
-    config: &nexa_core::app_settings::SpeechToTextConfig,
+    config: &crate::app_settings::SpeechToTextConfig,
     message: String,
 ) -> String {
     let key = config.api_key.trim();
@@ -31,7 +31,7 @@ fn provider_diagnostic(
         .replace(key, "[redacted]")
 }
 
-fn gemini_endpoint(config: &nexa_core::app_settings::SpeechToTextConfig) -> Result<String, String> {
+fn gemini_endpoint(config: &crate::app_settings::SpeechToTextConfig) -> Result<String, String> {
     let mut url = Url::parse(config.base_url.as_deref().unwrap_or_default())
         .map_err(|_| "Invalid Gemini transcription endpoint")?;
     let scheme = match url.scheme() {
@@ -53,7 +53,7 @@ fn gemini_endpoint(config: &nexa_core::app_settings::SpeechToTextConfig) -> Resu
 }
 
 pub(super) async fn connect(
-    config: &nexa_core::app_settings::SpeechToTextConfig,
+    config: &crate::app_settings::SpeechToTextConfig,
     dialect: RealtimeDialect,
     task_id: &str,
 ) -> Result<Socket, String> {
@@ -65,7 +65,7 @@ pub(super) async fn connect(
     } else if dialect == RealtimeDialect::Gemini {
         gemini_endpoint(config)?
     } else if dialect == RealtimeDialect::DashScopeTask {
-        nexa_core::dashscope_speech::task_endpoint(config.base_url.as_deref().unwrap_or_default())?
+        crate::dashscope_speech::task_endpoint(config.base_url.as_deref().unwrap_or_default())?
     } else if dialect == RealtimeDialect::Mistral {
         build_mistral_realtime_endpoint(
             config.base_url.as_deref().unwrap_or_default(),
@@ -98,7 +98,7 @@ pub(super) async fn connect(
     }
     request.headers_mut().insert(
         "User-Agent",
-        nexa_core::USER_AGENT
+        crate::USER_AGENT
             .parse()
             .map_err(|_| "Invalid User-Agent header")?,
     );
@@ -435,7 +435,7 @@ fn recovery_interval(dialect: RealtimeDialect) -> Duration {
 }
 
 pub(super) async fn run(
-    config: nexa_core::app_settings::SpeechToTextConfig,
+    config: crate::app_settings::SpeechToTextConfig,
     dialect: RealtimeDialect,
     task_id: String,
     socket: Socket,
@@ -458,7 +458,7 @@ pub(super) async fn run(
 
 pub(super) async fn replay(
     wav_path: &Path,
-    config: &nexa_core::app_settings::SpeechToTextConfig,
+    config: &crate::app_settings::SpeechToTextConfig,
 ) -> Result<String, String> {
     let dialect = RealtimeDialect::from_config(config)?;
     let mut file = tokio::fs::File::open(wav_path)
@@ -517,7 +517,7 @@ pub(super) async fn replay(
 }
 
 async fn run_with_audio(
-    config: nexa_core::app_settings::SpeechToTextConfig,
+    config: crate::app_settings::SpeechToTextConfig,
     dialect: RealtimeDialect,
     mut task_id: String,
     mut socket: Socket,
@@ -1019,7 +1019,7 @@ mod tests {
 
     #[test]
     fn websocket_query_credentials_are_redacted_from_provider_diagnostics() {
-        let config = nexa_core::app_settings::SpeechToTextConfig {
+        let config = crate::app_settings::SpeechToTextConfig {
             api_key: "secret +value".into(),
             base_url: Some("https://generativelanguage.googleapis.com".into()),
             ..Default::default()
@@ -1039,7 +1039,7 @@ mod tests {
             (RealtimeDialect::DashScopeTask, false),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let config = nexa_core::app_settings::SpeechToTextConfig {
+            let config = crate::app_settings::SpeechToTextConfig {
                 api_key: "fixture".into(),
                 base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
                 model: "fixture".into(),
