@@ -669,8 +669,13 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await expect(lines.first()).toContainText('Mei');
   await workspace.getByRole('button',{name:'Action items',exact:true}).click();
   await expect(workspace.getByRole('button',{name:'Action items',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(workspace.getByText(/Recordings on this device · 0:0[2-9]/)).toBeVisible();
   await workspace.getByRole('button',{name:'Mute microphone',exact:true}).click();
+  await lines.first().getByTitle('Play recording').click();
+  await expect(workspace.getByRole('button',{name:'Pause playback'})).toBeVisible();
+  await expect(workspace.getByRole('button',{name:'Delete recording'})).toHaveCount(0);
   await workspace.getByRole('button',{name:'Unmute microphone',exact:true}).click();
+  await expect(workspace.getByRole('button',{name:'Pause playback'})).toHaveCount(0);
   await page.screenshot({path:'.artifacts/meeting-desktop.png',fullPage:true});
   await page.setViewportSize({width:375,height:812});
   await expect.poll(() => workspace.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);

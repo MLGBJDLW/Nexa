@@ -58,7 +58,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const [expandCapture, setExpandCapture] = useState(false);
   const [editing, setEditing] = useState(false);
   const [previous, setPrevious] = useState<{id:string; settings:MeetingSettings}>();
-  const [seek, setSeek] = useState<{id:string; atMs:number; token:number}>();
+  const [seek, setSeek] = useState<{id:string; atMs:number; token:number; preview:boolean}>();
   const [hasAudio, setHasAudio] = useState(false);
   const [inspectingHistory, setInspectingHistory] = useState(false);
   const scope = transport.preferenceKey ?? 'preview';
@@ -150,9 +150,9 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const videoSource = audioOnly ? 'none' : source;
   const wasActive = useRef(false);
   useEffect(() => {
-    if (audioOnly || (wasActive.current && !live.active)) setSource('none');
+    if (audioOnly || (skill && wasActive.current && !live.active)) setSource('none');
     wasActive.current = live.active;
-  }, [live.active, audioOnly]);
+  }, [live.active, audioOnly, skill]);
   useEffect(() => {
     if (!transport.preferenceKey) return;
     const timer = window.setTimeout(() => {
@@ -234,8 +234,8 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     update: notes => saveMeeting({...meeting, notes}),
     undo: previous && previous.id === viewedId && previous.settings.notes.revision + 1 === meeting.notes.revision
       ? () => { void saveMeeting({...previous.settings, notes:{...previous.settings.notes, revision:meeting.notes.revision}}, true); } : undefined,
-    seek: !live.active && hasAudio && viewedId
-      ? atMs => setSeek(old => ({id:viewedId, atMs, token:(old?.token ?? 0) + 1})) : undefined,
+    seek: viewedId && (live.active ? live.muted && live.audioState.enabled : hasAudio)
+      ? atMs => setSeek(old => ({id:viewedId, atMs, token:(old?.token ?? 0) + 1, preview:live.active})) : undefined,
   } : undefined;
   async function stop() {
     setExpandCapture(false);
@@ -415,6 +415,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
       <div className={meeting && !live.active ? "min-w-0 space-y-5 lg:col-span-2" : "min-w-0 space-y-5"}>
         {live.active && live.audioState.enabled && <div role="status" className="space-y-1 text-xs tabular-nums text-text-secondary">
           <p>{t('live.audioLibrary')} · {stamp(live.audioState.seconds * 1000)}</p>
+          {meeting && <p>{t('live.checkSpeaker')}</p>}
           {!!live.audioState.gaps && <p>{t('live.audioGaps')} · {live.audioState.gaps}</p>}
           {!!live.audioState.captionGaps && <p>{t('live.audioCaptionGaps')} · {live.audioState.captionGaps}</p>}
         </div>}
@@ -425,7 +426,8 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
           <h2 className="min-w-0 break-words text-sm font-medium">{live.snapshot.model} · {new Date(live.snapshot.startedAt).toLocaleString()}</h2>
           <button type="button" className={button} onClick={closeRecord}><X size={16}/>{t('common.close')}</button>
         </header>}
-        <MeetingAudioLibrary scope={scope} sessionId={viewedId} active={live.active} seek={seek?.id === viewedId ? seek : undefined}/>
+        <MeetingAudioLibrary scope={scope} sessionId={viewedId} active={live.active} muted={live.muted}
+          seek={seek?.id === viewedId && seek?.preview === live.active ? seek : undefined}/>
         {skill && !live.snapshot && !live.active ? <section className="space-y-3 rounded-xl border border-border bg-surface-1/60 p-5">
           <div className="flex items-center gap-2 font-medium"><Users className="text-accent" size={18}/>{t('live.meeting')}</div>
           <p className="text-sm leading-relaxed text-text-secondary">{t(offlineSetup ? 'live.configureMeetings' : 'live.meetingHint')}</p>

@@ -204,17 +204,22 @@ and action items. Draft handoff is explicit.
 
 **Save microphone audio on this device** is a per-meeting choice. Online
 capture still sends data to the selected services. The optional copy stays
-in the recording device's IndexedDB. Other devices that can read the transcript
+in the recording device's IndexedDB. Audio chunks use AES-GCM with a separate
+non-exportable Web Crypto key stored in the same profile for each recording.
+Code with access to the app's origin can still request playback. Other devices that can read the transcript
 do not receive this audio. Keep the phone app in the foreground. OS suspension,
 clearing site data, denied storage or insufficient space can interrupt capture
 or remove recordings. At 16 kHz, mono 16-bit PCM uses about 115 MB per hour
 before storage overhead. Higher sample rates use proportionally more space.
 
-After stopping, use the recording controls or a transcript time to listen on
-the recording device. Seek times are approximate. Recognition delays and
+To check a speaker while recording, mute the microphone and select a
+transcript time. Nexa plays up to five seconds of saved audio. Unmuting
+stops playback and resumes capture. After stopping, use the recording
+controls or a transcript time to listen on the recording device. Seek times are approximate. Recognition delays and
 network gaps can affect alignment. If the app closes unexpectedly, reopen
 Live to recover completed audio chunks. Check partial recording and caption
-gap indicators. Audio that missed transcription is not automatically uploaded.
+gap indicators. Select a marked caption gap to hear the corresponding audio.
+Audio that missed transcription is not automatically uploaded.
 Delete audio in the local library. Deleting a record also attempts to remove
 its audio on the current device. Delete copies on other devices separately.
 

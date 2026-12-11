@@ -22,6 +22,19 @@ interface AudioChunk {
   pcm: Uint8Array;
 }
 
+interface StoredChunk extends Omit<AudioChunk, 'pcm'> {
+  sealed: ArrayBuffer;
+  iv: Uint8Array<ArrayBuffer>;
+  samples: number;
+}
+
+// A fresh non-exportable Web Crypto key belongs to each local recording.
+// Bind the position and recording to the ciphertext so chunks cannot be swapped.
+function parameters(record: MeetingRecording, chunk: Omit<StoredChunk, 'sealed'>): AesGcmParams {
+  const identity = [record.scope, record.sessionId, record.sampleRate, chunk.offset, chunk.atMs, chunk.samples];
+  return { name: 'AES-GCM', iv: chunk.iv, additionalData: new TextEncoder().encode(JSON.stringify(identity)) };
+}
+
 const recordings = 'recordings';
 const chunks = 'chunks';
 export const meetingAudioChanged = new EventTarget();
@@ -73,8 +86,10 @@ function read<T>(request: IDBRequest<T>): Promise<T> {
 
 export async function listMeetingAudio(scope: string): Promise<MeetingRecording[]> {
   const db = await database();
-  const records: MeetingRecording[] = await read(db.transaction(recordings).objectStore(recordings).getAll(under(scope)));
-  return records.filter(item => item.samples > 0).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  const records: (MeetingRecording & {key?: CryptoKey})[] =
+    await read(db.transaction(recordings).objectStore(recordings).getAll(under(scope)));
+  return records.filter(item => item.samples > 0).map(({key: _key, ...record}) => record)
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
 export async function deleteMeetingAudio(scope: string, sessionId: string) {
@@ -88,12 +103,17 @@ export async function deleteMeetingAudio(scope: string, sessionId: string) {
 // Fetch one chunk at a time, even when seeking through hours of audio.
 export async function readMeetingChunk(record: MeetingRecording, sample: number): Promise<AudioChunk> {
   const db = await database();
-  const store = db.transaction(chunks).objectStore(chunks);
+  const tx = db.transaction([recordings, chunks]);
   const key = [record.scope, record.sessionId];
-  const cursor = await read(store.openCursor(IDBKeyRange.bound(key, [...key, sample]), 'prev'));
-  const chunk: AudioChunk | undefined = cursor?.value;
-  if (!chunk || sample >= chunk.offset + chunk.pcm.byteLength / 2) throw new Error('Missing audio chunk');
-  return chunk;
+  const [header, cursor] = await Promise.all([
+    read(tx.objectStore(recordings).get(key)),
+    read(tx.objectStore(chunks).openCursor(IDBKeyRange.bound(key, [...key, sample]), 'prev')),
+  ]);
+  const chunk: StoredChunk | undefined = cursor?.value;
+  if (!header?.key || !chunk || sample >= chunk.offset + chunk.samples) throw new Error('Missing audio chunk');
+  const bytes = await crypto.subtle.decrypt(parameters(record, chunk), header.key, chunk.sealed);
+  if (bytes.byteLength !== chunk.samples * 2) throw new Error('Invalid audio length');
+  return {scope:record.scope, sessionId:record.sessionId, offset:chunk.offset, atMs:chunk.atMs, pcm:new Uint8Array(bytes)};
 }
 
 /** A seek into a pause lands on the first sample after it. */
@@ -103,9 +123,9 @@ export async function meetingAudioSample(record: MeetingRecording, atMs: number)
   const key = [record.scope, record.sessionId];
   const cursor = await read(index.openCursor(IDBKeyRange.bound(key, [...key, Math.max(0, atMs)]), 'prev'));
   if (!cursor) return 0;
-  const chunk: AudioChunk = cursor.value;
+  const chunk: StoredChunk = cursor.value;
   const within = Math.floor((atMs - chunk.atMs) * record.sampleRate / 1000);
-  return chunk.offset + Math.min(chunk.pcm.byteLength / 2, within);
+  return chunk.offset + Math.min(chunk.samples, within);
 }
 
 export interface RecordingProgress {
@@ -123,6 +143,7 @@ export interface RecordingProgress {
 export class MeetingAudioRecorder {
   private record: MeetingRecording;
   private pending: Promise<void>;
+  private key?: CryptoKey;
   private closing?: Promise<void>;
   private frames: Uint8Array[] = [];
   private samples = 0;
@@ -241,13 +262,22 @@ export class MeetingAudioRecorder {
   }
 
   private async commit(next: MeetingRecording, chunk?: AudioChunk) {
+    // Encrypt outside the transaction. IndexedDB can auto-commit while awaiting crypto.
+    let stored: StoredChunk | undefined;
+    if (chunk) {
+      this.key ??= await crypto.subtle.generateKey({name:'AES-GCM', length:256}, false, ['encrypt','decrypt']);
+      const {pcm, ...position} = chunk;
+      const metadata = {...position, samples: pcm.byteLength / 2, iv: crypto.getRandomValues(new Uint8Array(12))};
+      const sealed = await crypto.subtle.encrypt(parameters(next, metadata), this.key, pcm.slice());
+      stored = {...metadata, sealed};
+    }
     await write((headers, audio) => {
       const check = headers.get([next.scope, next.sessionId]);
       check.onsuccess = () => {
         // A delete racing a delayed writer must never recreate audio.
         if (check.result?.samples !== this.record.samples) { headers.transaction.abort(); return; }
-        if (chunk) audio.add(chunk);
-        if (next.samples) headers.put(next);
+        if (stored) audio.add(stored);
+        if (next.samples) headers.put({...next, key:this.key});
         else headers.delete([next.scope, next.sessionId]);
       };
     });
