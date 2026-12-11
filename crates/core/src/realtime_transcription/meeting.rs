@@ -70,7 +70,7 @@ pub struct MeetingStream {
     tx: mpsc::Sender<RealtimeCommand>,
     started: Instant,
     progress: Arc<Progress>,
-    worker: tokio::task::JoinHandle<()>,
+    worker: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl MeetingStream {
@@ -133,7 +133,7 @@ impl MeetingStream {
             tx,
             started,
             progress,
-            worker,
+            worker: tokio::sync::Mutex::new(Some(worker)),
         })
     }
 
@@ -153,21 +153,36 @@ impl MeetingStream {
         self.progress.status()
     }
 
+    /// Only accepted PCM without an acknowledgment. Rejected frames are
+    /// already marked as gaps at capture time and must never be counted twice.
+    pub fn unconfirmed_ms(&self) -> u64 {
+        self.progress.pending.load(Ordering::Relaxed) / BYTES_PER_MS
+    }
+
     pub async fn finish(&self) -> Result<(), String> {
         let status = self.status();
-        if status.failed {
-            return Err("Speech recognition ended before the meeting stopped".into());
+        let result = if status.failed {
+            Err("Speech recognition ended before the meeting stopped".into())
+        } else if !status.connected && self.progress.pending.load(Ordering::Relaxed) == 0 {
+            Ok(())
+        } else {
+            drain_live_audio(&self.tx, status.buffered_ms).await
+        };
+        // Freeze the acknowledgment cursor before the host marks its last
+        // untranscribed range. No late callback can race the archive barrier.
+        if let Some(worker) = self.worker.lock().await.take() {
+            worker.abort();
+            let _ = worker.await;
         }
-        if !status.connected && self.progress.pending.load(Ordering::Relaxed) == 0 {
-            return Ok(());
-        }
-        drain_live_audio(&self.tx, status.buffered_ms).await
+        result
     }
 }
 
 impl Drop for MeetingStream {
     fn drop(&mut self) {
-        self.worker.abort();
+        if let Some(worker) = self.worker.get_mut().take() {
+            worker.abort();
+        }
     }
 }
 

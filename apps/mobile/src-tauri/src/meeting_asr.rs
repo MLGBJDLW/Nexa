@@ -4,7 +4,7 @@ use crate::{live::OWNER, platform, speech_connections::meeting_input};
 use nexa_core::{
     app_settings::SpeechToTextConfig,
     live_analysis::{LiveEntry, LiveMode, LiveSessionManager},
-    realtime_transcription::{MeetingStream, MeetingStreamStatus},
+    realtime_transcription::{LiveTranscriptCallback, MeetingStream, MeetingStreamStatus},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -104,7 +104,39 @@ struct Binding {
     stream: MeetingStream,
     manager: LiveSessionManager,
     dropped: AtomicBool,
-    finished: OnceCell<()>,
+    finished: OnceCell<u64>,
+}
+
+fn speaker_listener(host: LiveSessionManager, session: String) -> LiveTranscriptCallback {
+    Arc::new(move |kind, text, _, key, timing| match kind {
+        "reconnecting" => host.notice(
+            OWNER,
+            &session,
+            "Retrying speech recognition with buffered audio. Speaker labels may change.",
+        ),
+        "error" => host.notice(
+            OWNER,
+            &session,
+            "Speech recognition stopped. Check the phone speech connection.",
+        ),
+        "interim" | "final" => {
+            let (Some(text), Some(key), Some((at_ms, speaker))) = (text, key, timing) else {
+                return;
+            };
+            let entry = LiveEntry {
+                id: format!("speech:{key}"),
+                role: "user".into(),
+                text: text.into(),
+                at_ms,
+                speaker_id: speaker.map(str::to_owned),
+                complete: kind == "final",
+            };
+            if host.timed_transcript(OWNER, &session, entry).is_err() {
+                host.notice(OWNER, &session, "A speech segment could not be saved.");
+            }
+        }
+        _ => {}
+    })
 }
 
 #[derive(Clone, Default)]
@@ -129,27 +161,8 @@ impl MeetingAsr {
         {
             return Err("No available phone meeting for speech recognition.".into());
         }
-        let host = manager.clone();
-        let session = id.to_owned();
-        let stream = MeetingStream::start(
-            config,
-            Arc::new(move |kind, text, _, key, timing| {
-                match kind {
-                "reconnecting" => host.notice(OWNER, &session, "Speech recognition disconnected. Retrying with buffered audio. Speaker labels may change."),
-                "error" => host.notice(OWNER, &session, "Speech recognition stopped. Check the phone speech connection."),
-                "interim" | "final" => {
-                    if let (Some(text), Some(key), Some((at_ms, speaker))) = (text, key, timing) {
-                        let entry = LiveEntry { id: format!("speech:{key}"), role: "user".into(), text: text.into(),
-                            at_ms, speaker_id: speaker.map(str::to_owned), complete: kind == "final" };
-                        if host.timed_transcript(OWNER, &session, entry).is_err() {
-                            host.notice(OWNER, &session, "A speech segment could not be saved.");
-                        }
-                    }
-                }
-                _ => {}
-            }
-            }),
-        )?;
+        let stream =
+            MeetingStream::start(config, speaker_listener(manager.clone(), id.to_owned()))?;
         sessions.insert(
             id.to_owned(),
             Arc::new(Binding {
@@ -187,11 +200,11 @@ impl MeetingAsr {
         Ok(())
     }
 
-    pub(crate) async fn finish(&self, id: &str) {
+    pub(crate) async fn finish(&self, id: &str) -> u64 {
         let Some(binding) = self.0.lock().await.get(id).cloned() else {
-            return;
+            return 0;
         };
-        binding
+        let unconfirmed = *binding
             .finished
             .get_or_init(|| async {
                 if let Err(message) = binding.stream.finish().await {
@@ -200,10 +213,13 @@ impl MeetingAsr {
                         id,
                         &format!("{message}. Final captions may be incomplete."),
                     );
+                    return binding.stream.unconfirmed_ms();
                 }
+                0
             })
             .await;
         self.cancel(id).await;
+        unconfirmed
     }
 
     pub(crate) async fn cancel(&self, id: &str) {
