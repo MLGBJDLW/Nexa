@@ -1,6 +1,6 @@
 use super::{
     protocol::{self, Decoder, NativeEvent},
-    socket::{connect, Socket},
+    socket::{connect, LinkError, Socket},
     Frame, Input, LiveEventKind, LiveOptions, LivePhase, NativeLiveConfig, NativeLiveProtocol,
     Session,
 };
@@ -107,7 +107,7 @@ pub(super) enum Reconnect {
 }
 
 impl Reconnect {
-    pub(super) async fn open(&mut self, config: &NativeLiveConfig) -> Result<Socket, String> {
+    pub(super) async fn open(&mut self, config: &NativeLiveConfig) -> Result<Socket, LinkError> {
         match self {
             Self::Provider => connect(config).await,
             #[cfg(test)]
@@ -126,6 +126,17 @@ pub(super) async fn run(
     input: mpsc::Receiver<Input>,
     frames: watch::Receiver<Option<Frame>>,
 ) -> Result<(), String> {
+    if session.reconnect_translation {
+        return super::translation::run(
+            session,
+            &config,
+            &options,
+            None,
+            input,
+            Reconnect::Provider,
+        )
+        .await;
+    }
     let socket = tokio::select! {
         _ = session.cancel.cancelled() => return Ok(()),
         result = connect(&config) => result?,
@@ -147,23 +158,27 @@ pub(super) async fn handshake(
     config: &NativeLiveConfig,
     decoder: &mut Decoder,
     setup: Value,
-) -> Result<(), String> {
+) -> Result<(), LinkError> {
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut setup = Some(setup);
         if !config.protocol.requires_microphone() {
-            send(socket, setup.take().unwrap()).await?;
+            send(socket, setup.take().unwrap())
+                .await
+                .map_err(LinkError::interrupted)?;
         }
         loop {
             let value = receive(socket, config).await?;
             if value["type"] == "session.created" {
                 if let Some(setup) = setup.take() {
-                    send(socket, setup).await?;
+                    send(socket, setup).await.map_err(LinkError::interrupted)?;
                 }
             }
             for event in decoder.parse(config.protocol, &value) {
                 match event {
                     NativeEvent::Ready if setup.is_none() => return Ok(()),
-                    NativeEvent::Error(error) => return Err(config.safe_error(&error)),
+                    NativeEvent::Error(error) => {
+                        return Err(LinkError::from(config.safe_error(&error)))
+                    }
                     _ => {}
                 }
             }
@@ -171,12 +186,18 @@ pub(super) async fn handshake(
     })
     .await
     .map_err(|_| {
-        format!(
+        LinkError::interrupted(format!(
             "{} did not acknowledge the Live session setup",
             config.model
-        )
+        ))
     })?
-    .map_err(|error| format!("Live session setup for {} failed ({error})", config.model))
+    .map_err(|error| LinkError {
+        message: format!(
+            "Live session setup for {} failed ({})",
+            config.model, error.message
+        ),
+        ..error
+    })
 }
 
 impl NativeLiveConfig {
@@ -260,7 +281,8 @@ pub(super) async fn run_socket(
     mut reconnect: Reconnect,
 ) -> Result<(), String> {
     if config.protocol.is_translation(&config.model) {
-        return super::translation::run(session, config, &options, socket, input, reconnect).await;
+        return super::translation::run(session, config, &options, Some(socket), input, reconnect)
+            .await;
     }
     if config.protocol == NativeLiveProtocol::OpenAiRealtime
         && config.protocol.is_voice_only(&config.model)
@@ -734,22 +756,38 @@ pub(super) async fn send(socket: &mut Socket, event: Value) -> Result<(), String
 pub(super) async fn receive(
     socket: &mut Socket,
     config: &NativeLiveConfig,
-) -> Result<Value, String> {
+) -> Result<Value, LinkError> {
     loop {
-        let message = socket
-            .next()
-            .await
-            .ok_or("Live provider disconnected")?
-            .map_err(|_| "Live provider connection was interrupted")?;
-        if let Message::Ping(bytes) = message {
-            socket
-                .send(Message::Pong(bytes))
-                .await
-                .map_err(|_| "Live provider disconnected")?;
-        } else if let Some(value) = decode(&message, config)? {
+        if let Some(value) = receive_frame(socket, config).await? {
             return Ok(value);
         }
     }
+}
+
+pub(super) async fn receive_frame(
+    socket: &mut Socket,
+    config: &NativeLiveConfig,
+) -> Result<Option<Value>, LinkError> {
+    let message = socket
+        .next()
+        .await
+        .ok_or_else(|| LinkError::interrupted("Live provider disconnected"))?
+        .map_err(|_| LinkError::interrupted("Live provider connection was interrupted"))?;
+    if let Message::Ping(bytes) = message {
+        socket
+            .send(Message::Pong(bytes))
+            .await
+            .map_err(|_| LinkError::interrupted("Live provider disconnected"))?;
+        return Ok(None);
+    }
+    let transient = match &message {
+        Message::Close(None) => true,
+        Message::Close(Some(frame)) => {
+            matches!(u16::from(frame.code), 1000 | 1001 | 1006 | 1011..=1014)
+        }
+        _ => false,
+    };
+    decode(&message, config).map_err(|message| LinkError { message, transient })
 }
 
 fn decode(message: &Message, config: &NativeLiveConfig) -> Result<Option<Value>, String> {

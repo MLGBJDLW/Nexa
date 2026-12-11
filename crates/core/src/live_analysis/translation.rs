@@ -1,16 +1,17 @@
 //! Dedicated audio translation streams have no chat turns, tools or playback.
 //! Keep their bilingual captions in the normal meeting log.
 use super::{
-    native::{handshake, receive, send, Reconnect, TranslationCaption},
+    native::{handshake, receive, receive_frame, send, Reconnect, TranslationCaption},
     protocol::{audio, Decoder},
-    socket::Socket,
+    socket::{LinkError, Socket},
     Input, LiveOptions, LivePhase, NativeLiveConfig, NativeLiveProtocol, Session, B64,
 };
 use base64::Engine;
-use futures::{stream::FuturesUnordered, StreamExt};
+use futures::{stream::FuturesUnordered, SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::{sync::mpsc, time::Instant};
+use tokio_tungstenite::tungstenite::Message;
 
 fn setup(protocol: NativeLiveProtocol, options: &LiveOptions) -> Result<Value, String> {
     let meeting = options
@@ -59,7 +60,7 @@ async fn openai_handshake(
     socket: &mut Socket,
     config: &NativeLiveConfig,
     setup: &Value,
-) -> Result<Option<Instant>, String> {
+) -> Result<Option<Instant>, LinkError> {
     let mut created = false;
     loop {
         let event = receive(socket, config).await?;
@@ -69,7 +70,9 @@ async fn openai_handshake(
                 if session["type"] != "translation" || session["model"] != config.model.trim() {
                     return Err("Expected an OpenAI translation session".into());
                 }
-                send(socket, setup.clone()).await?;
+                send(socket, setup.clone())
+                    .await
+                    .map_err(LinkError::interrupted)?;
                 created = true;
             }
             Some("session.updated") if created => {
@@ -89,11 +92,13 @@ async fn openai_handshake(
                 }));
             }
             Some("error") => {
-                return Err(config.safe_error(
-                    event["error"]["message"]
-                        .as_str()
-                        .unwrap_or("Translation setup failed"),
-                ))
+                return Err(config
+                    .safe_error(
+                        event["error"]["message"]
+                            .as_str()
+                            .unwrap_or("Translation setup failed"),
+                    )
+                    .into())
             }
             Some("session.closed") => return Err("OpenAI closed translation during setup".into()),
             _ => {}
@@ -115,14 +120,16 @@ impl Stream {
         mut socket: Socket,
         config: &NativeLiveConfig,
         setup: &Value,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, LinkError> {
         let renew_at = if config.protocol == NativeLiveProtocol::OpenAiRealtime {
             tokio::time::timeout(
                 Duration::from_secs(10),
                 openai_handshake(&mut socket, config, setup),
             )
             .await
-            .map_err(|_| "OpenAI did not acknowledge translation settings")??
+            .map_err(|_| {
+                LinkError::interrupted("OpenAI did not acknowledge translation settings")
+            })??
         } else {
             handshake(&mut socket, config, &mut Decoder::new(false), setup.clone()).await?;
             None
@@ -137,13 +144,15 @@ impl Stream {
         })
     }
 
-    async fn push(&mut self, config: &NativeLiveConfig, pcm: &[u8]) -> Result<(), String> {
+    async fn push(&mut self, config: &NativeLiveConfig, pcm: &[u8]) -> Result<(), LinkError> {
         let packet = if config.protocol == NativeLiveProtocol::OpenAiRealtime {
             json!({"type":"session.input_audio_buffer.append","audio":B64.encode(pcm)})
         } else {
             audio(config.protocol, pcm)
         };
-        send(&mut self.socket, packet).await?;
+        send(&mut self.socket, packet)
+            .await
+            .map_err(LinkError::interrupted)?;
         self.sent_audio = true;
         Ok(())
     }
@@ -226,15 +235,19 @@ impl Stream {
         Ok(())
     }
 
-    async fn finish(mut self, session: &Session, config: &NativeLiveConfig) -> Result<(), String> {
-        let result = self.flush(session, config).await;
+    fn finish_captions(&mut self, session: &Session) {
         self.source.finish(session, "user");
         self.translated.finish(session, "assistant");
+    }
+
+    async fn finish(&mut self, session: &Session, config: &NativeLiveConfig) -> Result<(), String> {
+        let result = self.flush(session, config).await;
+        self.finish_captions(session);
         let _ = tokio::time::timeout(Duration::from_secs(1), self.socket.close(None)).await;
         result
     }
 
-    async fn retire(self, session: &Session, config: &NativeLiveConfig) {
+    async fn retire(&mut self, session: &Session, config: &NativeLiveConfig) {
         // A provider deadline on the previous socket must not end the new one.
         if self.finish(session, config).await.is_err() {
             session.entry(
@@ -252,19 +265,88 @@ pub(super) async fn run(
     session: &Session,
     config: &NativeLiveConfig,
     options: &LiveOptions,
-    socket: Socket,
+    mut socket: Option<Socket>,
     mut input: mpsc::Receiver<Input>,
     mut reconnect: Reconnect,
 ) -> Result<(), String> {
     let setup = setup(config.protocol, options)?;
-    let mut active = tokio::select! {
-        _ = session.cancel.cancelled() => return Ok(()),
-        result = Stream::start(socket, config, &setup) => result?,
-    };
-    session.phase(LivePhase::Listening, None);
+    // Keep retries bounded even when a server accepts every handshake and
+    // immediately drops the new connection. Only a stable stream resets it.
+    let delays = [500, 1000, 2000, 4000, 8000, 8000, 8000];
+    let mut failures = 0;
+    loop {
+        let open = async {
+            let socket = match socket.take() {
+                Some(socket) => socket,
+                None => reconnect.open(config).await?,
+            };
+            Stream::start(socket, config, &setup).await
+        };
+        let opened = tokio::select! {
+            biased;
+            _ = session.cancel.cancelled() => return Ok(()),
+            result = open => result,
+        };
+        let failure = match opened {
+            Ok(mut active) => {
+                if failures > 0 {
+                    active.offset_ms = session.started.elapsed().as_millis() as u64;
+                }
+                session.phase(LivePhase::Listening, None);
+                let ready = Instant::now();
+                let result = drive(
+                    session,
+                    config,
+                    &setup,
+                    &mut active,
+                    &mut input,
+                    &mut reconnect,
+                )
+                .await;
+                let Err(error) = result else { return Ok(()) };
+                if !session.reconnect_translation {
+                    return Err(error.message);
+                }
+                active.finish_captions(session);
+                if ready.elapsed() >= Duration::from_secs(30) {
+                    failures = 0;
+                }
+                error
+            }
+            Err(error) => error,
+        };
+        if !session.reconnect_translation || !failure.transient || failures == delays.len() {
+            return Err(failure.message);
+        }
+        if session.cancel.is_cancelled() {
+            return Ok(());
+        }
+        session.phase(LivePhase::Connecting, None);
+        // A failed write has ambiguous delivery. Neither previous input nor
+        // audio captured during this gap may cross onto the new socket.
+        while input.try_recv().is_ok() {}
+        let wait = Duration::from_millis(delays[failures]);
+        failures += 1;
+        tokio::select! {
+            _ = session.cancel.cancelled() => return Ok(()),
+            _ = tokio::time::sleep(wait) => {}
+        }
+    }
+}
+
+async fn drive(
+    session: &Session,
+    config: &NativeLiveConfig,
+    setup: &Value,
+    active: &mut Stream,
+    input: &mut mpsc::Receiver<Input>,
+    reconnect: &mut Reconnect,
+) -> Result<(), LinkError> {
     let mut replacing = FuturesUnordered::new();
     let mut draining = FuturesUnordered::new();
     let mut last_input = Instant::now();
+    let mut probe_at = last_input + Duration::from_secs(10);
+    let mut awaiting_pong = false;
     loop {
         tokio::select! {
             _ = session.cancel.cancelled() => {
@@ -275,14 +357,16 @@ pub(super) async fn run(
                 let (result, ()) = tokio::join!(active.finish(session, config), async {
                     while draining.next().await.is_some() {}
                 });
-                return result;
+                return result.map_err(Into::into);
             }
             Some(()) = draining.next(), if !draining.is_empty() => {}
             Some(replacement) = replacing.next(), if !replacing.is_empty() => {
                 let mut next: Stream = replacement?;
                 next.offset_ms = session.started.elapsed().as_millis() as u64;
-                let previous = std::mem::replace(&mut active, next);
-                draining.push(previous.retire(session, config));
+                let mut previous = std::mem::replace(active, next);
+                probe_at = Instant::now() + Duration::from_secs(10);
+                awaiting_pong = false;
+                draining.push(async move { previous.retire(session, config).await });
             }
             command = input.recv() => {
                 let Some(Input::Audio(pcm)) = command else {
@@ -291,23 +375,36 @@ pub(super) async fn run(
                 active.push(config, &pcm).await?;
                 last_input = Instant::now();
             }
-            result = receive(&mut active.socket, config) => {
-                let event = result?;
+            result = receive_frame(&mut active.socket, config) => {
+                probe_at = Instant::now() + Duration::from_secs(10);
+                awaiting_pong = false;
+                let Some(event) = result? else { continue };
                 active.accept(session, config, &event)?;
                 if config.protocol == NativeLiveProtocol::GeminiLive && event.get("goAway").is_some() {
                     active.renew_at = Some(Instant::now());
                 }
             }
+            _ = tokio::time::sleep_until(probe_at), if session.reconnect_translation => {
+                // A network change can leave TCP half-open. Probe an otherwise
+                // silent connection without fabricating billable speech.
+                if awaiting_pong {
+                    return Err(LinkError::interrupted("Translation connection timed out"));
+                }
+                tokio::time::timeout(Duration::from_secs(3), active.socket.send(Message::Ping(Default::default())))
+                    .await.map_err(|_| LinkError::interrupted("Translation connection timed out"))?
+                    .map_err(|_| LinkError::interrupted("Translation connection interrupted"))?;
+                awaiting_pong = true;
+                probe_at = Instant::now() + Duration::from_secs(5);
+            }
             _ = tokio::time::sleep_until(active.renew_at.unwrap_or(last_input)),
                 if active.renew_at.is_some() && replacing.is_empty() && draining.is_empty() => {
                 // Warm the next socket while the old one still receives
                 // PCM. Never replay a packet or copy old meeting history.
-                let mut next = match &mut reconnect {
+                let mut next = match &mut *reconnect {
                     Reconnect::Provider => Reconnect::Provider,
                     #[cfg(test)]
                     Reconnect::Fixture(next) => Reconnect::Fixture(next.take()),
                 };
-                let setup = &setup;
                 replacing.push(async move { Stream::start(next.open(config).await?, config, setup).await });
             }
             _ = tokio::time::sleep_until(last_input + Duration::from_secs(100)), if replacing.is_empty() => {
@@ -318,10 +415,12 @@ pub(super) async fn run(
                     _ = session.cancel.cancelled() => return Ok(()),
                     Some(Input::Audio(pcm)) = input.recv() => pcm,
                 };
-                active = tokio::select! {
+                *active = tokio::select! {
                     _ = session.cancel.cancelled() => return Ok(()),
-                    result = async { Stream::start(reconnect.open(config).await?, config, &setup).await } => result?,
+                    result = async { Stream::start(reconnect.open(config).await?, config, setup).await } => result?,
                 };
+                probe_at = Instant::now() + Duration::from_secs(10);
+                awaiting_pong = false;
                 active.offset_ms = session.started.elapsed().as_millis() as u64;
                 active.push(config, &pcm).await?;
                 last_input = Instant::now();
@@ -329,6 +428,10 @@ pub(super) async fn run(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "translation_recovery_tests.rs"]
+mod recovery_tests;
 
 #[cfg(test)]
 mod tests {

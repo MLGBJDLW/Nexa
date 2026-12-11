@@ -14,6 +14,44 @@ use super::NativeLiveConfig;
 pub(super) type Socket = WebSocketStream<reqwest::Upgraded>;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Keep retry decisions independent of provider messages (which are
+/// untrusted and may describe permission or account configuration errors).
+#[derive(Debug)]
+pub(super) struct LinkError {
+    pub message: String,
+    pub transient: bool,
+}
+
+impl LinkError {
+    pub fn interrupted(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            transient: true,
+        }
+    }
+}
+
+impl From<String> for LinkError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            transient: false,
+        }
+    }
+}
+
+impl From<&str> for LinkError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl From<LinkError> for String {
+    fn from(error: LinkError) -> Self {
+        error.message
+    }
+}
+
 pub(super) fn client_builder() -> reqwest::ClientBuilder {
     // A Live connection carries the selected account's credential. Keep the
     // provider's proxy/TLS configuration and bind the upgrade to that origin.
@@ -22,20 +60,30 @@ pub(super) fn client_builder() -> reqwest::ClientBuilder {
         .redirect(reqwest::redirect::Policy::none())
 }
 
-pub(super) async fn connect(config: &NativeLiveConfig) -> Result<Socket, String> {
+pub(super) async fn connect(config: &NativeLiveConfig) -> Result<Socket, LinkError> {
     let request = config.request()?;
     let client = client_builder()
         .build()
         .map_err(|_| "Unable to initialize the Live network client")?;
-    tokio::time::timeout(CONNECT_TIMEOUT, upgrade(&client, request))
+    tokio::time::timeout(CONNECT_TIMEOUT, upgrade_socket(&client, request))
         .await
         .map_err(|_| {
-            "The Live WebSocket connection timed out. Check the network and system proxy."
+            LinkError::interrupted(
+                "The Live WebSocket connection timed out. Check the network and system proxy.",
+            )
         })?
-        .map_err(|error| config.safe_error(&error))
+        .map_err(|error| LinkError {
+            message: config.safe_error(&error.message),
+            ..error
+        })
 }
 
+#[cfg(test)]
 pub(super) async fn upgrade(client: &Client, request: Request<()>) -> Result<Socket, String> {
+    upgrade_socket(client, request).await.map_err(Into::into)
+}
+
+async fn upgrade_socket(client: &Client, request: Request<()>) -> Result<Socket, LinkError> {
     let (parts, ()) = request.into_parts();
     let mut url =
         reqwest::Url::parse(&parts.uri.to_string()).map_err(|_| "Invalid Live WebSocket URL")?;
@@ -58,7 +106,7 @@ pub(super) async fn upgrade(client: &Client, request: Request<()>) -> Result<Soc
         .await
         .map_err(|error| {
             let detail = crate::llm::transport::describe_http_error(&error.without_url());
-            format!("Live WebSocket connection failed. {detail}")
+            LinkError::interrupted(format!("Live WebSocket connection failed. {detail}"))
         })?;
     let status = response.status();
     if status != StatusCode::SWITCHING_PROTOCOLS {
@@ -85,10 +133,13 @@ pub(super) async fn upgrade(client: &Client, request: Request<()>) -> Result<Soc
             .as_ref()
             .and_then(|v| v.pointer("/error/message"))
             .and_then(|v| v.as_str());
-        return Err(format!(
-            "Live WebSocket upgrade returned HTTP {status}. {}",
-            reason.unwrap_or(hint)
-        ));
+        return Err(LinkError {
+            message: format!(
+                "Live WebSocket upgrade returned HTTP {status}. {}",
+                reason.unwrap_or(hint)
+            ),
+            transient: matches!(status.as_u16(), 408 | 500 | 502 | 503 | 504),
+        });
     }
 
     let headers = response.headers();
@@ -114,7 +165,7 @@ pub(super) async fn upgrade(client: &Client, request: Request<()>) -> Result<Soc
     let stream = response
         .upgrade()
         .await
-        .map_err(|_| "The Live WebSocket upgrade was interrupted")?;
+        .map_err(|_| LinkError::interrupted("The Live WebSocket upgrade was interrupted"))?;
     let limits = WebSocketConfig::default()
         .max_message_size(Some(2 * 1024 * 1024))
         .max_frame_size(Some(2 * 1024 * 1024));
