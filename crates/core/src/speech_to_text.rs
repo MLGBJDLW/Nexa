@@ -175,28 +175,24 @@ fn merge_overlapping_transcript(transcript: &mut String, next: &str) {
         transcript.push_str(next);
         return;
     }
-    let existing_chars = transcript.chars().collect::<Vec<_>>();
-    let next_chars = next.chars().collect::<Vec<_>>();
-    let max_overlap = existing_chars.len().min(next_chars.len()).min(256);
-    let overlap = (1..=max_overlap).rev().find(|length| {
-        let existing_overlap = &existing_chars[existing_chars.len() - length..];
-        let next_overlap = &next_chars[..*length];
-        let minimum_length = if existing_overlap
-            .iter()
-            .any(|character| !character.is_ascii())
+    // Only the overlap window can change. Avoid copying and rescanning the
+    // entire meeting or allocating a pair of strings for every candidate.
+    let mut matched_bytes = 0;
+    for (offset, (start, _)) in transcript.char_indices().rev().take(256).enumerate() {
+        let suffix = &transcript[start..];
+        if suffix.len() > next.len() {
+            break;
+        }
+        let minimum_chars = if suffix.is_ascii() { 4 } else { 2 };
+        if offset + 1 >= minimum_chars
+            && suffix
+                .as_bytes()
+                .eq_ignore_ascii_case(&next.as_bytes()[..suffix.len()])
         {
-            2
-        } else {
-            4
-        };
-        *length >= minimum_length
-            && existing_overlap
-                .iter()
-                .collect::<String>()
-                .eq_ignore_ascii_case(&next_overlap.iter().collect::<String>())
-    });
-    let skip_chars = overlap.unwrap_or_default();
-    let remainder = next_chars[skip_chars..].iter().collect::<String>();
+            matched_bytes = suffix.len();
+        }
+    }
+    let remainder = &next[matched_bytes..];
     if !remainder.is_empty() {
         let needs_ascii_separator = transcript
             .chars()
@@ -209,7 +205,7 @@ fn merge_overlapping_transcript(transcript: &mut String, next: &str) {
         if needs_ascii_separator {
             transcript.push(' ');
         }
-        transcript.push_str(&remainder);
+        transcript.push_str(remainder);
     }
 }
 
@@ -843,6 +839,14 @@ mod tests {
         let mut incidental = "a".to_string();
         merge_overlapping_transcript(&mut incidental, "and then");
         assert_eq!(incidental, "a and then");
+
+        let mut long = "很长的一次会议。".repeat(20_000);
+        long.push_str("📌PlanPlan");
+        merge_overlapping_transcript(&mut long, "📌planplan ready");
+        assert!(long.ends_with("。📌PlanPlan ready"));
+        let previous_len = long.len();
+        merge_overlapping_transcript(&mut long, "ready");
+        assert_eq!(long.len(), previous_len);
     }
 
     #[test]
