@@ -16,6 +16,15 @@ test('Kimi Pro rolling routing and retirement notices stay scoped to their publi
   assert.equal(model('moonshot', '~moonshotai/kimi-pro-latest'), undefined);
   assert.equal(model('mistral', 'glm-5-2').status, 'removed');
   assert.equal(model('siliconflow', 'tencent/Hy4-preview').deprecationDate, '2026-12-07');
+  for (const id of ['tencent/Hy4-preview', 'XingChenAGI/Xing4.0-29B']) {
+    assert.equal(model('siliconflow', id).status, 'removed');
+  }
+  for (const preset of providers.filter(item => item.id.startsWith('tencent-'))) {
+    assert.equal(model(preset.id, 'deepseek/deepseek-v4-flash-0731').status, 'removed');
+    assert.equal(model(preset.id, 'deepseek/deepseek-flash').status, 'active');
+    assert.equal(model(preset.id, 'deepseek-v4-pro-202606').status,
+      preset.id === 'tencent-token-plan-cn' ? 'removed' : 'active');
+  }
   assert.equal(model('google', 'gemini-3.1-flash-lite').replacementModelId, 'gemini-3.5-flash-lite');
   assert.equal(model('openrouter', 'anthropic/claude-sonnet-4.5').status, 'deprecated');
 });

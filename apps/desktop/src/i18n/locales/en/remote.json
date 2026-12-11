@@ -292,5 +292,14 @@
   "meetingInstructions": "Create meeting minutes with decisions, action items, owners and due dates when stated.",
   "importDocuments": "Import documents",
   "addTimestamp": "Timestamp",
-  "takePhoto": "Take photo"
+  "takePhoto": "Take photo",
+  "meetingTitle": "Meeting title",
+  "meetingKeyPoint": "Key point",
+  "meetingActionItem": "Action item",
+  "meetingChars": "{count} characters",
+  "meetingDictationTime": "Dictation time",
+  "meetingTextHint": "Type notes or use voice input",
+  "meetingExtraPrompt": "Additional instructions",
+  "meetingDraftApply": "Prepare chat draft",
+  "meetingDraftHint": "Add the task and notes or just the original notes to your chat draft. Review before sending."
 }

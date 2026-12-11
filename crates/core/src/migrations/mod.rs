@@ -2945,6 +2945,12 @@ Every answer that uses knowledge base search results.
         ALTER TABLE file_checkpoints ADD COLUMN before_mode INTEGER;
         CREATE INDEX idx_file_events_path_before ON turn_file_change_events(conversation_id,turn_id,absolute_path,before_hash) WHERE absolute_path IS NOT NULL;"),
     ("v183_dream_artifact_origins", include_str!("v183_dream_artifact_origins.sql")),
+    ("v184_live_record_entries", "CREATE TABLE IF NOT EXISTS live_record_entries (
+        record_id TEXT NOT NULL REFERENCES live_records(id) ON DELETE CASCADE,
+        entry_id TEXT NOT NULL, ordinal INTEGER NOT NULL, entry_json TEXT NOT NULL,
+        PRIMARY KEY(record_id, entry_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_live_record_entries_order ON live_record_entries(record_id,ordinal);"),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.

@@ -456,7 +456,9 @@ export class RemoteClient {
       }
       const requestSocket = this.socket;
       const agentDiscovery = method === 'models.list' && (params as {externalAgent?: boolean})?.externalAgent === true;
-      const lifetime = agentDiscovery ? new AbortController() : null;
+      // A final speech drain or report may require several bounded host steps.
+      // Abort promptly if this authenticated connection closes.
+      const lifetime = agentDiscovery || method === 'live.summarize' || method === 'live.stop' ? new AbortController() : null;
       const disconnected = () => lifetime?.abort();
       if (lifetime) requestSocket.addEventListener('close', disconnected, { once: true });
       try {
@@ -472,7 +474,7 @@ export class RemoteClient {
             method,
             ...(params === undefined ? {} : { params }),
           }),
-          signal: lifetime?.signal ?? timeoutSignal(method === "live.summarize" || (method === 'chat.start' && (params as { attachments?: unknown[] })?.attachments?.length) ? 145_000 : 35_000),
+          signal: lifetime?.signal ?? timeoutSignal(method === 'chat.start' && (params as { attachments?: unknown[] })?.attachments?.length ? 145_000 : 35_000),
           credentials: "omit",
         });
         if (response.status === 401) this.revoked();

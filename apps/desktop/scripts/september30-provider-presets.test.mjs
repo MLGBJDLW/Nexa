@@ -84,20 +84,21 @@ test('confirmed retirements disappear while still-supported legacy and future sh
   assert.ok(find({ provider: 'google', model: 'gemini-2.5-pro' }));
 });
 
-test('Ling 3.1 Flash keeps its Beijing activation and toggle-only reasoning contract', () => {
-  const model = 'antdigital/Ling-3.1-flash';
-  const ling = find({ provider: 'alibaba_model_studio', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model });
-  assert.equal(ling.descriptor.limits.contextTokens, 1_048_576);
-  assert.equal(ling.descriptor.limits.maxOutputTokens, 262_144);
-  assert.equal(ling.descriptor.access, 'account_enablement');
-  assert.equal(ling.capabilities.vision, false);
-  assert.equal(ling.capabilities.reasoning.defaultEnabled, true);
-  assert.equal(ling.capabilities.reasoning.thinkingBudget, undefined);
-  assert.equal(ling.capabilities.reasoning.effortLevels, undefined);
-  for (const baseUrl of ['https://dashscope-intl.aliyuncs.com/compatible-mode/v1', 'https://private.example/v1']) {
-    assert.equal(find({ provider: 'alibaba_model_studio', baseUrl, model }), null);
-  }
-});
+for (const [model, vision] of [['antdigital/Ling-3.1-flash', false], ['antdigital/ling-3.2-air', true]]) {
+  test(`${model} keeps its Beijing activation and toggle-only reasoning contract`, () => {
+    const ling = find({ provider: 'alibaba_model_studio', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model });
+    assert.equal(ling.descriptor.limits.contextTokens, 1_048_576);
+    assert.equal(ling.descriptor.limits.maxOutputTokens, 262_144);
+    assert.equal(ling.descriptor.access, 'account_enablement');
+    assert.equal(ling.capabilities.vision, vision);
+    assert.equal(ling.capabilities.reasoning.defaultEnabled, true);
+    assert.equal(ling.capabilities.reasoning.thinkingBudget, undefined);
+    assert.equal(ling.capabilities.reasoning.effortLevels, undefined);
+    for (const baseUrl of ['https://dashscope-intl.aliyuncs.com/compatible-mode/v1', 'https://private.example/v1']) {
+      assert.equal(find({ provider: 'alibaba_model_studio', baseUrl, model }), null);
+    }
+  });
+}
 
 test('embedding models keep regional vector dimensions and batch limits', async () => {
   const { EMBEDDING_PROVIDER_PRESETS: presets, findEmbeddingProviderPreset } = await loadPresets('../src/lib/embeddingProviderPresets.ts');

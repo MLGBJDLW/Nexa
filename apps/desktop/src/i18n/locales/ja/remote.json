@@ -292,5 +292,14 @@
   "meetingInstructions": "決定事項とタスクを整理し、発言で示された担当者と期限を記載してください。",
   "importDocuments": "文書を取り込む",
   "addTimestamp": "時刻を記録",
-  "takePhoto": "写真を撮る"
+  "takePhoto": "写真を撮る",
+  "meetingTitle": "会議のタイトル",
+  "meetingKeyPoint": "要点",
+  "meetingActionItem": "対応事項",
+  "meetingChars": "{count} 文字",
+  "meetingDictationTime": "音声入力時間",
+  "meetingTextHint": "メモを入力するか音声入力を使う",
+  "meetingExtraPrompt": "追加の指示",
+  "meetingDraftApply": "チャットの下書きを作成",
+  "meetingDraftHint": "タスクとメモ、またはメモの原文だけをチャットの下書きに入れ、確認してから送信できます。"
 }

@@ -1,5 +1,6 @@
-//! Live observation sessions. Raw audio/video are ephemeral; observations are bounded.
+//! Live observation sessions. Media is ephemeral. Only the recent text window stays in memory.
 
+mod archive;
 mod checkpoint;
 mod delegation;
 pub use checkpoint::forward_persisted_live_events;
@@ -9,6 +10,8 @@ pub use history::DuplexHistory;
 mod host;
 pub use host::{forward_live_events, summarize_live_record, terminal_live_event};
 mod incremental;
+mod meeting;
+pub use meeting::MeetingSettings;
 mod native;
 mod preference;
 mod protocol;
@@ -16,6 +19,7 @@ mod qwen_audio_live;
 mod records;
 mod socket;
 mod tool_bridge;
+mod translation;
 mod voices;
 pub use delegation::LiveDelegation;
 pub use preference::{DuplexPreference, VOICE_ACCOUNT_PREFIX};
@@ -78,6 +82,8 @@ impl LivePhase {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_id: Option<String>,
     pub id: String,
     pub role: String,
     pub text: String,
@@ -99,6 +105,8 @@ pub struct LiveMetrics {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<MeetingSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
     #[serde(default)]
@@ -171,6 +179,8 @@ pub enum LiveRoute {
 }
 
 pub struct LiveOptions {
+    pub meeting: Option<MeetingSettings>,
+    pub archive_db: Option<crate::db_executor::DatabaseExecutor>,
     pub history: DuplexHistory,
     pub voice: Option<String>,
     pub tool_bridge: Option<Arc<dyn LiveToolBridge>>,
@@ -184,6 +194,8 @@ pub struct LiveOptions {
 impl Default for LiveOptions {
     fn default() -> Self {
         Self {
+            meeting: None,
+            archive_db: None,
             voice: None,
             history: DuplexHistory::default(),
             tool_bridge: None,
@@ -224,6 +236,7 @@ enum Input {
 }
 
 struct Session {
+    archive: Option<archive::Journal>,
     owner: String,
     audio_only: bool,
     snapshot: Mutex<LiveSnapshot>,
@@ -238,6 +251,19 @@ struct Session {
 }
 
 impl Session {
+    fn drains_on_stop(&self) -> bool {
+        let state = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        (self.audio_only
+            && matches!(
+                state.mode,
+                LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive | LiveMode::GeminiLive
+            ))
+            || (state.meeting.is_some()
+                && state.mode != LiveMode::Incremental
+                && state.phase == LivePhase::Stopping
+                && state.metrics.audio_ms > 0)
+    }
+
     fn snapshot(&self) -> LiveSnapshot {
         self.snapshot
             .lock()
@@ -266,8 +292,16 @@ impl Session {
     }
     fn update(&self, apply: impl FnOnce(&mut LiveSnapshot) -> LiveEventKind) {
         let mut snapshot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        if snapshot.phase.is_terminal() {
+            return;
+        }
         let kind = apply(&mut snapshot);
         snapshot.sequence = snapshot.sequence.saturating_add(1);
+        if snapshot.phase.is_terminal() {
+            if let Some(archive) = &self.archive {
+                archive.wake.notify_one();
+            }
+        }
         // Publication is ordered under the same lock as the snapshot mutation.
         let _ = self.events.send(LiveEvent {
             session_id: snapshot.id.clone(),
@@ -277,12 +311,31 @@ impl Session {
     }
     fn phase(&self, phase: LivePhase, error: Option<String>) {
         self.update(|snapshot| {
+            // A provider reply can race stop. Never reopen input or bypass
+            // the final-caption drain by reverting to Listening/Analyzing.
+            if snapshot.phase == LivePhase::Stopping && !phase.is_terminal() {
+                return LiveEventKind::State {
+                    phase: LivePhase::Stopping,
+                    error: None,
+                };
+            }
             snapshot.phase = phase;
             snapshot.error.clone_from(&error);
             LiveEventKind::State { phase, error }
         });
     }
     fn entry(&self, id: &str, role: &str, text: &str, append: bool, complete: bool) {
+        self.entry_at(id, role, text, append, complete, None);
+    }
+    fn entry_at(
+        &self,
+        id: &str,
+        role: &str,
+        text: &str,
+        append: bool,
+        complete: bool,
+        timing: Option<(u64, Option<String>)>,
+    ) {
         if text.is_empty()
             && !self
                 .snapshot
@@ -302,6 +355,7 @@ impl Session {
                     snapshot.metrics.omitted_entries += 1;
                 }
                 snapshot.entries.push(LiveEntry {
+                    speaker_id: None,
                     id: id.to_string(),
                     role: role.into(),
                     text: String::new(),
@@ -311,6 +365,10 @@ impl Session {
                 snapshot.entries.len() - 1
             });
             let entry = &mut snapshot.entries[index];
+            if let Some((at_ms, speaker)) = timing {
+                entry.at_ms = at_ms;
+                entry.speaker_id = speaker;
+            }
             if append {
                 let remaining = MAX_ENTRY_CHARS.saturating_sub(entry.text.chars().count());
                 entry.text.extend(text.chars().take(remaining));
@@ -318,6 +376,9 @@ impl Session {
                 entry.text = text.chars().take(MAX_ENTRY_CHARS).collect();
             }
             entry.complete = complete;
+            if let Some(archive) = &self.archive {
+                archive.queue(snapshot.metrics.omitted_entries + index as u64, entry);
+            }
             LiveEventKind::Entry {
                 entry: entry.clone(),
             }
@@ -360,7 +421,7 @@ impl LiveSessionManager {
         &self,
         owner: &str,
         route: LiveRoute,
-        options: LiveOptions,
+        mut options: LiveOptions,
     ) -> Result<LiveSnapshot, String> {
         if let LiveRoute::Native(config) = &route {
             config
@@ -369,6 +430,14 @@ impl LiveSessionManager {
         }
         if owner.is_empty() || options.purpose.chars().count() > 4_000 {
             return Err("Invalid live session owner or purpose".into());
+        }
+        if options.meeting.is_some()
+            && (options.voice_conversation || options.conversation_id.is_some())
+        {
+            return Err("Meeting skills cannot be used with a voice conversation".into());
+        }
+        if let Some(settings) = &options.meeting {
+            settings.validate_start()?;
         }
         if options.voice_conversation && matches!(&route, LiveRoute::Incremental { .. }) {
             return Err("Voice conversation requires a native Live protocol".into());
@@ -400,13 +469,28 @@ impl LiveSessionManager {
                 config.protocol.sample_rate(),
             ),
         };
+        let translation = match mode {
+            LiveMode::GeminiLive => NativeLiveProtocol::GeminiLive.is_translation(&model),
+            LiveMode::OpenAiRealtime => NativeLiveProtocol::OpenAiRealtime.is_translation(&model),
+            _ => false,
+        };
+        if translation
+            && options
+                .meeting
+                .as_ref()
+                .is_none_or(|settings| settings.skill != meeting::Skill::Translate)
+        {
+            return Err("Choose the live translation meeting skill for this model".into());
+        }
         let audio_only = match mode {
+            LiveMode::GeminiLive => translation,
             LiveMode::OpenAiRealtime => NativeLiveProtocol::OpenAiRealtime.is_voice_only(&model),
             LiveMode::QwenAudioLive => true,
             LiveMode::QwenRealtime => NativeLiveProtocol::QwenRealtime.is_voice_only(&model),
             _ => false,
         };
         if audio_only
+            && !translation
             && matches!(mode, LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive)
             && !options.voice_conversation
         {
@@ -433,10 +517,13 @@ impl LiveSessionManager {
                 sessions.remove(&id);
             }
         }
-        let (input, input_rx) = mpsc::channel(8);
+        // Keep the first words during Translate setup and reconnect. Even
+        // full-size chunks are bounded to 2 MiB per translation session.
+        let (input, input_rx) = mpsc::channel(if translation { 64 } else { 8 });
         let (frames, frame_rx) = watch::channel(None);
         let (events, _) = broadcast::channel(64);
         let snapshot = LiveSnapshot {
+            meeting: options.meeting.clone(),
             conversation_id: options.conversation_id.clone(),
             voice_conversation: options.voice_conversation,
             pending_delegations: Vec::new(),
@@ -451,7 +538,12 @@ impl LiveSessionManager {
             metrics: LiveMetrics::default(),
             error: None,
         };
+        let archive_db = options
+            .archive_db
+            .take()
+            .filter(|_| options.conversation_id.is_none());
         let session = Arc::new(Session {
+            archive: archive_db.as_ref().map(|_| archive::Journal::default()),
             owner: owner.into(),
             audio_only,
             snapshot: Mutex::new(snapshot.clone()),
@@ -465,6 +557,9 @@ impl LiveSessionManager {
             transcript_revision: AtomicU64::new(0),
         });
         sessions.insert(snapshot.id.clone(), session.clone());
+        if let Some(db) = archive_db {
+            tokio::spawn(archive::run(session.clone(), db));
+        }
         tokio::spawn(async move {
             let work = async {
                 match route {
@@ -523,17 +618,13 @@ impl LiveSessionManager {
             };
             let result = match completed {
                 Some(result) => result,
-                // Continuous audio sockets must send session.close and receive
-                // session.closed. Give the transport time to drain its final events.
-                None if audio_only
-                    && matches!(mode, LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive) =>
-                {
-                    tokio::time::timeout(LIVE_CLOSE_TIMEOUT, work)
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err("Live provider did not confirm session closure".into())
-                        })
-                }
+                // Microphone meetings and continuous audio sockets can receive
+                // the last user transcript only after the close handshake.
+                None if session.drains_on_stop() => tokio::time::timeout(LIVE_CLOSE_TIMEOUT, work)
+                    .await
+                    .unwrap_or_else(
+                        |_| Err("Live provider did not confirm session closure".into()),
+                    ),
                 None => Ok(()),
             };
             if session.snapshot().phase != LivePhase::Error {
@@ -639,10 +730,16 @@ impl LiveSessionManager {
         validate_pcm(&pcm)?;
         let session = self.session(owner, id)?;
         let state = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        if state.phase.is_terminal() || state.phase == LivePhase::Stopping {
+            return Err("Live session has ended".into());
+        }
         if state.mode == LiveMode::Incremental {
             return Err("Incremental observation requires the streaming transcription adapter for microphone input".into());
         }
-        if state.mode == LiveMode::GeminiLive && state.phase == LivePhase::Connecting {
+        if state.mode == LiveMode::GeminiLive
+            && !session.audio_only
+            && state.phase == LivePhase::Connecting
+        {
             return Ok(());
         }
         drop(state);
@@ -705,6 +802,47 @@ impl LiveSessionManager {
             })
             .map_err(|_| "Live playback control is backpressured or closed".into())
     }
+    pub fn timed_transcript(&self, owner: &str, id: &str, entry: LiveEntry) -> Result<(), String> {
+        if entry.role != "user"
+            || entry.id.trim().is_empty()
+            || entry.text.chars().count() > MAX_ENTRY_CHARS
+            || entry.id.len() > 160
+        {
+            return Err("Invalid timed speech update".into());
+        }
+        let session = self.session(owner, id)?;
+        {
+            let state = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            if state.mode != LiveMode::Incremental
+                || state.phase.is_terminal()
+                || state.phase == LivePhase::Stopping
+            {
+                return Err("No active incremental speech session".into());
+            }
+            if entry.text.trim().is_empty()
+                || state.entries.iter().any(|old| {
+                    old.id == entry.id
+                        && old.complete
+                        && (!entry.complete
+                            || (old.text == entry.text
+                                && old.speaker_id == entry.speaker_id
+                                && old.at_ms == entry.at_ms))
+                })
+            {
+                return Ok(());
+            }
+        }
+        session.entry_at(
+            &entry.id,
+            "user",
+            &entry.text,
+            false,
+            entry.complete,
+            Some((entry.at_ms, entry.speaker_id)),
+        );
+        session.touch();
+        Ok(())
+    }
     pub fn transcript(
         &self,
         owner: &str,
@@ -725,8 +863,8 @@ impl LiveSessionManager {
             }
             snapshot.mode
         };
-        if session.audio_only && mode == LiveMode::OpenAiRealtime {
-            return Err("GPT-Live receives transcripts directly from microphone audio".into());
+        if session.audio_only && matches!(mode, LiveMode::OpenAiRealtime | LiveMode::GeminiLive) {
+            return Err("This model receives transcripts directly from microphone audio".into());
         }
         if mode != LiveMode::Incremental && complete {
             session
@@ -746,13 +884,11 @@ impl LiveSessionManager {
     pub async fn stop(&self, owner: &str, id: &str) -> Result<LiveSnapshot, String> {
         let session = self.session(owner, id)?;
         let stopped = session.stopped.notified();
-        let (mode, phase) = self.input_state(owner, id)?;
+        let (_, phase) = self.input_state(owner, id)?;
         if !phase.is_terminal() {
             session.phase(LivePhase::Stopping, None);
             session.cancel.cancel();
-            let wait = if session.audio_only
-                && matches!(mode, LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive)
-            {
+            let wait = if session.drains_on_stop() {
                 LIVE_CLOSE_TIMEOUT + Duration::from_secs(1)
             } else {
                 Duration::from_secs(3)
@@ -792,6 +928,17 @@ impl LiveSessionManager {
                 continue;
             }
             session.entry(&uuid::Uuid::new_v4().to_string(), "notice", if connected { "The phone reconnected. Input capture can resume; content during the connection gap was not captured." } else { "The phone disconnected. Input capture is paused; do not infer what happens during this gap." }, false, true);
+        }
+    }
+    pub fn notice(&self, owner: &str, id: &str, text: &str) {
+        if let Ok(session) = self.session(owner, id) {
+            session.entry(
+                &uuid::Uuid::new_v4().to_string(),
+                "notice",
+                text,
+                false,
+                true,
+            );
         }
     }
     pub fn fail(&self, owner: &str, id: &str, error: &str) {

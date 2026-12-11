@@ -143,6 +143,86 @@ Use a trusted public HTTPS route, trusted LAN certificate, or the documented
 localhost forwarding setup. An untrusted LAN certificate is not enough to
 enable microphone capture.
 
+## Meeting assistant
+
+Open **Live** and select **Meeting assistant**. On a paired phone, the desktop
+must advertise the meeting capability. Update both apps if the choice is missing.
+Choose the output language separately from the language spoken into the microphone.
+
+| Skill | During capture | After stopping |
+| --- | --- | --- |
+| Minutes | Follow decisions and changes in direction | Review decisions, reasons and unresolved issues |
+| Live translation | Read new speech in the selected language | Translate the corrected record in order |
+| Action items | Track commitments and changes | Check owners, deliverables and deadlines against the source |
+| Open questions | Follow answers and blockers | Separate resolved questions from outstanding ones |
+
+Open the model details to check where audio goes **before** starting. Obtain
+permission from everyone whose voice or screen will be captured.
+
+- Desktop and paired clients can use the configured streaming speech service
+  with a separate analysis model. The incremental path processes stable new or
+  corrected lines. It checks for translation work every second, action items
+  and questions every ten seconds and minutes every thirty seconds. Completion
+  time depends on the network and model. Switching tasks or languages bypasses
+  the previous interval. A failed analysis backs off while captions continue.
+- Native realtime models receive the microphone directly. Choose the task
+  before starting. The standalone Android app uses native Live for online
+  microphone meetings. Check the selected model's media support before sharing
+  a camera or screen.
+- For translation, the **Gemini 4 Live Translate** and **GPT Realtime Translate**
+  selectors use dedicated microphone-only services. Nexa displays text and
+  discards translated audio. These paths do not bind chat tools or accept
+  custom meeting instructions. OpenAI uses a single Chinese output code.
+  Check account access and pricing with [Google](https://aistudio.google.com/docs/live-api/live-translate)
+  or [OpenAI](https://developers.openai.com/api/docs/guides/realtime-translation).
+- **Record on this device only** works without a model connection. It captures
+  microphone audio without sending it to a model. It does not produce captions
+  or a report. A paired web app must already be open to use this offline.
+
+### Correct and review
+
+Use the microphone button to pause audio input. Screen or camera sharing can
+continue while the microphone is muted. Narrow screens have separate transcript
+and results views. The stop control stays in reach while scrolling.
+
+Select a line to correct its words or assign a speaker. Add a person, rename
+one throughout the meeting, reassign just one line, or review the affected lines
+before merging labels. Undo reverses the most recent saved edit. Review automatic
+labels carefully, especially after a reconnect. A repeated number on another
+connection does not establish identity. Use the bookmark on a line to flag it,
+then filter highlights or search by name or text. Copy uses the current filter.
+
+Stop capture before generating a full result. Choose the task, language and
+report model, then select **Generate from record**. Changes invalidate the old
+result. Generating again can incur provider charges. Check the result against
+the source, especially where a label is uncertain or capture was interrupted.
+Continue in Chat prepares a draft for review. On Android, **Meeting notes** also
+supports quick typed or dictated notes with a title, time markers, highlights
+and action items. Draft handoff is explicit.
+
+### Local audio and recovery
+
+**Save microphone audio on this device** is a per-meeting choice. Online
+capture still sends data to the selected services. The optional copy stays
+in the recording device's IndexedDB. Audio chunks use AES-GCM with a separate
+non-exportable Web Crypto key stored in the same profile for each recording.
+Code with access to the app's origin can still request playback. Other devices that can read the transcript
+do not receive this audio. Keep the phone app in the foreground. OS suspension,
+clearing site data, denied storage or insufficient space can interrupt capture
+or remove recordings. At 16 kHz, mono 16-bit PCM uses about 115 MB per hour
+before storage overhead. Higher sample rates use proportionally more space.
+
+To check a speaker while recording, mute the microphone and select a
+transcript time. Nexa plays up to five seconds of saved audio. Unmuting
+stops playback and resumes capture. After stopping, use the recording
+controls or a transcript time to listen on the recording device. Seek times are approximate. Recognition delays and
+network gaps can affect alignment. If the app closes unexpectedly, reopen
+Live to recover completed audio chunks. Check partial recording and caption
+gap indicators. Select a marked caption gap to hear the corresponding audio.
+Audio that missed transcription is not automatically uploaded.
+Delete audio in the local library. Deleting a record also attempts to remove
+its audio on the current device. Delete copies on other devices separately.
+
 ## Connection modes
 
 | Mode | Execution and requirements |
@@ -210,16 +290,25 @@ Capture releases its tracks immediately after the image is ready, or on cancel
 or navigation. It does not create a conversation or start a model turn. The
 same menu links to Live for continuous screen observation and meeting capture.
 
-### Speaker attribution (verified 2026-09-13)
+### Speaker attribution
 
-The current Nexa speech adapters do **not** provide live speaker diarization.
-Utterance IDs identify transcript segments, not people. Nexa does not infer
-speaker numbers or identities from wording or AI observations.
+For experimental automatic labels on desktop or a paired microphone, select
+incremental analysis and configure one streaming service in desktop speech settings.
+Changing the output language does not switch services or send audio to a second region.
 
-This distinction applies to the current presets in
-[the speech catalog](../../shared/stt-provider-presets.json), plus native Live.
-A text-model integration does not imply access to a company's separate speech
-products.
+**Tencent Cloud · ASR V2** uses the Chinese and English speaker model.
+Enter the AppID, SecretId and SecretKey of a Tencent Cloud account with ASR
+enabled. The host signs the WebSocket request. Reconnects use a fresh voice ID
+and do not request reusable voiceprint contexts. See the [Tencent V2 protocol](https://cloud.tencent.com/document/product/1093/131127).
+
+**Deepgram Nova-3 · Live** reads timed words and speaker numbers from one streaming
+recognizer. Confirm the [input language](https://developers.deepgram.com/docs/models-languages-overview)
+for your model. Auto uses the multilingual setting, which covers a subset of
+languages. Final words without a label remain unassigned. Speaker numbers are
+scoped to each recognizer connection. They never become a cross-meeting identity.
+See [Deepgram diarization](https://developers.deepgram.com/docs/diarization)
+and the [streaming API](https://developers.deepgram.com/reference/speech-to-text/listen-streaming).
+Other routes still support manual attribution in meeting mode.
 
 | Existing route | Live speaker labels | Other capability / boundary |
 | --- | --- | --- |
@@ -231,12 +320,6 @@ products.
 | Local Candle Whisper | No speaker model in Nexa's implementation | Speech recognition alone does not perform diarization. |
 | Local sherpa SenseVoice / Zipformer | No speaker model in Nexa's adapters | Upstream offers a separate pipeline needing segmentation and embedding models. [Speaker diarization](https://k2-fsa.github.io/sherpa/onnx/speaker-diarization/index.html) |
 | Custom OpenAI-compatible transcription | Provider capability unknown; Nexa accepts final text only | HTTP transcription compatibility does not establish live speaker-label support. |
-
-Reliable live attribution needs a dedicated streaming diarization adapter or a
-local segmentation/embedding pipeline. It must carry session-scoped speaker IDs
-and timestamps through events, reconnects, archives, summaries, and remote
-clients, and retain unknown/overlapping voices explicitly. Real multi-speaker
-audio must validate it before release; offline diarization is not a substitute.
 
 The [core Live manager](../../crates/core/src/live_analysis/mod.rs) owns session
 state, input bounds, observations, and lifecycle. Desktop and phone frontends
@@ -259,13 +342,14 @@ use transport adapters to reach the same desktop-hosted service.
 - Connection, model, protocol/endpoint, purpose, microphone and interval settings
   are remembered per host. Source selection and capture/control permissions are
   never restored automatically after restart.
-- Stop persists bounded text observations and summaries, not raw audio/video.
-  Records retain at most 160 entries of at most 8,000 characters each and report
-  omitted older entries. Summaries must account for gaps and truncation.
-
-Transient frames and audio still travel to the selected provider when its mode
-uses them. Text-only local persistence is not a claim that no media left the
-device or that the external provider has the same retention policy.
+- Active snapshots hold up to 160 recent entries. The host journals entry
+  revisions separately in SQLite. Stopping drains pending speech and flushes
+  journaled updates. Reopening an archived record loads the available history.
+  Long reports use bounded batches, each with a separate model deadline.
+  Previously omitted entries in older records cannot be reconstructed.
+- The host saves text and corrections. Optional audio is stored separately on
+  the device that captured it. Temporary processing buffers and provider
+  retention are independent of this setting.
 
 ## Troubleshooting and verification
 

@@ -1,4 +1,5 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { MeetingTranscript, type MeetingEditor } from './MeetingTranscript';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Activity, FileText, Maximize2, Mic, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { StreamingMarkdown } from '../../components/chat/StreamingMarkdown';
@@ -6,9 +7,10 @@ import { observeScrollFollow } from '../../lib/scrollFollow';
 import type { LiveEntry, LiveSnapshot } from './liveTransport';
 import { CopyTextButton } from '../../components/ui/CopyTextButton';
 
-function EntryPanel({ entries, speech, conversation = false }: { entries: LiveEntry[]; speech: boolean; conversation?: boolean }) {
+function EntryPanel({ entries, speech, conversation = false, heading }: { entries: LiveEntry[]; heading?: string; speech: boolean; conversation?: boolean }) {
   const { t } = useTranslation();
-  const title = t(speech ? 'live.transcriptTitle' : conversation ? 'live.replies' : 'live.observation');
+  const [limit, setLimit] = useState(60);
+  const title = heading || t(speech ? 'live.transcriptTitle' : conversation ? 'live.replies' : 'live.observation');
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -27,7 +29,8 @@ function EntryPanel({ entries, speech, conversation = false }: { entries: LiveEn
     <div ref={scroller} className="max-h-80 min-h-28 overflow-y-auto p-4 [overflow-anchor:none] [scrollbar-width:thin]" aria-live="polite" aria-relevant="additions text">
       <div ref={content} className="space-y-4">
         {!entries.length && <p className="py-5 text-sm text-text-tertiary">{t(speech ? 'live.speechEmpty' : 'live.observationEmpty')}</p>}
-        {entries.map(entry => <article key={entry.id} className="grid grid-cols-[42px_minmax(0,1fr)] gap-3">
+        {entries.length > limit && <button type="button" className="w-full rounded-lg border border-border p-2 text-xs" onClick={() => setLimit(n => n + 60)}>{t('live.earlier')} · {entries.length-limit}</button>}
+        {entries.slice(-limit).map(entry => <article key={entry.id} className="grid grid-cols-[42px_minmax(0,1fr)] gap-3">
           <time className="pt-0.5 text-xs tabular-nums text-text-tertiary">{Math.floor(entry.atMs / 60000)}:{String(Math.floor(entry.atMs / 1000) % 60).padStart(2, '0')}</time>
           <div className="min-w-0">
             <div className="float-right"><CopyTextButton text={entry.text} label={`${t('citation.copy')} · ${Math.floor(entry.atMs / 1000)}s`} /></div>
@@ -40,29 +43,44 @@ function EntryPanel({ entries, speech, conversation = false }: { entries: LiveEn
   </section>;
 }
 
-export function LiveRecordPanels({ snapshot, summary, controls, summarizing }: {
+export function LiveRecordPanels({ snapshot, summary, controls, summarizing, editor, active }: {
+  editor?: MeetingEditor; active?: boolean;
   snapshot: LiveSnapshot | null; summary: string; controls: ReactNode; summarizing: boolean;
 }) {
   const { t } = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
+  const [results, setResults] = useState<boolean>();
+  useEffect(() => setResults(undefined), [snapshot?.id, active]);
   const entries = snapshot?.entries ?? [];
   const notices = entries.filter(entry => entry.role === 'notice');
+  const meeting = snapshot?.meeting;
+  const showResults = results ?? (active && meeting?.skill === 'translate');
+  const title = meeting ? t(('live.' + meeting.skill) as 'live.minutes' | 'live.actions' | 'live.questions' | 'live.translate') : t('live.summaryTitle');
+  const analysis = <EntryPanel key={snapshot?.id + ':observations'} entries={entries.filter(entry => entry.role !== 'user' && entry.role !== 'notice')} speech={false} conversation={snapshot?.voiceConversation} heading={meeting ? t('live.liveResults') : undefined}/>;
   const summaryContent = summary
     ? <StreamingMarkdown content={summary} isStreaming={false} reduceMotion />
-    : <p className="text-sm leading-relaxed text-text-tertiary">{t(summarizing ? 'live.summaryWorking' : 'live.summaryEmpty')}</p>;
+    : <p className="text-sm leading-relaxed text-text-tertiary">{t(summarizing ? 'live.summaryWorking' : meeting ? 'live.meetingResultHint' : 'live.summaryEmpty')}</p>;
   return <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(280px,0.9fr)]" data-testid="live-record-panels">
-    <div className="min-w-0 space-y-4">
-      <EntryPanel key={`${snapshot?.id}:speech`} entries={entries.filter(entry => entry.role === 'user')} speech />
-      <EntryPanel key={`${snapshot?.id}:observations`} entries={entries.filter(entry => entry.role !== 'user' && entry.role !== 'notice')} speech={false} conversation={snapshot?.voiceConversation} />
+    {meeting && <div className="grid grid-cols-2 gap-1 rounded-xl border border-border bg-surface-1 p-1 xl:hidden" role="group" aria-label={t('live.meeting')}>
+      {[false,true].map(value => <button key={String(value)} type="button" aria-pressed={value === showResults} onClick={() => setResults(value)}
+        className={'min-h-11 rounded-lg px-1 text-sm font-medium ' + (value === showResults ? 'bg-accent/10 text-accent' : 'text-text-secondary')}>
+        {t(!value ? 'live.transcriptTitle' : active ? 'live.liveResults' : 'live.summaryTitle')}
+      </button>)}
+    </div>}
+    <div className={'min-w-0 space-y-4' + (meeting && showResults ? ' hidden xl:block' : '')}>
+      {editor ? <MeetingTranscript key={snapshot?.id} entries={entries.filter(e => e.role === 'user')} editor={editor}/> : <EntryPanel key={`${snapshot?.id}:speech`} entries={entries.filter(entry => entry.role === 'user')} speech />}
+      {(!meeting || !active) && analysis}
       {notices.length > 0 && <details className="rounded-xl border border-border px-4 py-3 text-xs text-text-tertiary"><summary className="cursor-pointer">{t('live.captureStatus')} · {notices.length}</summary><div className="mt-3 space-y-2">{notices.map(entry => <p key={entry.id}>{entry.text}</p>)}</div></details>}
       {Boolean(snapshot?.metrics.omittedEntries) && <p className="text-xs text-text-tertiary">{t('live.omitted')}: {snapshot?.metrics.omittedEntries}</p>}
     </div>
-    <section className="min-w-0 rounded-xl border border-border bg-surface-1/60 xl:sticky xl:top-4" data-testid="live-summary-panel">
-      <header className="flex items-center gap-2 border-b border-border px-4 py-3 text-sm font-medium"><FileText size={15} className="text-accent" /><h2 className="mr-auto">{t('live.summaryTitle')}</h2><CopyTextButton text={summary} disabled={summarizing} label={`${t('citation.copy')} · ${t('live.summaryTitle')}`} /><button type="button" className="ml-auto rounded p-1.5 text-text-tertiary hover:bg-surface-2 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent" aria-label={t('live.expandSummary')} onClick={() => dialog.current?.showModal()}><Maximize2 size={15} /></button></header>
+    <div className={'min-w-0 xl:contents' + (meeting && !showResults ? ' hidden' : '')}>
+    {meeting && active ? analysis : <section className="min-w-0 rounded-xl border border-border bg-surface-1/60 xl:sticky xl:top-4" data-testid="live-summary-panel">
+      <header className="flex items-center gap-2 border-b border-border px-4 py-3 text-sm font-medium"><FileText size={15} className="text-accent" /><h2 className="mr-auto">{title}</h2><CopyTextButton text={summary} disabled={summarizing} label={`${t('citation.copy')} · ${title}`} /><button type="button" className="ml-auto rounded p-1.5 text-text-tertiary hover:bg-surface-2 hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent" aria-label={t('live.expandSummary')} onClick={() => dialog.current?.showModal()}><Maximize2 size={15} /></button></header>
       <div className="space-y-4 p-4">{controls}<div className="max-h-[55vh] overflow-y-auto break-words text-sm" data-testid="live-summary" aria-busy={summarizing}>{summaryContent}</div></div>
-    </section>
+    </section>}
+    </div>
     <dialog ref={dialog} aria-labelledby="live-summary-dialog-title" className="m-auto max-h-[85dvh] w-[min(900px,calc(100vw-2rem))] rounded-2xl border border-border bg-surface-1 p-0 text-text-primary shadow-xl backdrop:bg-black/45" data-testid="live-summary-dialog">
-      <header className="flex items-center justify-between border-b border-border px-6 py-4"><h2 id="live-summary-dialog-title" className="text-lg font-semibold">{t('live.summaryTitle')}</h2><CopyTextButton text={summary} disabled={summarizing} label={`${t('citation.copy')} · ${t('live.summaryTitle')}`} /><button type="button" className="rounded p-2 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-accent" aria-label={t('common.close')} onClick={() => dialog.current?.close()}><X size={18} /></button></header>
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-4"><h2 id="live-summary-dialog-title" className="text-lg font-semibold">{title}</h2><CopyTextButton text={summary} disabled={summarizing} label={`${t('citation.copy')} · ${title}`} /><button type="button" className="rounded p-2 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-accent" aria-label={t('common.close')} onClick={() => dialog.current?.close()}><X size={18} /></button></header>
       <div className="max-h-[calc(85dvh-80px)] overflow-y-auto break-words p-6 leading-relaxed" aria-busy={summarizing}>{summaryContent}</div>
     </dialog>
   </div>;

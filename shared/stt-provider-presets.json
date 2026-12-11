@@ -146,7 +146,8 @@
     "transcription": {"audioInput": "completeFile", "transcriptDelivery": "finalOnly", "interimSemantics": "none", "finalization": "endOfFile", "transport": "httpJson", "sampleRateHz": 16000, "engineStreamingCapable": true},
     "models": [
       {"id": "qwen-audio-3.1-asr-flash", "name": "Qwen Audio 3.1 ASR Flash", "source": "official", "productReadiness": "known", "recommended": true, "lastVerifiedAt": "2026-09-29"},
-      {"id": "qwen-audio-3.0-asr-flash", "name": "Qwen Audio 3.0 ASR Flash", "source": "official", "productReadiness": "known", "recommended": false, "lastVerifiedAt": "2026-09-29"}
+      {"id": "qwen-audio-3.0-asr-flash", "name": "Qwen Audio 3.0 ASR Flash", "source": "official", "productReadiness": "known", "recommended": false, "lastVerifiedAt": "2026-09-29"},
+      {"id": "qwen-audio-3.1-understanding", "name": "Qwen Audio 3.1 Understanding (Transcription)", "source": "official", "productReadiness": "known", "recommended": false, "lastVerifiedAt": "2026-12-11", "documentationRef": "https://help.aliyun.com/en/model-studio/qwen-audio-understanding-http-api"}
     ],
     "lastVerifiedAt": "2026-09-29",
     "documentationUrls": ["https://docs.modelstudio.console.alibabacloud.com/en/model-studio/asr-model"]
@@ -196,7 +197,7 @@
       {"id": "FunAudioLLM/SenseVoiceSmall", "name": "SenseVoice Small", "source": "official", "productReadiness": "known", "recommended": true, "lastVerifiedAt": "2026-09-29"},
       {"id": "TeleAI/TeleSpeechASR", "name": "TeleSpeech ASR", "lastVerifiedAt": "2026-09-29", "source": "official", "productReadiness": "known"},
       {"id": "Qwen/Qwen3-ASR-1.7B", "name": "Qwen3 ASR 1.7B", "source": "official", "productReadiness": "discoverable", "lastVerifiedAt": "2026-11-24"},
-      {"id": "XingChenAGI/XingChenGSR-V1.0", "name": "XingChen GSR V1.0", "source": "official", "productReadiness": "discoverable", "lastVerifiedAt": "2026-11-24"},
+      {"id": "XingChenAGI/XingChenGSR-V1.0", "name": "XingChen GSR V1.0", "source": "official", "productReadiness": "discoverable", "status": "deprecated", "deprecationDate": "2026-12-25", "recommended": false, "lastVerifiedAt": "2026-12-11", "documentationRef": "https://docs.siliconflow.cn/docs/release-notes/overview"},
       {"id": "XingChenAGI/XingChenASR-V3.2", "name": "XingChen ASR V3.2", "source": "official", "productReadiness": "discoverable", "lastVerifiedAt": "2026-11-24"},
       {"id": "XingChenAGI/XingChenASR-V3.2-Ultra", "name": "XingChen ASR V3.2 Ultra", "source": "official", "productReadiness": "discoverable", "lastVerifiedAt": "2026-11-24"},
       {"id": "XingChenAGI/XingChenASR-Diarize-V3.0", "name": "XingChen ASR Diarize V3.0", "source": "official", "productReadiness": "discoverable", "lastVerifiedAt": "2026-11-24"},
@@ -387,6 +388,74 @@
     "lastVerifiedAt": "2026-10-15",
     "documentationUrls": [
       "https://ai.google.dev/gemini-api/docs/live-api/live-transcribe"
+    ]
+  },
+  {
+    "id": "tencent-realtime",
+    "name": "Tencent Cloud · ASR V2",
+    "provider": "tencent-asr",
+    "apiStyle": "tencent_realtime_asr",
+    "requiresApiKey": true,
+    "baseUrl": "wss://asr.cloud.tencent.com/asr/v2",
+    "description": "Live speaker separation for mixed Chinese and English. Requires Tencent Cloud ASR V2 access. Experimental. Speaker context sharing is off.",
+    "transcription": {
+      "audioInput": "chunkStream",
+      "transcriptDelivery": "interimAndFinal",
+      "interimSemantics": "replaceSnapshot",
+      "finalization": "sessionFinish",
+      "transport": "websocket",
+      "sampleRateHz": 16000,
+      "engineStreamingCapable": true
+    },
+    "models": [
+      {
+        "id": "16k_zh_en_speaker_2.0",
+        "name": "Chinese + English · Speaker 2.0",
+        "recommended": true,
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-11"
+      }
+    ],
+    "lastVerifiedAt": "2026-12-11",
+    "documentationUrls": [
+      "https://cloud.tencent.com/document/product/1093/131127",
+      "https://cloud.tencent.com/document/product/1093/130881"
+    ]
+  },
+  {
+    "id": "deepgram-realtime",
+    "name": "Deepgram Nova-3 · Live",
+    "provider": "deepgram",
+    "apiStyle": "deepgram_realtime_asr",
+    "requiresApiKey": true,
+    "baseUrl": "wss://api.deepgram.com/v1/listen",
+    "description": "Streaming Nova-3 with per-word speaker labels in Live (experimental). Choose a language or use multilingual recognition.",
+    "transcription": {
+      "audioInput": "chunkStream",
+      "transcriptDelivery": "interimAndFinal",
+      "interimSemantics": "replaceSnapshot",
+      "finalization": "sessionFinish",
+      "transport": "websocket",
+      "sampleRateHz": 16000,
+      "engineStreamingCapable": true
+    },
+    "models": [
+      {
+        "id": "nova-3",
+        "name": "Nova-3",
+        "recommended": true,
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-11"
+      }
+    ],
+    "lastVerifiedAt": "2026-12-11",
+    "documentationUrls": [
+      "https://developers.deepgram.com/reference/speech-to-text/listen-streaming",
+      "https://developers.deepgram.com/docs/diarization"
     ]
   },
   {

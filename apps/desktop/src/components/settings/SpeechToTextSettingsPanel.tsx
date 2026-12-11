@@ -12,6 +12,7 @@ import {
 } from '../../lib/providerCredentials';
 import {
   defaultSttItem,
+  validTencentAsrCredentials,
   findSttProviderPreset,
   STT_PROVIDER_PRESETS,
   sttRuntimeCapabilities,
@@ -99,11 +100,12 @@ export function SpeechToTextSettingsPanel({
   const isSherpa = config.apiStyle === 'sherpa_onnx';
   const isZipformer = isSherpa && config.sherpaModelFamily === 'zipformer';
   const runsOnDevice = isWhisper || isSherpa;
-  const sharedKeySource = !runsOnDevice
+  const isTencent = config.apiStyle === 'tencent_realtime_asr';
+  const sharedKeySource = !runsOnDevice && !isTencent
     ? featureCredential(agentConfigs, 'stt', STT_PROVIDER_PRESETS.filter(p => p.provider === config.provider && p.apiStyle === config.apiStyle), config.provider, config.baseUrl, config.connectionId)
     : null;
   const resolvedApiKey = config.apiKey.trim() || sharedKeySource?.apiKey.trim() || '';
-  const configured = scopeActive && (isWhisper || (isSherpa
+  const configured = scopeActive && (!isTencent || validTencentAsrCredentials(resolvedApiKey)) && (isWhisper || (isSherpa
     ? Boolean(
         config.executablePath?.trim()
         && config.tokensPath?.trim()
@@ -120,6 +122,7 @@ export function SpeechToTextSettingsPanel({
   const applyPreset = (id: string) => {
     const preset = scopedPresets.find((candidate) => candidate.id === id);
     if (!preset) return;
+    setShowKey(false);
     const preservesCredential = providerCredentialScope(config.provider, config.baseUrl) ===
       providerCredentialScope(preset.provider, preset.baseUrl);
     update({
@@ -211,7 +214,19 @@ export function SpeechToTextSettingsPanel({
               </div>
             </div>
 
-            {!runsOnDevice && (
+            {isTencent && (['AppID', 'SecretId', 'SecretKey'] as const).map((field,index) => (
+              <SettingsRow key={field} label={field}>
+                <Input aria-label={field} autoComplete="off" type={index === 2 ? 'password' : 'text'}
+                  value={config.apiKey.split(':')[index] ?? ''}
+                  onChange={event => {
+                    const [app = '', id = '', secret = ''] = config.apiKey.split(':');
+                    const next = [app, id, secret];
+                    next[index] = event.target.value.trim().replace(/:/g, '');
+                    update({apiKey:next.some(Boolean) ? next.join(':') : ''});
+                  }} />
+              </SettingsRow>
+            ))}
+            {!runsOnDevice && !isTencent && (
               <>
                 <div className="space-y-2">
                   <SettingsRow label={t('settings.apiKey')}><div className="relative">
@@ -256,7 +271,7 @@ export function SpeechToTextSettingsPanel({
                 <ModelDescriptorBadges descriptor={selectedModelDescriptor} surface="speech_to_text" />
               </div>
             )}
-            {!isWhisper && (
+            {!isWhisper && !isTencent && (
               <div className="space-y-2">
                 <SettingsRow label={t('settings.sttLanguage')}>
                   <Input aria-label={t('settings.sttLanguage')} value={config.language ?? ''} onChange={(event) => update({ language: event.target.value || null })} placeholder={isSherpa ? 'auto' : 'zh / en'} />

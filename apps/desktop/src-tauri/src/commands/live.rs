@@ -10,7 +10,10 @@ use nexa_core::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tauri::{AppHandle, Manager, State};
@@ -18,7 +21,13 @@ use tauri::{AppHandle, Manager, State};
 #[derive(Clone, Default)]
 pub struct LiveState {
     pub manager: LiveSessionManager,
-    bindings: Arc<Mutex<HashMap<String, String>>>,
+    bindings: Arc<Mutex<HashMap<String, Arc<LiveAsr>>>>,
+}
+
+struct LiveAsr {
+    id: String,
+    finishing: Arc<AtomicBool>,
+    stop: tokio::sync::Mutex<()>,
 }
 
 struct PendingLiveStart {
@@ -60,6 +69,7 @@ pub struct LiveConnection {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartLiveRequest {
+    pub meeting: Option<MeetingSettings>,
     pub conversation_id: Option<String>,
     pub connection_id: String,
     pub model_selection: Option<nexa_core::conversation::TurnModelSelection>,
@@ -433,6 +443,11 @@ pub async fn start(
             .map(str::trim)
             .filter(|model| !model.is_empty())
             .unwrap_or_else(|| protocol.default_model());
+        if protocol.is_translation(model)
+            && (!input.microphone || input.images || input.meeting.is_none())
+        {
+            return Err("Live translation requires a microphone-only meeting.".into());
+        }
         if protocol.is_voice_only(model) && input.images {
             return Err("The selected voice model does not support camera or screen input".into());
         }
@@ -468,6 +483,8 @@ pub async fn start(
                     stt.api_style.as_str(),
                     "openai_realtime_transcription"
                         | "gemini_realtime_asr"
+                        | "tencent_realtime_asr"
+                        | "deepgram_realtime_asr"
                         | "mistral_realtime_asr"
                         | "dashscope_realtime_asr"
                         | "dashscope_streaming_asr"
@@ -480,6 +497,8 @@ pub async fn start(
                 "dashscope_realtime_asr"
                     | "dashscope_streaming_asr"
                     | "gemini_realtime_asr"
+                    | "tencent_realtime_asr"
+                    | "deepgram_realtime_asr"
                     | "mistral_realtime_asr"
             ) {
                 rate = 16_000;
@@ -523,6 +542,8 @@ pub async fn start(
         owner,
         route,
         LiveOptions {
+            meeting: input.meeting,
+            archive_db: Some(app.state::<AppState>().db_executor.clone()),
             history,
             voice: input.voice,
             tool_bridge,
@@ -553,27 +574,53 @@ pub async fn start(
         let manager = live.manager.clone();
         let live_id = id.clone();
         let callback_owner = owner.to_owned();
-        let callback: LiveTranscriptCallback = Arc::new(move |kind, text, update, utterance| {
-            if kind == "error" || kind == "closed" {
-                manager.fail(
-                    &callback_owner,
-                    &live_id,
-                    "Live speech recognition disconnected; reconnect to continue",
-                );
-            }
-            if let Some(text) = text.filter(|_| matches!(kind, "interim" | "final")) {
-                if let Err(error) = manager.transcript(
-                    &callback_owner,
-                    &live_id,
-                    &format!("speech:{}", utterance.unwrap_or("current")),
-                    text,
-                    update == Some("appendDelta"),
-                    kind == "final",
-                ) {
-                    manager.fail(&callback_owner, &live_id, &error);
+        let finishing = Arc::new(AtomicBool::new(false));
+        let draining = finishing.clone();
+        let callback: LiveTranscriptCallback = Arc::new(
+            move |kind, text, update, utterance, timing| {
+                if kind == "reconnecting" {
+                    manager.notice(&callback_owner, &live_id, "Reconnecting speech recognition. Unconfirmed audio will be replayed. Speaker labels may change.");
                 }
-            }
-        });
+                if let (Some((at_ms, speaker)), Some(text), Some(segment)) =
+                    (timing, text, utterance)
+                {
+                    if let Err(error) = manager.timed_transcript(
+                        &callback_owner,
+                        &live_id,
+                        LiveEntry {
+                            id: format!("speech:{segment}"),
+                            role: "user".into(),
+                            text: text.into(),
+                            at_ms,
+                            speaker_id: speaker.map(str::to_owned),
+                            complete: kind == "final",
+                        },
+                    ) {
+                        manager.fail(&callback_owner, &live_id, &error);
+                    }
+                    return;
+                }
+                if (kind == "error" || kind == "closed") && !draining.load(Ordering::Acquire) {
+                    manager.fail(
+                        &callback_owner,
+                        &live_id,
+                        "Live speech recognition disconnected; reconnect to continue",
+                    );
+                }
+                if let Some(text) = text.filter(|_| matches!(kind, "interim" | "final")) {
+                    if let Err(error) = manager.transcript(
+                        &callback_owner,
+                        &live_id,
+                        &format!("speech:{}", utterance.unwrap_or("current")),
+                        text,
+                        update == Some("appendDelta"),
+                        kind == "final",
+                    ) {
+                        manager.fail(&callback_owner, &live_id, &error);
+                    }
+                }
+            },
+        );
         let asr = match start_realtime_transcription(
             app.clone(),
             app.state(),
@@ -593,7 +640,14 @@ pub async fn start(
         live.bindings
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(id.clone(), asr);
+            .insert(
+                id.clone(),
+                Arc::new(LiveAsr {
+                    id: asr,
+                    finishing,
+                    stop: Default::default(),
+                }),
+            );
     }
     let events = live.manager.subscribe(owner, &id)?;
     let app = app.clone();
@@ -633,7 +687,7 @@ async fn cleanup_asr(app: &AppHandle, id: &str) {
         .unwrap_or_else(|e| e.into_inner())
         .remove(id);
     if let Some(asr) = asr {
-        let _ = cancel_realtime_transcription_cmd(asr, app.state()).await;
+        let _ = cancel_realtime_transcription_cmd(asr.id.clone(), app.state()).await;
     }
 }
 
@@ -652,7 +706,10 @@ pub async fn audio(app: &AppHandle, owner: &str, id: &str, pcm: Vec<u8>) -> Resu
             .cloned()
             .ok_or("Microphone is not active")?;
         let bytes = pcm.len();
-        append_live_transcription_audio(&app.state::<RealtimeTranscriptionState>(), &asr, pcm)
+        if asr.finishing.load(Ordering::Acquire) {
+            return Err("Live microphone is finishing".into());
+        }
+        append_live_transcription_audio(&app.state::<RealtimeTranscriptionState>(), &asr.id, pcm)
             .await?;
         live.manager.accept_transcribed_audio(owner, id, bytes)
     } else {
@@ -661,19 +718,38 @@ pub async fn audio(app: &AppHandle, owner: &str, id: &str, pcm: Vec<u8>) -> Resu
 }
 
 pub async fn stop(app: &AppHandle, owner: &str, id: &str) -> Result<LiveSnapshot, String> {
-    let snapshot = app.state::<LiveState>().manager.stop(owner, id).await?;
+    let live = app.state::<LiveState>();
+    // Validate the device before even looking up another session's ASR binding.
+    live.manager.input_state(owner, id)?;
+    let binding = live
+        .bindings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .cloned();
+    if let Some(asr) = binding {
+        let _guard = asr.stop.lock().await;
+        if !asr.finishing.swap(true, Ordering::AcqRel)
+            && !live.manager.input_state(owner, id)?.1.is_terminal()
+        {
+            // Final callbacks own the transcript. Finish only waits for their delivery.
+            if let Err(reason) =
+                finish_live_transcription(&app.state::<RealtimeTranscriptionState>(), &asr.id).await
+            {
+                live.manager.notice(
+                    owner,
+                    id,
+                    &format!("{reason}. The last words may be incomplete."),
+                );
+            }
+        }
+    }
+    let result = live
+        .manager
+        .stop_and_archive(&app.state::<AppState>().db_executor, owner, id)
+        .await;
     cleanup_asr(app, id).await;
-    let record = LiveRecord {
-        snapshot: snapshot.clone(),
-        summary: None,
-    };
-    let owner = owner.to_owned();
-    app.state::<AppState>()
-        .db_executor
-        .write(move |db| db.save_live_record(&owner, &record))
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(snapshot)
+    result
 }
 
 pub async fn summarize(
@@ -913,6 +989,30 @@ pub fn truncate_live_playback_cmd(
 pub async fn stop_live_cmd(app: AppHandle, session_id: String) -> Result<LiveSnapshot, String> {
     stop(&app, "desktop", &session_id).await
 }
+pub(crate) async fn edit_meeting(
+    app: &AppHandle,
+    owner: String,
+    id: String,
+    meeting: MeetingSettings,
+) -> Result<MeetingSettings, String> {
+    let manager = app.state::<LiveState>().manager.clone();
+    app.state::<AppState>()
+        .db_executor
+        .write(move |db| manager.edit_meeting(db, &owner, &id, meeting))
+        .await
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn edit_live_meeting_cmd(
+    app: AppHandle,
+    session_id: String,
+    meeting: MeetingSettings,
+) -> Result<MeetingSettings, String> {
+    edit_meeting(&app, "desktop".into(), session_id, meeting).await
+}
+
 #[tauri::command]
 pub async fn summarize_live_cmd(
     app: AppHandle,
@@ -1035,6 +1135,7 @@ mod tests {
                 sequence: 1,
                 kind: LiveEventKind::Entry {
                     entry: LiveEntry {
+                        speaker_id: None,
                         id: "last".into(),
                         role: "assistant".into(),
                         text: "Final observation".into(),

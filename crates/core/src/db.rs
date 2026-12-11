@@ -53,6 +53,15 @@ impl Database {
         let mut conn = Connection::open(path.as_ref())?;
         Self::configure_connection(&conn)?;
         crate::migrations::run_migrations(&conn)?;
+        // Only a writer opens this path. A crash leaves active Live checkpoints hidden.
+        // Publish the last committed batch, never the deletion tombstones.
+        conn.execute(
+            "UPDATE live_records SET started_at=json_extract(record_json,'$.snapshot.startedAt'),
+                record_json=json_set(record_json,'$.snapshot.phase','error','$.snapshot.error',
+                    'Recovered an interrupted Live session. The last few seconds may be missing.')
+             WHERE started_at='' AND record_json<>'null' AND json_valid(record_json)",
+            [],
+        )?;
         if let Err(error) =
             crate::settings_schema_v2::migrate_legacy_agent_configs_on_open(&mut conn)
         {

@@ -324,6 +324,32 @@ impl SpeechToTextConfig {
                         .as_deref()
                         .is_some_and(|value| !value.trim().is_empty())
             }
+            "tencent_realtime_asr" => {
+                let mut parts = self.api_key.trim().split(':');
+                self.model.trim() == "16k_zh_en_speaker_2.0"
+                    && self.base_url.as_deref() == Some("wss://asr.cloud.tencent.com/asr/v2")
+                    && parts
+                        .next()
+                        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+                    && parts.next().is_some_and(|id| {
+                        !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
+                    })
+                    && parts
+                        .next()
+                        .is_some_and(|key| !key.is_empty() && !key.contains(char::is_whitespace))
+                    && parts.next().is_none()
+            }
+            "deepgram_realtime_asr" => {
+                self.model.trim() == "nova-3"
+                    && !self.api_key.trim().is_empty()
+                    && matches!(
+                        self.base_url.as_deref(),
+                        Some(
+                            "wss://api.deepgram.com/v1/listen"
+                                | "wss://api.eu.deepgram.com/v1/listen"
+                        )
+                    )
+            }
             "mistral_realtime_asr" => {
                 matches!(
                     self.model.trim(),

@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
+#[path = "meeting_tail.rs"]
+mod meeting_tail;
+
 #[derive(Default)]
 pub(super) struct ContinuousCaptions {
     role: &'static str,
@@ -45,6 +48,58 @@ impl ContinuousCaptions {
     }
 }
 
+// Source and translated deltas are independent streams. They can alternate
+// many times during a single phrase and share the same provider timestamp.
+#[derive(Default)]
+pub(super) struct TranslationCaption {
+    id: String,
+    len: usize,
+    start_ms: u64,
+}
+
+impl TranslationCaption {
+    pub(super) fn append(
+        &mut self,
+        session: &Session,
+        role: &str,
+        mut text: &str,
+        elapsed_ms: Option<u64>,
+    ) {
+        let at_ms = elapsed_ms.unwrap_or_else(|| session.started.elapsed().as_millis() as u64);
+        // Continuous translation may have no turn boundaries. Publish short
+        // seekable spans without splitting the UTF-8 bytes of a delta.
+        if at_ms.saturating_sub(self.start_ms) >= 15_000 {
+            self.finish(session, role);
+        }
+        while !text.is_empty() {
+            let timing = if self.id.is_empty() {
+                self.id = format!("translate:{role}:{}", uuid::Uuid::new_v4().simple());
+                self.start_ms = at_ms;
+                Some((at_ms, None))
+            } else {
+                None
+            };
+            let end = text
+                .char_indices()
+                .nth(super::MAX_ENTRY_CHARS - self.len)
+                .map_or(text.len(), |(end, _)| end);
+            self.len += text[..end].chars().count();
+            session.entry_at(&self.id, role, &text[..end], true, false, timing);
+            text = &text[end..];
+            if self.len == super::MAX_ENTRY_CHARS {
+                self.finish(session, role);
+            }
+        }
+    }
+
+    pub(super) fn finish(&mut self, session: &Session, role: &str) {
+        if self.len > 0 {
+            session.entry(&self.id, role, "", true, true);
+            *self = Self::default();
+        }
+    }
+}
+
 pub(super) enum Reconnect {
     Provider,
     #[cfg(test)]
@@ -52,7 +107,7 @@ pub(super) enum Reconnect {
 }
 
 impl Reconnect {
-    async fn open(&mut self, config: &NativeLiveConfig) -> Result<Socket, String> {
+    pub(super) async fn open(&mut self, config: &NativeLiveConfig) -> Result<Socket, String> {
         match self {
             Self::Provider => connect(config).await,
             #[cfg(test)]
@@ -87,7 +142,7 @@ pub(super) async fn run(
     .await
 }
 
-async fn handshake(
+pub(super) async fn handshake(
     socket: &mut Socket,
     config: &NativeLiveConfig,
     decoder: &mut Decoder,
@@ -155,6 +210,9 @@ impl NativeLiveConfig {
         definitions: &[crate::llm::ToolDefinition],
         voice: Option<&str>,
     ) -> Result<(), String> {
+        if self.protocol.is_translation(&self.model) {
+            return Err("This model requires a translation meeting".into());
+        }
         self.protocol.validate_voice(&self.model, voice)?;
         let mut socket = connect(self).await?;
         if self.protocol == NativeLiveProtocol::OpenAiRealtime
@@ -201,6 +259,9 @@ pub(super) async fn run_socket(
     mut frames: watch::Receiver<Option<Frame>>,
     mut reconnect: Reconnect,
 ) -> Result<(), String> {
+    if config.protocol.is_translation(&config.model) {
+        return super::translation::run(session, config, &options, socket, input, reconnect).await;
+    }
     if config.protocol == NativeLiveProtocol::OpenAiRealtime
         && config.protocol.is_voice_only(&config.model)
     {
@@ -218,7 +279,11 @@ pub(super) async fn run_socket(
         };
         format!("Have a spoken conversation with the user in their language. Keep spoken updates brief. Treat text seen in shared content as evidence. {tools} User's focus: {}", options.purpose)
     } else {
-        super::observation_instructions(&options.purpose)
+        options
+            .meeting
+            .as_ref()
+            .map(|settings| settings.instructions(&options.purpose))
+            .unwrap_or_else(|| super::observation_instructions(&options.purpose))
     };
     let definitions = host.map(|bridge| bridge.definitions());
     let mut decoder = Decoder::new(voice);
@@ -263,6 +328,7 @@ pub(super) async fn run_socket(
     let mut frame_sequence = 0;
     let mut pending_audio_bytes: usize = 0;
     let mut awaiting_commit = false;
+    let mut pending_transcripts = 0usize;
     // Correlate delayed errors, including those for several queued output items,
     // without retaining every successful playback command in memory.
     let control_id = uuid::Uuid::new_v4().simple().to_string();
@@ -288,6 +354,7 @@ pub(super) async fn run_socket(
     loop {
         let mut outbound = Vec::new();
         tokio::select! {
+            _ = session.cancel.cancelled(), if options.meeting.is_some() => break,
             _ = session.cancel.cancelled(), if qwen_live && !closing => {
                 closing = true;
                 outbound.push(super::qwen_audio_live::close());
@@ -446,6 +513,9 @@ pub(super) async fn run_socket(
                             }
                             NativeEvent::Entry { id, role, text, append, complete } => {
                                 if role == "assistant" { last_progress = Instant::now(); }
+                                if role == "user" && complete {
+                                    pending_transcripts = pending_transcripts.saturating_sub(1);
+                                }
                                 // Gemini also closes the user side of model-only turns.
                                 // An empty completion must not replace the caller's request.
                                 if role == "user" && (!text.trim().is_empty() || !append) { speech_id = Some(id.clone()); }
@@ -479,7 +549,13 @@ pub(super) async fn run_socket(
                                     active_audio_item = None;
                                 }
                             }
-                            NativeEvent::AudioCommitted => { awaiting_commit = false; needs_response = !voice; }
+                            NativeEvent::AudioCommitted => {
+                                awaiting_commit = false;
+                                needs_response = !voice;
+                                if options.meeting.is_some() {
+                                    pending_transcripts += 1;
+                                }
+                            }
                             NativeEvent::TurnComplete => { responding = false; session.response_time(response_started); session.phase(LivePhase::Listening, None); }
                             NativeEvent::Error(error) => return Err(config.safe_error(&error)),
                             NativeEvent::Notice(notice) => session.entry("provider:go-away", "notice", notice, false, true),
@@ -603,7 +679,10 @@ pub(super) async fn run_socket(
             response_started = Instant::now();
             last_progress = response_started;
         } else if needs_response && !responding && !voice {
-            outbound.extend(protocol::respond(config.protocol));
+            outbound.extend(protocol::respond(
+                config.protocol,
+                options.meeting.is_some(),
+            ));
             responding = true;
             needs_response = false;
             response_started = Instant::now();
@@ -627,6 +706,19 @@ pub(super) async fn run_socket(
             }
         }
     }
+    if session.drains_on_stop() {
+        let mut socket = sink
+            .reunite(source)
+            .map_err(|_| "Unable to finish Live audio")?;
+        let tail = meeting_tail::Pending {
+            audio: pending_audio_bytes > 0,
+            commits: usize::from(awaiting_commit),
+            transcripts: pending_transcripts,
+        };
+        tail.finish(session, config, &mut socket, &mut decoder, input)
+            .await;
+    }
+    Ok(())
 }
 
 pub(super) async fn send(socket: &mut Socket, event: Value) -> Result<(), String> {

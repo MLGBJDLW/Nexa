@@ -292,5 +292,14 @@
   "meetingInstructions": "Resuma decisões e ações, com responsáveis e prazos quando mencionados.",
   "importDocuments": "Importar documentos",
   "addTimestamp": "Marca de tempo",
-  "takePhoto": "Tirar foto"
+  "takePhoto": "Tirar foto",
+  "meetingTitle": "Título da reunião",
+  "meetingKeyPoint": "Ponto-chave",
+  "meetingActionItem": "Ação",
+  "meetingChars": "{count} caracteres",
+  "meetingDictationTime": "Tempo de ditado",
+  "meetingTextHint": "Digite ou dite as anotações",
+  "meetingExtraPrompt": "Instruções adicionais",
+  "meetingDraftApply": "Preparar rascunho do chat",
+  "meetingDraftHint": "Inclua a tarefa e as anotações ou apenas as anotações no rascunho do chat. Revise antes de enviar."
 }

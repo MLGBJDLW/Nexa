@@ -1383,6 +1383,7 @@ fn main() {
             commands::truncate_live_playback_cmd,
             commands::live_resolve_delegation_cmd,
             async commands::stop_live_cmd(app, session_id),
+            async commands::edit_live_meeting_cmd(app, session_id, meeting),
             async commands::summarize_live_cmd(app, session_id, connection_id, model_selection),
             async commands::list_live_records_cmd(state, before),
             async commands::load_live_record_cmd(state, session_id),

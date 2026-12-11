@@ -87,8 +87,20 @@ impl NativeLiveProtocol {
             .collect()
     }
 
+    pub fn is_translation(self, model: &str) -> bool {
+        match self {
+            Self::GeminiLive => matches!(
+                model.trim(),
+                "gemini-4-live-translate" | "models/gemini-4-live-translate"
+            ),
+            Self::OpenAiRealtime => model.trim() == "gpt-realtime-translate",
+            _ => false,
+        }
+    }
+
     pub fn supports_function_tools(self, model: &str) -> bool {
-        !(self == Self::OpenAiRealtime && OPENAI_LIVE_MODELS.contains(&model))
+        !(self.is_translation(model)
+            || self == Self::OpenAiRealtime && OPENAI_LIVE_MODELS.contains(&model))
     }
 
     pub fn supports_session_delegation(self, model: &str) -> bool {
@@ -102,9 +114,11 @@ impl NativeLiveProtocol {
     pub fn is_voice_only(self, model: &str) -> bool {
         match self {
             Self::QwenAudioLive => true,
-            Self::OpenAiRealtime => OPENAI_LIVE_MODELS.contains(&model),
+            Self::OpenAiRealtime => {
+                self.is_translation(model) || OPENAI_LIVE_MODELS.contains(&model)
+            }
             Self::QwenRealtime => QWEN_AUDIO_MODELS.contains(&model),
-            Self::GeminiLive => false,
+            Self::GeminiLive => self.is_translation(model),
         }
     }
 
@@ -188,6 +202,12 @@ impl NativeLiveConfig {
         {
             return Err("Select a live model and a connection with an API key".into());
         }
+        if !self.protocol.is_translation(&self.model)
+            && (NativeLiveProtocol::OpenAiRealtime.is_translation(&self.model)
+                || NativeLiveProtocol::GeminiLive.is_translation(&self.model))
+        {
+            return Err("The translation model requires its own provider connection".into());
+        }
         let mut url = match self.protocol {
             NativeLiveProtocol::QwenAudioLive => {
                 if !QWEN_AUDIO_LIVE_MODELS.contains(&self.model.as_str()) {
@@ -217,7 +237,9 @@ impl NativeLiveConfig {
                 ) {
                     return Err("Native OpenAI Live requires a verified OpenAI endpoint; use incremental mode for other endpoints".into());
                 }
-                url::Url::parse(if self.protocol.is_voice_only(&self.model) {
+                url::Url::parse(if self.protocol.is_translation(&self.model) {
+                    "wss://api.openai.com/v1/realtime/translations"
+                } else if self.protocol.is_voice_only(&self.model) {
                     "wss://api.openai.com/v1/live/sessions"
                 } else {
                     "wss://api.openai.com/v1/realtime"
@@ -239,9 +261,11 @@ impl NativeLiveConfig {
                 url.query_pairs_mut()
                     .append_pair("model", "qwen-audio-3.1-live");
             }
-            NativeLiveProtocol::OpenAiRealtime if self.protocol.is_voice_only(&self.model) => {}
+            NativeLiveProtocol::OpenAiRealtime
+                if OPENAI_LIVE_MODELS.contains(&self.model.as_str()) => {}
             NativeLiveProtocol::OpenAiRealtime | NativeLiveProtocol::QwenRealtime => {
-                url.query_pairs_mut().append_pair("model", &self.model);
+                url.query_pairs_mut()
+                    .append_pair("model", self.model.trim());
             }
             NativeLiveProtocol::GeminiLive => {
                 url.query_pairs_mut()
@@ -474,7 +498,7 @@ pub(super) fn text(protocol: NativeLiveProtocol, text: &str) -> Value {
     }
 }
 
-pub(super) fn respond(protocol: NativeLiveProtocol) -> Option<Value> {
+pub(super) fn respond(protocol: NativeLiveProtocol, meeting: bool) -> Option<Value> {
     Some(match protocol {
         NativeLiveProtocol::QwenAudioLive => return None,
         NativeLiveProtocol::QwenRealtime => {
@@ -484,7 +508,12 @@ pub(super) fn respond(protocol: NativeLiveProtocol) -> Option<Value> {
             json!({"type":"response.create","response":{"output_modalities":["text"]}})
         }
         NativeLiveProtocol::GeminiLive => {
-            json!({"clientContent":{"turns":[{"role":"user","parts":[{"text":"Briefly summarize meaningful new observations and speech since your last update. Avoid repeating unchanged details."}]}],"turnComplete":true}})
+            let prompt = if meeting {
+                "Apply the configured meeting task and output language to the new evidence only. Do not repeat previous results."
+            } else {
+                "Briefly summarize meaningful new observations and speech since your last update. Avoid repeating unchanged details."
+            };
+            json!({"clientContent":{"turns":[{"role":"user","parts":[{"text":prompt}]}],"turnComplete":true}})
         }
     })
 }

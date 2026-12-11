@@ -1155,11 +1155,11 @@ fn build_request_body_with_config(
             | "ark-plan-catalog-chat-v1"
     ) || (openrouter_glm
         && contract.catalog_parallel_tool_calls == Some(false));
-    let ling31_contract = reasoning_profile.id == "alibaba-ling31-flash-v1";
+    let ling_contract = reasoning_profile.id == "alibaba-antdigital-ling-v1";
     let supports_parallel_tool_calls = !native_glm_contract
         && !openrouter_glm53_contract
         && !gateway_omits_parallel_tools
-        && !ling31_contract
+        && !ling_contract
         && reasoning_profile.id != "alibaba-moonshot-kimi-k31-pro-v1"
         && reasoning_profile.id != "alibaba-minimax-m31-flash-v1"
         && reasoning_profile.id != "minimax-m31-reasoning-v1";
@@ -1343,7 +1343,7 @@ fn build_request_body_with_config(
             .tools
             .as_ref()
             .map(|t| convert_tools(t, contract.tool_schema)),
-        tool_stream: ((native_glm_contract || ling31_contract)
+        tool_stream: ((native_glm_contract || ling_contract)
             && stream
             && request
                 .tools
@@ -5528,8 +5528,14 @@ mod tests {
     }
 
     #[test]
-    fn hosted_ling31_uses_only_beijing_thinking_and_streaming_fields() {
-        let mut request = endpoint_reasoning_request("antdigital/Ling-3.1-flash");
+    fn hosted_ling_uses_only_beijing_thinking_and_streaming_fields() {
+        for model in ["antdigital/Ling-3.1-flash", "antdigital/ling-3.2-air"] {
+            check_hosted_ling_request(model);
+        }
+    }
+
+    fn check_hosted_ling_request(model: &str) {
+        let mut request = endpoint_reasoning_request(model);
         request.reasoning_effort = Some(ReasoningEffort::High);
         request.thinking_budget = Some(2048);
         request.parallel_tool_calls = true;

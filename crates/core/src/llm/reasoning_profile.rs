@@ -1588,10 +1588,15 @@ pub fn resolve_reasoning_profile(
             value.default_enabled = Some(true);
             return value;
         }
-        if beijing_payg && model == "antdigital/ling-3.1-flash" {
+        if beijing_payg
+            && matches!(
+                model.as_str(),
+                "antdigital/ling-3.1-flash" | "antdigital/ling-3.2-air"
+            )
+        {
             let mut value = profile(
                 key,
-                "alibaba-ling31-flash-v1",
+                "alibaba-antdigital-ling-v1",
                 ThinkingModeControl::EnableThinking,
                 ReasoningEffortField::None,
                 ReasoningEffortMapping::Exact,

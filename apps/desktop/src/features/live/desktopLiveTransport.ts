@@ -26,6 +26,7 @@ export const desktopLiveTransport: LiveTransport = {
   truncatePlayback: (sessionId, position) => invoke('truncate_live_playback_cmd', { sessionId, ...position }),
   resolveDelegation: (sessionId, id, result) => invoke('live_resolve_delegation_cmd', { sessionId, id, result }),
   stop: sessionId => invoke('stop_live_cmd', { sessionId }),
+  editMeeting: (sessionId, meeting) => invoke('edit_live_meeting_cmd', { sessionId, meeting }),
   summarize: (sessionId, connectionId, modelSelection) => invoke('summarize_live_cmd', { sessionId, connectionId, modelSelection }),
   list: () => invoke('list_live_records_cmd'),
   olderRecords: before => invoke('list_live_records_cmd', { before }),

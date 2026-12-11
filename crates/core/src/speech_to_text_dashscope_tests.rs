@@ -7,7 +7,10 @@ async fn qwen_audio_http_transcribes_async_and_ingestion_workers() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        for _ in 0..2 {
+        for expected in ["qwen-audio-3.1-asr-flash", QWEN_AUDIO_UNDERSTANDING]
+            .into_iter()
+            .flat_map(|model| [model; 2])
+        {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut bytes = Vec::new();
             let mut buffer = [0; 4096];
@@ -33,40 +36,58 @@ async fn qwen_audio_http_transcribes_async_and_ingestion_workers() {
                 assert!(headers.starts_with("POST /generation "));
                 let body: Value =
                     serde_json::from_slice(&bytes[end + 4..end + 4 + length]).unwrap();
-                assert_eq!(body["model"], "qwen-audio-3.1-asr-flash");
-                assert_eq!(body["parameters"]["format"], "wav");
-                assert_eq!(body["parameters"]["language_hints"], json!(["zh", "en"]));
+                assert_eq!(body["model"], expected);
+                let content = &body["input"]["messages"][0]["content"];
+                let is_understanding = expected == QWEN_AUDIO_UNDERSTANDING;
+                let output = if is_understanding {
+                    assert_eq!(content.as_array().unwrap().len(), 2);
+                    assert_eq!(content[0]["type"], "text");
+                    assert!(content[0]["text"].as_str().unwrap().contains("zh, en"));
+                    assert_eq!(content[1]["input_audio"]["format"], "wav");
+                    assert!(body.get("parameters").is_none());
+                    json!({"output":{"choices":[{"finish_reason":"stop","message":{"content":[{"text":"第一句。"},{"text":"Hello.第二句。"}]}}]}})
+                } else {
+                    assert_eq!(body["parameters"]["format"], "wav");
+                    assert_eq!(body["parameters"]["language_hints"], json!(["zh", "en"]));
+                    json!({"output":{"text":"第一句。Hello.第二句。", "sentence":{"text":"第二句。"}}})
+                };
+                let output = output.to_string();
                 assert!(
-                    body["input"]["messages"][0]["content"][0]["input_audio"]["data"]
+                    content[usize::from(is_understanding)]["input_audio"]["data"]
                         .as_str()
                         .unwrap()
                         .starts_with("data:audio/wav;base64,")
                 );
                 assert!(body.get("asr_options").is_none());
-                let output = json!({"output":{"text":"第一句。Hello.第二句。", "sentence":{"text":"第二句。"}}}).to_string();
                 socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", output.len(), output).as_bytes()).await.unwrap();
                 break;
             }
         }
     });
-    let config = SpeechToTextConfig {
-        provider: "alibaba_model_studio".into(),
-        api_style: "dashscope_audio_asr".into(),
-        model: "qwen-audio-3.1-asr-flash".into(),
-        api_key: "test".into(),
-        base_url: Some(format!("http://{address}/generation")),
-        language: Some("zh,en".into()),
-        ..Default::default()
-    };
-    assert_eq!(
-        transcribe_cloud_wav(b"RIFF".to_vec(), &config)
-            .await
-            .unwrap(),
-        "第一句。Hello.第二句。"
-    );
-    let blocking = tokio::task::spawn_blocking(move || {
-        transcribe_cloud_wav_blocking(b"RIFF".to_vec(), &config)
-    });
-    assert_eq!(blocking.await.unwrap().unwrap(), "第一句。Hello.第二句。");
+    for model in ["qwen-audio-3.1-asr-flash", QWEN_AUDIO_UNDERSTANDING] {
+        let config = SpeechToTextConfig {
+            provider: "alibaba_model_studio".into(),
+            api_style: "dashscope_audio_asr".into(),
+            model: model.into(),
+            api_key: "test".into(),
+            base_url: Some(format!("http://{address}/generation")),
+            language: Some("zh,en".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            transcribe_cloud_wav(b"RIFF".to_vec(), &config)
+                .await
+                .unwrap(),
+            "第一句。Hello.第二句。"
+        );
+        if model == QWEN_AUDIO_UNDERSTANDING {
+            let incomplete = json!({"output":{"choices":[{"finish_reason":"length","message":{"content":[{"text":"partial"}]}}]}}).to_string();
+            assert!(parse_dashscope_transcript(&incomplete, &config).is_err());
+        }
+        let blocking = tokio::task::spawn_blocking(move || {
+            transcribe_cloud_wav_blocking(b"RIFF".to_vec(), &config)
+        });
+        assert_eq!(blocking.await.unwrap().unwrap(), "第一句。Hello.第二句。");
+    }
     server.await.unwrap();
 }

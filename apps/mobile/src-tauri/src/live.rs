@@ -17,6 +17,7 @@ pub(crate) const OWNER: &str = "local-phone";
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Start {
+    meeting: Option<MeetingSettings>,
     connection_id: String,
     conversation_id: Option<String>,
     model_selection: Option<TurnModelSelection>,
@@ -110,9 +111,13 @@ async fn start(
             saved.base_url.as_deref(),
             !saved.api_key.trim().is_empty(),
         );
+        let translator = protocol.is_translation(model);
+        if translator && (!input.microphone || input.images || input.meeting.is_none()) {
+            return Err("Live translation requires a microphone-only meeting.".into());
+        }
         if !catalog
             .get(&protocol)
-            .is_some_and(|models| models.contains(&model))
+            .is_some_and(|models| models.contains(&model) || (translator && !models.is_empty()))
         {
             return Err("Choose a Live model available on this phone connection.".into());
         }
@@ -158,6 +163,8 @@ async fn start(
         OWNER,
         route,
         LiveOptions {
+            meeting: input.meeting,
+            archive_db: Some(runtime.db_executor.clone()),
             history,
             voice: input.voice,
             conversation_id: input.conversation_id,
@@ -259,41 +266,58 @@ pub(crate) async fn mobile_live(
                 .map(|()| Value::Null)
         }
         "stop" => {
-            let snapshot = manager.stop(OWNER, text("sessionId")?).await?;
-            state
-                .db
-                .save_live_record(
-                    OWNER,
-                    &LiveRecord {
-                        snapshot: snapshot.clone(),
-                        summary: None,
-                    },
-                )
-                .map_err(message)?;
+            let snapshot = manager
+                .stop_and_archive(&state.db_executor, OWNER, text("sessionId")?)
+                .await?;
             Ok(json!(snapshot))
         }
-        "list" => state
-            .db
-            .list_live_records(
-                OWNER,
-                serde_json::from_value(input["before"].clone()).map_err(message)?,
-            )
-            .map(|value| json!(value))
-            .map_err(message),
-        "load" => state
-            .db
-            .load_live_record(OWNER, text("sessionId")?)
-            .map(|value| json!(value))
-            .map_err(message),
-        "delete" => state
-            .db
-            .delete_live_record(OWNER, text("sessionId")?)
-            .map(|()| Value::Null)
-            .map_err(message),
+        "list" => {
+            let before = serde_json::from_value(input["before"].clone()).map_err(message)?;
+            state
+                .db_executor
+                .read(move |db| db.list_live_records(OWNER, before))
+                .await
+                .map(|row| Value::Array(row.value))
+                .map_err(message)
+        }
+        "load" => {
+            let id = text("sessionId")?.to_owned();
+            state
+                .db_executor
+                .read(move |db| db.load_live_record(OWNER, &id).map(|record| json!(record)))
+                .await
+                .map(|row| row.value)
+                .map_err(message)
+        }
+        "delete" => {
+            let id = text("sessionId")?.to_owned();
+            state
+                .db_executor
+                .write(move |db| db.delete_live_record(OWNER, &id))
+                .await
+                .map(|_| Value::Null)
+                .map_err(message)
+        }
+        "editMeeting" => {
+            let id = text("sessionId")?.to_owned();
+            let meeting = serde_json::from_value(input["meeting"].clone()).map_err(message)?;
+            let manager = manager.inner().clone();
+            state
+                .db_executor
+                .write(move |db| manager.edit_meeting(db, OWNER, &id, meeting))
+                .await
+                .map(|r| json!(r.value))
+                .map_err(message)
+        }
         "summarize" => {
-            let mut record = manager
-                .record_for_summary(&state.db, OWNER, text("sessionId")?)
-                .map_err(message)?;
+            let id = text("sessionId")?.to_owned();
+            let manager = manager.inner().clone();
+            let mut record = state
+                .db_executor
+                .read(move |db| manager.record_for_summary(db, OWNER, &id))
+                .await
+                .map_err(message)?
+                .value;
             let saved = selected(
                 &app,
                 text("connectionId")?,
@@ -303,8 +327,15 @@ pub(crate) async fn mobile_live(
             let provider =
                 create_provider(connections::provider_config(&saved)?).map_err(message)?;
             summarize_live_record(&mut record, &*provider, completion(&saved)).await?;
-            state.db.save_live_record(OWNER, &record).map_err(message)?;
-            Ok(json!(record))
+            state
+                .db_executor
+                .write(move |db| {
+                    db.save_live_record(OWNER, &record)?;
+                    Ok(json!(record))
+                })
+                .await
+                .map(|row| row.value)
+                .map_err(message)
         }
         _ => Err("Unknown phone Live action".into()),
     }

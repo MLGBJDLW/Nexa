@@ -5,7 +5,7 @@
   "(?:^|/)(?:text-embedding-|embedding-[0-9v]|embed-v[0-9]|(?:jina-|qwen[0-9.-]*-|gemini-|nomic-)(?:text-)?embed(?:ding|dings)?(?:[-:]|$)|(?:mistral|codestral)-embed(?:-|$)|bge-(?:large|small|base|m3|reranker)|voyage-(?:[0-9]|code-|context-|multimodal-))",
   "(?:^|/)(?:sensevoicesmall|telespeechasr|cosyvoice[0-9-]|moss-ttsd-|orpheus-(?:v1|arabic)|eleven_(?:flash|turbo|multilingual)|speech-[0-9]|recraft-v[0-9]|cogview-|glm-image|wan[0-9.]+-(?:image|t2v|i2v)|minimax-h[0-9]+-(?:image|video))",
   "(?:^|/)(?:paddleocr-|deepseek-ocr(?:-|$)|qwen3-omni-30b-a3b-captioner|pplx-decider-|decision-model-preview)",
-  "(?:^|/)(?:gemini-[0-9][a-z0-9.-]*-live(?:-|$)|qwen-audio-[0-9.]+-(?:realtime|live)(?:-|$)|qwen[0-9.]+-(?:omni|livetranslate)-[a-z0-9.-]+-realtime(?:-|$))",
+  "(?:^|/)(?:gemini-[0-9][a-z0-9.-]*-live(?:-|$)|qwen-audio-[0-9.]+-(?:realtime|live|understanding)(?:-|$)|qwen[0-9.]+-(?:omni|livetranslate)-[a-z0-9.-]+-realtime(?:-|$))",
   "^scaledown/toolcall:free$",
   ":batch$"
 ]
