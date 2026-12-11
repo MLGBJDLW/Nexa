@@ -1,4 +1,15 @@
 <resources>
+    <string name="meeting_channel">Besprechungsmikrofon</string>
+    <string name="meeting_recording">Besprechung wird aufgenommen</string>
+    <string name="meeting_muted">Mikrofon stummgeschaltet</string>
+    <string name="meeting_mute">Stummschalten</string>
+    <string name="meeting_resume">Fortsetzen</string>
+    <string name="meeting_busy">Mikrofon belegt. Beenden Sie zuerst die andere Aufnahme.</string>
+    <string name="meeting_permission">Erlauben Sie den Mikrofonzugriff, um die Besprechung aufzunehmen.</string>
+    <string name="meeting_interrupted">Mikrofon unterbrochen. Prüfen Sie den Audioeingang und starten Sie in Nexa erneut.</string>
+    <string name="meeting_notifications">Aufnahme beim Verlassen von Nexa beendet. Aktivieren Sie Besprechungsbenachrichtigungen für Hintergrundaufnahmen.</string>
+    <string name="meeting_slow">Aufnahme beendet. Das Gerät konnte die Audiodaten nicht rechtzeitig verarbeiten.</string>
+    <string name="meeting_ended">Diese Besprechung ist beendet.</string>
     <string name="phone_remote_control">Der verbundene Computer kann dieses Telefon steuern. Tippe auf Stopp, um den Zugriff zu beenden.</string>
     <string name="app_name">Nexa Mobile</string>
     <string name="main_activity_title">Nexa Mobile</string>

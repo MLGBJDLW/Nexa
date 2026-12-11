@@ -1,4 +1,15 @@
 <resources>
+    <string name="meeting_channel">Микрофон встречи</string>
+    <string name="meeting_recording">Идёт запись встречи</string>
+    <string name="meeting_muted">Микрофон отключён</string>
+    <string name="meeting_mute">Выключить микрофон</string>
+    <string name="meeting_resume">Продолжить</string>
+    <string name="meeting_busy">Микрофон занят. Сначала остановите другую запись.</string>
+    <string name="meeting_permission">Разрешите доступ к микрофону для записи встречи.</string>
+    <string name="meeting_interrupted">Микрофон отключился. Проверьте аудиовход и начните запись снова в Nexa.</string>
+    <string name="meeting_notifications">Запись остановлена при выходе из Nexa. Включите уведомления о встречах для фоновой записи.</string>
+    <string name="meeting_slow">Запись остановлена. Телефон не успел обработать звук.</string>
+    <string name="meeting_ended">Встреча завершена.</string>
     <string name="phone_remote_control">Подключённый компьютер может управлять телефоном. Нажмите «Стоп», чтобы завершить доступ.</string>
     <string name="app_name">Nexa Mobile</string>
     <string name="main_activity_title">Nexa Mobile</string>

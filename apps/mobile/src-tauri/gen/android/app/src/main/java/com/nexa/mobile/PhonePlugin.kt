@@ -20,7 +20,10 @@ import app.tauri.plugin.Plugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 
-@TauriPlugin(permissions = [Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "microphone")])
+@TauriPlugin(permissions = [
+    Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "microphone"),
+    Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = "notifications"),
+])
 class PhonePlugin(private val activity: Activity): Plugin(activity) {
     companion object { var instance: PhonePlugin? = null }
     override fun load(webView: android.webkit.WebView) { instance = this }
@@ -45,14 +48,23 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     private var preparedListenId: String? = null
     private var captureOwnerId: String? = null
     private var permissionListen: Invoke? = null
+    private var meetingStart: Invoke? = null
+    private var meetingGranted = false
+    private val meetingBusy get() = meetingStart != null || MeetingCaptureService.busy
     override fun onResume(activity: androidx.appcompat.app.AppCompatActivity) {
         foreground = true
+        MeetingCaptureService.visibility(true)
+        if (meetingGranted) meetingStart?.let { openMeeting(it) }
         // Discard the single, unscoped reply posted by older app versions.
         activity.getSystemService(NotificationManager::class.java).cancel(TaskService.REPLY_NOTIFICATION)
         pendingListen?.let { pendingListen = null; speech.listen(it) }
     }
     override fun onPause(activity: androidx.appcompat.app.AppCompatActivity) { foreground = false; speech.stop(); if (foregroundOnly) { TaskService.stopRequested.set(true); taskStopped() } }
-    override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) { cancelPendingSpeech("speech_interrupted"); speech.destroy(); imports.shutdown(); if (instance === this) instance = null }
+    override fun onStop(activity: androidx.appcompat.app.AppCompatActivity) {
+        MeetingCaptureService.visibility(false)
+        cancelMeetingStart()
+    }
+    override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) { cancelMeetingStart(); cancelPendingSpeech("speech_interrupted"); speech.destroy(); imports.shutdown(); if (instance === this) instance = null }
     private fun cancelPendingSpeech(reason: String) {
         pendingListen?.reject(reason); pendingListen = null
         permissionListen?.reject(reason); permissionListen = null
@@ -62,14 +74,14 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
         when (invoke.getArgs().getString("action")) {
             "prepare" -> when {
                 requestId == null -> invoke.reject("speech_failed")
-                speech.inputBusy || pendingListen != null || permissionListen != null -> invoke.reject("speech_busy")
+                meetingBusy || speech.inputBusy || pendingListen != null || permissionListen != null -> invoke.reject("speech_busy")
                 else -> { preparedListenId = requestId; invoke.resolve(JSObject()) }
             }
             // A release/cancel can arrive while Rust is resolving a cloud key.
             // Revoking the prepared ID prevents that delayed listen from opening the mic.
             "listen" -> when {
                 requestId != null && preparedListenId != requestId -> invoke.reject("speech_cancelled")
-                speech.inputBusy || pendingListen != null || permissionListen != null -> invoke.reject("speech_busy")
+                meetingBusy || speech.inputBusy || pendingListen != null || permissionListen != null -> invoke.reject("speech_busy")
                 else -> {
                     preparedListenId = null; captureOwnerId = requestId
                     if (ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -105,6 +117,61 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
             else { pendingListen?.reject("speech_cancelled"); pendingListen = invoke }
         }
         else invoke.reject("speech_permission")
+    }
+
+    private fun cancelMeetingStart() {
+        meetingStart?.reject(activity.getString(R.string.meeting_ended))
+        meetingStart = null
+        meetingGranted = false
+    }
+
+    @Command fun meetingCapture(invoke: Invoke) = activity.runOnUiThread {
+        val args = invoke.getArgs()
+        val action = args.getString("action")
+        if (action != "start") {
+            if (action == "stop" && meetingStart?.getArgs()?.getString("id") == args.getString("id")) {
+                cancelMeetingStart()
+                invoke.resolve(JSObject().apply { put("id", args.getString("id")); put("stopped", true) })
+            } else MeetingCaptureService.command(activity, invoke)
+            return@runOnUiThread
+        }
+        if (meetingBusy || speech.inputBusy || pendingListen != null || permissionListen != null) {
+            invoke.reject(activity.getString(R.string.meeting_busy))
+            return@runOnUiThread
+        }
+        if (!foreground || activity.isFinishing || activity.isDestroyed) {
+            invoke.reject(activity.getString(R.string.meeting_interrupted))
+            return@runOnUiThread
+        }
+        meetingStart = invoke
+        val permissions = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            permissions.add("microphone")
+        val settings = activity.getPreferences(Activity.MODE_PRIVATE)
+        if (Build.VERSION.SDK_INT >= 33 && !settings.getBoolean("notificationsRequested", false) &&
+            ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            settings.edit().putBoolean("notificationsRequested", true).apply()
+            permissions.add("notifications")
+        }
+        if (permissions.isEmpty()) openMeeting(invoke)
+        else try { requestPermissionForAliases(permissions.toTypedArray(), invoke, "meetingPermissions") }
+        catch (_: Exception) { cancelMeetingStart() }
+    }
+
+    @PermissionCallback private fun meetingPermissions(invoke: Invoke) {
+        if (meetingStart !== invoke) return
+        if (ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            meetingStart = null
+            invoke.reject(activity.getString(R.string.meeting_permission))
+        } else if (foreground) openMeeting(invoke)
+        else meetingGranted = true // The permission callback can precede onResume.
+    }
+
+    private fun openMeeting(invoke: Invoke) {
+        meetingStart = null
+        meetingGranted = false
+        try { MeetingCaptureService.start(activity, invoke) }
+        catch (_: Exception) { invoke.reject(activity.getString(R.string.meeting_interrupted)) }
     }
     private fun guarded(invoke: Invoke, action: () -> JSObject) { try { invoke.resolve(action()) } catch (error: Exception) { invoke.reject(error.message ?: "Native service unavailable.") } }
     @Command fun secureRead(invoke: Invoke) = guarded(invoke) { JSObject().apply { put("value",secrets.read(invoke.getArgs().getString("key"))) } }
