@@ -2,6 +2,13 @@
 
 ## [0.6.12](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.11...nexa-mobile-v0.6.12) (2026-12-11)
 
+### Highlights
+
+- Choose minutes, live translation, action items or open questions in the phone meeting workspace. Switch between the transcript and results, mute from the pinned controls and confirm before closing an active capture.
+- Record on the phone without a model connection, or opt in to an encrypted local copy during online meetings. Preview speakers while muted and listen back to recorded intervals that missed live captions.
+- Correct speaker names and transcript lines, mark highlights and generate a report after capture. Standalone online meetings use native Live models. Pair with an updated desktop for incremental transcription and experimental speaker labels.
+- Add a title, timestamps, key points and tasks to quick meeting notes. Review the prepared chat draft before sending it.
+- Long reports on paired phones can now finish across multiple batches. Disconnecting the phone cancels the pending request.
 
 ### Features
 
