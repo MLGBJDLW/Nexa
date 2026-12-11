@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.15](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.14...nexa-monorepo-v0.22.15) (2026-12-11)
+
+
+### Features
+
+* **mobile:** run standalone meetings through screen lock and network interruptions ([#664](https://github.com/MLGBJDLW/Nexa/issues/664)) ([9228406](https://github.com/MLGBJDLW/Nexa/commit/922840669344455fb55f3dd2f0372bcd37f537b7))
+
 ## [0.22.14](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.13...nexa-monorepo-v0.22.14) (2026-12-11)
 
 ### Highlights
