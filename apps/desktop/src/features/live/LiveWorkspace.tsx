@@ -344,10 +344,10 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
         <Radio size={16} className={live.muted ? 'text-text-tertiary' : 'text-accent'}/>
         {stamp(Math.max(live.snapshot?.metrics.audioMs ?? 0, live.audioState.seconds * 1000))}
       </span>
-      <button type="button" aria-label={t(live.muted ? 'live.unmuteMic' : 'live.muteMic')} className={button + ' min-h-11'} disabled={phone ? live.busy : live.busy && !live.audioState.enabled} onClick={() => live.setMicrophoneMuted(!live.muted)}>
+      <button type="button" aria-label={t(live.muted ? 'live.unmuteMic' : 'live.muteMic')} className={button + ' min-h-11'} disabled={live.starting || live.closing || live.capture?.stopping || (live.busy && !live.audioState.enabled)} onClick={() => live.setMicrophoneMuted(!live.muted)}>
         {live.muted ? <Mic size={16}/> : <MicOff size={16}/>}<span className="hidden sm:inline">{t(live.muted ? 'live.unmuteMic' : 'live.muteMic')}</span>
       </button>
-      <button type="button" className={button + ' border-danger/40 text-danger'} disabled={!!phone && live.busy} onClick={() => void stop()}><CircleStop size={16}/>{t('live.stop')}</button>
+      <button type="button" className={button + ' border-danger/40 text-danger'} disabled={live.closing || live.capture?.stopping} onClick={() => void stop()}><CircleStop size={16}/>{t('live.stop')}</button>
     </div>}
     {phone && skill && (!live.snapshot || live.active) && <aside data-testid="phone-capture" className="space-y-1.5 rounded-xl border border-border bg-surface-1 px-3 py-2.5 text-xs leading-relaxed text-text-secondary">
       <div className="flex items-start gap-2"><Radio size={16} className="mt-0.5 shrink-0 text-accent"/>

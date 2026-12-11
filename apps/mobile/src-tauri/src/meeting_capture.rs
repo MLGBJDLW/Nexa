@@ -17,11 +17,13 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager, State};
-use tokio::sync::{mpsc, watch, Mutex, OnceCell};
+use tokio::sync::{mpsc, oneshot, watch, Mutex, OnceCell};
 
 #[derive(Default)]
 pub(crate) struct Captures {
     current: Mutex<Option<watch::Receiver<Progress>>>,
+    // Independent of the current-session lock held during permission prompts.
+    opening: Mutex<Option<(String, oneshot::Sender<bool>)>>,
     audio_key: OnceCell<[u8; 32]>,
     pub(crate) recovery: Mutex<()>,
 }
@@ -164,7 +166,12 @@ struct Capture {
 }
 
 impl Capture {
-    async fn setup(&mut self, captures: &Captures, started: String) -> Result<(), String> {
+    async fn setup(
+        &mut self,
+        captures: &Captures,
+        started: String,
+        activation: &mut oneshot::Receiver<bool>,
+    ) -> Result<(), String> {
         let p = &self.progress;
         if p.keep_audio {
             let path = audio_path(&self.app)?;
@@ -176,8 +183,14 @@ impl Capture {
                     .await?;
             self.journal = Some(Journal::new(writer));
         }
+        if activation.try_recv().is_ok() {
+            return Err("Meeting start cancelled".into());
+        }
         if self.incremental {
             self.asr.start(&self.app, &self.manager, &p.id).await?;
+        }
+        if activation.try_recv().is_ok() {
+            return Err("Meeting start cancelled".into());
         }
         let status = device(
             &self.app,
@@ -308,8 +321,18 @@ impl Capture {
         Ok(())
     }
 
-    async fn run(mut self, tx: watch::Sender<Progress>) {
-        let result = self.pump(&tx).await;
+    async fn run(mut self, tx: watch::Sender<Progress>, activation: oneshot::Receiver<bool>) {
+        // Until the initiating page accepts the handoff, no microphone packet
+        // can enter storage or reach a provider. Abandon a lost start reply
+        // before the bounded native microphone queue fills.
+        let result = match tokio::time::timeout(Duration::from_secs(5), activation).await {
+            Ok(Ok(true)) => self.pump(&tx).await,
+            Ok(Ok(false)) => {
+                let _ = device(&self.app, &self.progress.id, "stop", json!({})).await;
+                Ok(())
+            }
+            _ => Err("Meeting startup was interrupted.".into()),
+        };
         let p = &mut self.progress;
         p.stopping = true;
         tx.send_replace(p.clone());
@@ -396,11 +419,17 @@ async fn start(
     if current.as_ref().is_some_and(|rx| !rx.borrow().finished) {
         return Err("A phone meeting is already running.".into());
     }
+    let request_id = input["requestId"]
+        .as_str()
+        .ok_or("Missing meeting request")?;
+    let (decision, mut activation) = oneshot::channel();
+    *captures.opening.lock().await = Some((request_id.to_owned(), decision));
     let local = input["localOnly"] == true;
     // Do not open a billable stream or start its lease while the user is
     // deciding whether to grant the microphone permission.
-    if !local {
-        device(app, &uuid::Uuid::new_v4().to_string(), "prepare", json!({})).await?;
+    device(app, request_id, "prepare", json!({})).await?;
+    if activation.try_recv().is_ok() {
+        return Err("Meeting start cancelled".into());
     }
     let tick = Instant::now();
     let snapshot = if local {
@@ -443,7 +472,7 @@ async fn start(
         journal: None,
         clock_offset: 0,
     };
-    if let Err(e) = capture.setup(captures, started).await {
+    if let Err(e) = capture.setup(captures, started, &mut activation).await {
         let id = &capture.progress.id;
         if capture.incremental {
             asr.cancel(id).await;
@@ -462,7 +491,7 @@ async fn start(
     let value = json!({"capture":capture.progress,"snapshot":snapshot});
     let (tx, rx) = watch::channel(capture.progress.clone());
     *current = Some(rx);
-    tokio::spawn(capture.run(tx));
+    tokio::spawn(capture.run(tx, activation));
     Ok(value)
 }
 
@@ -477,6 +506,25 @@ pub(crate) async fn mobile_meeting(
 ) -> Result<Value, String> {
     if action == "start" {
         return start(&app, &captures, &manager, &asr, input).await;
+    }
+    if action == "activate" {
+        let request_id = input["requestId"]
+            .as_str()
+            .ok_or("Missing meeting request")?;
+        let accept = input["accept"] == true;
+        let gate = captures
+            .opening
+            .lock()
+            .await
+            .take_if(|(id, _)| id == request_id);
+        if let Some((_, sender)) = gate {
+            let _ = sender.send(accept);
+            if !accept {
+                // A permission request can still be waiting for onResume.
+                let _ = device(&app, request_id, "stop", json!({})).await;
+            }
+        }
+        return Ok(Value::Null);
     }
     if action == "indicator" {
         let current = captures.current.lock().await;

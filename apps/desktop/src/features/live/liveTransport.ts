@@ -65,7 +65,8 @@ export interface PhoneMeetingState { capture: PhoneCapture; snapshot: LiveSnapsh
 export interface PhoneMeetings {
   speech(): Promise<boolean>;
   recordings: import('./meetingAudio').NativeRecordings;
-  start(request: StartLiveRequest | null, keepAudio: boolean): Promise<PhoneMeetingState>;
+  start(request: StartLiveRequest | null, keepAudio: boolean, requestId: string): Promise<PhoneMeetingState>;
+  activate(requestId: string, accept: boolean): Promise<void>;
   status(sessionId?: string, sequence?: number, revision?: number): Promise<PhoneMeetingState | null>;
   acknowledge(sessionId: string): Promise<void>;
   mute(sessionId: string, muted: boolean): Promise<void>;

@@ -19,7 +19,7 @@ export function useMeetingWorkspace(transport: LiveTransport) {
   visible.current = live.snapshot;
   const version = useRef(0);
   const pending = useRef(false);
-  const cancelStart = useRef(false);
+  const opening = useRef<string | undefined>(undefined);
   const mounted = useRef(false);
   const apply = useCallback(async (state: PhoneMeetingState, request: number) => {
     if (!mounted.current || request !== version.current) return;
@@ -99,6 +99,10 @@ export function useMeetingWorkspace(transport: LiveTransport) {
     document.addEventListener('visibilitychange', poll);
     return () => {
       disposed = true; mounted.current = false; version.current++;
+      if (opening.current) {
+        void phone.activate(opening.current, false).catch(() => {});
+        opening.current = undefined;
+      }
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', poll);
     };
@@ -108,11 +112,13 @@ export function useMeetingWorkspace(transport: LiveTransport) {
     if (!phone || current.current || pending.current || checking) return;
     const token = ++version.current;
     pending.current = true;
-    cancelStart.current = false;
+    const requestId = opening.current = crypto.randomUUID();
     setStarting(true); setError(''); setSnapshot(null);
     try {
-      const opened = await phone.start(request, keep);
-      if (cancelStart.current) {
+      const opened = await phone.start(request, keep, requestId);
+      const accept = opening.current === requestId && mounted.current && token === version.current;
+      await phone.activate(requestId, accept);
+      if (!accept || opening.current !== requestId) {
         const stopped = await phone.stop(opened.capture.id);
         if (stopped) await apply(stopped, token);
       } else {
@@ -120,8 +126,9 @@ export function useMeetingWorkspace(transport: LiveTransport) {
       }
     }
     catch (e) {
-      if (mounted.current && token === version.current) setError(String(e));
+      if (opening.current === requestId && mounted.current && token === version.current) setError(String(e));
     } finally {
+      opening.current = undefined;
       pending.current = false;
       if (mounted.current) setStarting(false);
     }
@@ -130,7 +137,9 @@ export function useMeetingWorkspace(transport: LiveTransport) {
   async function stop() {
     const id = current.current;
     if (phone && !id && pending.current) {
-      cancelStart.current = true;
+      const requestId = opening.current;
+      opening.current = undefined;
+      if (requestId) await phone.activate(requestId, false).catch(() => {});
       return;
     }
     if (!phone || !id) return live.stop();
@@ -160,7 +169,7 @@ export function useMeetingWorkspace(transport: LiveTransport) {
   };
 
   return {
-    ...live, capture, speech, checking,
+    ...live, capture, speech, checking, starting, closing,
     active: live.active || !!capture || starting,
     busy: live.busy || starting || closing || !!capture?.stopping,
     muted: capture?.muted ?? live.muted,
