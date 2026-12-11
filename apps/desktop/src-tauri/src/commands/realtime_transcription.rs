@@ -61,6 +61,7 @@ enum RealtimeDialect {
     Gemini,
     Mistral,
     Deepgram,
+    Tencent,
     DashScope,
     DashScopeTask,
 }
@@ -75,6 +76,7 @@ impl RealtimeDialect {
                 Ok(Self::OpenAi)
             }
             "deepgram_realtime_asr" => Ok(Self::Deepgram),
+            "tencent_realtime_asr" => Ok(Self::Tencent),
             "mistral_realtime_asr" => Ok(Self::Mistral),
             "gemini_realtime_asr" => Ok(Self::Gemini),
             "dashscope_realtime_asr"
@@ -106,6 +108,7 @@ impl RealtimeDialect {
             Self::Gemini
             | Self::Mistral
             | Self::Deepgram
+            | Self::Tencent
             | Self::DashScope
             | Self::DashScopeTask => 16_000,
         }
@@ -225,7 +228,7 @@ fn build_session_update(
     task_id: &str,
 ) -> Value {
     match dialect {
-        RealtimeDialect::Deepgram => Value::Null,
+        RealtimeDialect::Deepgram | RealtimeDialect::Tencent => Value::Null,
         RealtimeDialect::Mistral => {
             let mut session = serde_json::json!({
                 "audio_format": {"encoding": "pcm_s16le", "sample_rate": 16000},
@@ -521,6 +524,9 @@ fn emit_realtime_event(
 }
 
 fn finish_messages(dialect: RealtimeDialect, task_id: &str) -> Vec<Value> {
+    if dialect == RealtimeDialect::Tencent {
+        return vec![serde_json::json!({"type":"end"})];
+    }
     if dialect == RealtimeDialect::Deepgram {
         return vec![serde_json::json!({"type":"CloseStream"})];
     }
@@ -554,7 +560,7 @@ fn audio_message(dialect: RealtimeDialect, audio_data: &[u8]) -> Message {
         )
     } else if matches!(
         dialect,
-        RealtimeDialect::DashScopeTask | RealtimeDialect::Deepgram
+        RealtimeDialect::DashScopeTask | RealtimeDialect::Deepgram | RealtimeDialect::Tencent
     ) {
         Message::Binary(audio_data.to_vec().into())
     } else {
@@ -942,7 +948,6 @@ mod tests {
                 let (stream, _) = listener.accept().await.unwrap();
                 let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
                 let mut received = Vec::new();
-                let mut first_packet = None;
                 let mut first_done = false;
                 while let Some(Ok(Message::Text(text))) = socket.next().await {
                     let event: Value = serde_json::from_str(&text).unwrap();
@@ -963,7 +968,6 @@ mod tests {
                                 .decode(event["audio"].as_str().unwrap())
                                 .unwrap();
                             assert_eq!(bytes.len(), 4_800);
-                            first_packet.get_or_insert_with(std::time::Instant::now);
                             if connection == 0 && first_done {
                                 assert_eq!(bytes, expected_second[..4_800]);
                                 socket.close(None).await.unwrap();
@@ -984,10 +988,6 @@ mod tests {
                                     "only unconfirmed audio must replay"
                                 );
                                 assert!(received == expected_second);
-                                eprintln!(
-                                    "Replayed 1.6 s of unconfirmed PCM in {:?}",
-                                    first_packet.unwrap().elapsed()
-                                );
                                 ("second", "Second utterance.")
                             };
                             for value in [
