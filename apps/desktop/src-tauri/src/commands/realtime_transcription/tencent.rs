@@ -285,14 +285,15 @@ mod tests {
         let request = |cfg: &SpeechToTextConfig| signed_url(cfg, 1700000000, 8, voice);
         // Independently computed with Node crypto.createHmac, covering + / and =.
         let url = request(&config).unwrap();
-        assert_eq!(url, "wss://asr.cloud.tencent.com/asr/v2/123?engine_model_type=16k_zh_en_speaker_2.0\
+        let expected = "wss://asr.cloud.tencent.com/asr/v2/123?engine_model_type=16k_zh_en_speaker_2.0\
             &expired=1700000300&needvad=1&nonce=8&result_mod=1&secretid=IdABC&sentence_strategy=0\
             &speaker_diarization=1&timestamp=1700000000&voice_format=1&voice_id=123e4567-e89b-42d3-a456-426614174000\
-            &signature=4NHT76h8h9DmDniLhZX%2BW2q%2FWR8%3D");
+            &signature=4NHT76h8h9DmDniLhZX%2BW2q%2FWR8%3D";
+        assert!(url == expected, "Tencent V2 test vector mismatch");
         let rejected = json!({"code":4002, "message":url, "speaker_context_id":"private"});
-        assert_eq!(
-            check_code(&rejected).unwrap_err(),
-            "Tencent ASR authentication failed"
+        assert!(
+            check_code(&rejected).unwrap_err() == "Tencent ASR authentication failed",
+            "Tencent V2 diagnostics must not echo the provider response"
         );
         assert!(!should_reconnect(&rejected));
         assert!(should_reconnect(&json!({"code":4008})));
