@@ -180,6 +180,9 @@ pub enum LiveRoute {
 
 pub struct LiveOptions {
     pub meeting: Option<MeetingSettings>,
+    /// Dedicated translation only. The caller saves audio locally while
+    /// Connecting and deliberately skips upload across a transport gap.
+    pub reconnect_translation: bool,
     pub archive_db: Option<crate::db_executor::DatabaseExecutor>,
     pub history: DuplexHistory,
     pub voice: Option<String>,
@@ -195,6 +198,7 @@ impl Default for LiveOptions {
     fn default() -> Self {
         Self {
             meeting: None,
+            reconnect_translation: false,
             archive_db: None,
             voice: None,
             history: DuplexHistory::default(),
@@ -239,6 +243,7 @@ struct Session {
     archive: Option<archive::Journal>,
     owner: String,
     audio_only: bool,
+    reconnect_translation: bool,
     snapshot: Mutex<LiveSnapshot>,
     events: broadcast::Sender<LiveEvent>,
     input: mpsc::Sender<Input>,
@@ -546,6 +551,7 @@ impl LiveSessionManager {
             archive: archive_db.as_ref().map(|_| archive::Journal::default()),
             owner: owner.into(),
             audio_only,
+            reconnect_translation: translation && options.reconnect_translation,
             snapshot: Mutex::new(snapshot.clone()),
             events,
             input,
@@ -729,7 +735,7 @@ impl LiveSessionManager {
     pub fn audio(&self, owner: &str, id: &str, pcm: Vec<u8>) -> Result<(), String> {
         validate_pcm(&pcm)?;
         let session = self.session(owner, id)?;
-        let state = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         if state.phase.is_terminal() || state.phase == LivePhase::Stopping {
             return Err("Live session has ended".into());
         }
@@ -742,14 +748,17 @@ impl LiveSessionManager {
         {
             return Ok(());
         }
-        drop(state);
+        // Keep the state check and nonblocking enqueue atomic with the
+        // translation worker's transition to Connecting and queue discard.
+        if session.reconnect_translation && state.phase == LivePhase::Connecting {
+            return Err("Translation is reconnecting".into());
+        }
         let length = pcm.len();
         session
             .input
             .try_send(Input::Audio(pcm))
             .map_err(|_| "Live audio is backpressured or closed; pause capture and reconnect")?;
-        let mut snapshot = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-        snapshot.metrics.audio_ms += length as u64 * 1000 / (u64::from(snapshot.sample_rate) * 2);
+        state.metrics.audio_ms += length as u64 * 1000 / (u64::from(state.sample_rate) * 2);
         session.touch();
         Ok(())
     }
