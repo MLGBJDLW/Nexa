@@ -456,9 +456,9 @@ export class RemoteClient {
       }
       const requestSocket = this.socket;
       const agentDiscovery = method === 'models.list' && (params as {externalAgent?: boolean})?.externalAgent === true;
-      // The host bounds each model call. Long meetings can require several
-      // calls, so stop waiting only when this authenticated socket retires.
-      const lifetime = agentDiscovery || method === 'live.summarize' ? new AbortController() : null;
+      // A final speech drain or report may require several bounded host steps.
+      // Abort promptly if this authenticated connection closes.
+      const lifetime = agentDiscovery || method === 'live.summarize' || method === 'live.stop' ? new AbortController() : null;
       const disconnected = () => lifetime?.abort();
       if (lifetime) requestSocket.addEventListener('close', disconnected, { once: true });
       try {

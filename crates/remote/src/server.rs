@@ -782,9 +782,10 @@ async fn rpc(
             external_agent: true,
             ..
         } | crate::RemoteCommand::LiveSummarize { .. }
+            | crate::RemoteCommand::LiveStop { .. }
     );
     let request = server.host.execute(&device.id, input.command);
-    // Discovery bounds each RPC. Long meeting reports bound each model call separately.
+    // The host bounds each discovery step, report batch and speech drain by progress.
     let result = tokio::select! {
         biased;
         _ = server.shutdown.cancelled() => Err("Remote access has stopped".into()),
