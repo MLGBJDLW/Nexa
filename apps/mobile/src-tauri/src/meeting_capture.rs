@@ -478,13 +478,18 @@ pub(crate) async fn mobile_meeting(
     if action == "start" {
         return start(&app, &captures, &manager, &asr, input).await;
     }
-    if action == "active" {
-        return Ok(json!(captures
-            .current
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|rx| !rx.borrow().finished)));
+    if action == "indicator" {
+        let current = captures.current.lock().await;
+        return Ok(json!(current.as_ref().map(|rx| {
+            let p = rx.borrow();
+            if !p.finished {
+                "active"
+            } else if p.error.is_some() {
+                "error"
+            } else {
+                "stopped"
+            }
+        })));
     }
     if action == "speech" {
         return Ok(json!(meeting_asr::configured(&app).await?));
@@ -513,12 +518,24 @@ pub(crate) async fn mobile_meeting(
     if action == "recover" {
         return crate::meeting_recovery::recover(&app, &captures, id, input).await;
     }
+    if action == "acknowledge" {
+        // Keep a background stop or failure visible until the workspace
+        // displays it. A delayed acknowledgment cannot dismiss a new meeting.
+        let mut current = captures.current.lock().await;
+        if current.as_ref().is_some_and(|rx| {
+            let p = rx.borrow();
+            p.finished && p.id == id
+        }) {
+            *current = None;
+        }
+        return Ok(Value::Null);
+    }
     if matches!(action.as_str(), "status" | "mute" | "stop") {
         let Some(mut rx) = captures.current.lock().await.clone() else {
             return Ok(Value::Null);
         };
         let p = rx.borrow().clone();
-        if (!id.is_empty() && id != p.id) || (id.is_empty() && (action != "status" || p.finished)) {
+        if (!id.is_empty() && id != p.id) || (id.is_empty() && action != "status") {
             return Ok(Value::Null);
         }
         if action == "status" {

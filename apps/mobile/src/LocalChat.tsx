@@ -24,7 +24,8 @@ export function LocalChat({ openMeeting, onMeetingOpened, settings, presentation
   const client = useMemo(() => new LocalClient(), [identity, label]);
   const transport = useMemo(() => localLiveTransport(client), [client]);
   const [panel, setPanel] = useState<'live' | null>(null);
-  const [capturing, setCapturing] = useState(false);
+  type Indicator = 'active' | 'stopped' | 'error' | null;
+  const [indicator, setIndicator] = useState<Indicator>(null);
   useEffect(() => {
     if (openMeeting) { setPanel('live'); onMeetingOpened?.(); }
   }, [openMeeting, onMeetingOpened]);
@@ -37,11 +38,11 @@ export function LocalChat({ openMeeting, onMeetingOpened, settings, presentation
       clearTimeout(timer);
       if (reading || document.hidden || done) return;
       reading = true;
-      const active = await invoke<boolean>('mobile_meeting', {action:'active', input:{}}).catch(() => false);
+      const state = await invoke<Indicator>('mobile_meeting', {action:'indicator', input:{}}).catch(() => undefined);
       reading = false;
       if (done) return;
-      setCapturing(active);
-      if (active && !document.hidden) timer = setTimeout(refresh, 3000);
+      if (state !== undefined) setIndicator(state);
+      if ((state === 'active' || state === undefined) && !document.hidden) timer = setTimeout(refresh, 3000);
     };
     void refresh();
     document.addEventListener('visibilitychange', refresh);
@@ -52,9 +53,10 @@ export function LocalChat({ openMeeting, onMeetingOpened, settings, presentation
     onObserve={() => setPanel('live')} onConfigureDuplex={presentation.onConfigureDuplex ?? presentation.onConfigure} mobile={{ ...presentation, onReplyRead: markReplyRead }} initialDraft={overlayDraft || example} onDraftConsumed={() => { setExample(''); onOverlayDraftConsumed?.(); }} emptyState={
     <div className="mobile-empty"><div className="mobile-brand"><Logo size={44}/></div><h2>{t('remote.mobilePhoneTitle')}</h2>{settings ? <button className="mobile-example" onClick={() => setExample(t('remote.mobileExample'))}>{t('remote.mobileExample')}<ArrowUpRight size={16}/></button> : <button className="mobile-example" onClick={presentation.onConfigure}>{t('remote.mobileConfigure')}<ArrowUpRight size={16}/></button>}</div>
   }/>
-  {capturing && !panel && <button type="button" className="fixed left-1/2 z-20 flex min-h-11 max-w-[85vw] -translate-x-1/2 items-center gap-2 rounded-full bg-accent px-4 text-sm font-medium text-white shadow-lg"
+  {indicator && !panel && <button type="button" className={'fixed left-1/2 z-20 flex min-h-11 max-w-[85vw] -translate-x-1/2 items-center gap-2 rounded-full px-4 text-sm font-medium text-white shadow-lg ' + (indicator === 'error' ? 'bg-danger' : 'bg-accent')}
     style={{top:'calc(var(--safe-top, 0px) + 52px)'}} onClick={() => setPanel('live')}>
-    <Radio aria-hidden size={16}/>{t('live.meetingBackground')}</button>}
+    <Radio aria-hidden size={16}/><span role="status">{indicator === 'active' ? t('live.meetingBackground') :
+      t('live.meeting') + ' · ' + t(indicator === 'error' ? 'common.error' : 'live.stopped')}</span></button>}
   <MobileLiveSheet open={panel === 'live'} transport={transport} onClose={() => setPanel(null)} onDraft={setExample}/>
   </UserMarkdownImage.Provider></RemotePreviewProvider>;
 }

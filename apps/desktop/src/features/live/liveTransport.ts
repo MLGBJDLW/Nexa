@@ -67,6 +67,7 @@ export interface PhoneMeetings {
   recordings: import('./meetingAudio').NativeRecordings;
   start(request: StartLiveRequest | null, keepAudio: boolean): Promise<PhoneMeetingState>;
   status(sessionId?: string, sequence?: number, revision?: number): Promise<PhoneMeetingState | null>;
+  acknowledge(sessionId: string): Promise<void>;
   mute(sessionId: string, muted: boolean): Promise<void>;
   stop(sessionId: string): Promise<PhoneMeetingState | null>;
 }

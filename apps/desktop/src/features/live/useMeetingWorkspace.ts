@@ -26,7 +26,7 @@ export function useMeetingWorkspace(transport: LiveTransport) {
     const {capture: next, snapshot} = state;
     if (next.finished) {
       // Only a terminal read crosses the full journal barrier.
-      if (current.current !== next.id) return;
+      if (current.current && current.current !== next.id) return;
       if (!next.localOnly) {
         try {
           const record = await transport.load(next.id);
@@ -42,6 +42,7 @@ export function useMeetingWorkspace(transport: LiveTransport) {
       setCapture(undefined);
       setClosing(false);
       if (next.error) setError(next.error);
+      void phone?.acknowledge(next.id).catch(() => {});
       meetingAudioChanged.dispatchEvent(new Event('change'));
       return;
     }
@@ -56,7 +57,7 @@ export function useMeetingWorkspace(transport: LiveTransport) {
       }
       return snapshot;
     });
-  }, [setError, setSnapshot, transport]);
+  }, [phone, setError, setSnapshot, transport]);
 
   const sync = useCallback(async () => {
     if (!phone || pending.current || document.hidden) return;
@@ -112,8 +113,8 @@ export function useMeetingWorkspace(transport: LiveTransport) {
     try {
       const opened = await phone.start(request, keep);
       if (cancelStart.current) {
-        await phone.stop(opened.capture.id);
-        meetingAudioChanged.dispatchEvent(new Event('change'));
+        const stopped = await phone.stop(opened.capture.id);
+        if (stopped) await apply(stopped, token);
       } else {
         await apply(opened, token);
       }

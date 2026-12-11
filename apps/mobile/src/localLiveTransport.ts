@@ -26,6 +26,7 @@ export function localLiveTransport(client: LocalClient): LiveTransport {
       speech: () => meeting('speech'),
       start: (request, keepAudio) => meeting('start', {request, localOnly: !request, keepAudio}),
       status: (sessionId, sequence, revision) => meeting('status', {sessionId, sequence, revision}),
+      acknowledge: sessionId => meeting('acknowledge', {sessionId}),
       mute: (sessionId, muted) => meeting('mute', {sessionId, muted}),
       stop: sessionId => meeting('stop', {sessionId}),
       recordings: {
