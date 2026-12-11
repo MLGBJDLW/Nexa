@@ -146,7 +146,8 @@
     "transcription": {"audioInput": "completeFile", "transcriptDelivery": "finalOnly", "interimSemantics": "none", "finalization": "endOfFile", "transport": "httpJson", "sampleRateHz": 16000, "engineStreamingCapable": true},
     "models": [
       {"id": "qwen-audio-3.1-asr-flash", "name": "Qwen Audio 3.1 ASR Flash", "source": "official", "productReadiness": "known", "recommended": true, "lastVerifiedAt": "2026-09-29"},
-      {"id": "qwen-audio-3.0-asr-flash", "name": "Qwen Audio 3.0 ASR Flash", "source": "official", "productReadiness": "known", "recommended": false, "lastVerifiedAt": "2026-09-29"}
+      {"id": "qwen-audio-3.0-asr-flash", "name": "Qwen Audio 3.0 ASR Flash", "source": "official", "productReadiness": "known", "recommended": false, "lastVerifiedAt": "2026-09-29"},
+      {"id": "qwen-audio-3.1-understanding", "name": "Qwen Audio 3.1 Understanding (Transcription)", "source": "official", "productReadiness": "known", "recommended": false, "lastVerifiedAt": "2026-12-11", "documentationRef": "https://help.aliyun.com/en/model-studio/qwen-audio-understanding-http-api"}
     ],
     "lastVerifiedAt": "2026-09-29",
     "documentationUrls": ["https://docs.modelstudio.console.alibabacloud.com/en/model-studio/asr-model"]
