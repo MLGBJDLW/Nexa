@@ -292,5 +292,14 @@
   "meetingInstructions": "Fasse Entscheidungen, Aufgaben sowie genannte Zuständigkeiten und Fristen zusammen.",
   "importDocuments": "Dokumente importieren",
   "addTimestamp": "Zeitmarke",
-  "takePhoto": "Foto aufnehmen"
+  "takePhoto": "Foto aufnehmen",
+  "meetingTitle": "Besprechungstitel",
+  "meetingKeyPoint": "Kernpunkt",
+  "meetingActionItem": "Aufgabe",
+  "meetingChars": "{count} Zeichen",
+  "meetingDictationTime": "Diktierzeit",
+  "meetingTextHint": "Notizen eintippen oder diktieren",
+  "meetingExtraPrompt": "Weitere Anweisungen",
+  "meetingDraftApply": "Chatentwurf erstellen",
+  "meetingDraftHint": "Übernehmen Sie die Aufgabe mit den Notizen oder nur die Notizen in den Chatentwurf. Prüfen Sie diesen vor dem Senden."
 }

@@ -292,5 +292,14 @@
   "meetingInstructions": "Résume les décisions, actions, responsables et échéances mentionnés.",
   "importDocuments": "Importer des documents",
   "addTimestamp": "Horodatage",
-  "takePhoto": "Prendre une photo"
+  "takePhoto": "Prendre une photo",
+  "meetingTitle": "Titre de la réunion",
+  "meetingKeyPoint": "Point clé",
+  "meetingActionItem": "Action",
+  "meetingChars": "{count} caractères",
+  "meetingDictationTime": "Durée de dictée",
+  "meetingTextHint": "Saisissez ou dictez vos notes",
+  "meetingExtraPrompt": "Instructions supplémentaires",
+  "meetingDraftApply": "Préparer un brouillon",
+  "meetingDraftHint": "Ajoutez la tâche et les notes ou seulement les notes au brouillon de discussion. Relisez-le avant l’envoi."
 }

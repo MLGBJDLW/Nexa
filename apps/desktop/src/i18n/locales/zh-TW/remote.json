@@ -292,5 +292,14 @@
   "meetingInstructions": "請整理會議決策、待辦事項，以及原文明確提到的負責人和期限。",
   "importDocuments": "匯入文件",
   "addTimestamp": "時間標記",
-  "takePhoto": "拍照"
+  "takePhoto": "拍照",
+  "meetingTitle": "會議標題",
+  "meetingKeyPoint": "重點",
+  "meetingActionItem": "待辦事項",
+  "meetingChars": "{count} 字",
+  "meetingDictationTime": "聽寫時間",
+  "meetingTextHint": "輸入記錄或使用語音輸入",
+  "meetingExtraPrompt": "補充要求",
+  "meetingDraftApply": "建立聊天草稿",
+  "meetingDraftHint": "可將任務和記錄一起放入聊天草稿，也可只帶入原文。確認後再傳送。"
 }

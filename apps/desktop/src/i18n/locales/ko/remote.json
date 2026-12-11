@@ -292,5 +292,14 @@
   "meetingInstructions": "결정 사항과 할 일을 정리하고 언급된 담당자와 기한을 포함하세요.",
   "importDocuments": "문서 가져오기",
   "addTimestamp": "시간 표시",
-  "takePhoto": "사진 찍기"
+  "takePhoto": "사진 찍기",
+  "meetingTitle": "회의 제목",
+  "meetingKeyPoint": "핵심 내용",
+  "meetingActionItem": "실행 항목",
+  "meetingChars": "{count}자",
+  "meetingDictationTime": "음성 입력 시간",
+  "meetingTextHint": "메모를 작성하거나 음성으로 입력하세요",
+  "meetingExtraPrompt": "추가 지침",
+  "meetingDraftApply": "채팅 초안 작성",
+  "meetingDraftHint": "작업과 메모를 함께 또는 메모 원문만 채팅 초안에 넣고 검토한 뒤 전송하세요."
 }
