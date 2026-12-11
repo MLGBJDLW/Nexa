@@ -3,6 +3,8 @@ mod transcript;
 use transcript::RealtimeTranscript;
 #[cfg(test)]
 mod gemini_tests;
+mod meeting;
+pub use meeting::{MeetingStream, MeetingStreamStatus};
 mod session;
 use std::collections::HashMap;
 use std::io::SeekFrom;
@@ -785,10 +787,19 @@ pub async fn finish_live_transcription(
     state: &RealtimeTranscriptionState,
     id: &str,
 ) -> Result<(), String> {
+    drain_live_audio(&session_sender(state, id).await?, 0).await
+}
+
+async fn drain_live_audio(
+    sender: &mpsc::Sender<RealtimeCommand>,
+    remaining_ms: u64,
+) -> Result<(), String> {
     const IDLE: Duration = Duration::from_secs(8);
-    let sender = session_sender(state, id).await?;
     let (reply, mut result) = oneshot::channel();
-    let (updates, mut progress) = tokio::sync::watch::channel(DrainProgress::default());
+    let (updates, mut progress) = tokio::sync::watch::channel(DrainProgress {
+        remaining_ms,
+        ..Default::default()
+    });
     tokio::time::timeout(
         IDLE,
         sender.send(RealtimeCommand::Finish(reply, Some(updates))),

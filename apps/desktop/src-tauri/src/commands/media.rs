@@ -405,7 +405,7 @@ pub async fn transcribe_voice_audio_spool_cmd(
         | "dashscope_realtime_asr"
         | "dashscope_streaming_asr"
         | "gemini_realtime_asr" => {
-            super::realtime_transcription::transcribe_realtime_spool(&wav_path, &speech_config)
+            nexa_core::realtime_transcription::transcribe_realtime_spool(&wav_path, &speech_config)
                 .await
         }
         "sherpa_onnx" => tokio::task::spawn_blocking(move || {

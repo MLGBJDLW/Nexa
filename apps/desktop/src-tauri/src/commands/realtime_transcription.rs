@@ -4,7 +4,7 @@ use nexa_core::realtime_transcription as speech;
 pub use speech::RealtimeTranscriptionState;
 pub(super) use speech::{
     append_live_transcription_audio, finish_live_transcription, start_remote_transcription,
-    transcribe_realtime_spool, LiveTranscriptCallback,
+    LiveTranscriptCallback,
 };
 use std::sync::Arc;
 use tauri::{AppHandle, State};

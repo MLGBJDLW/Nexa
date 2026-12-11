@@ -2,6 +2,7 @@
 //! PCM is journaled on disk and replayed after reconnect; utterance commits
 //! advance the audio checkpoint, never stop the microphone.
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
 #[path = "deepgram.rs"]
 mod deepgram;
 #[path = "tencent.rs"]
@@ -186,9 +187,16 @@ impl LiveClock {
     }
 }
 
+enum JournalStorage {
+    File(tokio::fs::File),
+    // The phone's permanent recording is encrypted by its host. Keep only
+    // unacknowledged PCM in RAM, including while a socket is reconnecting.
+    Memory(std::collections::VecDeque<u8>, Arc<AtomicU64>),
+}
+
 struct AudioJournal {
     clock: LiveClock,
-    file: tokio::fs::File,
+    storage: JournalStorage,
     origin: u64,
     confirmed: u64,
     end: u64,
@@ -200,15 +208,21 @@ impl AudioJournal {
     fn new() -> Result<Self, String> {
         let file = tempfile::tempfile()
             .map_err(|error| format!("Unable to retain realtime audio: {error}"))?;
-        Ok(Self {
-            file: tokio::fs::File::from_std(file),
+        Ok(Self::empty(JournalStorage::File(
+            tokio::fs::File::from_std(file),
+        )))
+    }
+
+    fn empty(storage: JournalStorage) -> Self {
+        Self {
+            storage,
             origin: 0,
             confirmed: 0,
             end: 0,
             sent: 0,
             source_header_bytes: 0,
             clock: LiveClock::default(),
-        })
+        }
     }
     async fn accept(
         &mut self,
@@ -229,57 +243,74 @@ impl AudioJournal {
         if self.source_header_bytes != 0 {
             return Err("Cannot append to a finalized recording".into());
         }
-        self.file
-            .seek(SeekFrom::Start(self.end - self.origin))
-            .await
-            .map_err(|e| e.to_string())?;
-        self.file
-            .write_all(bytes)
-            .await
-            .map_err(|e| format!("Unable to retain realtime audio: {e}"))?;
+        match &mut self.storage {
+            JournalStorage::Memory(data, _) => data.extend(bytes),
+            JournalStorage::File(file) => {
+                file.seek(SeekFrom::Start(self.end - self.origin))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                file.write_all(bytes)
+                    .await
+                    .map_err(|e| format!("Unable to retain realtime audio: {e}"))?;
+            }
+        }
         self.end += bytes.len() as u64;
         Ok(())
     }
     async fn next(&mut self, maximum: usize) -> Result<Vec<u8>, String> {
         let length = (self.end - self.sent).min(maximum as u64) as usize;
-        let mut bytes = vec![0; length];
-        self.file
-            .seek(SeekFrom::Start(
-                self.source_header_bytes + self.sent - self.origin,
-            ))
-            .await
-            .map_err(|e| e.to_string())?;
-        self.file
-            .read_exact(&mut bytes)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(bytes)
+        let start = self.sent - self.origin;
+        match &mut self.storage {
+            JournalStorage::Memory(data, _) => {
+                let offset = start as usize;
+                Ok(data.range(offset..offset + length).copied().collect())
+            }
+            JournalStorage::File(file) => {
+                let mut bytes = vec![0; length];
+                file.seek(SeekFrom::Start(self.source_header_bytes + start))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                file.read_exact(&mut bytes)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(bytes)
+            }
+        }
     }
     async fn confirm(&mut self, end: u64) -> Result<(), String> {
-        self.confirmed = end.min(self.sent);
+        self.confirmed = self.confirmed.max(end.min(self.sent));
         self.clock.confirm(self.confirmed / 32);
+        let file = match &mut self.storage {
+            JournalStorage::Memory(data, pending) => {
+                let bytes = self.confirmed - self.origin;
+                data.drain(..bytes as usize);
+                pending.fetch_sub(bytes, Ordering::Relaxed);
+                self.origin = self.confirmed;
+                return Ok(());
+            }
+            JournalStorage::File(file) => file,
+        };
         if self.source_header_bytes != 0 {
             return Ok(());
         }
         if self.confirmed == self.end {
-            self.file.set_len(0).await.map_err(|e| e.to_string())?;
+            file.set_len(0).await.map_err(|e| e.to_string())?;
             self.origin = self.end;
         } else if self.confirmed - self.origin >= JOURNAL_CHECKPOINT_BYTES {
             // Reclaim only acknowledged PCM. The tail remains byte-identical
             // and the file handle's lifetime owns cleanup on cancel or exit.
             let replacement = tempfile::tempfile().map_err(|e| e.to_string())?;
             let mut replacement = tokio::fs::File::from_std(replacement);
-            self.file
-                .seek(SeekFrom::Start(self.confirmed - self.origin))
+            file.seek(SeekFrom::Start(self.confirmed - self.origin))
                 .await
                 .map_err(|e| e.to_string())?;
             tokio::io::copy(
-                &mut (&mut self.file).take(self.end - self.confirmed),
+                &mut (&mut *file).take(self.end - self.confirmed),
                 &mut replacement,
             )
             .await
             .map_err(|e| e.to_string())?;
-            self.file = replacement;
+            *file = replacement;
             self.origin = self.confirmed;
         }
         Ok(())
@@ -399,7 +430,7 @@ fn emit_interim(
         Some(id),
     );
 }
-fn permanent_provider_error(message: &str) -> bool {
+pub(super) fn permanent_provider_error(message: &str) -> bool {
     let lower = message.to_lowercase();
     [
         "unauthorized",
@@ -456,6 +487,62 @@ pub(super) async fn run(
     .await
 }
 
+pub(super) async fn run_buffered(
+    config: crate::app_settings::SpeechToTextConfig,
+    dialect: RealtimeDialect,
+    commands: mpsc::Receiver<RealtimeCommand>,
+    events: RealtimeEventSink,
+    pending: Arc<AtomicU64>,
+) -> Result<(), String> {
+    // Audio is already entering the bounded channel during the first dial.
+    // A phone can start recording without network coverage.
+    let task_id = Uuid::new_v4().simple().to_string();
+    let mut delay = Duration::from_millis(250);
+    let mut sequence = 0;
+    let socket = loop {
+        match connect(&config, dialect, &task_id).await {
+            Ok(socket) => break socket,
+            Err(message) if permanent_provider_error(&message) => return Err(message),
+            Err(_) => {
+                if delay == Duration::from_millis(250) {
+                    emit_realtime_event(
+                        &events,
+                        &task_id,
+                        &mut sequence,
+                        "reconnecting",
+                        None,
+                        None,
+                        None,
+                    );
+                }
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(15));
+            }
+        }
+    };
+    emit_realtime_event(
+        &events,
+        &task_id,
+        &mut sequence,
+        "connected",
+        None,
+        None,
+        None,
+    );
+    let audio = AudioJournal::empty(JournalStorage::Memory(Default::default(), pending));
+    run_with_audio(
+        config,
+        dialect,
+        task_id.clone(),
+        socket,
+        commands,
+        &events,
+        &task_id,
+        audio,
+    )
+    .await
+}
+
 pub(super) async fn replay(
     wav_path: &Path,
     config: &crate::app_settings::SpeechToTextConfig,
@@ -479,7 +566,7 @@ pub(super) async fn replay(
         return Err("Managed realtime WAV length does not match its header".into());
     }
     let audio = AudioJournal {
-        file,
+        storage: JournalStorage::File(file),
         origin: 0,
         confirmed: 0,
         end,
@@ -529,6 +616,8 @@ async fn run_with_audio(
     let mut deepgram = deepgram::Stream::default();
     let mut tencent = tencent::Stream::default();
     let tencent_v2 = dialect == RealtimeDialect::Tencent;
+    let buffered = matches!(audio.storage, JournalStorage::Memory(..));
+    let mut flushed_until = 0;
     let mut last_packet = Instant::now();
     let mut prefix = String::new();
     let mut transcript = RealtimeTranscript::default();
@@ -566,6 +655,9 @@ async fn run_with_audio(
     let packet = (dialect.sample_rate() as usize * 2 * cadence.as_millis() as usize) / 1000;
     let work: Result<(), String> = async {
         loop {
+            // Buffered meetings persist rows through the callback. Their stop
+            // command never returns the dictation draft to the caller.
+            if buffered { prefix.clear(); }
             if let Some(progress) = &progress {
                 progress.send_if_modified(|p| p.advance(audio.sent, audio.confirmed, audio.end, dialect.sample_rate()));
             }
@@ -618,7 +710,15 @@ async fn run_with_audio(
                                 && boundary.frames >= u64::from(dialect.sample_rate()) * 15);
                         if !reconnect && segment && commit { pending_commit = Some(audio.sent); }
                     }
-                    if dialect == RealtimeDialect::Deepgram && pending_commit.is_none() && last_packet.elapsed() >= Duration::from_secs(4) {
+                    if buffered && dialect == RealtimeDialect::Deepgram && !reconnect && pending_commit.is_none()
+                        && pending_final.is_none() && audio.sent == audio.end && audio.sent > audio.confirmed
+                        && audio.sent > flushed_until && last_packet.elapsed() >= Duration::from_millis(600) {
+                        // Mute removes microphone packets altogether, so the provider's
+                        // acoustic silence detector cannot finalize this partial.
+                        reconnect = !matches!(tokio::time::timeout(WRITE_TIMEOUT, socket.send(Message::Text(r#"{"type":"Finalize"}"#.into()))).await, Ok(Ok(())));
+                        flushed_until = audio.sent;
+                    }
+                    if dialect == RealtimeDialect::Deepgram && !reconnect && pending_commit.is_none() && last_packet.elapsed() >= Duration::from_secs(4) {
                         reconnect = !matches!(tokio::time::timeout(WRITE_TIMEOUT, socket.send(Message::Text(r#"{"type":"KeepAlive"}"#.into()))).await, Ok(Ok(())));
                         last_packet = Instant::now();
                     }
@@ -635,6 +735,12 @@ async fn run_with_audio(
                         && last_packet.elapsed() >= Duration::from_secs(4) {
                         if input_started { pending_commit = Some(audio.sent); }
                         else { paused_stream = true; reconnect = true; }
+                    }
+                    // Long stretches of noise can have no sentence acknowledgments.
+                    // Ask for a terminal acknowledgment before the phone buffer fills.
+                    if buffered && tencent_v2 && !reconnect && pending_commit.is_none()
+                        && audio.sent - audio.confirmed >= 60 * 32_000 {
+                        pending_commit = Some(audio.sent);
                     }
                     if !reconnect && should_rotate(dialect, connected_at.elapsed()) && pending_commit.is_none() {
                         if audio.sent == audio.confirmed { reconnect = true; }
@@ -785,6 +891,7 @@ async fn run_with_audio(
                     }
                 }
                 audio.sent = audio.confirmed;
+                flushed_until = audio.confirmed;
                 pending_commit = None;
                 expected_item = None;
                 committed_at = None;
@@ -862,6 +969,87 @@ async fn run_with_audio(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn phone_flushes_a_muted_nova_utterance_and_releases_confirmed_audio() {
+        use serde_json::json;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (client, mut peer) = tokio::join!(
+            tokio_tungstenite::connect_async(format!("ws://{}", listener.local_addr().unwrap())),
+            async {
+                tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+                    .await
+                    .unwrap()
+            }
+        );
+        let (send, commands) = mpsc::channel(2);
+        let (notes, mut observed) = mpsc::unbounded_channel();
+        let started = std::time::Instant::now();
+        let events = RealtimeEventSink {
+            frontend: Arc::new(|_| panic!("Live leaked into dictation")),
+            live: Some((
+                started,
+                Arc::new(move |kind, text, _, _, timing| {
+                    let (at, speaker) = timing.unwrap();
+                    notes
+                        .send(format!(
+                            "{kind}/{at}/{}/{}",
+                            speaker.unwrap(),
+                            text.unwrap()
+                        ))
+                        .unwrap();
+                }),
+            )),
+        };
+        let pending = Arc::new(AtomicU64::new(3200));
+        let audio =
+            AudioJournal::empty(JournalStorage::Memory(Default::default(), pending.clone()));
+        send.send(RealtimeCommand::Append(
+            vec![7; 3200],
+            started + Duration::from_millis(2100),
+        ))
+        .await
+        .unwrap();
+        let actor = run_with_audio(
+            Default::default(),
+            RealtimeDialect::Deepgram,
+            "test".into(),
+            client.unwrap().0,
+            commands,
+            &events,
+            "phone",
+            audio,
+        );
+        let service = async {
+            assert_eq!(
+                peer.next().await.unwrap().unwrap(),
+                Message::Binary(vec![7; 3200].into())
+            );
+            let flush = peer.next().await.unwrap().unwrap().into_text().unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&flush).unwrap()["type"],
+                "Finalize"
+            );
+            let caption = json!({"type":"Results","start":0,"duration":0.1,"is_final":true,
+                "channel":{"alternatives":[{"transcript":"Hi","words":[{"start":0.01,"word":"Hi","speaker":0}]}]}});
+            peer.send(Message::Text(caption.to_string().into()))
+                .await
+                .unwrap();
+            assert_eq!(observed.recv().await.unwrap(), "final/2010/1·1/Hi");
+            let (finish, reply) = oneshot::channel();
+            send.send(RealtimeCommand::Finish(finish, None))
+                .await
+                .unwrap();
+            reply.await.unwrap().unwrap();
+        };
+        let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(actor, service)
+        })
+        .await
+        .unwrap();
+        outcome.unwrap();
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
+    }
 
     pub(super) async fn exercise_socket<F: std::future::Future<Output = ()>>(
         dialect: RealtimeDialect,
