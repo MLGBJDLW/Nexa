@@ -13,6 +13,7 @@ let sends = 0;
 let publish: (event: LiveEvent) => void;
 const fixture = {
   operations: [] as string[],
+  cloudCalls: [] as string[],
   onAudio: undefined as (() => Promise<void>) | undefined,
   onLoad: undefined as (() => Promise<void>) | undefined,
   hostEnd() {
@@ -24,8 +25,9 @@ Object.assign(window, { meetingTest: fixture });
 const transport: LiveTransport = {
   preferenceKey: scope,
   connection: listen => { setConnection = listen; return () => {}; },
-  connections: async () => [],
+  connections: async () => { fixture.cloudCalls.push('connections'); return []; },
   start: async request => {
+    fixture.cloudCalls.push('start');
     sends = 0;
     session = {
       id: crypto.randomUUID(), mode: 'incremental', sampleRate: 16000, model: 'test',
@@ -36,6 +38,7 @@ const transport: LiveTransport = {
     return session;
   },
   snapshot: async () => {
+    fixture.cloudCalls.push('snapshot');
     session = { ...session, sequence: session.sequence + 1 };
     return session;
   },
@@ -70,6 +73,7 @@ function Fixture() {
     protocol: null, nativeEndpoint: null, nativeModel: null,
   }, 'none', false, save);
   return <>
+    <button onClick={() => void live.startLocalRecording()}>Local recording</button>
     <button onClick={() => void start(false)}>No archive</button>
     <button onClick={() => void start(true)}>Archive</button>
     <button onClick={() => void live.stop()}>Stop</button>
@@ -82,6 +86,7 @@ function Fixture() {
     <button onClick={() => live.setSnapshot({ ...session, id: 'other', phase: 'stopped' })}>Other record</button>
     <button onClick={() => setSeek({ atMs: 100, token: Date.now() })}>Seek</button>
     <output data-testid="audio-progress">{JSON.stringify(live.audioState)}</output>
+    <output data-testid="local-only">{String(live.localOnly)}</output>
     <output data-testid="phase">{live.snapshot?.phase}</output>
     <output data-testid="revision">{live.snapshot?.meeting?.notes.revision}</output>
     <output data-testid="sequence">{live.snapshot?.sequence}</output>

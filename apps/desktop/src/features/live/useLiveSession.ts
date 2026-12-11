@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from '../../i18n';
 import { useVoiceRecorder } from '../voice/useVoiceRecorder';
 import { LiveAudioQueue } from './liveAudioQueue';
-import { MeetingAudioRecorder } from './meetingAudio';
+import { MeetingAudioRecorder, type RecordingProgress } from './meetingAudio';
 import { LivePlayback } from './livePlayback';
 import { DuplexDelegations } from './duplexDelegations';
 import { captureNativeJpeg, openScreenCapture, type ScreenCapture } from '../../lib/screenCapture';
@@ -73,6 +73,10 @@ export function useLiveSession(
   const voiceRef = useRef(voice); voiceRef.current = voice;
   const active = useRef<string | null>(null);
   const meetingId = useRef<string | null>(null);
+  // Only provider session IDs belong in active. Local capture must never
+  // participate in transport heartbeats, reconnects or stop commands.
+  const localId = useRef<string | null>(null);
+  const [localOnly, setLocalOnly] = useState(false);
   const opening = useRef<Promise<void> | null>(null);
   const starting = useRef(false);
   const generation = useRef(0);
@@ -188,10 +192,19 @@ export function useLiveSession(
   }, [clearCapture, finishChat, stopSession, transport]);
   const stop = useCallback(async () => {
     generation.current++;
+    const local = localId.current;
     const pending = clearCapture(false);
     starting.current = false;
     const id = active.current;
     if (mounted.current) setBusy(false);
+    if (local) {
+      await pending;
+      if (localId.current === local) {
+        localId.current = null;
+        if (mounted.current) setLocalOnly(false);
+      }
+      return;
+    }
     if (id) {
       try {
         const ended = await stopSession(id, pending);
@@ -206,21 +219,21 @@ export function useLiveSession(
   }, [stopSession, clearCapture]);
   const fail = useCallback((err: unknown) => { if (mounted.current) setError(message(err)); void stop(); }, [stop]);
   const syncMicrophone = useCallback(() => {
-    const id = active.current;
+    const id = localId.current ?? active.current;
     if (!id || finishingAudio.current) return;
-    recording.current?.setSending(connected.current && providerReady.current);
+    if (!localId.current) recording.current?.setSending(connected.current && providerReady.current);
     recording.current?.pause('muted', muteRequested.current);
     const sending = connected.current && providerReady.current && !muteRequested.current;
     if (sending) audioQueue.current?.resume(); else audioQueue.current?.pause();
     captureTransition.current = captureTransition.current.then(async () => {
-      if (active.current !== id || finishingAudio.current) return;
+      if ((localId.current ?? active.current) !== id || finishingAudio.current) return;
       const capture = recording.current?.available || (connected.current && providerReady.current);
       if (capture && !muteRequested.current) await voiceRef.current.resumeRecording();
       else await voiceRef.current.pauseRecording();
-    }).catch(err => { if (active.current === id) fail(err); });
+    }).catch(err => { if ((localId.current ?? active.current) === id) fail(err); });
   }, [fail]);
   const setMicrophoneMuted = useCallback((value: boolean) => {
-    if (!active.current) return;
+    if ((!active.current && !localId.current) || finishingAudio.current) return;
     muteRequested.current = value;
     setMuted(value);
     syncMicrophone();
@@ -256,6 +269,7 @@ export function useLiveSession(
   }, [transport, endedByHost, fail]);
   useEffect(() => transport.connection?.(state => {
     connected.current = state === 'connected'; setReconnecting(state === 'reconnecting');
+    if (localId.current) return;
     if (state === 'closed') {
       if (active.current || starting.current) fail(new Error('The remote device was disconnected. Pair again to start a new Live session.'));
       return;
@@ -312,8 +326,54 @@ export function useLiveSession(
       delegations.current?.reconcile(snapshot.pendingDelegations ?? [], connected.current);
     }
   }, [snapshot, reconnecting]);
+  const trackRecording = useCallback((mine: number, local: boolean) => (progress: RecordingProgress) => {
+    if (!mounted.current || (mine !== generation.current && !finishingAudio.current)) return;
+    setAudioState({ enabled: true, seconds: progress.seconds, gaps: progress.gaps, captionGaps: progress.captionGaps,
+      saving: progress.saving, error: progress.failed ? t('live.audioSaveFailed') : null });
+    if (progress.failed && mine === generation.current) {
+      if (local) void stop();
+      else syncMicrophone();
+    }
+  }, [stop, syncMicrophone, t]);
+  const startLocalRecording = useCallback(async (): Promise<void> => {
+    if (active.current || localId.current || starting.current || opening.current || finishingAudio.current) return;
+    const mine = ++generation.current;
+    meetingId.current = null;
+    starting.current = true;
+    setBusy(true); setError(''); setSnapshot(null); setAudioState(idleAudio);
+    try {
+      if (!window.isSecureContext || !navigator.mediaDevices) throw new Error(t('live.allowMicrophone'));
+      const id = 'local:' + crypto.randomUUID();
+      localId.current = id;
+      setLocalOnly(true);
+      const sampleRate = 16_000;
+      const archive = new MeetingAudioRecorder(transport.preferenceKey ?? 'preview',
+        { id, startedAt: new Date().toISOString(), sampleRate }, performance.now(), trackRecording(mine, true));
+      recording.current = archive;
+      microphoneOpening.current = true;
+      await voiceRef.current.startRecording({
+        targetSampleRate: sampleRate,
+        maxBatchFrames: sampleRate / 10,
+        onPcmChunk: frame => archive.append(frame),
+        onCaptureStateChange: state => archive.pause('interrupted', state === 'interrupted'),
+        onCaptureIssue: () => {
+          archive.pause('interrupted', true);
+          if (mine === generation.current) fail(new Error(t('live.audioInterrupted')));
+        },
+      });
+      if (mine !== generation.current) return;
+      microphoneOpening.current = false;
+      if (muteRequested.current) syncMicrophone();
+      starting.current = false;
+      setBusy(false);
+    } catch (error) {
+      if (mine !== generation.current) return;
+      setError(error instanceof DOMException && error.name === 'NotAllowedError' ? t('live.allowMicrophone') : message(error));
+      await stop();
+    }
+  }, [fail, stop, syncMicrophone, t, trackRecording, transport.preferenceKey]);
   const start = useCallback(async (request: StartLiveRequest, source: LiveVideoSource, clientSessionDelegation = false, keepAudio = false) => {
-    if (active.current || starting.current || opening.current) return;
+    if (active.current || localId.current || starting.current || opening.current) return;
     starting.current = true;
     meetingId.current = null;
     const mine = ++generation.current;
@@ -424,12 +484,7 @@ export function useLiveSession(
         if (mine !== generation.current) return;
         const packetFrames = Math.round(ready.sampleRate / 10);
         const archive = keepAudio && !request.voiceConversation
-          ? new MeetingAudioRecorder(transport.preferenceKey ?? 'preview', ready, sessionClock, progress => {
-            if (!mounted.current || (mine !== generation.current && !finishingAudio.current)) return;
-            setAudioState({ enabled: true, seconds: progress.seconds, gaps: progress.gaps, captionGaps: progress.captionGaps,
-              saving: progress.saving, error: progress.failed ? t('live.audioSaveFailed') : null });
-            if (progress.failed && mine === generation.current) syncMicrophone();
-          }) : null;
+          ? new MeetingAudioRecorder(transport.preferenceKey ?? 'preview', ready, sessionClock, trackRecording(mine, false)) : null;
         recording.current = archive;
         const queue = new LiveAudioQueue(packetFrames * 2, bytes => transport.audio(opened.id, bytes),
           err => { if (mine === generation.current) fail(err); }, transport.audioWindow, transport.recoverAudio);
@@ -486,6 +541,9 @@ export function useLiveSession(
         fail(denied ? t('live.allowMicrophone') : err);
       }
     }
-  }, [transport, fail, stop, stopSession, syncMicrophone, t]);
-  return { snapshot, setSnapshot, busy, error, setError, preview, previewImage, start, stop, reconnecting, speaking, muted, audioState, analyser: voice.analyser, outputAnalyser: playback.current?.analyser ?? null, setMicrophoneMuted, playbackOverrun, active: busy || Boolean(snapshot && !liveEnded(snapshot.phase)) };
+  }, [transport, fail, stop, stopSession, syncMicrophone, t, trackRecording]);
+  return { snapshot, setSnapshot, busy, error, setError, preview, previewImage, start, stop, startLocalRecording,
+    localOnly, reconnecting: !localOnly && reconnecting, speaking, muted, audioState, analyser: voice.analyser,
+    outputAnalyser: playback.current?.analyser ?? null, setMicrophoneMuted, playbackOverrun,
+    active: localOnly || busy || Boolean(snapshot && !liveEnded(snapshot.phase)) };
 }

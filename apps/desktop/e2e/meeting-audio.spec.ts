@@ -6,7 +6,9 @@ test.beforeEach(async ({ page }) => {
     const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     navigator.mediaDevices.getUserMedia = async constraints => {
       document.body.dataset.opens = String(Number(document.body.dataset.opens ?? 0) + 1);
-      return open(constraints);
+      const stream = await open(constraints);
+      (window as any).meetingTest.track = stream.getAudioTracks()[0];
+      return stream;
     };
   });
   await page.goto('/e2e/fixtures/meeting-audio.html');
@@ -198,4 +200,50 @@ test('stopping during a permission prompt releases a late track without cancelli
   await click('Stop');
   await expect(page.getByTestId('phase')).toHaveText('stopped');
   expect(await page.evaluate(() => (window as any).meetingTest.operations.filter((op: string) => op === 'stop').length)).toBe(2);
+});
+
+test('local recording needs no provider and stays local across pause, reconnect and playback', async ({ page }) => {
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  await click('Offline');
+  await click('Local recording');
+  await expect(page.getByTestId('local-only')).toHaveText('true');
+  await click('No archive');
+  await click('Local recording');
+  await expect.poll(() => page.evaluate(() => (window as any).meetingTest.track?.readyState)).toBe('live');
+  await click('Mute');
+  await expect.poll(() => page.evaluate(() => (window as any).meetingTest.track.enabled)).toBe(false);
+  await click('Online');
+  expect(await page.evaluate(() => (window as any).meetingTest.track.enabled)).toBe(false);
+  await click('Unmute');
+  await expect.poll(() => page.evaluate(() => (window as any).meetingTest.track.enabled)).toBe(true);
+  await expect.poll(async () => JSON.parse(await page.getByTestId('audio-progress').innerText()).seconds).toBeGreaterThan(0);
+  await click('Stop');
+  await expect(page.getByTestId('local-only')).toHaveText('false');
+  expect(await page.evaluate(() => (window as any).meetingTest.track.readyState)).toBe('ended');
+  await expect(page.locator('body')).toHaveAttribute('data-opens', '1');
+  await click('Play recording');
+  await click('Pause playback');
+  expect(await page.evaluate(() => (window as any).meetingTest.operations)).toEqual([]);
+  expect(await page.evaluate(() => (window as any).meetingTest.cloudCalls)).toEqual([]);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Play recording' })).toBeVisible();
+  await expect(page.locator('body')).not.toHaveAttribute('data-opens', '1');
+});
+
+test('local storage failure stops the microphone and exposes the last committed audio', async ({ page }) => {
+  const progress = async () => JSON.parse(await page.getByTestId('audio-progress').innerText());
+  await page.getByRole('button', { name: 'Local recording' }).click();
+  await expect.poll(async () => (await progress()).seconds).toBeGreaterThan(0);
+  await page.evaluate(() => {
+    const transaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (...args) {
+      if (this.name === 'nexa.meetingAudio' && args[1] === 'readwrite') throw new DOMException('Full', 'QuotaExceededError');
+      return transaction.apply(this, args);
+    };
+  });
+  await expect(page.getByTestId('local-only')).toHaveText('false');
+  expect((await progress()).error).toMatch(/Check storage/);
+  expect(await page.evaluate(() => (window as any).meetingTest.track.readyState)).toBe('ended');
+  await expect(page.getByTestId('meeting-audio-library')).toContainText('Partial recording');
+  expect(await page.evaluate(() => (window as any).meetingTest.operations)).toEqual([]);
 });
