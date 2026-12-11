@@ -258,15 +258,32 @@ struct Session {
 impl Session {
     fn drains_on_stop(&self) -> bool {
         let state = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        if state.mode == LiveMode::Incremental {
+            return state.phase == LivePhase::Stopping
+                && state
+                    .meeting
+                    .as_ref()
+                    .is_some_and(|m| m.skill == meeting::Skill::Translate)
+                && state.entries.iter().any(|e| e.role == "user" && e.complete);
+        }
         (self.audio_only
             && matches!(
                 state.mode,
                 LiveMode::OpenAiRealtime | LiveMode::QwenAudioLive | LiveMode::GeminiLive
             ))
             || (state.meeting.is_some()
-                && state.mode != LiveMode::Incremental
                 && state.phase == LivePhase::Stopping
                 && state.metrics.audio_ms > 0)
+    }
+
+    fn incomplete_translation(&self) {
+        self.entry(
+            "meeting:translation-tail",
+            "notice",
+            "The final translation was not confirmed. Regenerate it from the saved transcript.",
+            false,
+            true,
+        );
     }
 
     fn snapshot(&self) -> LiveSnapshot {
@@ -626,11 +643,17 @@ impl LiveSessionManager {
                 Some(result) => result,
                 // Microphone meetings and continuous audio sockets can receive
                 // the last user transcript only after the close handshake.
-                None if session.drains_on_stop() => tokio::time::timeout(LIVE_CLOSE_TIMEOUT, work)
-                    .await
-                    .unwrap_or_else(
-                        |_| Err("Live provider did not confirm session closure".into()),
-                    ),
+                None if session.drains_on_stop() => {
+                    match tokio::time::timeout(LIVE_CLOSE_TIMEOUT, work).await {
+                        Ok(result) => result,
+                        Err(_) if session.snapshot().mode == LiveMode::Incremental => {
+                            // Captured speech is valid even if the translator stopped responding.
+                            session.incomplete_translation();
+                            Ok(())
+                        }
+                        Err(_) => Err("Live provider did not confirm session closure".into()),
+                    }
+                }
                 None => Ok(()),
             };
             if session.snapshot().phase != LivePhase::Error {

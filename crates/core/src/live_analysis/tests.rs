@@ -2740,19 +2740,8 @@ async fn long_incremental_translation_preserves_each_character_in_the_archive() 
     manager
         .transcript("phone", &opened.id, "speech", "Translate", false, true)
         .unwrap();
-    until(|| {
-        let snapshot = manager.snapshot("phone", &opened.id).unwrap();
-        // The last delta spans rows four and five. Verify the whole suffix
-        // after the archive barrier, once all five rows have been sealed.
-        snapshot.phase == LivePhase::Listening
-            && snapshot
-                .entries
-                .iter()
-                .filter(|e| e.role == "assistant" && e.complete)
-                .count()
-                == 5
-    })
-    .await;
+    // The provider can seal the last utterance only when the microphone ends.
+    // Stop immediately, before the next observation tick or any model output.
     let record = manager
         .stop_and_archive(&executor, "phone", &opened.id)
         .await
