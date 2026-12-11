@@ -2,6 +2,12 @@
 
 ## [0.6.13](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.12...nexa-mobile-v0.6.13) (2026-12-11)
 
+### Highlights
+
+- Start Meeting assistant from phone setup or the drawer without pairing a computer. Audio-only meetings can continue with the screen locked. Allow notifications to return, mute or stop.
+- Use Tencent ASR V2 or Deepgram Nova-3 for speaker labels, then choose a model for translations, minutes, action items or open questions. Review speaker assignments after reconnecting.
+- Streaming recognition can retry up to two minutes of unconfirmed audio. Dedicated OpenAI and Gemini translation reconnect with new audio. If you save audio, you can listen to marked caption gaps.
+- Record offline with encrypted checkpoints. Reopen interrupted recordings, confirm the cloud dictation destination and resume transcription from the first unfinished segment before generating a report.
 
 ### Features
 
