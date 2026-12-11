@@ -339,8 +339,10 @@ impl SpeechToTextConfig {
                         .is_some_and(|url| !url.trim().is_empty())
             }
             "gemini_realtime_asr" => {
-                self.model.trim() == "gemini-3.5-transcribe-live"
-                    && !self.api_key.trim().is_empty()
+                matches!(
+                    self.model.trim(),
+                    "gemini-3.5-transcribe-live" | "gemini-transcribe-live-1"
+                ) && !self.api_key.trim().is_empty()
                     && self
                         .base_url
                         .as_deref()

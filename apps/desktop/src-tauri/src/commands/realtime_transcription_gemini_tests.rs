@@ -1,6 +1,15 @@
 use super::*;
 #[tokio::test]
 async fn gemini_replay_uses_manual_vad_and_drains_each_final_segment() {
+    assert_gemini_replay_contract("gemini-3.5-transcribe-live").await;
+}
+
+#[tokio::test]
+async fn gemini_transcribe_live_1_reuses_the_manual_vad_contract() {
+    assert_gemini_replay_contract("gemini-transcribe-live-1").await;
+}
+
+async fn assert_gemini_replay_contract(model: &'static str) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -25,7 +34,10 @@ async fn gemini_replay_uses_manual_vad_and_drains_each_final_segment() {
         while let Some(Ok(Message::Text(text))) = socket.next().await {
             let event: Value = serde_json::from_str(&text).unwrap();
             if event.get("setup").is_some() {
-                assert_eq!(event["setup"]["model"], "models/gemini-3.5-transcribe-live");
+                assert_eq!(
+                    event["setup"]["model"],
+                    serde_json::json!(format!("models/{model}"))
+                );
                 assert_eq!(
                     event["setup"]["generationConfig"]["responseModalities"],
                     serde_json::json!(["TEXT"])
@@ -105,7 +117,7 @@ async fn gemini_replay_uses_manual_vad_and_drains_each_final_segment() {
     let config = nexa_core::app_settings::SpeechToTextConfig {
         provider: "google".into(),
         api_style: "gemini_realtime_asr".into(),
-        model: "gemini-3.5-transcribe-live".into(),
+        model: model.into(),
         base_url: Some(format!("http://{address}")),
         api_key: "fixture-secret".into(),
         ..Default::default()

@@ -173,7 +173,12 @@ mod tests {
 
     #[tokio::test]
     async fn native_file_asr_contracts_work_for_dictation_and_video_ingestion() {
-        for google in [true, false] {
+        for model in [
+            "gemini-3.5-transcribe",
+            "gemini-transcribe-1",
+            "muse-voice-transcribe-1.0",
+        ] {
+            let google = model.starts_with("gemini-");
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let audio = [
@@ -214,6 +219,11 @@ mod tests {
                             assert!(headers.contains("x-goog-api-key: fixture"));
                             assert!(!headers.contains("authorization:"));
                             let value: Value = serde_json::from_slice(body).unwrap();
+                            assert_eq!(value["model"], model);
+                            assert_eq!(
+                                value["generation_config"]["transcription_config"]["mode"],
+                                json!({"type":"verbatim"})
+                            );
                             assert_eq!(
                                 BASE64
                                     .decode(value["input"][0]["data"].as_str().unwrap())
@@ -253,12 +263,7 @@ mod tests {
                     "meta_asr"
                 }
                 .into(),
-                model: if google {
-                    "gemini-3.5-transcribe"
-                } else {
-                    "muse-voice-transcribe-1.0"
-                }
-                .into(),
+                model: model.into(),
                 api_key: "fixture".into(),
                 language: Some("zh,en".into()),
                 base_url: Some(format!(

@@ -3,6 +3,8 @@ use serde_json::{json, Value};
 
 const ID: &str = "openrouter";
 const BASE: &str = "https://openrouter.ai/api/v1";
+const FLUX_31_VIDEO: &str = "black-forest-labs/flux-3-1-video";
+const FLUX_31_VIDEO_REFERENCE_LIMIT: usize = 8;
 
 pub struct OpenRouterVideoAdapter {
     client: reqwest::Client,
@@ -208,8 +210,13 @@ impl VideoGenerationAdapter for OpenRouterVideoAdapter {
                     && roles.contains(&VideoInputRole::LastFrame)
             }
             MediaOperation::ReferenceToVideo => {
+                let reference_limit = if request.model_id == FLUX_31_VIDEO {
+                    FLUX_31_VIDEO_REFERENCE_LIMIT
+                } else {
+                    10
+                };
                 !roles.is_empty()
-                    && roles.len() <= 10
+                    && roles.len() <= reference_limit
                     && roles.iter().all(|role| {
                         matches!(
                             role,
@@ -507,6 +514,97 @@ mod tests {
             adapter.job_url("gen-vid-valid", Some(0)).unwrap().as_str(),
             "https://openrouter.ai/api/v1/videos/gen-vid-valid/content?index=0"
         );
+    }
+
+    #[test]
+    fn flux_31_video_enforces_contract_without_sending_optional_toggles() {
+        let adapter = OpenRouterVideoAdapter::new("test-key", "scope").unwrap();
+        let mut request = NormalizedVideoRequest {
+            idempotency_key: "flux-fixture".into(),
+            model_id: FLUX_31_VIDEO.into(),
+            operation: MediaOperation::TextToVideo,
+            prompt: "Animate this scene".into(),
+            duration_seconds: 5,
+            resolution: "720p".into(),
+            aspect_ratio: "2:1".into(),
+            input_assets: vec![],
+            seed: None,
+            generate_audio: None,
+            callback_url: None,
+        };
+        assert!(adapter.validate(&request).valid);
+        request.generate_audio = Some(false);
+        assert!(!adapter.validate(&request).valid);
+        request.generate_audio = None;
+        request.seed = Some(7);
+        assert!(!adapter.validate(&request).valid);
+        request.seed = None;
+
+        request.operation = MediaOperation::ImageToVideo;
+        let asset = VideoInputAsset {
+            role: VideoInputRole::FirstFrame,
+            uri: "https://cdn.example/frame.png".into(),
+            media_type: "image/png".into(),
+            metadata_verified: true,
+            byte_length: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+            frame_rate: None,
+            video_codec: None,
+        };
+        request.input_assets = vec![asset.clone()];
+        assert!(adapter.validate(&request).valid);
+        assert_eq!(
+            OpenRouterVideoAdapter::body(&request)["frame_images"][0]["frame_type"],
+            "first_frame"
+        );
+        request.operation = MediaOperation::FirstLastFrame;
+        request.input_assets.push(VideoInputAsset {
+            role: VideoInputRole::LastFrame,
+            ..asset.clone()
+        });
+        assert!(!adapter.validate(&request).valid);
+
+        request.operation = MediaOperation::ReferenceToVideo;
+        request.duration_seconds = 20;
+        request.resolution = "4K".into();
+        request.input_assets = vec![
+            VideoInputAsset {
+                role: VideoInputRole::ReferenceImage,
+                ..asset.clone()
+            };
+            6
+        ];
+        request.input_assets.extend([
+            VideoInputAsset {
+                role: VideoInputRole::ReferenceVideo,
+                uri: "https://cdn.example/motion.mp4".into(),
+                media_type: "video/mp4".into(),
+                ..asset.clone()
+            },
+            VideoInputAsset {
+                role: VideoInputRole::ReferenceAudio,
+                uri: "https://cdn.example/audio.wav".into(),
+                media_type: "audio/wav".into(),
+                ..asset
+            },
+        ]);
+        assert!(adapter.validate(&request).valid);
+        let body = OpenRouterVideoAdapter::body(&request);
+        let refs = body["input_references"].as_array().unwrap();
+        assert_eq!(refs.len(), 8);
+        assert_eq!(refs[5]["type"], "image_url");
+        assert_eq!(refs[6]["type"], "video_url");
+        assert_eq!(refs[7]["type"], "audio_url");
+        for field in ["frame_images", "quality", "seed", "generate_audio"] {
+            assert!(body.get(field).is_none());
+        }
+        request.duration_seconds = 21;
+        assert!(!adapter.validate(&request).valid);
+        request.duration_seconds = 20;
+        request.input_assets.push(request.input_assets[0].clone());
+        assert!(!adapter.validate(&request).valid);
     }
 
     #[tokio::test]
