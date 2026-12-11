@@ -1,4 +1,15 @@
 <resources>
+    <string name="meeting_channel">Microphone des réunions</string>
+    <string name="meeting_recording">Enregistrement de la réunion</string>
+    <string name="meeting_muted">Microphone coupé</string>
+    <string name="meeting_mute">Couper le micro</string>
+    <string name="meeting_resume">Reprendre</string>
+    <string name="meeting_busy">Microphone occupé. Arrêtez l’autre enregistrement.</string>
+    <string name="meeting_permission">Autorisez l’accès au microphone pour enregistrer cette réunion.</string>
+    <string name="meeting_interrupted">Microphone interrompu. Vérifiez l’entrée audio et redémarrez depuis Nexa.</string>
+    <string name="meeting_notifications">Enregistrement arrêté en quittant Nexa. Activez les notifications des réunions pour enregistrer en arrière-plan.</string>
+    <string name="meeting_slow">Enregistrement arrêté. Le téléphone n’a pas pu traiter le son à temps.</string>
+    <string name="meeting_ended">Cette réunion est terminée.</string>
     <string name="phone_remote_control">L’ordinateur connecté peut contrôler ce téléphone. Touchez Arrêter pour terminer.</string>
     <string name="app_name">Nexa Mobile</string>
     <string name="main_activity_title">Nexa Mobile</string>

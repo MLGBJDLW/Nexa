@@ -61,7 +61,7 @@ async fn dashscope_task_protocol_covers_live_capture_replay_and_failure() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let task = tokio::spawn(server(listener, mode == "failure"));
-        let config = nexa_core::app_settings::SpeechToTextConfig {
+        let config = crate::app_settings::SpeechToTextConfig {
             provider: "alibaba_model_studio".into(),
             api_style: "dashscope_streaming_asr".into(),
             model: "qwen-audio-3.1-asr-flash-streaming".into(),
@@ -90,7 +90,6 @@ async fn dashscope_task_protocol_covers_live_capture_replay_and_failure() {
             let id = start_realtime_session(
                 config,
                 &state,
-                None,
                 RealtimeEventSink {
                     frontend: Arc::new(|_| {}),
                     live: None,

@@ -249,6 +249,33 @@ fn managed_pcm16_wav_spec(header: &[u8; 44]) -> Result<ManagedPcm16WavSpec, Core
     })
 }
 
+/// Transcribe one bounded segment from a device recording without writing a
+/// plaintext WAV to disk. The caller retains the original recording timeline.
+pub async fn transcribe_cloud_pcm16(
+    pcm: Vec<u8>,
+    rate: u32,
+    config: &SpeechToTextConfig,
+) -> Result<String, CoreError> {
+    transcribe_cloud_wav(phone_segment_wav(&pcm, rate)?, config).await
+}
+
+/// Wrap a bounded phone clip for native playback or approved transcription.
+pub fn phone_segment_wav(pcm: &[u8], rate: u32) -> Result<Vec<u8>, CoreError> {
+    if !matches!(rate, 16000 | 24000)
+        || pcm.is_empty()
+        || !pcm.len().is_multiple_of(2)
+        || pcm.len() > rate as usize * 60
+    {
+        return Err(CoreError::InvalidInput(
+            "Invalid phone audio segment".into(),
+        ));
+    }
+    let mut wav = Vec::with_capacity(pcm.len() + 44);
+    wav.extend_from_slice(&pcm16_wav_header(rate, 1, pcm.len())?);
+    wav.extend_from_slice(pcm);
+    Ok(wav)
+}
+
 pub(crate) fn pcm16_wav_header(
     sample_rate: u32,
     channels: u16,

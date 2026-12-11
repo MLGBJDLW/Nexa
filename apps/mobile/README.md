@@ -7,6 +7,12 @@ execution targets, permissions, acceptance boundaries and release instructions.
 The existing browser companion remains available through
 [Phone access](../../docs/guides/remote-access.md).
 
+Start [Meeting assistant](../../docs/guides/LIVE.md#standalone-android-meetings)
+from setup or the phone drawer. Audio-only capture can continue across screen
+lock with notifications enabled. The phone can record offline, resume an
+explicitly approved transcription, or run live translation and speaker labeling
+through its own connections.
+
 Pair with Desktop 0.18 or later to share saved cloud model connections and API
 keys in both directions. Phone settings can also add independent connections.
 Each device keeps its own selected model, tools, history and workspace.

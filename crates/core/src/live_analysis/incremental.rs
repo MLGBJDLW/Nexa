@@ -37,16 +37,30 @@ pub(super) async fn run(
     let mut pending = false;
     session.phase(LivePhase::Listening, None);
     loop {
-        ticker.tick().await;
+        // ASR can publish its last final immediately before stop. Run the
+        // remaining translation batches now, within the host's close deadline.
+        // Keep any in-flight request and its streamed rows instead of restarting it.
+        let stopping = tokio::select! {
+            biased;
+            _ = session.cancel.cancelled() => true,
+            _ = ticker.tick() => false,
+        };
+        if stopping && !session.drains_on_stop() {
+            return Ok(());
+        }
         if session.expired() {
             return Ok(());
         }
         let frame = frames.borrow_and_update().clone();
-        let frame_changed = frame
-            .as_ref()
-            .is_some_and(|frame| frame.sequence > frame_sequence);
+        let frame_changed = !stopping
+            && frame
+                .as_ref()
+                .is_some_and(|frame| frame.sequence > frame_sequence);
         let current_revision = session.transcript_revision.load(Ordering::Acquire);
         if !pending && !frame_changed && current_revision == transcript_revision {
+            if stopping {
+                return Ok(());
+            }
             continue;
         }
         if options.meeting.is_some() {
@@ -66,7 +80,7 @@ pub(super) async fn run(
                 backoff = 2;
             }
         }
-        if Instant::now() < retry_at {
+        if !stopping && Instant::now() < retry_at {
             continue;
         }
         let snapshot = session.snapshot();
@@ -82,6 +96,9 @@ pub(super) async fn run(
             pending = more;
             transcript_revision = current_revision;
             if batch.is_empty() && !frame_changed {
+                if stopping {
+                    return Ok(());
+                }
                 continue;
             }
             let speech = batch
@@ -123,6 +140,10 @@ pub(super) async fn run(
                         Skill::Actions | Skill::Questions => 10,
                     };
                     retry_at = Instant::now() + Duration::from_secs(if more { 1 } else { seconds });
+                }
+                Err(_) if stopping => {
+                    session.incomplete_translation();
+                    return Ok(());
                 }
                 Err(_) => {
                     // A failed analysis must never terminate a healthy microphone or ASR socket.

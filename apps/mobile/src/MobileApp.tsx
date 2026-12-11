@@ -3,7 +3,7 @@ import { useOverlayPalette } from './useOverlayPalette';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { ArrowRight, Check, ChevronDown, FolderOpen, Loader2, Monitor, Plus, ScanLine, Settings, Smartphone } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, FolderOpen, Loader2, Monitor, Plus, Radio, ScanLine, Settings, Smartphone } from 'lucide-react';
 import { Logo } from '../../desktop/src/components/Logo';
 import { ThemeBackdrop } from '../../desktop/src/components/ThemeBackdrop';
 import type { AppearanceRegistry } from '../../desktop/src/lib/api';
@@ -43,22 +43,28 @@ export function MobileApp() {
   const [targetsOpen, setTargetsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [notificationTarget, setNotificationTarget] = useState<MobileChatPresentation['notificationTarget']>(null);
+  const [openMeeting, setOpenMeeting] = useState(false);
   const [quickAction, setQuickAction] = useState<'notes' | 'voice' | 'schedule' | null>(null);
   const scanShortcut = useRef(false);
   const [sharePending, setSharePending] = useState(false);
   const [overlayDraft, setOverlayDraft] = useState('');
   const consumeOverlayDraft = useCallback(() => setOverlayDraft(''), []);
-  const notificationRequest = useRef<Promise<(NonNullable<MobileChatPresentation['notificationTarget']> & {draft?: string; shared?: boolean; shortcut?: 'notes' | 'voice' | 'pair' | 'schedule'}) | null> | null>(null);
+  const notificationRequest = useRef<Promise<(NonNullable<MobileChatPresentation['notificationTarget']> & {meeting?: boolean; draft?: string; shared?: boolean; shortcut?: 'notes' | 'voice' | 'pair' | 'schedule'}) | null> | null>(null);
   const onNotificationHandled = useCallback(() => setNotificationTarget(null), []);
   useEffect(() => {
     let active = true;
     const consume = async () => {
       if (document.visibilityState === 'hidden') return;
       // StrictMode can replace this effect while the native, consuming call is in flight.
-      const request = notificationRequest.current ??= invoke<NonNullable<MobileChatPresentation['notificationTarget']> & {draft?: string; shared?: boolean; shortcut?: 'notes' | 'voice' | 'pair' | 'schedule'}>('mobile_notification_target').catch(() => null);
+      const request = notificationRequest.current ??= invoke<NonNullable<MobileChatPresentation['notificationTarget']> & {meeting?: boolean; draft?: string; shared?: boolean; shortcut?: 'notes' | 'voice' | 'pair' | 'schedule'}>('mobile_notification_target').catch(() => null);
       const destination = await request;
       if (!active || notificationRequest.current !== request) return;
       notificationRequest.current = null;
+      if (destination?.meeting) {
+        setTarget('phone'); setSetupSkipped(true); setOpenMeeting(true);
+        setSettingsOpen(false); setTargetsOpen(false); setDrawerOpen(false); setFilesOpen(false);
+        return;
+      }
       if (destination?.shortcut) {
         if (destination.shortcut === 'pair') { setTarget('pair'); scanShortcut.current = true; }
         else { setTarget('phone'); setSetupSkipped(true); setQuickAction(destination.shortcut); }
@@ -226,8 +232,8 @@ export function MobileApp() {
     {appearance.themed && <ThemeBackdrop theme={appearance.activeTheme} resolve={client ? appearance.resolveMedia : resolvePhoneThemeMedia} />}
     {error && <div className="mobile-error" role="alert"><NativeError detail={error}/><button onClick={() => setError('')} aria-label={t('common.close')}>×</button></div>}
     {!activeChat && <MobileChatHeader center={heading} onMenu={() => setDrawerOpen(true)}/>}
-    {!state ? loading : target === 'phone' ? state.settings || setupSkipped ? <Suspense fallback={loading}><LocalChat settings={state.settings} presentation={presentation} overlayDraft={overlayDraft} onOverlayDraftConsumed={consumeOverlayDraft}/></Suspense>
-      : <section className="mobile-onboarding"><Logo size={56}/><h1>{t('remote.mobilePhoneTitle')}</h1><p>{t('remote.mobilePhoneHint')}</p><div className="mobile-setup-choices"><button className="mobile-primary" onClick={() => setTarget('pair')}><Monitor size={17}/>{t('remote.mobileConnectComputer')}<ArrowRight size={17}/></button>{state.hosts.map(computer => <button key={computer.id} onClick={() => setTarget(computer.id)}><Monitor size={17}/>{hostLabel(computer)}<ArrowRight size={17}/></button>)}<button onClick={openSettings}><Smartphone size={17}/>{t('remote.mobileConfigure')}<ArrowRight size={17}/></button><button onClick={skipSetup}>{t('remote.mobileSkipSetup')}</button></div></section>
+    {!state ? loading : target === 'phone' ? state.settings || setupSkipped ? <Suspense fallback={loading}><LocalChat openMeeting={openMeeting} onMeetingOpened={() => setOpenMeeting(false)} settings={state.settings} presentation={presentation} overlayDraft={overlayDraft} onOverlayDraftConsumed={consumeOverlayDraft}/></Suspense>
+      : <section className="mobile-onboarding"><Logo size={56}/><h1>{t('remote.mobilePhoneTitle')}</h1><p>{t('remote.mobilePhoneHint')}</p><div className="mobile-setup-choices"><button className="mobile-primary" onClick={() => setTarget('pair')}><Monitor size={17}/>{t('remote.mobileConnectComputer')}<ArrowRight size={17}/></button>{state.hosts.map(computer => <button key={computer.id} onClick={() => setTarget(computer.id)}><Monitor size={17}/>{hostLabel(computer)}<ArrowRight size={17}/></button>)}<button onClick={openSettings}><Smartphone size={17}/>{t('remote.mobileConfigure')}<ArrowRight size={17}/></button><button onClick={() => { setSetupSkipped(true); setOpenMeeting(true); }}><Radio size={17}/>{t('live.meeting')}<ArrowRight size={17}/></button><button onClick={skipSetup}>{t('remote.mobileSkipSetup')}</button></div></section>
       : revoked ? <section className="mobile-pair"><h1>{t('remote.revoked')}</h1><p>{t('remote.revokedHint')}</p><button className="mobile-primary" onClick={() => setTarget('pair')}><Plus size={17}/>{t('remote.addDevice')}</button></section>
       : client ? <Suspense fallback={loading}><ComputerChat key={client.connectionId} client={client} presentation={presentation}/></Suspense> : host ? loading
       : <section className="mobile-pair"><Logo size={40}/><h1>{t('remote.mobilePairTitle')}</h1><p>{t('remote.mobilePairHint')}</p><button className="mobile-scan-button mobile-primary" disabled={busy} onClick={() => void scanPairing()}><ScanLine size={20}/>{t('remote.mobileScanPairing')}</button><form onSubmit={event => { event.preventDefault(); void action(async () => {

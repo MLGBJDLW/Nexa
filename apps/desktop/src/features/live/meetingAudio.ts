@@ -1,5 +1,23 @@
 /** Local, opt-in mono PCM16. A host and its paired devices never exchange this store. */
+export interface RecoveryPlan {
+  done: boolean;
+  cursor: number;
+  total: number;
+  route?: string;
+  destination?: string;
+}
+export interface NativeRecordings {
+  preview(sessionId: string, atMs: number, signal: AbortSignal): Promise<void>;
+  recover(sessionId: string, meeting: Pick<import('./liveTransport').MeetingSettings,'skill'|'language'>, plan?: RecoveryPlan): Promise<RecoveryPlan>;
+  list(): Promise<MeetingRecording[]>;
+  delete(sessionId: string): Promise<void>;
+  read(sessionId: string, sample: number): Promise<Pick<AudioChunk, 'atMs' | 'offset' | 'pcm'>>;
+  seek(sessionId: string, atMs: number): Promise<number>;
+}
+
 export interface MeetingRecording {
+  /** Present only on headers returned by the standalone phone service. */
+  native?: NativeRecordings;
   scope: string;
   sessionId: string;
   startedAt: string;
@@ -84,15 +102,24 @@ function read<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
-export async function listMeetingAudio(scope: string): Promise<MeetingRecording[]> {
-  const db = await database();
-  const records: (MeetingRecording & {key?: CryptoKey})[] =
-    await read(db.transaction(recordings).objectStore(recordings).getAll(under(scope)));
-  return records.filter(item => item.samples > 0).map(({key: _key, ...record}) => record)
+export async function listMeetingAudio(scope: string, native?: NativeRecordings): Promise<MeetingRecording[]> {
+  // Retain access to recordings created by earlier WebView versions.
+  const phone = native ? (await native.list()).map(record => ({...record, native})) : [];
+  let records: (MeetingRecording & {key?: CryptoKey})[];
+  try {
+    const db = await database();
+    records = await read(db.transaction(recordings).objectStore(recordings).getAll(under(scope)));
+  } catch (reason) {
+    // An unavailable legacy WebView store must not block native recovery.
+    if (phone.length) return phone;
+    throw reason;
+  }
+  return [...phone, ...records.filter(item => item.samples > 0).map(({key: _key, ...record}) => record)]
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
-export async function deleteMeetingAudio(scope: string, sessionId: string) {
+export async function deleteMeetingAudio(scope: string, sessionId: string, native?: NativeRecordings) {
+  if (native) await native.delete(sessionId);
   await write((headers, audio) => {
     headers.delete([scope, sessionId]);
     audio.delete(under(scope, sessionId));
@@ -102,6 +129,7 @@ export async function deleteMeetingAudio(scope: string, sessionId: string) {
 
 // Fetch one chunk at a time, even when seeking through hours of audio.
 export async function readMeetingChunk(record: MeetingRecording, sample: number): Promise<AudioChunk> {
+  if (record.native) return {scope:record.scope, sessionId:record.sessionId, ...await record.native.read(record.sessionId, sample)};
   const db = await database();
   const tx = db.transaction([recordings, chunks]);
   const key = [record.scope, record.sessionId];
@@ -118,6 +146,7 @@ export async function readMeetingChunk(record: MeetingRecording, sample: number)
 
 /** A seek into a pause lands on the first sample after it. */
 export async function meetingAudioSample(record: MeetingRecording, atMs: number) {
+  if (record.native) return record.native.seek(record.sessionId, Math.max(0, Math.floor(atMs)));
   const db = await database();
   const index = db.transaction(chunks).objectStore(chunks).index('time');
   const key = [record.scope, record.sessionId];

@@ -63,6 +63,15 @@ Forgetting or revoking pairing stops future synchronization but does not erase
 keys already copied to another device. Remove those copies or rotate the provider
 key when needed.
 
+## Meetings without a computer
+
+Open [Meeting assistant](LIVE.md#standalone-android-meetings) from setup or
+the **This phone** drawer. For background recording allow microphone access
+and notifications, start an audio-only meeting and use the notification to
+mute, stop or return. You can record offline and approve transcription later.
+For live speaker labels configure **Meeting transcription and speakers** in
+Speech settings and select a model for translations or meeting minutes.
+
 ## Working with documents and field notes
 
 In **This phone**, open Files to import a document with the Android file picker. You can also share a PDF, Office document, text or image from another app and confirm the import. Shared text and links open as an editable draft. The phone indexes supported documents in its own Inbox. Tap a file to preview it, or use its share action to send a copy to another app.

@@ -42,7 +42,7 @@ pub struct MeetingSettings {
 }
 
 impl MeetingSettings {
-    pub(super) fn validate_start(&self) -> Result<(), String> {
+    pub fn validate_start(&self) -> Result<(), String> {
         if self.notes != Notes::default() {
             return Err("Start a meeting with empty notes".into());
         }
@@ -116,6 +116,20 @@ pub(super) fn evidence_text(snapshot: &LiveSnapshot, entry: &LiveEntry) -> Strin
 }
 
 impl LiveSessionManager {
+    /// A phone polls only while visible. Audio progress travels separately,
+    /// so unchanged transcript rows and edits need not cross the WebView bridge.
+    pub fn meeting_snapshot_since(
+        &self,
+        owner: &str,
+        id: &str,
+        seen: Option<(u64, u64)>,
+    ) -> Result<Option<LiveSnapshot>, String> {
+        let session = self.session(owner, id)?;
+        let state = session.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        let revision = state.meeting.as_ref().map_or(0, |m| m.notes.revision);
+        Ok((seen != Some((state.sequence, revision))).then(|| state.clone()))
+    }
+
     /// Compare-and-set prevents a delayed phone save from erasing newer corrections.
     pub fn edit_meeting(
         &self,

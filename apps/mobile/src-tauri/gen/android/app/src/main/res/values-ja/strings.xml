@@ -1,4 +1,15 @@
 <resources>
+    <string name="meeting_channel">会議のマイク</string>
+    <string name="meeting_recording">会議の音声を録音中</string>
+    <string name="meeting_muted">会議のマイクをミュート中</string>
+    <string name="meeting_mute">ミュート</string>
+    <string name="meeting_resume">再開</string>
+    <string name="meeting_busy">マイクを使用中です。先に他の録音を停止してください。</string>
+    <string name="meeting_permission">会議を録音するにはマイクへのアクセスを許可してください。</string>
+    <string name="meeting_interrupted">マイクが切断されました。音声入力を確認し、Nexa で録音を再開してください。</string>
+    <string name="meeting_notifications">Nexa を離れたため録音を停止しました。バックグラウンドで録音するには会議の通知をオンにしてください。</string>
+    <string name="meeting_slow">音声の処理が追いつかず、録音を停止しました。</string>
+    <string name="meeting_ended">この会議は終了しました。</string>
     <string name="phone_remote_control">接続したコンピューターがこの端末を操作できます。停止をタップすると終了します。</string>
     <string name="app_name">Nexa Mobile</string>
     <string name="main_activity_title">Nexa Mobile</string>

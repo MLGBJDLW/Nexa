@@ -159,15 +159,14 @@ Choose the output language separately from the language spoken into the micropho
 Open the model details to check where audio goes **before** starting. Obtain
 permission from everyone whose voice or screen will be captured.
 
-- Desktop and paired clients can use the configured streaming speech service
+- Desktop, paired clients and standalone Android can use streaming speech
   with a separate analysis model. The incremental path processes stable new or
   corrected lines. It checks for translation work every second, action items
   and questions every ten seconds and minutes every thirty seconds. Completion
   time depends on the network and model. Switching tasks or languages bypasses
   the previous interval. A failed analysis backs off while captions continue.
 - Native realtime models receive the microphone directly. Choose the task
-  before starting. The standalone Android app uses native Live for online
-  microphone meetings. Check the selected model's media support before sharing
+  before starting. Check the selected model's media support before sharing
   a camera or screen.
 - For translation, the **Gemini 4 Live Translate** and **GPT Realtime Translate**
   selectors use dedicated microphone-only services. Nexa displays text and
@@ -176,8 +175,53 @@ permission from everyone whose voice or screen will be captured.
   Check account access and pricing with [Google](https://aistudio.google.com/docs/live-api/live-translate)
   or [OpenAI](https://developers.openai.com/api/docs/guides/realtime-translation).
 - **Record on this device only** works without a model connection. It captures
-  microphone audio without sending it to a model. It does not produce captions
-  or a report. A paired web app must already be open to use this offline.
+  microphone audio without sending it to a model. Captions and reports are
+  unavailable during offline capture. A paired web app must already be open
+  to use this offline.
+
+### Standalone Android meetings
+
+Open **Meeting assistant** from initial setup or the **This phone** drawer.
+You can record immediately without pairing or adding an account. Online
+features use the connections saved on the phone.
+
+1. For automatic speaker labels, open **Settings → Speech → Meeting transcription
+   and speakers**. Choose Tencent ASR V2 or Deepgram Nova-3, check the language
+   and region, test the connection and save it. Testing opens a connection
+   without sending microphone audio. This account is separate from dictation.
+2. Select **Phone transcription with speaker labels**, an analysis model, a
+   skill and the output language. The speech service receives audio. The model
+   receives text. You can switch skills or languages during this meeting.
+   Dedicated translation models receive audio directly and support manual
+   speaker assignment.
+3. Start with Nexa visible. Allow microphone access and notifications. For
+   microphone-only meetings you can choose **Continue in background**, switch
+   apps or lock the screen. Tap the notification to return. You can mute or
+   stop there. Resume after unlocking. Muting releases the microphone.
+   If meeting notifications are blocked, keep Nexa in the foreground. Camera,
+   screen sharing and browser meetings also require the foreground on a phone.
+4. Choose **Save microphone audio on this device** before starting if you
+   need playback during a network outage. Recording is optional in online
+   meetings. Under memory or storage pressure Android may end capture.
+   Reopen the library to review the last saved block. Nexa marks interrupted
+   recordings and requires a new start to open the microphone again.
+
+The phone buffers up to two minutes of unconfirmed streaming speech in
+memory and retries delivery to the same recognizer. Watch the queue and gap
+indicators. Speaker numbers can change after reconnection. Dedicated OpenAI
+and Gemini translation retry temporary disconnects with new audio only.
+A longer outage can leave missing captions. Saved audio remains playable
+even when a speech or translation service stops.
+
+For a **Record on this device only** session, set up cloud dictation when
+you have connectivity. In the audio library, select **Transcribe and review**,
+check the destination and choose **Send and transcribe**. Audio leaves the
+phone only after confirmation. Nexa saves each completed segment locally.
+Pause or leave the page to stop after the current segment. After an interruption,
+review the destination again to resume at the first unfinished segment.
+This route returns timed text with manual speaker assignment. Review the
+transcript and choose **Generate from record** to send text to a report model.
+Dictation and report generation can incur separate charges.
 
 ### Correct and review
 
@@ -203,13 +247,14 @@ and action items. Draft handoff is explicit.
 ### Local audio and recovery
 
 **Save microphone audio on this device** is a per-meeting choice. Online
-capture still sends data to the selected services. The optional copy stays
-in the recording device's IndexedDB. Audio chunks use AES-GCM with a separate
-non-exportable Web Crypto key stored in the same profile for each recording.
-Code with access to the app's origin can still request playback. Other devices that can read the transcript
-do not receive this audio. Keep the phone app in the foreground. OS suspension,
-clearing site data, denied storage or insufficient space can interrupt capture
-or remove recordings. At 16 kHz, mono 16-bit PCM uses about 115 MB per hour
+capture still sends data to the selected services. Android microphone meetings
+store encrypted blocks and partial transcription checkpoints in a local
+SQLite database. Each meeting uses its own derived AES-GCM key protected by
+a secret wrapped with Android Keystore. Desktop, web and older recordings use
+IndexedDB with a separate non-exportable Web Crypto key per recording.
+Code with access to the app's origin can still request playback. Other devices
+that can read the transcript do not receive this audio. Clearing app or site
+data, denied storage or insufficient space can interrupt capture or remove recordings. At 16 kHz, mono 16-bit PCM uses about 115 MB per hour
 before storage overhead. Higher sample rates use proportionally more space.
 
 To check a speaker while recording, mute the microphone and select a
@@ -294,6 +339,7 @@ same menu links to Live for continuous screen observation and meeting capture.
 
 For experimental automatic labels on desktop or a paired microphone, select
 incremental analysis and configure one streaming service in desktop speech settings.
+On [standalone Android](#standalone-android-meetings), configure the service on the phone.
 Changing the output language does not switch services or send audio to a second region.
 
 **Tencent Cloud · ASR V2** uses the Chinese and English speaker model.
@@ -322,8 +368,8 @@ Other routes still support manual attribution in meeting mode.
 | Custom OpenAI-compatible transcription | Provider capability unknown; Nexa accepts final text only | HTTP transcription compatibility does not establish live speaker-label support. |
 
 The [core Live manager](../../crates/core/src/live_analysis/mod.rs) owns session
-state, input bounds, observations, and lifecycle. Desktop and phone frontends
-use transport adapters to reach the same desktop-hosted service.
+state, input bounds, observations, and lifecycle. Desktop and paired clients
+use the desktop host. Standalone Android runs that manager on the phone.
 
 - Input is submitted to the model only after it reports ready.
 - Audio is queued within explicit bounds. Remote acknowledgements can be in
@@ -331,12 +377,12 @@ use transport adapters to reach the same desktop-hosted service.
   to retain unbounded audio.
 - Pending frames are replaceable: a newer frame supersedes stale work instead
   of growing a backlog.
-- Capture pauses during transport loss. Reconnection can resume the same
+- Paired capture pauses during transport loss. Reconnection can resume the same
   session within its lease; expiration ends that capture session and requires
   a new start. Interruptions remain visible in the observation record.
 - On desktop, navigating away from Live keeps the current session running. A
   persistent banner provides Return to Live and Stop. Use Stop to end sharing;
-  closing the app ends the session. Browser/phone route unmount, device revocation
+  closing the app ends the session. Browser route unmount, device revocation
   and capture failure still release their acquired resources. Cleanup also covers
   inputs acquired while an asynchronous start is pending.
 - Connection, model, protocol/endpoint, purpose, microphone and interval settings

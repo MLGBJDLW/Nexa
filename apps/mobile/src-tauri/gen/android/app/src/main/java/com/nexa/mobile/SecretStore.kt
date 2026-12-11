@@ -12,6 +12,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** AndroidKeyStore key material is never exported or sent to the WebView. */
 class SecretStore(context: Context) {
+    private val allowedNames = setOf("local-provider", "remote-hosts", "settings-key", "meeting-asr", "meeting-audio-key")
     private val preferences = context.getSharedPreferences("nexa_secrets", Context.MODE_PRIVATE)
     private val alias = "nexa.mobile.credentials.v1"
     private fun key(): SecretKey {
@@ -23,7 +24,7 @@ class SecretStore(context: Context) {
         }.generateKey()
     }
     @Synchronized fun write(name: String, value: String?) {
-        require(name == "local-provider" || name == "remote-hosts" || name == "settings-key")
+        require(name in allowedNames)
         if (value == null) { check(preferences.edit().remove(name).commit()); return }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()); updateAAD(name.toByteArray()) }
         val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
@@ -35,7 +36,7 @@ class SecretStore(context: Context) {
     }
 
     @Synchronized fun read(name: String): String? {
-        require(name == "local-provider" || name == "remote-hosts" || name == "settings-key")
+        require(name in allowedNames)
         val encoded = preferences.getString(name, null) ?: return null
         val bytes = Base64.decode(encoded, Base64.NO_WRAP)
         require(bytes.size >= 28)

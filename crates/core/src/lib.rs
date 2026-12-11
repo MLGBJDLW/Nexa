@@ -126,6 +126,7 @@ pub mod provider_registry;
 pub mod quality_eval;
 pub mod quality_profile;
 pub mod rag;
+pub mod realtime_transcription;
 pub mod run_event_outbox;
 pub mod runtime;
 pub mod runtime_receipts;

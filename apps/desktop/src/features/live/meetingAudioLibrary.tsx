@@ -4,11 +4,15 @@ import { NexaSelect } from '../../components/ui/overlay';
 import { useTranslation } from '../../i18n';
 import {
   deleteMeetingAudio, listMeetingAudio, meetingAudioChanged, meetingAudioSample, readMeetingChunk,
-  type MeetingRecording,
+  type MeetingRecording, type RecoveryPlan,
 } from './meetingAudio';
 
 type Seek = { atMs: number; token: number };
-interface LibraryProps { scope: string; sessionId?: string; active: boolean; muted?: boolean; seek?: Seek }
+interface RecoveryTarget {
+  settings: Pick<import('./liveTransport').MeetingSettings,'skill'|'language'>;
+  open(id: string): void;
+}
+interface LibraryProps { recovery?: RecoveryTarget; native?: MeetingRecording['native']; scope: string; sessionId?: string; active: boolean; muted?: boolean; seek?: Seek }
 
 const iconButton = 'inline-flex shrink-0 items-center justify-center rounded-lg p-2.5 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-accent';
 function duration(seconds: number) {
@@ -65,7 +69,10 @@ function RecordingPlayer({ record, seek, preview = false }: { record: MeetingRec
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState<'live.audioDeleteFailed' | 'live.audioReadFailed' | null>(null);
   const player = useRef<AudioContext | null>(null);
+  const clipRequest = useRef<AbortController | null>(null);
   const stop = useCallback(() => {
+    clipRequest.current?.abort();
+    clipRequest.current = null;
     const context = player.current;
     player.current = null;
     if (context) void context.close().catch(() => {});
@@ -74,6 +81,16 @@ function RecordingPlayer({ record, seek, preview = false }: { record: MeetingRec
   const play = useCallback(async (position: number, atMs?: number) => {
     stop();
     setError(null);
+    if (preview && record.native && atMs !== undefined) {
+      // Only native playback can arbitrate against an unmute from Android's
+      // notification while the WebView is suspended.
+      const request = clipRequest.current = new AbortController();
+      setPlaying(true);
+      try { await record.native.preview(record.sessionId, atMs, request.signal); }
+      catch { if (!request.signal.aborted) setError('live.audioReadFailed'); }
+      finally { if (clipRequest.current === request) stop(); }
+      return;
+    }
     let context: AudioContext | null = null;
     try {
       context = player.current = new AudioContext();
@@ -133,14 +150,72 @@ function RecordingPlayer({ record, seek, preview = false }: { record: MeetingRec
       <button type="button" className="rounded border border-border px-3 py-2" onClick={() => setConfirm(false)}>{t('common.cancel')}</button>
       <button type="button" className="rounded border border-border px-3 py-2 text-danger" onClick={() => {
         stop();
-        void deleteMeetingAudio(record.scope, record.sessionId).catch(() => setError('live.audioDeleteFailed'));
+        void deleteMeetingAudio(record.scope, record.sessionId, record.native).catch(() => setError('live.audioDeleteFailed'));
       }}>{t('common.delete')}</button>
     </div>}
     {error && <p role="alert" className="text-xs text-danger">{t(error)}</p>}
   </>;
 }
 
-function Recordings({ scope, sessionId, seek, active }: LibraryProps) {
+function RecoverRecording({record, target}: {record:MeetingRecording; target:RecoveryTarget}) {
+  const { t } = useTranslation();
+  const [plan, setPlan] = useState<RecoveryPlan>();
+  const [busy, setBusy] = useState(false);
+  const [issue, setIssue] = useState<'live.phoneCloudSetup' | 'remote.speechNoMatch' | 'live.phoneRecoverFailed'>();
+  const pause = useRef(false);
+  const mounted = useRef(false);
+  const running = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    const hide = () => { if (document.hidden) pause.current = true; };
+    document.addEventListener('visibilitychange', hide);
+    return () => { mounted.current = false; pause.current = true; document.removeEventListener('visibilitychange', hide); };
+  }, []);
+  const process = async (consent: boolean) => {
+    if (!record.native || running.current) return;
+    pause.current = false;
+    running.current = true;
+    setBusy(true); setIssue(undefined);
+    let next = consent ? plan : undefined;
+    try {
+      // Only a second, explicit action can send audio. Preserve the reviewed
+      // account across batches. A changed route needs a fresh confirmation.
+      do {
+        const response = await record.native.recover(record.sessionId, target.settings, next);
+        if (!mounted.current) return;
+        if (response.done) { setPlan(undefined); target.open(record.sessionId); return; }
+        next = {...next, ...response};
+        setPlan(next);
+      } while (consent && !pause.current && !document.hidden);
+    } catch (reason) {
+      if (mounted.current) {
+        setPlan(undefined);
+        const message = String(reason);
+        setIssue(message.includes('speech_configuration') ? 'live.phoneCloudSetup'
+          : message.includes('speech_no_match') ? 'remote.speechNoMatch' : 'live.phoneRecoverFailed');
+      }
+    } finally { running.current = false; if (mounted.current) setBusy(false); }
+  };
+  return <div className="space-y-2 border-t border-border pt-2 text-xs leading-relaxed">
+    {!plan && <button type="button" className={iconButton + ' min-h-11 border border-border font-medium'} disabled={busy}
+      onClick={() => void process(false)}>{t('live.phoneRecover')}</button>}
+    {plan && <>
+      <p className="break-words">{t('live.phoneConsent')} <strong>{plan.destination}</strong></p>
+      <div className="flex items-center gap-2">
+        <progress className="min-w-0 flex-1 accent-accent" aria-label={t('live.phoneRecover')} value={plan.cursor} max={plan.total}/>
+        <span className="tabular-nums">{duration(plan.cursor / record.sampleRate)} / {duration(plan.total / record.sampleRate)}</span>
+      </div>
+      {busy ? <button type="button" className={iconButton + ' min-h-11 border border-border'} onClick={() => {pause.current=true;}}>{t('live.phonePause')}</button> :
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={iconButton + ' min-h-11 border border-border'} onClick={() => setPlan(undefined)}>{t('common.cancel')}</button>
+          <button type="button" className={iconButton + ' min-h-11 bg-accent text-white'} onClick={() => void process(true)}>{t('live.phoneApprove')}</button>
+        </div>}
+    </>}
+    {issue && <p role="alert" className="text-danger">{t(issue)}</p>}
+  </div>;
+}
+
+function Recordings({ scope, sessionId, seek, active, native, recovery }: LibraryProps) {
   const { t, locale } = useTranslation();
   const [records, setRecords] = useState<MeetingRecording[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -149,14 +224,14 @@ function Recordings({ scope, sessionId, seek, active }: LibraryProps) {
     let revision = 0;
     const refresh = () => {
       const request = ++revision;
-      void listMeetingAudio(scope).then(items => {
+      void listMeetingAudio(scope, native).then(items => {
         if (request === revision) { setFailed(false); setRecords(items); }
       }).catch(() => { if (request === revision) setFailed(true); });
     };
     if (!active) meetingAudioChanged.addEventListener('change', refresh);
     refresh();
     return () => { revision++; meetingAudioChanged.removeEventListener('change', refresh); };
-  }, [scope, active]);
+  }, [scope, active, native]);
   if (failed) return <p role="alert" className="text-xs text-danger">{t('live.audioReadFailed')}</p>;
   if (!records) return null;
   // Only the standalone library may fall back to the newest recording. An
@@ -175,6 +250,8 @@ function Recordings({ scope, sessionId, seek, active }: LibraryProps) {
         </NexaSelect>
       </label>}
     <RecordingPlayer key={current.sessionId} record={current} seek={sessionId ? seek : undefined} />
+    {!sessionId && recovery && current.native && current.sessionId.startsWith('local:') &&
+      <RecoverRecording key={current.sessionId} record={current} target={recovery}/>}
   </section>;
 }
 

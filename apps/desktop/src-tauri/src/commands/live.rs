@@ -543,6 +543,7 @@ pub async fn start(
         route,
         LiveOptions {
             meeting: input.meeting,
+            reconnect_translation: false,
             archive_db: Some(app.state::<AppState>().db_executor.clone()),
             history,
             voice: input.voice,

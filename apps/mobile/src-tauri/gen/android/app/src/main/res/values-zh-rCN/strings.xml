@@ -1,4 +1,15 @@
 <resources>
+    <string name="meeting_channel">会议麦克风</string>
+    <string name="meeting_recording">正在录制会议音频</string>
+    <string name="meeting_muted">会议麦克风已静音</string>
+    <string name="meeting_mute">静音</string>
+    <string name="meeting_resume">恢复</string>
+    <string name="meeting_busy">麦克风正忙，请先停止其他录音。</string>
+    <string name="meeting_permission">请允许麦克风权限以录制会议。</string>
+    <string name="meeting_interrupted">麦克风已中断，请检查音频输入并在 Nexa 内重新开始。</string>
+    <string name="meeting_notifications">离开 Nexa 后录音已停止。请开启会议通知以继续在后台录音。</string>
+    <string name="meeting_slow">手机未能及时处理音频，录音已停止。</string>
+    <string name="meeting_ended">该会议已结束。</string>
     <string name="phone_remote_control">已连接的电脑可以操作此手机。点击停止以结束授权。</string>
     <string name="app_name">Nexa Mobile</string>
     <string name="main_activity_title">Nexa Mobile</string>

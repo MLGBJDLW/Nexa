@@ -1,4 +1,15 @@
 <resources>
+    <string name="meeting_channel">Meeting microphone</string>
+    <string name="meeting_recording">Recording meeting audio</string>
+    <string name="meeting_muted">Meeting microphone muted</string>
+    <string name="meeting_mute">Mute</string>
+    <string name="meeting_resume">Resume</string>
+    <string name="meeting_busy">Microphone in use. Stop the other recording first.</string>
+    <string name="meeting_permission">Allow microphone access to record this meeting.</string>
+    <string name="meeting_interrupted">The microphone stopped. Check audio input and restart from Nexa.</string>
+    <string name="meeting_notifications">Recording stopped when Nexa left the screen. Enable meeting notifications to keep recording in the background.</string>
+    <string name="meeting_slow">Recording stopped because the phone could not process audio in time.</string>
+    <string name="meeting_ended">This meeting has ended.</string>
     <string name="phone_remote_control">Connected computer can control this phone. Tap Stop to end access.</string>
     <string name="app_name">Nexa Mobile</string>
     <string name="main_activity_title">Nexa Mobile</string>

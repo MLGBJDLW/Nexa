@@ -1,4 +1,15 @@
 <resources>
+    <string name="meeting_channel">Microfone da reunião</string>
+    <string name="meeting_recording">Gravando o áudio da reunião</string>
+    <string name="meeting_muted">Microfone da reunião silenciado</string>
+    <string name="meeting_mute">Silenciar</string>
+    <string name="meeting_resume">Retomar</string>
+    <string name="meeting_busy">Microfone em uso. Pare a outra gravação primeiro.</string>
+    <string name="meeting_permission">Permita o acesso ao microfone para gravar esta reunião.</string>
+    <string name="meeting_interrupted">Microfone interrompido. Verifique a entrada de áudio e reinicie pelo Nexa.</string>
+    <string name="meeting_notifications">A gravação parou ao sair do Nexa. Ative as notificações de reunião para gravar em segundo plano.</string>
+    <string name="meeting_slow">A gravação parou porque o celular não conseguiu processar o áudio a tempo.</string>
+    <string name="meeting_ended">Esta reunião terminou.</string>
     <string name="phone_remote_control">O computador conectado pode controlar este telefone. Toque em Parar para encerrar o acesso.</string>
     <string name="app_name">Nexa Mobile</string>
     <string name="main_activity_title">Nexa Mobile</string>

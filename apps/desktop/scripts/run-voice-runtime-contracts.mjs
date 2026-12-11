@@ -575,11 +575,9 @@ test('voice runtime no longer builds an unbounded Promise chain or JSON byte arr
   assert.match(recorderSource, /worklet\.port\.close\(\)/);
   assert.match(recorderSource, /TerminalPcmDelivery/);
 
-  const realtimeNativeSource = fs.readFileSync(
-    path.join(root, 'src-tauri', 'src', 'commands', 'realtime_transcription.rs'),
-    'utf8',
-  );
-  const realtimeSessionSource = fs.readFileSync(path.join(root, 'src-tauri', 'src', 'commands', 'realtime_transcription', 'session.rs'), 'utf8');
+  const transcription = path.resolve(root, '../../crates/core/src/realtime_transcription');
+  const realtimeNativeSource = fs.readFileSync(path.join(transcription, 'mod.rs'), 'utf8');
+  const realtimeSessionSource = fs.readFileSync(path.join(transcription, 'session.rs'), 'utf8');
   assert.match(realtimeNativeSource, /session::replay\(wav_path, config\)/);
   assert.match(realtimeSessionSource, /let cadence = Duration::from_millis\(if tencent_v2 \{ 200 \} else \{ 100 \}\)/);
   assert.match(realtimeSessionSource, /interval\(cadence\)/);

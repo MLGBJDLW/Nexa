@@ -4,9 +4,7 @@ use super::{emit_realtime_event, RealtimeEventSink, TranscriptUpdate};
 use serde_json::Value;
 use url::Url;
 
-pub(super) fn endpoint(
-    config: &nexa_core::app_settings::SpeechToTextConfig,
-) -> Result<String, String> {
+pub(super) fn endpoint(config: &crate::app_settings::SpeechToTextConfig) -> Result<String, String> {
     if !config.is_configured() || config.api_style != "deepgram_realtime_asr" {
         return Err("Select an official Deepgram Nova streaming endpoint.".into());
     }

@@ -1,4 +1,15 @@
 <resources>
+    <string name="meeting_channel">회의 마이크</string>
+    <string name="meeting_recording">회의 오디오 녹음 중</string>
+    <string name="meeting_muted">회의 마이크 음소거됨</string>
+    <string name="meeting_mute">음소거</string>
+    <string name="meeting_resume">다시 시작</string>
+    <string name="meeting_busy">마이크 사용 중입니다. 다른 녹음을 먼저 중지하세요.</string>
+    <string name="meeting_permission">이 회의를 녹음하려면 마이크 접근을 허용하세요.</string>
+    <string name="meeting_interrupted">마이크 연결이 끊겼습니다. 오디오 입력을 확인한 후 Nexa에서 다시 시작하세요.</string>
+    <string name="meeting_notifications">Nexa를 벗어나 녹음이 중단되었습니다. 백그라운드 녹음을 위해 회의 알림을 켜세요.</string>
+    <string name="meeting_slow">휴대전화가 오디오를 제때 처리하지 못해 녹음이 중단되었습니다.</string>
+    <string name="meeting_ended">이 회의는 종료되었습니다.</string>
     <string name="phone_remote_control">연결된 컴퓨터가 이 휴대폰을 제어할 수 있습니다. 중지를 눌러 접근을 종료하세요.</string>
     <string name="app_name">Nexa Mobile</string>
     <string name="main_activity_title">Nexa Mobile</string>

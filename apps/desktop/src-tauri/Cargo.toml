@@ -34,7 +34,6 @@ uuid = { version = "1", features = ["v4"] }
 nexa-core = { path = "../../../crates/core", default-features = false, features = ["host-tools", "developer-eval"] }
 nexa-remote = { path = "../../../crates/remote" }
 base64 = "0.22"
-ring = "0.17"
 tempfile = "3"
 rusqlite = { version = "0.41" }
 chrono = { version = "0.4", features = ["clock"] }

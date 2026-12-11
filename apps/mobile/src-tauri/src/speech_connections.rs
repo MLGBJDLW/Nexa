@@ -8,6 +8,44 @@ use serde::{Deserialize, Serialize};
 
 use crate::speech;
 
+/// Meeting recognition has a separate credential, even when the phone uses
+/// system dictation. Never send these keys to a user-provided gateway.
+pub(crate) fn meeting_input(
+    preset: &str,
+    base_url: &str,
+    language: Option<&str>,
+    api_key: &str,
+) -> Result<nexa_core::app_settings::SpeechToTextConfig, String> {
+    let (provider, api_style, model) = match preset {
+        "tencent-realtime" => (
+            "tencent-asr",
+            "tencent_realtime_asr",
+            "16k_zh_en_speaker_2.0",
+        ),
+        "deepgram-realtime" => ("deepgram", "deepgram_realtime_asr", "nova-3"),
+        _ => return Err("speech_configuration".into()),
+    };
+    let config = nexa_core::app_settings::SpeechToTextConfig {
+        provider: provider.into(),
+        api_style: api_style.into(),
+        api_key: api_key.trim().into(),
+        model: model.into(),
+        base_url: Some(base_url.into()),
+        language: language.map(str::to_owned),
+        ..Default::default()
+    };
+    if !config.is_configured()
+        || config.api_key.contains(char::is_whitespace)
+        || api_key == speech::SAVED_KEY
+        || language.is_some_and(|s| {
+            s.len() > 25 || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+    {
+        return Err("speech_configuration".into());
+    }
+    Ok(config)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Preset {

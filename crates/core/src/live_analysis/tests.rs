@@ -2740,19 +2740,8 @@ async fn long_incremental_translation_preserves_each_character_in_the_archive() 
     manager
         .transcript("phone", &opened.id, "speech", "Translate", false, true)
         .unwrap();
-    until(|| {
-        let snapshot = manager.snapshot("phone", &opened.id).unwrap();
-        // The last delta spans rows four and five. Verify the whole suffix
-        // after the archive barrier, once all five rows have been sealed.
-        snapshot.phase == LivePhase::Listening
-            && snapshot
-                .entries
-                .iter()
-                .filter(|e| e.role == "assistant" && e.complete)
-                .count()
-                == 5
-    })
-    .await;
+    // The provider can seal the last utterance only when the microphone ends.
+    // Stop immediately, before the next observation tick or any model output.
     let record = manager
         .stop_and_archive(&executor, "phone", &opened.id)
         .await
@@ -2814,6 +2803,11 @@ async fn meeting_switches_to_translation_without_replaying_finalized_turns_or_wa
     submit("one", "late interim", false).unwrap();
     submit("one", "First decision", true).unwrap();
     submit("two", "Consider", false).unwrap();
+    let seen = Some((manager.snapshot("owner", &opened.id).unwrap().sequence, 0));
+    assert!(manager
+        .meeting_snapshot_since("owner", &opened.id, seen)
+        .unwrap()
+        .is_none());
     manager
         .edit_meeting(
             &db,
@@ -2822,6 +2816,11 @@ async fn meeting_switches_to_translation_without_replaying_finalized_turns_or_wa
             serde_json::from_value(json!({"skill":"translate","language":"zh-CN"})).unwrap(),
         )
         .unwrap();
+    // A speaker or skill edit changes only the notes revision.
+    assert!(manager
+        .meeting_snapshot_since("owner", &opened.id, seen)
+        .unwrap()
+        .is_some());
     submit("two", "Consider the deadline.", true).unwrap();
     observer.release.notify_one();
     until(|| observer.requests.lock().unwrap().len() == 2).await;
