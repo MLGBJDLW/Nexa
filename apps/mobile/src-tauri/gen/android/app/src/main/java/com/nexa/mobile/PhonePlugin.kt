@@ -128,7 +128,7 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     @Command fun meetingCapture(invoke: Invoke) = activity.runOnUiThread {
         val args = invoke.getArgs()
         val action = args.getString("action")
-        if (action != "start") {
+        if (action != "start" && action != "prepare") {
             if (action == "stop" && meetingStart?.getArgs()?.getString("id") == args.getString("id")) {
                 cancelMeetingStart()
                 invoke.resolve(JSObject().apply { put("id", args.getString("id")); put("stopped", true) })
@@ -170,6 +170,10 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     private fun openMeeting(invoke: Invoke) {
         meetingStart = null
         meetingGranted = false
+        if (invoke.getArgs().getString("action") == "prepare") {
+            invoke.resolve(JSObject().apply { put("id", invoke.getArgs().getString("id")) })
+            return
+        }
         try { MeetingCaptureService.start(activity, invoke) }
         catch (_: Exception) { invoke.reject(activity.getString(R.string.meeting_interrupted)) }
     }
@@ -340,6 +344,9 @@ class PhonePlugin(private val activity: Activity): Plugin(activity) {
     @Command fun notificationTarget(invoke: Invoke) = activity.runOnUiThread {
         guarded(invoke) {
             val incoming = activity.intent
+            if (MeetingCaptureService.consumeOpen(incoming)) {
+                return@guarded JSObject().apply { put("meeting", true) }
+            }
             consumeShortcut(activity, incoming)?.let { shortcut ->
                 return@guarded JSObject().apply { put("shortcut", shortcut) }
             }

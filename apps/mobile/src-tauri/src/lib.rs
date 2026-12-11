@@ -6,6 +6,10 @@ mod inbox;
 mod job_bridge;
 mod live;
 mod local;
+mod meeting_asr;
+mod meeting_audio;
+mod meeting_capture;
+mod meeting_recovery;
 mod overlay;
 mod phone_host;
 mod platform;
@@ -1332,6 +1336,8 @@ pub fn run() {
         })
         .manage(RuntimeSlot)
         .manage(nexa_core::live_analysis::LiveSessionManager::default())
+        .manage(meeting_asr::MeetingAsr::default())
+        .manage(meeting_capture::Captures::default())
         .manage(speech::SpeechRuntime::default())
         .manage(Arc::new(remote::RemoteHosts::default()))
         .plugin(platform::plugin())
@@ -1347,6 +1353,8 @@ pub fn run() {
             mobile_local,
             live::mobile_live,
             live::mobile_live_audio,
+            meeting_asr::mobile_meeting_asr,
+            meeting_capture::mobile_meeting,
             mobile_permission,
             mobile_scan_pairing,
             mobile_notification_target,

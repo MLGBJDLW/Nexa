@@ -13,6 +13,7 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.*
 import android.os.SystemClock.elapsedRealtime
+import android.os.SystemClock.uptimeMillis
 import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -28,7 +29,9 @@ class MeetingCaptureService : Service() {
     private class Session(val id: String, rate: Int, var opening: Invoke?) {
         val token: String = UUID.randomUUID().toString()
         val origin = elapsedRealtime()
-        val queue = MeetingPcmQueue(rate, origin)
+        // Deep sleep while muted must not look like a stalled consumer.
+        // Use elapsed time for playback positions and awake time for liveness.
+        val queue = MeetingPcmQueue(rate, uptimeMillis())
         var foregroundOnly = false
         var stopped = false
         var error: String? = null
@@ -42,7 +45,7 @@ class MeetingCaptureService : Service() {
             put("stopped", stopped)
             error?.let { put("error", it) }
             if (read) {
-                val packet = queue.read(elapsedRealtime())
+                val packet = queue.read(uptimeMillis())
                 put("pcm", packet?.let { Base64.encodeToString(it.bytes, Base64.NO_WRAP) } ?: "")
                 put("sequence", packet?.sequence ?: 0L)
                 put("atMs", packet?.atMs ?: 0L)
@@ -53,6 +56,12 @@ class MeetingCaptureService : Service() {
     companion object {
         private const val CHANNEL = "nexa_meeting_microphone"
         private const val NOTICE = 73
+        private const val OPEN = "com.nexa.mobile.OPEN_MEETING"
+        fun consumeOpen(intent: Intent?): Boolean {
+            if (intent?.action != OPEN) return false
+            intent.action = null
+            return busy
+        }
         // Kept on the main looper. Stopped sessions remain readable for the
         // final packets until the next explicitly started meeting.
         private var session: Session? = null
@@ -119,7 +128,7 @@ class MeetingCaptureService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_nexa_notification)
             .setContentTitle(getString(if (muted) R.string.meeting_muted else R.string.meeting_recording))
-            .setContentIntent(PendingIntent.getActivity(this, NOTICE, Intent(this, MainActivity::class.java),
+            .setContentIntent(PendingIntent.getActivity(this, NOTICE, Intent(this, MainActivity::class.java).setAction(OPEN),
                 PendingIntent.FLAG_IMMUTABLE))
             .setWhen(System.currentTimeMillis() - (elapsedRealtime() - current.origin))
             .setUsesChronometer(true)
@@ -199,7 +208,7 @@ class MeetingCaptureService : Service() {
         val current = owner ?: return
         if (current.queue.stopping) return
         checkVisibility()
-        if (current.queue.expired(elapsedRealtime())) {
+        if (current.queue.expired(uptimeMillis())) {
             current.error = getString(R.string.meeting_slow)
             current.queue.stop()
             return
@@ -224,7 +233,7 @@ class MeetingCaptureService : Service() {
         var firstStart: Long? = null
         var nextMs = 0L
         while (!queue.stopping) {
-            if (queue.expired(elapsedRealtime())) return R.string.meeting_slow
+            if (queue.expired(uptimeMillis())) return R.string.meeting_slow
             if (queue.muted) { Thread.sleep(50); continue }
             val version = queue.epoch
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)

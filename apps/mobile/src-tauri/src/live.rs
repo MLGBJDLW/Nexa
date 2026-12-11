@@ -16,7 +16,7 @@ pub(crate) const OWNER: &str = "local-phone";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Start {
+pub(crate) struct Start {
     meeting: Option<MeetingSettings>,
     connection_id: String,
     conversation_id: Option<String>,
@@ -72,12 +72,23 @@ async fn selected(
     Ok(saved)
 }
 
-async fn start(
+pub(crate) async fn start(
     app: &AppHandle,
     runtime: &super::LocalRuntime,
     manager: &LiveSessionManager,
     input: Start,
+    phone_service: bool,
 ) -> Result<LiveSnapshot, String> {
+    if phone_service
+        && (input.meeting.is_none()
+            || input.images
+            || !input.microphone
+            || input.voice_conversation
+            || input.chat_tools
+            || input.conversation_id.is_some())
+    {
+        return Err("Background capture requires a microphone-only meeting.".into());
+    }
     if !input.images && !input.microphone {
         return Err("Enable a capture source first.".into());
     }
@@ -139,7 +150,7 @@ async fn start(
             api_key: saved.api_key,
         })
     } else {
-        if input.microphone || input.voice_conversation {
+        if (input.microphone && !phone_service) || input.voice_conversation {
             return Err(
                 "Choose a native Live protocol for microphone capture on this phone.".into(),
             );
@@ -164,7 +175,9 @@ async fn start(
         route,
         LiveOptions {
             meeting: input.meeting,
+            reconnect_translation: phone_service,
             archive_db: Some(runtime.db_executor.clone()),
+            transcription_sample_rate: if phone_service { 16_000 } else { 24_000 },
             history,
             voice: input.voice,
             conversation_id: input.conversation_id,
@@ -190,7 +203,11 @@ async fn start(
     let chat = snapshot.conversation_id.is_some();
     tokio::spawn(async move {
         forward_persisted_live_events(manager, OWNER.into(), id, chat, db, rx, |event| {
-            let _ = app.emit("mobile:live", event);
+            // The phone service owns its lifetime and UI reconciliation. Do not
+            // queue per-token WebView callbacks while Android suspends the page.
+            if !phone_service {
+                let _ = app.emit("mobile:live", event);
+            }
         })
         .await;
     });
@@ -230,6 +247,7 @@ pub(crate) async fn mobile_live(
             state,
             &manager,
             serde_json::from_value(input).map_err(message)?,
+            false,
         )
         .await
         .map(|s| json!(s)),

@@ -42,7 +42,7 @@ pub struct MeetingSettings {
 }
 
 impl MeetingSettings {
-    pub(super) fn validate_start(&self) -> Result<(), String> {
+    pub fn validate_start(&self) -> Result<(), String> {
         if self.notes != Notes::default() {
             return Err("Start a meeting with empty notes".into());
         }
