@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 
-async fn fixture_live_socket(url: String) -> Result<socket::Socket, String> {
+pub(super) async fn fixture_live_socket(url: String) -> Result<socket::Socket, String> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let client = socket::client_builder().no_proxy().build().unwrap();
     socket::upgrade(&client, url.into_client_request().unwrap()).await
@@ -2077,8 +2077,134 @@ async fn qwen_and_gemini_keep_listening_after_playback_falls_behind() {
 }
 
 #[tokio::test]
-async fn live_records_preserve_summary_and_enforce_device_ownership() {
+async fn meeting_archive_survives_window_eviction_revisions_and_summary_races() {
     let db = crate::db::Database::open_memory().unwrap();
+    let executor = crate::db_executor::DatabaseExecutor::new(db.clone(), 2).unwrap();
+    let manager = LiveSessionManager::default();
+    let observer = Arc::new(SlowObserver {
+        requests: Default::default(),
+        release: Default::default(),
+    });
+    let opened = manager
+        .start(
+            "phone",
+            LiveRoute::Incremental {
+                provider: observer.clone(),
+                request: Default::default(),
+            },
+            LiveOptions {
+                meeting: Some(
+                    serde_json::from_value(json!({"skill":"minutes","language":"en"})).unwrap(),
+                ),
+                archive_db: Some(executor.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    // Two hours at one turn every three seconds, fed in bursts with no UI
+    // subscriber. The socket's 64-event broadcast cannot be the archive source.
+    for n in 0..2400 {
+        let id = format!("speech:{n}");
+        for (text, complete) in [
+            ("interim".into(), false),
+            (format!("Final evidence number {n}"), true),
+        ] {
+            manager
+                .transcript("phone", &opened.id, &id, &text, false, complete)
+                .unwrap();
+        }
+        if n % 256 == 255 {
+            until(|| {
+                db.conn()
+                    .query_row("SELECT count(*) FROM live_record_entries", [], |row| {
+                        row.get::<_, usize>(0)
+                    })
+                    .unwrap()
+                    > n
+            })
+            .await;
+        }
+    }
+    assert_eq!(
+        manager.snapshot("phone", &opened.id).unwrap().entries.len(),
+        MAX_ENTRIES
+    );
+    assert!(db.list_live_records("desktop", None).unwrap().is_empty());
+    assert!(manager
+        .stop_and_archive(&executor, "another-phone", &opened.id)
+        .await
+        .is_err());
+    let stopped = manager
+        .stop_and_archive(&executor, "phone", &opened.id)
+        .await
+        .unwrap();
+    assert_eq!(stopped.entries.len(), 2400);
+    assert_eq!(stopped.metrics.omitted_entries, 0);
+    assert!(stopped
+        .entries
+        .iter()
+        .enumerate()
+        .all(|(i, e)| e.complete && e.text == format!("Final evidence number {i}")));
+    let mut record = manager
+        .record_for_summary(&db, "desktop", &opened.id)
+        .unwrap();
+    let old = record.clone();
+    manager
+        .edit_meeting(
+            &db,
+            "desktop",
+            &opened.id,
+            serde_json::from_value(json!({
+                "skill":"minutes","language":"en","notes":{"people":{"person":"Alice"},
+                "edits":{"speech:0":{"speaker":"person","text":"Corrected opening"}}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    record.summary = Some("Stale".into());
+    assert!(db.save_live_record("phone", &record).is_err());
+    db.save_live_record("phone", &old).unwrap();
+    let mut record = db.load_live_record("phone", &opened.id).unwrap();
+    assert!(record.summary.is_none());
+    observer.requests.lock().unwrap().clear();
+    summarize_live_record(&mut record, observer.as_ref(), Default::default())
+        .await
+        .unwrap();
+    {
+        let sent = observer.requests.lock().unwrap();
+        assert!(sent.len() > 1);
+        assert!(sent[0].messages[1]
+            .text_content()
+            .contains("[Alice] Corrected opening"));
+        let last = sent.last().unwrap().messages[1].text_content();
+        assert!(last.contains("Final evidence number 2399") && last.contains("Earlier decision"));
+    }
+    db.save_live_record("desktop", &record).unwrap();
+    db.delete_live_record("another-phone", &opened.id).unwrap();
+    assert_eq!(
+        db.load_live_record("phone", &opened.id)
+            .unwrap()
+            .snapshot
+            .entries
+            .len(),
+        2400
+    );
+    db.delete_live_record("desktop", &opened.id).unwrap();
+    assert!(db.save_live_record("phone", &record).is_err());
+    let rows: usize = db
+        .conn()
+        .query_row("SELECT count(*) FROM live_record_entries", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[tokio::test]
+async fn live_records_preserve_summary_and_enforce_device_ownership() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("live.db");
+    let db = crate::db::Database::new(&path).unwrap();
     let record = LiveRecord {
         snapshot: LiveSnapshot {
             meeting: None,
@@ -2150,6 +2276,38 @@ async fn live_records_preserve_summary_and_enforce_device_ownership() {
     let second = db.list_live_records("desktop", Some(before)).unwrap();
     assert_eq!(second.len(), 1);
     assert_eq!(second[0]["id"], "archived-00");
+
+    // Simulate process loss after a committed batch and before the terminal event.
+    let mut interrupted = record.snapshot.clone();
+    interrupted.id = "interrupted".to_owned();
+    interrupted.phase = LivePhase::Listening;
+    interrupted.metrics.omitted_entries = 1;
+    let turn = LiveEntry {
+        id: "speech".into(),
+        role: "user".into(),
+        text: "Last committed words".into(),
+        complete: false,
+        at_ms: 4200,
+        speaker_id: Some("track-1".into()),
+    };
+    db.save_live_batch(
+        "phone-a",
+        &interrupted,
+        &HashMap::from([(turn.id.clone(), (0, turn))]),
+    )
+    .unwrap();
+    drop(db);
+    let db = crate::db::Database::new(&path).unwrap();
+    let recovered = db
+        .load_live_record("phone-a", "interrupted")
+        .unwrap()
+        .snapshot;
+    assert_eq!(recovered.phase, LivePhase::Error);
+    assert_eq!(recovered.entries[0].speaker_id.as_deref(), Some("track-1"));
+    assert_eq!(recovered.entries[0].text, "Last committed words");
+    assert_eq!(recovered.metrics.omitted_entries, 0);
+    assert!(db.load_live_record("phone-b", "interrupted").is_err());
+    assert!(db.load_live_record("desktop", "record").is_err());
 }
 
 #[tokio::test]
@@ -2451,8 +2609,16 @@ impl LlmProvider for SlowObserver {
     async fn list_models(&self) -> Result<Vec<String>, CoreError> {
         Ok(vec![])
     }
-    async fn complete(&self, _: &CompletionRequest) -> Result<CompletionResponse, CoreError> {
-        unreachable!()
+    async fn complete(&self, req: &CompletionRequest) -> Result<CompletionResponse, CoreError> {
+        self.requests.lock().unwrap().push(req.clone());
+        Ok(CompletionResponse {
+            content: "Earlier decision".into(),
+            finish_reason: FinishReason::Stop,
+            usage: Default::default(),
+            thinking: None,
+            tool_calls: None,
+            provider_replay: None,
+        })
     }
     async fn health_check(&self) -> Result<(), CoreError> {
         Ok(())
