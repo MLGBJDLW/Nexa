@@ -424,14 +424,16 @@ export function AgentModelPicker({
     const availableWidth = Math.max(280, window.innerWidth - 16);
     const currentStep = panelStepRef.current;
     const targetWidth = currentStep === 'reasoning'
-      ? 300
+      ? 344
       : panelQueryRef.current || currentStep === 'models'
         ? 520
         : 340;
     const width = Math.min(targetWidth, availableWidth);
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    const below = currentStep === 'reasoning' && rect.top < 360 && window.innerHeight - rect.bottom > rect.top;
     setPanelStyle({
-      bottom: window.innerHeight - rect.top + 8,
+      ...(below ? { top: rect.bottom + 8 } : { bottom: window.innerHeight - rect.top + 8 }),
+      maxHeight: currentStep === 'reasoning' ? Math.max(0, (below ? window.innerHeight - rect.bottom : rect.top) - 18) : undefined,
       left,
       width,
     });
@@ -872,7 +874,7 @@ export function AgentModelPicker({
                   </button>
                 </div>
               )}
-              <div className={`${pickerStep === 'reasoning' ? 'max-h-[19rem]' : 'h-[19rem]'} min-w-0 overflow-hidden`}>
+              <div className={`${pickerStep === 'reasoning' ? 'max-h-[inherit]' : 'h-[19rem]'} min-w-0 overflow-hidden`}>
                 {!isSearching && pickerStep === 'providers' && (
                   <div className="h-full overflow-y-auto p-1.5">
                     {(['api', 'agents'] as const).map(kind => <div key={kind}>
@@ -995,7 +997,7 @@ export function AgentModelPicker({
                 )}
 
                 {!isSearching && pickerStep === 'reasoning' && (
-                  <div className="flex h-full min-w-0 flex-col p-2">
+                  <div className="flex max-h-[inherit] min-w-0 flex-col p-2">
                     {activeModelRow ? (
                       <>
                         <div className="grid grid-cols-[1.75rem_minmax(0,1fr)] items-center gap-2 border-b border-border/50 pb-2">

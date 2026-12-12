@@ -818,7 +818,7 @@ test('reasoning slider shares provider semantics with the list and persists its 
   await expect(slider).toBeVisible();
   await expect(slider).toHaveAttribute('aria-valuetext','Max');
   await expect(slider).toBeEnabled();
-  expect(await page.locator('.nexa-intensity').evaluate(element => getComputedStyle(element).getPropertyValue('--intensity-color'))).not.toBe(initialColor);
+  await expect.poll(() => page.locator('.nexa-intensity').evaluate(element => getComputedStyle(element).getPropertyValue('--intensity-color'))).not.toBe(initialColor);
   await expect(page.getByTestId('reasoning-slider-label')).toHaveText('Max');
   await expect.poll(async () => {
     const thumb = (await page.locator('.nexa-intensity-thumb').boundingBox())!;
@@ -1473,6 +1473,29 @@ test('reopening a chat restores Astra while its prior history request settles', 
   await page.goBack();
   await expect(model).toHaveAttribute('title', /gpt-6.3-astra$/);
   await page.getByTestId('agent-reasoning-picker-trigger').click();
+  await page.getByRole('button', { name: 'Intensity slider', exact: true }).click();
+  const mode = page.getByRole('button', { name: /Persistent.*24h/ });
+  const fixed = page.locator('.nexa-intensity-options');
+  const slider = page.getByRole('slider', { name: 'Reasoning Effort' });
+  await expect(slider).toBeVisible();
+  await expect(fixed.getByRole('button')).toHaveCount(5);
+  await expect.poll(() => page.locator('.nexa-intensity').evaluate(root => {
+    const centers = (selector: string) => Array.from(root.querySelectorAll(selector), node => {
+      const box = node.getBoundingClientRect();
+      return box.x + box.width / 2;
+    });
+    const ticks = centers('.nexa-intensity-stops span');
+    const labels = centers('.nexa-intensity-options button');
+    return Math.max(...labels.map((x, i) => Math.abs(x - ticks[i])));
+  })).toBeLessThan(1);
+  await fixed.getByRole('button', { name: 'High', exact: true }).click();
+  await mode.click();
+  await expect(mode).toHaveAttribute('aria-pressed', 'true');
+  await expect(slider).toHaveCount(0);
+  await expect(fixed.locator('[aria-pressed="true"]')).toHaveCount(0);
+  await mode.click();
+  await expect(slider).toHaveAttribute('aria-valuetext', 'High');
+  await page.getByRole('button', { name: 'List', exact: true }).click();
   const persistent = page.getByTestId('agent-model-reasoning-persistent');
   await expect(persistent).toContainText('24h');
   await persistent.click();
