@@ -45,9 +45,9 @@ impl Database {
         let conn = self.conn();
         let payload: Option<String> = conn
             .query_row(
-                "SELECT payload_json FROM agent_run_events
+                "SELECT nexa_snapshot_json_v1(payload_json) FROM agent_run_events
              WHERE run_id = ?1 AND kind IN ('usageUpdated', 'done')
-               AND json_type(payload_json, '$.usageTotal') = 'object'
+               AND json_type(nexa_snapshot_json_v1(payload_json), '$.usageTotal') = 'object'
              ORDER BY event_seq DESC LIMIT 1",
                 [run_id],
                 |row| row.get(0),

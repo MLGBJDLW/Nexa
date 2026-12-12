@@ -771,7 +771,9 @@ async fn mobile_storage(
     cursor: Option<nexa_core::conversation::ConversationStorageCursor>,
     ids: Option<Vec<String>>,
 ) -> Result<Value, String> {
-    let db = runtime.get(&app).await?.db.clone();
+    let local = runtime.get(&app).await?.clone();
+    let db = local.db.clone();
+    let maintenance_app = app.clone();
     let directory = app
         .path()
         .app_data_dir()
@@ -788,6 +790,19 @@ async fn mobile_storage(
             Ok(Value::Null)
         }
         "locations" => Ok(json!({ "data": directory, "cache": cache })),
+        "optimize" => db
+            .optimize_local_storage(move || {
+                local.turns_idle()
+                    && maintenance_app
+                        .state::<meeting_capture::Captures>()
+                        .ensure_idle()
+                        .is_ok()
+                    && maintenance_app
+                        .state::<nexa_core::live_analysis::LiveSessionManager>()
+                        .is_idle()
+            })
+            .map(|result| json!(result))
+            .map_err(|err| err.to_string()),
         "usage" => {
             let mut usage = db.storage_usage().map_err(|error| error.to_string())?;
             nexa_core::storage_usage::add_files(

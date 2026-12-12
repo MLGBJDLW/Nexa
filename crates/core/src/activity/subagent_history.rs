@@ -221,7 +221,7 @@ impl Database {
             [agent_id],
             |row| row.get(0),
         )?;
-        let mut statement = conn.prepare("SELECT event_json FROM activity_events WHERE activity_id=?1 AND seq>?2 AND seq<=?3 ORDER BY seq LIMIT 257")?;
+        let mut statement = conn.prepare("SELECT nexa_snapshot_json_v1(event_json) FROM activity_events WHERE activity_id=?1 AND seq>?2 AND seq<=?3 ORDER BY seq LIMIT 257")?;
         let rows = statement.query_map(
             params![
                 agent_id,

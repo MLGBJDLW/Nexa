@@ -54,7 +54,10 @@ fn assignments(projection: &Projection, row: &str, update: bool, snapshots: bool
                 "event_payload" => format!("json_object('kind',{row}kind,'stale',COALESCE((SELECT privacy_revision FROM agent_task_runs WHERE id={row}run_id),'initial')!=(SELECT revision FROM privacy_chat_state WHERE id=1))"),
                 _ => "NULL".to_owned(),
             };
-            let packed = snapshots && crate::snapshot_store::packed_field(projection.table, column);
+            // Journals can contain cold frames. Never run a compressor on the live
+            // streaming writer, but preserve a frame on a same-value rewrite.
+            let live_pack = snapshots && crate::snapshot_store::packed_field(projection.table, column);
+            let packed = live_pack || (snapshots && crate::snapshot_store::JOURNAL_FIELDS.contains(&(projection.table, column)));
             let raw = if packed { format!("nexa_snapshot_json_v1({row}{column})") } else { format!("{row}{column}") };
             let safe = format!("nexa_chat_privacy_v1({POLICY},'{kind}',{raw},{extra})");
             let unchanged = if update {
@@ -82,7 +85,13 @@ fn assignments(projection: &Projection, row: &str, update: bool, snapshots: bool
                 let retained_preview = if update && packed { format!("OLD.{preview_column}") } else { format!("{row}{preview_column}") };
                 format!("({column},{preview_column})=(WITH snapshot AS MATERIALIZED (SELECT CASE WHEN {unchanged} THEN NULL ELSE {safe} END AS json) SELECT CASE WHEN {unchanged} THEN {retained} ELSE {stored} END, CASE WHEN {unchanged} THEN {retained_preview} ELSE {preview_expression} END FROM snapshot)")
             } else {
-                let stored = if packed { format!("nexa_snapshot_pack_v1({safe})") } else { safe };
+                let stored = if live_pack {
+                    format!("nexa_snapshot_pack_v1({safe})")
+                } else if packed && row.is_empty() {
+                    // When an edited privacy policy reprojects the whole table,
+                    // retain compression only for previously packed journals.
+                    format!("CASE WHEN typeof({column})='blob' THEN nexa_journal_pack_v1({safe}) ELSE {safe} END")
+                } else { safe };
                 format!("{column}=CASE WHEN {unchanged} THEN {retained} ELSE {stored} END")
             }
         })
@@ -220,9 +229,17 @@ fn install_projection(conn: &Connection, projection: &Projection) -> Result<(), 
 }
 
 pub(crate) fn install_snapshot_projections(conn: &Connection) -> Result<(), CoreError> {
+    refresh_projections(conn, &["turn_trace", "run", "subtask"])
+}
+
+pub(crate) fn install_journal_projections(conn: &Connection) -> Result<(), CoreError> {
+    refresh_projections(conn, &["run_event", "activity_event"])
+}
+
+fn refresh_projections(conn: &Connection, names: &[&str]) -> Result<(), CoreError> {
     for projection in PROJECTIONS
         .iter()
-        .filter(|projection| matches!(projection.name, "turn_trace" | "run" | "subtask"))
+        .filter(|projection| names.contains(&projection.name))
     {
         conn.execute_batch(&format!(
             "DROP TRIGGER IF EXISTS privacy_chat_{}_INSERT;

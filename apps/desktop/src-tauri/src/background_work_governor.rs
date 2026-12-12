@@ -79,6 +79,13 @@ impl BackgroundWorkGovernor {
         )
     }
 
+    pub fn foreground_idle(&self) -> bool {
+        self.inner
+            .state
+            .try_lock()
+            .is_ok_and(|state| state.foreground_leases == 0)
+    }
+
     pub fn shutdown(&self) {
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         state.stopped = true;

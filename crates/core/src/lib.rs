@@ -141,6 +141,7 @@ pub mod source_tree;
 pub mod sources;
 pub mod speech_credentials;
 pub mod speech_to_text;
+pub mod storage_optimization;
 pub mod storage_usage;
 pub mod stream_projection;
 pub mod system_one;

@@ -41,7 +41,35 @@ finding. Stream deltas are coalesced within durable commits; original live token
 delivery remains unchanged. These changes reduce future row amplification, not
 the size of every existing database immediately.
 
-## Compacting an existing desktop database
+## Optimize storage on desktop and phone
+
+Choose **Optimize storage** in the storage panel while Nexa is idle. The
+confirmation shows a temporary space estimate for rebuilding the SQLite file.
+Stay on this screen until the operation finishes. During a desktop rebuild,
+SQLite may finish copying pages before it can release the writer.
+The operation keeps messages, attachments, recordings and search results intact.
+Wait for tasks and recordings to finish first. Keep a backup before using this
+feature if you expect to downgrade. Older Nexa releases may be unable to replay
+compressed events.
+
+Nexa checks eligible run and activity events in batches. It reads the stored
+privacy-projected bytes, uses the same lossless zlib frame as file checkpoints,
+verifies the decoded bytes and updates only rows whose length and BLAKE3 digest
+still match. Small entries, individual events over 32 MiB and frames saving
+less than one eighth stay as text. No history is summarized or discarded.
+Compression runs outside the interactive writer. A new foreground task can
+interrupt maintenance. Completed batches remain valid and can be skipped on
+the next run.
+
+The result separates the reduction in stored event data from the actual change
+in the combined database and write-ahead log file sizes. A reader holding a
+snapshot may delay physical reclamation until SQLite finishes checkpointing.
+On Android, new databases release pages incrementally. Existing files without
+incremental vacuum reuse freed pages for new data. This avoids building a copy
+of the entire database in memory. The app never schedules a full database
+rebuild at launch.
+
+## Inspecting a separate desktop copy
 
 In Settings → Data & Privacy, the reusable database space is already free for future inserts. To estimate the disk space a compacted copy would occupy, use SQLite's `VACUUM INTO` on the Nexa database. Choose a new file in a private directory with enough free space. For a replacement candidate, fully quit Nexa, including the tray, before making the copy and keep it closed during verification.
 

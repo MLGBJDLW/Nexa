@@ -43,7 +43,23 @@ pub(crate) fn pack_bytes(raw: &[u8]) -> rusqlite::Result<Option<Vec<u8>>> {
     if !eligible_size(raw.len()) {
         return Ok(None);
     }
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    encode_frame(raw, Compression::fast())
+}
+
+// Used by explicit maintenance and policy changes. Journal entries smaller than
+// a page rarely repay the frame header and the cost of an extra decode.
+pub(crate) const MIN_JOURNAL_BYTES: usize = 4096;
+pub(crate) const MAX_JOURNAL_BYTES: usize = 32 * 1024 * 1024;
+
+pub(crate) fn pack_journal(raw: &[u8]) -> rusqlite::Result<Option<Vec<u8>>> {
+    if !(MIN_JOURNAL_BYTES..=MAX_JOURNAL_BYTES).contains(&raw.len()) {
+        return Ok(None);
+    }
+    encode_frame(raw, Compression::default())
+}
+
+fn encode_frame(raw: &[u8], compression: Compression) -> rusqlite::Result<Option<Vec<u8>>> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), compression);
     encoder
         .write_all(raw)
         .map_err(|_| invalid_frame("compression failed"))?;
@@ -136,7 +152,7 @@ fn same_snapshot(left: ValueRef<'_>, right: ValueRef<'_>) -> rusqlite::Result<bo
     }
 }
 
-fn json(value: ValueRef<'_>) -> rusqlite::Result<Option<String>> {
+pub(crate) fn json(value: ValueRef<'_>) -> rusqlite::Result<Option<String>> {
     match value {
         ValueRef::Null => Ok(None),
         ValueRef::Text(raw) => std::str::from_utf8(raw)
@@ -168,6 +184,16 @@ pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
     })?;
     conn.create_scalar_function("nexa_snapshot_same_v1", 2, flags, |context| {
         same_snapshot(context.get_raw(0), context.get_raw(1))
+    })?;
+    conn.create_scalar_function("nexa_journal_pack_v1", 1, flags, |context| {
+        use rusqlite::types::Value;
+        let Some(raw) = context.get::<Option<String>>(0)? else {
+            return Ok(Value::Null);
+        };
+        Ok(match pack_journal(raw.as_bytes())? {
+            Some(frame) => Value::Blob(frame),
+            None => Value::Text(raw),
+        })
     })?;
     conn.create_scalar_function("nexa_snapshot_pack_v1", 1, flags, |context| {
         match context.get_raw(0) {
@@ -215,6 +241,11 @@ pub(crate) fn enabled(conn: &Connection) -> rusqlite::Result<bool> {
         [], |row| row.get(0),
     )
 }
+
+pub(crate) const JOURNAL_FIELDS: &[(&str, &str)] = &[
+    ("agent_run_events", "payload_json"),
+    ("activity_events", "event_json"),
+];
 
 pub(crate) fn packed_field(table: &str, column: &str) -> bool {
     matches!(
