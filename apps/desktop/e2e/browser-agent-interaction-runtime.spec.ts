@@ -306,6 +306,15 @@ test('WebView shows the agent travelling to the next target before committing in
   expect((await cursor.boundingBox())!.x - start.x).toBeGreaterThan(500);
   await page.evaluate(() => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.invalidateForUserTakeover());
   await expect(cursor).toHaveCount(0);
+  const fresh = await observe(page);
+  const interrupted = { ...actionInput(fresh, 'move', fresh.elements[0].ref), presentationId: 'interrupted', showCursor: true };
+  await page.evaluate(input => {
+    const bridge = (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__;
+    bridge.previewAction(input);
+    document.querySelector('[data-nexa-agent-cursor]')!.getAnimations()[0].cancel();
+  }, interrupted);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.presentationStatus('interrupted').status)).toBe('cancelled');
+  await expect(cursor).toHaveCount(0);
 });
 
 for (const legacyHistory of [false, true]) {
@@ -411,9 +420,14 @@ test('Agent browser interaction commits verified pointer actions', async ({ page
 
   const next = await observe(page);
   const nextSourceRef = next.elements.find(element => element.name === 'Open details')!.ref;
-  await page.evaluate(value => (
-    window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }
-  ).__NEXA_BROWSER_RUNTIME__.act(value), actionInput(next, 'double_click', nextSourceRef));
+  await page.evaluate(value => {
+    (window as unknown as { __NEXA_BROWSER_RUNTIME__: BrowserBridge }).__NEXA_BROWSER_RUNTIME__.act(value);
+    // Page transitions can cancel all running Web Animations.
+    document.querySelectorAll('[data-nexa-agent-click] circle').forEach(ring => {
+      ring.getAnimations().forEach(animation => animation.cancel());
+    });
+  }, actionInput(next, 'double_click', nextSourceRef));
+  await expect(page.locator('[data-nexa-agent-click]')).toHaveCount(0);
   expect(await page.evaluate(() => (
     window as unknown as { actionEvents: Array<{ type: string }> }
   ).actionEvents.filter(event => event.type === 'dblclick').length)).toBe(1);

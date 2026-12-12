@@ -709,7 +709,9 @@
     if (!presentation || presentation.id !== id) return false;
     presentation.status = 'cancelled';
     presentation.animation?.cancel();
+    presentation.animation = null;
     presentation.dragEvents?.abort();
+    presentation.dragEvents = null;
     if (presentation.cursor) {
       presentation.cursor.remove();
       feedbackNodes.delete(presentation.cursor);
@@ -807,7 +809,10 @@
       { opacity: 0, transform: 'scale(1)' },
     ], { duration: 260, easing: 'ease-out' });
     const remove = () => { pulse.remove(); feedbackNodes.delete(pulse); };
-    if (animation) animation.onfinish = remove; else setTimeout(remove, 260);
+    if (animation) {
+      animation.onfinish = remove;
+      animation.oncancel = remove;
+    } else setTimeout(remove, 260);
   };
   const hoverAt = (el, input, point) => {
     for (const type of ['pointerover', 'mouseover', 'pointermove', 'mousemove']) dispatchPointer(el, type, input, point);
@@ -932,6 +937,11 @@
             { transform: at(from) }, { transform: at(point) },
           ], { duration: durationMs, easing: 'cubic-bezier(.22,.68,.22,1)' });
           current.animation.onfinish = () => { if (current.status === 'pending') current.status = 'arrived'; };
+          current.animation.oncancel = () => {
+            // A page transition can cancel animations independently of the
+            // host. Never retire a newer cursor or a settled pointer.
+            if (presentation === current && current.status === 'pending') cancelPresentation(current.id);
+          };
         }
       }
     }
