@@ -2,6 +2,11 @@
 
 ## [0.6.14](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.13...nexa-mobile-v0.6.14) (2026-12-12)
 
+### Highlights
+
+- Choose GPT-6.3 Astra in phone chat with a supported connection. Persistent can work for up to 24 hours per task and may cost more. Keep the host running and connected. Live meetings use a fixed reasoning level.
+- Meeting playback releases finished audio chunks as it goes. Long transcripts and summaries stay responsive without dropping audio samples or hiding earlier entries.
+- If phone chat cannot register its event listeners, retry from the chat screen. Nexa clears partial subscriptions before reconnecting.
 
 ### Features
 
