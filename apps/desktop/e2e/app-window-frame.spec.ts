@@ -250,12 +250,16 @@ test('reveals the native window onto a branded startup surface', async ({ page }
   const phases = await mark.evaluate(element => {
     const faces = [...element.querySelectorAll('i')];
     const animations = faces.map(face => face.getAnimations()[0]);
-    animations.forEach(animation => animation.pause());
+    // All samples run in one task on the same document timeline. Pausing
+    // via WAAPI would pin a test-owned animation in older Chromium builds
+    // when the reduced-motion stylesheet takes over.
+    const startTimes = animations.map(animation => animation.startTime);
     const masks = faces.map(face => getComputedStyle(face).maskImage);
     const frames = Array.from({ length: 73 }, (_, index) => {
       animations.forEach(animation => { animation.currentTime = index * 100; });
       return faces.map(face => Number(getComputedStyle(face).opacity));
     });
+    animations.forEach((animation, index) => { animation.startTime = startTimes[index]; });
     return { masks, frames };
   });
   expect(new Set(phases.masks).size).toBe(4);
@@ -274,6 +278,8 @@ test('reveals the native window onto a branded startup surface', async ({ page }
   await expect(mark.locator('i:visible')).toHaveCount(1);
   await expect(mark.locator('i').first()).toHaveCSS('mask-image', phases.masks[0]);
   await expect.poll(() => mark.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0);
+  expect(await mark.locator('i').evaluateAll(faces => faces.map(face => getComputedStyle(face).animationName)))
+    .toEqual(['none', 'none', 'none', 'none']);
   await page.evaluate(() => (
     window as unknown as { __releaseWizardState?: () => void }
   ).__releaseWizardState?.());

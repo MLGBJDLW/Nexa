@@ -140,7 +140,8 @@ svg.animate-spin:is(.lucide-loader-circle, .lucide-loader, .lucide-loader-2) > *
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nexa-loading-mark > i,
+  /* Match the specificity of each face, including the hidden variants. */
+  .nexa-loading-mark > i:nth-child(n),
   .nexa-loading-mark::before,
   .nexa-loading-mark::after,
   .nexa-skeleton::after { animation: none; }
