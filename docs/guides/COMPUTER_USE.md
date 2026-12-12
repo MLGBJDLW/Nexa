@@ -57,6 +57,13 @@ returns an inventory token. Observe that dialog before clicking one of its
 controls. When it closes, observe the identified owner to verify the outcome.
 Window grants expire with the current task.
 
+When input claims a frame, or a newer capture replaces it, the Windows
+observation store releases the control tree and the pixel samples used to
+guard input. An in-flight worker retains its own reference until it finishes.
+The window identity and a compact image signature remain available for
+recapture and change detection. Cancelling one call stops its pending work.
+The desktop **Stop** button also blocks subsequent actions in the same turn.
+
 Pointer locations use the first window image's pixels by default. A model
 that reports coordinates on a 0 to 1000 grid can set
 `coordinate_space: "normalized_0_1000"`. Use the observed menu item ID
@@ -120,6 +127,14 @@ cc-haha's mobile composer reads the connected desktop's Computer Use status and 
 On November 29, 2026, a Windows loopback run connected Nexa's tool registry to its authenticated pairing server. A simulated Android peer enabled control, returned an app observation, acknowledged one text input, and revoked control. The same run checked that a duplicate input stayed undelivered and another app's frame stayed out of the result. Three Edge tests exercised Nexa's browser page script with real form controls, including selection and observation references after screenshot confirmation. The macOS and Linux capture paths were reviewed in source. [Phone routing tests](../../crates/core/src/tools/unified_control.rs) · [Pairing protocol test](../../crates/remote/tests/remote_protocol.rs) · [Browser runtime tests](../../apps/desktop/e2e/browser-agent-interaction-runtime.spec.ts)
 
 ## Coordinates and recovery
+
+Android accepts screenshot taps only inside the visible app area, excluding
+system bars and masked keyboard regions. Nexa recaptures the target before
+dispatch. A replacement control can look identical while having a different
+native identity. If the response reports `stale_observation`, inspect the
+new screen before choosing a target. An interrupted capture returns no image.
+After interrupted input, verify the outcome before taking another action.
+[Android screen evidence](../../apps/mobile/src-tauri/gen/android/app/src/main/java/com/nexa/mobile/PhoneScreenEvidence.kt)
 
 Windows `expand` and `collapse` target one observed element that advertises the
 requested action. Both read back the state from the same UI Automation provider.

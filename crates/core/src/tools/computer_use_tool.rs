@@ -651,7 +651,7 @@ struct ObservationRecord {
     id: String,
     created_at: Instant,
     conversation_id: Option<String>,
-    windows: Vec<ObservedWindow>,
+    windows: Vec<Arc<ObservedWindow>>,
     claimed_for_control: bool,
     capture_started: Option<Instant>,
     superseded: bool,
@@ -860,6 +860,7 @@ fn store_observation(
     capture_started: Option<Instant>,
 ) -> Result<String, CoreError> {
     let id = uuid::Uuid::new_v4().to_string();
+    let windows = windows.into_iter().map(Arc::new).collect::<Vec<_>>();
     let mut store = observation_store()
         .lock()
         .map_err(|_| CoreError::Internal("Computer observation store is unavailable.".into()))?;
@@ -878,8 +879,9 @@ fn store_observation(
                 if record.windows[0].snapshot.id == window_id {
                     if previous > started {
                         superseded = true;
-                    } else {
+                    } else if !record.superseded {
                         record.superseded = true;
+                        record.retain_read_only();
                     }
                 }
             }
@@ -926,7 +928,7 @@ fn store_observation(
             .unwrap_or(0);
         store.remove(index);
     }
-    store.push_back(ObservationRecord {
+    let mut record = ObservationRecord {
         id: id.clone(),
         created_at: capture_started.unwrap_or(now),
         conversation_id: conversation_id.map(str::to_string),
@@ -934,17 +936,49 @@ fn store_observation(
         claimed_for_control: false,
         capture_started,
         superseded,
-    });
+    };
+    if superseded {
+        record.retain_read_only();
+    }
+    store.push_back(record);
     Ok(id)
 }
 
 impl ObservationRecord {
+    // A spent frame can still authorize recapture and compare a later image.
+    // Input-only pixels and control text are no longer usable. Replace just the
+    // store's reference so an already claimed worker keeps its full evidence.
+    fn retain_read_only(&mut self) {
+        for window in &mut self.windows {
+            if window.screenshot_guard.is_none() && window.elements.is_empty() {
+                continue;
+            }
+            // The common supersession path has no other readers. Drop both
+            // allocations in place without copying titles or the signature.
+            if let Some(exclusive) = Arc::get_mut(window) {
+                exclusive.screenshot_guard = None;
+                exclusive.elements = Vec::new();
+            } else {
+                *window = Arc::new(ObservedWindow {
+                    snapshot: window.snapshot.clone(),
+                    image_width: window.image_width,
+                    image_height: window.image_height,
+                    native_image_width: window.native_image_width,
+                    native_image_height: window.native_image_height,
+                    screenshot_signature: window.screenshot_signature.clone(),
+                    screenshot_guard: None,
+                    elements: Vec::new(),
+                });
+            }
+        }
+    }
+
     fn window(
         &self,
         conversation_id: Option<&str>,
         window_id: u64,
         for_control: bool,
-    ) -> Result<ObservedWindow, CoreError> {
+    ) -> Result<Arc<ObservedWindow>, CoreError> {
         if self.conversation_id.as_deref() != conversation_id {
             return Err(CoreError::InvalidInput("Computer observation belongs to a different conversation. Observe the window again before acting.".into()));
         }
@@ -977,7 +1011,7 @@ fn lookup_window(
     observation_id: &str,
     window_id: u64,
     for_control: bool,
-) -> Result<ObservedWindow, CoreError> {
+) -> Result<Arc<ObservedWindow>, CoreError> {
     let store = observation_store()
         .lock()
         .map_err(|_| CoreError::Internal("Computer observation store is unavailable.".into()))?;
@@ -996,7 +1030,7 @@ fn observed_window(
     conversation_id: Option<&str>,
     observation_id: &str,
     window_id: u64,
-) -> Result<ObservedWindow, CoreError> {
+) -> Result<Arc<ObservedWindow>, CoreError> {
     lookup_window(conversation_id, observation_id, window_id, false)
 }
 
@@ -1004,7 +1038,7 @@ fn observed_window_for_approval(
     conversation_id: Option<&str>,
     observation_id: &str,
     window_id: u64,
-) -> Result<ObservedWindow, CoreError> {
+) -> Result<Arc<ObservedWindow>, CoreError> {
     lookup_window(conversation_id, observation_id, window_id, true)
 }
 
@@ -1012,7 +1046,7 @@ fn claim_observed_window(
     conversation_id: Option<&str>,
     observation_id: &str,
     window_id: u64,
-) -> Result<ObservedWindow, CoreError> {
+) -> Result<Arc<ObservedWindow>, CoreError> {
     let mut store = observation_store()
         .lock()
         .map_err(|_| CoreError::Internal("Computer observation store is unavailable.".into()))?;
@@ -1029,6 +1063,7 @@ fn claim_observed_window(
         return Err(CoreError::InvalidInput("The user interacted with this window after observation. Observe it again before acting.".into()));
     }
     record.claimed_for_control = true;
+    record.retain_read_only();
     Ok(window)
 }
 
@@ -1454,7 +1489,7 @@ fn exact_observed_window_for_approval(
     conversation_id: Option<&str>,
     observation_id: Option<&str>,
     window_id: Option<u64>,
-) -> Result<ObservedWindow, CoreError> {
+) -> Result<Arc<ObservedWindow>, CoreError> {
     let observation_id = observation_id.ok_or_else(|| {
         CoreError::InvalidInput(
             "Approval requires an exact computer observation_id. First call computer_use action=list_windows with target.kind=window, then observe the exact target.window_id using the returned observationId."
@@ -1473,7 +1508,7 @@ fn exact_observed_window_for_read(
     conversation_id: Option<&str>,
     observation_id: Option<&str>,
     window_id: Option<u64>,
-) -> Result<ObservedWindow, CoreError> {
+) -> Result<Arc<ObservedWindow>, CoreError> {
     let token = observation_id.ok_or_else(|| CoreError::InvalidInput("Run computer_use action=list_windows first, then observe the exact target.window_id using its returned observationId.".into()))?;
     let window = window_id.filter(|id| *id > 0).ok_or_else(|| {
         CoreError::InvalidInput("Select the exact target.window_id from list_windows.".into())
@@ -2194,6 +2229,7 @@ impl ControlProgress {
 struct ControlCommitTracker {
     interaction: crate::observed_interaction::InteractionCommit,
     cancelled: Arc<AtomicBool>,
+    call_cancel: crate::agent::CancellationToken,
     input_interrupted: Arc<AtomicBool>,
     monitor_interrupted: Arc<AtomicBool>,
     session_stopped: Arc<AtomicBool>,
@@ -2254,11 +2290,15 @@ impl ControlCommitTracker {
         }
         false
     }
+    fn cancellation_requested(&self) -> bool {
+        self.cancelled.load(AtomicOrdering::Acquire)
+            || self.session_stopped.load(AtomicOrdering::Acquire)
+            || self.call_cancel.is_cancelled()
+    }
+
     fn ensure_running(&self) -> Result<(), CoreError> {
         self.stop_if_escape_changed(super::computer_input::escape_epoch());
-        if self.cancelled.load(AtomicOrdering::Acquire)
-            || self.session_stopped.load(AtomicOrdering::Acquire)
-        {
+        if self.cancellation_requested() {
             return Err(CoreError::Cancelled(
                 "Computer control stopped; no further input will be sent.".into(),
             ));
@@ -2312,9 +2352,12 @@ impl ControlCommitTracker {
 
     #[cfg(any(all(target_os = "windows", feature = "desktop-control"), test))]
     fn mark(&self) -> Result<(), CoreError> {
+        self.ensure_running()?;
+        // Durable progress may wait on the database. Recheck the actual input
+        // boundary after that wait, even if the async caller hasn't run yet.
+        self.progress(crate::observed_interaction::InteractionPhase::Committing);
         self.check_input_target()?;
         self.interaction.before_effect();
-        self.progress(crate::observed_interaction::InteractionPhase::Committing);
         Ok(())
     }
 
@@ -2359,8 +2402,7 @@ impl ControlCommitTracker {
         let kind = if self.monitor_interrupted.load(AtomicOrdering::Acquire) {
             PreCommitFailureKind::RuntimeUnavailable
         } else if self.input_interrupted.load(AtomicOrdering::Acquire)
-            && !self.cancelled.load(AtomicOrdering::Acquire)
-            && !self.session_stopped.load(AtomicOrdering::Acquire)
+            && !self.cancellation_requested()
         {
             PreCommitFailureKind::UserTakeover
         } else if matches!(cause, CoreError::Cancelled(_)) {
@@ -2489,7 +2531,7 @@ fn control_failure_result(
             "recovery": if failure.phase.effect_may_have_occurred() {
                 "capture fresh visual state or ask the user; never blindly retry the same action"
             } else if code == "computer_control_cancelled" {
-                "Computer Use was stopped; continue without desktop input until the user resumes it in a new turn"
+                "Do not repeat the cancelled action. If the user stopped Computer Use, wait for a new user turn before further desktop input."
             } else if code == "computer_user_takeover" {
                 "let the user finish interacting, then capture the exact target again; the interrupted action was not committed and must not reuse its old token"
             } else if failure.observation_consumed {
@@ -2661,13 +2703,17 @@ impl Tool for ReadOnlyDesktopTool {
         })?;
         validate_desktop_observation_scope(object).map_err(CoreError::InvalidInput)?;
         let stopped = desktop_session_stop_token(context.conversation_id, context.turn_id);
-        let worker_stop = stopped.clone();
+        let call_cancel = context.cancel_token.cloned().unwrap_or_default();
+        let worker_stop = stopped.child_token();
+        let _cancel_capture_on_drop = worker_stop.clone().drop_guard();
         let source = self.0.clone();
         tokio::select! {
             biased;
             _ = stopped.cancelled() => Ok(desktop_stopped_result(context.call_id)),
+            _ = call_cancel.cancelled() => Err(CoreError::Cancelled("Desktop capture cancelled".into())),
             frame = blocking(move || source.capture(&worker_stop)) => {
                 if stopped.is_cancelled() { return Ok(desktop_stopped_result(context.call_id)); }
+                if call_cancel.is_cancelled() { return Err(CoreError::Cancelled("Desktop capture cancelled".into())); }
                 Ok(ToolResult::from_output(context.call_id, false, frame?))
             },
         }
@@ -3837,6 +3883,7 @@ impl Tool for ComputerObserveTool {
     ) -> Result<ToolResult, CoreError> {
         let session = control_session(context.conversation_id, context.turn_id);
         let stopped_call_id = context.call_id.to_string();
+        let call_cancel = context.cancel_token.cloned().unwrap_or_default();
         if session.stopped.is_cancelled() {
             return Ok(desktop_stopped_result(&stopped_call_id));
         }
@@ -4129,6 +4176,7 @@ impl Tool for ComputerObserveTool {
         tokio::select! {
             biased;
             _ = session.stopped.cancelled() => Ok(desktop_stopped_result(&stopped_call_id)),
+            _ = call_cancel.cancelled() => Err(CoreError::Cancelled("Computer observation cancelled".into())),
             result = observation => result,
         }
     }
@@ -4224,6 +4272,7 @@ impl Tool for ComputerControlTool {
         }
         let commit_tracker = ControlCommitTracker {
             escape_baseline: Arc::new(AtomicU64::new(super::computer_input::escape_epoch())),
+            call_cancel: context.cancel_token.cloned().unwrap_or_default(),
             session_stopped: session.input_stopped.clone(),
             session_cancel: session.stopped.clone(),
             ..Default::default()
@@ -4277,6 +4326,7 @@ impl Tool for ComputerControlTool {
                 action,
                 &preflight_observation,
             ))?;
+            drop(preflight_observation);
             // Queueing remains cancellation-safe: if the outer tool deadline
             // expires while waiting, no worker is spawned and no token is claimed.
             let control_guard = before_control_commit_as(
@@ -4390,12 +4440,12 @@ impl Tool for ComputerControlTool {
                             ),
                         ));
                     }
-                    action_commit_tracker.result(action_commit_tracker.ensure_running())?;
                     // This guard lives inside the non-cancellable OS worker. If the
                     // async caller times out, the actual input worker retains global
                     // ownership until it truly exits, preventing cross-run overlap.
                     let _control_guard = control_guard;
                     let _active_worker = ActiveInputWorker(Arc::clone(&worker_state));
+                    action_commit_tracker.result(action_commit_tracker.ensure_running())?;
                     let _cross_process_guard = before_control_commit_as(
                         PreCommitFailureKind::RuntimeUnavailable,
                         crate::browser_runtime::try_acquire_cross_process_input(),
@@ -4419,6 +4469,7 @@ impl Tool for ComputerControlTool {
                             ),
                         )?;
                     }
+                    action_commit_tracker.result(action_commit_tracker.ensure_running())?;
                     let observed = before_control_commit_as(
                         PreCommitFailureKind::ObservationStale,
                         claim_observed_window(
@@ -4685,6 +4736,9 @@ impl Tool for ComputerControlTool {
             _ = escape_stop => Err(cancellation_tracker.cancel_unsettled_worker(CoreError::Cancelled("Escape stopped Computer Use for this turn.".into()))),
             _ = session.stopped.cancelled() => Err(cancellation_tracker.cancel_unsettled_worker(
                 CoreError::Cancelled("The user stopped Computer Use for this turn. Continue without desktop tools until a new user turn.".into()),
+            )),
+            _ = cancellation_tracker.call_cancel.cancelled() => Err(cancellation_tracker.cancel_unsettled_worker(
+                CoreError::Cancelled("Computer control call cancelled.".into()),
             )),
             result = action => result,
         };
