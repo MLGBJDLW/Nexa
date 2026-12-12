@@ -3,6 +3,7 @@ import { useOverlayPalette } from './useOverlayPalette';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { LoadingMark } from '../../desktop/src/components/ui/StartupSplash';
 import { ArrowRight, Check, ChevronDown, FolderOpen, Loader2, Monitor, Plus, Radio, ScanLine, Settings, Smartphone } from 'lucide-react';
 import { Logo } from '../../desktop/src/components/Logo';
 import { ThemeBackdrop } from '../../desktop/src/components/ThemeBackdrop';
@@ -226,7 +227,7 @@ export function MobileApp() {
       void scanPairing();
     }
   });
-  const loading = <div className="mobile-loading"><Loader2 size={22} className="animate-spin"/></div>;
+  const loading = <div className="mobile-loading" role="status" aria-label={t('common.loading')}><LoadingMark /></div>;
 
   return <main className="mobile-app" data-testid="native-mobile-app" data-themed={appearance.themed || undefined}>
     {appearance.themed && <ThemeBackdrop theme={appearance.activeTheme} resolve={client ? appearance.resolveMedia : resolvePhoneThemeMedia} />}

@@ -10,13 +10,13 @@ export function Skeleton({ className = '', lines }: SkeletonProps) {
         {Array.from({ length: lines }).map((_, i) => (
           <div
             key={i}
-            className={`h-4 bg-surface-3 rounded-md animate-pulse ${i === lines - 1 ? 'w-3/4' : 'w-full'}`}
+            className={`h-4 bg-surface-3 rounded-md nexa-skeleton ${i === lines - 1 ? 'w-3/4' : 'w-full'}`}
           />
         ))}
       </div>
     );
   }
-  return <div className={`bg-surface-3 rounded-md animate-pulse ${className}`} />;
+  return <div className={`bg-surface-3 rounded-md nexa-skeleton ${className}`} />;
 }
 
 export function CardSkeleton() {

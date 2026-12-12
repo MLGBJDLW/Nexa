@@ -247,30 +247,33 @@ test('reveals the native window onto a branded startup surface', async ({ page }
   const mark = page.getByRole('status', { name: 'Loading...', exact: true }).locator('.startup-splash__logo');
   await expect(mark).toBeVisible();
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await expect(mark).toHaveCSS('animation-name', /nexa-loading-shape/);
-  const silhouettes = await mark.evaluate(element => {
-    const shape = element.getAnimations().find(animation => (animation as CSSAnimation).animationName === 'nexa-loading-shape')!;
-    shape.pause();
-    return [800, 3200, 5600, 8000].map(time => {
-      shape.currentTime = time;
-      return getComputedStyle(element).maskImage.split('), ')[0] + ')';
+  const phases = await mark.evaluate(element => {
+    const faces = [...element.querySelectorAll('i')];
+    const animations = faces.map(face => face.getAnimations()[0]);
+    animations.forEach(animation => animation.pause());
+    const masks = faces.map(face => getComputedStyle(face).maskImage);
+    const frames = Array.from({ length: 73 }, (_, index) => {
+      animations.forEach(animation => { animation.currentTime = index * 100; });
+      return faces.map(face => Number(getComputedStyle(face).opacity));
     });
+    return { masks, frames };
   });
-  expect(new Set(silhouettes).size).toBe(3);
-  expect(silhouettes[0]).toBe(silhouettes[3]);
-  const particleSizes = await mark.evaluate(element => {
-    const turn = element.getAnimations().find(animation => (animation as CSSAnimation).animationName === 'nexa-loading-turn')!;
-    turn.pause();
-    return [0, 800].map(time => {
-      turn.currentTime = time;
-      return getComputedStyle(element).maskSize;
-    });
-  });
-  expect(particleSizes[0]).toMatch(/98%/);
-  expect(particleSizes[1]).toMatch(/^100%/);
+  expect(new Set(phases.masks).size).toBe(4);
+  expect(phases.masks).not.toContain('none');
+  expect(phases.frames[0]).toEqual([1, 0, 0, 0]);
+  expect(phases.frames[24]).toEqual([0, 1, 0, 0]);
+  expect(phases.frames[48]).toEqual([0, 0, 1, 0]);
+  expect(phases.frames[72]).toEqual(phases.frames[0]);
+  for (const frame of phases.frames) expect(frame.reduce((a, b) => a + b)).toBeCloseTo(1, 2);
+  for (const index of [12, 36, 60]) {
+    expect(phases.frames[index][3]).toBeCloseTo(1, 4);
+    expect(phases.frames[index - 2].filter(alpha => alpha > .2 && alpha < .8)).toHaveLength(2);
+    expect(phases.frames[index + 2].filter(alpha => alpha > .2 && alpha < .8)).toHaveLength(2);
+  }
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await expect(mark).toHaveCSS('animation-name', 'none');
-  await expect(mark).toHaveCSS('mask-image', silhouettes[1]);
+  await expect(mark.locator('i:visible')).toHaveCount(1);
+  await expect(mark.locator('i').first()).toHaveCSS('mask-image', phases.masks[0]);
+  await expect.poll(() => mark.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0);
   await page.evaluate(() => (
     window as unknown as { __releaseWizardState?: () => void }
   ).__releaseWizardState?.());

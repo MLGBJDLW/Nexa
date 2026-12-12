@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, useCallback, useMemo, type ReactNode } from 'react';
+import { StartupSplash } from '../components/ui/StartupSplash';
 import type { Locale, TranslationKeys } from './types';
 import { updateTrayMenu } from '../lib/api';
 
@@ -114,10 +115,9 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     [locale, setLocale, t, availableLocales],
   );
 
-  if (!translations) return <div role="status" aria-busy={!failed} className="grid h-full place-items-center">
-    {failed ? <button onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Retry loading language</button>
-      : <span className="h-5 w-5 animate-spin rounded-full border-2 border-accent border-t-transparent" />}
-  </div>;
+  if (!translations) return <StartupSplash>
+    {failed ? <button onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Retry loading language</button> : null}
+  </StartupSplash>;
   return (
     <I18nContext.Provider value={contextValue}>
       {children}

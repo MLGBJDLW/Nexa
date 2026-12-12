@@ -49,45 +49,6 @@
       }
       html, body, #root { width: 100%; height: 100%; margin: 0; }
       body { overflow: hidden; background: var(--startup-canvas); }
-      .startup-splash {
-        display: grid;
-        width: 100%;
-        height: 100%;
-        place-items: center;
-        overflow: hidden;
-        color: var(--startup-text);
-        background:
-          radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--startup-accent) 24%, transparent), transparent 26%),
-          radial-gradient(circle at 56% 52%, color-mix(in srgb, var(--startup-muted) 12%, transparent), transparent 38%),
-          var(--startup-canvas);
-      }
-      .startup-splash__content { display: grid; justify-items: center; gap: 18px; }
-      .startup-splash__mark {
-        position: relative;
-        display: grid;
-        width: 88px;
-        height: 88px;
-        place-items: center;
-      }
-      .startup-splash__logo {
-        width: 58px;
-        height: 58px;
-        color: var(--startup-accent);
-      }
-      .startup-splash__wordmark {
-        font: 600 15px/1.2 Inter, ui-sans-serif, system-ui, sans-serif;
-        letter-spacing: 0.22em;
-        text-transform: uppercase;
-        opacity: 0.86;
-      }
-      .startup-splash__tagline {
-        max-width: min(440px, calc(100vw - 48px));
-        color: var(--startup-muted);
-        font: 500 12px/1.5 Inter, ui-sans-serif, system-ui, sans-serif;
-        letter-spacing: 0.04em;
-        text-align: center;
-      }
-      .startup-splash__tagline:empty { display: none; }
     </style>
   </head>
   <body>
@@ -95,10 +56,10 @@
       <div class="startup-splash" data-testid="startup-splash" role="status" aria-label="Starting Nexa">
         <div class="startup-splash__content">
           <div class="startup-splash__mark" aria-hidden="true">
-            <span class="startup-splash__logo nexa-loading-mark"></span>
+            <span class="startup-splash__logo nexa-loading-mark"><i></i><i></i><i></i><i></i></span>
           </div>
           <span class="startup-splash__wordmark">Nexa</span>
-          <span class="startup-splash__tagline">Starting¡­</span>
+          <span class="startup-splash__tagline">Startingâ€¦</span>
         </div>
       </div>
     </div>

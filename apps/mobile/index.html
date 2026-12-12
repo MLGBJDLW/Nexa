@@ -8,14 +8,24 @@
     <link rel="stylesheet" href="../desktop/src/components/ui/loadingMark.css"/>
     <title>Nexa Mobile</title>
     <style>
-      .mobile-startup { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 1rem; background: #17191c; color: #eeeef2; font: 500 14px system-ui, sans-serif; }
-      .mobile-startup .nexa-loading-mark { width: 48px; height: 48px; }
-      @media (prefers-color-scheme: light) { .mobile-startup { background: #f8fafc; color: #334155; } }
+      :root { --startup-canvas: #17191c; --startup-text: #eeeef2; --startup-muted: #bcc4d8; --startup-accent: #b6a0ff; }
+      @media (prefers-color-scheme: light) {
+        :root { --startup-canvas: #f8fafc; --startup-text: #334155; --startup-muted: #64748b; --startup-accent: #0d9488; }
+      }
+      .startup-splash { position: fixed; inset: 0; }
     </style>
   </head>
   <body>
     <div id="root">
-      <div class="mobile-startup" role="status"><span class="nexa-loading-mark" aria-hidden="true"></span>Nexa</div>
+      <div class="startup-splash" data-testid="startup-splash" role="status" aria-label="Starting Nexa">
+        <div class="startup-splash__content">
+          <div class="startup-splash__mark" aria-hidden="true">
+            <span class="startup-splash__logo nexa-loading-mark"><i></i><i></i><i></i><i></i></span>
+          </div>
+          <span class="startup-splash__wordmark">Nexa</span>
+          <span class="startup-splash__tagline">Starting…</span>
+        </div>
+      </div>
     </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

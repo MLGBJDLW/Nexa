@@ -22,6 +22,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { StreamProvider, useStreamConnection } from "./lib/StreamProvider";
 import { useExternalAgentRegistry } from './lib/externalAgentRegistry';
 import type { TranslationKey } from './i18n';
+import { StartupSplash } from './components/ui/StartupSplash';
 import { Button } from './components/ui/Button';
 import { FilePreviewProvider } from "./features/preview";
 import { BrowserDock } from "./features/browser";
@@ -68,25 +69,14 @@ function NotFoundPage() {
 function PageLoader({ errorKey, onRetry }: { errorKey?: TranslationKey; onRetry?: () => void } = {}) {
   const { t } = useTranslation();
   return (
-    <div
-      className="startup-splash"
-      data-testid="startup-splash"
-      role="status"
-      aria-label={t('common.loading')}
-    >
-      <div className="startup-splash__content">
-        <div className="startup-splash__mark" aria-hidden="true">
-          <span className="startup-splash__logo nexa-loading-mark" />
+    <StartupSplash label={t('common.loading')}>
+      {errorKey ? (
+        <div className="max-w-sm space-y-4 px-6 text-center">
+          <p role="alert" className="text-sm leading-6">{t(errorKey)}</p>
+          <Button variant="primary" onClick={onRetry}>{t('common.retry')}</Button>
         </div>
-        <span className="startup-splash__wordmark">Nexa</span>
-        {errorKey ? (
-          <div className="max-w-sm space-y-4 px-6 text-center">
-            <p role="alert" className="text-sm leading-6">{t(errorKey)}</p>
-            <Button variant="primary" onClick={onRetry}>{t('common.retry')}</Button>
-          </div>
-        ) : <span className="text-sm text-text-tertiary">{t('app.startupPreparing')}</span>}
-      </div>
-    </div>
+      ) : <span className="startup-splash__tagline">{t('app.startupPreparing')}</span>}
+    </StartupSplash>
   );
 }
 
