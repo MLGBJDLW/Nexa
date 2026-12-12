@@ -9,6 +9,7 @@
 | [Agent task evaluation](AGENT_TASK_EVALUATION.md) | Contract, replay, scripted and opt-in live task evidence |
 | [Model catalog audit](MODEL_CATALOG_AUDIT.md) | Provider coverage, verified model metadata and discovery limits |
 | [Model catalog lifecycle follow-up, December 8](MODEL_CATALOG_LIFECYCLE_2026_12_08.md) | Exact OpenRouter chat and embedding retirements, with saved IDs retained |
+| [Model lifecycle notices, December 12](MODEL_CATALOG_EVIDENCE_2026_12_12_LIFECYCLE.md) | Upcoming Alibaba Model Studio and Tencent TokenHub changes, affected regions and preserved model IDs |
 | [Model catalog evidence, December 12](MODEL_CATALOG_EVIDENCE_2026_12_12.md) | GPT-6.3 Astra gateway support, retired routes, embedding and Decisions updates |
 | [Model catalog evidence, December 8](MODEL_CATALOG_EVIDENCE_2026_12_08.md) | Regional chat updates, speech and video contracts, subscription discovery and verification limits |
 | [Runtime and architecture audit follow-up](RUNTIME_AUDIT_2026_12_01.md) | Findings, implementation evidence and outstanding architecture work across both audits |

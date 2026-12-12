@@ -40928,11 +40928,12 @@
         "id": "hunyuan-role-latest",
         "name": "Hy-Role-Latest",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
+        "deprecationDate": "2026-12-30",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
-        "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
+        "lastVerifiedAt": "2026-12-12",
+        "documentationRef": "https://cloud.tencent.com/announce/detail/2602",
         "inputModalities": [
           "text"
         ],
@@ -40951,11 +40952,12 @@
         "id": "hy-role",
         "name": "Hy-Role",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
+        "deprecationDate": "2026-12-30",
         "access": "account_enablement",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-03",
-        "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
+        "lastVerifiedAt": "2026-12-12",
+        "documentationRef": "https://cloud.tencent.com/announce/detail/2602",
         "inputModalities": [
           "text"
         ],

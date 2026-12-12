@@ -106,7 +106,29 @@ test('stable Alibaba Decision Model is opt-in on the two supported workspace rou
     assert.equal(row.contextTokens, 268_288);
     assert.deepEqual(row.inputModalities, ['text', 'image']);
     assert.deepEqual(row.outputModalities, ['decisions']);
-    assert.equal(route.models.find(m => m.id === 'decision-model-preview').status, 'preview');
+    const announced = route.models.find(m => m.id === 'decision-model-preview');
+    assert.equal(announced.status, 'deprecated');
+    assert.equal(announced.deprecationDate, '2026-12-14');
+    assert.equal(announced.access, 'account_enablement');
+    assert.equal(announced.replacementModelId, undefined);
+    const snapshot = route.models.find(m => m.id === 'decision-model-preview-2026-09-24');
+    assert.equal(snapshot.status, 'preview');
+    assert.equal(snapshot.deprecationDate, undefined);
   }
   assert.equal(text.some(preset => preset.models.some(row => row.id === 'decision-model')), false);
+});
+
+test('TokenHub role sunsets are advisory and confined to the two mainland rows', () => {
+  for (const id of ['hy-role', 'hunyuan-role-latest']) {
+    const routes = text.filter(preset => preset.models.some(row => row.id === id));
+    assert.deepEqual(routes.map(route => route.id), ['tencent-tokenhub-cn']);
+    const row = model('tencent-tokenhub-cn', id);
+    assert.equal(row.status, 'deprecated');
+    assert.equal(row.deprecationDate, '2026-12-30');
+    assert.equal(row.access, 'account_enablement');
+    assert.equal(row.replacementModelId, undefined);
+    assert.deepEqual(row.regions, ['cn-mainland']);
+    assert.equal(row.contextTokens, 32_768);
+    assert.equal(row.maxOutputTokens, 4_096);
+  }
 });
