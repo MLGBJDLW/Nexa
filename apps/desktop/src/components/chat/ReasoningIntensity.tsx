@@ -21,6 +21,7 @@ const EFFORT_COLORS: Record<string, string> = {
   'effort:xhigh': '#a78ac4',
   'effort:max': '#b776aa',
   'effort:ultra': '#cc7fa2',
+  'effort:persistent': '#9475dd',
   on: 'var(--color-accent)',
 };
 const SPRING = { type: 'spring' as const, stiffness: 380, damping: 32, mass: 0.6 };
@@ -198,5 +199,8 @@ export function ReasoningIntensity({ options, selectedKey, onSelect, serviceTier
         </div>}
       </motion.div>
     </AnimatePresence>
+    {options.some(option => option.key === 'effort:persistent') && (
+      <p className="mt-2 text-[11px] leading-4 text-text-secondary">{t('settings.reasoningPersistentHint')}</p>
+    )}
   </div>;
 }

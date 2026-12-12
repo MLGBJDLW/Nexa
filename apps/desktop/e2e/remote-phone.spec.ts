@@ -201,7 +201,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
           value = { connectionId: params.connectionId, discoverySucceeded: true, error: null, modelScopedOptions, models: [
             { id: 'qwen-vl', name: 'Qwen VL', vision: true, reasoning: null },
             { id: 'qwen-plus', name: 'Qwen Plus', vision: true, reasoning: { mode:'optional', effortLevels:['low', 'high'] } },
-            { id: 'priority-chat', name: 'Priority chat', serviceTiers: ['fast'], vision: true, reasoning: !modelScopedOptions || params.model === 'priority-chat' ? { mode:'optional', effortLevels:['low', 'high'] } : null },
+            { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', serviceTiers: ['fast'], vision: true, reasoning: !modelScopedOptions || params.model === 'gpt-6.3-astra' ? { mode:'always', effortLevels:['low', 'medium', 'high', 'xhigh', 'max', 'persistent'] } : null },
           ] };
           break;
         case "connections.list":
@@ -1134,7 +1134,7 @@ test('paired phone cancels a pending ACP model request when its route disconnect
     window.fetch = (input, init) => {
       if (typeof init?.body === 'string' && init.signal) {
         const { method, params } = JSON.parse(init.body);
-        if (method === 'models.list' && params.model === 'priority-chat' && params.externalAgent) {
+        if (method === 'models.list' && params.model === 'gpt-6.3-astra' && params.externalAgent) {
           const signal = init.signal;
           window.fetch = fetch;
           document.body.dataset.modelProbe = 'pending';
@@ -1147,7 +1147,7 @@ test('paired phone cancels a pending ACP model request when its route disconnect
       return fetch(input, init);
     };
   });
-  await selectControl(page.getByLabel('Model connection', {exact:true}), 'priority-chat');
+  await selectControl(page.getByLabel('Model connection', {exact:true}), 'gpt-6.3-astra');
   await expect(page.locator('body')).toHaveAttribute('data-model-probe', 'pending');
   app.disconnect();
   await expect(page.locator('body')).toHaveAttribute('data-model-probe', 'cancelled');
@@ -1162,22 +1162,23 @@ test("remote Chat and Live choose provider models independently of saved desktop
   const chats = page.getByLabel('Conversation', { exact:true });
   await selectControl(chats, 'chat-1');
   await expect(page.getByTestId('service-tiers')).toHaveCount(0);
-  await selectControl(page.getByLabel('Model connection', { exact:true }), 'priority-chat');
+  await selectControl(page.getByLabel('Model connection', { exact:true }), 'gpt-6.3-astra');
   await page.getByRole('button', { name: 'Fast', exact: true }).click();
   await page.getByRole('button', { name: 'Intensity slider', exact: true }).click();
   await expect(page.locator('.nexa-intensity')).toHaveAttribute('data-service-tier', 'fast');
   await page.getByRole('button', { name: 'List', exact: true }).click();
-  await selectControl(page.getByLabel('Model connection · Reasoning Effort', { exact:true }), 'high');
-  expect(app.counts().actions.some(({method,params}) => method === 'models.list' && params.model === 'priority-chat' && params.externalAgent === true)).toBe(true);
+  await selectControl(page.getByLabel('Model connection · Reasoning Effort', { exact:true }), 'persistent');
+  await expect(page.getByText(/Persistent mode can use more tokens/)).toBeVisible();
+  expect(app.counts().actions.some(({method,params}) => method === 'models.list' && params.model === 'gpt-6.3-astra' && params.externalAgent === true)).toBe(true);
   await selectControl(chats, 'chat-2');
   await expect(page.getByLabel('Model connection', { exact:true })).toContainText('Qwen VL');
   await selectControl(chats, 'chat-1');
   await page.reload();
-  await expect(page.getByLabel('Model connection', { exact:true })).toContainText('Priority chat');
+  await expect(page.getByLabel('Model connection', { exact:true })).toContainText('GPT-6.3 Astra');
   await expect(page.getByRole('button', { name: 'Fast', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByLabel('Message', { exact:true }).fill('Use the newly selected model');
   await page.getByRole('button', { name:'Send', exact:true }).click();
-  await expect.poll(() => app.counts().actions.find(item => item.method === 'chat.start')?.params.modelSelection).toEqual({ model:'priority-chat', reasoningEnabled:true, reasoningEffort:'high', thinkingBudget:null, serviceTier:'fast' });
+  await expect.poll(() => app.counts().actions.find(item => item.method === 'chat.start')?.params.modelSelection).toEqual({ model:'gpt-6.3-astra', reasoningEnabled:true, reasoningEffort:'persistent', thinkingBudget:null, serviceTier:'fast' });
   await page.getByRole('button', { name:'Live', exact:true }).click();
   await selectControl(page.getByLabel('Observation model', { exact:true }), 'qwen-plus');
   await selectControl(page.getByLabel('Summary model', { exact:true }), 'qwen-vl');

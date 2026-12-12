@@ -256,6 +256,27 @@ reasoning settings. The two plan connections retain their own credentials.
 [Token Plan for Singapore](https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview),
 [Qwen4 Max](https://help.aliyun.com/zh/model-studio/qwen4-max).
 
+### GPT-6.3 Astra and Persistent mode
+
+Select **GPT-6.3 Astra** in the chat model picker, then open **Reasoning
+Effort** and select **Persistent** to give a single task up to 24 hours.
+This beta mode can spend significantly more tokens. Stop the task in chat when
+you have enough information. Tool approvals, explicit budgets and configured
+timeouts still apply. Keep the host running and connected. Closing the host
+or losing its connection can interrupt the task.
+
+With a direct OpenAI connection, Nexa sends the hosted clock and a deadline
+through the Responses API. It omits fixed effort and keeps `store: false`.
+For ordinary work, choose Low, Medium, High, XHigh or Max. Nexus mode alone
+does not opt into Persistent. Astra supports Fast on this route.
+[OpenAI model card](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+and [Persistent reasoning guide](https://developers.openai.com/api/docs/guides/persistent-reasoning).
+
+For a ChatGPT subscription, the signed-in Codex runtime supplies the available
+reasoning levels and speeds. Refresh its models after updating the runtime.
+Gateway models have their own options. A matching model name alone does not
+enable OpenAI's hosted clock on a gateway.
+
 ### October 24, 2026 additions
 
 - Direct Moonshot `kimi-k3.1-pro` and `kimi-k3.1-pro-highspeed` use

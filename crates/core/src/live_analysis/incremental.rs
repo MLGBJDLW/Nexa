@@ -18,8 +18,7 @@ pub(super) async fn run(
     _input: mpsc::Receiver<Input>,
     mut frames: watch::Receiver<Option<Frame>>,
 ) -> Result<(), String> {
-    // Live observation never inherits the agent's tool surface or side effects.
-    request.tools = None;
+    super::host::prepare_live_request(&mut request);
     request.messages.clear();
     let mut ticker = tokio::time::interval(if options.meeting.is_some() {
         Duration::from_secs(1)

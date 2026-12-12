@@ -11,7 +11,7 @@ import { ProviderIcon } from '../../lib/providerIcons';
 import { hasVisibleContributorDisclosure } from '../../lib/modelCatalog';
 
 const field = 'w-full min-w-0 rounded-xl border border-border bg-surface-1 px-3 py-2.5 text-sm text-text-primary outline-none focus:ring-2 focus:ring-accent/40 disabled:opacity-50';
-export function ConnectionModelPicker({ connectionId, provider, providerId, defaultModel, value, onChange, load, label, disabled = false, allowServiceTiers = false, externalAgent = false }: {
+export function ConnectionModelPicker({ connectionId, provider, providerId, defaultModel, value, onChange, load, label, disabled = false, allowServiceTiers = false, externalAgent = false, forLive = false }: {
   connectionId: string;
   provider?: string;
   providerId?: string | null;
@@ -23,6 +23,7 @@ export function ConnectionModelPicker({ connectionId, provider, providerId, defa
   disabled?: boolean;
   allowServiceTiers?: boolean;
   externalAgent?: boolean;
+  forLive?: boolean;
 }) {
   const { t } = useTranslation();
   const [catalog, setCatalog] = useState<ModelChoices | null>(null);
@@ -57,8 +58,11 @@ export function ConnectionModelPicker({ connectionId, provider, providerId, defa
     ...(value?.serviceTier ? { serviceTier: value.serviceTier } : {}), ...patch,
   });
   const explicitOff = selected?.reasoning?.disabledMode === 'effort';
-  const effort = value?.reasoningEffort === 'none' && !explicitOff ? '' : value?.reasoningEffort ?? '';
-  const levels = selected?.reasoning?.effortLevels.filter(level => level !== 'none' || explicitOff) ?? [];
+  const liveAstra = forLive && model === 'gpt-6.3-astra';
+  const levels = selected?.reasoning?.effortLevels.filter(level =>
+    (level !== 'none' || explicitOff) && !(liveAstra && level === 'persistent')) ?? [];
+  const effort = (value?.reasoningEffort === 'none' && !explicitOff)
+    || (liveAstra && value?.reasoningEffort === 'persistent') ? '' : value?.reasoningEffort ?? '';
   const chooseEffort = (level: string) => changeReasoning({ reasoningEnabled: level === 'none' ? false : level ? true : null, reasoningEffort: level || null, thinkingBudget: null });
   const effortField = !!selected?.reasoning?.effortLevels.length && <label className="block space-y-1.5 text-xs text-text-secondary">
     <span>{t('settings.reasoningEffort')}</span>
@@ -103,6 +107,7 @@ export function ConnectionModelPicker({ connectionId, provider, providerId, defa
         {effortField}
       </ReasoningIntensity>
     </fieldset> : effortField}
+    {liveAstra && !effort && <p className="text-xs text-text-secondary">{t('settings.reasoningPersistentLiveHint')}</p>}
     {selected?.reasoning?.thinkingBudget && selected.reasoning.thinkingBudget.enabled !== false && <label className="block space-y-1.5 text-xs text-text-secondary">
       <span>{t('settings.thinkingBudget')}</span>
       <input className={field} type="number" disabled={disabled} min={Math.max(1, selected.reasoning.thinkingBudget.minTokens ?? 1)} max={selected.reasoning.thinkingBudget.maxTokens} value={value?.thinkingBudget ?? ''}

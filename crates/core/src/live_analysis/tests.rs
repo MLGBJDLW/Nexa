@@ -2199,12 +2199,15 @@ async fn meeting_archive_survives_window_eviction_revisions_and_summary_races() 
     let mut record = db.load_live_record("phone", &opened.id).unwrap();
     assert!(record.summary.is_none());
     observer.requests.lock().unwrap().clear();
-    summarize_live_record(&mut record, observer.as_ref(), Default::default())
+    summarize_live_record(&mut record, observer.as_ref(), persistent_chat_request())
         .await
         .unwrap();
     {
         let sent = observer.requests.lock().unwrap();
         assert!(sent.len() > 1);
+        assert!(sent
+            .iter()
+            .all(|request| request.reasoning_effort.is_none()));
         assert!(sent[0].messages[1]
             .text_content()
             .contains("[Alice] Corrected opening"));
@@ -2633,6 +2636,16 @@ async fn qwen_native_live_submits_audio_before_images_and_commits_each_observati
     manager.stop("phone", &opened.id).await.unwrap();
     server.abort();
 }
+fn persistent_chat_request() -> CompletionRequest {
+    CompletionRequest {
+        model: "gpt-6.3-astra".into(),
+        provider_type: Some(crate::llm::ProviderType::OpenAi),
+        reasoning_effort: Some(crate::llm::ReasoningEffort::Native("persistent".into())),
+        tools: Some(vec![]),
+        ..Default::default()
+    }
+}
+
 #[async_trait]
 impl LlmProvider for SlowObserver {
     fn name(&self) -> &str {
@@ -2771,10 +2784,7 @@ async fn meeting_switches_to_translation_without_replaying_finalized_turns_or_wa
             "owner",
             LiveRoute::Incremental {
                 provider: observer.clone(),
-                request: CompletionRequest {
-                    tools: Some(vec![]),
-                    ..Default::default()
-                },
+                request: persistent_chat_request(),
             },
             LiveOptions {
                 meeting: Some(
@@ -2826,6 +2836,7 @@ async fn meeting_switches_to_translation_without_replaying_finalized_turns_or_wa
     until(|| observer.requests.lock().unwrap().len() == 2).await;
     let request = observer.requests.lock().unwrap()[1].clone();
     assert!(request.tools.is_none());
+    assert!(request.reasoning_effort.is_none());
     assert!(request.messages[0].text_content().contains("zh-CN"));
     let speech = request.messages[1].text_content();
     assert!(speech.contains("[00:03] [1·1] Consider the deadline."));
@@ -2849,9 +2860,8 @@ async fn slow_observer_consumes_latest_frame_and_speech_without_a_backlog() {
                     release: release.clone(),
                 }),
                 request: CompletionRequest {
-                    model: "observer".into(),
-                    tools: Some(vec![]),
-                    ..Default::default()
+                    reasoning_effort: Some(crate::llm::ReasoningEffort::High),
+                    ..persistent_chat_request()
                 },
             },
             LiveOptions {
@@ -2886,6 +2896,10 @@ async fn slow_observer_consumes_latest_frame_and_speech_without_a_backlog() {
     until(|| requests.lock().unwrap().len() == 2).await;
     let request = requests.lock().unwrap()[1].clone();
     assert!(request.tools.is_none());
+    assert_eq!(
+        request.reasoning_effort,
+        Some(crate::llm::ReasoningEffort::High)
+    );
     assert!(request.messages[1].text_content().contains("speech 99"));
     assert!(request.messages[1].parts.iter().any(
         |part| matches!(part, crate::llm::ContentPart::Image { data, .. } if data == &png(3))
