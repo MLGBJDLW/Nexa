@@ -707,11 +707,20 @@ async fn run_with_audio(
                                 && boundary.frames >= u64::from(dialect.sample_rate()) * 15);
                         if !reconnect && segment && commit { pending_commit = Some(audio.sent); }
                     }
+                    // Silence can yield no sentence acknowledgments on either
+                    // phone service. Leave half the replay budget for audio
+                    // arriving while a terminal acknowledgment is outstanding.
+                    let unconfirmed = audio.sent - audio.confirmed;
+                    if buffered && !reconnect && pending_commit.is_none() && unconfirmed >= 60 * 32_000 {
+                        pending_commit = Some(audio.sent);
+                    }
                     if buffered && dialect == RealtimeDialect::Deepgram && !reconnect && pending_commit.is_none()
-                        && pending_final.is_none() && audio.sent == audio.end && audio.sent > audio.confirmed
-                        && audio.sent > flushed_until && last_packet.elapsed() >= Duration::from_millis(600) {
-                        // Mute removes microphone packets altogether, so the provider's
-                        // acoustic silence detector cannot finalize this partial.
+                        && pending_final.is_none() && audio.sent > flushed_until && unconfirmed > 0
+                        && ((audio.sent == audio.end && last_packet.elapsed() >= Duration::from_millis(600))
+                            || (unconfirmed >= 45 * 32_000 && audio.confirmed >= flushed_until)) {
+                        // Flush a muted partial, or ask for any outstanding
+                        // results before rolling a stalled socket. Finalize
+                        // itself is not an acknowledgment of the audio.
                         reconnect = !matches!(tokio::time::timeout(WRITE_TIMEOUT, socket.send(Message::Text(r#"{"type":"Finalize"}"#.into()))).await, Ok(Ok(())));
                         flushed_until = audio.sent;
                     }
@@ -732,12 +741,6 @@ async fn run_with_audio(
                         && last_packet.elapsed() >= Duration::from_secs(4) {
                         if input_started { pending_commit = Some(audio.sent); }
                         else { paused_stream = true; reconnect = true; }
-                    }
-                    // Long stretches of noise can have no sentence acknowledgments.
-                    // Ask for a terminal acknowledgment before the phone buffer fills.
-                    if buffered && tencent_v2 && !reconnect && pending_commit.is_none()
-                        && audio.sent - audio.confirmed >= 60 * 32_000 {
-                        pending_commit = Some(audio.sent);
                     }
                     if !reconnect && should_rotate(dialect, connected_at.elapsed()) && pending_commit.is_none() {
                         if audio.sent == audio.confirmed { reconnect = true; }
@@ -773,17 +776,24 @@ async fn run_with_audio(
                                 Some("Results") => {
                                     deepgram.receive(&event, &mut audio, events, session_id, &mut sequence, &mut prefix).await?;
                                     if pending_final.is_some() { final_progress_at = Some(Instant::now()); }
+                                    continue;
                                 }
-                                Some("Metadata") if pending_commit.is_some() => {
-                                    resolve_pending_final(&mut pending_final, Ok(std::mem::take(&mut prefix)));
-                                    return Ok(());
+                                Some("Metadata") => {
+                                    // CloseStream returns metadata after all final results.
+                                    // Confirm only the boundary sent on this socket.
+                                    let Some(end) = pending_commit.take() else { continue };
+                                    audio.confirm(end).await?;
+                                    if pending_final.is_some() && audio.confirmed == audio.end {
+                                        resolve_pending_final(&mut pending_final, Ok(std::mem::take(&mut prefix)));
+                                        return Ok(());
+                                    }
+                                    paused_stream = true;
+                                    reconnect = true;
                                 }
                                 Some("Error") => return Err("Deepgram rejected the transcription stream".into()),
-                                _ => {}
+                                _ => continue,
                             }
-                            continue;
-                        }
-                        if tencent_v2 {
+                        } else if tencent_v2 {
                             if !tencent::should_reconnect(&event) {
                                 let finished = tencent.receive(&event, &mut audio, events, session_id, &mut sequence, &mut prefix).await?;
                                 if pending_final.is_some() { final_progress_at = Some(Instant::now()); }
@@ -872,8 +882,8 @@ async fn run_with_audio(
             }
             if reconnect {
                 deepgram.reconnect(audio.confirmed);
-                if tencent_v2 {
-                    if input_started { tencent.reconnect(audio.confirmed); }
+                if tencent_v2 || paused_stream {
+                    if tencent_v2 && input_started { tencent.reconnect(audio.confirmed); }
                     let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
                     while audio.end == audio.confirmed {
                         if pending_final.is_some() {
@@ -967,11 +977,9 @@ async fn run_with_audio(
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn phone_flushes_a_muted_nova_utterance_and_releases_confirmed_audio() {
-        use serde_json::json;
+    async fn loopback() -> (Socket, WebSocketStream<tokio::net::TcpStream>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let (client, mut peer) = tokio::join!(
+        let (client, peer) = tokio::join!(
             tokio_tungstenite::connect_async(format!("ws://{}", listener.local_addr().unwrap())),
             async {
                 tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
@@ -979,6 +987,61 @@ mod tests {
                     .unwrap()
             }
         );
+        (client.unwrap().0, peer)
+    }
+
+    #[tokio::test]
+    async fn nova_silence_cannot_exhaust_the_phone_replay_buffer() {
+        let (client, mut peer) = loopback().await;
+        let (send, commands) = mpsc::channel(1);
+        let events = RealtimeEventSink {
+            frontend: Arc::new(|_| panic!("Live leaked into dictation")),
+            live: Some((std::time::Instant::now(), Arc::new(|_, _, _, _, _| {}))),
+        };
+        // Model a connected recognizer that accepted a minute of silence
+        // without publishing a single final utterance.
+        let bytes = 60 * 32_000;
+        let pending = Arc::new(AtomicU64::new(bytes));
+        let mut audio =
+            AudioJournal::empty(JournalStorage::Memory(Default::default(), pending.clone()));
+        audio.append(&vec![0; bytes as usize]).await.unwrap();
+        audio.sent = audio.end;
+        let actor = run_with_audio(
+            Default::default(),
+            RealtimeDialect::Deepgram,
+            ("test".into(), client),
+            commands,
+            &events,
+            "phone",
+            audio,
+        );
+        let service = async {
+            let msg = peer.next().await.unwrap().unwrap().into_text().unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&msg).unwrap()["type"],
+                "CloseStream"
+            );
+            assert_eq!(pending.load(Ordering::Relaxed), bytes);
+            peer.send(Message::Text(r#"{"type":"Metadata","duration":60}"#.into()))
+                .await
+                .unwrap();
+            while pending.load(Ordering::Relaxed) != 0 {
+                tokio::task::yield_now().await;
+            }
+            drain_live_audio(&send, 0).await.unwrap();
+        };
+        let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(actor, service)
+        })
+        .await
+        .unwrap();
+        outcome.unwrap();
+    }
+
+    #[tokio::test]
+    async fn phone_flushes_a_muted_nova_utterance_and_releases_confirmed_audio() {
+        use serde_json::json;
+        let (client, mut peer) = loopback().await;
         let (send, commands) = mpsc::channel(2);
         let (notes, mut observed) = mpsc::unbounded_channel();
         let started = std::time::Instant::now();
@@ -1010,7 +1073,7 @@ mod tests {
         let actor = run_with_audio(
             Default::default(),
             RealtimeDialect::Deepgram,
-            ("test".into(), client.unwrap().0),
+            ("test".into(), client),
             commands,
             &events,
             "phone",
@@ -1053,16 +1116,7 @@ mod tests {
         ends: [u64; 2],
         service: impl FnOnce(WebSocketStream<tokio::net::TcpStream>) -> F,
     ) -> (String, Vec<String>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let (client, peer) = tokio::join!(
-            tokio_tungstenite::connect_async(format!("ws://{address}")),
-            async {
-                tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
-                    .await
-                    .unwrap()
-            }
-        );
+        let (client, peer) = loopback().await;
         let (send, commands) = mpsc::channel(3);
         let (finish, result) = oneshot::channel();
         let started = std::time::Instant::now();
@@ -1102,7 +1156,7 @@ mod tests {
             Default::default(),
             dialect,
             "test".into(),
-            client.unwrap().0,
+            client,
             commands,
             &events,
             "meeting",
