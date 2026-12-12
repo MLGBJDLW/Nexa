@@ -4466,6 +4466,7 @@ impl LlmProvider for OpenAiProvider {
 
 #[cfg(test)]
 mod tests {
+    use crate::llm::test_http::read_json_request;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -6893,48 +6894,6 @@ data: [DONE]
                 server.await.unwrap();
             }
         }
-    }
-
-    async fn read_json_request(
-        socket: &mut tokio::net::TcpStream,
-    ) -> std::io::Result<serde_json::Value> {
-        let mut request = Vec::new();
-        let mut headers_end = None;
-        while headers_end.is_none() {
-            let mut buf = [0u8; 1024];
-            let read = socket.read(&mut buf).await?;
-            if read == 0 {
-                break;
-            }
-            request.extend_from_slice(&buf[..read]);
-            headers_end = request.windows(4).position(|window| window == b"\r\n\r\n");
-        }
-        let headers_end = headers_end
-            .ok_or_else(|| std::io::Error::other("request omitted header terminator"))?
-            + 4;
-        let content_length = String::from_utf8_lossy(&request[..headers_end])
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case("content-length")
-                    .then(|| value.trim().parse::<usize>().ok())
-                    .flatten()
-            })
-            .unwrap_or_default();
-        while request.len() < headers_end + content_length {
-            let mut buf = [0u8; 1024];
-            let read = socket.read(&mut buf).await?;
-            if read == 0 {
-                break;
-            }
-            request.extend_from_slice(&buf[..read]);
-        }
-        serde_json::from_slice(
-            request
-                .get(headers_end..headers_end + content_length)
-                .unwrap_or_default(),
-        )
-        .map_err(std::io::Error::other)
     }
 
     async fn serve_deepseek_reasoning_recovery(

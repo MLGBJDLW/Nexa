@@ -1580,6 +1580,44 @@ pub fn model_declares_vision_support(provider_type: &ProviderType, model: &str) 
 }
 
 #[cfg(test)]
+mod test_http {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+
+    // These loopback fixtures use either an empty request or a known length.
+    // Drain all of it before sending a reply or simulating a disconnect.
+    pub(super) async fn read_body(socket: &mut tokio::net::TcpStream) -> std::io::Result<Vec<u8>> {
+        let mut reader = BufReader::new(socket);
+        let mut line = String::new();
+        let mut length = 0u64;
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).await? == 0 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().map_err(std::io::Error::other)?;
+                }
+            }
+        }
+        let mut body = Vec::new();
+        if reader.take(length).read_to_end(&mut body).await? as u64 != length {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(body)
+    }
+
+    pub(super) async fn read_json_request(
+        socket: &mut tokio::net::TcpStream,
+    ) -> std::io::Result<serde_json::Value> {
+        serde_json::from_slice(&read_body(socket).await?).map_err(std::io::Error::other)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use futures::{stream, StreamExt};
@@ -1654,7 +1692,7 @@ mod tests {
 
     #[tokio::test]
     async fn native_completion_transport_failures_stay_recoverable_but_invalid_json_does_not() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncWriteExt;
         for provider_type in [
             ProviderType::OpenAi,
             ProviderType::Anthropic,
@@ -1666,8 +1704,7 @@ mod tests {
                 let address = listener.local_addr().unwrap();
                 let server = tokio::spawn(async move {
                     let (mut socket, _) = listener.accept().await.unwrap();
-                    let mut request = [0; 8192];
-                    socket.read(&mut request).await.unwrap();
+                    test_http::read_body(&mut socket).await.unwrap();
                     match failure {
                         "headers" => {}
                         "timeout" => std::future::pending::<()>().await,
@@ -2172,13 +2209,11 @@ mod tests {
 
     #[tokio::test]
     async fn response_header_disconnects_are_retried_by_every_native_adapter() {
-        use tokio::io::AsyncReadExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = [0; 2048];
-            socket.read(&mut bytes).await.unwrap();
+            test_http::read_body(&mut socket).await.unwrap();
         });
         let error = send_stream_start_request(
             reqwest::Client::builder()

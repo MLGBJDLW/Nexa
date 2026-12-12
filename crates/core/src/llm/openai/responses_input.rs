@@ -460,7 +460,7 @@ mod tests {
             let response = parse_responses_completion(
                 serde_json::json!({"status": "completed", "output": output}),
                 dialect,
-                capability.clone(),
+                capability,
             )
             .unwrap();
             let mut assistant = Message::text(Role::Assistant, "");

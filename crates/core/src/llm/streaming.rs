@@ -1408,7 +1408,8 @@ async fn parse_sse_with_output(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use crate::llm::test_http;
+    use tokio::io::AsyncWriteExt;
 
     #[tokio::test]
     async fn terminal_answer_retains_complete_usage_at_clean_eof_without_separator() {
@@ -1417,8 +1418,7 @@ mod tests {
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = [0; 2048];
-                socket.read(&mut request).await.unwrap();
+                test_http::read_body(&mut socket).await.unwrap();
                 socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Finished\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}").await.unwrap();
                 socket.write_all(ending.as_bytes()).await.unwrap();
             });
@@ -1457,8 +1457,7 @@ mod tests {
                 let address = listener.local_addr().unwrap();
                 let server = tokio::spawn(async move {
                     let (mut socket, _) = listener.accept().await.unwrap();
-                    let mut request = [0; 2048];
-                    socket.read(&mut request).await.unwrap();
+                    test_http::read_body(&mut socket).await.unwrap();
                     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Finished\"},\"finish_reason\":\"stop\"}]}\n\n").await.unwrap();
                     socket.write_all(tail).await.unwrap();
                     if tail_mode == 1 {
@@ -1510,8 +1509,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0; 2048];
-            socket.read(&mut request).await.unwrap();
+            test_http::read_body(&mut socket).await.unwrap();
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Finished\"},\"finish_reason\":\"stop\"}]}\n\n").await.unwrap();
             socket.write_all(b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n").await.unwrap();
             loop {
@@ -1552,8 +1550,7 @@ mod tests {
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = [0; 2048];
-                socket.read(&mut request).await.unwrap();
+                test_http::read_body(&mut socket).await.unwrap();
                 let body = concat!(
                     "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Visible summary\"}}]}\n\n",
                     "data: {\"choices\":[{\"delta\":{\"encrypted_content\":\"opaque/+=private-state\"}}]}\n\n",
@@ -1604,14 +1601,12 @@ mod tests {
 
     #[tokio::test]
     async fn copilot_opaque_state_is_committed_only_after_terminal_and_never_rendered() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         for terminal in [false, true] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = [0; 2048];
-                socket.read(&mut request).await.unwrap();
+                test_http::read_body(&mut socket).await.unwrap();
                 let mut body = concat!(
                     "data: {\"choices\":[{\"delta\":{\"reasoning_text\":\"Visible summary\"}}]}\n\n",
                     "data: {\"choices\":[{\"delta\":{\"reasoning_opaque\":\"opaque/+=private-state\"}}]}\n\n"
@@ -1670,8 +1665,7 @@ mod tests {
         truncated_tail: bool,
     ) -> std::io::Result<()> {
         let (mut socket, _) = listener.accept().await?;
-        let mut request = [0u8; 2048];
-        let _ = socket.read(&mut request).await?;
+        test_http::read_body(&mut socket).await?;
         let body = br#"data: {"choices":[{"delta":{"content":"finished"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}
 
 "#;
