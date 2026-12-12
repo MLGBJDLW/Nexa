@@ -109,8 +109,22 @@ impl AutomaticFallbackProvider {
             .unwrap_or(true)
     }
 
-    fn first_budgeted_position(&self, start: usize, end: usize) -> Option<usize> {
-        (start..end).find(|position| self.fits_turn_budget(*position))
+    fn route_allowed(&self, request: &CompletionRequest, position: usize) -> bool {
+        let route = &self.routes[position];
+        // A fallback adapter may otherwise coerce "persistent" to fixed
+        // effort. Keep equivalent native routes eligible before acceptance.
+        self.fits_turn_budget(position)
+            && (!request.is_astra_persistent()
+                || (route.provider_type == ProviderType::OpenAi && route.model == request.model))
+    }
+
+    fn first_allowed_position(
+        &self,
+        request: &CompletionRequest,
+        start: usize,
+        end: usize,
+    ) -> Option<usize> {
+        (start..end).find(|position| self.route_allowed(request, *position))
     }
 
     fn request_for_route(&self, request: &CompletionRequest, position: usize) -> CompletionRequest {
@@ -209,6 +223,13 @@ impl AutomaticFallbackProvider {
                 "The route locked to this tool loop has no verified context window".into(),
             ));
         }
+        if request.is_astra_persistent()
+            && self.first_allowed_position(request, start, end).is_none()
+        {
+            return Err(CoreError::InvalidInput(
+                "Persistent reasoning requires an available native OpenAI Astra route".into(),
+            ));
+        }
         Ok((start, end))
     }
 
@@ -260,7 +281,7 @@ impl AutomaticFallbackProvider {
     ) -> Result<(usize, BoxStream<'a, ProviderStreamEvent>), CoreError> {
         let mut last_retryable = None;
         for position in start_position..end_position {
-            if !self.fits_turn_budget(position) {
+            if !self.route_allowed(request, position) {
                 continue;
             }
             crate::privacy::runtime::ensure_invocation_current()?;
@@ -309,7 +330,7 @@ impl LlmProvider for AutomaticFallbackProvider {
         document: &super::document::DocumentInput,
     ) -> bool {
         let (start, end) = self.route_window(request);
-        let Some(position) = self.first_budgeted_position(start, end) else {
+        let Some(position) = self.first_allowed_position(request, start, end) else {
             return false;
         };
         let route_request = self.request_for_route(request, position);
@@ -360,7 +381,9 @@ impl LlmProvider for AutomaticFallbackProvider {
 
     fn route_snapshot(&self, request: &CompletionRequest) -> super::provider_turn::RouteSnapshot {
         let (start, end) = self.route_window(request);
-        let position = self.first_budgeted_position(start, end).unwrap_or(start);
+        let position = self
+            .first_allowed_position(request, start, end)
+            .unwrap_or(start);
         let request = self.request_for_route(request, position);
         self.routes[position].provider.route_snapshot(&request)
     }
@@ -459,7 +482,7 @@ impl LlmProvider for AutomaticFallbackProvider {
         let (selected_position, end_position) = self.invocation_window(request)?;
         let mut last_retryable = None;
         for position in selected_position..end_position {
-            if !self.fits_turn_budget(position) {
+            if !self.route_allowed(request, position) {
                 continue;
             }
             crate::privacy::runtime::ensure_invocation_current()?;
@@ -1513,6 +1536,47 @@ mod tests {
         assert_eq!(response.content, "fallback-model");
         assert_eq!(*primary_models.lock().unwrap(), vec!["primary-model"]);
         assert_eq!(*fallback_models.lock().unwrap(), vec!["fallback-model"]);
+    }
+
+    #[tokio::test]
+    async fn persistent_fallback_only_uses_an_equivalent_openai_route() {
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let mut request = request();
+        request.model = "gpt-6.3-astra".into();
+        request.provider_type = Some(ProviderType::OpenAi);
+        request.reasoning_effort = Some(crate::llm::ReasoningEffort::Native("persistent".into()));
+        let candidates = [
+            (ProviderType::OpenAi, "other-model"),
+            (ProviderType::DeepSeek, request.model.as_str()),
+            (ProviderType::OpenAi, request.model.as_str()),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(
+            |(index, (provider_type, model))| AutomaticFallbackCandidate {
+                fallback_index: index + 1,
+                provider: provider("backup", Behavior::CompleteSuccess, Arc::clone(&attempts)),
+                model: model.into(),
+                provider_type,
+            },
+        )
+        .collect();
+        let wrapper = AutomaticFallbackProvider::new(
+            0,
+            provider(
+                "primary",
+                Behavior::CompleteTransient,
+                Arc::clone(&attempts),
+            ),
+            request.model.clone(),
+            ProviderType::OpenAi,
+            candidates,
+            Arc::new(|_, _, _| Ok(())),
+        )
+        .unwrap();
+        wrapper.complete(&request).await.unwrap();
+        assert_eq!(wrapper.active_position(), 3);
+        assert_eq!(attempts.lock().unwrap().len(), 2);
     }
 
     struct RevokingPrimary(crate::db::Database);

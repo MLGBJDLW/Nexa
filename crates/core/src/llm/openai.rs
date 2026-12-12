@@ -1870,11 +1870,7 @@ fn persistent_session(
     dialect: super::native_search::NativeSearchDialect,
 ) -> Option<&str> {
     if dialect == super::native_search::NativeSearchDialect::OpenAiResponses
-        && request.model == "gpt-6.3-astra"
-        && request
-            .reasoning_effort
-            .as_ref()
-            .is_some_and(ReasoningEffort::is_persistent)
+        && request.is_astra_persistent()
     {
         request
             .routing_session_id
@@ -3230,24 +3226,43 @@ pub struct OpenAiProvider {
     copilot_model: Option<Arc<super::copilot::Model>>,
 }
 
+// Persistent jobs can be silent for a full day. Allow five more minutes for delivery.
+const PERSISTENT_IDLE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60 + 5 * 60);
+
+fn persistent_responses_body(body: &serde_json::Value) -> bool {
+    body.pointer("/reasoning/experimental/persistent/deadline")
+        .is_some_and(|deadline| deadline == "24h")
+}
+
+// A store:false POST has no resumable result handle. Once it may have
+// reached the server, reconnecting would create a second billable job.
+fn responses_delivery_error(persistent: bool) -> fn(String) -> CoreError {
+    fn uncertain(detail: String) -> CoreError {
+        CoreError::Llm(format!(
+            "The persistent reasoning request may still be running. Nexa stopped automatic retry \
+             to avoid a second charge. Check the run before retrying. {detail}"
+        ))
+    }
+    if persistent {
+        uncertain
+    } else {
+        CoreError::TransientLlm
+    }
+}
+
 fn responses_timeouts(
     config: &ProviderConfig,
     model: &str,
     body: &serde_json::Value,
 ) -> (Option<std::time::Duration>, std::time::Duration) {
-    // Only a request actually sent in persistent mode can be quiet for an
-    // entire day. Leave five minutes for delivery of the terminal response.
-    const PERSISTENT_SECS: u64 = 24 * 60 * 60 + 5 * 60;
-    let persistent = body
-        .pointer("/reasoning/experimental/persistent/deadline")
-        .is_some_and(|deadline| deadline == "24h");
+    let persistent = persistent_responses_body(body);
     let default_secs = if persistent {
-        PERSISTENT_SECS
+        PERSISTENT_IDLE.as_secs()
     } else {
         DEFAULT_TIMEOUT_SECS
     };
     let idle = if persistent && config.streaming.stream_idle_timeout_ms.is_none() {
-        std::time::Duration::from_secs(PERSISTENT_SECS)
+        PERSISTENT_IDLE
     } else {
         config.streaming.stream_idle_timeout_for_model(model)
     };
@@ -3580,12 +3595,17 @@ impl OpenAiProvider {
             .unwrap_or_else(|| generic_responses_capability(dialect));
         let body = self.responses_body(request, dialect, hosted_search)?;
         let (request_timeout, _) = responses_timeouts(&self.config, &request.model, &body);
+        let delivery_error = responses_delivery_error(persistent_responses_body(&body));
+        let request_disabled_reasoning = body
+            .pointer("/reasoning/effort")
+            .is_some_and(|effort| effort == "none");
         let body_bytes = self.wire_body(&body, request)?;
+        drop(body);
         info!(
             "Responses request to {url}, model={}, dialect={dialect:?}",
             request.model
         );
-        let response = with_request_timeout(
+        let builder = with_request_timeout(
             self.request_headers(
                 transport
                     .client()
@@ -3595,21 +3615,11 @@ impl OpenAiProvider {
                 Some(request),
             )?,
             request_timeout,
-        )
-        .send()
-        .await
-        .inspect_err(|error| transport.record_transport_failure(error))
-        .map_err(|error| {
-            let message = format!(
-                "Responses request failed: {}",
-                super::transport::describe_http_error(&error)
-            );
-            if super::transport::is_retriable_http_error(&error) {
-                CoreError::TransientLlm(message)
-            } else {
-                CoreError::Llm(message)
-            }
-        })?;
+        );
+        let response =
+            super::send_until_headers(builder, None, "Responses request", delivery_error)
+                .await
+                .inspect_err(|error| transport.record_transport_failure(error))?;
         let status = response.status().as_u16();
         let response = match self.check_response(response).await {
             Ok(response) => response,
@@ -3635,7 +3645,7 @@ impl OpenAiProvider {
                     super::transport::describe_http_error(&error)
                 );
                 if super::transport::is_retriable_http_error(&error) {
-                    CoreError::TransientLlm(message)
+                    delivery_error(message)
                 } else {
                     CoreError::Llm(message)
                 }
@@ -3645,8 +3655,7 @@ impl OpenAiProvider {
             dialect,
             capability,
             self.copilot_model.is_some(),
-            body.pointer("/reasoning/effort")
-                .is_some_and(|effort| effort == "none"),
+            request_disabled_reasoning,
             None,
             persistent_session(request, dialect),
         )?;
@@ -3673,12 +3682,18 @@ impl OpenAiProvider {
         body["stream"] = serde_json::json!(true);
         let (request_timeout, stream_idle_timeout) =
             responses_timeouts(&self.config, &request.model, &body);
+        let persistent = persistent_responses_body(&body);
+        let delivery_error = responses_delivery_error(persistent);
+        let request_disabled_reasoning = body
+            .pointer("/reasoning/effort")
+            .is_some_and(|effort| effort == "none");
         let body_bytes = self.wire_body(&body, request)?;
+        drop(body);
         info!(
             "Responses streaming request to {url}, model={}, dialect={dialect:?}",
             request.model
         );
-        let response = send_stream_start_request(
+        let response = super::send_until_headers(
             self.request_headers(
                 transport
                     .client()
@@ -3689,6 +3704,7 @@ impl OpenAiProvider {
             )?,
             request_timeout,
             "Responses streaming request",
+            delivery_error,
         )
         .await
         .inspect_err(|error| transport.record_transport_failure(error))?;
@@ -3711,9 +3727,7 @@ impl OpenAiProvider {
         let projection = ResponsesAssembler {
             copilot: self.copilot_model.is_some(),
             persistent_session: persistent_session(request, dialect).map(str::to_owned),
-            request_disabled_reasoning: body
-                .pointer("/reasoning/effort")
-                .is_some_and(|effort| effort == "none"),
+            request_disabled_reasoning,
             ..Default::default()
         };
         tokio::spawn(async move {
@@ -3721,10 +3735,26 @@ impl OpenAiProvider {
             let result = tokio::select! {
                 biased;
                 _ = tx.closed() => return,
-                result = parse_responses_sse_stream(response, parser_tx, dialect, capability, stream_idle_timeout, projection) => result,
+                result = parse_responses_sse_stream(
+                    response.bytes_stream(),
+                    parser_tx,
+                    dialect,
+                    capability,
+                    stream_idle_timeout,
+                    persistent,
+                    projection,
+                ) => result,
             };
             if let Err(error) = result {
                 transport.record_transport_failure(&error);
+                let error = match error {
+                    CoreError::StreamIncomplete(message) | CoreError::TransientLlm(message)
+                        if persistent =>
+                    {
+                        delivery_error(message)
+                    }
+                    other => other,
+                };
                 let event = super::provider_stream_event_from_error(error);
                 let _ = tx.send(event).await;
             } else {
@@ -7948,6 +7978,100 @@ data: [DONE]
         assert_eq!(
             responses_timeouts(&config, model, &body),
             (Some(Duration::from_secs(60)), Duration::from_secs(2))
+        );
+    }
+
+    #[tokio::test]
+    async fn persistent_http_interruptions_do_not_resubmit_an_uncertain_sample() {
+        use crate::llm::ProviderStreamFailure;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Select the direct loopback transport before setting the public
+        // endpoint identity. A system proxy could otherwise rewrite a dropped POST.
+        let local = format!("http://{}/v1", listener.local_addr().unwrap());
+        let mut provider =
+            OpenAiProvider::new(endpoint_config(ProviderType::OpenAi, &local)).unwrap();
+        provider.local_api_base = Some(local);
+        provider.config.base_url = Some(DEFAULT_BASE_URL.into());
+        let mut request = endpoint_reasoning_request("gpt-6.3-astra");
+        request.provider_type = Some(ProviderType::OpenAi);
+        request.reasoning_effort = ReasoningEffort::from_provider_wire(
+            ProviderType::OpenAi,
+            Some(DEFAULT_BASE_URL),
+            "persistent",
+        );
+        // Simulate loss after receiving the POST, including before any response headers.
+        let server = tokio::spawn(async move {
+            for reply in [
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.in_progress\"}\n\n",
+                "",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\nConnection: close\r\n\r\n{",
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                read_json_request(&mut socket).await.unwrap();
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+
+        let mut events = provider.stream_events(&request).await.unwrap();
+        assert!(matches!(
+            events.next().await,
+            Some(ProviderStreamEvent::TerminalError {
+                failure: ProviderStreamFailure::Provider { message }
+            }) if message.contains("automatic retry")
+        ));
+        assert!(events.next().await.is_none());
+        assert!(matches!(
+            provider.stream_events(&request).await,
+            Err(CoreError::Llm(message)) if message.contains("automatic retry")
+        ));
+        assert!(matches!(
+            provider.complete(&request).await,
+            Err(CoreError::Llm(message)) if message.contains("automatic retry")
+        ));
+        assert!(matches!(
+            provider.stream_events(&request).await,
+            Err(CoreError::RateLimited { .. })
+        ));
+        request.reasoning_effort = None;
+        let mut events = provider.stream_events(&request).await.unwrap();
+        assert!(matches!(
+            events.next().await,
+            Some(ProviderStreamEvent::RecoverableError { .. })
+        ));
+        server.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn persistent_heartbeats_do_not_extend_inactivity_but_new_output_does() {
+        use crate::llm::native_search::NativeSearchDialect::OpenAiResponses;
+        let bytes = futures::stream::iter(1..=48).then(|hour| async move {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            Ok(bytes::Bytes::from_static(if hour == 23 {
+                b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"draft\"}\n\n"
+            } else {
+                b": keep-alive\n\ndata: {\"type\":\"response.in_progress\"}\n\n"
+            }))
+        });
+        let (tx, mut rx) = mpsc::channel(8);
+        let start = tokio::time::Instant::now();
+        let error = parse_responses_sse_stream(
+            Box::pin(bytes),
+            tx,
+            OpenAiResponses,
+            generic_responses_capability(OpenAiResponses),
+            Duration::from_secs(86_700),
+            true,
+            ResponsesAssembler::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, CoreError::TransientLlm(_)));
+        assert_eq!(start.elapsed(), Duration::from_secs(47 * 3600 + 300));
+        assert!(
+            matches!(rx.recv().await, Some(ProviderStreamEvent::Chunk { chunk }) if chunk.delta == "draft")
         );
     }
 

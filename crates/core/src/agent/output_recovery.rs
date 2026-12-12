@@ -134,6 +134,7 @@ pub(super) enum OutputRecoveryFailure {
     OutputLimit,
     EmptyTerminal,
     ProtocolIncomplete,
+    ReasoningDeadlineExceeded,
     UnsupportedTerminal(String),
 }
 
@@ -406,6 +407,13 @@ impl OutputRecovery {
         }
 
         if let Some(FinishReason::Unknown(reason)) = finish_reason {
+            // Extending this window requires explicit user authorization.
+            // Never dispatch draft tools or start a new 24h job automatically.
+            if reason == "response.incomplete.reasoning_deadline_exceeded" {
+                return OutputRecoveryDecision::Reject(
+                    OutputRecoveryFailure::ReasoningDeadlineExceeded,
+                );
+            }
             return OutputRecoveryDecision::Reject(OutputRecoveryFailure::UnsupportedTerminal(
                 reason.clone(),
             ));
@@ -1234,6 +1242,18 @@ mod tests {
                 cause: ToolRoundRejectionCause::MalformedToolCall,
                 committed_progress: false,
             }
+        );
+
+        let mut expired = OutputRecovery::default();
+        assert_eq!(
+            expired.observe(
+                Some(&FinishReason::Unknown(
+                    "response.incomplete.reasoning_deadline_exceeded".into()
+                )),
+                "partial",
+                true,
+            ),
+            OutputRecoveryDecision::Reject(OutputRecoveryFailure::ReasoningDeadlineExceeded)
         );
 
         let mut unknown = OutputRecovery::default();

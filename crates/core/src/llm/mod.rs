@@ -326,14 +326,16 @@ pub struct CompletionRequest {
 pub(crate) const PERSISTENT_TURN_PREFIX: &str = "persistent-turn:";
 
 impl CompletionRequest {
-    pub(crate) fn bind_persistent_turn(&mut self, turn_id: Option<&str>) {
-        if self.provider_type != Some(ProviderType::OpenAi)
-            || self.model != "gpt-6.3-astra"
-            || !self
+    fn is_astra_persistent(&self) -> bool {
+        self.model == "gpt-6.3-astra"
+            && self
                 .reasoning_effort
                 .as_ref()
                 .is_some_and(ReasoningEffort::is_persistent)
-        {
+    }
+
+    pub(crate) fn bind_persistent_turn(&mut self, turn_id: Option<&str>) {
+        if self.provider_type != Some(ProviderType::OpenAi) || !self.is_astra_persistent() {
             return;
         }
         if let Some(turn) = turn_id.filter(|id| !id.is_empty()) {
@@ -917,13 +919,24 @@ pub(crate) async fn send_stream_start_request(
     timeout: Option<std::time::Duration>,
     context: &str,
 ) -> Result<reqwest::Response, CoreError> {
+    send_until_headers(builder, timeout, context, CoreError::TransientLlm).await
+}
+
+// Connection failures occur before submission. Once the POST may have reached
+// the provider, the adapter controls whether another submission is safe.
+async fn send_until_headers(
+    builder: reqwest::RequestBuilder,
+    timeout: Option<std::time::Duration>,
+    context: &str,
+    uncertain_delivery: fn(String) -> CoreError,
+) -> Result<reqwest::Response, CoreError> {
     crate::privacy::runtime::ensure_invocation_current()?;
     let send = builder.send();
     let result = match timeout {
         Some(timeout) => match tokio::time::timeout(timeout, send).await {
             Ok(result) => result,
             Err(_) => {
-                return Err(CoreError::TransientLlm(format!(
+                return Err(uncertain_delivery(format!(
                     "{context} timed out after {}s before the stream started",
                     timeout.as_secs()
                 )));
@@ -934,8 +947,10 @@ pub(crate) async fn send_stream_start_request(
 
     result.map_err(|e| {
         let message = format!("{context} failed: {}", transport::describe_http_error(&e));
-        if transport::is_retriable_http_error(&e) {
+        if e.is_connect() {
             CoreError::TransientLlm(message)
+        } else if transport::is_retriable_http_error(&e) {
+            uncertain_delivery(message)
         } else {
             CoreError::Llm(message)
         }
