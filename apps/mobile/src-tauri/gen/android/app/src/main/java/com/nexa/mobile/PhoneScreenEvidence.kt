@@ -15,7 +15,16 @@ internal data class PhoneScreenEvidence(
     val fingerprint: String,
     val controls: List<String>,
     val editorSignature: String?,
-)
+) {
+    /** Map exactly as dispatchGesture does, then reject every masked display pixel. */
+    fun tapPoint(x: Double, y: Double): Pair<Float, Float>? {
+        if (!x.isFinite() || !y.isFinite() || x < 0 || y < 0 || x >= imageWidth || y >= imageHeight) return null
+        val px = (x * displayWidth / imageWidth).toFloat()
+        val py = (y * displayHeight / imageHeight).toFloat()
+        fun contains(bounds: List<Int>) = px >= bounds[0] && py >= bounds[1] && px < bounds[2] && py < bounds[3]
+        return if (contains(appBounds) && maskedBounds.none(::contains)) px to py else null
+    }
+}
 
 /** A preview refresh cannot revoke a queued click if all native evidence is unchanged. */
 internal fun retainPhoneObservationId(
