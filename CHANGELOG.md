@@ -2,6 +2,12 @@
 
 ## [0.22.17](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.16...nexa-monorepo-v0.22.17) (2026-12-12)
 
+### Highlights
+
+- Keep Astra 6.3's original deadline through history compaction. The persistent option is now separate from fixed reasoning levels, and leaving it restores the previous level.
+- Smooth startup and navigation transitions, honor reduced motion and prevent repeated slider interactions from accumulating listeners. Interrupted browser actions release their pointer state, and desktop capture releases consumed frame buffers sooner.
+- Choose **Optimize storage** in Data & Privacy to losslessly compress eligible event history and reclaim unused database pages while idle. Keep a backup before downgrading because older releases may not replay compressed events.
+- Surface upcoming Alibaba Model Studio and Tencent TokenHub retirements without changing saved model selections.
 
 ### Features
 
