@@ -839,6 +839,8 @@ test('model selector saves model and reasoning to the conversation without editi
 
   const modelSelect = page.getByTestId('agent-model-picker-trigger');
   await openProviderModels(page, 'cfg-tiny');
+  // Search before selecting so this works at any position in the virtual list.
+  await page.getByTestId('agent-model-picker-menu').getByRole('searchbox').fill('gpt-5.5');
   await page.getByTestId('agent-model-option-cfg-tiny-gpt-5.5').click();
   await expect(modelSelect).toHaveAttribute('title', /open_ai \/ gpt-5\.5$/);
 
