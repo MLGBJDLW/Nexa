@@ -1362,7 +1362,10 @@ mod tests {
             .map(|model| model.id.as_str())
             .collect::<Vec<_>>();
 
-        assert_eq!(&ids[..2], &["gpt-6.2-sol", "gpt-6.2-astra"]);
+        assert_eq!(
+            &ids[..3],
+            &["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.2-astra"]
+        );
         assert!(ids.contains(&"gpt-5.6-sol"));
         assert!(ids.contains(&"gpt-5.6-terra"));
         assert!(ids.contains(&"gpt-5.6-luna"));

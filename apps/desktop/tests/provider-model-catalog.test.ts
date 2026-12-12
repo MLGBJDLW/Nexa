@@ -139,7 +139,7 @@ function testPreviousReleaseCatalog(): void {
   previous.baseUrl = 'https://api.openai.com/v1';
   previous.models = [{ ...snapshot().models[0], id: 'gpt-5.6', recommended: true }];
   const nativeModels = catalogModelsForSnapshot(previous);
-  assertDeepEqual(nativeModels.slice(0, 2).map(model => model.id), ['gpt-6.2-sol', 'gpt-6.2-astra'],
+  assertDeepEqual(nativeModels.slice(0, 3).map(model => model.id), ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.2-astra'],
     'an existing account receives the current release ordering');
   assertEqual(nativeModels.find(model => model.id === 'gpt-5.6')?.recommended, false,
     'a previous release recommendation must not shadow the bundled recommendation');

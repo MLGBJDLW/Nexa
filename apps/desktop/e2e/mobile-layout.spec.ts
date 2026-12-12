@@ -328,7 +328,7 @@ test('phone model defaults skip gated models and preserve saved selections', asy
   await page.locator('.mobile-add-connection').click();
   await expect(model).toHaveAttribute('data-value','gpt-6.2-sol');
   await model.click();
-  await expect(page.locator('[cmdk-item][role="option"]').nth(1)).toHaveAttribute('data-value','gpt-6.2-astra');
+  await expect(page.locator('[cmdk-item][role="option"]').nth(1)).toHaveAttribute('data-value','gpt-6.3-astra');
   await page.keyboard.press('Escape');
   await expect(page.locator('.nexa-combobox-content')).toHaveCount(0);
   await page.getByRole('button', {name:'Provider', exact:true}).click();
