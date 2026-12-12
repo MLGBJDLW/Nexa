@@ -262,12 +262,20 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test('groups multiple cited chunks from the same file into one evidence source chip', async ({ page }) => {
+test('opens each cited passage from the same local file and excludes uncited chunks', async ({ page }) => {
   await page.goto('/chat/conv-evidence-dedup');
 
-  await expect(page.getByText('Retries Guide ×2')).toBeVisible();
+  const chips = page.getByRole('button', { name: 'Retries Guide', exact: true });
+  await expect(chips).toHaveCount(2);
   await expect(page.getByText('Uncited Search Hit')).toHaveCount(0);
-  await expect(page.getByText('1 cited sources').first()).toBeVisible();
+  await expect(page.getByText('2 cited sources').first()).toBeVisible();
+  for (const [index, passage] of ['Keep the timeout guard.', 'Show retry limits in the UI.'].entries()) {
+    await chips.nth(index).click();
+    const preview = page.getByRole('dialog').getByText(passage, { exact: true });
+    await expect(preview).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(preview).toBeHidden();
+  }
 });
 
 

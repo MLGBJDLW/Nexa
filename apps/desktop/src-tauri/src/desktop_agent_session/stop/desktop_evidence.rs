@@ -27,12 +27,11 @@ pub(super) async fn preserve_pending_targets(
         ));
     }
     let records = activities
-        .list()
+        .turn_headers(turn_id)
         .into_iter()
         .filter(|record| {
             record.surface == ActivitySurface::Desktop
                 && record.owner_tool == "computer_control"
-                && record.turn_id.as_deref() == Some(turn_id)
                 && record.conversation_id.as_deref() == Some(run.conversation_id.as_str())
         })
         .collect::<Vec<_>>();

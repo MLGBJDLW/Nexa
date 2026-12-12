@@ -86,6 +86,61 @@
         "releaseDate": "2026-11-17"
       },
       {
+        "id": "gpt-6.3-astra",
+        "name": "GPT-6.3 Astra",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-12",
+        "contextTokens": 1050000,
+        "maxOutputTokens": 128000,
+        "inputModalities": [
+          "text",
+          "image",
+          "audio"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "documentationRef": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "persistent"
+            ],
+            "defaultEffort": "medium",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          },
+          "serviceTiers": [
+            "fast"
+          ]
+        },
+        "nativeWebSearch": {
+          "dialect": "openAiResponses",
+          "supportsDomains": true,
+          "supportsRecency": false,
+          "supportsLocale": false,
+          "supportsLocation": true,
+          "supportsCitations": true,
+          "supportsStreamEvents": true,
+          "canMixClientTools": true
+        },
+        "tagKey": "providers.tagLatest",
+        "releaseDate": "2026-12-11"
+      },
+      {
         "id": "gpt-6.2-astra",
         "name": "GPT-6.2 Astra",
         "source": "official",
@@ -1610,6 +1665,60 @@
         ]
       },
       {
+        "id": "openai/gpt-6.3-astra",
+        "name": "OpenAI: GPT-6.3 Astra",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-12",
+        "documentationRef": "https://openrouter.ai/openai/gpt-6.3-astra",
+        "contextTokens": 1050000,
+        "maxOutputTokens": 128000,
+        "inputModalities": [
+          "file",
+          "image",
+          "text",
+          "audio"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "effortBudgetExclusive": true,
+            "defaultEffort": "medium",
+            "defaultEnabled": true
+          }
+        },
+        "supportedParameters": [
+          "include_reasoning",
+          "max_tokens",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "seed",
+          "structured_outputs",
+          "tool_choice",
+          "tools",
+          "verbosity"
+        ]
+      },
+      {
         "id": "openai/gpt-6.2-astra",
         "name": "OpenAI: GPT-6.2 Astra",
         "source": "official",
@@ -3020,11 +3129,11 @@
         "id": "inclusionai/lingsante-3.1-air-vl",
         "name": "inclusionAI: LingSante 3.1 Air VL",
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-29",
+        "lastVerifiedAt": "2026-12-12",
         "documentationRef": "https://openrouter.ai/api/v1/models/inclusionai/lingsante-3.1-air-vl/endpoints",
         "contextTokens": 131072,
         "maxOutputTokens": 32768,
@@ -3067,7 +3176,8 @@
             "effortBudgetExclusive": true,
             "defaultEnabled": true
           }
-        }
+        },
+        "deprecationDate": "2027-01-10"
       },
       {
         "id": "tngtech/deepseek-r1t2-chimera",
@@ -4199,14 +4309,15 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-12",
         "documentationRef": "https://openrouter.ai/~openai/gpt-astra-latest",
         "contextTokens": 1050000,
         "maxOutputTokens": 128000,
         "inputModalities": [
           "file",
           "image",
-          "text"
+          "text",
+          "audio"
         ],
         "outputModalities": [
           "text"
@@ -4234,7 +4345,6 @@
         },
         "supportedParameters": [
           "include_reasoning",
-          "max_completion_tokens",
           "max_tokens",
           "reasoning",
           "reasoning_effort",
@@ -13910,10 +14020,10 @@
           "verbosity"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-12",
         "documentationRef": "https://openrouter.ai/openai/gpt-5-image",
         "maxOutputTokens": 128000,
-        "status": "deprecated",
+        "status": "removed",
         "recommended": false,
         "deprecationDate": "2026-12-11"
       },
@@ -14149,10 +14259,10 @@
           "verbosity"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-12",
         "documentationRef": "https://openrouter.ai/openai/gpt-5-pro",
         "maxOutputTokens": 128000,
-        "status": "deprecated",
+        "status": "removed",
         "recommended": false,
         "deprecationDate": "2026-12-11"
       },
@@ -15273,7 +15383,6 @@
         "supportedParameters": [
           "include_reasoning",
           "max_completion_tokens",
-          "max_tokens",
           "reasoning",
           "reasoning_effort",
           "response_format",
@@ -15284,12 +15393,11 @@
           "verbosity"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-12",
         "documentationRef": "https://openrouter.ai/openai/gpt-5",
         "maxOutputTokens": 128000,
-        "status": "deprecated",
-        "recommended": false,
-        "deprecationDate": "2026-12-11"
+        "status": "active",
+        "recommended": false
       },
       {
         "id": "openai/gpt-5-mini",
@@ -15327,7 +15435,6 @@
         "supportedParameters": [
           "include_reasoning",
           "max_completion_tokens",
-          "max_tokens",
           "reasoning",
           "reasoning_effort",
           "response_format",
@@ -15338,12 +15445,11 @@
           "verbosity"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-12",
         "documentationRef": "https://openrouter.ai/openai/gpt-5-mini",
-        "maxOutputTokens": 128000,
-        "status": "deprecated",
-        "recommended": false,
-        "deprecationDate": "2026-12-11"
+        "maxOutputTokens": 360000,
+        "status": "active",
+        "recommended": false
       },
       {
         "id": "openai/gpt-5-nano",
@@ -15381,7 +15487,6 @@
         "supportedParameters": [
           "include_reasoning",
           "max_completion_tokens",
-          "max_tokens",
           "reasoning",
           "reasoning_effort",
           "response_format",
@@ -15392,12 +15497,11 @@
           "verbosity"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-12",
         "documentationRef": "https://openrouter.ai/openai/gpt-5-nano",
-        "maxOutputTokens": 128000,
-        "status": "deprecated",
-        "recommended": false,
-        "deprecationDate": "2026-12-11"
+        "maxOutputTokens": 360000,
+        "status": "active",
+        "recommended": false
       },
       {
         "id": "openai/gpt-oss-120b:free",
@@ -16536,10 +16640,10 @@
           "tools"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-12",
         "documentationRef": "https://openrouter.ai/openai/o3-pro",
         "maxOutputTokens": 100000,
-        "status": "deprecated",
+        "status": "removed",
         "recommended": false,
         "deprecationDate": "2026-12-11"
       },
@@ -17191,10 +17295,10 @@
           "tools"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-12",
         "documentationRef": "https://openrouter.ai/openai/o3",
         "maxOutputTokens": 100000,
-        "status": "deprecated",
+        "status": "removed",
         "recommended": false,
         "deprecationDate": "2026-12-11"
       },
@@ -20134,9 +20238,10 @@
           "include_reasoning",
           "logit_bias",
           "logprobs",
+          "max_completion_tokens",
           "max_tokens",
           "min_p",
-          "prediction",
+          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
@@ -20144,18 +20249,18 @@
           "response_format",
           "seed",
           "stop",
+          "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
           "tools",
-          "top_a",
           "top_k",
           "top_logprobs",
           "top_p",
-          "web_search_options"
+          "verbosity"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-12",
         "documentationRef": "https://openrouter.ai/openrouter/auto"
       },
       {
@@ -21171,6 +21276,7 @@
           "response_format",
           "seed",
           "stop",
+          "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
@@ -21180,7 +21286,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-05",
+        "lastVerifiedAt": "2026-12-12",
         "documentationRef": "https://openrouter.ai/~z-ai/glm-latest",
         "maxOutputTokens": 131072,
         "capabilities": {

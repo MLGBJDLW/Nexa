@@ -59,6 +59,21 @@ pub async fn forward_live_events<F: std::future::Future<Output = ()>>(
     }
 }
 
+pub(super) fn prepare_live_request(request: &mut CompletionRequest) {
+    // Live observations and summary batches have short deadlines. Never inherit
+    // chat tools or start a 24-hour Astra task for each observation.
+    request.tools = None;
+    if request.provider_type == Some(crate::llm::ProviderType::OpenAi)
+        && request.model == "gpt-6.3-astra"
+        && request
+            .reasoning_effort
+            .as_ref()
+            .is_some_and(crate::llm::ReasoningEffort::is_persistent)
+    {
+        request.reasoning_effort = None;
+    }
+}
+
 pub async fn summarize_live_record(
     record: &mut LiveRecord,
     provider: &dyn LlmProvider,
@@ -77,7 +92,7 @@ pub async fn summarize_live_record(
         system.push_str(" Return a single compact document merging the earlier notes with the new chronological evidence. Preserve previous decisions, source times, owners and unresolved items unless superseded.");
     }
 
-    req.tools = None;
+    prepare_live_request(&mut req);
     // Conservative UTF-8 byte budgets leave room for the previous notes and
     // the reply. A model without published limits still processes every row.
     let limits = tokio::time::timeout(

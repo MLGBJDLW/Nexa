@@ -7,14 +7,14 @@ import { fileURLToPath } from 'node:url';
 const { build } = createRequire(import.meta.resolve('vite'))('esbuild');
 const bundle = await build({
   stdin: {
-    contents: 'export {applyExternalAgentPresets, PROVIDER_PRESETS} from "./providerPresets"; export {resolveProviderIconMeta} from "./providerIcons";',
+    contents: 'export {publishExternalAgentPresets} from "./externalAgentDirectory"; export {PROVIDER_PRESETS} from "./providerPresets"; export {resolveProviderIconMeta} from "./providerIcons";',
     resolveDir: fileURLToPath(new URL('../src/lib/', import.meta.url)),
   },
   bundle: true, platform: 'node', format: 'esm', write: false,
 });
-const { applyExternalAgentPresets, PROVIDER_PRESETS, resolveProviderIconMeta } =
+const { publishExternalAgentPresets, PROVIDER_PRESETS, resolveProviderIconMeta } =
   await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`) as
-    typeof import('../src/lib/providerPresets') & typeof import('../src/lib/providerIcons');
+    typeof import('../src/lib/externalAgentDirectory') & typeof import('../src/lib/providerPresets') & typeof import('../src/lib/providerIcons');
 
 const presets = ['external-agent-presets', 'subscription-runtime-presets'].flatMap(name => JSON.parse(readFileSync(new URL(`../../../shared/${name}.json`, import.meta.url), 'utf8')));
 
@@ -31,13 +31,13 @@ test('a refreshed ACP registry retains saved identities and only loads bundled a
   const original = PROVIDER_PRESETS.filter(preset => preset.runtime === 'acp');
   const next = {...original[0], id:'acp-example', provider:'acp_example', name:'Example agent', icon:'https://example.invalid/logo.svg'};
   try {
-    applyExternalAgentPresets([next]);
+    publishExternalAgentPresets([next]);
     expect(resolveProviderIconMeta({provider:next.provider,model:'gpt-6'})).toMatchObject({
       label:next.name, asset:'/provider-icons/agents/custom.svg',
     });
     expect(resolveProviderIconMeta({provider:original[0].provider})).toMatchObject({label:original[0].name,asset:original[0].icon});
   } finally {
-    applyExternalAgentPresets(original);
+    publishExternalAgentPresets(original);
   }
 });
 

@@ -1,3 +1,4 @@
+import { bindExternalAgentPresets } from './externalAgentDirectory';
 import providerPresets from "../../../../shared/provider-presets.json";
 import { isChatModelId } from "../../../../shared/chat-model-ids.mjs";
 export { isChatModelId };
@@ -105,11 +106,11 @@ export const PROVIDER_PRESETS: ProviderPreset[] = ([...providerPresets, ...subsc
 
 /** The backend owns ACP versions and new directory entries. Keep the shared
  * fallback for offline/browser startup, then replace that slice atomically. */
-export function applyExternalAgentPresets(presets: ProviderPreset[]): void {
+bindExternalAgentPresets(presets => {
   const retained = PROVIDER_PRESETS.filter(preset => preset.runtime !== 'acp');
   const supported = presets.filter(preset => !retiredExternalAgents.some(id => preset.registryId === id || preset.provider === `acp_${id.replace(/-/g, '_')}`));
   PROVIDER_PRESETS.splice(0, PROVIDER_PRESETS.length, ...retained, ...supported);
-}
+});
 
 export function normalizePresetBaseUrl(baseUrl: string | null | undefined): string {
   const endpoint = normalizeModelEndpointUrl(baseUrl);

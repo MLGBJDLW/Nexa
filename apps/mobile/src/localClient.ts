@@ -8,6 +8,11 @@ import { cachedModelChoices, type ModelChoices } from '../../desktop/src/feature
 
 export interface PhoneSettings { connectionId?: string | null; providerType: string; baseUrl: string | null; model: string }
 interface Run { id: string; status: string; phase: string; errorMessage?: string }
+
+function releaseListener(off: UnlistenFn) {
+  // The native plugin may already be gone as the webview shuts down.
+  void Promise.resolve().then(off).catch(() => {});
+}
 export class LocalClient implements RemoteChatClient {
   readonly conversationManagementAvailable = true;
   readonly archivedDeletionAvailable = true;
@@ -22,24 +27,45 @@ export class LocalClient implements RemoteChatClient {
   readonly paired: PairedRemote = { token: '', device: { id: 'phone', name: 'Phone' }, manifest: { serverId: 'local-phone', endpoints: [], reconnectGraceSeconds: 0, capabilities: ['chat-search-v1', 'chat-archive-search-v1', 'chat-steering-v1', 'chat-schedules-v1', 'chat-tasks-v1', 'chat-fleet-v1', 'chat-refine-v1', 'chat-duplex-v1'] } };
   state: RemoteConnection = { phase: 'connected', endpoint: null };
   private listeners = new Set<(event: RemoteEnvelope) => void>();
-  private unlisteners: UnlistenFn[] = [];
+  private subscription: { pending: Promise<void>; off: UnlistenFn[] } | null = null;
   private closed = false;
   readonly approvalsFor = <T,>(conversationId: string) => local<T>('approvals', {conversationId});
   private continuation: { checkpointId: string; requestId: string } | null = null;
   readonly models = cachedModelChoices((connectionId, probe) => local<ModelChoices>('models', { connectionId, model: probe?.model }));
   subscribe(listener: (event: RemoteEnvelope) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   subscribeConnection(listener: (state: RemoteConnection) => void) { listener(this.state); return () => {}; }
-  async start() {
-    const subscriptions = await Promise.all([
+  start() {
+    if (this.subscription) return this.subscription.pending;
+    this.closed = false;
+    const off: UnlistenFn[] = [];
+    const subscriptions = [
       listen<{ conversationId: string; event: AgentRunEvent }>('mobile:run', ({ payload }) => this.emit({ event:'agent://run-event',payload:{ conversationId:payload.conversationId,runEvent:payload.event } })),
       listen('mobile:conversations', ({ payload }) => this.emit({ event:'conversations:changed',payload })),
       listen('mobile:refresh', () => this.emit({ event:'connection:resync',payload:{} })),
       listen('privacy:revoked', () => this.emit({event:'privacy:revoked',payload:{}})),
       listen('mobile:pocket-changed', () => this.emit({event:'mobile:pocket-changed',payload:{}})),
       listen('mobile:connections', () => { this.models.invalidate(); this.emit({event:'connections:changed',payload:{}}); }),
-    ]);
-    if (this.closed) subscriptions.forEach(off => off()); else this.unlisteners = subscriptions;
-    this.emit({ event:'connection:resync',payload:{} });
+    ];
+    // Each listener can finish after a sibling failed or the user left the
+    // phone workspace. Never let a stale attempt replace the current group.
+    const pending = Promise.all(subscriptions.map(async subscription => {
+      const release = await subscription;
+      if (this.subscription?.off === off) off.push(release);
+      else releaseListener(release);
+    })).then(() => {
+      if (this.subscription?.off === off) this.emit({ event:'connection:resync',payload:{} });
+    }).catch(error => {
+      if (this.subscription?.off !== off) return;
+      this.disconnect();
+      throw error;
+    });
+    this.subscription = { pending, off };
+    return pending;
+  }
+  private disconnect() {
+    const group = this.subscription;
+    this.subscription = null;
+    group?.off.forEach(releaseListener);
   }
   private emit(event: RemoteEnvelope) { if (!this.closed) this.listeners.forEach(listener => listener(event)); }
   async rpc<T>(method: string, raw?: unknown): Promise<T> { return await this.dispatch(method, raw as Record<string, any> ?? {}) as T; }
@@ -93,5 +119,5 @@ export class LocalClient implements RemoteChatClient {
   }
   audio(): Promise<void> { return Promise.reject(new Error('Voice capture is unavailable for phone tasks.')); }
   recoverAudio() {}
-  close() { this.closed = true; this.unlisteners.forEach(off => off()); this.listeners.clear(); }
+  close() { this.closed = true; this.disconnect(); this.listeners.clear(); this.models.invalidate(); }
 }

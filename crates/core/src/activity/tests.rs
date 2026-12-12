@@ -467,4 +467,84 @@ async fn activity_journal_bounds_replay_without_resetting_the_cursor() {
     assert_eq!(observed.events.len(), 2_048);
     assert_eq!(observed.cursor, 2_056);
     assert_eq!(observed.events.first().map(|event| event.seq), Some(9));
+    runtime
+        .transition(
+            &record.activity_id,
+            ActivityState::Completed,
+            serde_json::json!({}),
+        )
+        .unwrap();
+    let tail = runtime
+        .wait_for_completion(&record.activity_id, 2_055, Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(tail.events.len(), 2);
+    assert_eq!(tail.events[0].seq, 2_056);
+    assert_eq!(tail.events[1].kind, ActivityEventKind::Completed);
+    assert!(!tail.timed_out);
+}
+
+#[tokio::test]
+async fn completed_journals_release_their_buffers_and_replay_only_the_requested_tail() {
+    let db = Database::open_memory().unwrap();
+    let runtime = ActivityRuntime::with_database(db.clone()).unwrap();
+    let spec = ActivitySpec::new(ActivitySurface::Process, "run_shell")
+        .with_activity_id("build")
+        .with_turn_id("turn");
+    runtime.start(spec.clone()).unwrap();
+    runtime
+        .append(
+            "build",
+            ActivityEventKind::StdoutChunk,
+            serde_json::json!({"data":"ok"}),
+        )
+        .unwrap();
+    assert!(runtime.resident_events() > 0);
+    runtime
+        .transition(
+            "build",
+            ActivityState::Completed,
+            serde_json::json!({"code":0}),
+        )
+        .unwrap();
+    assert_eq!(runtime.resident_events(), 0);
+    drop(runtime);
+    let recovered = ActivityRuntime::with_database(db.clone()).unwrap();
+    assert_eq!(recovered.resident_events(), 0);
+    assert!(recovered.start(spec).is_err());
+    assert!(recovered.turn_headers("other").is_empty());
+    assert_eq!(recovered.turn_headers("turn")[0].activity_id, "build");
+    let tail = recovered
+        .wait_for_completion("build", 1, Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(tail.cursor, 3);
+    assert_eq!(tail.events.len(), 2);
+    assert_eq!(tail.events[0].payload["data"], "ok");
+    assert_eq!(tail.events[1].kind, ActivityEventKind::Completed);
+    assert!(!tail.timed_out);
+    assert_eq!(recovered.resident_events(), 0);
+    assert!(recovered
+        .observe("build", u64::MAX, Duration::ZERO)
+        .await
+        .unwrap()
+        .events
+        .is_empty());
+    drop(recovered);
+    db.conn()
+        .execute(
+            "UPDATE activity_events SET event_json = '{bad' WHERE activity_id='build' AND seq=2",
+            [],
+        )
+        .unwrap();
+    let damaged = ActivityRuntime::with_database(db).unwrap();
+    assert!(damaged.get("build").is_none());
+    assert!(damaged.list().is_empty());
+    assert_eq!(damaged.turn_headers("turn").len(), 1);
+    assert!(damaged
+        .observe("build", 2, Duration::ZERO)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("unreadable"));
 }

@@ -6,6 +6,9 @@ import { FontProvider } from './lib/FontProvider';
 import { SpeechPlaybackProvider } from './features/voice/SpeechPlaybackProvider';
 import { OverlayProvider } from './components/ui/overlay';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { preloadLocale } from './i18n/context';
+
+preloadLocale();
 
 export function mountApp() {
   ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(

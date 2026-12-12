@@ -460,6 +460,9 @@ impl AgentExecutor {
                 reasoning_disabled_for_tool_loop: *reasoning_disabled_for_tool_loop,
             },
         )?;
+        // A user steering message is still part of this turn. Only a new
+        // turn should reset the provider's persistent deadline.
+        current_request.bind_persistent_turn(turn_id);
         let occupancy_route = self.provider.route_snapshot(&current_request);
         let mut request_context =
             self.request_context_usage(&current_request, context_window, None);

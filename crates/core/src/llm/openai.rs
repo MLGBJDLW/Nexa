@@ -34,6 +34,7 @@ use crate::provider_catalog::model_supports_reasoning_from_catalog;
 use std::sync::Arc;
 
 mod responses_input;
+#[cfg(test)]
 use responses_input::responses_input_items;
 mod model_discovery;
 mod responses_stream;
@@ -1537,7 +1538,10 @@ fn build_responses_request_with_tools(
 ) -> Result<serde_json::Value, CoreError> {
     let multi_agent = dialect == super::native_search::NativeSearchDialect::XaiResponses
         && is_xai_multi_agent_model(&request.model);
-    let mut input = responses_input_items(&request.messages)?;
+    let mut input = responses_input::responses_input_for_session(
+        &request.messages,
+        persistent_session(request, dialect),
+    )?;
     let mut tools = tools;
     if multi_agent {
         // This route cannot replay executable client-tool envelopes. Keep
@@ -1596,7 +1600,28 @@ fn build_responses_request_with_tools(
         body["include"] = serde_json::json!(["reasoning.encrypted_content"]);
     }
     if dialect == super::native_search::NativeSearchDialect::OpenAiResponses {
-        if matches!(
+        if request
+            .reasoning_effort
+            .as_ref()
+            .is_some_and(ReasoningEffort::is_persistent)
+        {
+            if request.model != "gpt-6.3-astra"
+                || request.reasoning_enabled == Some(false)
+                || request.thinking_budget.is_some()
+            {
+                return Err(CoreError::InvalidInput(
+                    "Persistent reasoning requires GPT-6.3 Astra without a thinking budget".into(),
+                ));
+            }
+            // A hosted clock is required even for tasks with no client tools.
+            // A fixed effort and a persistent deadline are mutually exclusive.
+            body["tools"]
+                .as_array_mut()
+                .expect("Responses tools")
+                .push(serde_json::json!({"type": "clock"}));
+            body["reasoning"] =
+                serde_json::json!({"experimental": {"persistent": {"deadline": "24h"}}});
+        } else if matches!(
             request.model.as_str(),
             "gpt-6-astra"
                 | "gpt-6-sol"
@@ -1605,13 +1630,18 @@ fn build_responses_request_with_tools(
                 | "gpt-6.1-terra"
                 | "gpt-6.2-astra"
                 | "gpt-6.2-sol"
+                | "gpt-6.3-astra"
         ) {
             let disabled = request.reasoning_enabled == Some(false)
                 || request.reasoning_effort == Some(ReasoningEffort::None);
             let effort = if disabled {
                 if matches!(
                     request.model.as_str(),
-                    "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.2-astra" | "gpt-6.2-sol"
+                    "gpt-6-astra"
+                        | "gpt-6.1-sol"
+                        | "gpt-6.2-astra"
+                        | "gpt-6.2-sol"
+                        | "gpt-6.3-astra"
                 ) {
                     "low"
                 } else {
@@ -1809,6 +1839,7 @@ fn is_direct_openai_responses_model(config: &ProviderConfig, model: &str) -> boo
                     | "gpt-6.1-terra"
                     | "gpt-6.2-astra"
                     | "gpt-6.2-sol"
+                    | "gpt-6.3-astra"
             ))
 }
 
@@ -1831,7 +1862,27 @@ fn parse_responses_completion(
     dialect: super::native_search::NativeSearchDialect,
     capability: crate::model_catalog::NativeWebSearchCapability,
 ) -> Result<CompletionResponse, CoreError> {
-    parse_responses_output(value, dialect, capability, false, false, None)
+    parse_responses_output(value, dialect, capability, false, false, None, None)
+}
+
+fn persistent_session(
+    request: &CompletionRequest,
+    dialect: super::native_search::NativeSearchDialect,
+) -> Option<&str> {
+    if dialect == super::native_search::NativeSearchDialect::OpenAiResponses
+        && request.model == "gpt-6.3-astra"
+        && request
+            .reasoning_effort
+            .as_ref()
+            .is_some_and(ReasoningEffort::is_persistent)
+    {
+        request
+            .routing_session_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+    } else {
+        None
+    }
 }
 
 fn parse_responses_output(
@@ -1841,6 +1892,7 @@ fn parse_responses_output(
     copilot: bool,
     request_disabled_reasoning: bool,
     streamed_reasoning: Option<&HashMap<u64, ResponsesReasoningItem>>,
+    persistent_session: Option<&str>,
 ) -> Result<CompletionResponse, CoreError> {
     let response_status = value
         .get("status")
@@ -2101,6 +2153,16 @@ fn parse_responses_output(
                     }
                 }
             }
+            Some(_) if native_openai && ResponsesReplayPayload::clock_item(item) => {
+                if persistent_session.is_some() {
+                    if !item_completed {
+                        return Err(CoreError::Llm(
+                            "OpenAI returned malformed clock state".into(),
+                        ));
+                    }
+                    reasoning_replay.push(item.clone());
+                }
+            }
             Some(_) | None => saw_unknown_output_item = true,
         }
     }
@@ -2126,6 +2188,9 @@ fn parse_responses_output(
         && (has_replay_reasoning || hosted_web_turn || native_tool_turn))
         .then(|| {
             let payload = super::provider_turn::ResponsesReplayPayload {
+                persistent_scope: persistent_session.and_then(|session| {
+                    ResponsesReplayPayload::clock_scope(&reasoning_replay, session)
+                }),
                 deepseek_no_reasoning_state,
                 response_status: response_status.clone(),
                 items: reasoning_replay,
@@ -2149,6 +2214,8 @@ fn parse_responses_output(
                 return None;
             }
             let payload = super::provider_turn::ResponsesReplayPayload {
+                persistent_scope: persistent_session
+                    .and_then(|session| ResponsesReplayPayload::clock_scope(output, session)),
                 deepseek_no_reasoning_state: false,
                 response_status: response_status.clone(),
                 items: output.clone(),
@@ -2165,6 +2232,7 @@ fn parse_responses_output(
     let provider_replay = if copilot {
         let payload = super::provider_turn::ProviderReplayPayload::CopilotResponseItems(
             super::provider_turn::ResponsesReplayPayload {
+                persistent_scope: None,
                 deepseek_no_reasoning_state: false,
                 response_status: response_status.clone(),
                 items: output.clone(),
@@ -2255,11 +2323,11 @@ fn responses_usage_from_value(usage_value: serde_json::Value) -> Usage {
 #[derive(Default)]
 struct ResponsesAssembler {
     copilot: bool,
+    persistent_session: Option<String>,
     request_disabled_reasoning: bool,
     answer: String,
     reasoning_items: HashMap<u64, ResponsesReasoningItem>,
-    // The added event may carry partial ciphertext. Only a done item can
-    // supply missing encrypted state to its matching terminal reasoning item.
+    // Only done items can supply missing encrypted reasoning or clock state.
     native_reasoning: HashMap<String, Option<serde_json::Value>>,
     terminal_seen: bool,
     hosted_tools: HashMap<String, ProviderHostedToolEvent>,
@@ -2279,7 +2347,7 @@ impl ResponsesAssembler {
             CoreError::StreamIncomplete("OpenAI terminal response omitted its output".into())
         })?;
         for item in output.iter_mut() {
-            if item["type"] != "reasoning" {
+            if item["type"] != "reasoning" && !ResponsesReplayPayload::clock_item(item) {
                 continue;
             }
             let Some(mut done) = item["id"]
@@ -2290,6 +2358,13 @@ impl ResponsesAssembler {
                 continue;
             };
             let done = &mut done["item"];
+            if done["type"] != item["type"]
+                || (ResponsesReplayPayload::clock_item(done) && done != item)
+            {
+                return Err(CoreError::StreamIncomplete(
+                    "OpenAI terminal output conflicted with a completed item".into(),
+                ));
+            }
             if !ResponsesReplayPayload::completed_openai_item(done) {
                 return Err(CoreError::StreamIncomplete(
                     "OpenAI completed a response with an unfinished reasoning item".into(),
@@ -2306,7 +2381,7 @@ impl ResponsesAssembler {
             return Ok(());
         }
         // Some terminals omit entire items already delivered via output_item.done.
-        // Restore only completed reasoning at the server's original output_index.
+        // Restore only completed items at the server's original output_index.
         let incomplete = || {
             CoreError::StreamIncomplete(
                 "OpenAI terminal output omitted a reasoning item without a matching completion"
@@ -2959,7 +3034,9 @@ fn project_responses_stream_event(
         "response.output_item.added" | "response.output_item.done"
             if !projection.copilot
                 && dialect == super::native_search::NativeSearchDialect::OpenAiResponses
-                && value["item"]["type"] == "reasoning" =>
+                && (value["item"]["type"] == "reasoning"
+                    || (projection.persistent_session.is_some()
+                        && ResponsesReplayPayload::clock_item(&value["item"]))) =>
         {
             let id = value["item"]["id"]
                 .as_str()
@@ -3083,6 +3160,7 @@ fn project_responses_stream_event(
                 projection.copilot,
                 projection.request_disabled_reasoning,
                 Some(&projection.reasoning_items),
+                projection.persistent_session.as_deref(),
             )?;
             if let Some(tool_calls) = completed.tool_calls.as_mut() {
                 for call in tool_calls {
@@ -3150,6 +3228,33 @@ pub struct OpenAiProvider {
     local_api_base: Option<String>,
     created_at: std::time::Instant,
     copilot_model: Option<Arc<super::copilot::Model>>,
+}
+
+fn responses_timeouts(
+    config: &ProviderConfig,
+    model: &str,
+    body: &serde_json::Value,
+) -> (Option<std::time::Duration>, std::time::Duration) {
+    // Only a request actually sent in persistent mode can be quiet for an
+    // entire day. Leave five minutes for delivery of the terminal response.
+    const PERSISTENT_SECS: u64 = 24 * 60 * 60 + 5 * 60;
+    let persistent = body
+        .pointer("/reasoning/experimental/persistent/deadline")
+        .is_some_and(|deadline| deadline == "24h");
+    let default_secs = if persistent {
+        PERSISTENT_SECS
+    } else {
+        DEFAULT_TIMEOUT_SECS
+    };
+    let idle = if persistent && config.streaming.stream_idle_timeout_ms.is_none() {
+        std::time::Duration::from_secs(PERSISTENT_SECS)
+    } else {
+        config.streaming.stream_idle_timeout_for_model(model)
+    };
+    (
+        super::request_timeout::for_model(config, model, default_secs),
+        idle,
+    )
 }
 
 impl OpenAiProvider {
@@ -3240,6 +3345,20 @@ impl OpenAiProvider {
         request: &CompletionRequest,
         stream: bool,
     ) -> Result<OaiRequest, CoreError> {
+        if self.config.provider_type == ProviderType::OpenAi
+            && !self
+                .config
+                .provider_type
+                .is_vercel_gateway(self.config.base_url.as_deref())
+            && request
+                .reasoning_effort
+                .as_ref()
+                .is_some_and(ReasoningEffort::is_persistent)
+        {
+            return Err(CoreError::InvalidInput(
+                "Persistent reasoning requires the OpenAI Responses API".into(),
+            ));
+        }
         let mut body = build_request_body_with_config(request, stream, Some(&self.config));
         if let Some(tools) = &mut body.tools {
             if self.config.provider_type == ProviderType::Custom
@@ -3370,6 +3489,17 @@ impl OpenAiProvider {
             crate::model_catalog::NativeWebSearchCapability,
         )>,
     ) -> Result<serde_json::Value, CoreError> {
+        if request
+            .reasoning_effort
+            .as_ref()
+            .is_some_and(ReasoningEffort::is_persistent)
+            && (dialect != super::native_search::NativeSearchDialect::OpenAiResponses
+                || !is_direct_openai_responses_model(&self.config, &request.model))
+        {
+            return Err(CoreError::InvalidInput(
+                "Persistent reasoning requires the native OpenAI Responses endpoint".into(),
+            ));
+        }
         let mut body = match hosted_search {
             Some((mode, capability)) => {
                 build_responses_request(request, dialect, mode, capability)?
@@ -3449,6 +3579,7 @@ impl OpenAiProvider {
             .map(|(_, capability)| capability)
             .unwrap_or_else(|| generic_responses_capability(dialect));
         let body = self.responses_body(request, dialect, hosted_search)?;
+        let (request_timeout, _) = responses_timeouts(&self.config, &request.model, &body);
         let body_bytes = self.wire_body(&body, request)?;
         info!(
             "Responses request to {url}, model={}, dialect={dialect:?}",
@@ -3463,7 +3594,7 @@ impl OpenAiProvider {
                     .body(body_bytes),
                 Some(request),
             )?,
-            super::request_timeout::for_model(&self.config, &request.model, DEFAULT_TIMEOUT_SECS),
+            request_timeout,
         )
         .send()
         .await
@@ -3517,6 +3648,7 @@ impl OpenAiProvider {
             body.pointer("/reasoning/effort")
                 .is_some_and(|effort| effort == "none"),
             None,
+            persistent_session(request, dialect),
         )?;
         transport.record_transport_success();
         Ok(parsed)
@@ -3539,6 +3671,8 @@ impl OpenAiProvider {
             .unwrap_or_else(|| generic_responses_capability(dialect));
         let mut body = self.responses_body(request, dialect, hosted_search)?;
         body["stream"] = serde_json::json!(true);
+        let (request_timeout, stream_idle_timeout) =
+            responses_timeouts(&self.config, &request.model, &body);
         let body_bytes = self.wire_body(&body, request)?;
         info!(
             "Responses streaming request to {url}, model={}, dialect={dialect:?}",
@@ -3553,7 +3687,7 @@ impl OpenAiProvider {
                     .body(body_bytes),
                 Some(request),
             )?,
-            super::request_timeout::for_model(&self.config, &request.model, DEFAULT_TIMEOUT_SECS),
+            request_timeout,
             "Responses streaming request",
         )
         .await
@@ -3574,12 +3708,9 @@ impl OpenAiProvider {
             }
         };
         let (tx, rx) = mpsc::channel(64);
-        let stream_idle_timeout = self
-            .config
-            .streaming
-            .stream_idle_timeout_for_model(&request.model);
         let projection = ResponsesAssembler {
             copilot: self.copilot_model.is_some(),
+            persistent_session: persistent_session(request, dialect).map(str::to_owned),
             request_disabled_reasoning: body
                 .pointer("/reasoning/effort")
                 .is_some_and(|effort| effort == "none"),
@@ -4336,7 +4467,7 @@ mod tests {
         let completion = parse_responses_output(serde_json::json!({"status":"completed","output":[
             {"type":"reasoning","id":"opaque-reasoning","encrypted_content":"native-state","summary":[{"type":"summary_text","text":"Visible summary"}]},
             {"type":"message","id":"opaque-answer","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Answer"}]}
-        ]}),dialect,capability,true,false,None).unwrap();
+        ]}),dialect,capability,true,false,None,None).unwrap();
         assert_eq!(completion.thinking.as_deref(), Some("Visible summary"));
         let Some(super::super::provider_turn::ProviderReplayPayload::CopilotResponseItems(payload)) =
             completion.provider_replay
@@ -5111,6 +5242,7 @@ mod tests {
             "gpt-6.1-terra",
             "gpt-6.2-astra",
             "gpt-6.2-sol",
+            "gpt-6.3-astra",
         ] {
             let mut request = endpoint_reasoning_request(model);
             request.reasoning_effort = None;
@@ -5148,7 +5280,11 @@ mod tests {
                 body["reasoning"]["effort"],
                 if matches!(
                     model,
-                    "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.2-astra" | "gpt-6.2-sol"
+                    "gpt-6-astra"
+                        | "gpt-6.1-sol"
+                        | "gpt-6.2-astra"
+                        | "gpt-6.2-sol"
+                        | "gpt-6.3-astra"
                 ) {
                     "low"
                 } else {
@@ -5159,14 +5295,22 @@ mod tests {
                 body.get("temperature").is_some(),
                 !matches!(
                     model,
-                    "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.2-astra" | "gpt-6.2-sol"
+                    "gpt-6-astra"
+                        | "gpt-6.1-sol"
+                        | "gpt-6.2-astra"
+                        | "gpt-6.2-sol"
+                        | "gpt-6.3-astra"
                 )
             );
             assert_eq!(
                 provider.route_snapshot(&request).replay_policy,
                 if matches!(
                     model,
-                    "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.2-astra" | "gpt-6.2-sol"
+                    "gpt-6-astra"
+                        | "gpt-6.1-sol"
+                        | "gpt-6.2-astra"
+                        | "gpt-6.2-sol"
+                        | "gpt-6.3-astra"
                 ) {
                     ReasoningReplayPolicy::OpaqueSignature
                 } else {
@@ -5240,9 +5384,82 @@ mod tests {
     }
 
     #[test]
-    fn gpt62_native_routes_do_not_infer_gateway_pro_ids() {
+    fn astra_persistent_requires_native_responses_and_keeps_tools_and_privacy() {
+        use crate::llm::native_search::{
+            NativeSearchDialect::OpenAiResponses, SearchExecutionMode,
+        };
+        use crate::model_catalog::ServiceTier;
+        let endpoint = "https://api.openai.com/v1";
+        let provider =
+            OpenAiProvider::new(endpoint_config(ProviderType::OpenAi, endpoint)).unwrap();
+        let mut request = endpoint_reasoning_request("gpt-6.3-astra");
+        request.reasoning_effort =
+            ReasoningEffort::from_provider_wire(ProviderType::OpenAi, Some(endpoint), "persistent");
+        request.service_tier = Some(ServiceTier::Ultrafast);
+        let plain = provider
+            .responses_body(&request, OpenAiResponses, None)
+            .unwrap();
+        assert_eq!(
+            plain["reasoning"],
+            serde_json::json!({"experimental":{"persistent":{"deadline":"24h"}}})
+        );
+        assert_eq!(plain["tools"], serde_json::json!([{"type":"clock"}]));
+        assert_eq!(plain["store"], false);
+        assert!(plain.get("service_tier").is_none());
+        assert!(plain.get("temperature").is_none());
+        assert_eq!(plain["max_output_tokens"], 100);
+        request.tools = Some(vec![ToolDefinition {
+            name: "check".into(),
+            description: "Check work".into(),
+            parameters: serde_json::json!({"type":"object","properties":{}}),
+        }]);
+        request.service_tier = Some(ServiceTier::Fast);
+        let capability = crate::provider_catalog::find_endpoint_model_preset(
+            "open_ai",
+            Some(endpoint),
+            &request.model,
+        )
+        .unwrap()
+        .native_web_search
+        .unwrap();
+        let mixed = provider
+            .responses_body(
+                &request,
+                OpenAiResponses,
+                Some((SearchExecutionMode::ProviderNative, capability)),
+            )
+            .unwrap();
+        assert_eq!(mixed["reasoning"], plain["reasoning"]);
+        assert_eq!(mixed["include"][0], "reasoning.encrypted_content");
+        assert_eq!(mixed["service_tier"], "fast");
+        assert_eq!(mixed["tools"][0]["type"], "web_search");
+        assert_eq!(mixed["tools"][1]["strict"], false);
+        assert_eq!(mixed["tools"][2]["type"], "clock");
+        let other = OpenAiProvider::new(endpoint_config(
+            ProviderType::OpenAi,
+            "https://private.example/v1",
+        ))
+        .unwrap();
+        assert!(other
+            .responses_body(&request, OpenAiResponses, None)
+            .is_err());
+        request.reasoning_enabled = Some(false);
+        assert!(provider
+            .responses_body(&request, OpenAiResponses, None)
+            .is_err());
+        request.reasoning_enabled = None;
+        request.model = "gpt-6.2-astra".into();
+        assert!(provider
+            .responses_body(&request, OpenAiResponses, None)
+            .is_err());
+    }
+
+    #[test]
+    fn gpt62_and_gpt63_native_routes_do_not_infer_gateway_pro_ids() {
         let config = endpoint_config(ProviderType::OpenAi, "https://api.openai.com/v1");
         for model in [
+            "gpt-6.3-astra-pro",
+            "openai/gpt-6.3-astra",
             "gpt-6.2-astra-pro",
             "gpt-6.2-sol-pro",
             "openai/gpt-6.2-astra",
@@ -5250,7 +5467,7 @@ mod tests {
         ] {
             assert!(!is_direct_openai_responses_model(&config, model));
         }
-        for model in ["gpt-6.2-astra", "gpt-6.2-sol"] {
+        for model in ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"] {
             for effort in [ReasoningEffort::None, ReasoningEffort::Minimal] {
                 let mut request = endpoint_reasoning_request(model);
                 request.reasoning_enabled = Some(true);
@@ -7555,6 +7772,182 @@ data: [DONE]
                 {"type":"reasoning.summary","id":"s","summary":"AB"},
                 {"type":"reasoning.encrypted","data":"opaque1"}, {"type":"reasoning.encrypted","data":"opaque2"}
             ])
+        );
+    }
+
+    #[test]
+    fn persistent_responses_replay_clock_only_in_the_same_task() {
+        use crate::llm::native_search::NativeSearchDialect::OpenAiResponses;
+        use crate::llm::provider_turn::ProviderTurnEnvelope;
+        use serde_json::json;
+        let provider =
+            OpenAiProvider::new(endpoint_config(ProviderType::OpenAi, DEFAULT_BASE_URL)).unwrap();
+        let mut request = endpoint_reasoning_request("gpt-6.3-astra");
+        request.reasoning_effort = ReasoningEffort::from_provider_wire(
+            ProviderType::OpenAi,
+            Some(DEFAULT_BASE_URL),
+            "persistent",
+        );
+        request.provider_type = Some(ProviderType::OpenAi);
+        request.routing_session_id = Some("chat-a".into());
+        request.bind_persistent_turn(Some("turn-1"));
+        request.messages = vec![Message::text(Role::User, "Check the result")];
+        let capability = generic_responses_capability(OpenAiResponses);
+        let time = "2026-12-12T00:00:00Z";
+        let output = vec![
+            json!({"type":"reasoning_deadline","id":"d","reason":"activated","deadline":time}),
+            json!({"type":"reasoning","id":"r","encrypted_content":"opaque","summary":[]}),
+            json!({"type":"clock_call","id":"c","call_id":"tc"}),
+            json!({"type":"clock_call_output","id":"o","call_id":"tc","output":time}),
+            json!({"type":"current_time_reminder","id":"t","current_time":time}),
+            json!({"type":"function_call","id":"f","call_id":"fc","name":"check","arguments":"{}"}),
+        ];
+        let response = parse_responses_output(
+            json!({"status":"completed","output":output}),
+            OpenAiResponses,
+            capability,
+            false,
+            false,
+            None,
+            request.routing_session_id.as_deref(),
+        )
+        .unwrap();
+        let mut stream = ResponsesAssembler {
+            persistent_session: request.routing_session_id.clone(),
+            ..Default::default()
+        };
+        for (index, item) in output[..5].iter().enumerate() {
+            let event =
+                json!({"type":"response.output_item.done","output_index":index,"item":item});
+            assert!(project_responses_stream_event(
+                event,
+                &mut stream,
+                OpenAiResponses,
+                capability
+            )
+            .unwrap()
+            .is_empty());
+        }
+        let terminal = json!({"type":"response.completed","response":{"status":"completed","output":[output[5]]}});
+        let replay =
+            project_responses_stream_event(terminal, &mut stream, OpenAiResponses, capability)
+                .unwrap()
+                .into_iter()
+                .find_map(|event| match event {
+                    ProviderStreamEvent::ReplayState { replay } => Some(*replay),
+                    _ => None,
+                });
+        assert_eq!(replay, response.provider_replay);
+        let calls = response.tool_calls.unwrap();
+        assert_eq!(calls.len(), 1);
+        let envelope = ProviderTurnEnvelope::capture_with_replay_payload(
+            "turn",
+            "sample",
+            provider.route_snapshot(&request),
+            "",
+            None,
+            None,
+            calls.clone(),
+            true,
+            replay,
+        );
+        assert!(envelope.authorizes_tool_dispatch());
+        let mut assistant = Message::text(Role::Assistant, "");
+        assistant.tool_calls = Some(calls.clone());
+        assistant.set_provider_turn(envelope);
+        request.messages.push(assistant);
+        request
+            .messages
+            .push(Message::text_with_name(Role::Tool, "done", "fc"));
+        let input = |request: &CompletionRequest| {
+            provider
+                .responses_body(request, OpenAiResponses, None)
+                .unwrap()["input"]
+                .take()
+        };
+        assert_eq!(
+            &input(&request).as_array().unwrap()[1..7],
+            output.as_slice()
+        );
+        let no_clock = |request: &CompletionRequest| {
+            let items = input(request);
+            assert!(!items
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(ResponsesReplayPayload::clock_item));
+            assert_eq!(items[1]["encrypted_content"], "opaque");
+        };
+        let mut changed = request.clone();
+        changed.reasoning_effort = Some(ReasoningEffort::High);
+        no_clock(&changed);
+        changed = request.clone();
+        changed.routing_session_id = Some("task-b".into());
+        no_clock(&changed);
+        changed = request.clone();
+        changed
+            .messages
+            .push(Message::text(Role::User, "A mid-turn correction"));
+        assert_eq!(
+            &input(&changed).as_array().unwrap()[1..7],
+            output.as_slice()
+        );
+        changed.routing_session_id = Some("chat-a".into());
+        changed.bind_persistent_turn(Some("turn-2"));
+        no_clock(&changed);
+        changed = request.clone();
+        let mut modified = changed.messages[1].provider_turn().unwrap().clone();
+        let crate::llm::provider_turn::ProviderReplayPayload::OpenAiResponseItems(payload) =
+            &mut modified.replay_payload
+        else {
+            panic!("missing clock payload")
+        };
+        payload.items[0]["deadline"] = json!("2026-12-13T00:00:00Z");
+        changed.messages[1].set_provider_turn(modified);
+        no_clock(&changed);
+        request.messages[1].clear_provider_turn();
+        request.messages[1].tool_calls = Some(calls);
+        no_clock(&request);
+        assert!(!ResponsesReplayPayload::valid_clock_item(
+            &json!({"type":"reasoning_deadline","id":"d","reason":"activated","deadline":"24h"})
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn persistent_responses_allow_quiet_inference_and_preserve_explicit_timeouts() {
+        let mut config = endpoint_config(ProviderType::OpenAi, DEFAULT_BASE_URL);
+        let model = "gpt-6.3-astra";
+        let body = serde_json::json!({
+            "reasoning": {"experimental": {"persistent": {"deadline": "24h"}}}
+        });
+        let ordinary = serde_json::json!({"reasoning": {"effort": "max"}});
+        assert_eq!(
+            responses_timeouts(&config, model, &ordinary),
+            (
+                super::super::request_timeout::for_model(&config, model, DEFAULT_TIMEOUT_SECS),
+                super::super::DEFAULT_STREAM_IDLE_TIMEOUT,
+            )
+        );
+        let (request, idle) = responses_timeouts(&config, model, &body);
+        let mut stream = Box::pin(futures::stream::once(async {
+            tokio::time::sleep(Duration::from_secs(86_400)).await;
+            Ok::<_, ()>("completed")
+        }));
+        let event = tokio::time::timeout(
+            request.unwrap(),
+            super::super::next_stream_item_with_idle_timeout(&mut stream, idle, "Responses"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(event, Some(Ok("completed")));
+        config.timeout_secs = Some(0);
+        assert_eq!(responses_timeouts(&config, model, &body), (None, idle));
+        config.timeout_secs = Some(60);
+        config.streaming.stream_idle_timeout_ms = Some(2_000);
+        assert_eq!(
+            responses_timeouts(&config, model, &body),
+            (Some(Duration::from_secs(60)), Duration::from_secs(2))
         );
     }
 

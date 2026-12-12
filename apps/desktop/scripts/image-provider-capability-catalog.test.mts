@@ -123,7 +123,7 @@ test('OpenRouter image sunsets preserve exact selections and never point free at
   for (const [id, lifecycle, deadline] of [
     ['openai/gpt-image-1-mini', 'removed', '2026-12-01'],
     ['openai/gpt-5-image-mini', 'removed', '2026-12-01'],
-    ['openai/gpt-5-image', 'deprecated', '2026-12-11'],
+    ['openai/gpt-5-image', 'removed', '2026-12-11'],
     ['openai/gpt-image-2', 'deprecated', '2027-02-10'],
   ]) {
     const model = router.models.find(row => row.id === id)!;

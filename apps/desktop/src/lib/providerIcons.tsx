@@ -30,7 +30,7 @@ const brandNames = {
   ai21: 'AI21 Labs', alibabacloud: 'Alibaba Cloud', anthropic: 'Anthropic', antgroup: 'InclusionAI / Ant Group',
   arcee: 'Arcee AI', azureai: 'Azure AI', baichuan: 'Baichuan', baidu: 'Baidu', baiducloud: 'Baidu Qianfan',
   baseten: 'Baseten', bedrock: 'Amazon Bedrock', bytedance: 'ByteDance', cohere: 'Cohere', deepseek: 'DeepSeek',
-  doubao: 'Doubao', elevenlabs: 'ElevenLabs', flux: 'Black Forest Labs', friendli: 'FriendliAI',
+  deepgram: 'Deepgram', doubao: 'Doubao', elevenlabs: 'ElevenLabs', flux: 'Black Forest Labs', friendli: 'FriendliAI',
   gemini: 'Google Gemini', google: 'Google', groq: 'Groq', inception: 'Inception', inference: 'Inference',
   jina: 'Jina AI', krea: 'Krea', liquid: 'Liquid AI', lmstudio: 'LM Studio', meta: 'Meta',
   microsoft: 'Microsoft AI', minimax: 'MiniMax', mistral: 'Mistral AI', moonshot: 'Moonshot / Kimi',
@@ -45,7 +45,7 @@ const brandNames = {
 type Brand = keyof typeof brandNames;
 
 const aliases: Record<string, Brand> = {
-  'azure-open-ai': 'azureai', 'azure-speech': 'azureai', 'baidu-qianfan': 'baiducloud',
+  'tencent-asr': 'tencentcloud', 'azure-open-ai': 'azureai', 'azure-speech': 'azureai', 'baidu-qianfan': 'baiducloud',
   'deep-seek': 'deepseek', 'lm-studio': 'lmstudio', 'alibaba-model-studio': 'alibabacloud', 'typesafe': 'typesafeai',
   'zhipu-intl': 'zai', 'yi': 'zeroone', 'google': 'gemini', 'vertex': 'vertexai', 'open-ai': 'openai',
 };

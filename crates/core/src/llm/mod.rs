@@ -182,6 +182,12 @@ impl std::fmt::Display for ReasoningEffort {
 }
 
 impl ReasoningEffort {
+    // Persistent is an opt-in time policy, never a fixed effort chosen by
+    // automatic power, fallback, or subagent policies.
+    pub(crate) fn is_persistent(&self) -> bool {
+        matches!(self, Self::Native(value) if value == "persistent")
+    }
+
     pub(crate) fn disables_thinking(&self) -> bool {
         matches!(self, Self::None)
             || matches!(self, Self::Manual { value, .. } if value == "none")
@@ -243,6 +249,12 @@ impl ReasoningEffort {
         base_url: Option<&str>,
         value: &str,
     ) -> Option<Self> {
+        if value == "persistent"
+            && provider == ProviderType::OpenAi
+            && provider_boundary::is_openai_public_endpoint(provider, base_url)
+        {
+            return Some(Self::Native(value.to_owned()));
+        }
         let known = Self::from_wire(value);
         if provider.accepts_native_efforts() || provider.is_vercel_gateway(base_url) {
             if value.is_empty() || value.len() > 512 || value.chars().any(char::is_control) {
@@ -298,7 +310,8 @@ pub struct CompletionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_type: Option<ProviderType>,
     /// Privacy-preserving provider routing key. It is transport metadata, not
-    /// user-visible prompt content, and is currently consumed by OpenRouter.
+    /// user-visible prompt content. OpenRouter uses a conversation key and
+    /// OpenAI Persistent uses a turn key locally to authenticate clock replay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_session_id: Option<String>,
     /// When true, hint to the provider that multiple tool_use blocks in one
@@ -308,6 +321,28 @@ pub struct CompletionRequest {
     /// `tool_choice.disable_parallel_tool_use: false`).
     #[serde(default = "default_parallel_tool_calls")]
     pub parallel_tool_calls: bool,
+}
+
+pub(crate) const PERSISTENT_TURN_PREFIX: &str = "persistent-turn:";
+
+impl CompletionRequest {
+    pub(crate) fn bind_persistent_turn(&mut self, turn_id: Option<&str>) {
+        if self.provider_type != Some(ProviderType::OpenAi)
+            || self.model != "gpt-6.3-astra"
+            || !self
+                .reasoning_effort
+                .as_ref()
+                .is_some_and(ReasoningEffort::is_persistent)
+        {
+            return;
+        }
+        if let Some(turn) = turn_id.filter(|id| !id.is_empty()) {
+            let session = self.routing_session_id.as_deref().unwrap_or_default();
+            let key = format!("{PERSISTENT_TURN_PREFIX}{session}:{turn}");
+            self.routing_session_id = prompt_cache::privacy_preserving_routing_session_id(&key)
+                .map(|id| format!("{PERSISTENT_TURN_PREFIX}{id}"));
+        }
+    }
 }
 
 fn default_parallel_tool_calls() -> bool {

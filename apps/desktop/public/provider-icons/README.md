@@ -11,8 +11,9 @@ Additional brand assets, used only to identify the corresponding model publisher
 - PrismML: https://prismml.com/ (official prism-logo.svg, symbol viewBox crop)
 - Unbiased: https://unbiased.ai/assets/logo-icon.svg
 - Nex-AGI: https://nex-agi.com/logo/nex.svg
+- Deepgram from [Simple Icons](https://github.com/simple-icons/simple-icons/blob/develop/icons/deepgram.svg) (CC0)
 
-Those three brands retain their respective owners' trademark rights.
+These brands retain their respective owners' trademark rights.
 
 External-agent SVGs in `agents/` are bundled from the official ACP registry.
 `agents/sources.json` records each source URL and SHA-256. They are rendered as

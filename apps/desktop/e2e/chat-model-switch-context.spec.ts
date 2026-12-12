@@ -839,6 +839,8 @@ test('model selector saves model and reasoning to the conversation without editi
 
   const modelSelect = page.getByTestId('agent-model-picker-trigger');
   await openProviderModels(page, 'cfg-tiny');
+  // Search before selecting so this works at any position in the virtual list.
+  await page.getByTestId('agent-model-picker-menu').getByRole('searchbox').fill('gpt-5.5');
   await page.getByTestId('agent-model-option-cfg-tiny-gpt-5.5').click();
   await expect(modelSelect).toHaveAttribute('title', /open_ai \/ gpt-5\.5$/);
 
@@ -1456,23 +1458,30 @@ test('reopening a chat restores Astra while its prior history request settles', 
   await page.goBack();
   await expect.poll(() => page.evaluate(() => typeof (window as any).__releaseModelHistory)).toBe('function');
   await model.click();
-  await page.getByTestId('agent-model-option-cfg-tiny-gpt-6.2-astra').click();
-  await expect(model).toHaveAttribute('title', /gpt-6.2-astra$/);
+  await page.getByTestId('agent-model-option-cfg-tiny-gpt-6.3-astra').click();
+  await expect(model).toHaveAttribute('title', /gpt-6.3-astra$/);
   await page.evaluate(async () => {
     (window as any).__releaseModelHistory();
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
-  await expect(model).toHaveAttribute('title', /gpt-6.2-astra$/);
+  await expect(model).toHaveAttribute('title', /gpt-6.3-astra$/);
   await page.evaluate(() => {
     window.history.pushState({}, '', '/chat/peer');
     window.dispatchEvent(new PopStateEvent('popstate'));
   });
   await expect(model).toContainText('tiny-context');
   await page.goBack();
-  await expect(model).toHaveAttribute('title', /gpt-6.2-astra$/);
+  await expect(model).toHaveAttribute('title', /gpt-6.3-astra$/);
+  await page.getByTestId('agent-reasoning-picker-trigger').click();
+  const persistent = page.getByTestId('agent-model-reasoning-persistent');
+  await expect(persistent).toContainText('24h');
+  await persistent.click();
+  await expect(page.getByTestId('agent-reasoning-picker-trigger')).toContainText('Persistent');
   await page.getByTestId('chat-input-textarea').fill('Continue with Astra.');
   await page.getByTestId('chat-send').click();
-  await expect.poll(() => page.evaluate(() => (window as any).__lastAgentChatArgs?.modelSelection?.model)).toBe('gpt-6.2-astra');
+  await expect.poll(() => page.evaluate(() => (window as any).__lastAgentChatArgs?.modelSelection)).toMatchObject({
+    model: 'gpt-6.3-astra', reasoningEnabled: true, reasoningEffort: 'persistent', thinkingBudget: null,
+  });
 });
 
 test('model and effort changes never update another conversation or the global default', async ({ page }) => {

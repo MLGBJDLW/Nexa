@@ -18,7 +18,7 @@ const localeLoaders: Record<Locale, () => Promise<TranslationKeys>> = {
 const STORAGE_KEY = 'nexa-locale';
 
 function isSupportedLocale(value: string): value is Locale {
-  return value in localeLoaders;
+  return Object.prototype.hasOwnProperty.call(localeLoaders, value);
 }
 
 function detectLocale(): Locale {
@@ -36,6 +36,12 @@ function detectLocale(): Locale {
   if (browserLang.startsWith('pt')) return 'pt';
   if (browserLang.startsWith('ru')) return 'ru';
   return 'en';
+}
+
+/** Warm just the current translation chunk while the native host starts.
+ * The provider below owns fallbacks, retries and any later locale change. */
+export function preloadLocale() {
+  void localeLoaders[detectLocale()]().catch(() => {});
 }
 
 interface I18nContextType {

@@ -13,6 +13,7 @@ const REASONING_EFFORT_LABEL_KEYS: Record<ReasoningEffortLevel, TranslationKey> 
   max: 'settings.reasoningMax',
   xhigh: 'settings.reasoningXHigh',
   ultra: 'settings.reasoningUltra',
+  persistent: 'settings.reasoningPersistent',
 };
 
 export function isReasoningEffort(effort: string): effort is ReasoningEffortLevel {

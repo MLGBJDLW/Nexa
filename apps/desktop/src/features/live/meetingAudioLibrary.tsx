@@ -28,12 +28,18 @@ async function playChunks(
   let next = context.currentTime;
   let previous = Promise.resolve();
   let clock = next;
-  const closed = new Promise<void>(resolve => {
-    context.onstatechange = () => { if (context.state === 'closed') resolve(); };
-  });
+  // Racing each chunk against one pending close promise would retain a
+  // callback per chunk until playback stops. Only track the queued sources.
+  const pending = new Set<() => void>();
   const progress = setInterval(() => {
     update(Math.min(sample, from + Math.floor(Math.max(0, context.currentTime - clock) * rate)));
   }, 200);
+  const release = () => {
+    clearInterval(progress);
+    context.onstatechange = null;
+    for (const finish of pending) finish();
+  };
+  context.onstatechange = () => { if (context.state === 'closed') release(); };
   try {
     while (sample < recording.samples && context.state !== 'closed') {
       const { offset, pcm } = await readMeetingChunk(recording, sample);
@@ -46,19 +52,27 @@ async function playChunks(
       const source = context.createBufferSource();
       source.buffer = buffer;
       source.connect(context.destination);
-      const ended = new Promise<void>(resolve => { source.onended = () => resolve(); });
+      const ended = new Promise<void>(resolve => {
+        const finish = () => {
+          source.onended = null;
+          source.disconnect();
+          pending.delete(finish);
+          resolve();
+        };
+        pending.add(finish);
+        source.onended = finish;
+      });
       const start = Math.max(next, context.currentTime);
       clock += start - next;
       source.start(start);
       next = start + buffer.duration;
       sample += output.length;
-      await Promise.race([previous, closed]);
+      await previous;
       previous = ended;
     }
-    await Promise.race([previous, closed]);
+    await previous;
   } finally {
-    clearInterval(progress);
-    context.onstatechange = null;
+    release();
   }
 }
 

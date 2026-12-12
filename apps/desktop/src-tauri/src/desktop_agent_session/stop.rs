@@ -176,19 +176,17 @@ async fn action_receipts_requiring_reconciliation(
     turn_id: &str,
 ) -> Vec<String> {
     let records = runtime
-        .list()
+        .turn_headers(turn_id)
         .into_iter()
         .filter(|record| {
-            record.turn_id.as_deref() == Some(turn_id)
-                && matches!(
-                    record.surface,
-                    nexa_core::activity::ActivitySurface::Desktop
-                        | nexa_core::activity::ActivitySurface::Browser
-                )
-                && matches!(
-                    record.owner_tool.as_str(),
-                    "computer_control" | "browser_session"
-                )
+            matches!(
+                record.surface,
+                nexa_core::activity::ActivitySurface::Desktop
+                    | nexa_core::activity::ActivitySurface::Browser
+            ) && matches!(
+                record.owner_tool.as_str(),
+                "computer_control" | "browser_session"
+            )
         })
         .collect::<Vec<_>>();
 

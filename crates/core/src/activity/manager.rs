@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, Notify};
 
 use super::event_log::{ActivityEntry, DEFAULT_MAX_EVENTS_PER_ACTIVITY};
-use super::persistence::{load_entries, persist_transition};
+use super::persistence::{load_entries, persist_transition, replay};
 use super::{ActivityEvent, ActivityEventKind, ActivityRecord, ActivitySpec, ActivityState};
 use crate::db::Database;
 use crate::error::CoreError;
@@ -137,6 +137,7 @@ impl ActivityRuntime {
         };
         runtime.mark_unfinished_as_orphaned()?;
         if let (Some(key), Some(cache)) = (runtime_key, runtime_cache.as_mut()) {
+            cache.retain(|_, weak| weak.strong_count() > 0);
             cache.insert(key, Arc::downgrade(&runtime.inner));
         }
         Ok(runtime)
@@ -284,7 +285,12 @@ impl ActivityRuntime {
             record.updated_at = event.timestamp;
             self.persist(&record, &event)?;
             entry.record = record.clone();
-            entry.push(event.clone(), self.inner.max_events_per_activity);
+            if state.is_terminal() && self.is_persistent() {
+                // Free both payloads and ring capacity only after SQLite commits.
+                entry.events = Default::default();
+            } else {
+                entry.push(event.clone(), self.inner.max_events_per_activity);
+            }
             (record, event)
         };
         let _ = self.inner.events.send(event.clone());
@@ -301,15 +307,46 @@ impl ActivityRuntime {
     }
 
     pub fn get(&self, activity_id: &str) -> Option<ActivityRecord> {
-        self.entries()
-            .get(activity_id)
-            .map(|entry| entry.record.clone())
+        let record = {
+            let entries = self.entries();
+            let entry = entries.get(activity_id)?;
+            if !entry.verify_replay {
+                return Some(entry.record.clone());
+            }
+            entry.record.clone()
+        };
+        // A malformed recovered journal must not expose even a valid header
+        // as a usable activity. Never hold the entries lock across this read.
+        let db = self.inner.database.as_ref()?;
+        let cursor = record.last_event_seq;
+        if let Err(error) = replay(db, activity_id, cursor, cursor, true) {
+            tracing::error!(%activity_id, %error, "Could not validate stored activity");
+            return None;
+        }
+        self.mark_verified(activity_id);
+        Some(record)
+    }
+
+    fn mark_verified(&self, activity_id: &str) {
+        if let Some(entry) = self.entries().get_mut(activity_id) {
+            entry.verify_replay = false;
+        }
     }
 
     pub fn list(&self) -> Vec<ActivityRecord> {
+        let ids = self.entries().keys().cloned().collect::<Vec<_>>();
+        let mut records = ids.iter().filter_map(|id| self.get(id)).collect::<Vec<_>>();
+        records.sort_by_key(|record| record.started_at);
+        records
+    }
+
+    /// Stop/reconciliation must also discover unreadable receipts. These
+    /// headers only select candidates. Inspect the evidence with observe().
+    pub fn turn_headers(&self, turn_id: &str) -> Vec<ActivityRecord> {
         let mut records = self
             .entries()
             .values()
+            .filter(|entry| entry.record.turn_id.as_deref() == Some(turn_id))
             .map(|entry| entry.record.clone())
             .collect::<Vec<_>>();
         records.sort_by_key(|record| record.started_at);
@@ -327,27 +364,7 @@ impl ActivityRuntime {
         wait_up_to: Duration,
     ) -> Result<ActivityObservation, CoreError> {
         let wait_up_to = wait_up_to.min(MAX_OBSERVE_QUANTUM);
-        let deadline = tokio::time::Instant::now() + wait_up_to;
-        loop {
-            let notified = self.inner.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            let observation = self.snapshot(activity_id, after_seq, false)?;
-            if !observation.events.is_empty()
-                || observation.record.state.is_terminal()
-                || wait_up_to.is_zero()
-            {
-                return Ok(observation);
-            }
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero()
-                || tokio::time::timeout(remaining, &mut notified)
-                    .await
-                    .is_err()
-            {
-                return self.snapshot(activity_id, after_seq, true);
-            }
-        }
+        self.wait(activity_id, after_seq, wait_up_to, false).await
     }
 
     /// Keep one cancellable tool call attached to a build through intermediate
@@ -358,49 +375,80 @@ impl ActivityRuntime {
         after_seq: u64,
         wait_up_to: Duration,
     ) -> Result<ActivityObservation, CoreError> {
-        let deadline = tokio::time::Instant::now() + wait_up_to.min(Duration::from_secs(60));
-        loop {
-            let notified = self.inner.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            let observation = self.snapshot(activity_id, after_seq, false)?;
-            if observation.record.state.is_terminal() {
-                return Ok(observation);
-            }
-            if tokio::time::timeout_at(deadline, &mut notified)
-                .await
-                .is_err()
-            {
-                return self.snapshot(activity_id, after_seq, true);
-            }
-        }
+        self.wait(
+            activity_id,
+            after_seq,
+            wait_up_to.min(Duration::from_secs(60)),
+            true,
+        )
+        .await
     }
 
-    fn snapshot(
+    async fn wait(
         &self,
         activity_id: &str,
         after_seq: u64,
-        timed_out: bool,
+        wait_up_to: Duration,
+        completion: bool,
     ) -> Result<ActivityObservation, CoreError> {
         self.ensure_readable(activity_id)?;
-        let entries = self.entries();
-        let entry = entries
-            .get(activity_id)
-            .ok_or_else(|| CoreError::NotFound(format!("Activity {activity_id}")))?;
+        let deadline = tokio::time::Instant::now() + wait_up_to;
+        let (db, record, verify) = loop {
+            let notified = self.inner.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            // The notifier is shared by all activities. Check only the header
+            // on a wake and copy the requested output once, at return time.
+            {
+                let entries = self.entries();
+                let entry = entries
+                    .get(activity_id)
+                    .ok_or_else(|| CoreError::NotFound(format!("Activity {activity_id}")))?;
+                let cursor = entry.record.last_event_seq;
+                let terminal = entry.record.state.is_terminal();
+                let ready =
+                    terminal || (!completion && (wait_up_to.is_zero() || cursor > after_seq));
+                if ready || tokio::time::Instant::now() >= deadline {
+                    if let Some(db) = &self.inner.database {
+                        if terminal && (entry.verify_replay || after_seq < cursor) {
+                            break (db.clone(), entry.record.clone(), entry.verify_replay);
+                        }
+                    }
+                    return Ok(ActivityObservation {
+                        record: entry.record.clone(),
+                        cursor,
+                        events: entry.events_after(after_seq),
+                        timed_out: !ready,
+                    });
+                }
+            }
+            let _ = tokio::time::timeout_at(deadline, &mut notified).await;
+        };
+        let cursor = record.last_event_seq;
+        let id = activity_id.to_owned();
+        // Never hold the shared activity lock or block an async worker on
+        // historical output. Terminal snapshots are immutable.
+        let events =
+            tokio::task::spawn_blocking(move || replay(&db, &id, cursor, after_seq, verify))
+                .await
+                .map_err(|e| CoreError::Internal(e.to_string()))??;
+        if verify {
+            self.mark_verified(activity_id);
+        }
         Ok(ActivityObservation {
-            record: entry.record.clone(),
-            cursor: entry.record.last_event_seq,
-            events: entry.events_after(after_seq),
-            timed_out,
+            record,
+            cursor,
+            events,
+            timed_out: false,
         })
     }
 
     fn mark_unfinished_as_orphaned(&self) -> Result<(), CoreError> {
         let activity_ids = self
-            .list()
-            .into_iter()
-            .filter(|record| !record.state.is_terminal())
-            .map(|record| record.activity_id)
+            .entries()
+            .values()
+            .filter(|entry| !entry.record.state.is_terminal())
+            .map(|entry| entry.record.activity_id.clone())
             .collect::<Vec<_>>();
         for activity_id in activity_ids {
             self.transition(
@@ -429,5 +477,13 @@ impl ActivityRuntime {
                 poisoned.into_inner()
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn resident_events(&self) -> usize {
+        self.entries()
+            .values()
+            .map(|entry| entry.events.capacity())
+            .sum()
     }
 }

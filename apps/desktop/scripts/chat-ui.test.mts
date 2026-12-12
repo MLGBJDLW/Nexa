@@ -1,11 +1,58 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createStreamArtifactSelector, indexMessageTools } from '../src/features/chat/messageToolIndex.ts';
+import type { ConversationMessage } from '../src/types/conversation';
 import { parseChatUi, MAX_UI_BYTES } from '../../../crates/core/assets/skills/visual-explanations/resources/chat-ui.ts';
 import { hasInlineChatPreview, transformMarkdownProse, markdownProse } from '../src/lib/markdownCodeProtection.ts';
 import { parseFollowupSuggestions, latestFollowupSuggestions, stripFollowupBlocks } from '../src/lib/followupSuggestions.ts';
 import { localFileReference, isInlineFileReference } from '../src/features/preview/localFileReference.ts';
 import { invalidateStorageUsage, readStorageUsage, storageUsageSnapshot } from '../src/lib/storageUsageCache.ts';
+
+test('long tool turns index evidence once and preserve each reply’s citation scope', () => {
+  const messages: ConversationMessage[] = [];
+  let reads = 0;
+  const add = (role: ConversationMessage['role'], artifacts: ConversationMessage['artifacts'] = null) =>
+    messages.push({
+      id: String(messages.length), role, artifacts,
+      toolCalls: role === 'assistant' ? [{ id: 'search' }] : [],
+    } as ConversationMessage) - 1;
+  add('user');
+  const first = add('assistant');
+  add('tool', { chunkId: 'same', documentTitle: 'Opening' });
+  add('user', { kind: 'steering' });
+  for (let n = 0; n < 100; n++) {
+    add('assistant');
+    add('tool', { chunkId: 'paper-' + n, get documentTitle() { reads++; return String(n); } });
+  }
+  add('assistant');
+  add('tool', { chunkId: 'same', documentTitle: 'Verified', evidenceRef: { locator: {}, documentHash: 'hash' } });
+  add('assistant');
+  add('tool', { chunkId: 'same', documentTitle: 'Unverified' });
+  const last = add('assistant');
+  add('user');
+  const next = add('assistant');
+  const { messageCitationLookups, allToolCitationLookup } = indexMessageTools(messages);
+  const lookup = (index: number, id: string) => messageCitationLookups.get(index)?.getCard(id)?.documentTitle;
+  assert.equal(lookup(first, 'same'), 'Opening');
+  assert.equal(lookup(first, 'paper-0'), undefined);
+  assert.equal(lookup(last, 'paper-99'), '99');
+  assert.equal(lookup(last, 'same'), 'Verified');
+  assert.equal(lookup(next, 'same'), undefined);
+  assert.equal(allToolCitationLookup.getCard('same')?.documentTitle, 'Verified');
+  assert.ok(reads <= 200, 'avoid re-reading the entire turn for every reply');
+});
+
+test('stream progress reuses evidence until artifacts or completion change', () => {
+  const select = createStreamArtifactSelector();
+  const result = { artifacts: { chunkId: 'article' }, status: 'running' as const };
+  const initial = select([result]);
+  assert.equal(select([{ ...result }, { status: 'starting' }]), initial);
+  const completed = select([{ ...result, status: 'done' }]);
+  assert.equal(completed[0].done, true);
+  assert.notEqual(select([{ ...result, status: 'done', artifacts: { ...result.artifacts } }]), completed);
+  assert.deepEqual(select([]), []);
+});
 
 test('storage measurements survive tab remounts and coalesce refresh after a mutation', async () => {
   const first = { totalBytes: 10 } as any;

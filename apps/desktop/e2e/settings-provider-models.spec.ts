@@ -1709,7 +1709,7 @@ test("legacy provider output caps are retired without manual cleanup", async ({ 
   }));
 });
 
-test("native OpenAI exposes both GPT-6.2 models first and saves the selected model in a narrow settings column", async ({ page }) => {
+test("native OpenAI keeps Sol as default and saves Astra 6.3 in a narrow settings column", async ({ page }) => {
   await page.goto("/settings");
   await page.getByRole("tab", { name: "AI Providers" }).click();
   await page.getByRole("button", { name: "Add Provider" }).click();
@@ -1727,22 +1727,22 @@ test("native OpenAI exposes both GPT-6.2 models first and saves the selected mod
   expect(await picker.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 
   await picker.click();
-  const options = page.getByRole("option");
+  const options = page.locator('[cmdk-item][role="option"]');
   await expect(options.nth(0)).toHaveAttribute("data-value", "gpt-6.2-sol");
-  await expect(options.nth(1)).toHaveAttribute("data-value", "gpt-6.2-astra");
+  await expect(options.nth(1)).toHaveAttribute("data-value", "gpt-6.3-astra");
   const search = page.getByPlaceholder("Search models by name, provider, or ID");
-  await search.fill("gpt-6.2-astra");
-  const option = page.locator('[role="option"][data-value="gpt-6.2-astra"]');
+  await search.fill("gpt-6.3-astra");
+  const option = page.locator('[role="option"][data-value="gpt-6.3-astra"]');
   await expect(option).toBeVisible();
-  await expect(option).toContainText("gpt-6.2-astra");
-  await expect(option).toContainText("text+image→text");
-  await search.fill("GPT62astra");
+  await expect(option).toContainText("gpt-6.3-astra");
+  await expect(option).toContainText("text+image+audio→text");
+  await search.fill("GPT63astra");
   await option.click();
   const form = picker.locator("xpath=ancestor::form");
   await form.locator('input[placeholder="sk-..."]').fill("native-openai-fixture");
   await form.getByRole("button", { name: "Save", exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __savedAgentConfig?: unknown }).__savedAgentConfig)).toMatchObject({
-    provider: "open_ai", baseUrl: "https://api.openai.com/v1", model: "gpt-6.2-astra",
+    provider: "open_ai", baseUrl: "https://api.openai.com/v1", model: "gpt-6.3-astra",
   });
 });
 

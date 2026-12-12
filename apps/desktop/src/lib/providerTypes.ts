@@ -9,7 +9,8 @@ export type ReasoningEffortLevel =
   | 'high'
   | 'max'
   | 'xhigh'
-  | 'ultra';
+  | 'ultra'
+  | 'persistent';
 
 export interface ThinkingBudgetCapability {
   enabled: boolean;

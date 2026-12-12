@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, Headphones, Mic, Pencil, Search, Undo2, Users } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { CopyTextButton } from '../../components/ui/CopyTextButton';
@@ -111,7 +111,7 @@ function EditSpeech({ entry, entries, editor, people, close }: {
   </div>;
 }
 
-export function MeetingTranscript({entries, editor}: { entries: LiveEntry[]; editor: MeetingEditor }) {
+export const MeetingTranscript = memo(function MeetingTranscript({entries, editor}: { entries: LiveEntry[]; editor: MeetingEditor }) {
   const {t} = useTranslation();
   const [query, setQuery] = useState('');
   const [markedOnly, setMarkedOnly] = useState(false);
@@ -188,4 +188,4 @@ export function MeetingTranscript({entries, editor}: { entries: LiveEntry[]; edi
       </div>
     </div>
   </section>;
-}
+});

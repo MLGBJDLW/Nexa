@@ -249,31 +249,28 @@ mod tests {
 
     #[test]
     fn image_refresh_preserves_sunset_metadata_without_rewriting_the_request_route() {
-        for (id, date) in [
-            ("openai/gpt-5-image", "2026-12-11"),
-            ("openai/gpt-image-2", "2027-02-10"),
-        ] {
-            let models = parse_models(&json!({"data":[{
-                "id": id,
-                "architecture": {"output_modalities": ["image"]},
-                "supported_parameters": {"aspect_ratio": {"values": ["1:1"]}}
-            }]}));
-            assert_eq!(models.len(), 1);
-            let model = &models[0];
-            assert_eq!(model.id, id);
-            assert_eq!(model.metadata["status"], "deprecated");
-            assert_eq!(model.metadata["deprecationDate"], date);
-            assert!(!model.metadata.contains_key("replacementModelId"));
-            assert!(!model.recommended);
-            let selected = generation_body(model, "fixture", Some("1:1"), None, "png").unwrap();
-            assert_eq!(selected["model"], id);
-        }
+        let id = "openai/gpt-image-2";
+        let models = parse_models(&json!({"data":[{
+            "id": id,
+            "architecture": {"output_modalities": ["image"]},
+            "supported_parameters": {"aspect_ratio": {"values": ["1:1"]}}
+        }]}));
+        assert_eq!(models.len(), 1);
+        let model = &models[0];
+        assert_eq!(model.id, id);
+        assert_eq!(model.metadata["status"], "deprecated");
+        assert_eq!(model.metadata["deprecationDate"], "2027-02-10");
+        assert!(!model.metadata.contains_key("replacementModelId"));
+        assert!(!model.recommended);
+        let selected = generation_body(model, "fixture", Some("1:1"), None, "png").unwrap();
+        assert_eq!(selected["model"], id);
     }
 
     #[test]
     fn retired_image_models_cannot_serialize_requests_from_stale_or_fallback_catalogs() {
         for id in [
             "openai/gpt-image-1-mini",
+            "openai/gpt-5-image",
             "openai/gpt-5-image-mini",
             "microsoft/mai-image-2.5",
             "microsoft/mai-image-2.5-pro",

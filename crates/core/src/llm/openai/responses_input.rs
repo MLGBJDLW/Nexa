@@ -2,6 +2,7 @@
 
 use super::{provider_hosted_tool_identity, role_str};
 use crate::error::CoreError;
+use crate::llm::provider_turn::{ProviderReplayPayload, ResponsesReplayPayload};
 use crate::llm::{ContentPart, Message, Role};
 
 fn replayable_responses_reasoning(message: &Message) -> Vec<serde_json::Value> {
@@ -136,11 +137,31 @@ fn validate_responses_input_items(
     )))
 }
 
+#[cfg(test)]
 pub(super) fn responses_input_items(
     messages: &[Message],
 ) -> Result<Vec<serde_json::Value>, CoreError> {
+    responses_input_for_session(messages, None)
+}
+
+pub(super) fn responses_input_for_session(
+    messages: &[Message],
+    persistent_session: Option<&str>,
+) -> Result<Vec<serde_json::Value>, CoreError> {
     let mut items = Vec::new();
     let mut assistant_output_groups = Vec::new();
+    // Legacy callers without a turn key can only replay after the last user
+    // message. An authenticated turn key also spans in-flight steering.
+    let clock_start = persistent_session.and_then(|session| {
+        if session.starts_with(crate::llm::PERSISTENT_TURN_PREFIX) {
+            Some(0)
+        } else {
+            messages
+                .iter()
+                .rposition(|m| m.role == Role::User)
+                .map(|i| i + 1)
+        }
+    });
     let leading_system_count = messages
         .iter()
         .take_while(|message| message.role == Role::System)
@@ -160,6 +181,29 @@ pub(super) fn responses_input_items(
         let mut replay_items = Vec::new();
         if message.role == Role::Assistant {
             replay_items = replayable_responses_reasoning(message);
+            // Clock state belongs only to the active persistent task. A
+            // plain text/tool signature cannot introduce a provider deadline.
+            if replay_items.iter().any(ResponsesReplayPayload::clock_item) {
+                let same_task = clock_start.is_some_and(|index| index <= message_index)
+                    && message.provider_turn().is_some_and(|turn| {
+                        let ProviderReplayPayload::OpenAiResponseItems(payload) =
+                            &turn.replay_payload
+                        else {
+                            return false;
+                        };
+                        turn.route.provider_family == "openai"
+                            && turn.route.api_style
+                                == crate::llm::reasoning_profile::ReasoningApiStyle::OpenAiResponses
+                            && turn.route.model_id == "gpt-6.3-astra"
+                            && payload.persistent_scope.is_some()
+                            && persistent_session
+                                .and_then(|s| ResponsesReplayPayload::clock_scope(&replay_items, s))
+                                == payload.persistent_scope
+                    });
+                if !same_task {
+                    replay_items.retain(|item| !ResponsesReplayPayload::clock_item(item));
+                }
+            }
             // Copilot captures the entire authoritative output, including
             // function-only turns. Do not inject an extra empty assistant item.
             replayed_message = message.provider_turn().is_some_and(|turn| {
