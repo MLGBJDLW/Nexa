@@ -306,7 +306,9 @@ test('retries failed stream subscriptions and admits the workspace with one list
 
 test('paints the static startup surface while native recovery is pending', async ({ page }) => {
   await page.goto('/missing-route?slow-native', { waitUntil: 'domcontentloaded' });
-  await expect(page.getByRole('status', { name: 'Starting Nexa' })).toBeVisible();
+  const status = page.getByRole('status', { name: 'Nexa', exact: true });
+  await expect(status).toBeVisible();
+  await expect(status).toHaveAttribute('aria-busy', 'true');
   await expect(page.getByText('404', { exact: true })).toHaveCount(0);
   await page.waitForFunction(() => 'finishRecovery' in window);
   await page.evaluate(() => (window as unknown as { finishRecovery: () => void }).finishRecovery());

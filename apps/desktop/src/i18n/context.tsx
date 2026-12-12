@@ -3,6 +3,8 @@ import { StartupSplash } from '../components/ui/StartupSplash';
 import type { Locale, TranslationKeys } from './types';
 import { updateTrayMenu } from '../lib/api';
 
+// Keep retry accessible when both lazy language chunks fail to load.
+const retryLabels = import.meta.glob<string>('./locales/*/common.json', { eager: true, import: 'retry' });
 const localeLoaders: Record<Locale, () => Promise<TranslationKeys>> = {
   'zh-CN': () => import('./locales/zh-CN').then((module) => module.zhCN),
   en: () => import('./locales/en').then(module => module.en),
@@ -116,7 +118,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   );
 
   if (!translations) return <StartupSplash>
-    {failed ? <button onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Retry loading language</button> : null}
+    {failed ? <button onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>{retryLabels[`./locales/${locale}/common.json`]}</button> : null}
   </StartupSplash>;
   return (
     <I18nContext.Provider value={contextValue}>

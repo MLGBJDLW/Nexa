@@ -36,7 +36,7 @@
   letter-spacing: 0.04em;
   text-align: center;
 }
-.startup-splash__tagline:empty { display: none; }
+.startup-splash__tagline:empty { min-height: 18px; }
 
 /* Faces are painted once. Only opacity and transforms change during the
    handoff, so no mask image, SVG path or layout changes between frames. */

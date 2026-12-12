@@ -17,14 +17,14 @@ export function LoadingMark({ className = '' }: { className?: string }) {
   </span>;
 }
 
-export function StartupSplash({ label = 'Starting Nexa', children }: { label?: string; children?: ReactNode }) {
+export function StartupSplash({ label = 'Nexa', children }: { label?: string; children?: ReactNode }) {
   return <div className="startup-splash" data-testid="startup-splash" role="status" aria-label={label}>
     <div className="startup-splash__content">
       <div className="startup-splash__mark" aria-hidden="true">
         <LoadingMark className="startup-splash__logo" />
       </div>
       <span className="startup-splash__wordmark">Nexa</span>
-      {children ?? <span className="startup-splash__tagline">{document.documentElement.dataset.startupTagline || 'Starting…'}</span>}
+      {children ?? <span className="startup-splash__tagline">{document.documentElement.dataset.startupTagline}</span>}
     </div>
   </div>;
 }

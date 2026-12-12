@@ -1493,6 +1493,10 @@ test('reopening a chat restores Astra while its prior history request settles', 
   await expect(mode).toHaveAttribute('aria-pressed', 'true');
   await expect(slider).toHaveCount(0);
   await expect(fixed.locator('[aria-pressed="true"]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(mode).toHaveCount(0);
+  await page.getByTestId('agent-reasoning-picker-trigger').click();
+  await expect(mode).toHaveAttribute('aria-pressed', 'true');
   await mode.click();
   await expect(slider).toHaveAttribute('aria-valuetext', 'High');
   await page.getByRole('button', { name: 'List', exact: true }).click();

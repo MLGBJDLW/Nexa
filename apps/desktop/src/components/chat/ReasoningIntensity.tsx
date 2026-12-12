@@ -65,6 +65,7 @@ interface ReasoningIntensityProps {
   selectedKey: string;
   onSelect: (key: string) => void | boolean | Promise<void | boolean>;
   serviceTier?: ServiceTier | null;
+  previousLevel?: string;
   children: ReactNode;
 }
 
@@ -78,7 +79,7 @@ export function ReasoningIntensity(props: ReasoningIntensityProps) {
     {...props} options={levels} persistent={props.options.find(option => option.key === PERSISTENT)} />;
 }
 
-function ReasoningScale({ options, persistent, selectedKey, onSelect, serviceTier, children }:
+function ReasoningScale({ options, persistent, selectedKey, previousLevel, onSelect, serviceTier, children }:
   ReasoningIntensityProps & { persistent?: IntensityOption }) {
   const { t } = useTranslation();
   const { reasoningControl } = useDisplayPreferences();
@@ -91,7 +92,8 @@ function ReasoningScale({ options, persistent, selectedKey, onSelect, serviceTie
   const keyboard = useRef(false);
   const activeKey = draft ?? selectedKey;
   const continuous = Boolean(persistent && activeKey === PERSISTENT);
-  const lastFixed = useRef(options.find(option => option.key === 'native-default')?.key
+  const lastFixed = useRef(options.find(option => option.key === previousLevel)?.key
+    ?? options.find(option => option.key === 'native-default')?.key
     ?? options.find(option => option.key === 'effort:medium')?.key ?? options[0].key);
   const current = Math.max(0, options.findIndex(option => option.key === (continuous ? lastFixed.current : activeKey)));
   const active = continuous && persistent ? persistent : options[current];

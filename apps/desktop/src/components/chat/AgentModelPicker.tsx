@@ -638,6 +638,15 @@ export function AgentModelPicker({
     : providerControlsDefault && selected?.reasoningEffort == null ? 'native-default'
     : (intensityCapability?.nativeEffortLevels ?? intensityCapability?.effortLevels)?.length ? `effort:${selected?.reasoningEffort ?? defaultReasoningEffort(intensityCapability ?? null)}`
       : intensityCapability?.thinkingBudget?.enabled ? `budget:${selected?.thinkingBudget ?? defaultThinkingBudget(intensityCapability ?? null)}` : 'native-default';
+  // Remember one prior fixed level across menu closes, without accumulating
+  // conversation IDs or changing the model selection sent to the provider.
+  const effortScope = JSON.stringify([conversationId, selected?.id, selected?.model]);
+  const previousLevel = useRef<{ scope: string; key: string } | null>(null);
+  useEffect(() => {
+    if (pickerStep === 'reasoning' && intensityKey !== 'effort:persistent') {
+      previousLevel.current = { scope: effortScope, key: intensityKey };
+    }
+  }, [effortScope, intensityKey, pickerStep]);
   const isSearching = normalizedQuery.length > 0;
   const visibleCount = isSearching
     ? searchModelRows.length
@@ -1021,7 +1030,8 @@ export function AgentModelPicker({
                         <div aria-busy={Boolean(pendingSelection)} className="min-h-0 min-w-0 flex-1 overflow-y-auto py-2">
                           <ServiceTierButtons tiers={activeTiers} value={activeTier}
                             onChange={serviceTier => void applyReasoningSelection({ serviceTier }, true)} />
-                          <ReasoningIntensity options={intensityOptions} selectedKey={intensityKey} serviceTier={activeTier}
+                          <ReasoningIntensity key={effortScope} options={intensityOptions} selectedKey={intensityKey} serviceTier={activeTier}
+                            previousLevel={previousLevel.current?.scope === effortScope ? previousLevel.current.key : undefined}
                             onSelect={key => { const option = intensityOptions.find(option => option.key === key); return option ? applyReasoningSelection(option.selection, true) : false; }}>
                           {!activeModelRow.reasoning ? (
                             <p className="text-[11px] leading-4 text-text-tertiary">
