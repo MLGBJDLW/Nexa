@@ -2,6 +2,11 @@
 
 ## [0.22.16](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.15...nexa-monorepo-v0.22.16) (2026-12-12)
 
+### Highlights
+
+- Select GPT-6.3 Astra in chat and choose Persistent for a single task lasting up to 24 hours. This optional mode can increase token use and cost. It preserves tool approvals and cancellation. [Setup and availability](https://github.com/MLGBJDLW/Nexa/blob/master/docs/guides/PROVIDERS_AND_MODELS.md#gpt-63-astra-and-persistent-mode).
+- Nexa now loads completed task output from disk when needed, starts the interface alongside native recovery, and reuses source references in long chats. Existing conversations and task history stay available.
+- Long meeting playback releases finished audio sources. Transcript and summary views avoid unnecessary redraws. Live requests keep fixed reasoning levels so a chat deadline cannot repeat for every observation.
 
 ### Features
 
