@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.15](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.14...nexa-mobile-v0.6.15) (2026-12-12)
+
+
+### Features
+
+* **runtime:** harden long sessions, refine reasoning controls and reclaim local storage ([#671](https://github.com/MLGBJDLW/Nexa/issues/671)) ([b6d2eb8](https://github.com/MLGBJDLW/Nexa/commit/b6d2eb835feac2e26046f07e6a5bdd76411764a4))
+
 ## [0.6.14](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.13...nexa-mobile-v0.6.14) (2026-12-12)
 
 ### Highlights
