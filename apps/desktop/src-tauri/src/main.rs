@@ -933,6 +933,7 @@ fn main() {
             async commands::get_index_stats(state),
             async commands::get_database_storage_stats_cmd(state),
             async commands::get_storage_usage_cmd(state),
+            async commands::optimize_local_storage_cmd(state, live),
             commands::set_storage_report_access_cmd,
             async commands::get_conversation_storage_page_cmd(state, scope, cursor),
             async commands::archive_conversations_batch_cmd(state, ids),

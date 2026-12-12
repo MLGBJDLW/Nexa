@@ -7,6 +7,12 @@ test('storage management measures categories and archives or deletes an explicit
   await expect(page.getByText('Local models',{exact:true})).toBeVisible();
   await expect(page.getByText('Includes 256.0 KiB of reusable database space')).toBeVisible();
   await expect(page.getByTestId('storage-usage').locator('summary')).toHaveCount(3);
+  await page.getByRole('button', {name:'Optimize storage'}).click();
+  const review = page.getByRole('group', {name:'Optimize storage'});
+  await expect(review).toContainText('17.5 MiB');
+  await review.getByRole('button', {name:'Confirm'}).click();
+  await expect(page.getByRole('status').filter({hasText:'7'})).toContainText('64.0 KiB');
+  await expect(page.getByRole('status').filter({hasText:'7'})).toContainText('256.0 KiB');
   await page.getByRole('button',{name:'Manage conversations',exact:true}).click();
   await page.getByRole('button',{name:'Select All',exact:true}).click();
   await expect(page.getByText('101 selected',{exact:true})).toBeVisible();

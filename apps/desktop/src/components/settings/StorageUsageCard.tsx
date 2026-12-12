@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ChevronRight, Database, RefreshCw } from 'lucide-react';
-import { storageService, type StorageService } from '../../lib/api';
+import { ArchiveRestore, ChevronRight, Database, RefreshCw } from 'lucide-react';
+import { storageService, type StorageService, type StorageOptimization } from '../../lib/api';
 import { invalidateStorageUsage, readStorageUsage, storageUsageSnapshot } from '../../lib/storageUsageCache';
 import { useTranslation, type TranslationKey } from '../../i18n';
 import { Section, StatCard } from './SettingsSection';
@@ -35,6 +35,24 @@ export function StorageUsageCard({ service = storageService, mobile = false }: {
   const [loading, setLoading] = useState(false);
   const [manage, setManage] = useState(false);
   const [changingAccess, setChangingAccess] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [optimizing, setOptimizing] = useState(false);
+  const [report, setReport] = useState<StorageOptimization | null>(null);
+  const [optimizationError, setOptimizationError] = useState('');
+  async function optimize() {
+    if (loading || optimizing || !confirming) return;
+    setOptimizing(true);
+    setConfirming(false);
+    setReport(null);
+    setOptimizationError('');
+    try { setReport(await service.optimize()); }
+    catch (reason) { setOptimizationError(String(reason)); }
+    finally {
+      // Previously completed batches are durable even if a later one failed.
+      setOptimizing(false);
+      refresh();
+    }
+  }
   async function changeAccess(allowed: boolean) {
     if (!service.setReportAccess || changingAccess) return;
     setChangingAccess(true);
@@ -53,8 +71,8 @@ export function StorageUsageCard({ service = storageService, mobile = false }: {
     return () => { active = false; };
   }, [service, revision]);
   return <Section icon={<Database size={20} />} title={t('settings.storageDistribution')}>
-    <div aria-busy={loading} data-testid="storage-usage" className="min-w-0 space-y-3">
-      <div className="flex items-center justify-between gap-3"><p className="text-xs leading-5 text-text-secondary">{t('settings.storageUsageHint')}</p><button type="button" disabled={loading} onClick={refresh} aria-label={t('taskCenter.refresh')} className="rounded-lg p-2 text-text-secondary disabled:opacity-40"><RefreshCw size={15} className={loading ? 'animate-spin' : ''} /></button></div>
+    <div aria-busy={loading || optimizing} data-testid="storage-usage" className="min-w-0 space-y-3">
+      <div className="flex items-center justify-between gap-3"><p className="text-xs leading-5 text-text-secondary">{t('settings.storageUsageHint')}</p><button type="button" disabled={loading || optimizing} onClick={refresh} aria-label={t('taskCenter.refresh')} className="rounded-lg p-2 text-text-secondary disabled:opacity-40"><RefreshCw size={15} className={loading ? 'animate-spin' : ''} /></button></div>
       {loading && !stats && <p role="status" className="text-xs text-text-secondary">{t('common.loading')}</p>}
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
       {stats && <>
@@ -90,13 +108,35 @@ export function StorageUsageCard({ service = storageService, mobile = false }: {
               </li>)}</ul>
           </details>)}</div>
         {service.setReportAccess && <label className="flex items-center gap-2 text-xs text-text-secondary">
-          <input type="checkbox" checked={!!stats.agentAccess} disabled={changingAccess || loading}
+          <input type="checkbox" checked={!!stats.agentAccess} disabled={changingAccess || loading || optimizing}
             onChange={event => void changeAccess(event.target.checked)} />{t('settings.storageAgentAccess')}
         </label>}
         {stats.partial && <p role="status" className="text-xs text-warning">{t('settings.storagePartial')}</p>}
         <div className="grid grid-cols-2 gap-3"><StatCard label={t('settings.storageActiveChats')} value={stats.activeConversations}/><StatCard label={t('chat.archivedConversations')} value={stats.archivedConversations}/></div>
       </>}
-      <Button size="sm" variant="secondary" onClick={() => setManage(true)}>{t('settings.storageManageChats')}</Button>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="secondary" disabled={optimizing} onClick={() => setManage(true)}>{t('settings.storageManageChats')}</Button>
+        {stats?.database.mainFileBytes != null && <Button size="sm" variant="secondary"
+          disabled={loading || changingAccess || optimizing} icon={<ArchiveRestore size={14} aria-hidden="true" />}
+          onClick={() => setConfirming(value => !value)}>{t('settings.storageOptimize')}</Button>}
+      </div>
+      {confirming && stats && <div role="group" aria-label={t('settings.storageOptimize')} className="space-y-3 rounded-xl border border-border bg-surface-1 p-3">
+        <p className="text-xs leading-5 text-text-secondary">{t('settings.storageOptimizeHint', { size: size(stats.database.optimizationTempBytes) })}</p>
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button size="sm" variant="secondary" onClick={() => setConfirming(false)}>{t('common.cancel')}</Button>
+          <Button size="sm" disabled={loading || changingAccess} onClick={() => void optimize()}>{t('common.confirm')}</Button>
+        </div>
+      </div>}
+      {optimizing && <p role="status" className="flex items-center gap-2 text-xs text-text-secondary">
+        <RefreshCw className="animate-spin" size={14} aria-hidden="true" />{t('settings.storageOptimizing')}
+      </p>}
+      {report && !confirming && <div role="status" className="space-y-1 text-xs leading-5 text-text-secondary">
+        {report.status !== 'complete' && <p>{t(report.status === 'inUse' ? 'settings.storageOptimizeBusy'
+          : report.status === 'lowSpace' ? 'settings.storageOptimizeSpace' : 'settings.storageOptimizePending')}</p>}
+        {(report.status === 'complete' || report.packedEntries > 0 || report.reclaimedBytes > 0) &&
+          <p>{t('settings.storageOptimizeResult', { count: report.packedEntries, packed: size(report.packedBytes), freed: size(report.reclaimedBytes) })}</p>}
+      </div>}
+      {optimizationError && <p role="alert" className="text-xs text-danger">{optimizationError}</p>}
       {manage && <ConversationStorageManager mobile={mobile} service={service} onClose={() => setManage(false)} onChanged={refresh}/>}
     </div>
   </Section>;

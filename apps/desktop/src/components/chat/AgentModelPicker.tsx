@@ -424,14 +424,16 @@ export function AgentModelPicker({
     const availableWidth = Math.max(280, window.innerWidth - 16);
     const currentStep = panelStepRef.current;
     const targetWidth = currentStep === 'reasoning'
-      ? 300
+      ? 344
       : panelQueryRef.current || currentStep === 'models'
         ? 520
         : 340;
     const width = Math.min(targetWidth, availableWidth);
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    const below = currentStep === 'reasoning' && rect.top < 360 && window.innerHeight - rect.bottom > rect.top;
     setPanelStyle({
-      bottom: window.innerHeight - rect.top + 8,
+      ...(below ? { top: rect.bottom + 8 } : { bottom: window.innerHeight - rect.top + 8 }),
+      maxHeight: currentStep === 'reasoning' ? Math.max(0, (below ? window.innerHeight - rect.bottom : rect.top) - 18) : undefined,
       left,
       width,
     });
@@ -636,6 +638,15 @@ export function AgentModelPicker({
     : providerControlsDefault && selected?.reasoningEffort == null ? 'native-default'
     : (intensityCapability?.nativeEffortLevels ?? intensityCapability?.effortLevels)?.length ? `effort:${selected?.reasoningEffort ?? defaultReasoningEffort(intensityCapability ?? null)}`
       : intensityCapability?.thinkingBudget?.enabled ? `budget:${selected?.thinkingBudget ?? defaultThinkingBudget(intensityCapability ?? null)}` : 'native-default';
+  // Remember one prior fixed level across menu closes, without accumulating
+  // conversation IDs or changing the model selection sent to the provider.
+  const effortScope = JSON.stringify([conversationId, selected?.id, selected?.model]);
+  const previousLevel = useRef<{ scope: string; key: string } | null>(null);
+  useEffect(() => {
+    if (pickerStep === 'reasoning' && intensityKey !== 'effort:persistent') {
+      previousLevel.current = { scope: effortScope, key: intensityKey };
+    }
+  }, [effortScope, intensityKey, pickerStep]);
   const isSearching = normalizedQuery.length > 0;
   const visibleCount = isSearching
     ? searchModelRows.length
@@ -872,7 +883,7 @@ export function AgentModelPicker({
                   </button>
                 </div>
               )}
-              <div className={`${pickerStep === 'reasoning' ? 'max-h-[19rem]' : 'h-[19rem]'} min-w-0 overflow-hidden`}>
+              <div className={`${pickerStep === 'reasoning' ? 'max-h-[inherit]' : 'h-[19rem]'} min-w-0 overflow-hidden`}>
                 {!isSearching && pickerStep === 'providers' && (
                   <div className="h-full overflow-y-auto p-1.5">
                     {(['api', 'agents'] as const).map(kind => <div key={kind}>
@@ -995,7 +1006,7 @@ export function AgentModelPicker({
                 )}
 
                 {!isSearching && pickerStep === 'reasoning' && (
-                  <div className="flex h-full min-w-0 flex-col p-2">
+                  <div className="flex max-h-[inherit] min-w-0 flex-col p-2">
                     {activeModelRow ? (
                       <>
                         <div className="grid grid-cols-[1.75rem_minmax(0,1fr)] items-center gap-2 border-b border-border/50 pb-2">
@@ -1019,7 +1030,8 @@ export function AgentModelPicker({
                         <div aria-busy={Boolean(pendingSelection)} className="min-h-0 min-w-0 flex-1 overflow-y-auto py-2">
                           <ServiceTierButtons tiers={activeTiers} value={activeTier}
                             onChange={serviceTier => void applyReasoningSelection({ serviceTier }, true)} />
-                          <ReasoningIntensity options={intensityOptions} selectedKey={intensityKey} serviceTier={activeTier}
+                          <ReasoningIntensity key={effortScope} options={intensityOptions} selectedKey={intensityKey} serviceTier={activeTier}
+                            previousLevel={previousLevel.current?.scope === effortScope ? previousLevel.current.key : undefined}
                             onSelect={key => { const option = intensityOptions.find(option => option.key === key); return option ? applyReasoningSelection(option.selection, true) : false; }}>
                           {!activeModelRow.reasoning ? (
                             <p className="text-[11px] leading-4 text-text-tertiary">

@@ -1460,14 +1460,21 @@ export const getAgentTaskRunPlan = (runId: string) =>
 export const refineChatDraft = (connectionId: string, model: string, draft: string) =>
   invoke<string>('refine_chat_draft_cmd', {connectionId, modelSelection: {model}, draft});
 
-export interface DatabaseStorageStats { allocatedBytes: number; reusableBytes: number; mainFileBytes: number | null; walBytes: number | null }
+export interface DatabaseStorageStats { allocatedBytes: number; reusableBytes: number; optimizationTempBytes: number; mainFileBytes: number | null; walBytes: number | null }
 export const getDatabaseStorageStats = () => invoke<DatabaseStorageStats>('get_database_storage_stats_cmd');
 export interface StorageDetail { path: string; table: string | null; bytes: number; cleanup: string }
 export interface StorageUsage { agentAccess?: boolean; totalBytes: number; categories: { id: string; bytes: number; details?: StorageDetail[] }[]; partial: boolean; activeConversations: number; archivedConversations: number; database: DatabaseStorageStats }
 export interface ConversationStorageCursor { id: string; updatedAt: string }
 export interface ConversationStorageEntry extends ConversationStorageCursor { title: string; archivedAt: string | null }
 export interface ConversationStoragePage { entries: ConversationStorageEntry[]; next: ConversationStorageCursor | null }
+export interface StorageOptimization {
+  packedEntries: number;
+  packedBytes: number;
+  reclaimedBytes: number;
+  status: 'complete' | 'inUse' | 'lowSpace' | 'pendingCheckpoint';
+}
 export interface StorageService {
+  optimize: () => Promise<StorageOptimization>;
   setReportAccess?: (allowed: boolean) => Promise<void>;
   usage: () => Promise<StorageUsage>;
   page: (scope: string, cursor?: ConversationStorageCursor | null) => Promise<ConversationStoragePage>;
@@ -1475,6 +1482,7 @@ export interface StorageService {
   remove: (ids: string[]) => Promise<number>;
 }
 export const storageService: StorageService = {
+  optimize: () => invoke('optimize_local_storage_cmd'),
   setReportAccess: allowed => invoke('set_storage_report_access_cmd', { allowed }),
   usage: () => invoke('get_storage_usage_cmd'),
   page: (scope, cursor) => invoke('get_conversation_storage_page_cmd', { scope, cursor }),

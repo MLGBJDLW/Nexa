@@ -14,6 +14,7 @@ use crate::error::CoreError;
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
     path: Option<PathBuf>,
+    pub(crate) storage_maintenance: Arc<crate::storage_optimization::Maintenance>,
     pub(crate) shared_storage_report: Arc<Mutex<crate::storage_usage::SharedStorageReport>>,
     pub(crate) privacy_runs: Arc<crate::privacy::runtime::PrivacyRuns>,
 }
@@ -31,6 +32,7 @@ pub struct StoredDocumentChunk {
 pub struct DatabaseStorageStats {
     pub allocated_bytes: u64,
     pub reusable_bytes: u64,
+    pub optimization_temp_bytes: u64,
     pub main_file_bytes: Option<u64>,
     pub wal_bytes: Option<u64>,
 }
@@ -51,6 +53,13 @@ impl Database {
     /// Open a file-backed database with WAL mode, PRAGMAs, and auto-migration.
     pub fn new(path: impl AsRef<Path>) -> Result<Self, CoreError> {
         let mut conn = Connection::open(path.as_ref())?;
+        // The Android SQLite build keeps temporary databases in memory. New
+        // files can instead return free pages in small incremental batches.
+        // Changing an existing file would require a full rebuild.
+        #[cfg(target_os = "android")]
+        if conn.query_row("PRAGMA page_count", [], |row| row.get::<_, u64>(0))? == 0 {
+            conn.execute_batch("PRAGMA auto_vacuum=INCREMENTAL")?;
+        }
         Self::configure_connection(&conn)?;
         crate::migrations::run_migrations(&conn)?;
         // Only a writer opens this path. A crash leaves active Live checkpoints hidden.
@@ -80,9 +89,12 @@ impl Database {
         let database = Self {
             conn: Arc::new(Mutex::new(conn)),
             path: Some(path.as_ref().to_path_buf()),
+            storage_maintenance: Arc::default(),
             shared_storage_report: Arc::default(),
             privacy_runs: Arc::default(),
         };
+        #[cfg(windows)]
+        database.storage_maintenance.track(&database.conn)?;
         let pending: bool = database.conn().query_row(
             "SELECT EXISTS(SELECT 1 FROM embedding_search_backfill) OR
                     EXISTS(SELECT 1 FROM embedding_search_codes WHERE code IS NULL)",
@@ -129,6 +141,7 @@ impl Database {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             path: None,
+            storage_maintenance: Arc::default(),
             shared_storage_report: Arc::default(),
             privacy_runs: Arc::default(),
         })
@@ -158,9 +171,13 @@ impl Database {
         ] {
             apply_connection_pragma(&conn, pragma)?;
         }
+        let conn = Arc::new(Mutex::new(conn));
+        #[cfg(windows)]
+        self.storage_maintenance.track(&conn)?;
         Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
+            conn,
             path: Some(path.clone()),
+            storage_maintenance: self.storage_maintenance.clone(),
             shared_storage_report: self.shared_storage_report.clone(),
             privacy_runs: self.privacy_runs.clone(),
         })
@@ -209,8 +226,13 @@ impl Database {
                 .map(|meta| meta.len())
                 .unwrap_or(0)
         });
+        let allocated_bytes = page_count.saturating_mul(page_size);
         Ok(DatabaseStorageStats {
-            allocated_bytes: page_count.saturating_mul(page_size),
+            allocated_bytes,
+            optimization_temp_bytes: crate::storage_optimization::temporary_space(
+                conn,
+                allocated_bytes,
+            )?,
             reusable_bytes: free_pages.saturating_mul(page_size),
             main_file_bytes,
             wal_bytes,
@@ -755,7 +777,7 @@ impl Database {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT version, run_id, turn_id, event_seq, kind, phase, visibility, persistence,
-                    display_kind, importance, label, status, payload_json, created_at
+                    display_kind, importance, label, status, nexa_snapshot_json_v1(payload_json), created_at
              FROM agent_run_events
              WHERE run_id = ?1 AND event_seq > ?2 AND event_seq <= ?3
              ORDER BY event_seq ASC

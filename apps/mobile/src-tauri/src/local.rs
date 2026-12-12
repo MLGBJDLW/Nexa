@@ -157,6 +157,10 @@ struct PendingPhoneApproval {
 }
 
 impl LocalRuntime {
+    pub(crate) fn turns_idle(&self) -> bool {
+        self.active.try_lock().is_ok_and(|active| active.is_empty())
+    }
+
     pub fn workspace_dir(&self) -> PathBuf {
         PathBuf::from(&self.workspace.roots[0])
     }

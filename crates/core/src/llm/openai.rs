@@ -1870,11 +1870,7 @@ fn persistent_session(
     dialect: super::native_search::NativeSearchDialect,
 ) -> Option<&str> {
     if dialect == super::native_search::NativeSearchDialect::OpenAiResponses
-        && request.model == "gpt-6.3-astra"
-        && request
-            .reasoning_effort
-            .as_ref()
-            .is_some_and(ReasoningEffort::is_persistent)
+        && request.is_astra_persistent()
     {
         request
             .routing_session_id
@@ -1885,6 +1881,36 @@ fn persistent_session(
     }
 }
 
+struct PersistentContext {
+    session: String,
+    deadline: Option<Box<serde_json::Value>>,
+}
+
+impl PersistentContext {
+    fn from_body(
+        request: &CompletionRequest,
+        dialect: super::native_search::NativeSearchDialect,
+        body: &serde_json::Value,
+    ) -> Option<Self> {
+        let session = persistent_session(request, dialect)?;
+        // Only the validated input projection contains authenticated native
+        // clock items. Ignore user text and prefer the most recent update.
+        let deadline = body["input"]
+            .as_array()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .rfind(|item| item["type"] == "reasoning_deadline")
+            })
+            .cloned()
+            .map(Box::new);
+        Some(Self {
+            session: session.to_owned(),
+            deadline,
+        })
+    }
+}
+
 fn parse_responses_output(
     value: serde_json::Value,
     dialect: super::native_search::NativeSearchDialect,
@@ -1892,7 +1918,7 @@ fn parse_responses_output(
     copilot: bool,
     request_disabled_reasoning: bool,
     streamed_reasoning: Option<&HashMap<u64, ResponsesReasoningItem>>,
-    persistent_session: Option<&str>,
+    persistent: Option<&PersistentContext>,
 ) -> Result<CompletionResponse, CoreError> {
     let response_status = value
         .get("status")
@@ -2154,7 +2180,7 @@ fn parse_responses_output(
                 }
             }
             Some(_) if native_openai && ResponsesReplayPayload::clock_item(item) => {
-                if persistent_session.is_some() {
+                if persistent.is_some() {
                     if !item_completed {
                         return Err(CoreError::Llm(
                             "OpenAI returned malformed clock state".into(),
@@ -2184,17 +2210,32 @@ fn parse_responses_output(
     // An OpenAI response can call a function directly. Replay the full native
     // output and still require encrypted state for every reasoning item it did emit.
     let native_tool_turn = (native_openai || deepseek_no_reasoning_state) && !tool_calls.is_empty();
+    let capture = |items: Vec<serde_json::Value>, deepseek_no_reasoning_state| {
+        let mut payload = ResponsesReplayPayload {
+            persistent_scope: None,
+            inherited_deadline: None,
+            response_status: response_status.clone(),
+            deepseek_no_reasoning_state,
+            items,
+        };
+        if let Some(context) = persistent {
+            if response_completed
+                && native_tool_turn
+                && !payload
+                    .items
+                    .iter()
+                    .any(|item| item["type"] == "reasoning_deadline")
+            {
+                payload.inherited_deadline = context.deadline.clone();
+            }
+            payload.persistent_scope = payload.clock_scope(&context.session);
+        }
+        payload
+    };
     let provider_replay = (replay_sequence_valid
         && (has_replay_reasoning || hosted_web_turn || native_tool_turn))
         .then(|| {
-            let payload = super::provider_turn::ResponsesReplayPayload {
-                persistent_scope: persistent_session.and_then(|session| {
-                    ResponsesReplayPayload::clock_scope(&reasoning_replay, session)
-                }),
-                deepseek_no_reasoning_state,
-                response_status: response_status.clone(),
-                items: reasoning_replay,
-            };
+            let payload = capture(reasoning_replay, deepseek_no_reasoning_state);
             if let Some(first_tool_call) = tool_calls.first_mut() {
                 first_tool_call.thought_signature =
                     super::provider_turn::encode_responses_reasoning_items(&payload);
@@ -2213,13 +2254,7 @@ fn parse_responses_output(
             {
                 return None;
             }
-            let payload = super::provider_turn::ResponsesReplayPayload {
-                persistent_scope: persistent_session
-                    .and_then(|session| ResponsesReplayPayload::clock_scope(output, session)),
-                deepseek_no_reasoning_state: false,
-                response_status: response_status.clone(),
-                items: output.clone(),
-            };
+            let payload = capture(output.clone(), false);
             let replay = if dialect == super::native_search::NativeSearchDialect::DeepSeekResponses
             {
                 super::provider_turn::ProviderReplayPayload::DeepSeekResponseItems(payload)
@@ -2233,6 +2268,7 @@ fn parse_responses_output(
         let payload = super::provider_turn::ProviderReplayPayload::CopilotResponseItems(
             super::provider_turn::ResponsesReplayPayload {
                 persistent_scope: None,
+                inherited_deadline: None,
                 deepseek_no_reasoning_state: false,
                 response_status: response_status.clone(),
                 items: output.clone(),
@@ -2323,7 +2359,7 @@ fn responses_usage_from_value(usage_value: serde_json::Value) -> Usage {
 #[derive(Default)]
 struct ResponsesAssembler {
     copilot: bool,
-    persistent_session: Option<String>,
+    persistent: Option<PersistentContext>,
     request_disabled_reasoning: bool,
     answer: String,
     reasoning_items: HashMap<u64, ResponsesReasoningItem>,
@@ -3035,7 +3071,7 @@ fn project_responses_stream_event(
             if !projection.copilot
                 && dialect == super::native_search::NativeSearchDialect::OpenAiResponses
                 && (value["item"]["type"] == "reasoning"
-                    || (projection.persistent_session.is_some()
+                    || (projection.persistent.is_some()
                         && ResponsesReplayPayload::clock_item(&value["item"]))) =>
         {
             let id = value["item"]["id"]
@@ -3160,7 +3196,7 @@ fn project_responses_stream_event(
                 projection.copilot,
                 projection.request_disabled_reasoning,
                 Some(&projection.reasoning_items),
-                projection.persistent_session.as_deref(),
+                projection.persistent.as_ref(),
             )?;
             if let Some(tool_calls) = completed.tool_calls.as_mut() {
                 for call in tool_calls {
@@ -3230,24 +3266,43 @@ pub struct OpenAiProvider {
     copilot_model: Option<Arc<super::copilot::Model>>,
 }
 
+// Persistent jobs can be silent for a full day. Allow five more minutes for delivery.
+const PERSISTENT_IDLE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60 + 5 * 60);
+
+fn persistent_responses_body(body: &serde_json::Value) -> bool {
+    body.pointer("/reasoning/experimental/persistent/deadline")
+        .is_some_and(|deadline| deadline == "24h")
+}
+
+// A store:false POST has no resumable result handle. Once it may have
+// reached the server, reconnecting would create a second billable job.
+fn responses_delivery_error(persistent: bool) -> fn(String) -> CoreError {
+    fn uncertain(detail: String) -> CoreError {
+        CoreError::Llm(format!(
+            "The persistent reasoning request may still be running. Nexa stopped automatic retry \
+             to avoid a second charge. Check the run before retrying. {detail}"
+        ))
+    }
+    if persistent {
+        uncertain
+    } else {
+        CoreError::TransientLlm
+    }
+}
+
 fn responses_timeouts(
     config: &ProviderConfig,
     model: &str,
     body: &serde_json::Value,
 ) -> (Option<std::time::Duration>, std::time::Duration) {
-    // Only a request actually sent in persistent mode can be quiet for an
-    // entire day. Leave five minutes for delivery of the terminal response.
-    const PERSISTENT_SECS: u64 = 24 * 60 * 60 + 5 * 60;
-    let persistent = body
-        .pointer("/reasoning/experimental/persistent/deadline")
-        .is_some_and(|deadline| deadline == "24h");
+    let persistent = persistent_responses_body(body);
     let default_secs = if persistent {
-        PERSISTENT_SECS
+        PERSISTENT_IDLE.as_secs()
     } else {
         DEFAULT_TIMEOUT_SECS
     };
     let idle = if persistent && config.streaming.stream_idle_timeout_ms.is_none() {
-        std::time::Duration::from_secs(PERSISTENT_SECS)
+        PERSISTENT_IDLE
     } else {
         config.streaming.stream_idle_timeout_for_model(model)
     };
@@ -3580,12 +3635,18 @@ impl OpenAiProvider {
             .unwrap_or_else(|| generic_responses_capability(dialect));
         let body = self.responses_body(request, dialect, hosted_search)?;
         let (request_timeout, _) = responses_timeouts(&self.config, &request.model, &body);
+        let delivery_error = responses_delivery_error(persistent_responses_body(&body));
+        let context = PersistentContext::from_body(request, dialect, &body);
+        let request_disabled_reasoning = body
+            .pointer("/reasoning/effort")
+            .is_some_and(|effort| effort == "none");
         let body_bytes = self.wire_body(&body, request)?;
+        drop(body);
         info!(
             "Responses request to {url}, model={}, dialect={dialect:?}",
             request.model
         );
-        let response = with_request_timeout(
+        let builder = with_request_timeout(
             self.request_headers(
                 transport
                     .client()
@@ -3595,21 +3656,11 @@ impl OpenAiProvider {
                 Some(request),
             )?,
             request_timeout,
-        )
-        .send()
-        .await
-        .inspect_err(|error| transport.record_transport_failure(error))
-        .map_err(|error| {
-            let message = format!(
-                "Responses request failed: {}",
-                super::transport::describe_http_error(&error)
-            );
-            if super::transport::is_retriable_http_error(&error) {
-                CoreError::TransientLlm(message)
-            } else {
-                CoreError::Llm(message)
-            }
-        })?;
+        );
+        let response =
+            super::send_until_headers(builder, None, "Responses request", delivery_error)
+                .await
+                .inspect_err(|error| transport.record_transport_failure(error))?;
         let status = response.status().as_u16();
         let response = match self.check_response(response).await {
             Ok(response) => response,
@@ -3635,7 +3686,7 @@ impl OpenAiProvider {
                     super::transport::describe_http_error(&error)
                 );
                 if super::transport::is_retriable_http_error(&error) {
-                    CoreError::TransientLlm(message)
+                    delivery_error(message)
                 } else {
                     CoreError::Llm(message)
                 }
@@ -3645,10 +3696,9 @@ impl OpenAiProvider {
             dialect,
             capability,
             self.copilot_model.is_some(),
-            body.pointer("/reasoning/effort")
-                .is_some_and(|effort| effort == "none"),
+            request_disabled_reasoning,
             None,
-            persistent_session(request, dialect),
+            context.as_ref(),
         )?;
         transport.record_transport_success();
         Ok(parsed)
@@ -3673,12 +3723,19 @@ impl OpenAiProvider {
         body["stream"] = serde_json::json!(true);
         let (request_timeout, stream_idle_timeout) =
             responses_timeouts(&self.config, &request.model, &body);
+        let persistent = persistent_responses_body(&body);
+        let delivery_error = responses_delivery_error(persistent);
+        let context = PersistentContext::from_body(request, dialect, &body);
+        let request_disabled_reasoning = body
+            .pointer("/reasoning/effort")
+            .is_some_and(|effort| effort == "none");
         let body_bytes = self.wire_body(&body, request)?;
+        drop(body);
         info!(
             "Responses streaming request to {url}, model={}, dialect={dialect:?}",
             request.model
         );
-        let response = send_stream_start_request(
+        let response = super::send_until_headers(
             self.request_headers(
                 transport
                     .client()
@@ -3689,6 +3746,7 @@ impl OpenAiProvider {
             )?,
             request_timeout,
             "Responses streaming request",
+            delivery_error,
         )
         .await
         .inspect_err(|error| transport.record_transport_failure(error))?;
@@ -3710,10 +3768,8 @@ impl OpenAiProvider {
         let (tx, rx) = mpsc::channel(64);
         let projection = ResponsesAssembler {
             copilot: self.copilot_model.is_some(),
-            persistent_session: persistent_session(request, dialect).map(str::to_owned),
-            request_disabled_reasoning: body
-                .pointer("/reasoning/effort")
-                .is_some_and(|effort| effort == "none"),
+            persistent: context,
+            request_disabled_reasoning,
             ..Default::default()
         };
         tokio::spawn(async move {
@@ -3721,10 +3777,26 @@ impl OpenAiProvider {
             let result = tokio::select! {
                 biased;
                 _ = tx.closed() => return,
-                result = parse_responses_sse_stream(response, parser_tx, dialect, capability, stream_idle_timeout, projection) => result,
+                result = parse_responses_sse_stream(
+                    response.bytes_stream(),
+                    parser_tx,
+                    dialect,
+                    capability,
+                    stream_idle_timeout,
+                    persistent,
+                    projection,
+                ) => result,
             };
             if let Err(error) = result {
                 transport.record_transport_failure(&error);
+                let error = match error {
+                    CoreError::StreamIncomplete(message) | CoreError::TransientLlm(message)
+                        if persistent =>
+                    {
+                        delivery_error(message)
+                    }
+                    other => other,
+                };
                 let event = super::provider_stream_event_from_error(error);
                 let _ = tx.send(event).await;
             } else {
@@ -4394,6 +4466,7 @@ impl LlmProvider for OpenAiProvider {
 
 #[cfg(test)]
 mod tests {
+    use crate::llm::test_http::read_json_request;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -6823,48 +6896,6 @@ data: [DONE]
         }
     }
 
-    async fn read_json_request(
-        socket: &mut tokio::net::TcpStream,
-    ) -> std::io::Result<serde_json::Value> {
-        let mut request = Vec::new();
-        let mut headers_end = None;
-        while headers_end.is_none() {
-            let mut buf = [0u8; 1024];
-            let read = socket.read(&mut buf).await?;
-            if read == 0 {
-                break;
-            }
-            request.extend_from_slice(&buf[..read]);
-            headers_end = request.windows(4).position(|window| window == b"\r\n\r\n");
-        }
-        let headers_end = headers_end
-            .ok_or_else(|| std::io::Error::other("request omitted header terminator"))?
-            + 4;
-        let content_length = String::from_utf8_lossy(&request[..headers_end])
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case("content-length")
-                    .then(|| value.trim().parse::<usize>().ok())
-                    .flatten()
-            })
-            .unwrap_or_default();
-        while request.len() < headers_end + content_length {
-            let mut buf = [0u8; 1024];
-            let read = socket.read(&mut buf).await?;
-            if read == 0 {
-                break;
-            }
-            request.extend_from_slice(&buf[..read]);
-        }
-        serde_json::from_slice(
-            request
-                .get(headers_end..headers_end + content_length)
-                .unwrap_or_default(),
-        )
-        .map_err(std::io::Error::other)
-    }
-
     async fn serve_deepseek_reasoning_recovery(
         listener: tokio::net::TcpListener,
         bodies: Arc<Mutex<Vec<serde_json::Value>>>,
@@ -7809,11 +7840,11 @@ data: [DONE]
             false,
             false,
             None,
-            request.routing_session_id.as_deref(),
+            PersistentContext::from_body(&request, OpenAiResponses, &json!({})).as_ref(),
         )
         .unwrap();
         let mut stream = ResponsesAssembler {
-            persistent_session: request.routing_session_id.clone(),
+            persistent: PersistentContext::from_body(&request, OpenAiResponses, &json!({})),
             ..Default::default()
         };
         for (index, item) in output[..5].iter().enumerate() {
@@ -7869,6 +7900,72 @@ data: [DONE]
             &input(&request).as_array().unwrap()[1..7],
             output.as_slice()
         );
+        // The API omits an unchanged deadline from later tool responses.
+        // Nexa's local compaction may then evict the first tool exchange.
+        let mut continued = request.clone();
+        let follow_up = json!({"type":"function_call","id":"f2","call_id":"fc2","name":"check","arguments":"{}"});
+        let result = parse_responses_output(
+            json!({"status":"completed","output":[follow_up]}),
+            OpenAiResponses,
+            capability,
+            false,
+            false,
+            None,
+            PersistentContext::from_body(
+                &continued,
+                OpenAiResponses,
+                &json!({"input":input(&continued)}),
+            )
+            .as_ref(),
+        )
+        .unwrap();
+        let follow_up_calls = result.tool_calls.unwrap();
+        let envelope = ProviderTurnEnvelope::capture_with_replay_payload(
+            "turn",
+            "second",
+            provider.route_snapshot(&continued),
+            "",
+            None,
+            None,
+            follow_up_calls.clone(),
+            true,
+            result.provider_replay,
+        );
+        assert!(envelope.authorizes_tool_dispatch());
+        let mut next = Message::text(Role::Assistant, "");
+        next.tool_calls = Some(follow_up_calls);
+        next.set_provider_turn(envelope);
+        continued.messages.push(next);
+        continued
+            .messages
+            .push(Message::text_with_name(Role::Tool, "done", "fc2"));
+        let full = input(&continued);
+        assert_eq!(
+            full.as_array()
+                .unwrap()
+                .iter()
+                .filter(|i| i["type"] == "reasoning_deadline")
+                .count(),
+            1
+        );
+        continued.messages.drain(1..3);
+        let compacted = input(&continued);
+        assert_eq!(compacted[1], output[0]);
+        assert_eq!(compacted[2], follow_up);
+        let mut altered = continued.clone();
+        let mut turn = altered.messages[1].provider_turn().unwrap().clone();
+        let crate::llm::provider_turn::ProviderReplayPayload::OpenAiResponseItems(payload) =
+            &mut turn.replay_payload
+        else {
+            panic!("missing continuation")
+        };
+        assert_eq!(payload.items, vec![follow_up.clone()]);
+        payload.inherited_deadline.as_mut().unwrap()["deadline"] = json!("2026-12-14T00:00:00Z");
+        altered.messages[1].set_provider_turn(turn);
+        assert_eq!(input(&altered)[1], follow_up);
+        continued.routing_session_id = Some("task-b".into());
+        assert_eq!(input(&continued)[1], follow_up);
+
         let no_clock = |request: &CompletionRequest| {
             let items = input(request);
             assert!(!items
@@ -7948,6 +8045,100 @@ data: [DONE]
         assert_eq!(
             responses_timeouts(&config, model, &body),
             (Some(Duration::from_secs(60)), Duration::from_secs(2))
+        );
+    }
+
+    #[tokio::test]
+    async fn persistent_http_interruptions_do_not_resubmit_an_uncertain_sample() {
+        use crate::llm::ProviderStreamFailure;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Select the direct loopback transport before setting the public
+        // endpoint identity. A system proxy could otherwise rewrite a dropped POST.
+        let local = format!("http://{}/v1", listener.local_addr().unwrap());
+        let mut provider =
+            OpenAiProvider::new(endpoint_config(ProviderType::OpenAi, &local)).unwrap();
+        provider.local_api_base = Some(local);
+        provider.config.base_url = Some(DEFAULT_BASE_URL.into());
+        let mut request = endpoint_reasoning_request("gpt-6.3-astra");
+        request.provider_type = Some(ProviderType::OpenAi);
+        request.reasoning_effort = ReasoningEffort::from_provider_wire(
+            ProviderType::OpenAi,
+            Some(DEFAULT_BASE_URL),
+            "persistent",
+        );
+        // Simulate loss after receiving the POST, including before any response headers.
+        let server = tokio::spawn(async move {
+            for reply in [
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.in_progress\"}\n\n",
+                "",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\nConnection: close\r\n\r\n{",
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                read_json_request(&mut socket).await.unwrap();
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+
+        let mut events = provider.stream_events(&request).await.unwrap();
+        assert!(matches!(
+            events.next().await,
+            Some(ProviderStreamEvent::TerminalError {
+                failure: ProviderStreamFailure::Provider { message }
+            }) if message.contains("automatic retry")
+        ));
+        assert!(events.next().await.is_none());
+        assert!(matches!(
+            provider.stream_events(&request).await,
+            Err(CoreError::Llm(message)) if message.contains("automatic retry")
+        ));
+        assert!(matches!(
+            provider.complete(&request).await,
+            Err(CoreError::Llm(message)) if message.contains("automatic retry")
+        ));
+        assert!(matches!(
+            provider.stream_events(&request).await,
+            Err(CoreError::RateLimited { .. })
+        ));
+        request.reasoning_effort = None;
+        let mut events = provider.stream_events(&request).await.unwrap();
+        assert!(matches!(
+            events.next().await,
+            Some(ProviderStreamEvent::RecoverableError { .. })
+        ));
+        server.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn persistent_heartbeats_do_not_extend_inactivity_but_new_output_does() {
+        use crate::llm::native_search::NativeSearchDialect::OpenAiResponses;
+        let bytes = futures::stream::iter(1..=48).then(|hour| async move {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            Ok(bytes::Bytes::from_static(if hour == 23 {
+                b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"draft\"}\n\n"
+            } else {
+                b": keep-alive\n\ndata: {\"type\":\"response.in_progress\"}\n\n"
+            }))
+        });
+        let (tx, mut rx) = mpsc::channel(8);
+        let start = tokio::time::Instant::now();
+        let error = parse_responses_sse_stream(
+            Box::pin(bytes),
+            tx,
+            OpenAiResponses,
+            generic_responses_capability(OpenAiResponses),
+            Duration::from_secs(86_700),
+            true,
+            ResponsesAssembler::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, CoreError::TransientLlm(_)));
+        assert_eq!(start.elapsed(), Duration::from_secs(47 * 3600 + 300));
+        assert!(
+            matches!(rx.recv().await, Some(ProviderStreamEvent::Chunk { chunk }) if chunk.delta == "draft")
         );
     }
 

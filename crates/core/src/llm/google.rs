@@ -2361,6 +2361,8 @@ impl LlmProvider for GeminiProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::test_http;
+    use tokio::io::AsyncWriteExt;
 
     fn google_config() -> ProviderConfig {
         ProviderConfig {
@@ -2423,7 +2425,6 @@ mod tests {
 
     #[tokio::test]
     async fn argon_http_startup_uses_model_default_and_preserves_explicit_timeouts() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         for streaming in [false, true] {
             for timeout_secs in [None, Some(0), Some(300), Some(1200)] {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2432,8 +2433,7 @@ mod tests {
                 let (release, wait) = tokio::sync::oneshot::channel();
                 let server = tokio::spawn(async move {
                     let (mut socket, _) = listener.accept().await.unwrap();
-                    let mut request = [0; 8192];
-                    socket.read(&mut request).await.unwrap();
+                    test_http::read_body(&mut socket).await.unwrap();
                     accepted.send(()).unwrap();
                     if wait.await.is_err() {
                         return;
@@ -2502,15 +2502,13 @@ mod tests {
 
     #[tokio::test]
     async fn completed_gemini_hop_retains_complete_usage_at_clean_eof() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         for continuation in [false, true] {
             for ending in ["", "\n", "\ndata: [DONE]"] {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let address = listener.local_addr().unwrap();
                 let server = tokio::spawn(async move {
                     let (mut socket, _) = listener.accept().await.unwrap();
-                    let mut request = [0; 2048];
-                    socket.read(&mut request).await.unwrap();
+                    test_http::read_body(&mut socket).await.unwrap();
                     let candidate = if continuation {
                         serde_json::json!({"content":{"parts":[{"text":"Reasoning","thought":true}]},"finishReason":"CONTINUATION","continuationToken":"saved-hop"})
                     } else {
@@ -2551,7 +2549,6 @@ mod tests {
 
     #[tokio::test]
     async fn completed_gemini_response_discards_partial_json_and_utf8_tail() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         for mode in 0..3 {
             for tail in [b"data: {\"usageMetadata\":\n".as_slice(), b"\xe4"] {
                 if mode == 2 && tail == b"\xe4" {
@@ -2561,8 +2558,7 @@ mod tests {
                 let address = listener.local_addr().unwrap();
                 let server = tokio::spawn(async move {
                     let (mut socket, _) = listener.accept().await.unwrap();
-                    let mut request = [0; 2048];
-                    socket.read(&mut request).await.unwrap();
+                    test_http::read_body(&mut socket).await.unwrap();
                     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Finished\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":2,\"totalTokenCount\":6}}\n\n").await.unwrap();
                     socket.write_all(tail).await.unwrap();
                     if mode == 1 {
@@ -2618,13 +2614,11 @@ mod tests {
 
     #[tokio::test]
     async fn completed_gemini_response_survives_missing_transport_tail() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0; 2048];
-            socket.read(&mut request).await.unwrap();
+            test_http::read_body(&mut socket).await.unwrap();
             let body = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Already finished\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":2,\"totalTokenCount\":6}}\n\n";
             // A proxy closes without delivering its promised transport tail,
             // after Gemini has already committed its complete response.
@@ -2651,39 +2645,13 @@ mod tests {
     #[tokio::test]
     async fn argon_continuation_keeps_original_request_and_counts_each_hop_once() {
         use futures::StreamExt;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let mut original: Option<serde_json::Value> = None;
             for hop in 0..2 {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let mut bytes = Vec::new();
-                let (head, length) = loop {
-                    let mut buffer = [0; 4096];
-                    let count = socket.read(&mut buffer).await.unwrap();
-                    assert!(count > 0);
-                    bytes.extend_from_slice(&buffer[..count]);
-                    if let Some(head) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
-                        let headers = String::from_utf8_lossy(&bytes[..head]).to_lowercase();
-                        let length = headers
-                            .lines()
-                            .find_map(|line| line.strip_prefix("content-length:"))
-                            .unwrap()
-                            .trim()
-                            .parse::<usize>()
-                            .unwrap();
-                        break (head + 4, length);
-                    }
-                };
-                while bytes.len() < head + length {
-                    let mut buffer = [0; 4096];
-                    let count = socket.read(&mut buffer).await.unwrap();
-                    assert!(count > 0);
-                    bytes.extend_from_slice(&buffer[..count]);
-                }
-                let mut body: serde_json::Value =
-                    serde_json::from_slice(&bytes[head..head + length]).unwrap();
+                let mut body = test_http::read_json_request(&mut socket).await.unwrap();
                 assert_eq!(body["generationConfig"]["maxOutputTokens"], 65_536);
                 if hop == 0 {
                     original = Some(body);
@@ -3892,7 +3860,6 @@ mod tests {
     #[tokio::test]
     async fn signed_search_only_hops_replay_in_the_next_request() {
         use futures::StreamExt;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         for streaming in [false, true] {
             let parts = serde_json::json!([
                 {"toolCall":{"id":"search-1","toolType":"GOOGLE_SEARCH_WEB","args":{"queries":["release"]}},"thoughtSignature":"search-call-sig"},
@@ -3905,32 +3872,7 @@ mod tests {
             let server = tokio::spawn(async move {
                 for hop in 0..3 {
                     let (mut socket, _) = listener.accept().await.unwrap();
-                    let mut bytes = Vec::new();
-                    let (head, length) = loop {
-                        let mut buffer = [0; 4096];
-                        let count = socket.read(&mut buffer).await.unwrap();
-                        assert!(count > 0);
-                        bytes.extend_from_slice(&buffer[..count]);
-                        if let Some(head) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
-                            let headers = String::from_utf8_lossy(&bytes[..head]).to_lowercase();
-                            let length = headers
-                                .lines()
-                                .find_map(|line| line.strip_prefix("content-length:"))
-                                .unwrap()
-                                .trim()
-                                .parse::<usize>()
-                                .unwrap();
-                            break (head + 4, length);
-                        }
-                    };
-                    while bytes.len() < head + length {
-                        let mut buffer = [0; 4096];
-                        let count = socket.read(&mut buffer).await.unwrap();
-                        assert!(count > 0);
-                        bytes.extend_from_slice(&buffer[..count]);
-                    }
-                    let body: serde_json::Value =
-                        serde_json::from_slice(&bytes[head..head + length]).unwrap();
+                    let body = test_http::read_json_request(&mut socket).await.unwrap();
                     if hop == 2 {
                         assert_eq!(body["contents"][1]["parts"], expected);
                     }

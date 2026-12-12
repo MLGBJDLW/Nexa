@@ -174,7 +174,10 @@ fn read_events(
     let mut last = lower;
     while let Some(row) = rows.next()? {
         let seq: u64 = row.get(0)?;
-        let raw: String = row.get(1)?;
+        // Treat an invalid frame like malformed JSON: quarantine only its journal.
+        let raw = crate::snapshot_store::json(row.get_ref(1)?)
+            .map_err(|_| unreadable())?
+            .ok_or_else(unreadable)?;
         let event = serde_json::from_str::<ActivityEvent>(&raw)
             .ok()
             .filter(|event| event.activity_id == id && event.seq == seq && seq == last + 1)

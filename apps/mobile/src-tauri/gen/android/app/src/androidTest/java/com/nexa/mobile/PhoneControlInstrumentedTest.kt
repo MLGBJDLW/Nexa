@@ -85,14 +85,17 @@ class PhoneControlInstrumentedTest {
         instrumentation.waitForIdleSync()
         automation.waitForIdle(300, 5_000)
     }
-    private fun call(args: JSONObject): JSONObject {
+    private fun call(args: JSONObject, interrupt: Boolean = false): JSONObject {
         val done = CountDownLatch(1)
         var result = JSONObject()
         val invoke = Invoke(1, "phoneControl", 1, 2, { callback, data ->
             result = JSONObject(data).apply { if (callback == 2L) put("nativeError", true) }
             done.countDown()
         }, args.toString(), ObjectMapper())
-        instrumentation.runOnMainSync { service.execute(invoke) }
+        instrumentation.runOnMainSync {
+            service.execute(invoke)
+            if (interrupt) android.os.Handler(android.os.Looper.getMainLooper()).post { service.onInterrupt() }
+        }
         assertTrue("Native operation timed out", done.await(15, TimeUnit.SECONDS))
         return result
     }
@@ -263,6 +266,43 @@ class PhoneControlInstrumentedTest {
         assertTrue(summary(tapped), tapped.optBoolean("actionAccepted"))
         assertNotEquals(screen.getString("observationId"), tapped.optString("observationId"))
         assertEquals("Applied 1", node(tapped, "Applied 1").getString("text"))
+    }
+
+    @Test fun interruptCancelsPendingCaptureAndReleasesTheNextRequest() {
+        val stopped = call(JSONObject().put("action", "screenshot"), interrupt = true)
+        assertEquals(summary(stopped), "phone_control_cancelled", stopped.optString("code"))
+        assertFalse(stopped.has("image"))
+        val fresh = call(JSONObject().put("action", "screenshot"))
+        assertTrue(summary(fresh), fresh.has("image"))
+    }
+
+    @Test fun identicalLookingReplacementCannotReceiveOldGesture() {
+        val screen = call(JSONObject().put("action", "screenshot"))
+        val target = node(screen, "Apply message").getJSONArray("bounds")
+        val image = screen.getJSONObject("image")
+        instrumentation.runOnMainSync {
+            val activity = requireNotNull(PhoneControlFixtureActivity.current)
+            val result = activity.findViewById<android.widget.TextView>(1003)
+            val layout = result.parent as android.widget.LinearLayout
+            val index = layout.indexOfChild(result) - 1
+            val old = layout.getChildAt(index) as android.widget.Button
+            layout.removeViewAt(index)
+            layout.addView(android.widget.Button(activity).apply {
+                text = old.text
+                contentDescription = old.contentDescription
+                setOnClickListener { result.text = "Unexpected replacement click" }
+            }, index)
+        }
+        instrumentation.waitForIdleSync()
+        instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            .waitForIdle(350, 5_000)
+        val response = call(args(screen, "tap")
+            .put("x", (target.getDouble(0) + target.getDouble(2)) / 2 * image.getInt("width") / image.getInt("displayWidth"))
+            .put("y", (target.getDouble(1) + target.getDouble(3)) / 2 * image.getInt("height") / image.getInt("displayHeight")))
+        assertEquals(summary(response), "stale_observation", response.optString("code"))
+        assertFalse(response.optBoolean("actionPerformed"))
+        assertEquals(screen.getString("frameId"), response.getString("frameId"))
+        assertEquals("Applied 0", node(response, "Applied 0").getString("text"))
     }
 
     @Test fun semanticUnicodeInputReturnsVerifiedTextAndReusableNextObservation() {

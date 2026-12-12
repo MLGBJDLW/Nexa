@@ -41,6 +41,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 import { useTranslation } from '../../i18n';
+import { visibleToolProgress } from '../../lib/thinkingSummary';
 import * as api from '../../lib/api';
 import { FileBadge } from '../ui/FileBadge';
 import { Button } from '../ui/Button';
@@ -1524,8 +1525,8 @@ export const ToolCallCard = memo(function ToolCallCard({
           ? isPending
             ? null
             : `${headerDiffStats.operation === 'create' ? t('chat.fileDiffCreated') : t('chat.fileDiffModified')}`
-        : isPending && progressNote
-          ? progressNote
+        : isPending
+          ? visibleToolProgress(progressNote) || null
         : null;
   const headerSummary = [
     baseHeaderSummary,

@@ -115,8 +115,19 @@ fn failed_observation_reports_target_recovery_without_claiming_an_effect() {
 #[test]
 fn consumed_control_observation_can_authorize_only_a_fresh_capture() {
     let conversation = format!("recapture-{}", uuid::Uuid::new_v4());
-    let token = remember_observation(Some(&conversation), vec![wait_observed_fixture()]).unwrap();
-    claim_observed_window(Some(&conversation), &token, 42).unwrap();
+    let mut frame = wait_capture_fixture(3);
+    frame.snapshot.input_epoch = super::super::computer_input::window_epoch(42);
+    let token = remember_capture(Some(&conversation), &frame).unwrap();
+    let preview = observed_window_for_approval(Some(&conversation), &token, 42).unwrap();
+    let evidence = Arc::downgrade(&preview);
+    let claimed = claim_observed_window(Some(&conversation), &token, 42).unwrap();
+    assert!(Arc::ptr_eq(&claimed, &preview));
+    assert!(claimed.screenshot_guard.is_some());
+    let retired = observed_window(Some(&conversation), &token, 42).unwrap();
+    assert!(retired.screenshot_guard.is_none());
+    assert_eq!(retired.screenshot_signature, claimed.screenshot_signature);
+    drop((claimed, preview));
+    assert!(evidence.upgrade().is_none());
     let args: ObserveArgs = serde_json::from_value(
         serde_json::json!({"action":"capture_window", "window_id":42, "observation_id":token}),
     )
@@ -144,9 +155,11 @@ fn capture_order_and_expiry_are_checked_at_read_approval_and_input() {
     let latest = remember_capture(Some(&scope), &late).unwrap();
     let delayed = remember_capture(Some(&scope), &early).unwrap();
     for id in [&older, &delayed] {
-        assert!(
-            observed_window(Some(&scope), id, 42).is_ok(),
-            "read-only recapture remains possible"
+        let retired = observed_window(Some(&scope), id, 42).expect("read-only recapture");
+        assert!(retired.screenshot_guard.is_none());
+        assert_eq!(
+            retired.screenshot_signature.as_ref(),
+            Some(&early.signature)
         );
         assert!(observed_window_for_approval(Some(&scope), id, 42).is_err());
         assert!(claim_observed_window(Some(&scope), id, 42).is_err());
@@ -226,6 +239,33 @@ async fn desktop_stop_blocks_only_the_owned_turn_and_keeps_chat_token_live() {
             .llm_context_content()
             .contains("stopped Computer Use"));
     }
+    // A cancelled call cannot start even outside the agent dispatcher. Unlike
+    // an explicit desktop Stop, it leaves the turn eligible for a fresh call.
+    chat.cancel();
+    let cancelled_call = || {
+        let mut context = crate::tools::ToolExecutionContext::new("cancelled", "{}", &db, &[])
+            .with_conversation_id(Some(&conversation))
+            .with_turn_id(Some("turn-b"));
+        context.cancel_token = Some(&chat);
+        context
+    };
+    assert!(matches!(
+        ComputerObserveTool.execute(cancelled_call()).await,
+        Err(CoreError::Cancelled(_))
+    ));
+    let result = ComputerControlTool.execute(cancelled_call()).await.unwrap();
+    assert_eq!(
+        result.artifacts.unwrap()["code"],
+        "computer_control_cancelled"
+    );
+    assert!(!other.stopped.is_cancelled());
+    let worker = ControlCommitTracker {
+        call_cancel: chat.clone(),
+        session_stopped: other.input_stopped.clone(),
+        ..Default::default()
+    };
+    assert!(matches!(worker.mark(), Err(CoreError::Cancelled(_))));
+    assert!(!worker.effect_may_have_occurred());
     release_desktop_session(&conversation, "turn-a");
     release_desktop_session(&conversation, "turn-b");
 }
@@ -968,7 +1008,7 @@ fn observation_tokens_are_scoped_to_the_listed_window() {
 #[test]
 fn approval_preview_is_exact_conversation_scoped_and_hides_typed_text() {
     let snapshot = WindowSnapshot {
-        input_epoch: Default::default(),
+        input_epoch: super::super::computer_input::window_epoch(420),
         id: 420,
         pid: 7,
         process_started_at_100ns: 123,
@@ -1089,6 +1129,13 @@ fn approval_preview_is_exact_conversation_scoped_and_hides_typed_text() {
         .unwrap();
     assert!(capture_message.contains("Editor"));
     assert!(capture_message.contains("Quarterly plan"));
+    let scope = Some("approval-conversation");
+    let claimed = claim_observed_window(scope, &observation_id, snapshot.id).unwrap();
+    assert_eq!(claimed.elements[0].name, "Plan title");
+    assert!(observed_window(scope, &observation_id, snapshot.id)
+        .unwrap()
+        .elements
+        .is_empty());
 }
 
 #[test]
@@ -1553,7 +1600,7 @@ fn reusable_grants_bind_verified_process_window_and_task_not_observation_tokens(
     let mut owner = original.snapshot.clone();
     owner.id = 401;
     let owner_key = |owner: WindowSnapshot| {
-        let mut window = original.clone();
+        let mut window = original.as_ref().clone();
         window.snapshot = owner;
         let token = remember_observation(Some("window-scope-test"), vec![window]).unwrap();
         let args =
@@ -2525,7 +2572,7 @@ fn owned_modal_handoff_smoke(confirm_exit: bool) {
         {
             return Err("modal inventory included content or lost its exact owner".into());
         }
-        let modal = modal.snapshot;
+        let modal = &modal.snapshot;
         let inventoried = platform::list_windows()
             .map_err(|e| e.to_string())?
             .into_iter()
@@ -2546,7 +2593,7 @@ fn owned_modal_handoff_smoke(confirm_exit: bool) {
             }
         }
         let capture =
-            platform::capture_window(&modal, options).map_err(|error| error.to_string())?;
+            platform::capture_window(modal, options).map_err(|error| error.to_string())?;
         let button = capture
             .elements
             .iter()

@@ -31,14 +31,8 @@ class PhoneAccessibilityService : AccessibilityService() {
     private var observedAt = 0L
     private var observedWindow = -1
     private var revision = 0L
-    private var screenshotRevision = -1L
-    private var screenshotFingerprint: String? = null
     private var screenshotEvidence: PhoneScreenEvidence? = null
     private val observedBounds = Rect()
-    private var screenshotWidth = 0
-    private var screenshotHeight = 0
-    private var displayWidth = 0
-    private var displayHeight = 0
     private var observedRotation = 0
     private var sensitive = false
     private var observedEditor: android.view.inputmethod.EditorInfo? = null
@@ -55,6 +49,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     private var activeRequest: Invoke? = null
     private var activeRequestId: String? = null
     private var overlayCapturing = false
+    @Volatile private var cancellationEpoch = 0L
     override fun onServiceConnected() {
         instance = this
         if (android.os.Build.VERSION.SDK_INT >= 33) serviceInfo = serviceInfo.apply { flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR }
@@ -74,8 +69,14 @@ class PhoneAccessibilityService : AccessibilityService() {
                 || (windowChanged && (!foregroundMatchesObservation() || !captureWindowsSafe()) && !approvalShadeVisible())) revision++
         }
     }
-    override fun onInterrupt() { overlay.stopControl(); invalidate() }
-    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) { super.onConfigurationChanged(newConfig); invalidate(); overlay.reposition(); overlay.refreshTheme() }
+    override fun onInterrupt() = cancelAllRequests()
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Delayed verification may still hold the nodes invalidate() recycles.
+        if (activeRequest != null || overlayCapturing) cancelAllRequests() else invalidate()
+        overlay.reposition()
+        overlay.refreshTheme()
+    }
     override fun onDestroy() {
         activeRequest?.let { reply(it, JSObject().apply { put("code", "control_disconnected"); put("retryable", false); put("message", "Phone control disconnected. Observe after reconnecting; do not repeat an uncertain action.") }) }
         capture.close(); nativeInputWorker.shutdownNow(); main.removeCallbacksAndMessages(null); overlay.hide(); invalidate(); instance = null; super.onDestroy()
@@ -131,7 +132,14 @@ class PhoneAccessibilityService : AccessibilityService() {
         @Suppress("DEPRECATION") root.recycle()
         if (shade) performGlobalAction(if (android.os.Build.VERSION.SDK_INT >= 31) GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE else GLOBAL_ACTION_BACK)
     }
-    @Suppress("DEPRECATION") private fun invalidate() { nodes.values.forEach { it.node.recycle() }; nodes.clear(); observation = ""; screenshotRevision = -1; screenshotFingerprint = null; screenshotEvidence = null; observedEditor = null; observedEditorSignature = null }
+    @Suppress("DEPRECATION") private fun invalidate() {
+        nodes.values.forEach { it.node.recycle() }
+        nodes.clear()
+        observation = ""
+        screenshotEvidence = null
+        observedEditor = null
+        observedEditorSignature = null
+    }
     private fun isProtected(node: AccessibilityNodeInfo) = node.isPassword || (android.os.Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)
     private fun signature(node: AccessibilityNodeInfo): String {
         val bounds = Rect(); node.getBoundsInScreen(bounds)
@@ -184,6 +192,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     fun cancelAllRequests() {
         fun cancel() {
+            cancellationEpoch++
             activeRequest?.let { request ->
                 reply(request, JSObject().apply { put("code", "phone_control_cancelled"); put("retryable", false); put("actionOutcomeUnknown", true); put("message", "Phone control stopped. Observe before continuing; never repeat an uncertain send.") })
             }
@@ -199,7 +208,9 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     fun execute(invoke: Invoke, arguments: JSObject = invoke.getArgs(), requestId: String? = arguments.getString("requestId", null)) {
         val started = android.os.SystemClock.elapsedRealtime()
+        val epoch = cancellationEpoch
         fun ready() {
+            if (activeRequest !== invoke) return
             val now = android.os.SystemClock.elapsedRealtime()
             val read = arguments.getString("action") in listOf("observe", "screenshot")
             // SystemUI can expose the underlying root before its dismissal
@@ -208,7 +219,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             val approvalSettling = now - approvalResolvedAt < 1000 || (approvalWait?.resolved == true && !foregroundMatchesObservation())
             if (now-started < 2000 && (approvalSettling || (read && now-started < 1200 && (now-lastActionAt < 350 || now-lastUiEventAt < 200)))) {
                 main.postDelayed({ ready() }, 60)
-            } else if (activeRequest === invoke) {
+            } else {
                 if (read && now - started < 1800) {
                     val root = activeRoot()
                     val pending = root == null || (root.childCount == 0 && root.text.isNullOrBlank() && root.contentDescription.isNullOrBlank() && !root.isClickable && !root.isEditable)
@@ -219,7 +230,11 @@ class PhoneAccessibilityService : AccessibilityService() {
             }
         }
         main.post {
-            if (activeRequest != null || overlayCapturing) invoke.resolve(JSObject().apply { put("code", "control_busy"); put("retryable", true); put("actionPerformed", false); put("message", "Another phone operation is still finishing. Wait for its result before acting.") })
+            if (epoch != cancellationEpoch || instance !== this) invoke.resolve(JSObject().apply {
+                put("code", "phone_control_cancelled"); put("retryable", false); put("actionPerformed", false)
+                put("message", "Phone control stopped before this operation started.")
+            })
+            else if (activeRequest != null || overlayCapturing) invoke.resolve(JSObject().apply { put("code", "control_busy"); put("retryable", true); put("actionPerformed", false); put("message", "Another phone operation is still finishing. Wait for its result before acting.") })
             else { activeRequest = invoke; activeRequestId = requestId; overlay.beginControl(arguments.getString("action") !in listOf("observe", "screenshot", "list_apps")); ready() }
         }
     }
@@ -289,9 +304,14 @@ class PhoneAccessibilityService : AccessibilityService() {
         .map { Rect().apply { it.getBoundsInScreen(this) } }
     private fun captureObservation(knownFrameId: String? = null, complete: (Result<PhoneCapture>) -> Unit) {
         val request = activeRequest
+        val epoch = cancellationEpoch
         overlay.suspend()
         main.postDelayed({
             if (activeRequest !== request) return@postDelayed
+            if (epoch != cancellationEpoch) {
+                complete(Result.failure(IllegalStateException("Phone capture was interrupted.")))
+                return@postDelayed
+            }
             var previousNodes = emptyList<AccessibilityNodeInfo>()
             @Suppress("DEPRECATION") fun releasePreviousNodes() { previousNodes.forEach { it.recycle() }; previousNodes = emptyList() }
             try {
@@ -314,7 +334,7 @@ class PhoneAccessibilityService : AccessibilityService() {
                         if (activeRequest !== request) return@capture
                         result.onSuccess { frame ->
                             val evidence = PhoneScreenEvidence(observedPackage, observedWindow, observedRotation, version,
-                                listOf(observedBounds.left, observedBounds.top, observedBounds.right, observedBounds.bottom),
+                                frame.visibleBounds,
                                 keyboards.map { listOf(it.left, it.top, it.right, it.bottom) },
                                 frame.width, frame.height, frame.displayWidth, frame.displayHeight, frame.fingerprint,
                                 nodes.map { (id, target) -> "$id|${target.signature}|${target.focused}|${target.node.isFocused}|${target.node.isClickable}|${target.node.isEditable}|${target.node.isScrollable}" },
@@ -325,8 +345,6 @@ class PhoneAccessibilityService : AccessibilityService() {
                             observation = retainPhoneObservationId(previousId, previousEvidence, previousEditor, id, evidence, observedEditor, sameNativeControls)
                             frame.state.put("observationId", observation)
                             screenshotEvidence = evidence
-                            screenshotRevision = version; screenshotFingerprint = frame.fingerprint
-                            screenshotWidth = frame.width; screenshotHeight = frame.height; displayWidth = frame.displayWidth; displayHeight = frame.displayHeight
                         }
                         overlay.restoreFeedback()
                         complete(result)
@@ -360,20 +378,23 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     private fun tap(invoke: Invoke, args: JSObject) {
         validateTarget(args)
-        val fingerprint = screenshotFingerprint ?: throw PhoneStale("Capture a screenshot before choosing coordinates.")
-        val expectedPackage = observedPackage; val expectedWindow = observedWindow; val expectedRotation = observedRotation
-        val expectedControls = nodes.values.map { it.signature }
-        val x = args.getDouble("x"); val y = args.getDouble("y")
-        require(x.isFinite() && y.isFinite() && x >= 0 && y >= 0 && x < screenshotWidth && y < screenshotHeight) { "Tap coordinates must be inside the returned screenshot." }
-        val pointX = (x * displayWidth / screenshotWidth).toFloat(); val pointY = (y * displayHeight / screenshotHeight).toFloat()
-        // Revalidate pixels on every coordinate action. There is no model-time
-        // deadline, but changed content never inherits an old tap authorization.
+        val expected = screenshotEvidence ?: throw PhoneStale("Capture a screenshot before choosing coordinates.")
+        val expectedId = observation
+        val (pointX, pointY) = requireNotNull(expected.tapPoint(args.getDouble("x"), args.getDouble("y"))) {
+            "Tap inside the visible app, outside masked system and keyboard areas."
+        }
+        // Only a fully identical recapture retains its ID, including native
+        // node/editor identity, display geometry and all redactions.
         captureObservation { result -> result.fold({ frame ->
             if (activeRequest !== invoke) return@fold
-            if (fingerprint != frame.fingerprint || observedPackage != expectedPackage || observedWindow != expectedWindow || observedRotation != expectedRotation
-                || expectedControls != nodes.values.map { it.signature }) {
+            if (observation != expectedId) {
                 frame.state.put("code", "stale_observation"); frame.state.put("retryable", true); frame.state.put("actionPerformed", false)
-                frame.state.put("change", if (observedPackage != expectedPackage || observedWindow != expectedWindow || observedRotation != expectedRotation) "foreground" else if (expectedControls != nodes.values.map { it.signature }) "controls" else "pixels")
+                frame.state.put("change", when {
+                    observedPackage != expected.packageName || observedWindow != expected.windowId || observedRotation != expected.rotation -> "foreground"
+                    expected.controls != screenshotEvidence?.controls -> "controls"
+                    expected.fingerprint != frame.fingerprint -> "pixels"
+                    else -> "controls"
+                })
                 frame.state.put("message", "The screen changed. Inspect this new screenshot and choose the target again; no input was sent.")
                 reply(invoke, frame.state); return@fold
             }

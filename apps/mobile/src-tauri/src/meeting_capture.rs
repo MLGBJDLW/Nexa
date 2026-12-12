@@ -49,6 +49,19 @@ struct Progress {
 }
 
 impl Captures {
+    pub(crate) fn ensure_idle(&self) -> Result<(), String> {
+        // start holds current across the entire permission prompt and installs
+        // its progress receiver before releasing it. Never wait on that prompt.
+        let current = self
+            .current
+            .try_lock()
+            .map_err(|_| "A recording is starting.")?;
+        if current.as_ref().is_some_and(|rx| !rx.borrow().finished) {
+            return Err("Stop the recording first.".into());
+        }
+        Ok(())
+    }
+
     pub(crate) async fn check_inactive(&self, id: &str) -> Result<(), String> {
         if self.current.lock().await.as_ref().is_some_and(|rx| {
             let p = rx.borrow();
@@ -119,8 +132,8 @@ struct Journal {
 
 impl Journal {
     fn new(mut writer: Writer) -> Self {
-        // Never block the microphone on a filesystem sync. Capacity is measured
-        // in one-second blocks and intentionally bounded on low-memory phones.
+        // The dedicated writer keeps filesystem sync off the microphone thread.
+        // Capacity is measured in one-second blocks on low-memory phones.
         let (tx, mut rx) = mpsc::channel(8);
         let task = tokio::task::spawn_blocking(move || {
             while let Some(action) = rx.blocking_recv() {
@@ -138,21 +151,44 @@ impl Journal {
         }
     }
 
-    fn flush(&mut self, gaps: u64) -> Result<(), String> {
+    async fn flush(&mut self, gaps: u64) -> Result<(), String> {
         if self.block.samples() == 0 {
             return Ok(());
         }
-        self.tx
-            .try_send(Write::Audio(std::mem::take(&mut self.block), gaps))
-            .map_err(|_| {
-                "The phone could not keep up with recording. Check available storage.".into()
-            })
+        // The native queue holds another eight seconds independently. Wait
+        // for at most half of that, leaving headroom for the reader watchdog.
+        // Reserve first so a timeout leaves the audio intact for the final flush.
+        let permit = tokio::time::timeout(Duration::from_secs(4), self.tx.reserve())
+            .await
+            .map_err(|_| "The phone could not keep up with recording. Check available storage.")?
+            .map_err(|_| "Recording worker stopped")?;
+        permit.send(Write::Audio(std::mem::take(&mut self.block), gaps));
+        Ok(())
     }
 
     async fn finish(self, complete: bool, pending: u64) -> Result<(), String> {
         let _ = self.tx.send(Write::End(complete, pending)).await;
         self.task.await.map_err(|_| "Recording worker stopped")?
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn full_journal_preserves_audio_across_a_cancelled_flush() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let mut journal = Journal {
+        tx,
+        task: tokio::spawn(async { Ok(()) }),
+        block: Block::default(),
+    };
+    journal.block.push(0, &[1, 2], false);
+    journal.flush(0).await.unwrap();
+    journal.block.push(1000, &[3, 4, 5, 6], false);
+    assert!(futures::poll!(Box::pin(journal.flush(1))).is_pending());
+    assert_eq!(journal.block.samples(), 2);
+    rx.recv().await.unwrap();
+    journal.flush(1).await.unwrap();
+    assert!(matches!(rx.recv().await, Some(Write::Audio(b, 1)) if b.samples() == 2));
 }
 
 struct Capture {
@@ -255,7 +291,7 @@ impl Capture {
                 }
                 if muted {
                     if let Some(journal) = &mut self.journal {
-                        journal.flush(p.gaps)?
+                        journal.flush(p.gaps).await?
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(if muted { 180 } else { 45 })).await;
@@ -269,19 +305,25 @@ impl Capture {
             }
             last_packet = seq;
             let at = self.clock_offset + packet["atMs"].as_u64().ok_or("Missing recording time")?;
-            let pcm = B64.decode(encoded).map_err(|_| "Invalid phone audio")?;
+            let mut pcm = B64.decode(encoded).map_err(|_| "Invalid phone audio")?;
             validate_pcm(&pcm)?;
             if last_end.is_some_and(|end| at > end + 150) {
                 p.gaps += 1;
                 if let Some(journal) = &mut self.journal {
-                    journal.flush(p.gaps)?
+                    journal.flush(p.gaps).await?
                 }
             }
             let count = pcm.len() as u64 / 2;
             last_end = Some(at + count * 1000 / u64::from(p.sample_rate));
             p.samples += count;
             let bytes = pcm.len();
-            let saved = self.journal.as_ref().map(|_| pcm.clone());
+            let saved = self.journal.as_ref().map(|_| {
+                if p.local_only {
+                    std::mem::take(&mut pcm)
+                } else {
+                    pcm.clone()
+                }
+            });
             let sent = if p.local_only {
                 true
             } else if self.incremental {
@@ -314,7 +356,7 @@ impl Capture {
             if let (Some(journal), Some(saved)) = (&mut self.journal, saved) {
                 journal.block.push(at, &saved, missing);
                 if journal.block.samples() >= u64::from(p.sample_rate) {
-                    journal.flush(p.gaps)?
+                    journal.flush(p.gaps).await?
                 }
             }
         }
@@ -347,7 +389,7 @@ impl Capture {
         // Persist the tail before waiting for a slow or offline speech service.
         let mut complete = result.is_ok();
         if let Some(journal) = &mut self.journal {
-            if let Err(e) = journal.flush(p.gaps) {
+            if let Err(e) = journal.flush(p.gaps).await {
                 complete = false;
                 p.error = Some(e);
             }

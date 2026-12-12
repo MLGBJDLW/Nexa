@@ -2951,6 +2951,7 @@ Every answer that uses knowledge base search results.
         PRIMARY KEY(record_id, entry_id)
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_live_record_entries_order ON live_record_entries(record_id,ordinal);"),
+    ("v185_cold_journal_frames", "-- Install mixed text/frame readers without a startup backfill."),
 ];
 
 /// Ensures the internal `_migrations` tracking table exists.
@@ -3430,6 +3431,9 @@ fn apply_migrations(
                     &transaction,
                     is_upgrade,
                 )?;
+            }
+            if *name == "v185_cold_journal_frames" {
+                crate::privacy::chat_store::install_journal_projections(&transaction)?;
             }
             if *name == "v157_owned_snapshot_storage" {
                 crate::privacy::chat_store::install_snapshot_projections(&transaction)?;

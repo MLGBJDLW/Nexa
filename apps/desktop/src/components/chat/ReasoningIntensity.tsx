@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type CSSProperties, type PointerEvent } from 'react';
 import { AnimatePresence, motion, useSpring, useTransform } from 'framer-motion';
-import { List, SlidersHorizontal } from 'lucide-react';
+import { Timer, List, SlidersHorizontal } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { updateDisplayPreferences, useDisplayPreferences } from '../../lib/displayPreferences';
 import { useReducedMotionPreference } from '../../lib/uiMotion';
@@ -60,61 +60,68 @@ function ReasoningBond({ reducedMotion }: { reducedMotion: boolean }) {
   </span>;
 }
 
-export function ReasoningIntensity({ options, selectedKey, onSelect, serviceTier, children }: {
+interface ReasoningIntensityProps {
   options: IntensityOption[];
   selectedKey: string;
   onSelect: (key: string) => void | boolean | Promise<void | boolean>;
   serviceTier?: ServiceTier | null;
+  previousLevel?: string;
   children: ReactNode;
-}) {
+}
+
+const PERSISTENT = 'effort:persistent';
+
+export function ReasoningIntensity(props: ReasoningIntensityProps) {
+  // Discard in-flight gestures and optimistic state if the available scale changes.
+  const levels = props.options.filter(option => option.key !== PERSISTENT);
+  if (!levels.length) return <>{props.children}</>;
+  return <ReasoningScale key={props.options.map(option => option.key).join('\0')}
+    {...props} options={levels} persistent={props.options.find(option => option.key === PERSISTENT)} />;
+}
+
+function ReasoningScale({ options, persistent, selectedKey, previousLevel, onSelect, serviceTier, children }:
+  ReasoningIntensityProps & { persistent?: IntensityOption }) {
   const { t } = useTranslation();
   const { reasoningControl } = useDisplayPreferences();
   const reducedMotion = useReducedMotionPreference();
   const animationId = useId();
-  const selected = Math.max(0, options.findIndex(option => option.key === selectedKey));
-  const lastIndex = Math.max(1, options.length - 1);
-  const optionsKey = options.map(option => option.key).join('\0');
-  const [draft, setDraft] = useState(selected);
+  const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const pendingSaves = useRef(0);
   const latestRequest = useRef(0);
-  const selectedRef = useRef(selected);
-  selectedRef.current = selected;
   const drag = useRef<{ pointerId: number; startX: number; moved: boolean } | null>(null);
   const keyboard = useRef(false);
-  const progress = useSpring(selected / lastIndex, SPRING);
+  const activeKey = draft ?? selectedKey;
+  const continuous = Boolean(persistent && activeKey === PERSISTENT);
+  const lastFixed = useRef(options.find(option => option.key === previousLevel)?.key
+    ?? options.find(option => option.key === 'native-default')?.key
+    ?? options.find(option => option.key === 'effort:medium')?.key ?? options[0].key);
+  const current = Math.max(0, options.findIndex(option => option.key === (continuous ? lastFixed.current : activeKey)));
+  const active = continuous && persistent ? persistent : options[current];
+  const lastIndex = Math.max(1, options.length - 1);
+  const ratio = current / lastIndex;
+  const progress = useSpring(ratio, SPRING);
   const thumbPosition = useTransform(progress, value => `calc(13px + (100% - 26px) * ${value})`);
   useEffect(() => {
-    if (pendingSaves.current > 0) return;
-    drag.current = null;
-    setDraft(selected);
-    if (reducedMotion) progress.jump(selected / lastIndex);
-    else progress.set(selected / lastIndex);
-  }, [selected, selectedKey, optionsKey, lastIndex, progress, reducedMotion]);
-  if (!options.length) return <>{children}</>;
-  const current = Math.min(draft, options.length - 1);
-  const ratio = current / lastIndex;
-  const color = EFFORT_COLORS[options[current].key]
+    if (!continuous && !saving && !draft) lastFixed.current = active.key;
+    if (drag.current?.moved) return;
+    if (reducedMotion || continuous) progress.jump(ratio);
+    else progress.set(ratio);
+  }, [active.key, continuous, saving, draft, ratio, progress, reducedMotion]);
+  const color = EFFORT_COLORS[active.key]
     ?? `color-mix(in srgb, #68a99a ${Math.round((1 - ratio) * 100)}%, #b776aa)`;
-  const moveTo = (value: number) => {
-    setDraft(value);
-    if (reducedMotion) progress.jump(value / lastIndex);
-    else progress.set(value / lastIndex);
-  };
-  const commit = async (value: number) => {
+  const commit = async (option: IntensityOption) => {
     const request = ++latestRequest.current;
-    const index = Math.min(Math.max(0, Math.round(value)), options.length - 1);
-    moveTo(index);
-    pendingSaves.current++;
+    setDraft(option.key);
     setSaving(true);
     try {
-      const persisted = await onSelect(options[index].key);
-      if (request === latestRequest.current && persisted === false) moveTo(selectedRef.current);
+      await onSelect(option.key);
     } catch {
-      if (request === latestRequest.current) moveTo(selectedRef.current);
+      // A rejected save rolls back to the controlled value, like a false result.
     } finally {
-      pendingSaves.current--;
-      if (request === latestRequest.current) setSaving(false);
+      if (request === latestRequest.current) {
+        setSaving(false);
+        if (!drag.current && !keyboard.current) setDraft(null);
+      }
     }
   };
   const pointerRatio = (event: PointerEvent<HTMLInputElement>) => {
@@ -136,38 +143,39 @@ export function ReasoningIntensity({ options, selectedKey, onSelect, serviceTier
     </div>
     <AnimatePresence initial={false} mode="wait">
       <motion.div key={reasoningControl} initial={reducedMotion ? false : { opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: reducedMotion ? 0 : -3 }} transition={transition}>
-        {reasoningControl === 'list' ? children : <div className="nexa-intensity" data-service-tier={serviceTier ?? 'default'} aria-busy={saving} style={{ '--intensity-color': color } as CSSProperties}>
+        {reasoningControl === 'list' ? children : <div className="nexa-intensity" data-service-tier={serviceTier ?? 'default'} data-persistent={continuous}
+          aria-busy={saving} style={{ '--intensity-color': color, '--intensity-count': options.length } as CSSProperties}>
           <div className="mb-1.5 flex items-baseline justify-between gap-2">
             <span className="text-[11px] text-text-tertiary">{t('settings.reasoningEffort')}</span>
             <output className="nexa-intensity-label text-sm font-semibold text-text-primary" data-testid="reasoning-slider-label">
-              <AnimatePresence initial={false} mode="wait">
-                <motion.span key={options[current].key} initial={reducedMotion ? false : { opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: reducedMotion ? 0 : -4 }} transition={{ duration: reducedMotion ? 0 : 0.1 }}>{options[current].label}</motion.span>
-              </AnimatePresence>
+              <motion.span key={active.key} initial={reducedMotion ? false : { opacity: 0.4, y: 3 }}
+                animate={{ opacity: 1, y: 0 }} transition={{ duration: reducedMotion ? 0 : 0.16 }}>{active.label}</motion.span>
             </output>
           </div>
           <div className="nexa-intensity-rail">
             <div className="nexa-intensity-track" aria-hidden="true">
-              <motion.div className="nexa-intensity-fill" style={{ width: thumbPosition }} />
+              <motion.div className="nexa-intensity-fill" style={{ width: continuous ? '100%' : thumbPosition }} />
               <ReasoningBond reducedMotion={reducedMotion} />
               <div className="nexa-intensity-sheen" />
             </div>
-            <div className="nexa-intensity-stops" aria-hidden="true">
+            {!continuous && <><div className="nexa-intensity-stops" aria-hidden="true">
               {options.map((option, index) => <span key={option.key} data-active={index < current} data-selected={index === current} />)}
             </div>
             <motion.div className="nexa-intensity-thumb" style={{ left: thumbPosition, x: '-50%' }} aria-hidden="true"><span /></motion.div>
             <input type="range" min={0} max={options.length - 1} step={1} value={current} disabled={options.length < 2}
-              aria-label={t('settings.reasoningEffort')} aria-valuetext={options[current].label}
+              aria-label={t('settings.reasoningEffort')} aria-valuetext={active.label}
               onChange={event => {
                 const value = Number(event.target.value);
-                if (drag.current) setDraft(value);
-                else if (keyboard.current) moveTo(value);
-                else commit(value);
+                if (drag.current) return;
+                if (keyboard.current) setDraft(options[value].key);
+                else void commit(options[value]);
               }}
               onPointerDown={event => {
-                if (event.button !== 0) return;
+                if (event.button !== 0 || !event.isPrimary || drag.current) return;
+                keyboard.current = false;
                 event.currentTarget.setPointerCapture(event.pointerId);
                 drag.current = { pointerId: event.pointerId, startX: event.clientX, moved: false };
-                moveTo(Math.round(pointerRatio(event) * lastIndex));
+                setDraft(options[Math.round(pointerRatio(event) * lastIndex)].key);
               }}
               onPointerMove={event => {
                 if (drag.current?.pointerId !== event.pointerId) return;
@@ -175,32 +183,53 @@ export function ReasoningIntensity({ options, selectedKey, onSelect, serviceTier
                 if (!drag.current.moved) return;
                 const value = pointerRatio(event);
                 progress.jump(value);
-                setDraft(Math.round(value * lastIndex));
+                setDraft(options[Math.round(value * lastIndex)].key);
               }}
               onPointerUp={event => {
                 if (drag.current?.pointerId !== event.pointerId) return;
                 drag.current = null;
-                commit(pointerRatio(event) * lastIndex);
+                const index = Math.round(pointerRatio(event) * lastIndex);
+                if (reducedMotion) progress.jump(index / lastIndex);
+                else progress.set(index / lastIndex);
+                void commit(options[index]);
               }}
-              onPointerCancel={() => { drag.current = null; moveTo(selected); }}
+              onLostPointerCapture={event => {
+                if (drag.current?.pointerId !== event.pointerId) return;
+                drag.current = null;
+                setDraft(null);
+              }}
               onKeyDown={event => { if (RANGE_KEYS.includes(event.key)) keyboard.current = true; }}
-              onKeyUp={event => { if (RANGE_KEYS.includes(event.key)) { keyboard.current = false; commit(Number(event.currentTarget.value)); } }}
-              onBlur={() => { keyboard.current = false; }}
-              className="nexa-intensity-range" />
+              onKeyUp={event => {
+                if (keyboard.current && RANGE_KEYS.includes(event.key)) {
+                  keyboard.current = false;
+                  void commit(options[Number(event.currentTarget.value)]);
+                }
+              }}
+              onBlur={() => { if (keyboard.current) { keyboard.current = false; setDraft(null); } }}
+              className="nexa-intensity-range" /></>}
           </div>
-          <div className="nexa-intensity-options mt-1.5 flex flex-wrap gap-1">
-            {options.map((option, index) => <motion.button type="button" key={option.key} onClick={() => commit(index)}
-              whileHover={reducedMotion ? undefined : { y: -1 }} whileTap={reducedMotion ? undefined : { scale: 0.97 }}
-              aria-pressed={current === index} className="relative isolate rounded-full px-2 py-1 text-[10px] text-text-secondary transition-colors focus-visible:outline-2 focus-visible:outline-accent">
-              {current === index && <motion.span className="nexa-intensity-option-highlight" layoutId={reducedMotion ? undefined : `${animationId}-option`} transition={reducedMotion ? transition : SPRING} />}
+          <div className="nexa-intensity-options">
+            {options.map((option, index) => <button type="button" key={option.key} onClick={() => void commit(option)} title={option.label}
+              aria-pressed={!continuous && current === index} className="relative isolate rounded-lg text-[10px] text-text-secondary transition-colors focus-visible:outline-2 focus-visible:outline-accent">
+              {!continuous && current === index && <motion.span className="nexa-intensity-option-highlight" layoutId={reducedMotion ? undefined : `${animationId}-option`} transition={reducedMotion ? transition : SPRING} />}
               {option.label}
-            </motion.button>)}
+            </button>)}
           </div>
+          {persistent && <button type="button" className="nexa-intensity-persistent" aria-pressed={continuous}
+            aria-describedby={animationId}
+            onClick={() => {
+              if (!continuous) lastFixed.current = active.key;
+              void commit(continuous ? options[current] : persistent);
+            }}>
+            <span className="nexa-intensity-clock" aria-hidden="true"><Timer size={16} /></span>
+            {persistent.label}
+            <span className="nexa-intensity-toggle" aria-hidden="true" />
+          </button>}
         </div>}
       </motion.div>
     </AnimatePresence>
-    {options.some(option => option.key === 'effort:persistent') && (
-      <p className="mt-2 text-[11px] leading-4 text-text-secondary">{t('settings.reasoningPersistentHint')}</p>
+    {persistent && (
+      <p id={animationId} className="mt-2 text-[11px] leading-4 text-text-secondary">{t('settings.reasoningPersistentHint')}</p>
     )}
   </div>;
 }

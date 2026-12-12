@@ -445,7 +445,7 @@ fn reconcile_late_desktop_receipts(
     let rows = {
         let conn = db.conn();
         let mut statement = conn.prepare(
-            "SELECT record.activity_id, record.record_json, event.seq, event.event_json
+            "SELECT record.activity_id, record.record_json, event.seq, nexa_snapshot_json_v1(event.event_json)
              FROM activity_records record
              JOIN activity_events event ON event.activity_id = record.activity_id
              WHERE record.conversation_id = ?1 AND record.state = 'completed'

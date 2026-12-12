@@ -439,6 +439,18 @@ pub struct LiveSessionManager {
 }
 
 impl LiveSessionManager {
+    /// A nonblocking admission check for optional disk maintenance.
+    pub fn is_idle(&self) -> bool {
+        self.sessions.try_lock().is_ok_and(|sessions| {
+            sessions.values().all(|session| {
+                session
+                    .snapshot
+                    .try_lock()
+                    .is_ok_and(|state| state.phase.is_terminal())
+            })
+        })
+    }
+
     pub fn start(
         &self,
         owner: &str,

@@ -1,7 +1,24 @@
 import { createContext, useContext, useEffect, useState, useCallback, useMemo, type ReactNode } from 'react';
+import { StartupSplash } from '../components/ui/StartupSplash';
 import type { Locale, TranslationKeys } from './types';
 import { updateTrayMenu } from '../lib/api';
 
+import { retry as zhCNRetry } from './locales/zh-CN/common.json';
+import { retry as enRetry } from './locales/en/common.json';
+import { retry as jaRetry } from './locales/ja/common.json';
+import { retry as koRetry } from './locales/ko/common.json';
+import { retry as zhTWRetry } from './locales/zh-TW/common.json';
+import { retry as frRetry } from './locales/fr/common.json';
+import { retry as deRetry } from './locales/de/common.json';
+import { retry as esRetry } from './locales/es/common.json';
+import { retry as ptRetry } from './locales/pt/common.json';
+import { retry as ruRetry } from './locales/ru/common.json';
+
+// Keep retry accessible even when both lazy language chunks fail to load.
+const retryLabels: Record<Locale, string> = {
+  'zh-CN': zhCNRetry, 'en': enRetry, 'ja': jaRetry, 'ko': koRetry, 'zh-TW': zhTWRetry,
+  fr: frRetry, de: deRetry, es: esRetry, pt: ptRetry, ru: ruRetry,
+};
 const localeLoaders: Record<Locale, () => Promise<TranslationKeys>> = {
   'zh-CN': () => import('./locales/zh-CN').then((module) => module.zhCN),
   en: () => import('./locales/en').then(module => module.en),
@@ -114,10 +131,9 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     [locale, setLocale, t, availableLocales],
   );
 
-  if (!translations) return <div role="status" aria-busy={!failed} className="grid h-full place-items-center">
-    {failed ? <button onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Retry loading language</button>
-      : <span className="h-5 w-5 animate-spin rounded-full border-2 border-accent border-t-transparent" />}
-  </div>;
+  if (!translations) return <StartupSplash>
+    {failed ? <button onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>{retryLabels[locale]}</button> : null}
+  </StartupSplash>;
   return (
     <I18nContext.Provider value={contextValue}>
       {children}

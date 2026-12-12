@@ -428,7 +428,7 @@ fn completed_batch_targets(
             return Ok(None);
         }
         let terminal: Option<(String,String)> = conn.query_row(
-            "SELECT record.record_json,event.event_json FROM activity_records record JOIN activity_events event ON event.activity_id=record.activity_id AND event.seq=json_extract(record.record_json,'$.lastEventSeq') WHERE record.activity_id=?1 AND record.task_run_id=?2 AND record.conversation_id=?3 AND record.state IN ('completed','failed','cancelled')",
+            "SELECT record.record_json,nexa_snapshot_json_v1(event.event_json) FROM activity_records record JOIN activity_events event ON event.activity_id=record.activity_id AND event.seq=json_extract(record.record_json,'$.lastEventSeq') WHERE record.activity_id=?1 AND record.task_run_id=?2 AND record.conversation_id=?3 AND record.state IN ('completed','failed','cancelled')",
             rusqlite::params![agent,run_id,conversation], |row| Ok((row.get(0)?,row.get(1)?))).optional()?;
         let Some((record, event)) = terminal else {
             return Ok(None);
@@ -536,7 +536,7 @@ fn native_run_targets(
     if !provider.as_deref().is_some_and(host_callback_runtime) {
         return Ok(None);
     }
-    let mut query = conn.prepare("SELECT kind,json_extract(payload_json,'$.run') FROM agent_run_events WHERE run_id=?1 AND kind IN ('toolStarted','toolCompleted') ORDER BY event_seq")?;
+    let mut query = conn.prepare("SELECT kind,json_extract(nexa_snapshot_json_v1(payload_json),'$.run') FROM agent_run_events WHERE run_id=?1 AND kind IN ('toolStarted','toolCompleted') ORDER BY event_seq")?;
     let events = query
         .query_map([run_id], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -726,6 +726,7 @@ mod tests {
             // unrelated migrations. The adjacent legacy test uses Database's
             // full schema and public conversation/subtask persistence APIs.
             let conn = Connection::open_in_memory().unwrap();
+            crate::snapshot_store::register(&conn).unwrap();
             conn.execute_batch("CREATE TABLE agent_task_runs(id TEXT,conversation_id TEXT,turn_id TEXT,provider TEXT);
                 CREATE TABLE agent_subtask_runs(id TEXT,parent_run_id TEXT,status TEXT,input_json TEXT,output_json TEXT);
                 CREATE TABLE conversations(id TEXT,parent_conversation_id TEXT,provider TEXT);

@@ -5,7 +5,7 @@ use ring::{
     aead, hmac,
     rand::{SecureRandom, SystemRandom},
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -311,6 +311,14 @@ impl Writer {
                 params![id, started, rate],
             )
             .map_err(err)?;
+        // Only this connection runs on the dedicated recording writer. A
+        // concurrent delete or recovery can own SQLite's single writer lock
+        // longer than a normal UI query. The journal and microphone queues
+        // can absorb this wait without dropping samples or blocking the UI.
+        store
+            .0
+            .busy_timeout(std::time::Duration::from_secs(11))
+            .map_err(err)?;
         Ok(Self {
             store,
             id,
@@ -373,7 +381,13 @@ impl Writer {
         if self.offset == 0 {
             return self.store.delete(&self.id);
         }
-        let tx = self.store.0.transaction().map_err(err)?;
+        // Acquire the writer lock before reading missing intervals. Upgrading
+        // a stale WAL read snapshot can fail immediately despite busy_timeout.
+        let tx = self
+            .store
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(err)?;
         if unconfirmed_ms > 0 {
             // The recognizer only counts packets it accepted. Walk backwards
             // over previously rejected ranges without counting them twice.

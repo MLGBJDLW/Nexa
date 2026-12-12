@@ -31,6 +31,7 @@ import { useConversationFileChanges } from '../../lib/useConversationFileChanges
 import type { TimelineEntry } from '../../lib/conversationTimeline';
 import { observeScrollFollow } from '../../lib/scrollFollow';
 import { hasInlineChatPreview } from '../../lib/markdownCodeProtection';
+import { visibleToolProgress } from '../../lib/thinkingSummary';
 import { TurnFileChanges } from '../../components/chat/TurnFileChanges';
 import { ToolStepScope, ToolStepRewind } from '../../components/chat/ToolStepRewind';
 import type { ToolStep } from '../../lib/api';
@@ -967,7 +968,7 @@ export function ChatMessages(props: ChatMessagesProps) {
         case "tool":
           return {
             text: "",
-            summary: section.toolCall.progressNote || section.toolCall.toolName.replace(/_/g, ' '),
+            summary: visibleToolProgress(section.toolCall.progressNote) || section.toolCall.toolName.replace(/_/g, ' '),
             node: (
               <TimelineToolCallCard
                 key={section.id}
@@ -996,7 +997,7 @@ export function ChatMessages(props: ChatMessagesProps) {
       const flushInteractionSteps = () => {
         if (interactionSteps.length === 0) return;
         const latest = interactionSteps[interactionSteps.length - 1].toolCall;
-        result.push({ text: '', summary: latest.progressNote || latest.toolName.replace(/_/g, ' '), node: <InteractionTrace key={interactionSteps[0].id} steps={interactionSteps} conversationId={conversationId} parentRunActive={parentRunActive} /> });
+        result.push({ text: '', summary: visibleToolProgress(latest.progressNote) || latest.toolName.replace(/_/g, ' '), node: <InteractionTrace key={interactionSteps[0].id} steps={interactionSteps} conversationId={conversationId} parentRunActive={parentRunActive} /> });
         interactionSteps = [];
       };
       for (const section of sections) {

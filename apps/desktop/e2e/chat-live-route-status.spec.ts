@@ -295,7 +295,15 @@ test.beforeEach(async ({ page }) => {
             }, thinkingDelayMs);
           }
 
-          if (localStorage.getItem("e2e-route-context-tool") === "1") {
+          const contextTool = localStorage.getItem("e2e-route-context-tool") === "1";
+          // Keep the live trace available until the test inspects both views.
+          const onReply = (emit: () => void, offset = 0) => {
+            if (contextTool) {
+              window.addEventListener("e2e:finish-tool", () => setTimeout(emit, offset), { once: true });
+            } else setTimeout(emit, textDelayMs + offset);
+          };
+          if (contextTool) {
+            assistantMessage.content = "Preparing context manifest";
             const contextToolRun = (status: "running" | "completed") => ({
               callId: "context-tool-call",
               toolName: "fetch_url",
@@ -344,24 +352,24 @@ test.beforeEach(async ({ page }) => {
                 run: contextToolRun("running"),
               });
             }, thinkingDelayMs + 20);
-            setTimeout(() => {
+            onReply(() => {
               emitEvent("agent://run-event", {
                 conversationId,
                 type: "toolRunCompleted",
                 run: contextToolRun("completed"),
               });
-            }, textDelayMs + 5);
+            }, 5);
           }
 
-          setTimeout(() => {
+          onReply(() => {
             emitEvent("agent://run-event", {
               conversationId,
               type: "textDelta",
               delta: assistantMessage.content,
             });
-          }, textDelayMs);
+          });
 
-          setTimeout(() => {
+          onReply(() => {
             messagesByConversation[conversationId] = [
               userMessage,
               assistantMessage,
@@ -380,7 +388,7 @@ test.beforeEach(async ({ page }) => {
               finishReason: "stop",
               cached: false,
             });
-          }, textDelayMs + 30);
+          }, 30);
 
           return {
             sessionId: "session-live-route",
@@ -442,10 +450,15 @@ test("hides internal context manifest details from trace tool chips", async ({
 
   await page.goto("/chat");
 
-  await expect(page.getByRole("button", { name: /fetch_url/ })).toBeVisible();
   const chatLog = page.getByLabel("Chat messages");
+  await expect(chatLog.getByTestId("thinking-summary")).toContainText("fetch url");
+  await expect(chatLog).not.toContainText("Preparing context manifest");
+  await chatLog.getByTestId("thinking-trace-toggle").click();
+  await expect(chatLog.getByRole("button", { name: /fetch_url/ })).toBeVisible();
   await expect(chatLog.getByText("Context used", { exact: true })).toHaveCount(0);
   await expect(chatLog.getByText("Preparing context manifest")).toHaveCount(0);
+  await page.evaluate(() => window.dispatchEvent(new Event("e2e:finish-tool")));
+  await expect(chatLog.getByLabel("Assistant response")).toContainText("Preparing context manifest");
 });
 
 test("hides the direct-response route banner until the first reply chunk arrives", async ({

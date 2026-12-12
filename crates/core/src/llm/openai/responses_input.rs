@@ -150,6 +150,7 @@ pub(super) fn responses_input_for_session(
 ) -> Result<Vec<serde_json::Value>, CoreError> {
     let mut items = Vec::new();
     let mut assistant_output_groups = Vec::new();
+    let mut deadline_seen = false;
     // Legacy callers without a turn key can only replay after the last user
     // message. An authenticated turn key also spans in-flight steering.
     let clock_start = persistent_session.and_then(|session| {
@@ -183,26 +184,35 @@ pub(super) fn responses_input_for_session(
             replay_items = replayable_responses_reasoning(message);
             // Clock state belongs only to the active persistent task. A
             // plain text/tool signature cannot introduce a provider deadline.
-            if replay_items.iter().any(ResponsesReplayPayload::clock_item) {
-                let same_task = clock_start.is_some_and(|index| index <= message_index)
-                    && message.provider_turn().is_some_and(|turn| {
-                        let ProviderReplayPayload::OpenAiResponseItems(payload) =
-                            &turn.replay_payload
-                        else {
-                            return false;
-                        };
-                        turn.route.provider_family == "openai"
-                            && turn.route.api_style
-                                == crate::llm::reasoning_profile::ReasoningApiStyle::OpenAiResponses
-                            && turn.route.model_id == "gpt-6.3-astra"
-                            && payload.persistent_scope.is_some()
-                            && persistent_session
-                                .and_then(|s| ResponsesReplayPayload::clock_scope(&replay_items, s))
-                                == payload.persistent_scope
-                    });
-                if !same_task {
-                    replay_items.retain(|item| !ResponsesReplayPayload::clock_item(item));
+            let clock = persistent_session
+                .filter(|_| clock_start.is_some_and(|index| index <= message_index))
+                .and_then(|session| {
+                    let turn = message.provider_turn()?;
+                    let ProviderReplayPayload::OpenAiResponseItems(payload) = &turn.replay_payload
+                    else {
+                        return None;
+                    };
+                    (turn.route.provider_family == "openai"
+                        && turn.route.api_style
+                            == crate::llm::reasoning_profile::ReasoningApiStyle::OpenAiResponses
+                        && turn.route.model_id == "gpt-6.3-astra"
+                        && payload.persistent_scope.is_some()
+                        && payload.clock_scope(session) == payload.persistent_scope)
+                        .then_some(payload)
+                });
+            if let Some(clock) = clock {
+                // A continuation can omit the unchanged deadline. Restore its
+                // signed original once only if local compaction evicted it.
+                if !deadline_seen {
+                    if let Some(prior) = clock.inherited_deadline.as_deref() {
+                        replay_items.insert(0, prior.clone());
+                    }
+                    deadline_seen = replay_items
+                        .iter()
+                        .any(|item| item["type"] == "reasoning_deadline");
                 }
+            } else {
+                replay_items.retain(|item| !ResponsesReplayPayload::clock_item(item));
             }
             // Copilot captures the entire authoritative output, including
             // function-only turns. Do not inject an extra empty assistant item.
@@ -450,7 +460,7 @@ mod tests {
             let response = parse_responses_completion(
                 serde_json::json!({"status": "completed", "output": output}),
                 dialect,
-                capability.clone(),
+                capability,
             )
             .unwrap();
             let mut assistant = Message::text(Role::Assistant, "");

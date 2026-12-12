@@ -13,6 +13,21 @@ class PhoneScreenEvidenceTest {
     @Test fun heldClickRemainsValidAcrossUnchangedPreviewCapture() {
         assertEquals("clicked-frame", refreshed(original.copy(controls = original.controls.toList())))
     }
+    @Test fun onlyVisibleAppPixelsCanReceiveScreenTaps() {
+        assertEquals(0f to 20f, original.tapPoint(0.0, 10.0))
+        assertEquals(1079f to 1599f, original.tapPoint(539.5, 799.5))
+        assertNull(original.tapPoint(1.0, 9.0)) // system bar
+        assertNull(original.tapPoint(230.0, 800.0)) // keyboard
+        assertNull(original.tapPoint(540.0, 12.0))
+        assertNull(original.tapPoint(539.999999, 12.0)) // rounds outside as a gesture Float
+        assertNull(original.tapPoint(Double.NaN, 15.0))
+        assertNull(original.tapPoint(5.0, Double.POSITIVE_INFINITY))
+        val floating = original.copy(appBounds=listOf(30,20,1080,2100), maskedBounds=listOf(listOf(400,700,800,1000)))
+        assertNull(floating.tapPoint(14.0, 10.0))
+        assertNull(floating.tapPoint(200.0, 1050.0))
+        assertNull(floating.tapPoint(200.0, 350.0))
+        assertEquals(800f to 700f, floating.tapPoint(400.0, 350.0))
+    }
     @Test fun changingAnyCapturedTargetEvidenceRequiresNewObservation() {
         val changes = listOf(original.copy(packageName="other.app"), original.copy(windowId=8),
             original.copy(rotation=1), original.copy(revision=13L), original.copy(appBounds=listOf(0,0,1080,2200)),

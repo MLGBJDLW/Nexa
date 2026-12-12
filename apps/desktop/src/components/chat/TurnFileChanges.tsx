@@ -74,9 +74,8 @@ export function TurnFileChanges({ conversationId, summary, docked = false }: { c
   return <div ref={rootRef} className={docked ? 'relative min-w-0 max-w-full' : 'relative my-3 min-w-0'} data-testid="turn-file-changes" data-turn-id={summary.turnId}
     onMouseEnter={() => setPreview(true)} onMouseLeave={() => setPreview(false)}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setPreview(false); }}>
-    <motion.button ref={triggerRef} type="button" aria-expanded={open} aria-controls={panelId} onFocus={() => setPreview(true)} onClick={() => { setOpen(value => !value); setPreview(false); }}
-      whileTap={reduceMotion ? undefined : { scale: 0.97 }}
-      className="inline-flex max-w-full items-center gap-2 rounded-full border border-border/70 bg-surface-1 px-3 py-1.5 text-xs text-text-secondary shadow-sm transition-colors hover:border-border-hover hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40">
+    <button ref={triggerRef} type="button" aria-expanded={open} aria-controls={panelId} onFocus={() => setPreview(true)} onClick={() => { setOpen(value => !value); setPreview(false); }}
+      className="inline-flex max-w-full items-center gap-2 rounded-full border border-border/70 bg-surface-1 px-3 py-1.5 text-xs text-text-secondary shadow-sm transition motion-safe:active:scale-[.97] motion-reduce:transition-none hover:border-border-hover hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40">
       {summary.pending ? <Loader2 size={13} className="shrink-0 animate-spin text-text-tertiary" /> : <FileDiff size={13} className="shrink-0 text-text-tertiary" />}
       <span className="inline-flex min-w-0 items-baseline gap-2 leading-none" data-testid="turn-changes-counts">
       <span data-testid="turn-changes-file-count">{summary.files.length ? <>{countParts[0]}<RollingCount value={summary.files.length} />{countParts[1]}</> : summary.pending ? t('common.loading') : t('chat.turnChangesPartial')}</span>
@@ -87,7 +86,7 @@ export function TurnFileChanges({ conversationId, summary, docked = false }: { c
       {(summary.partial || summary.unknownFiles > 0) && <span className="text-text-tertiary" title={t('chat.turnChangesCoverage')}>*</span>}
       </span>
       <ChevronRight size={12} className={`transition-transform duration-200 motion-reduce:transition-none ${open ? (docked ? '-rotate-90' : 'rotate-90') : ''}`} />
-    </motion.button>
+    </button>
     <AnimatePresence initial={false}>
     {preview && !open && summary.files.length > 0 && <motion.div key="preview" data-testid="file-changes-hover-preview"
       initial={{ opacity: 0, y: 5, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 3, scale: 0.98 }} transition={transition}

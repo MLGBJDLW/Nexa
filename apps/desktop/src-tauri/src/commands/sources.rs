@@ -457,6 +457,22 @@ pub fn set_storage_report_access_cmd(state: tauri::State<'_, AppState>, allowed:
 }
 
 #[tauri::command]
+pub async fn optimize_local_storage_cmd(
+    state: tauri::State<'_, AppState>,
+    live: tauri::State<'_, LiveState>,
+) -> Result<nexa_core::storage_optimization::StorageOptimization, String> {
+    let db = state.db.clone();
+    let work = state.background_work.clone();
+    let manager = live.manager.clone();
+    tokio::task::spawn_blocking(move || {
+        db.optimize_local_storage(move || work.foreground_idle() && manager.is_idle())
+            .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 pub async fn get_storage_usage_cmd(
     state: tauri::State<'_, AppState>,
 ) -> Result<nexa_core::storage_usage::StorageUsage, String> {
@@ -773,7 +789,7 @@ pub async fn rebuild_embeddings(
 // ── Feedback Commands ───────────────────────────────────────────────────
 
 #[tauri::command]
-pub fn add_feedback(
+pub async fn add_feedback(
     state: tauri::State<'_, AppState>,
     chunk_id: String,
     query_text: String,
@@ -786,8 +802,10 @@ pub fn add_feedback(
         other => return Err(format!("Invalid feedback action: {other}")),
     };
     state
-        .db
-        .add_feedback(&chunk_id, &query_text, feedback_action)
+        .db_executor
+        .write(move |db| db.add_feedback(&chunk_id, &query_text, feedback_action))
+        .await
+        .map(|execution| execution.value)
         .map_err(|e| e.to_string())
 }
 
@@ -825,28 +843,29 @@ pub async fn delete_feedback(
 ///
 /// `rating` semantics: `+1` = upvote, `-1` = downvote, `0` = clear.
 #[tauri::command]
-pub fn set_message_feedback_cmd(
+pub async fn set_message_feedback_cmd(
     state: tauri::State<'_, AppState>,
     message_id: String,
     conversation_id: String,
     rating: i32,
     note: Option<String>,
 ) -> Result<nexa_core::learning::MessageFeedback, String> {
-    let fb = state
-        .db
-        .set_message_feedback(&message_id, &conversation_id, rating, note.as_deref())
-        .map_err(|e| e.to_string())?;
-
-    if rating > 0 {
-        // Distill preceding user message + this assistant response into a
-        // learned-success row. Failures here are non-fatal — we still
-        // return the saved feedback.
-        if let Err(err) = spawn_learned_success_capture(state.db.clone(), message_id.clone()) {
-            warn!("Failed to capture learned success: {err}");
+    // Both the write and its optional learning reads can wait for storage
+    // maintenance. Keep that wait off the Tauri event loop.
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let fb = db
+            .set_message_feedback(&message_id, &conversation_id, rating, note.as_deref())
+            .map_err(|e| e.to_string())?;
+        if rating > 0 {
+            if let Err(err) = spawn_learned_success_capture(db, message_id) {
+                warn!("Failed to capture learned success: {err}");
+            }
         }
-    }
-
-    Ok(fb)
+        Ok(fb)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 /// Create the learned-success row synchronously, then fire-and-forget a
