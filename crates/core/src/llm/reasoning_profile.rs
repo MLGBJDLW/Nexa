@@ -579,7 +579,11 @@ pub fn resolve_reasoning_profile(
             && (super::openai::openai_pro_preset(model).is_some()
                 || matches!(
                     model,
-                    "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.2-astra" | "gpt-6.2-sol"
+                    "gpt-6-astra"
+                        | "gpt-6.1-sol"
+                        | "gpt-6.2-astra"
+                        | "gpt-6.2-sol"
+                        | "gpt-6.3-astra"
                 ))
         {
             value.mode_control = ThinkingModeControl::AlwaysOn;
@@ -767,6 +771,7 @@ pub fn resolve_reasoning_profile(
         || (provider == ProviderType::AzureOpenAi && is_azure_openai_endpoint(provider, base_url))
     {
         let always_on_profile = match model.as_str() {
+            "gpt-6.3-astra" if provider == ProviderType::OpenAi => Some("openai-gpt63-v1"),
             "gpt-6.2-astra" | "gpt-6.2-sol" if provider == ProviderType::OpenAi => {
                 Some("openai-gpt62-v1")
             }
@@ -2857,8 +2862,8 @@ mod tests {
     }
 
     #[test]
-    fn native_gpt62_responses_always_preserve_reasoning_with_endpoint_boundary() {
-        for model in ["gpt-6.2-astra", "gpt-6.2-sol"] {
+    fn native_gpt62_and_gpt63_responses_always_preserve_reasoning_with_endpoint_boundary() {
+        for model in ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"] {
             let value = resolve_reasoning_profile(
                 ProviderType::OpenAi,
                 Some("https://api.openai.com/v1"),

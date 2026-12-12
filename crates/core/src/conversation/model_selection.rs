@@ -293,13 +293,20 @@ impl TurnModelSelection {
             return Err(CoreError::InvalidInput("Choose a valid model ID".into()));
         }
         if self.reasoning_effort.as_deref().is_some_and(|effort| {
-            if crate::external_agent::preset(provider).is_some() || {
-                let route = crate::provider_registry::provider_type_for_parts(provider, base_url);
-                route.accepts_native_efforts() || route.is_vercel_gateway(base_url)
-            } {
+            let route = crate::provider_registry::provider_type_for_parts(provider, base_url);
+            if crate::external_agent::preset(provider).is_some()
+                || route.accepts_native_efforts()
+                || route.is_vercel_gateway(base_url)
+            {
                 // ACP option IDs are opaque. The connected session validates
                 // membership after selecting the actual model, before prompting.
                 effort.is_empty() || effort.len() > 512 || effort.chars().any(char::is_control)
+            } else if effort == "persistent" {
+                !(model == "gpt-6.3-astra"
+                    && self.reasoning_enabled != Some(false)
+                    && self.thinking_budget.is_none()
+                    && route == crate::llm::ProviderType::OpenAi
+                    && crate::llm::provider_boundary::is_openai_public_endpoint(route, base_url))
             } else {
                 !matches!(
                     effort,
@@ -456,6 +463,21 @@ mod tests {
             serde_json::json!({"model":"model", "baseUrl":"https://other.example"})
         )
         .is_err());
+        let mut persistent = TurnModelSelection {
+            model: "gpt-6.3-astra".into(),
+            reasoning_effort: Some("persistent".into()),
+            ..selection.clone()
+        };
+        assert!(persistent.validate_for_provider("open_ai", None).is_ok());
+        assert!(persistent
+            .validate_for_provider("openai_codex", None)
+            .is_ok());
+        assert!(persistent
+            .validate_for_provider("open_ai", Some("https://example.org/v1"))
+            .is_err());
+        persistent.model = "gpt-6.2-astra".into();
+        assert!(persistent.validate_for_provider("open_ai", None).is_err());
+
         let mut native_selection = selection.clone();
         native_selection.reasoning_effort = Some("balanced/native".into());
         assert!(

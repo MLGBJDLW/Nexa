@@ -110,12 +110,17 @@ pub fn resolve_agent_power_policy(input: AgentPowerPolicyInput<'_>) -> ResolvedA
 
     if let Some(reasoning) = capabilities.and_then(|capabilities| capabilities.reasoning) {
         reasoning_enabled = Some(true);
-        reasoning_effort = reasoning
-            .effort_levels
-            .iter()
-            .rev()
-            .find_map(|level| parse_reasoning_effort(level))
-            .filter(|effort| *effort != ReasoningEffort::None);
+        if !reasoning_effort
+            .as_ref()
+            .is_some_and(ReasoningEffort::is_persistent)
+        {
+            reasoning_effort = reasoning
+                .effort_levels
+                .iter()
+                .rev()
+                .find_map(|level| parse_reasoning_effort(level))
+                .filter(|effort| *effort != ReasoningEffort::None);
+        }
 
         if let Some(budget) = reasoning.thinking_budget.filter(|budget| budget.enabled) {
             if reasoning.effort_budget_exclusive && reasoning_effort.is_some() {
@@ -190,6 +195,22 @@ mod tests {
             AgentPowerMode::Nexus
         );
         assert!(AgentPowerMode::from_wire(Some("ultra")).is_err());
+    }
+
+    #[test]
+    fn nexus_does_not_enable_or_replace_explicit_persistent_reasoning() {
+        let mut settings = input(AgentPowerMode::Nexus, ProviderType::OpenAi, "gpt-6.3-astra");
+        assert_eq!(
+            resolve_agent_power_policy(settings.clone()).reasoning_effort,
+            Some(ReasoningEffort::Max)
+        );
+        let explicit =
+            ReasoningEffort::from_provider_wire(ProviderType::OpenAi, None, "persistent").unwrap();
+        settings.reasoning_effort = Some(explicit.clone());
+        assert_eq!(
+            resolve_agent_power_policy(settings).reasoning_effort,
+            Some(explicit)
+        );
     }
 
     #[test]

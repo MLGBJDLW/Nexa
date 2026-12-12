@@ -1720,6 +1720,7 @@ impl LlmProvider for ProviderHostedToolProvider {
                 replay: Box::new(
                     crate::llm::provider_turn::ProviderReplayPayload::DeepSeekResponseItems(
                         crate::llm::provider_turn::ResponsesReplayPayload {
+                            persistent_scope: None,
                             deepseek_no_reasoning_state: false,
                             response_status: "completed".to_string(),
                             items: vec![
@@ -3174,6 +3175,7 @@ impl LlmProvider for NativeContinuationProvider {
         let (replay, chunk) = match index {
             0 => (
                 Some(ResponsesReplayPayload {
+                    persistent_scope: None,
                     deepseek_no_reasoning_state: false,
                     response_status: "completed".into(),
                     items: vec![
@@ -3197,6 +3199,7 @@ impl LlmProvider for NativeContinuationProvider {
             ),
             1 => (
                 Some(ResponsesReplayPayload {
+                    persistent_scope: None,
                     deepseek_no_reasoning_state: false,
                     response_status: "incomplete".into(),
                     items: vec![

@@ -130,6 +130,9 @@ pub struct ResponsesReplayPayload {
     /// usage recorded zero reasoning tokens and no reasoning was observed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deepseek_no_reasoning_state: bool,
+    /// Local binding of provider-owned clock state to this conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent_scope: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,6 +144,62 @@ enum ResponsesReplayContract {
 }
 
 impl ResponsesReplayPayload {
+    pub(super) fn clock_item(item: &serde_json::Value) -> bool {
+        matches!(
+            item["type"].as_str(),
+            Some(
+                "reasoning_deadline" | "current_time_reminder" | "clock_call" | "clock_call_output"
+            )
+        )
+    }
+
+    pub(super) fn clock_scope(items: &[serde_json::Value], session: &str) -> Option<String> {
+        if session.is_empty() || !items.iter().any(Self::clock_item) {
+            return None;
+        }
+        // Bind the exact ordered metadata and its client calls using the
+        // existing installation secret. Never expose this tag on the wire.
+        let clock = items
+            .iter()
+            .filter(|item| Self::clock_item(item) || item["type"] == "function_call")
+            .collect::<Vec<_>>();
+        let scope = serde_json::to_string(&("responses-clock-v1", session, clock)).ok()?;
+        super::prompt_cache::privacy_preserving_routing_session_id(&scope)
+    }
+
+    pub(super) fn valid_clock_item(item: &serde_json::Value) -> bool {
+        let nonempty = |key: &str| item[key].as_str().is_some_and(|s| !s.trim().is_empty());
+        let utc = |key: &str| {
+            item[key].as_str().is_some_and(|s| {
+                (s.ends_with('Z') || s.ends_with("+00:00"))
+                    && chrono::DateTime::parse_from_rfc3339(s).is_ok()
+            })
+        };
+        let fields: &[&str] = match item["type"].as_str() {
+            Some("reasoning_deadline")
+                if utc("deadline")
+                    && matches!(
+                        item["reason"].as_str(),
+                        Some("activated" | "turn_start" | "updated")
+                    ) =>
+            {
+                &["deadline", "reason"]
+            }
+            Some("current_time_reminder") if utc("current_time") => &["current_time"],
+            Some("clock_call") if nonempty("call_id") => &["call_id"],
+            Some("clock_call_output") if nonempty("call_id") && utc("output") => {
+                &["call_id", "output"]
+            }
+            _ => return false,
+        };
+        nonempty("id")
+            && item.as_object().is_some_and(|object| {
+                object.keys().all(|key| {
+                    matches!(key.as_str(), "type" | "id") || fields.contains(&key.as_str())
+                })
+            })
+    }
+
     /// A provider-confirmed output limit can leave read-only reasoning state.
     /// It is useful for continuation, but never authorizes a client tool.
     fn is_output_continuation(&self, encrypted_reasoning_required: bool) -> bool {
@@ -149,6 +208,12 @@ impl ResponsesReplayPayload {
         }
         let mut has_reasoning = false;
         for item in &self.items {
+            if encrypted_reasoning_required
+                && self.persistent_scope.is_some()
+                && Self::valid_clock_item(item)
+            {
+                continue;
+            }
             if item
                 .get("id")
                 .and_then(serde_json::Value::as_str)
@@ -211,6 +276,9 @@ impl ResponsesReplayPayload {
     /// Inside a completed OpenAI response the item status is optional on
     /// reasoning and function calls. A function's stable identity is call_id.
     pub(super) fn completed_openai_item(item: &serde_json::Value) -> bool {
+        if Self::clock_item(item) {
+            return Self::valid_clock_item(item);
+        }
         let valid_id = |id: &serde_json::Value| id.as_str().is_some_and(|id| !id.trim().is_empty());
         let identity_valid = match item["type"].as_str() {
             Some("function_call") => item.get("id").is_none_or(valid_id),
@@ -261,6 +329,7 @@ impl ResponsesReplayPayload {
         ) || (contract == ResponsesReplayContract::DeepSeek
             && self.deepseek_no_reasoning_state);
         let mut call_ids = std::collections::HashSet::new();
+        let mut pending_clocks = std::collections::HashSet::new();
         let deepseek_web_without_thinking = contract == ResponsesReplayContract::DeepSeek
             && self
                 .items
@@ -276,6 +345,23 @@ impl ResponsesReplayPayload {
                 Self::completed_item(item)
             };
             match item.get("type").and_then(serde_json::Value::as_str) {
+                Some(kind)
+                    if contract == ResponsesReplayContract::OpenAi && Self::clock_item(item) =>
+                {
+                    if !completed || self.persistent_scope.is_none() {
+                        return false;
+                    }
+                    if let Some(id) = item["call_id"].as_str() {
+                        if kind == "clock_call" {
+                            if !call_ids.insert(id) {
+                                return false;
+                            }
+                            pending_clocks.insert(id);
+                        } else if !pending_clocks.remove(id) {
+                            return false;
+                        }
+                    }
+                }
                 Some("reasoning") => {
                     let has_state = if contract != ResponsesReplayContract::DeepSeek {
                         item.get("encrypted_content")
@@ -346,7 +432,8 @@ impl ResponsesReplayPayload {
                 _ => return false,
             }
         }
-        saw_reasoning || deepseek_web_without_thinking || optional_reasoning
+        pending_clocks.is_empty()
+            && (saw_reasoning || deepseek_web_without_thinking || optional_reasoning)
     }
 
     fn authorizes_calls(
@@ -1261,6 +1348,7 @@ pub fn decode_responses_reasoning_items(signature: &str) -> Option<ResponsesRepl
                 serde_json::from_str::<Vec<serde_json::Value>>(payload)
                     .ok()
                     .map(|items| ResponsesReplayPayload {
+                        persistent_scope: None,
                         deepseek_no_reasoning_state: false,
                         response_status: "legacy_unknown".to_string(),
                         items,
@@ -1347,6 +1435,7 @@ mod tests {
         );
 
         let response_payload = ResponsesReplayPayload {
+            persistent_scope: None,
             deepseek_no_reasoning_state: false,
             response_status: "completed".to_string(),
             items: vec![
@@ -1414,6 +1503,7 @@ mod tests {
     #[test]
     fn responses_replay_without_client_tools_is_turn_level_state() {
         let payload = ResponsesReplayPayload {
+            persistent_scope: None,
             deepseek_no_reasoning_state: false,
             response_status: "completed".to_string(),
             items: vec![
@@ -1620,6 +1710,7 @@ mod tests {
     #[test]
     fn incomplete_or_reasoning_missing_responses_payload_never_authorizes_tools() {
         let payload = ResponsesReplayPayload {
+            persistent_scope: None,
             deepseek_no_reasoning_state: false,
             response_status: "completed".to_string(),
             items: vec![
@@ -1697,6 +1788,7 @@ mod tests {
         })
         .to_string();
         let payload = ResponsesReplayPayload {
+            persistent_scope: None,
             deepseek_no_reasoning_state: false,
             response_status: "completed".to_string(),
             items: vec![
@@ -1763,6 +1855,7 @@ mod tests {
         })
         .to_string();
         let payload = ResponsesReplayPayload {
+            persistent_scope: None,
             deepseek_no_reasoning_state: false,
             response_status: "completed".to_string(),
             items: vec![
@@ -1820,6 +1913,7 @@ mod tests {
     fn mismatched_responses_sensitive_ledger_becomes_non_replayable_without_leaking() {
         let sentinel = "mismatched-response-secret-129a";
         let payload = ResponsesReplayPayload {
+            persistent_scope: None,
             deepseek_no_reasoning_state: false,
             response_status: "completed".to_string(),
             items: vec![
