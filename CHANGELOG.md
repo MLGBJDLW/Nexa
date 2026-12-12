@@ -7,6 +7,16 @@
 
 * **models:** support GPT-6.3 Astra Persistent and reduce startup and meeting memory ([#667](https://github.com/MLGBJDLW/Nexa/issues/667)) ([a0d3e29](https://github.com/MLGBJDLW/Nexa/commit/a0d3e29424b66ffb163fae885cd5ed3aeb060f63))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at a0d3e29424b66ffb163fae885cd5ed3aeb060f63 -->
+
+### What's Changed
+* feat(models): support GPT-6.3 Astra Persistent and reduce startup and meeting memory by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/667
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.15...nexa-monorepo-v0.22.16
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.15](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.14...nexa-monorepo-v0.22.15) (2026-12-11)
 
 ### Highlights
