@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.22.17](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.16...nexa-monorepo-v0.22.17) (2026-12-12)
+
+### Highlights
+
+- Keep Astra 6.3's original deadline through history compaction. The persistent option is now separate from fixed reasoning levels, and leaving it restores the previous level.
+- Smooth startup and navigation transitions, honor reduced motion and prevent repeated slider interactions from accumulating listeners. Interrupted browser actions release their pointer state, and desktop capture releases consumed frame buffers sooner.
+- Choose **Optimize storage** in Data & Privacy to losslessly compress eligible event history and reclaim unused database pages while idle. Keep a backup before downgrading because older releases may not replay compressed events.
+- Surface upcoming Alibaba Model Studio and Tencent TokenHub retirements without changing saved model selections.
+
+### Features
+
+* **runtime:** harden long sessions, refine reasoning controls and reclaim local storage ([#671](https://github.com/MLGBJDLW/Nexa/issues/671)) ([b6d2eb8](https://github.com/MLGBJDLW/Nexa/commit/b6d2eb835feac2e26046f07e6a5bdd76411764a4))
+
+
+### Bug Fixes
+
+* **catalog:** record upcoming Alibaba and TokenHub sunsets ([#670](https://github.com/MLGBJDLW/Nexa/issues/670)) ([2f957f2](https://github.com/MLGBJDLW/Nexa/commit/2f957f2fba4c8da720798ae0dc0c289ba6415b0d))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at b6d2eb835feac2e26046f07e6a5bdd76411764a4 -->
+
+### What's Changed
+* fix(catalog): record upcoming Alibaba and TokenHub sunsets by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/670
+* feat(runtime): harden long sessions, refine reasoning controls and reclaim local storage by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/671
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.16...nexa-monorepo-v0.22.17
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.16](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.15...nexa-monorepo-v0.22.16) (2026-12-12)
 
 ### Highlights
