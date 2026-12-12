@@ -207,16 +207,18 @@ function ReasoningScale({ options, persistent, selectedKey, onSelect, serviceTie
               className="nexa-intensity-range" /></>}
           </div>
           <div className="nexa-intensity-options">
-            {options.map((option, index) => <motion.button type="button" key={option.key} onClick={() => void commit(option)} title={option.label}
-              whileHover={reducedMotion ? undefined : { y: -1 }} whileTap={reducedMotion ? undefined : { scale: 0.97 }}
+            {options.map((option, index) => <button type="button" key={option.key} onClick={() => void commit(option)} title={option.label}
               aria-pressed={!continuous && current === index} className="relative isolate rounded-lg text-[10px] text-text-secondary transition-colors focus-visible:outline-2 focus-visible:outline-accent">
               {!continuous && current === index && <motion.span className="nexa-intensity-option-highlight" layoutId={reducedMotion ? undefined : `${animationId}-option`} transition={reducedMotion ? transition : SPRING} />}
               {option.label}
-            </motion.button>)}
+            </button>)}
           </div>
           {persistent && <button type="button" className="nexa-intensity-persistent" aria-pressed={continuous}
             aria-describedby={animationId}
-            onClick={() => void commit(continuous ? options[current] : persistent)}>
+            onClick={() => {
+              if (!continuous) lastFixed.current = active.key;
+              void commit(continuous ? options[current] : persistent);
+            }}>
             <span className="nexa-intensity-clock" aria-hidden="true"><Timer size={16} /></span>
             {persistent.label}
             <span className="nexa-intensity-toggle" aria-hidden="true" />

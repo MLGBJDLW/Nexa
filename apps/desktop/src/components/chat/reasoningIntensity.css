@@ -70,8 +70,18 @@
   line-height: 1.2;
   text-wrap: balance;
   overflow-wrap: anywhere;
+  transition: transform 160ms cubic-bezier(.2,.75,.25,1.15), background-color 160ms, color 160ms;
 }
-.nexa-intensity-options button:hover { background: var(--color-surface-2); }
+/* Native hover/press feedback keeps keyboard focus free of gesture listeners. */
+@media (hover: hover) {
+  .nexa-intensity-options button:hover { background: var(--color-surface-2); }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .nexa-intensity-options button:hover { transform: translateY(-1px); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .nexa-intensity-options button:active { transform: scale(.97); }
+}
 .nexa-intensity-persistent {
   --clock-color: color-mix(in srgb, #9475dd 75%, var(--color-text-primary));
   display: flex;
