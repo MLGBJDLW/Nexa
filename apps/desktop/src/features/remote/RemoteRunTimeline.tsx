@@ -4,7 +4,7 @@ import { StreamingMarkdown } from '../../components/chat/StreamingMarkdown';
 import { useTranslation } from '../../i18n';
 import { stripFollowupBlocks } from '../../lib/followupSuggestions';
 import { hasInlineChatPreview } from '../../lib/markdownCodeProtection';
-import { compactActivityLabel, thinkingSummary } from '../../lib/thinkingSummary';
+import { compactActivityLabel, thinkingSummary, visibleToolProgress } from '../../lib/thinkingSummary';
 import { completeReplayText } from './remoteHistory';
 import { useReducedMotionPreference } from '../../lib/uiMotion';
 
@@ -55,7 +55,8 @@ function mergeActivity(saved: RemoteTimelineItem[], live: RemoteTimelineItem[]) 
 }
 
 function ToolStep({ tool, running }: { tool: Extract<RemoteTimelineItem, { kind: 'tool' }>['tool']; running: boolean }) {
-  const details = Boolean(tool.progressNote || tool.arguments || tool.content);
+  const progress = visibleToolProgress(tool.progressNote);
+  const details = Boolean(progress || tool.arguments || tool.content);
   const label = <>
     {['failed', 'timedOut', 'declined', 'cancelled'].includes(tool.status)
       ? <CircleAlert size={15} className="shrink-0 text-danger" />
@@ -69,7 +70,7 @@ function ToolStep({ tool, running }: { tool: Extract<RemoteTimelineItem, { kind:
     <summary className="flex cursor-pointer list-none items-center gap-2.5">
       {label}<ChevronDown size={14} className="shrink-0 text-text-tertiary" />
     </summary>
-    {tool.progressNote && <p className="mt-3 break-words text-xs leading-5 text-text-secondary">{tool.progressNote}</p>}
+    {progress && <p className="mt-3 break-words text-xs leading-5 text-text-secondary">{progress}</p>}
     {tool.arguments && <pre className="mt-3 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-2 p-3 text-xs">{tool.arguments}</pre>}
     {tool.content && <div className="mt-3 max-h-80 overflow-auto"><StreamingMarkdown content={tool.content} isStreaming={false} reduceMotion /></div>}
   </details>;
@@ -80,7 +81,7 @@ function activitySummary(items: RemoteTimelineItem[]): string {
     const item = items[index];
     if (item.kind === 'tool') {
       const previous = items[index - 1];
-      const note = compactActivityLabel(item.tool.progressNote ?? '')
+      const note = compactActivityLabel(visibleToolProgress(item.tool.progressNote))
         || (previous?.kind === 'thinking' ? thinkingSummary(previous.text) : '');
       return note || compactActivityLabel(item.tool.toolName.replace(/_/g, ' '));
     }

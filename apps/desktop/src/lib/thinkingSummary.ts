@@ -1,3 +1,11 @@
+/** Hide internal context bookkeeping in tool labels only. Never filter a
+ * message body, reasoning text, real tool result or the persisted event. */
+export function visibleToolProgress(note?: string): string {
+  if (typeof note !== 'string') return '';
+  if (/^(?:preparing context manifest|context used|正在准备上下文清单|已使用上下文)(?:\.{3}|…)?$/i.test(note.trim())) return '';
+  return note;
+}
+
 /** Project a small activity label without parsing or copying the full trace. */
 export function thinkingSummary(text: string): string {
   let tail = text.slice(-1600);
