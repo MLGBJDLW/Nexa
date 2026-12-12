@@ -133,6 +133,10 @@ pub struct ResponsesReplayPayload {
     /// Local binding of provider-owned clock state to this conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistent_scope: Option<String>,
+    /// Last verified cutoff from the same turn, kept outside native output.
+    /// Local compaction may evict the response that first announced it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited_deadline: Option<Box<serde_json::Value>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -153,17 +157,28 @@ impl ResponsesReplayPayload {
         )
     }
 
-    pub(super) fn clock_scope(items: &[serde_json::Value], session: &str) -> Option<String> {
-        if session.is_empty() || !items.iter().any(Self::clock_item) {
+    pub(super) fn clock_scope(&self, session: &str) -> Option<String> {
+        if session.is_empty()
+            || (self.inherited_deadline.is_none() && !self.items.iter().any(Self::clock_item))
+        {
             return None;
         }
         // Bind the exact ordered metadata and its client calls using the
         // existing installation secret. Never expose this tag on the wire.
-        let clock = items
+        let clock = self
+            .items
             .iter()
             .filter(|item| Self::clock_item(item) || item["type"] == "function_call")
             .collect::<Vec<_>>();
-        let scope = serde_json::to_string(&("responses-clock-v1", session, clock)).ok()?;
+        let scope = if let Some(deadline) = self.inherited_deadline.as_deref() {
+            if deadline["type"] != "reasoning_deadline" || !Self::valid_clock_item(deadline) {
+                return None;
+            }
+            serde_json::to_string(&("responses-clock-v2", session, deadline, clock))
+        } else {
+            serde_json::to_string(&("responses-clock-v1", session, clock))
+        }
+        .ok()?;
         super::prompt_cache::privacy_preserving_routing_session_id(&scope)
     }
 
@@ -1349,6 +1364,7 @@ pub fn decode_responses_reasoning_items(signature: &str) -> Option<ResponsesRepl
                     .ok()
                     .map(|items| ResponsesReplayPayload {
                         persistent_scope: None,
+                        inherited_deadline: None,
                         deepseek_no_reasoning_state: false,
                         response_status: "legacy_unknown".to_string(),
                         items,
@@ -1436,6 +1452,7 @@ mod tests {
 
         let response_payload = ResponsesReplayPayload {
             persistent_scope: None,
+            inherited_deadline: None,
             deepseek_no_reasoning_state: false,
             response_status: "completed".to_string(),
             items: vec![
@@ -1504,6 +1521,7 @@ mod tests {
     fn responses_replay_without_client_tools_is_turn_level_state() {
         let payload = ResponsesReplayPayload {
             persistent_scope: None,
+            inherited_deadline: None,
             deepseek_no_reasoning_state: false,
             response_status: "completed".to_string(),
             items: vec![
@@ -1711,6 +1729,7 @@ mod tests {
     fn incomplete_or_reasoning_missing_responses_payload_never_authorizes_tools() {
         let payload = ResponsesReplayPayload {
             persistent_scope: None,
+            inherited_deadline: None,
             deepseek_no_reasoning_state: false,
             response_status: "completed".to_string(),
             items: vec![
@@ -1789,6 +1808,7 @@ mod tests {
         .to_string();
         let payload = ResponsesReplayPayload {
             persistent_scope: None,
+            inherited_deadline: None,
             deepseek_no_reasoning_state: false,
             response_status: "completed".to_string(),
             items: vec![
@@ -1856,6 +1876,7 @@ mod tests {
         .to_string();
         let payload = ResponsesReplayPayload {
             persistent_scope: None,
+            inherited_deadline: None,
             deepseek_no_reasoning_state: false,
             response_status: "completed".to_string(),
             items: vec![
@@ -1914,6 +1935,7 @@ mod tests {
         let sentinel = "mismatched-response-secret-129a";
         let payload = ResponsesReplayPayload {
             persistent_scope: None,
+            inherited_deadline: None,
             deepseek_no_reasoning_state: false,
             response_status: "completed".to_string(),
             items: vec![

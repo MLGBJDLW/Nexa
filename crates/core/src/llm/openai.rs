@@ -1881,6 +1881,36 @@ fn persistent_session(
     }
 }
 
+struct PersistentContext {
+    session: String,
+    deadline: Option<Box<serde_json::Value>>,
+}
+
+impl PersistentContext {
+    fn from_body(
+        request: &CompletionRequest,
+        dialect: super::native_search::NativeSearchDialect,
+        body: &serde_json::Value,
+    ) -> Option<Self> {
+        let session = persistent_session(request, dialect)?;
+        // Only the validated input projection contains authenticated native
+        // clock items. Ignore user text and prefer the most recent update.
+        let deadline = body["input"]
+            .as_array()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .rfind(|item| item["type"] == "reasoning_deadline")
+            })
+            .cloned()
+            .map(Box::new);
+        Some(Self {
+            session: session.to_owned(),
+            deadline,
+        })
+    }
+}
+
 fn parse_responses_output(
     value: serde_json::Value,
     dialect: super::native_search::NativeSearchDialect,
@@ -1888,7 +1918,7 @@ fn parse_responses_output(
     copilot: bool,
     request_disabled_reasoning: bool,
     streamed_reasoning: Option<&HashMap<u64, ResponsesReasoningItem>>,
-    persistent_session: Option<&str>,
+    persistent: Option<&PersistentContext>,
 ) -> Result<CompletionResponse, CoreError> {
     let response_status = value
         .get("status")
@@ -2150,7 +2180,7 @@ fn parse_responses_output(
                 }
             }
             Some(_) if native_openai && ResponsesReplayPayload::clock_item(item) => {
-                if persistent_session.is_some() {
+                if persistent.is_some() {
                     if !item_completed {
                         return Err(CoreError::Llm(
                             "OpenAI returned malformed clock state".into(),
@@ -2180,17 +2210,32 @@ fn parse_responses_output(
     // An OpenAI response can call a function directly. Replay the full native
     // output and still require encrypted state for every reasoning item it did emit.
     let native_tool_turn = (native_openai || deepseek_no_reasoning_state) && !tool_calls.is_empty();
+    let capture = |items: Vec<serde_json::Value>, deepseek_no_reasoning_state| {
+        let mut payload = ResponsesReplayPayload {
+            persistent_scope: None,
+            inherited_deadline: None,
+            response_status: response_status.clone(),
+            deepseek_no_reasoning_state,
+            items,
+        };
+        if let Some(context) = persistent {
+            if response_completed
+                && native_tool_turn
+                && !payload
+                    .items
+                    .iter()
+                    .any(|item| item["type"] == "reasoning_deadline")
+            {
+                payload.inherited_deadline = context.deadline.clone();
+            }
+            payload.persistent_scope = payload.clock_scope(&context.session);
+        }
+        payload
+    };
     let provider_replay = (replay_sequence_valid
         && (has_replay_reasoning || hosted_web_turn || native_tool_turn))
         .then(|| {
-            let payload = super::provider_turn::ResponsesReplayPayload {
-                persistent_scope: persistent_session.and_then(|session| {
-                    ResponsesReplayPayload::clock_scope(&reasoning_replay, session)
-                }),
-                deepseek_no_reasoning_state,
-                response_status: response_status.clone(),
-                items: reasoning_replay,
-            };
+            let payload = capture(reasoning_replay, deepseek_no_reasoning_state);
             if let Some(first_tool_call) = tool_calls.first_mut() {
                 first_tool_call.thought_signature =
                     super::provider_turn::encode_responses_reasoning_items(&payload);
@@ -2209,13 +2254,7 @@ fn parse_responses_output(
             {
                 return None;
             }
-            let payload = super::provider_turn::ResponsesReplayPayload {
-                persistent_scope: persistent_session
-                    .and_then(|session| ResponsesReplayPayload::clock_scope(output, session)),
-                deepseek_no_reasoning_state: false,
-                response_status: response_status.clone(),
-                items: output.clone(),
-            };
+            let payload = capture(output.clone(), false);
             let replay = if dialect == super::native_search::NativeSearchDialect::DeepSeekResponses
             {
                 super::provider_turn::ProviderReplayPayload::DeepSeekResponseItems(payload)
@@ -2229,6 +2268,7 @@ fn parse_responses_output(
         let payload = super::provider_turn::ProviderReplayPayload::CopilotResponseItems(
             super::provider_turn::ResponsesReplayPayload {
                 persistent_scope: None,
+                inherited_deadline: None,
                 deepseek_no_reasoning_state: false,
                 response_status: response_status.clone(),
                 items: output.clone(),
@@ -2319,7 +2359,7 @@ fn responses_usage_from_value(usage_value: serde_json::Value) -> Usage {
 #[derive(Default)]
 struct ResponsesAssembler {
     copilot: bool,
-    persistent_session: Option<String>,
+    persistent: Option<PersistentContext>,
     request_disabled_reasoning: bool,
     answer: String,
     reasoning_items: HashMap<u64, ResponsesReasoningItem>,
@@ -3031,7 +3071,7 @@ fn project_responses_stream_event(
             if !projection.copilot
                 && dialect == super::native_search::NativeSearchDialect::OpenAiResponses
                 && (value["item"]["type"] == "reasoning"
-                    || (projection.persistent_session.is_some()
+                    || (projection.persistent.is_some()
                         && ResponsesReplayPayload::clock_item(&value["item"]))) =>
         {
             let id = value["item"]["id"]
@@ -3156,7 +3196,7 @@ fn project_responses_stream_event(
                 projection.copilot,
                 projection.request_disabled_reasoning,
                 Some(&projection.reasoning_items),
-                projection.persistent_session.as_deref(),
+                projection.persistent.as_ref(),
             )?;
             if let Some(tool_calls) = completed.tool_calls.as_mut() {
                 for call in tool_calls {
@@ -3596,6 +3636,7 @@ impl OpenAiProvider {
         let body = self.responses_body(request, dialect, hosted_search)?;
         let (request_timeout, _) = responses_timeouts(&self.config, &request.model, &body);
         let delivery_error = responses_delivery_error(persistent_responses_body(&body));
+        let context = PersistentContext::from_body(request, dialect, &body);
         let request_disabled_reasoning = body
             .pointer("/reasoning/effort")
             .is_some_and(|effort| effort == "none");
@@ -3657,7 +3698,7 @@ impl OpenAiProvider {
             self.copilot_model.is_some(),
             request_disabled_reasoning,
             None,
-            persistent_session(request, dialect),
+            context.as_ref(),
         )?;
         transport.record_transport_success();
         Ok(parsed)
@@ -3684,6 +3725,7 @@ impl OpenAiProvider {
             responses_timeouts(&self.config, &request.model, &body);
         let persistent = persistent_responses_body(&body);
         let delivery_error = responses_delivery_error(persistent);
+        let context = PersistentContext::from_body(request, dialect, &body);
         let request_disabled_reasoning = body
             .pointer("/reasoning/effort")
             .is_some_and(|effort| effort == "none");
@@ -3726,7 +3768,7 @@ impl OpenAiProvider {
         let (tx, rx) = mpsc::channel(64);
         let projection = ResponsesAssembler {
             copilot: self.copilot_model.is_some(),
-            persistent_session: persistent_session(request, dialect).map(str::to_owned),
+            persistent: context,
             request_disabled_reasoning,
             ..Default::default()
         };
@@ -7839,11 +7881,11 @@ data: [DONE]
             false,
             false,
             None,
-            request.routing_session_id.as_deref(),
+            PersistentContext::from_body(&request, OpenAiResponses, &json!({})).as_ref(),
         )
         .unwrap();
         let mut stream = ResponsesAssembler {
-            persistent_session: request.routing_session_id.clone(),
+            persistent: PersistentContext::from_body(&request, OpenAiResponses, &json!({})),
             ..Default::default()
         };
         for (index, item) in output[..5].iter().enumerate() {
@@ -7899,6 +7941,72 @@ data: [DONE]
             &input(&request).as_array().unwrap()[1..7],
             output.as_slice()
         );
+        // The API omits an unchanged deadline from later tool responses.
+        // Nexa's local compaction may then evict the first tool exchange.
+        let mut continued = request.clone();
+        let follow_up = json!({"type":"function_call","id":"f2","call_id":"fc2","name":"check","arguments":"{}"});
+        let result = parse_responses_output(
+            json!({"status":"completed","output":[follow_up]}),
+            OpenAiResponses,
+            capability,
+            false,
+            false,
+            None,
+            PersistentContext::from_body(
+                &continued,
+                OpenAiResponses,
+                &json!({"input":input(&continued)}),
+            )
+            .as_ref(),
+        )
+        .unwrap();
+        let follow_up_calls = result.tool_calls.unwrap();
+        let envelope = ProviderTurnEnvelope::capture_with_replay_payload(
+            "turn",
+            "second",
+            provider.route_snapshot(&continued),
+            "",
+            None,
+            None,
+            follow_up_calls.clone(),
+            true,
+            result.provider_replay,
+        );
+        assert!(envelope.authorizes_tool_dispatch());
+        let mut next = Message::text(Role::Assistant, "");
+        next.tool_calls = Some(follow_up_calls);
+        next.set_provider_turn(envelope);
+        continued.messages.push(next);
+        continued
+            .messages
+            .push(Message::text_with_name(Role::Tool, "done", "fc2"));
+        let full = input(&continued);
+        assert_eq!(
+            full.as_array()
+                .unwrap()
+                .iter()
+                .filter(|i| i["type"] == "reasoning_deadline")
+                .count(),
+            1
+        );
+        continued.messages.drain(1..3);
+        let compacted = input(&continued);
+        assert_eq!(compacted[1], output[0]);
+        assert_eq!(compacted[2], follow_up);
+        let mut altered = continued.clone();
+        let mut turn = altered.messages[1].provider_turn().unwrap().clone();
+        let crate::llm::provider_turn::ProviderReplayPayload::OpenAiResponseItems(payload) =
+            &mut turn.replay_payload
+        else {
+            panic!("missing continuation")
+        };
+        assert_eq!(payload.items, vec![follow_up.clone()]);
+        payload.inherited_deadline.as_mut().unwrap()["deadline"] = json!("2026-12-14T00:00:00Z");
+        altered.messages[1].set_provider_turn(turn);
+        assert_eq!(input(&altered)[1], follow_up);
+        continued.routing_session_id = Some("task-b".into());
+        assert_eq!(input(&continued)[1], follow_up);
+
         let no_clock = |request: &CompletionRequest| {
             let items = input(request);
             assert!(!items
