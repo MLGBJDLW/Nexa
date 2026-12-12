@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.22.17](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.16...nexa-monorepo-v0.22.17) (2026-12-12)
+
+
+### Features
+
+* **runtime:** harden long sessions, refine reasoning controls and reclaim local storage ([#671](https://github.com/MLGBJDLW/Nexa/issues/671)) ([b6d2eb8](https://github.com/MLGBJDLW/Nexa/commit/b6d2eb835feac2e26046f07e6a5bdd76411764a4))
+
+
+### Bug Fixes
+
+* **catalog:** record upcoming Alibaba and TokenHub sunsets ([#670](https://github.com/MLGBJDLW/Nexa/issues/670)) ([2f957f2](https://github.com/MLGBJDLW/Nexa/commit/2f957f2fba4c8da720798ae0dc0c289ba6415b0d))
+
 ## [0.22.16](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.15...nexa-monorepo-v0.22.16) (2026-12-12)
 
 ### Highlights
