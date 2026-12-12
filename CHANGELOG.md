@@ -12,6 +12,17 @@
 
 * **catalog:** record upcoming Alibaba and TokenHub sunsets ([#670](https://github.com/MLGBJDLW/Nexa/issues/670)) ([2f957f2](https://github.com/MLGBJDLW/Nexa/commit/2f957f2fba4c8da720798ae0dc0c289ba6415b0d))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at b6d2eb835feac2e26046f07e6a5bdd76411764a4 -->
+
+### What's Changed
+* fix(catalog): record upcoming Alibaba and TokenHub sunsets by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/670
+* feat(runtime): harden long sessions, refine reasoning controls and reclaim local storage by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/671
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.16...nexa-monorepo-v0.22.17
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.16](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.15...nexa-monorepo-v0.22.16) (2026-12-12)
 
 ### Highlights
