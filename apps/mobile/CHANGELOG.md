@@ -2,6 +2,12 @@
 
 ## [0.6.15](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.14...nexa-mobile-v0.6.15) (2026-12-12)
 
+### Highlights
+
+- Keep standalone meeting audio through temporary database stalls and improve speech recovery after a connection drops. Previously sealed audio remains available after an interrupted recording.
+- Use a separate persistent reasoning option for Astra 6.3 without shifting the fixed slider levels. Startup transitions also respect the device's reduced motion setting.
+- Optimize event history on demand without rebuilding an entire database in memory. New Android databases return free pages incrementally and older files reuse them. Keep a backup before downgrading.
+- Stop interrupted screen captures sooner and recheck visible targets before applying delayed taps.
 
 ### Features
 
