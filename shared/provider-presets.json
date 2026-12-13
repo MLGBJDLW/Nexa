@@ -840,8 +840,8 @@
         "supportsTools": true,
         "supportsStructuredOutput": true,
         "recommended": false,
-        "lastVerifiedAt": "2026-12-03",
-        "documentationRef": "https://developers.openai.com/api/docs/models/gpt-5-pro",
+        "lastVerifiedAt": "2026-12-13",
+        "documentationRef": "https://developers.openai.com/api/docs/deprecations",
         "capabilities": {
           "reasoning": {
             "mode": "always",
@@ -854,9 +854,11 @@
             }
           }
         },
-        "status": "deprecated",
+        "status": "removed",
         "deprecationDate": "2026-12-11",
-        "replacementModelId": "gpt-6.2-sol"
+        "replacementModelId": "gpt-6.2-sol",
+        "source": "official",
+        "productReadiness": "known"
       },
       {
         "id": "gpt-5.1",
@@ -908,11 +910,11 @@
           "gpt-5-2025-08-07"
         ],
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
         "recommended": false,
         "deprecationDate": "2026-12-11",
         "replacementModelId": "gpt-6.2-sol",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-13",
         "documentationRef": "https://developers.openai.com/api/docs/deprecations",
         "contextTokens": 400000,
         "maxOutputTokens": 128000,
@@ -942,7 +944,8 @@
           "serviceTiers": [
             "fast"
           ]
-        }
+        },
+        "productReadiness": "known"
       },
       {
         "id": "gpt-5-mini",
@@ -964,12 +967,17 @@
             "fast"
           ]
         },
-        "status": "deprecated",
+        "status": "removed",
         "recommended": false,
         "deprecationDate": "2026-12-11",
         "replacementModelId": "gpt-6.1-terra",
-        "lastVerifiedAt": "2026-12-03",
-        "documentationRef": "https://developers.openai.com/api/docs/deprecations"
+        "lastVerifiedAt": "2026-12-13",
+        "documentationRef": "https://developers.openai.com/api/docs/deprecations",
+        "source": "official",
+        "productReadiness": "known",
+        "aliases": [
+          "gpt-5-mini-2025-08-07"
+        ]
       },
       {
         "id": "gpt-5-nano",
@@ -988,12 +996,17 @@
             }
           }
         },
-        "status": "deprecated",
+        "status": "removed",
         "recommended": false,
         "deprecationDate": "2026-12-11",
         "replacementModelId": "gpt-6-luna",
-        "lastVerifiedAt": "2026-12-03",
-        "documentationRef": "https://developers.openai.com/api/docs/deprecations"
+        "lastVerifiedAt": "2026-12-13",
+        "documentationRef": "https://developers.openai.com/api/docs/deprecations",
+        "source": "official",
+        "productReadiness": "known",
+        "aliases": [
+          "gpt-5-nano-2025-08-07"
+        ]
       },
       {
         "id": "gpt-4.1",
@@ -1088,12 +1101,12 @@
             }
           }
         },
-        "status": "deprecated",
+        "status": "removed",
         "recommended": false,
         "deprecationDate": "2026-12-11",
         "replacementModelId": "gpt-6.2-sol",
-        "lastVerifiedAt": "2026-12-03",
-        "documentationRef": "https://developers.openai.com/api/docs/models/o3-pro",
+        "lastVerifiedAt": "2026-12-13",
+        "documentationRef": "https://developers.openai.com/api/docs/deprecations",
         "aliases": [
           "o3-pro-2025-06-10"
         ],
@@ -1104,7 +1117,9 @@
           "image"
         ],
         "supportsTools": true,
-        "supportsStructuredOutput": true
+        "supportsStructuredOutput": true,
+        "source": "official",
+        "productReadiness": "known"
       },
       {
         "id": "o4-mini",
@@ -1155,12 +1170,17 @@
             "fast"
           ]
         },
-        "status": "deprecated",
+        "status": "removed",
         "recommended": false,
         "deprecationDate": "2026-12-11",
         "replacementModelId": "gpt-6.2-sol",
-        "lastVerifiedAt": "2026-12-03",
-        "documentationRef": "https://developers.openai.com/api/docs/deprecations"
+        "lastVerifiedAt": "2026-12-13",
+        "documentationRef": "https://developers.openai.com/api/docs/deprecations",
+        "source": "official",
+        "productReadiness": "known",
+        "aliases": [
+          "o3-2025-04-16"
+        ]
       },
       {
         "id": "o3-mini",
@@ -12360,10 +12380,11 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-12-08",
+        "lastVerifiedAt": "2026-12-13",
         "documentationRef": "https://openrouter.ai/api/v1/models",
         "maxOutputTokens": 131072,
-        "status": "active",
+        "status": "deprecated",
+        "deprecationDate": "2026-12-31",
         "recommended": false
       },
       {
@@ -31959,6 +31980,220 @@
       {
         "id": "gemma2:latest",
         "name": "Gemma 2"
+      },
+      {
+        "id": "flint-1.1:latest",
+        "name": "Flint 1.1",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-13",
+        "documentationRef": "https://ollama.com/library/flint-1.1",
+        "recommended": false,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
+        "id": "inkling-2-mini:latest",
+        "name": "Inkling 2 Mini",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-13",
+        "documentationRef": "https://ollama.com/library/inkling-2-mini",
+        "recommended": false,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
+        "id": "molmo3:latest",
+        "name": "Molmo 3",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-13",
+        "documentationRef": "https://ollama.com/library/molmo3",
+        "recommended": false,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": false,
+        "capabilities": {
+          "vision": true
+        }
+      },
+      {
+        "id": "medgemma2:latest",
+        "name": "MedGemma 2",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-13",
+        "documentationRef": "https://ollama.com/library/medgemma2",
+        "recommended": false,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
+        "id": "ripple-preview:latest",
+        "name": "Ripple Preview",
+        "source": "official",
+        "status": "preview",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-13",
+        "documentationRef": "https://ollama.com/library/ripple-preview",
+        "recommended": false,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
+        "id": "mimo-v2.6:latest",
+        "name": "MiMo V2.6 Distill Qwen 9B",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-13",
+        "documentationRef": "https://ollama.com/library/mimo-v2.6",
+        "recommended": false,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
+        "id": "lfm3:latest",
+        "name": "LFM3 1.7B",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-13",
+        "documentationRef": "https://ollama.com/library/lfm3",
+        "recommended": false,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
+      },
+      {
+        "id": "lfm3-vl:latest",
+        "name": "LFM3 VL 2B",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-13",
+        "documentationRef": "https://ollama.com/library/lfm3-vl",
+        "recommended": false,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        }
       }
     ]
   },

@@ -29,8 +29,13 @@ test('Alibaba Prime remains explicit Beijing-only selection with base capabiliti
   for (const p of presets.filter(p => p.id !== 'alibaba-model-studio')) assert.ok(!p.models.some(m => m.id === prime.id));
 });
 
-test('other corroborated withdrawals stay scoped to their operation', () => {
-  assert.equal(models('openrouter').find(m => m.id === 'z-ai/glm-4.7').deprecationDate, undefined);
+test('the revised GLM 4.7 expiration stays scoped to the exact OpenRouter chat route', () => {
+  const glm = models('openrouter').find(m => m.id === 'z-ai/glm-4.7');
+  assert.equal(glm.status, 'deprecated');
+  assert.equal(glm.deprecationDate, '2026-12-31');
+  for (const endpoint of ['zhipu', 'zhipu-intl']) {
+    assert.equal(models(endpoint).find(m => m.id === 'glm-4.7').deprecationDate, undefined);
+  }
   const decisions = JSON.parse(readFileSync(new URL('../../../shared/system-one-provider-presets.json', import.meta.url), 'utf8'));
   const m = decisions.find(p => p.id === 'openrouter').models.find(m => m.id === 'liquid/d1-ultra');
   assert.equal(m.status, 'active'); assert.equal(m.deprecationDate, undefined);
