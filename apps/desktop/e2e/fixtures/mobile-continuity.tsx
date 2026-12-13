@@ -133,11 +133,14 @@ export function renderMobileContinuity() {
       { id:'user2', role:'user', content:'第二份报表有几个部分？', sortOrder:6 },
     ].map(row => ({...row,totalChars:row.content.length}));
     const historicalAnswer = messages.find(message => message.id === 'old-final')!;
-    const historicalContent = historicalAnswer.content;
-    Object.defineProperty(historicalAnswer, 'content', { enumerable: true, get: () => {
-      historicalContentReads++;
-      return historicalContent;
-    }});
+    // Track both rerendering an old answer and walking the history for its id.
+    for (const key of ['id', 'content'] as const) {
+      const original = historicalAnswer[key];
+      Object.defineProperty(historicalAnswer, key, { enumerable: true, get: () => {
+        historicalContentReads++;
+        return original;
+      }});
+    }
     const persisted = sessionStorage.getItem('fixture-completed-turn');
     if (persisted) messages.push(...JSON.parse(persisted));
     else {

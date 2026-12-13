@@ -89,6 +89,7 @@ interface RemoteTranscriptProps {
 
 const EMPTY_TIMELINE: RemoteTimelineItem[] = [];
 const LIVE_TURN: PhoneTurn = { key: 'live', visible: [], activity: [] };
+const turnKey = (turn: PhoneTurn) => turn.key;
 
 const RemoteTranscriptTurn = memo(function RemoteTranscriptTurn({ readWhole, onRetry, onReuse, turn, timeline, running, finalMessageId, runId, more, speak, speakingId, answerRef, loadAttachment }: Omit<RemoteTranscriptProps, 'messages' | 'runUserId'> & { turn: PhoneTurn }) {
   const finalIndex = turn.visible.findIndex(message => message.id === finalMessageId);
@@ -157,15 +158,19 @@ export const RemoteTranscript = memo(function RemoteTranscript({ readWhole, onRe
 
   // Old peers do not send a user anchor. Attach their replay only to a
   // known final or the last open turn, never to an unrelated prior answer.
-  let liveTurn = finalMessageId ? turns.find(item => item.visible.some(message => message.id === finalMessageId)) : undefined;
-  if (!liveTurn && runUserId) liveTurn = turns.find(item => item.promptId === runUserId || item.visible.some(message => message.id === runUserId));
   const lastTurn = turns[turns.length - 1];
-  if (!liveTurn && !runUserId && !lastTurn?.visible.some(message => message.role === 'assistant')) liveTurn = lastTurn;
-  if (!liveTurn && timeline.length) liveTurn = LIVE_TURN;
-  const displayedTurns = liveTurn === LIVE_TURN ? [...turns, LIVE_TURN] : turns;
-  const anchorIndex = focusMessageId ? displayedTurns.findIndex(turn => turn.visible.some(message => message.id === focusMessageId))
-    : liveTurn ? displayedTurns.indexOf(liveTurn) : undefined;
-  return <WindowedRows rows={displayedTurns} rowKey={item => item.key} estimate={240} gap={16} pinnedIndex={anchorIndex}>{item => {
+  const hasTimeline = timeline.length > 0;
+  const { displayedTurns, liveTurn, anchorIndex } = useMemo(() => {
+    let liveTurn = finalMessageId ? turns.find(item => item.visible.some(message => message.id === finalMessageId)) : undefined;
+    if (!liveTurn && runUserId) liveTurn = turns.find(item => item.promptId === runUserId || item.visible.some(message => message.id === runUserId));
+    if (!liveTurn && !runUserId && !lastTurn?.visible.some(message => message.role === 'assistant')) liveTurn = lastTurn;
+    if (!liveTurn && hasTimeline) liveTurn = LIVE_TURN;
+    const displayedTurns = liveTurn === LIVE_TURN ? [...turns, LIVE_TURN] : turns;
+    const anchorIndex = focusMessageId ? displayedTurns.findIndex(turn => turn.visible.some(message => message.id === focusMessageId))
+      : liveTurn ? displayedTurns.indexOf(liveTurn) : undefined;
+    return { displayedTurns, liveTurn, anchorIndex };
+  }, [turns, lastTurn, finalMessageId, runUserId, hasTimeline, focusMessageId]);
+  return <WindowedRows rows={displayedTurns} rowKey={turnKey} estimate={240} gap={16} pinnedIndex={anchorIndex}>{item => {
     const live = item === liveTurn;
     return <RemoteTranscriptTurn readWhole={readWhole} onRetry={item === lastTurn && !running ? onRetry : undefined} onReuse={onReuse} key={item.key} turn={item} timeline={live ? timeline : EMPTY_TIMELINE}
       runId={live ? runId : null} running={live && running} finalMessageId={finalMessageId}
