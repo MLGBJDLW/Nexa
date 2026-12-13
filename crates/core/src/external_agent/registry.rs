@@ -719,7 +719,11 @@ mod tests {
             .remove(0);
         assert!(newer.launch_env(&ExternalAgentLaunch::default()).is_empty());
         let bundled = Cache::default().resolve("acp_glm_acp_agent").unwrap();
-        assert_eq!(bundled.args, ["--yes", "glm-acp-agent@1.19.0"]);
+        let package = format!(
+            "glm-acp-agent@{}",
+            bundled.registry_version.as_ref().unwrap()
+        );
+        assert_eq!(bundled.args, ["--yes", package.as_str()]);
         let mut refreshed = bundled.clone();
         refreshed.description = "Old directory model list".into();
         let cache = Cache {

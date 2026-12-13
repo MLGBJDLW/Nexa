@@ -3412,6 +3412,7 @@ test("subscription catalog failure invalidates stale models and prevents saving"
 
 for (const [name, provider, presetId] of [
   ['Google Antigravity', 'acp_antigravity_acp', 'acp-antigravity-acp'],
+  ['GitLab Duo', 'acp_gitlab_duo', 'acp-gitlab-duo'],
   ['Gemini CLI', 'gemini_cli', 'gemini-cli'], ['OpenCode', 'opencode', 'opencode'], ['Hermes Agent', 'hermes', 'hermes'],
   ['GitHub Copilot CLI', 'github_copilot_acp', 'copilot-acp'], ['Claude Code', 'claude_code_acp', 'claude-code-acp'],
   ['Codex CLI', 'codex_acp', 'codex-acp'], ['Qwen Code', 'qwen_code', 'qwen-code'], ['Goose', 'goose', 'goose'], ['Auggie', 'auggie', 'auggie'],
@@ -3498,7 +3499,9 @@ test('registry agents and custom ACP profiles expose validated literal launch co
   }
   await page.locator('[data-provider-preset-id="acp-pi-acp"]').click();
   const form=page.getByTestId('external-agent-form');
-  await expect(form).toContainText('Registry release · 0.0.35');
+  const presets = JSON.parse(readFileSync(new URL('../../../shared/external-agent-presets.json', import.meta.url), 'utf8'));
+  const pi = presets.find((preset: { registryId?: string }) => preset.registryId === 'pi-acp');
+  await expect(form).toContainText(`Registry release · ${pi.registryVersion}`);
   await expect(form).toContainText('prepares the pinned package or official binary');
   await form.locator('summary').click();
   const args=form.getByRole('textbox',{name:/Arguments \(JSON/});

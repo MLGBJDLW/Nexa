@@ -495,7 +495,17 @@ mod tests {
             .iter()
             .filter(|preset| preset.registry_id.is_some())
             .collect::<Vec<_>>();
-        assert_eq!(published.len(), 45);
+        let local = presets
+            .iter()
+            .filter(|preset| preset.registry_id.is_none())
+            .map(|preset| preset.provider.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            local,
+            std::collections::BTreeSet::from(["custom_acp", "hermes"])
+        );
+        let duo = preset("acp_gitlab_duo").unwrap();
+        assert_eq!(duo.launch_args(&ExternalAgentLaunch::default()), ["acp"]);
         assert!(preset("acp_kimi").is_none());
         let agy = preset("acp_antigravity_acp").unwrap();
         assert_eq!(agy.registry_id.as_deref(), Some("antigravity-acp"));

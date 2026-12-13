@@ -207,7 +207,7 @@ an uncertain action.
 
 ## Installed ACP agents
 
-The bundled External agents catalog includes 45 supported official agents,
+The bundled External agents catalog includes 46 supported official entries,
 plus Hermes and a custom ACP entry. Settings reads the
 [official ACP directory](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
 through one host-owned cache, checking at most hourly unless explicitly refreshed.
@@ -227,6 +227,7 @@ Common CLI entrypoints include:
 | --- | --- | --- |
 | Gemini CLI | `gemini --acp` | Install the official CLI and complete its login |
 | Google Antigravity | `agy acp --process-per-session` | Choose the bundled registry release or select an installed AGY executable in Advanced |
+| GitLab Duo | `duo acp` | Authenticate in the standalone Duo CLI or run `glab auth login` with `glab` on Nexa's PATH |
 | OpenCode | `opencode acp` | Install and configure its native providers/account |
 | Hermes Agent | `hermes acp` | Install with the ACP extra and configure its native account |
 | GitHub Copilot CLI (ACP) | `copilot --acp` | Use the official CLI login; this route supports native Copilot tools and Nexa host MCP tools |
@@ -251,7 +252,8 @@ to the current reviewed pin without duplication. Explicit executable
 overrides retain their complete process argument contract.
 Claude's publisher also provides Windows x64 and ARM64 archives. A directory
 refresh for the same release keeps their published SHA-256 checksums.
-[Claude ACP release assets](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.114.0)
+[Claude ACP release assets](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.117.1) ·
+[December 13 distribution review](../development/AGENT_CATALOG_EVIDENCE_2026_12_13.md)
 
 Archive installation preserves companion executables and publishes only a
 complete extracted directory.
@@ -316,10 +318,9 @@ plan also lists GLM-5.3 and GLM-5.3-Flash. Quota eligibility depends on the
 provider's supported client and environment.
 [Z.AI model switching](https://docs.z.ai/devpack/latest-model) ·
 [Mainland Coding Plan](https://docs.bigmodel.cn/cn/coding-plan/overview).
-The model supports a 1M-token context. Version 1.17.1 of the ACP adapter reports
-its 128,000-token fallback for models missing from its own metadata, including
-GLM-5.4. The context meter reflects the adapter's report.
-[Adapter model metadata](https://github.com/stefandevo/glm-acp-agent/blob/v1.17.1/src/llm/glm-client.ts).
+The bundled adapter reports a 1M-token context for GLM-5.4. Older installations
+can report the 128,000-token fallback. The context meter reflects the adapter's
+report. [Adapter model metadata](https://github.com/stefandevo/glm-acp-agent/blob/v1.21.0/src/llm/glm-client.ts).
 The adapter's ACP `authenticate` acknowledgement is a no-op. Discovery confirms
 the connection and available models, not key validity, quota or subscription
 entitlement. A missing key is reported before any prompt is sent.
@@ -330,6 +331,14 @@ If you already use AGY, set the absolute path to `agy` or `agy.exe` under
 **Advanced** and leave the argument override blank. Check the connection and
 choose a sign-in method offered by that CLI if prompted. Older profiles that
 point to `agy_acp_server` need their executable and arguments updated.
+
+**GitLab Duo** runs the experimental ACP command from the standalone CLI.
+For an existing installation, select the `duo` executable under **Advanced**
+and leave the argument override blank. Version 10.5.0 or later accepts
+`acp` without a feature flag. Set up credentials before checking the
+connection. The CLI also accepts `GITLAB_HOST` and `GITLAB_TOKEN` in the
+profile environment. A token there takes precedence over saved CLI logins.
+[GitLab Duo authentication](https://docs.gitlab.com/user/gitlab_duo_cli/use/#authenticate-the-gitlab-duo-cli)
 
 If session creation instead fails with a generic configuration error, Settings
 retains both the diagnostic and the advertised native setup methods. This does

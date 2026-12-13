@@ -92,15 +92,13 @@ test('updated ACP packages remain version-pinned and preserve companion archive 
       assert.ok(distribution.package.includes(agent.registryVersion), `${agent.id} pins the audited version`);
     }
     for (const binary of Object.values(agent.distribution.binary ?? {})) {
-      if (binary.sha256) assert.match(binary.sha256, /^[a-f0-9]{64}$/i, `${agent.id} preserves its publisher digest`);
-      else assert.equal(agent.registrySource, 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json', `${agent.id} unpinned archive needs official registry provenance`);
+      assert.match(binary.sha256, /^[a-f0-9]{64}$/i, `${agent.id} needs a reviewed archive digest before bundling`);
     }
   }
   const agy = agents.find(p => p.registryId === 'antigravity-acp');
   assert.equal(agy.provider, 'acp_antigravity_acp');
   assert.equal(Object.keys(agy.distribution.binary).length, 6);
   for (const binary of Object.values(agy.distribution.binary)) {
-    assert.match(binary.sha256, /^[a-f0-9]{64}$/);
     assert.deepEqual(binary.args, ['acp', '--process-per-session']);
   }
 });

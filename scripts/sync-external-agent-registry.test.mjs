@@ -24,7 +24,7 @@ test('registry refresh keeps reviewed runner constraints only for the same packa
     for (const version of ['1.0.0', '2.0.0']) {
       fs.writeFileSync(input, JSON.stringify({ version: '1.0.0', agents: [{
         id: 'example', name: 'Example', version, repository: 'https://example.org/agent',
-        distribution: { uvx: { package: `example==${version}`, args: ['acp'] } },
+        distribution: { uvx: { package: `example==${version}`, runnerArgs: ['--offline'], args: ['acp'] } },
       }, { id: 'kimi', name: 'Retired agent', version: '1.0.0', distribution: { npx: { package: 'agent@1.0.0' } } },
       { id: 'antigravity-acp', name: 'Google Antigravity', version, distribution: { binary: {
         'linux-x86_64': { cmd: './antigravity', args: ['acp','--process-per-session'], archive: 'https://example.org/agy.tar.gz' },
