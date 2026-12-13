@@ -82,7 +82,11 @@ export function CompanionWindowPage() {
   const projectionDirty = useRef(false);
   const runtimeRequest = useRef(0);
   const runtimeRef = useRef<DecodedCompanionRuntime | null>(null);
-  const catalogRef = useRef<{ path: string | null; packs: api.NormalizedCompanionPack[] } | null>(null);
+  const catalogRef = useRef<{
+    path: string | null;
+    scan: Promise<api.CompanionPackCatalog>;
+    packs?: api.NormalizedCompanionPack[];
+  } | null>(null);
   const runtimeRetry = useRef<number | undefined>(undefined);
   const enabled = useRef(settings.enabled);
   enabled.current = settings.enabled;
@@ -130,6 +134,13 @@ export function CompanionWindowPage() {
   ): Promise<void> {
     window.clearTimeout(runtimeRetry.current);
     const request = ++runtimeRequest.current;
+    // A deletion can clear selectedPetId before the settings read below
+    // resolves. Invalidate synchronously so that event cannot reuse the
+    // removed pack, even when it supersedes this request.
+    if (!changed) {
+      catalogRef.current = null;
+      setPacks([]);
+    }
     try {
       const nextSettings = changed ?? await api.getCompanionSettings();
       if (runtimeRequest.current !== request) return;
@@ -149,13 +160,18 @@ export function CompanionWindowPage() {
       // Settings events include a full snapshot. Avoid rescanning the packs
       // on lock, scale or position changes. A null event forces a refresh.
       const path = nextSettings.codexImportPath ?? null;
-      const cached = catalogRef.current;
-      let available = cached?.packs;
-      if (!changed || cached?.path !== path || !available?.length ||
-          (nextSettings.selectedPetId && !available.some(item => item.id === nextSettings.selectedPetId))) {
-        available = (await scanCompanionPacks()).packs;
+      let catalog = catalogRef.current;
+      if (!catalog || catalog.path !== path || (catalog.packs && nextSettings.selectedPetId &&
+          !catalog.packs.some(item => item.id === nextSettings.selectedPetId))) {
+        catalog = { path, scan: scanCompanionPacks() };
+        catalogRef.current = catalog;
+      }
+      let available = catalog.packs;
+      if (!available) {
+        // Concurrent settings changes for the same directory share one scan.
+        available = (await catalog.scan).packs;
         if (runtimeRequest.current !== request) return;
-        catalogRef.current = { path, packs: available };
+        catalog.packs = available;
         setPacks(available);
       }
       const nextPack = available.find(candidate => candidate.id === nextSettings.selectedPetId)
@@ -180,6 +196,7 @@ export function CompanionWindowPage() {
       setRuntime(decodedRuntime);
     } catch (error) {
       if (runtimeRequest.current !== request) return;
+      if (!catalogRef.current?.packs) catalogRef.current = null;
       console.error('[companion] failed to load decoded runtime', error);
       // A failed refresh must not replace a committed pet. A failed first
       // decode must not announce readiness and expose the fallback surface.

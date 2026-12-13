@@ -61,6 +61,7 @@ test.beforeEach(async ({ page }) => {
         case 'plugin:event|unlisten': return null;
         case 'get_companion_settings_cmd': return loadPetSettings();
         case 'scan_companion_packs_cmd':
+          if (!packVersion) return { packs: [], errors: [] };
           return {
             packs: [{
               id: 'test-pet',
@@ -349,6 +350,18 @@ test('decoded pack refresh is atomic and pointer behaviors are reachable', async
   await expect.poll(() => page.evaluate(() => (
     window as unknown as { __companionInvocations?: string[] }
   ).__companionInvocations?.at(-1))).toBe('set_companion_interaction_cmd:locked');
+
+  // Deliver the catalog invalidation and the settings change in the same
+  // turn, before the first native read can resolve.
+  await page.evaluate(async () => {
+    const fixture = window as any;
+    fixture.__setCompanionPackVersion(0);
+    fixture.__emitTauri('companion://catalog-changed', null);
+    await fixture.__TAURI_INTERNALS__.invoke('update_companion_settings_cmd', {
+      patch: { selectedPetId: null, interactionMode: 'locked', lockPosition: true },
+    });
+  });
+  await expect(sprite).toHaveAttribute('aria-label', 'Miso', { timeout: 5000 });
 });
 
 test('equivalent projection refreshes never reset the v2 sprite animation clock', async ({ page }) => {
