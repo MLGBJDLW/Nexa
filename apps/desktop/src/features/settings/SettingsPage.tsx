@@ -5,6 +5,9 @@ import { motion } from 'framer-motion';
 import { INSTANT_TRANSITION, SOFT_FADE_TRANSITION } from '../../lib/uiMotion';
 import { useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { packageSettingsSurface, SettingsSurfaceContext } from './packageSettingsSurfaces';
+import { listen } from '@tauri-apps/api/event';
+import { connectEventSubscriptions } from '../../lib/eventSubscriptions';
+import type { CompanionSettings } from '../../types/conversation';
 import {
   Database,
   Brain,
@@ -72,7 +75,7 @@ export function SettingsPage() {
   const [searchParams] = useSearchParams();
   const [developerMode, updateDeveloperMode] = useDeveloperMode();
   const requestedTab = settingsTabFromQuery(searchParams.get('tab'), developerMode);
-  const lastRequestedTab = useRef(requestedTab);
+  const lastRequestedTab = useRef({ tab: requestedTab, visit: location.key });
   const [activeTab, setActiveTab] = useState<SettingsTab>(requestedTab);
   const surfaceTarget = useMemo(() => {
     const surface = packageSettingsSurface(searchParams.get('surface'), developerMode);
@@ -219,6 +222,20 @@ export function SettingsPage() {
 
   /* ── App Config state ─────────────────────────────────────────────── */
   const [appConfig, setAppConfig] = useState<AppConfig | null>(null);
+  // Tray actions and pet drags commit independently of other settings forms.
+  // A pending read/save must not replace a newer snapshot from the window.
+  const latestCompanion = useRef<CompanionSettings | null>(null);
+  const acceptSnapshot = useCallback((config: AppConfig) => {
+    const companion = latestCompanion.current;
+    setAppConfig(companion ? { ...config, companion } : config);
+  }, []);
+  useEffect(() => connectEventSubscriptions([
+    active => listen<CompanionSettings>('companion://settings-changed', ({ payload }) => {
+      if (!active() || !payload) return;
+      latestCompanion.current = payload;
+      setAppConfig(current => current && { ...current, companion: payload });
+    }),
+  ], () => {}).stop, []);
   const [appConfigLoading, setAppConfigLoading] = useState(false);
   const [appConfigReading, setAppConfigReading] = useState(true);
   const [appConfigReadFailed, setAppConfigReadFailed] = useState(false);
@@ -411,7 +428,7 @@ export function SettingsPage() {
     setAppConfigReading(true);
     try {
       const cfg = await api.getAppConfig();
-      setAppConfig(cfg);
+      acceptSnapshot(cfg);
       appConfigVerified.current = true;
       setAppConfigReadFailed(false);
       return true;
@@ -421,7 +438,7 @@ export function SettingsPage() {
     } finally {
       setAppConfigReading(false);
     }
-  }, []);
+  }, [acceptSnapshot]);
 
   useEffect(() => {
     void loadAppConfig();
@@ -439,7 +456,7 @@ export function SettingsPage() {
     setAppConfigLoading(true);
     try {
       await api.saveAppConfig(configToSave);
-      setAppConfig(configToSave);
+      acceptSnapshot(configToSave);
       toast.success(t('common.success'));
       return true;
     } catch {
@@ -577,7 +594,7 @@ export function SettingsPage() {
       const [nextAppConfig, nextEmbedConfig, nextOcrConfig, nextVideoConfig] = await Promise.all([
         api.getAppConfig(), api.getEmbedderConfig(), api.getOcrConfig(), api.getVideoConfig(),
       ]);
-      setAppConfig(nextAppConfig);
+      acceptSnapshot(nextAppConfig);
       setEmbedConfig(nextEmbedConfig);
       setOcrConfig(nextOcrConfig);
       setVideoConfig(nextVideoConfig);
@@ -825,10 +842,11 @@ export function SettingsPage() {
   }, [activeTab, isTabDirty, modelStorageSaving]);
 
   useEffect(() => {
-    if (lastRequestedTab.current === requestedTab) return;
-    lastRequestedTab.current = requestedTab;
+    if (lastRequestedTab.current.tab === requestedTab &&
+        (lastRequestedTab.current.visit === location.key || !searchParams.has('surface'))) return;
+    lastRequestedTab.current = { tab: requestedTab, visit: location.key };
     handleTabChange(requestedTab);
-  }, [requestedTab, handleTabChange]);
+  }, [requestedTab, handleTabChange, location.key, searchParams]);
 
   const handleCancelPendingTabChange = useCallback(() => {
     if (discardingTabChanges) return;

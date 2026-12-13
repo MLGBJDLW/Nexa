@@ -21,6 +21,8 @@ import { AppWindowFrame } from "./components/AppWindowFrame";
 import { CommandPalette } from "./components/CommandPalette";
 import { StreamProvider, useStreamConnection } from "./lib/StreamProvider";
 import { useExternalAgentRegistry } from './lib/externalAgentRegistry';
+import { connectEventSubscriptions } from './lib/eventSubscriptions';
+import { packageSettingsSurface } from './features/settings/packageSettingsSurfaces';
 import type { TranslationKey } from './i18n';
 import { StartupSplash } from './components/ui/StartupSplash';
 import { Button } from './components/ui/Button';
@@ -153,8 +155,14 @@ function AppShell() {
   }, [location.pathname, wizardCompleted]);
 
   useEffect(() => {
-    const unlisten = listen('companion://open-settings', () => navigate('/settings'));
-    return () => { void unlisten.then((callback) => callback()); };
+    return connectEventSubscriptions([
+      active => listen('companion://open-settings', () => {
+        if (active()) navigate(packageSettingsSurface('companion', false)!.href);
+      }),
+      active => listen<string>('companion://open-task', ({ payload }) => {
+        if (active() && payload) navigate(`/chat/${encodeURIComponent(payload)}`);
+      }),
+    ], () => {}).stop;
   }, [navigate]);
 
   return (
