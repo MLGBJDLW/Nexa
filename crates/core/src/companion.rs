@@ -1,7 +1,8 @@
 //! Durable Agent lifecycle projection and safe Companion Pack contract.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
 
 use rusqlite::OptionalExtension;
@@ -208,6 +209,8 @@ pub struct CompanionRunCandidate {
     pub status: String,
     pub finished_at: Option<String>,
     pub project_id: Option<String>,
+    pub conversation_id: String,
+    pub projection: CompanionProjection,
 }
 
 struct CompanionEventHead<'a> {
@@ -218,88 +221,110 @@ struct CompanionEventHead<'a> {
     status: Option<&'a str>,
 }
 
+// Read one indexed event header per eligible run. Never replay the ledger or
+// deserialize plans and tool payloads to choose an animation. SQLite task
+// writers use datetime('now'), while the display timer needs RFC 3339 UTC.
+const COMPANION_RUN_HEAD: &str = "
+    SELECT r.id, r.status, strftime('%Y-%m-%dT%H:%M:%fZ', r.finished_at),
+           t.launch_project_id, r.conversation_id, r.phase, r.title, r.error_message,
+           e.event_seq, e.kind, e.phase, e.label, e.status
+    FROM agent_task_runs r
+    LEFT JOIN conversation_turns t ON t.id = r.turn_id
+    LEFT JOIN agent_run_events e ON e.run_id = r.id AND e.event_seq =
+        (SELECT MAX(event_seq) FROM agent_run_events WHERE run_id = r.id)";
+
+fn companion_run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CompanionRunCandidate> {
+    let id: String = row.get(0)?;
+    let status: String = row.get(1)?;
+    // A newer event kind must not hide all the other active tasks. Fall
+    // back to the durable run phase when its event head is unfamiliar.
+    let latest = match (
+        row.get::<_, Option<u64>>(8)?,
+        row.get_ref(9)?
+            .as_str()
+            .ok()
+            .and_then(AgentRunEventKind::from_wire),
+        row.get_ref(10)?
+            .as_str()
+            .ok()
+            .and_then(AgentRunPhase::from_wire),
+    ) {
+        (Some(sequence), Some(kind), Some(phase)) => Some(CompanionEventHead {
+            sequence,
+            kind,
+            phase,
+            label: row.get_ref(11)?.as_str().unwrap_or_default(),
+            status: row.get_ref(12)?.as_str().ok(),
+        }),
+        _ => None,
+    };
+    let projection = project_companion_head(
+        &id,
+        &status,
+        row.get_ref(5)?.as_str().unwrap_or_default(),
+        row.get_ref(6)?.as_str().unwrap_or_default(),
+        row.get_ref(7)?.as_str().ok(),
+        latest,
+    );
+    Ok(CompanionRunCandidate {
+        id,
+        status,
+        finished_at: row.get(2)?,
+        project_id: row.get(3)?,
+        conversation_id: row.get(4)?,
+        projection,
+    })
+}
+
 impl Database {
-    pub fn list_companion_run_candidates(&self) -> Result<Vec<CompanionRunCandidate>, CoreError> {
+    pub fn companion_run_candidate(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<CompanionRunCandidate>, CoreError> {
         let conn = self.conn();
-        let mut statement = conn.prepare(
-            "SELECT r.id, r.status, r.finished_at, t.launch_project_id
-             FROM agent_task_runs r
-             JOIN conversations c ON c.id = r.conversation_id
-             JOIN conversation_turns t ON t.id = r.turn_id
-             ORDER BY datetime(r.updated_at) DESC, datetime(r.created_at) DESC, r.id DESC
-             LIMIT 50",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok(CompanionRunCandidate {
-                id: row.get(0)?,
-                status: row.get(1)?,
-                finished_at: row.get(2)?,
-                project_id: row.get(3)?,
-            })
-        })?;
+        let mut statement =
+            conn.prepare_cached(&format!("{COMPANION_RUN_HEAD} WHERE r.id = ?1"))?;
+        Ok(statement
+            .query_row([run_id], companion_run_from_row)
+            .optional()?)
+    }
+
+    pub fn list_companion_run_candidates(&self) -> Result<Vec<CompanionRunCandidate>, CoreError> {
+        self.companion_run_candidates_for_project(None)
+    }
+
+    pub fn companion_run_candidates_for_project(
+        &self,
+        project: Option<&str>,
+    ) -> Result<Vec<CompanionRunCandidate>, CoreError> {
+        let conn = self.conn();
+        // Both branches seek by status/recency. A busy history must never
+        // push an older pending approval out of the active set. The desktop
+        // applies the exact hold durations within the 30 s settings maximum.
+        let mut statement = conn.prepare_cached(&format!(
+            "{COMPANION_RUN_HEAD}
+             WHERE (?1 IS NULL OR t.launch_project_id = ?1)
+               AND r.id IN (
+                   SELECT id FROM agent_task_runs
+                   WHERE status IN ('queued', 'running', 'waiting_approval', 'awaiting_user_input',
+                                    'paused', 'resuming', 'cancelling')
+                   UNION ALL
+                   SELECT id FROM agent_task_runs
+                   WHERE status IN ('completed', 'succeeded', 'failed', 'timed_out', 'cancelled', 'canceled')
+                     AND updated_at >= datetime('now', '-30 seconds')
+                     AND datetime(finished_at) >= datetime('now', '-30 seconds')
+               )
+             ORDER BY r.updated_at DESC, r.created_at DESC, r.id DESC"
+        ))?;
+        let rows = statement.query_map([project], companion_run_from_row)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(CoreError::Database)
     }
 
     pub fn get_companion_projection(&self, run_id: &str) -> Result<CompanionProjection, CoreError> {
-        // One indexed event header is sufficient. Never deserialize tool
-        // payloads or replay the ledger to update an animation/status label.
-        let conn = self.conn();
-        let row = conn
-            .query_row(
-                "SELECT r.status, r.phase, r.title, r.error_message,
-                    e.event_seq, e.kind, e.phase, e.label, e.status
-             FROM agent_task_runs r
-             LEFT JOIN agent_run_events e ON e.run_id = r.id AND e.event_seq =
-                 (SELECT MAX(event_seq) FROM agent_run_events WHERE run_id = r.id)
-             WHERE r.id = ?1",
-                [run_id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, Option<u64>>(4)?,
-                        row.get::<_, Option<String>>(5)?,
-                        row.get::<_, Option<String>>(6)?,
-                        row.get::<_, Option<String>>(7)?,
-                        row.get::<_, Option<String>>(8)?,
-                    ))
-                },
-            )
-            .optional()?
-            .ok_or_else(|| CoreError::NotFound(format!("Agent task run {run_id}")))?;
-        let (status, phase, title, error, sequence, kind, event_phase, label, event_status) = row;
-        let latest = sequence
-            .map(|sequence| {
-                Ok::<_, CoreError>(CompanionEventHead {
-                    sequence,
-                    kind: kind
-                        .as_deref()
-                        .and_then(AgentRunEventKind::from_wire)
-                        .ok_or_else(|| {
-                            CoreError::Internal("Invalid stored Run Event kind".into())
-                        })?,
-                    phase: event_phase
-                        .as_deref()
-                        .and_then(AgentRunPhase::from_wire)
-                        .ok_or_else(|| {
-                            CoreError::Internal("Invalid stored Run Event phase".into())
-                        })?,
-                    label: label.as_deref().unwrap_or_default(),
-                    status: event_status.as_deref(),
-                })
-            })
-            .transpose()?;
-        Ok(project_companion_head(
-            run_id,
-            &status,
-            &phase,
-            &title,
-            error.as_deref(),
-            latest,
-        ))
+        self.companion_run_candidate(run_id)?
+            .map(|run| run.projection)
+            .ok_or_else(|| CoreError::NotFound(format!("Agent task run {run_id}")))
     }
 }
 
@@ -348,6 +373,17 @@ fn project_companion_head(
         .as_ref()
         .map(state_from_event)
         .unwrap_or_else(|| state_from_run_phase(phase, title));
+    // Buffered usage and tool events can arrive while a durable input
+    // barrier is still open. Only a run status change releases the wait.
+    let (state, label) = match status {
+        "waiting_approval" if state != CompanionState::WaitingForApproval => {
+            (CompanionState::WaitingForApproval, title.to_owned())
+        }
+        "awaiting_user_input" if state != CompanionState::WaitingForUser => {
+            (CompanionState::WaitingForUser, title.to_owned())
+        }
+        _ => (state, label),
+    };
     CompanionProjection {
         run_id: run_id.to_string(),
         state,
@@ -816,10 +852,19 @@ fn resolve_pack_asset(package_root: &Path, relative: &str) -> Result<PathBuf, Co
     Ok(canonical_asset)
 }
 
-fn validate_spritesheet_geometry(path: &Path, frame: &CompanionFrameGrid) -> Result<(), CoreError> {
-    let (actual_width, actual_height) = image::image_dimensions(path).map_err(|error| {
-        CoreError::InvalidInput(format!("Companion spritesheet cannot be decoded: {error}"))
+fn validate_spritesheet_geometry(
+    path: &Path,
+    bytes: &[u8],
+    frame: &CompanionFrameGrid,
+) -> Result<(), CoreError> {
+    let format = image::ImageFormat::from_path(path).map_err(|error| {
+        CoreError::InvalidInput(format!("Unsupported Companion image: {error}"))
     })?;
+    let (actual_width, actual_height) = image::ImageReader::with_format(Cursor::new(bytes), format)
+        .into_dimensions()
+        .map_err(|error| {
+            CoreError::InvalidInput(format!("Companion spritesheet cannot be decoded: {error}"))
+        })?;
     let expected_width = frame.width.saturating_mul(frame.columns);
     let expected_height = frame.height.saturating_mul(frame.rows);
     validate_decoded_spritesheet_budget(actual_width, actual_height)?;
@@ -835,6 +880,29 @@ pub fn load_companion_pack(
     manifest_path: &Path,
     managed: bool,
 ) -> Result<NormalizedCompanionPack, CoreError> {
+    load_pack_data(manifest_path, managed, |_| true)?
+        .map(|(pack, _)| pack)
+        .ok_or_else(|| CoreError::NotFound("Companion Pack".into()))
+}
+
+fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, CoreError> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(CoreError::InvalidInput(
+            "Companion file exceeds the safe size limit".into(),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn load_pack_data(
+    manifest_path: &Path,
+    managed: bool,
+    accept_id: impl FnOnce(&str) -> bool,
+) -> Result<Option<(NormalizedCompanionPack, Vec<u8>)>, CoreError> {
     let metadata = fs::metadata(manifest_path).map_err(|error| {
         CoreError::InvalidInput(format!("Companion manifest is unavailable: {error}"))
     })?;
@@ -843,7 +911,7 @@ pub fn load_companion_pack(
             "Companion manifest must be between 1 byte and {MAX_MANIFEST_BYTES} bytes"
         )));
     }
-    let manifest_bytes = fs::read(manifest_path)?;
+    let manifest_bytes = read_bounded(manifest_path, MAX_MANIFEST_BYTES)?;
     let manifest_value: serde_json::Value = serde_json::from_slice(&manifest_bytes)?;
     if let Some(schema_version) = manifest_value
         .get("schemaVersion")
@@ -987,6 +1055,9 @@ pub fn load_companion_pack(
     };
 
     let id = validate_pack_id(&id)?;
+    if !accept_id(&id) {
+        return Ok(None);
+    }
     if managed && package_root.file_name().and_then(|value| value.to_str()) != Some(id.as_str()) {
         return Err(CoreError::InvalidInput(
             "Managed Companion Pack directory must match its validated id".to_string(),
@@ -1000,14 +1071,14 @@ pub fn load_companion_pack(
     let total_frames = validate_frame_grid(&frame)?;
     validate_normalized_animations(&animations, total_frames)?;
     let asset_path = resolve_pack_asset(package_root, &relative_asset)?;
-    validate_spritesheet_geometry(&asset_path, &frame)?;
-    let asset_bytes = fs::read(&asset_path)?;
+    let asset_bytes = read_bounded(&asset_path, MAX_SPRITESHEET_BYTES)?;
+    validate_spritesheet_geometry(&asset_path, &asset_bytes, &frame)?;
     let mut hasher = Sha256::new();
     hasher.update(&manifest_bytes);
     hasher.update([0]);
     hasher.update(&asset_bytes);
 
-    Ok(NormalizedCompanionPack {
+    let pack = NormalizedCompanionPack {
         id,
         display_name: display_name.trim().to_string(),
         description: description.filter(|value| !value.trim().is_empty()),
@@ -1019,7 +1090,8 @@ pub fn load_companion_pack(
         animations,
         experimental_features,
         managed,
-    })
+    };
+    Ok(Some((pack, asset_bytes)))
 }
 
 fn collect_manifest_candidates(root: &Path, names: &[&str]) -> Vec<PathBuf> {
@@ -1086,10 +1158,7 @@ pub fn discover_codex_home(configured_path: Option<&str>) -> Option<PathBuf> {
     resolve_codex_home(configured_path).or_else(|| dirs::home_dir().map(|home| home.join(".codex")))
 }
 
-pub fn scan_companion_packs(
-    managed_root: &Path,
-    codex_home: Option<&Path>,
-) -> CompanionPackCatalog {
+fn companion_candidates(managed_root: &Path, codex_home: Option<&Path>) -> Vec<(PathBuf, bool)> {
     let mut candidates = collect_manifest_candidates(managed_root, &["companion.json", "pet.json"])
         .into_iter()
         .map(|path| (path, true))
@@ -1107,11 +1176,54 @@ pub fn scan_companion_packs(
         );
     }
 
+    candidates
+}
+
+/// Resolve only the requested identity. Both validation and the caller use the
+/// same bytes, even if an external author replaces a sheet during the request.
+pub fn read_companion_asset(
+    managed_root: &Path,
+    codex_home: Option<&Path>,
+    pet_id: &str,
+    content_hash: &str,
+) -> Result<(NormalizedCompanionPack, Vec<u8>), CoreError> {
+    let mut candidates = companion_candidates(managed_root, codex_home);
+    candidates.sort_by_key(|(manifest, _)| {
+        manifest
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            != Some(pet_id)
+    });
+    for (manifest, managed) in candidates {
+        if let Ok(Some((pack, bytes))) = load_pack_data(&manifest, managed, |id| id == pet_id) {
+            if pack.content_hash == content_hash {
+                return Ok((pack, bytes));
+            }
+        }
+    }
+    Err(CoreError::NotFound(
+        "Companion Pack identity is stale or unavailable".into(),
+    ))
+}
+
+pub fn scan_companion_packs(
+    managed_root: &Path,
+    codex_home: Option<&Path>,
+) -> CompanionPackCatalog {
+    let candidates = companion_candidates(managed_root, codex_home);
     let mut packs = Vec::new();
+    let mut seen = HashSet::new();
     let mut errors = Vec::new();
     for (manifest, managed) in candidates {
-        match load_companion_pack(&manifest, managed) {
-            Ok(pack) => packs.push(pack),
+        // Managed packs are enumerated first. A valid pack owns its stable
+        // id before display sorting, so skip reading any shadowed atlases.
+        match load_pack_data(&manifest, managed, |id| !seen.contains(id)) {
+            Ok(Some((pack, _))) => {
+                seen.insert(pack.id.clone());
+                packs.push(pack);
+            }
+            Ok(None) => {}
             Err(error) if errors.len() < MAX_CATALOG_ERRORS => {
                 errors.push(CompanionPackCatalogError {
                     manifest_path: manifest.to_string_lossy().to_string(),
@@ -1122,7 +1234,6 @@ pub fn scan_companion_packs(
         }
     }
     packs.sort_by(|left, right| left.display_name.cmp(&right.display_name));
-    packs.dedup_by(|left, right| left.id == right.id && left.content_hash == right.content_hash);
     CompanionPackCatalog { packs, errors }
 }
 
@@ -1271,6 +1382,37 @@ mod tests {
     }
 
     #[test]
+    fn recent_history_does_not_hide_an_old_approval() {
+        let db = Database::open_memory().unwrap();
+        db.conn().execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO conversations (id, provider, model) VALUES ('chat', 'test', 'test');
+             WITH RECURSIVE ids(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM ids WHERE n < 65)
+             INSERT INTO conversation_turns (id, conversation_id, user_message_id, launch_project_id)
+             SELECT 'turn-' || n, 'chat', 'msg-' || n, CASE WHEN n = 0 THEN 'a' ELSE 'b' END FROM ids;
+             INSERT INTO agent_task_runs (id, conversation_id, turn_id, user_message_id,
+                                         status, phase, updated_at, finished_at)
+             SELECT id, conversation_id, id, user_message_id, 'completed', 'done',
+                    datetime('now', '-1 hour'), datetime('now', '-1 hour') FROM conversation_turns;
+             UPDATE agent_task_runs SET status = 'waiting_approval', phase = 'approval',
+                 updated_at = datetime('now', '-1 day'), finished_at = NULL WHERE id = 'turn-0';
+             INSERT INTO agent_run_events (run_id, turn_id, event_seq, version, kind, phase, payload_json)
+             VALUES ('turn-0', 'turn-0', 1, 2, 'usageUpdated', 'accounting', '{}');
+             UPDATE agent_task_runs SET updated_at = datetime('now'), finished_at = datetime('now')
+                 WHERE id = 'turn-65';"
+        ).unwrap();
+        let runs = db.list_companion_run_candidates().unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].id, "turn-65");
+        chrono::DateTime::parse_from_rfc3339(runs[0].finished_at.as_deref().unwrap()).unwrap();
+        assert_eq!(runs[1].projection.state, CompanionState::WaitingForApproval);
+        let pinned = db.companion_run_candidates_for_project(Some("a")).unwrap();
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].conversation_id, "chat");
+        assert_eq!(pinned[0].id, "turn-0");
+    }
+
+    #[test]
     fn validates_safe_pack_and_hashes_manifest_with_asset() {
         let manifest = CompanionPackManifest {
             schema_version: COMPANION_PACK_SCHEMA_VERSION,
@@ -1378,11 +1520,42 @@ mod tests {
         assert_eq!(catalog.packs[0].dialect, CompanionPackDialect::CodexTuiV1);
         assert_eq!(catalog.packs[0].compatibility, "compatible");
         assert_eq!(catalog.packs[0].frame, default_codex_frame(9));
+        let managed = root.path().join("managed");
+        let (_, bytes) = read_companion_asset(
+            &managed,
+            Some(root.path()),
+            "seedy",
+            &catalog.packs[0].content_hash,
+        )
+        .unwrap();
+        assert_eq!(bytes, fs::read(package.join("spritesheet.png")).unwrap());
+        assert!(read_companion_asset(&managed, Some(root.path()), "seedy", "outdated").is_err());
+        assert!(validate_pack_id("builtin:miso").is_err());
         assert_eq!(
             companion_animation_for_state(CompanionState::Coding, &catalog.packs[0].animations)
                 .as_deref(),
             Some("running")
         );
+
+        let installed = managed.join("seedy");
+        fs::create_dir_all(&installed).unwrap();
+        fs::copy(
+            package.join("spritesheet.png"),
+            installed.join("spritesheet.png"),
+        )
+        .unwrap();
+        fs::write(
+            installed.join("pet.json"),
+            fs::read_to_string(package.join("pet.json"))
+                .unwrap()
+                .replace("Seedy", "Ziggy"),
+        )
+        .unwrap();
+        let merged = scan_companion_packs(&managed, Some(root.path()));
+        assert!(merged.errors.is_empty());
+        assert_eq!(merged.packs.len(), 1);
+        assert!(merged.packs[0].managed);
+        assert_eq!(merged.packs[0].display_name, "Ziggy");
     }
 
     #[test]

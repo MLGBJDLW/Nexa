@@ -1264,7 +1264,64 @@ fn write_app_config(
     Ok(())
 }
 
+fn read_companion_settings(conn: &rusqlite::Connection) -> Result<CompanionSettings, CoreError> {
+    if !conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_config')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(CompanionSettings::default());
+    }
+    let json = conn
+        .query_row(
+            "SELECT json_extract(value,'$.companion') FROM app_config WHERE key=?1",
+            [APP_CONFIG_KEY],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+    let mut settings: CompanionSettings = json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
+    settings.normalize();
+    Ok(settings)
+}
+
 impl Database {
+    /// Read-only projection for the renderer and task events. Never migrate
+    /// unrelated preferences or open provider secrets on this path.
+    pub fn load_companion_settings(&self) -> Result<CompanionSettings, CoreError> {
+        read_companion_settings(&self.conn())
+    }
+
+    /// A tray action or a late drag must not overwrite a concurrent settings edit.
+    pub fn update_companion_settings(
+        &self,
+        update: impl FnOnce(&mut CompanionSettings) -> Result<(), CoreError>,
+    ) -> Result<CompanionSettings, CoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut settings = read_companion_settings(&tx)?;
+        let previous = settings.clone();
+        update(&mut settings)?;
+        settings.normalize();
+        if previous != settings {
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS app_config (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now')))")?;
+            if tx.execute(
+                "UPDATE app_config SET value=json_set(value,'$.companion',json(?2)), updated_at=datetime('now') WHERE key=?1",
+                params![APP_CONFIG_KEY, serde_json::to_string(&settings)?],
+            )? == 0 {
+                write_app_config(&tx, &AppConfig { companion: settings.clone(), ..AppConfig::default() })?;
+            } else {
+                crate::settings_schema_v2::sync_legacy_app_config_in_transaction(&tx)?;
+            }
+        }
+        tx.commit()?;
+        Ok(settings)
+    }
+
     pub fn load_app_config(&self) -> Result<AppConfig, CoreError> {
         let conn = self.conn();
         let table_exists: bool = conn.query_row(
@@ -1323,6 +1380,21 @@ impl Database {
         let transaction =
             conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         write_app_config(&transaction, config)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The main webview can hold a snapshot from before a tray action or drag.
+    /// Companion settings have their own writer, independent of that snapshot.
+    pub fn save_app_config_preserving_companion(
+        &self,
+        mut config: AppConfig,
+    ) -> Result<(), CoreError> {
+        let mut conn = self.conn();
+        let transaction =
+            conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        config.companion = read_companion_settings(&transaction)?;
+        write_app_config(&transaction, &config)?;
         transaction.commit()?;
         Ok(())
     }
@@ -1560,6 +1632,26 @@ mod tests {
         assert_eq!(loaded.companion.scale, 2.0);
         assert_eq!(loaded.companion.animation_fps_cap, 30);
         assert_eq!(loaded.companion.position, None);
+        let updated = db
+            .update_companion_settings(|settings| {
+                settings.selected_pet_id = Some("builtin:miso".to_string());
+                settings.scale = 0.1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(updated.scale, 0.5);
+        assert!(updated.enabled);
+        assert_eq!(updated, db.load_companion_settings().unwrap());
+        assert_eq!(updated, db.load_app_config().unwrap().companion);
+        db.save_app_config_preserving_companion(loaded).unwrap();
+        assert_eq!(updated, db.load_app_config().unwrap().companion);
+        assert!(db
+            .update_companion_settings(|settings| {
+                settings.enabled = false;
+                Err(CoreError::InvalidInput("invalid patch".into()))
+            })
+            .is_err());
+        assert_eq!(updated, db.load_companion_settings().unwrap());
     }
 
     #[test]
