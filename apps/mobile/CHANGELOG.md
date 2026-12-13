@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.16](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.15...nexa-mobile-v0.6.16) (2026-12-13)
+
+
+### Features
+
+* **runtime:** preserve long sessions, improve mobile attachments and refresh model support ([#674](https://github.com/MLGBJDLW/Nexa/issues/674)) ([f719c4f](https://github.com/MLGBJDLW/Nexa/commit/f719c4f2f61f09d3ae7570c8f1860c0d3bd41755))
+
 ## [0.6.15](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.14...nexa-mobile-v0.6.15) (2026-12-12)
 
 ### Highlights
