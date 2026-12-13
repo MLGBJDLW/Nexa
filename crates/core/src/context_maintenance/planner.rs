@@ -16,7 +16,7 @@ pub(crate) enum PlanOutcome {
         messages_before: usize,
         tokens_before: u32,
     },
-    Planned(CompactionPlan),
+    Planned(Box<CompactionPlan>),
 }
 
 #[derive(Debug)]
@@ -124,7 +124,7 @@ pub(crate) fn plan_compaction(
 
     let source_messages = &messages[prefix_end..evict_end];
 
-    PlanOutcome::Planned(CompactionPlan {
+    PlanOutcome::Planned(Box::new(CompactionPlan {
         snapshot_high_watermark: messages
             .iter()
             .map(|message| message.sort_order)
@@ -154,7 +154,7 @@ pub(crate) fn plan_compaction(
         evicted_messages: evict_end.saturating_sub(prefix_end),
         tokens_before,
         retained_tokens,
-    })
+    }))
 }
 
 fn plan_history_handoff(
@@ -200,7 +200,7 @@ fn plan_history_handoff(
         .iter()
         .map(|&index| tokens[index])
         .fold(0_u32, u32::saturating_add);
-    PlanOutcome::Planned(CompactionPlan {
+    PlanOutcome::Planned(Box::new(CompactionPlan {
         snapshot_high_watermark: messages
             .iter()
             .map(|message| message.sort_order)
@@ -242,7 +242,7 @@ fn plan_history_handoff(
         evicted_messages: messages.len().saturating_sub(plan.retained.len()),
         tokens_before,
         retained_tokens,
-    })
+    }))
 }
 
 fn estimated_message_tokens(message: &ConversationMessage, model: &str) -> u32 {
