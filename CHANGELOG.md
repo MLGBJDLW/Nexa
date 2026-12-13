@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.22.18](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.17...nexa-monorepo-v0.22.18) (2026-12-13)
+
+### Highlights
+
+- Keep the latest request, corrections and system instructions together during compaction. Search older evidence beyond the first 20 results, and carry the original source selection into a fork.
+- Search and edit project memories. Recent turns and exact mixed-language matches now take priority over unrelated older notes.
+- Avoid duplicate advisor calls on concurrent retries. Tool screenshots stay distinct from user requests, and queued calls no longer consume budget before starting.
+- Switch tabs with smoother transitions, keyboard navigation and reduced-motion support. Long conversations reuse measurements while an answer streams.
+- Connect Google Antigravity through native ACP or add GitLab Duo. The catalog includes new local model tags, refreshed agent packages and more live Deepgram transcription models. Retired OpenAI IDs remain identifiable in saved connections.
+
+### Features
+
+* **runtime:** preserve long sessions, improve mobile attachments and refresh model support ([#674](https://github.com/MLGBJDLW/Nexa/issues/674)) ([f719c4f](https://github.com/MLGBJDLW/Nexa/commit/f719c4f2f61f09d3ae7570c8f1860c0d3bd41755))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at f719c4f2f61f09d3ae7570c8f1860c0d3bd41755 -->
+
+### What's Changed
+* feat(runtime): preserve long sessions, improve mobile attachments and refresh model support by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/674
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.17...nexa-monorepo-v0.22.18
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.17](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.16...nexa-monorepo-v0.22.17) (2026-12-12)
 
 ### Highlights
