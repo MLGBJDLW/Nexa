@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.18](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.17...nexa-monorepo-v0.22.18) (2026-12-13)
+
+
+### Features
+
+* **runtime:** preserve long sessions, improve mobile attachments and refresh model support ([#674](https://github.com/MLGBJDLW/Nexa/issues/674)) ([f719c4f](https://github.com/MLGBJDLW/Nexa/commit/f719c4f2f61f09d3ae7570c8f1860c0d3bd41755))
+
 ## [0.22.17](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.16...nexa-monorepo-v0.22.17) (2026-12-12)
 
 ### Highlights
