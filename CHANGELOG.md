@@ -2,6 +2,12 @@
 
 ## [0.22.19](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.18...nexa-monorepo-v0.22.19) (2026-12-13)
 
+### Highlights
+
+- Meet Miso and Pico, two built-in desktop pets. Try their animations and switch companions under Settings → Appearance → Desktop Pets. Existing Nexa and Codex packs stay available.
+- Click a task bubble to return to its conversation. Follow a single project or all projects, adjust how long results stay visible and keep task details private by default.
+- Right-click or long-press your pet to pause motion, switch pets, lock the position or hide the window. The tray and settings panel now stay in sync.
+- Pending approvals remain visible during long sessions. The pet reads the latest event for each relevant task, skips hidden animation work and shares pack scans across settings changes.
 
 ### Features
 
