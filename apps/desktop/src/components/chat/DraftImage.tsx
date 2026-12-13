@@ -1,7 +1,8 @@
 import { useEffect, useState, type ImgHTMLAttributes } from "react";
 import type { DraftAttachment } from "../../lib/draftAttachments";
+import { ImagePreview } from "../ui/ImagePreview";
 
-export function DraftImage({ attachment, ...props }: ImgHTMLAttributes<HTMLImageElement> & { attachment: DraftAttachment }) {
+export function DraftImage({ attachment, zoomable, ...props }: ImgHTMLAttributes<HTMLImageElement> & { attachment: DraftAttachment; zoomable?: boolean }) {
   const [preview, setPreview] = useState<{ attachment: DraftAttachment; url: string }>();
   useEffect(() => {
     let active = true;
@@ -16,5 +17,6 @@ export function DraftImage({ attachment, ...props }: ImgHTMLAttributes<HTMLImage
       if (url) URL.revokeObjectURL(url);
     };
   }, [attachment]);
-  return <img {...props} src={preview?.attachment === attachment ? preview.url : undefined} />;
+  const src = preview?.attachment === attachment ? preview.url : undefined;
+  return zoomable && src ? <ImagePreview {...props} src={src} /> : <img {...props} src={src} />;
 }

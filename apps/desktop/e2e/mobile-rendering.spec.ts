@@ -157,6 +157,10 @@ test('native phone groups activity once per turn during the run and after reload
   await expect(page.getByTestId('remote-run-status')).toContainText('已完成');
   await checkCollapsed();
   await checkExpansion();
+  // Completed messages expose a reuse action. Typing must not recreate it for every old turn.
+  await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.resetHistoryReads());
+  await page.getByRole('textbox').first().pressSequentially('change the input');
+  expect(await page.evaluate(() => (window as any).__MOBILE_CONTINUITY__.historyReads())).toBe(0);
   await page.reload();
   await checkCollapsed();
   await page.screenshot({path:info.outputPath('stored-turns.png')});
@@ -247,6 +251,9 @@ test('phone image and camera attachments appear in chat and survive reloading hi
   const picker = page.waitForEvent('filechooser');
   await page.getByRole('button',{name:'Attach image',exact:true}).click();
   await (await picker).setFiles(image);
+  await expect(page.locator('.native-plus')).toHaveAttribute('aria-expanded','false');
+  await expect(page.getByTestId('remote-draft-files').getByRole('img',{name:'photo.png'})).toBeVisible();
+  await page.locator('.native-plus').click();
   const camera = page.locator('input[capture="environment"]');
   await expect(camera).toHaveAttribute('accept','image/*');
   const capture = page.waitForEvent('filechooser');
@@ -358,7 +365,7 @@ test('field note brings phone photo bytes into a computer draft for editing and 
   await expectDraft(message, /Camera \(Photo-1730000000000\.png\)\nCamera \(Photo-1730000000000\.png\)/);
   await expectDraft(message, /!\[external\]\(https:\/\/example.org\/Photo-1.png\) and `!\[example\]\(Photo-2.jpg\)`/);
   await expect(remove).toHaveCount(2);
-  const fieldAttachment = page.locator('.composer-options span.flex').filter({hasText:fieldPhoto});
+  const fieldAttachment = page.getByTestId('remote-draft-files').locator('.remote-draft-file').filter({hasText:fieldPhoto});
   const preview = fieldAttachment.locator('img');
   await expect(preview).toBeVisible();
   await expect.poll(() => preview.evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight])).toEqual([1, 1]);
@@ -415,4 +422,98 @@ test('long phone history keeps offscreen turns out of the DOM and scrolls to the
   await scroll.evaluate(element => { element.scrollTop = element.scrollHeight; });
   await expect(page.locator('[data-message-id="final"]')).toBeVisible();
   await expect(page.locator('[data-message-id="history-0"]')).toHaveCount(0);
+});
+
+test('a large scrolling screenshot is prepared locally, stays readable and fits the wire limit', async ({ page }) => {
+  await page.setViewportSize({width: 360, height: 730});
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&composer');
+  await page.getByRole('textbox',{name:'Message',exact:true}).fill('Review the screenshot');
+  await page.locator('.native-plus').click();
+  const files = page.getByTestId('remote-draft-files');
+  const size = await page.locator('.composer-options input[type=file]').first().evaluate(async field => {
+    // A valid image with high-entropy content, long enough to exercise the real canvas encoder.
+    const canvas = document.createElement('canvas');
+    canvas.width = 720; canvas.height = 14400;
+    const context = canvas.getContext('2d')!;
+    const pixels = context.createImageData(720, 360);
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      pixels.data[i] = Math.random() * 255;
+      pixels.data[i + 1] = Math.random() * 255;
+      pixels.data[i + 3] = 255;
+    }
+    for (let row = 0; row < 40; row++) context.putImageData(pixels, 0, row * 360);
+    const png = await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!), 'image/png'));
+    canvas.width = canvas.height = 0;
+    // Hold the encoder so the test also exercises the slow-device state.
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    const resume = new Promise<void>(resolve => { (window as any).__resumeEncoding = resolve; });
+    HTMLCanvasElement.prototype.toBlob = function (...args) {
+      HTMLCanvasElement.prototype.toBlob = encode;
+      void resume.then(() => encode.apply(this, args));
+    };
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([png], 'scroll.png', {type:'image/png'}));
+    (field as HTMLInputElement).files = transfer.files;
+    field.dispatchEvent(new Event('change',{bubbles:true}));
+    return png.size;
+  });
+  expect(size).toBeGreaterThan(8 * 1024 * 1024);
+  await expect(page.locator('.native-plus')).toHaveAttribute('aria-expanded','false');
+  await expect(files.getByRole('status')).toContainText('scroll.png');
+  await expect(page.getByRole('button',{name:'Send',exact:true})).toBeDisabled();
+  // The encoder may finish after the user has already moved to another chat.
+  await page.getByRole('button',{name:'Conversation',exact:true}).click();
+  await page.getByRole('button',{name:'Previous work',exact:true}).click();
+  await expect(page.getByRole('dialog',{name:'Conversation',exact:true})).not.toBeVisible();
+  await expect(files).toHaveCount(0);
+  await page.evaluate(() => (window as any).__resumeEncoding());
+  await page.getByRole('textbox',{name:'Message',exact:true}).fill('Separate draft');
+  await expect(files).toHaveCount(0);
+  await page.getByRole('button',{name:'New conversation',exact:true}).click();
+  await expectDraft(page.getByRole('textbox',{name:'Message',exact:true}), 'Review the screenshot');
+  await expect(files).toContainText('Compressed');
+  const image = files.getByRole('img', {name:'scroll.jpg'});
+  await expect.poll(() => image.evaluate((img:HTMLImageElement) => img.naturalHeight / img.naturalWidth)).toBeCloseTo(20,1);
+  await image.click();
+  const preview = page.getByTestId('image-lightbox');
+  await expect.poll(() => preview.getByRole('img').evaluate(img => img.getBoundingClientRect().width)).toBeGreaterThan(280);
+  await preview.getByRole('button',{name:'Close'}).click();
+  await page.getByRole('button',{name:'Send',exact:true}).click();
+  await expect(files).toHaveCount(0);
+  const sent = await page.evaluate(() => {
+    const [item] = (window as any).__MOBILE_CONTINUITY__.actions.find((action:any) => action.method === 'chat.start').params.attachments;
+    return {name:item.originalName, type:item.mediaType, bytes:atob(item.base64Data).length};
+  });
+  expect(sent).toMatchObject({name:'scroll.jpg', type:'image/jpeg'});
+  expect(sent.bytes).toBeGreaterThan(0);
+  expect(sent.bytes).toBeLessThanOrEqual(8 * 1024 * 1024);
+});
+
+test('phone draft attachments are independent of the menu and stay editable after a failed selection', async ({ page }) => {
+  await page.setViewportSize({width:320, height:458});
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&composer');
+  const input = page.getByRole('textbox',{name:'Message',exact:true});
+  const files = page.getByTestId('remote-draft-files');
+  const plus = page.locator('.native-plus');
+  await input.fill('Please review');
+  await input.evaluate(node => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File(['A'], 'draft.txt', {type:'text/plain'}));
+    node.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}));
+  });
+  await expect(files).toContainText('draft.txt');
+  await plus.click();
+  const menu = page.locator('#remote-composer-options');
+  await expect(menu).toBeInViewport({ratio:1});
+  await page.keyboard.press('Escape');
+  await expect(plus).toBeFocused();
+  await plus.click();
+  await menu.locator('input[type=file]').first().setInputFiles({name:'bad.exe',mimeType:'application/octet-stream',buffer:Buffer.from('A')});
+  await expect(files.getByRole('alert')).toContainText('bad.exe');
+  await expect(plus).toHaveAttribute('aria-expanded','false');
+  await expect(files).toContainText('draft.txt');
+  await files.getByRole('button',{name:'Close'}).click();
+  await files.getByRole('button',{name:'Remove attachment'}).click();
+  await expect(files).toHaveCount(0);
+  await expectDraft(input, 'Please review');
 });

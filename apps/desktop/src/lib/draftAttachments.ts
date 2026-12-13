@@ -74,13 +74,15 @@ function storageAvailable() {
 // Reclaim ciphertext after a reload, even when no further attachments are added.
 if (storageAvailable()) void collectClosedSessions().catch(() => {});
 
+let nextDraftFileId = 0;
 export class DraftAttachment {
+  readonly id = ++nextDraftFileId;
   readonly size: number;
   private original: Blob | null;
   private saved?: { owner: Owner; id: string };
   private disposed = false;
 
-  constructor(blob: Blob, readonly originalName: string, readonly mediaType: string) {
+  constructor(blob: Blob, readonly originalName: string, readonly mediaType: string, readonly optimized = false) {
     this.size = blob.size;
     this.original = blob;
     // Serial writes keep background encryption to one working chunk across all drafts.

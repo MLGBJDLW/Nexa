@@ -1,6 +1,6 @@
 import { RemotePreviewProvider } from './RemotePreviewProvider';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Camera, Link2, Loader2, MessageCircle, Radio, ShieldCheck, Wifi } from 'lucide-react';
+import { Camera, Link2, Loader2, MessageCircle, Monitor, Radio, ShieldCheck, Wifi } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { LiveWorkspace } from '../live/LiveWorkspace';
 import { RemoteClient, remoteRouteHeaders, type PairedRemote, type RemoteConnection } from './remoteClient';
@@ -12,6 +12,7 @@ import { remoteButton, remoteField } from './remoteUi';
 import { ThemeBackdrop } from '../../components/ThemeBackdrop';
 import { THEMES } from '../../lib/theme';
 import { useRemoteAppearance } from './useRemoteAppearance';
+import './mobileTabs.css';
 
 const STORE = 'nexa.remote.paired';
 function saved(): PairedRemote | null {
@@ -131,7 +132,8 @@ export function MobileApp() {
             </div>
           </div>
           <button
-            className="flex items-center gap-1.5 text-xs text-text-secondary"
+            className="flex min-h-11 items-center gap-1.5 text-xs text-text-secondary"
+            aria-expanded={settings}
             onClick={() => setSettings((value) => !value)}
           >
             <span
@@ -152,7 +154,7 @@ export function MobileApp() {
         </div>
       </header>
       {settings && (
-        <section className="mx-auto w-full max-w-3xl space-y-3 border-b border-border p-4">
+        <section className="nexa-tab-panel mx-auto w-full max-w-3xl space-y-3 border-b border-border p-4">
           <select
             aria-label={t('remote.language')}
             className={remoteField}
@@ -271,30 +273,35 @@ export function MobileApp() {
       ) : connection.phase === 'revoked' ? null : (
         <>
           <nav
-            className="mx-auto flex w-full max-w-3xl flex-wrap gap-2 px-4 pt-4"
+            className="mobile-tabs remote-phone-tabs"
             aria-label={t('remote.navigation')}
           >
             {(['chat', 'live', ...(supportsRemoteScreen(client.paired.manifest.capabilities) ? ['screen'] as const : [])] as const).map((value) => (
               <button
                 key={value}
-                className={`${remoteButton} ${tab === value ? '!border-accent/30 !bg-accent/10 text-accent' : 'text-text-secondary'}`}
+                type="button"
+                aria-haspopup={value === 'live' ? 'dialog' : undefined}
                 aria-pressed={tab === value}
                 onClick={() => setTab(value)}
               >
-                {value === 'chat' ? <MessageCircle size={17} /> : <Wifi size={17} />}
+                {value === 'chat' ? <MessageCircle size={17} /> : value === 'screen' ? <Monitor size={17} /> : <Wifi size={17} />}
                 {value === 'chat' ? t('remote.chat') : value === 'screen' ? t('remote.screenTitle') : 'Live'}
               </button>
             ))}
           </nav>
           <RemotePreviewProvider client={client}>
-          {tab === 'screen' ? <div className="mx-auto w-full max-w-4xl p-3"><RemoteScreen client={client} onClose={() => setTab('chat')}/></div> : <>
-            <RemoteChat client={client} liveTransport={tab === 'chat' ? liveTransport ?? undefined : undefined}
-              onObserve={() => setTab('live')} initialDraft={draft} onDraftConsumed={draftConsumed} />
+            {/* Keep the chat's draft and attachments alive while inspecting a screen. */}
+            <div hidden={tab === 'screen'} className="nexa-tab-panel flex flex-1 flex-col">
+              <RemoteChat client={client} inactive={tab === 'screen'} liveTransport={tab === 'chat' ? liveTransport ?? undefined : undefined}
+                onObserve={() => setTab('live')} initialDraft={draft} onDraftConsumed={draftConsumed} />
+            </div>
+            {tab === 'screen' && <div className="nexa-tab-panel mx-auto w-full max-w-4xl p-3">
+              <RemoteScreen client={client} onClose={() => setTab('chat')}/>
+            </div>}
             <MobileDialog open={tab === 'live'} title={t('live.title')} onClose={() => setTab('chat')}>
               {tab === 'live' && liveTransport && <LiveWorkspace key={liveTransport.preferenceKey} transport={liveTransport}
                 onSendToChat={text => { setDraft(text); setTab('chat'); }}/>}
             </MobileDialog>
-          </>}
           </RemotePreviewProvider>
         </>
       )}

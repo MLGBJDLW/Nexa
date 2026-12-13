@@ -5,7 +5,8 @@ import { useTranslation } from '../../desktop/src/i18n';
 
 const LiveWorkspace = lazy(() => import('../../desktop/src/features/live/LiveWorkspace').then(m => ({ default: m.LiveWorkspace })));
 
-export function MobileLiveSheet({ open, transport, onClose, onDraft }: {
+export function MobileLiveSheet({ open, initialObservation, transport, onClose, onDraft }: {
+  initialObservation?: boolean;
   open: boolean; transport: LiveTransport; onClose: () => void; onDraft: (text: string) => void;
 }) {
   const { t } = useTranslation();
@@ -26,7 +27,7 @@ export function MobileLiveSheet({ open, transport, onClose, onDraft }: {
   };
   return <MobileDialog open={open} title="Nexa Live" onClose={close}>
     {open && <Suspense fallback={<p>{t('common.loading')}</p>}>
-      <LiveWorkspace transport={transport} captureRef={capture}
+      <LiveWorkspace transport={transport} captureRef={capture} initialObservation={initialObservation}
         onSendToChat={text => { onDraft(text); onClose(); }} />
       <MobileDialog open={confirm} title={t('live.stop')} onClose={() => setConfirm(false)}>
         <div className="flex flex-wrap justify-end gap-3">
