@@ -2,6 +2,13 @@
 
 ## [0.22.18](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.17...nexa-monorepo-v0.22.18) (2026-12-13)
 
+### Highlights
+
+- Keep the latest request, corrections and system instructions together during compaction. Search older evidence beyond the first 20 results, and carry the original source selection into a fork.
+- Search and edit project memories. Recent turns and exact mixed-language matches now take priority over unrelated older notes.
+- Avoid duplicate advisor calls on concurrent retries. Tool screenshots stay distinct from user requests, and queued calls no longer consume budget before starting.
+- Switch tabs with smoother transitions, keyboard navigation and reduced-motion support. Long conversations reuse measurements while an answer streams.
+- Connect Google Antigravity through native ACP or add GitLab Duo. The catalog includes new local model tags, refreshed agent packages and more live Deepgram transcription models. Retired OpenAI IDs remain identifiable in saved connections.
 
 ### Features
 
