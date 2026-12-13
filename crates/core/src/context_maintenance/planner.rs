@@ -29,6 +29,7 @@ pub(crate) struct CompactionPlan {
     pub source_image_digest: String,
     pub expected_checkpoint_generation: u64,
     pub summary_messages: Vec<Message>,
+    pub history_image_flags: Vec<bool>,
     pub extractive_fallback: String,
     pub retained_tail_message_ids: Vec<String>,
     pub retained_start_sort_order: i64,
@@ -36,6 +37,20 @@ pub(crate) struct CompactionPlan {
     pub evicted_messages: usize,
     pub tokens_before: u32,
     pub retained_tokens: u32,
+}
+
+// Steering, answers and resume markers are persisted as User rows within
+// the current turn. Splitting there would discard the request they amend.
+fn starts_turn(message: &ConversationMessage) -> bool {
+    message.role == Role::User
+        && !matches!(
+            message
+                .artifacts
+                .as_ref()
+                .and_then(|a| a.get("kind"))
+                .and_then(serde_json::Value::as_str),
+            Some("steering" | "questionResponse" | "checkpointContinuation")
+        )
 }
 
 pub(crate) fn plan_compaction(
@@ -84,28 +99,22 @@ pub(crate) fn plan_compaction(
         .iter()
         .enumerate()
         .skip(prefix_end)
-        .filter_map(|(index, message)| (message.role == Role::User).then_some(index))
-        .collect::<Vec<_>>();
-    if user_starts.len() <= 1 {
-        return PlanOutcome::Noop {
-            messages_before,
-            tokens_before,
-        };
-    }
+        .filter_map(|(index, message)| starts_turn(message).then_some(index))
+        .skip(1);
 
     let mut suffix_tokens = vec![0_u32; messages.len() + 1];
     for index in (prefix_end..messages.len()).rev() {
         suffix_tokens[index] = suffix_tokens[index + 1].saturating_add(tokens[index]);
     }
     let target = (budget as f32 * TARGET_USAGE) as u32;
-    let latest_allowed = *user_starts.last().expect("at least two user turns");
+    let prefix_tokens = tokens[..prefix_end]
+        .iter()
+        .copied()
+        .fold(0_u32, u32::saturating_add);
     let mut boundary = None;
-    for candidate in user_starts.into_iter().skip(1) {
-        if candidate > latest_allowed {
-            break;
-        }
+    for candidate in user_starts {
         boundary = Some(candidate);
-        if suffix_tokens[candidate] <= target {
+        if prefix_tokens.saturating_add(suffix_tokens[candidate]) <= target {
             break;
         }
     }
@@ -115,13 +124,6 @@ pub(crate) fn plan_compaction(
             tokens_before,
         };
     };
-    if evict_end <= prefix_end || evict_end >= messages.len() {
-        return PlanOutcome::Noop {
-            messages_before,
-            tokens_before,
-        };
-    }
-
     let summary_messages = messages[prefix_end..evict_end]
         .iter()
         .map(summary_message)
@@ -132,10 +134,7 @@ pub(crate) fn plan_compaction(
         .map(|message| message.id.clone())
         .collect::<Vec<_>>();
     let retained_start_sort_order = messages[evict_end].sort_order;
-    let retained_tokens = tokens[evict_end..]
-        .iter()
-        .copied()
-        .fold(0_u32, u32::saturating_add);
+    let retained_tokens = prefix_tokens.saturating_add(suffix_tokens[evict_end]);
 
     let source_messages = &messages[prefix_end..evict_end];
 
@@ -161,6 +160,7 @@ pub(crate) fn plan_compaction(
         source_image_digest: source_image_digest(source_messages),
         expected_checkpoint_generation,
         summary_messages,
+        history_image_flags: Vec::new(),
         extractive_fallback,
         retained_tail_message_ids,
         retained_start_sort_order,
@@ -193,17 +193,7 @@ fn plan_history_handoff(
             item
         })
         .collect::<Vec<_>>();
-    let active = messages.iter().rposition(|message| {
-        message.role == Role::User
-            && !matches!(
-                message
-                    .artifacts
-                    .as_ref()
-                    .and_then(|a| a.get("kind"))
-                    .and_then(serde_json::Value::as_str),
-                Some("steering" | "questionResponse" | "checkpointContinuation")
-            )
-    });
+    let active = messages.iter().rposition(starts_turn);
     let Some(plan) = crate::context_history::HistoryHandoffPlan::prepare_persisted(
         &snapshot,
         active.map(|index| &snapshot[index]),
@@ -243,6 +233,18 @@ fn plan_history_handoff(
         source_image_digest: source_image_digest(&messages),
         expected_checkpoint_generation,
         summary_messages: snapshot,
+        // Keep the archive's image locators without cloning image bytes into
+        // the text-only planning snapshot or the history database.
+        history_image_flags: messages
+            .iter()
+            .map(|message| {
+                message.image_attachments.as_deref().is_some_and(|files| {
+                    files
+                        .iter()
+                        .any(|file| file.media_type.starts_with("image/"))
+                })
+            })
+            .collect(),
         extractive_fallback: String::new(),
         retained_tail_message_ids: plan
             .retained
@@ -430,6 +432,42 @@ mod tests {
             thinking: None,
             image_attachments: None,
         }
+    }
+
+    #[test]
+    fn summary_keeps_the_whole_active_turn_and_counts_the_policy_prefix() {
+        let mut messages = vec![
+            message(0, Role::System, "Keep the user's language".into()),
+            message(1, Role::User, "Earlier task".into()),
+            message(2, Role::Assistant, "Done".into()),
+            message(3, Role::User, "Summarize my notes".into()),
+            message(4, Role::Assistant, "Which notes?".into()),
+        ];
+        for kind in ["questionResponse", "steering", "checkpointContinuation"] {
+            let mut control = message(messages.len(), Role::User, kind.into());
+            control.artifacts = Some(serde_json::json!({"kind":kind}));
+            messages.push(control);
+        }
+        let plan = |messages| {
+            plan_compaction(
+                messages,
+                "test",
+                Some(10),
+                0,
+                0,
+                crate::context_history::ContextManagementMode::Summary,
+            )
+        };
+        assert!(matches!(
+            plan(messages[3..].to_vec()),
+            PlanOutcome::Noop { .. }
+        ));
+        let PlanOutcome::Planned(plan) = plan(messages) else {
+            panic!("expected summary")
+        };
+        assert_eq!(plan.source_message_ids, ["message-1", "message-2"]);
+        assert_eq!(plan.retained_start_sort_order, 3);
+        assert_eq!(plan.retained_tokens, 24);
     }
 
     #[test]

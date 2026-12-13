@@ -542,7 +542,6 @@ impl Database {
             branch_id,
             &super::checkpoint_branch_title(&title, &point.tools.join(", ")),
         )?;
-        tx.execute("INSERT INTO conversation_sources(conversation_id,source_id) SELECT ?1,source_id FROM conversation_sources WHERE conversation_id=?2",params![branch_id,chat])?;
         tx.execute("INSERT INTO tool_step_branches(branch_id,source_id,turn_id,call_id,revision,restore_files,worktree_owner,worktree_id)
             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",params![branch_id,chat,step.turn_id,step.call_id,revision,restore_files,
             worktree.as_ref().map(|w|&w.conversation_id),worktree.as_ref().map(|w|&w.id)])?;

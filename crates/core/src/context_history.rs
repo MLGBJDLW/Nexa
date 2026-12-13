@@ -197,6 +197,17 @@ impl ContextHistoryArchive {
         messages: &[Message],
         notes: &str,
     ) -> Result<Self, CoreError> {
+        Self::prepare_with_image_flags(privacy, conversation_id, turn_id, messages, notes, &[])
+    }
+
+    pub(crate) fn prepare_with_image_flags(
+        privacy: &ChatPrivacyPolicy,
+        conversation_id: &str,
+        turn_id: Option<&str>,
+        messages: &[Message],
+        notes: &str,
+        image_flags: &[bool],
+    ) -> Result<Self, CoreError> {
         if messages.is_empty() {
             return Err(CoreError::InvalidInput(
                 "Cannot archive an empty context window".into(),
@@ -204,7 +215,8 @@ impl ContextHistoryArchive {
         }
         let items = messages
             .iter()
-            .map(|message| {
+            .enumerate()
+            .map(|(index, message)| {
                 let mut content = message.text_content();
                 if let Some(calls) = message
                     .tool_calls
@@ -232,7 +244,8 @@ impl ContextHistoryArchive {
                         Role::Tool => "tool",
                     },
                     content,
-                    has_images: message.has_images(),
+                    has_images: message.has_images()
+                        || image_flags.get(index).copied().unwrap_or(false),
                 })
             })
             .collect::<Result<Vec<_>, CoreError>>()?;

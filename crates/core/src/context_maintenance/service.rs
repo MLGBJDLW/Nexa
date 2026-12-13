@@ -406,7 +406,7 @@ impl ContextCompactionService {
                 .read(move |db| db.get_agent_scratchpad(&conversation_id))
                 .await?
                 .value;
-            let archive = ContextHistoryArchive::prepare(
+            let archive = ContextHistoryArchive::prepare_with_image_flags(
                 privacy,
                 &job.request.conversation_id,
                 None,
@@ -415,6 +415,7 @@ impl ContextCompactionService {
                     .as_ref()
                     .map(|notes| notes.content.as_str())
                     .unwrap_or_default(),
+                &plan.history_image_flags,
             )?;
             let archive = if job.mode == ContextManagementMode::Seamless {
                 archive.with_continuity(privacy, 2048)
@@ -956,7 +957,16 @@ mod tests {
                     created_at: String::new(),
                     sort_order: index,
                     thinking: None,
-                    image_attachments: None,
+                    image_attachments: (index == 0).then(|| {
+                        vec![crate::conversation::ImageAttachment {
+                            base64_data: "archived_pixels".into(),
+                            media_type: "image/png".into(),
+                            original_name: "scan.png".into(),
+                            attachment_id: None,
+                            attachment_hash: None,
+                            vision_analysis: None,
+                        }]
+                    }),
                 })
                 .unwrap();
         }
@@ -1001,6 +1011,17 @@ mod tests {
         assert_eq!(projection.messages.len(), 2);
         assert_eq!(projection.messages[1].content, "Continue the same task");
         let window = matches["matches"][0]["windowId"].as_str().unwrap();
+        let first = database
+            .read_context_history(&conversation.id, window, 0, 0, 100)
+            .unwrap();
+        assert_eq!(first["hasImages"], true);
+        assert_eq!(first["text"], "First request");
+        assert_eq!(
+            database
+                .read_context_history(&conversation.id, window, 2, 0, 100)
+                .unwrap()["hasImages"],
+            false
+        );
         assert_eq!(
             database
                 .read_context_history_notes(&conversation.id, window, 0, 16000)

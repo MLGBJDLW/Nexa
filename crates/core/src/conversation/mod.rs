@@ -4862,6 +4862,13 @@ fn insert_checkpoint_branch(
              project_id,NULLIF(NULLIF(trim(persona_id),'default'),''),agent_config_id,model_selection_json
          FROM conversations WHERE id=?3",
         rusqlite::params![branch,title,source])?;
+    // Explicit links override the project scope. Losing them on a branch
+    // can silently expand the next search to unrelated sources.
+    tx.execute(
+        "INSERT INTO conversation_sources(conversation_id, source_id)
+         SELECT ?1, source_id FROM conversation_sources WHERE conversation_id=?2",
+        rusqlite::params![branch, source],
+    )?;
     Ok(())
 }
 
@@ -8850,7 +8857,24 @@ mod tests {
         })
         .unwrap();
 
+        let folder = tempfile::tempdir().unwrap();
+        let source = db
+            .add_source(CreateSourceInput {
+                root_path: folder.path().to_string_lossy().to_string(),
+                include_globs: vec![],
+                exclude_globs: vec![],
+                watch_enabled: false,
+            })
+            .unwrap();
+        db.link_sources(&conv.id, std::slice::from_ref(&source.id))
+            .unwrap();
         let branch = db.branch_checkpoint(&cp_id).unwrap();
+        db.unlink_source(&conv.id, &source.id).unwrap();
+        assert_eq!(
+            db.get_effective_conversation_source_scope(&branch.conversation.id)
+                .unwrap(),
+            vec![source.id]
+        );
         assert_ne!(branch.conversation.id, conv.id);
         assert_eq!(branch.message_count, 3);
         assert_eq!(branch.conversation.provider, "openai");
