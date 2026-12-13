@@ -3,6 +3,7 @@
   "description": "让任务联动宠物独立运行在桌面上。",
   "enabled": "启用桌面宠物",
   "configure": "配置",
+  "general": "常规",
   "appearance": "外观与动画",
   "behavior": "桌面行为",
   "packs": "宠物资源包",

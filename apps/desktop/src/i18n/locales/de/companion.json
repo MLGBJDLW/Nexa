@@ -3,6 +3,7 @@
   "description": "Ein aufgabenbezogener Begleiter läuft unabhängig auf dem Desktop.",
   "enabled": "Desktop-Haustier aktivieren",
   "configure": "Konfigurieren",
+  "general": "Allgemein",
   "appearance": "Darstellung und Animation",
   "behavior": "Desktop-Verhalten",
   "packs": "Haustierpakete",

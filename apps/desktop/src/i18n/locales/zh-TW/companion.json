@@ -3,6 +3,7 @@
   "description": "讓任務連動寵物獨立運行在桌面上。",
   "enabled": "啟用桌面寵物",
   "configure": "設定",
+  "general": "一般",
   "appearance": "外觀與動畫",
   "behavior": "桌面行為",
   "packs": "寵物資源包",

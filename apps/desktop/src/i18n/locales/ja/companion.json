@@ -3,6 +3,7 @@
   "description": "タスク連動のコンパニオンをデスクトップで独立動作させます。",
   "enabled": "デスクトップペットを有効化",
   "configure": "設定",
+  "general": "一般",
   "appearance": "外観とアニメーション",
   "behavior": "デスクトップ動作",
   "packs": "ペットパック",

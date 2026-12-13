@@ -3,6 +3,7 @@
   "description": "Exécutez un compagnon lié aux tâches indépendamment sur le bureau.",
   "enabled": "Activer l’animal de bureau",
   "configure": "Configurer",
+  "general": "Général",
   "appearance": "Apparence et animation",
   "behavior": "Comportement du bureau",
   "packs": "Packs d’animaux",

@@ -3,6 +3,7 @@
   "description": "작업 상태와 연동되는 펫을 데스크톱에서 독립 실행합니다.",
   "enabled": "데스크톱 펫 사용",
   "configure": "설정",
+  "general": "일반",
   "appearance": "모양 및 애니메이션",
   "behavior": "데스크톱 동작",
   "packs": "펫 팩",

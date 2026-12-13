@@ -3,6 +3,7 @@
   "description": "Execute um companheiro ligado às tarefas de forma independente.",
   "enabled": "Ativar pet",
   "configure": "Configurar",
+  "general": "Geral",
   "appearance": "Aparência e animação",
   "behavior": "Comportamento",
   "packs": "Pacotes de pets",

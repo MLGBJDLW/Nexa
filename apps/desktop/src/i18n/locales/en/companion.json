@@ -3,6 +3,7 @@
   "description": "Run a task-aware companion independently on your desktop.",
   "enabled": "Enable desktop pet",
   "configure": "Configure",
+  "general": "General",
   "appearance": "Appearance and animation",
   "behavior": "Desktop behavior",
   "packs": "Pet packs",

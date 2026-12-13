@@ -3,6 +3,7 @@
   "description": "Ejecuta un compañero vinculado a tareas de forma independiente.",
   "enabled": "Activar mascota",
   "configure": "Configurar",
+  "general": "General",
   "appearance": "Apariencia y animación",
   "behavior": "Comportamiento",
   "packs": "Paquetes de mascotas",
