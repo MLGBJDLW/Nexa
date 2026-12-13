@@ -8,12 +8,12 @@ use std::collections::BTreeMap;
 use super::{
     conversation_message_for_display_with_turn_trace, conversation_turn_for_display, str_to_role,
     AgentTaskRun, Conversation, ConversationMessage, ConversationTurn, ImageAttachment,
+    ROOT_PREDICATE,
 };
 use crate::{db::Database, error::CoreError, llm::ToolCallRequest};
 
 const MAX_PAGE_SIZE: usize = 50;
 const DEFAULT_PAGE_SIZE: usize = 20;
-const ROOT_PREDICATE: &str = "role = 'user' AND COALESCE(display_artifact_kind, '') NOT IN ('steering', 'questionResponse', 'checkpointContinuation')";
 type TimelineTurn = (ConversationTurn, bool, i64, Option<i64>);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]

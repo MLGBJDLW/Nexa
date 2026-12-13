@@ -133,6 +133,32 @@ pub const PROVIDER_TURN_ENVELOPE_ARTIFACT_KEY: &str = "providerTurnEnvelope";
 pub const PROVIDER_REPLAY_BOUNDARY_ARTIFACT_KEY: &str = "providerReplayBoundary";
 
 const INTERNAL_RUNTIME_CONTEXT_KIND: &str = "replayableRuntimeContext";
+// Keep the first two terms identical to the partial index in migration 135.
+// The final guard also covers imported runtime context with a user role.
+pub(crate) const ROOT_PREDICATE: &str = "role = 'user' AND COALESCE(display_artifact_kind, '') NOT IN ('steering', 'questionResponse', 'checkpointContinuation') AND COALESCE(display_artifact_kind, '') <> 'replayableRuntimeContext'";
+
+impl ConversationMessage {
+    /// A continuation belongs to the prompt it amends, even with a user role.
+    pub(crate) fn starts_turn(&self) -> bool {
+        self.role == Role::User && !self.is_turn_control()
+    }
+
+    pub(crate) fn is_turn_control(&self) -> bool {
+        matches!(
+            self.artifacts
+                .as_ref()
+                .and_then(|a| a.get("kind"))
+                .and_then(serde_json::Value::as_str),
+            Some(
+                "steering"
+                    | "questionResponse"
+                    | "checkpointContinuation"
+                    | INTERNAL_RUNTIME_CONTEXT_KIND
+            )
+        )
+    }
+}
+
 const CONTEXT_COMPACTION_KIND: &str = "contextCompaction";
 const LEGACY_VISIBLE_HISTORY_SUMMARY_PREFIX: &str = "Verified legacy visible-history summary";
 const LEGACY_LOWER_AUTHORITY_NOTICE: &str =

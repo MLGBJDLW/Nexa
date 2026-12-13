@@ -673,11 +673,9 @@ fn recent_memory_transcript(
     // Count indexed turn roots first. Never hydrate old images, tool calls,
     // reasoning or artifacts for a text-only background extraction.
     let conn = db.conn();
-    let mut stmt = conn.prepare_cached(
+    let mut stmt = conn.prepare_cached(&format!(
         "WITH turns AS NOT MATERIALIZED (
-             SELECT id, sort_order FROM messages WHERE conversation_id = ?1
-             AND role = 'user' AND COALESCE(display_artifact_kind, '')
-                 NOT IN ('steering', 'questionResponse', 'checkpointContinuation')
+             SELECT id, sort_order FROM messages WHERE conversation_id = ?1 AND {}
          ), recent AS (
              SELECT id, sort_order FROM turns
              WHERE (SELECT COUNT(*) FROM turns) % ?2 = 0
@@ -691,8 +689,9 @@ fn recent_memory_transcript(
          )
          SELECT role = 'user', substr(content, 1, ?3) FROM messages
          WHERE id IN (SELECT id FROM recent UNION ALL SELECT id FROM replies)
-         ORDER BY sort_order DESC, id DESC",
-    )?;
+        ORDER BY sort_order DESC, id DESC",
+        crate::conversation::ROOT_PREDICATE
+    ))?;
     let rows = stmt
         .query_map(
             rusqlite::params![conversation_id, EXTRACT_MIN_TURN_INTERVAL, EXTRACT_MSG_CAP],
@@ -736,22 +735,7 @@ pub async fn extract_memories_from_conversation(
         messages
             .iter()
             .rev()
-            .filter(|message| {
-                message.tool_calls.is_empty()
-                    && !matches!(
-                        message
-                            .artifacts
-                            .as_ref()
-                            .and_then(|a| a.get("kind"))
-                            .and_then(|k| k.as_str()),
-                        Some(
-                            "steering"
-                                | "questionResponse"
-                                | "checkpointContinuation"
-                                | "replayableRuntimeContext"
-                        )
-                    )
-            })
+            .filter(|message| message.tool_calls.is_empty() && !message.is_turn_control())
             .map(|message| (&message.role, message.content.as_str())),
     ) else {
         return Ok(vec![]);

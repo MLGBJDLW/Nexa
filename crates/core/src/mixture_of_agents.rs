@@ -376,7 +376,7 @@ impl MoaProvider {
         &self,
         request: &CompletionRequest,
     ) -> Result<(CompletionRequest, Usage), CoreError> {
-        let mut users = request.messages.iter().filter(|m| m.role == Role::User);
+        let mut users = request.messages.iter().filter(|m| m.is_user_request());
         let last_user = users.next_back();
         let owner = fingerprint(&(&request.routing_session_id, users.count(), last_user))?;
         let review = {
@@ -761,7 +761,7 @@ fn milestone_evidence(messages: &[Message], privacy: MoaPrivacyFilter) -> Vec<Me
     }
     let start = messages
         .iter()
-        .rposition(|m| m.role == Role::User)
+        .rposition(Message::is_user_request)
         .unwrap_or(messages.len());
     let mut reads = std::collections::HashMap::new();
     let mut evidence = Vec::new();
@@ -801,7 +801,7 @@ fn deterministic_advisor_view(messages: &[Message], privacy: &MoaPrivacyFilter) 
     let source = match privacy {
         MoaPrivacyFilter::Full => messages
             .iter()
-            .rfind(|m| m.role == Role::User)
+            .rfind(|m| m.is_user_request())
             .map_or(&[][..], std::slice::from_ref),
         _ => messages,
     };
@@ -979,6 +979,16 @@ mod tests {
             "contract section 4",
             "a",
         ));
+        let observation = Message::text(Role::User, "synthetic tool observation")
+            .with_prompt_cache_hint(
+                crate::llm::PromptStability::Replayable,
+                crate::llm::CacheBoundaryHint::StableEvidenceEnd,
+            )
+            .with_prompt_lifetime(crate::llm::PromptLifetime::Step);
+        input.messages.push(observation);
+        let private = deterministic_advisor_view(&input.messages, &MoaPrivacyFilter::Full);
+        assert_eq!(private.len(), 1);
+        assert_eq!(private[0].text_content(), input.messages[0].text_content());
         moa.complete(&input).await.unwrap();
         assert!(recorded.lock().unwrap()[0]
             .messages

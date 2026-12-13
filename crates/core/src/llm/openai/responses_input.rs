@@ -159,7 +159,7 @@ pub(super) fn responses_input_for_session(
         } else {
             messages
                 .iter()
-                .rposition(|m| m.role == Role::User)
+                .rposition(Message::is_user_request)
                 .map(|i| i + 1)
         }
     });

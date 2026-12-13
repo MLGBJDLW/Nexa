@@ -39,20 +39,6 @@ pub(crate) struct CompactionPlan {
     pub retained_tokens: u32,
 }
 
-// Steering, answers and resume markers are persisted as User rows within
-// the current turn. Splitting there would discard the request they amend.
-fn starts_turn(message: &ConversationMessage) -> bool {
-    message.role == Role::User
-        && !matches!(
-            message
-                .artifacts
-                .as_ref()
-                .and_then(|a| a.get("kind"))
-                .and_then(serde_json::Value::as_str),
-            Some("steering" | "questionResponse" | "checkpointContinuation")
-        )
-}
-
 pub(crate) fn plan_compaction(
     messages: Vec<ConversationMessage>,
     model: &str,
@@ -99,7 +85,7 @@ pub(crate) fn plan_compaction(
         .iter()
         .enumerate()
         .skip(prefix_end)
-        .filter_map(|(index, message)| starts_turn(message).then_some(index))
+        .filter_map(|(index, message)| message.starts_turn().then_some(index))
         .skip(1);
 
     let mut suffix_tokens = vec![0_u32; messages.len() + 1];
@@ -193,7 +179,7 @@ fn plan_history_handoff(
             item
         })
         .collect::<Vec<_>>();
-    let active = messages.iter().rposition(starts_turn);
+    let active = messages.iter().rposition(ConversationMessage::starts_turn);
     let Some(plan) = crate::context_history::HistoryHandoffPlan::prepare_persisted(
         &snapshot,
         active.map(|index| &snapshot[index]),

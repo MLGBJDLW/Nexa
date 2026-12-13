@@ -14,7 +14,7 @@
       "item": { "type": "integer", "minimum": 0 },
       "offset": { "type": "integer", "minimum": 0 },
       "max_chars": { "type": "integer", "minimum": 1, "maximum": 16000 },
-      "before_id": { "type": "string", "description": "nextBeforeId from the previous list page." },
+      "before_id": { "type": "string", "description": "For list, pass nextBeforeId. For search, keep the same query and pass both before_id and item from next until next is null." },
       "limit": { "type": "integer", "minimum": 1, "maximum": 20 }
     },
     "required": ["action"],

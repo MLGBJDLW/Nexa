@@ -321,12 +321,17 @@ impl Database {
             .first_mut()
             .filter(|row| more && (row["role"] != "user" || row["continuesTurn"] == true))
         {
-            let anchor: Option<String> = conn.query_row(
-                "SELECT id FROM messages WHERE conversation_id=?1 AND role='user' AND sort_order<?2
-                 AND COALESCE(display_artifact_kind,'') NOT IN ('steering','questionResponse','checkpointContinuation','replayableRuntimeContext')
-                 ORDER BY sort_order DESC LIMIT 1",
-                params![conversation_id, first["sortOrder"].as_i64()], |row| row.get(0),
-            ).optional()?;
+            let anchor: Option<String> = conn
+                .query_row(
+                    &format!(
+                        "SELECT id FROM messages WHERE conversation_id=?1 AND {} AND sort_order<?2
+                 ORDER BY sort_order DESC, id DESC LIMIT 1",
+                        super::ROOT_PREDICATE
+                    ),
+                    params![conversation_id, first["sortOrder"].as_i64()],
+                    |row| row.get(0),
+                )
+                .optional()?;
             if let Some(id) = anchor {
                 first["precedingUserId"] = json!(id);
             }

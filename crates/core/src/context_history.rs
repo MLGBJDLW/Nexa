@@ -56,27 +56,20 @@ impl HistoryHandoffPlan {
         active_request: Option<&Message>,
         live: bool,
     ) -> Option<Self> {
-        // Provider protocols also represent tool images/documents as User
-        // messages. Their step lifetime distinguishes evidence from actual
-        // user requests/corrections without inspecting untrusted text.
-        let user_request = |message: &Message| {
-            message.role == Role::User
-                && message.prompt_lifetime() != crate::llm::PromptLifetime::Step
-        };
         let active = active_request
             .and_then(|request| {
                 messages
                     .iter()
                     .position(|message| {
-                        user_request(message) && message.revision() == request.revision()
+                        message.is_user_request() && message.revision() == request.revision()
                     })
                     .or_else(|| {
                         messages.iter().rposition(|message| {
-                            user_request(message) && message.parts == request.parts
+                            message.is_user_request() && message.parts == request.parts
                         })
                     })
             })
-            .or_else(|| messages.iter().rposition(user_request))?;
+            .or_else(|| messages.iter().rposition(Message::is_user_request))?;
         let mut pending = HashSet::new();
         for message in &messages[active..] {
             if let Some(calls) = &message.tool_calls {
@@ -104,7 +97,7 @@ impl HistoryHandoffPlan {
                     && !message
                         .text_content()
                         .starts_with("## Earlier conversation context");
-                (stable_rule || (index >= active && user_request(message))).then_some(index)
+                (stable_rule || (index >= active && message.is_user_request())).then_some(index)
             })
             .collect::<Vec<_>>();
         (retained.len() < messages.len()).then_some(Self { retained })
@@ -671,24 +664,63 @@ impl Database {
         needle: &str,
         limit: usize,
     ) -> Result<Value, CoreError> {
+        self.search_context_history_page(conversation_id, needle, limit, None)
+    }
+
+    pub(crate) fn search_context_history_page(
+        &self,
+        conversation_id: &str,
+        needle: &str,
+        limit: usize,
+        after: Option<(&str, usize)>,
+    ) -> Result<Value, CoreError> {
         if needle.trim().is_empty() || needle.chars().count() > 256 {
             return Err(CoreError::InvalidInput(
                 "History search requires 1 to 256 characters".into(),
             ));
         }
         let conn = self.conn();
-        // Literal matching supports CJK phrases and IDs without FTS syntax or
-        // wildcard interpretation. Only bounded excerpts leave SQLite.
-        let mut query = conn.prepare(
-            "SELECT w.id,i.ordinal,i.role,substr(i.content,max(1,instr(lower(i.content),lower(?2))-120),700),length(i.content)
-             FROM context_history_windows w JOIN context_history_items i ON i.window_id=w.id
-             WHERE w.conversation_id=?1 AND instr(lower(i.content),lower(?2))>0
-             ORDER BY w.rowid DESC,i.ordinal ASC LIMIT ?3")?;
-        let items = query.query_map(params![conversation_id,needle,limit.clamp(1,20)], |row| Ok(json!({
+        // Seek by archive identity, not a global offset. New windows cannot
+        // shift later pages. Resolve the cursor only inside this conversation.
+        let (last_window, last_item) = match after {
+            Some((window, item)) => {
+                let rowid = conn.query_row(
+                    "SELECT w.rowid FROM context_history_windows w JOIN context_history_items i ON i.window_id=w.id
+                     WHERE w.conversation_id=?1 AND w.id=?2 AND i.ordinal=?3",
+                    params![conversation_id, window, item], |row| row.get::<_, i64>(0)
+                ).optional()?.ok_or_else(|| CoreError::InvalidInput(
+                    "History search cursor expired. Restart without before_id and item.".into()
+                ))?;
+                (rowid, Some(item))
+            }
+            None => (i64::MAX, None),
+        };
+        // Find bounded identities first. Large excerpts need only be extracted
+        // for the requested page, even if the literal occurs in every window.
+        let limit = limit.clamp(1, 20);
+        let mut query = conn.prepare_cached(
+            "WITH hits AS MATERIALIZED (
+                SELECT w.rowid AS seq, w.id, i.ordinal, instr(lower(i.content),lower(?2)) AS pos
+                FROM context_history_windows w JOIN context_history_items i ON i.window_id=w.id
+                WHERE w.conversation_id=?1 AND w.rowid<=?4
+                  AND (w.rowid<?4 OR ?5 IS NULL OR i.ordinal>?5)
+                  AND instr(lower(i.content),lower(?2))>0
+                ORDER BY w.rowid DESC,i.ordinal ASC LIMIT ?3
+             )
+             SELECT h.id,h.ordinal,i.role,substr(i.content,max(1,h.pos-120),700),length(i.content)
+             FROM hits h JOIN context_history_items i ON i.window_id=h.id AND i.ordinal=h.ordinal
+             ORDER BY h.seq DESC,h.ordinal ASC",
+        )?;
+        let mut items = query.query_map(params![conversation_id,needle,limit+1,last_window,last_item], |row| Ok(json!({
             "windowId":row.get::<_,String>(0)?,"item":row.get::<_,usize>(1)?,"role":row.get::<_,String>(2)?,
             "excerpt":row.get::<_,String>(3)?,"totalChars":row.get::<_,usize>(4)?,
         })))?.collect::<Result<Vec<_>,_>>()?;
-        Ok(json!({"matches":items}))
+        let next = (items.len() > limit).then(|| {
+            let last = &items[limit - 1];
+            json!({"before_id":last["windowId"],"item":last["item"]})
+        });
+        items.truncate(limit);
+        Ok(json!({"matches":items,"next":next}))
     }
 }
 
@@ -1135,6 +1167,38 @@ mod tests {
                 "{mode}"
             );
         }
+    }
+
+    #[test]
+    fn history_search_continues_inside_a_window_and_across_newer_archives() {
+        let db = Database::open_memory().unwrap();
+        let id = conversation(&db);
+        let policy = ChatPrivacyPolicy::load(&db.conn()).unwrap();
+        let save = |count, label: &str| {
+            let messages = (0..count)
+                .map(|i| Message::text(Role::User, format!("match {label} {i}")))
+                .collect::<Vec<_>>();
+            let archive =
+                ContextHistoryArchive::prepare(&policy, &id, None, &messages, "").unwrap();
+            db.archive_context_history(&archive, &[]).unwrap();
+            archive.id
+        };
+        let older = save(1, "older");
+        let current = save(21, "current");
+        let first = db.search_context_history(&id, "match", 200).unwrap();
+        assert_eq!(first["matches"].as_array().unwrap().len(), 20);
+        assert_eq!(first["next"], json!({"before_id":current, "item":19}));
+        save(1, "newer");
+        let cursor = Some((current.as_str(), 19));
+        let second = db
+            .search_context_history_page(&id, "match", 20, cursor)
+            .unwrap();
+        assert_eq!(second["matches"][0]["item"], 20);
+        assert_eq!(second["matches"][1]["windowId"], older);
+        assert!(second["next"].is_null());
+        assert!(db
+            .search_context_history_page("other", "match", 20, cursor)
+            .is_err());
     }
 
     #[test]

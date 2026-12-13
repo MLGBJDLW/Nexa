@@ -217,10 +217,7 @@ fn append_prefetched_contexts_as_evidence(
 
     let context = prefetched_context_text(contexts);
     let message = prompt_ir::evidence_message(context)?;
-    if let Some(user_index) = messages
-        .iter()
-        .rposition(|message| message.role == Role::User)
-    {
+    if let Some(user_index) = messages.iter().rposition(Message::is_user_request) {
         messages.insert(user_index + 1, message.clone());
     } else {
         messages.push(message.clone());
