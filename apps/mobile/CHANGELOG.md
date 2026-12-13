@@ -2,6 +2,12 @@
 
 ## [0.6.16](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.15...nexa-mobile-v0.6.16) (2026-12-13)
 
+### Highlights
+
+- Add a photo, take a picture or select a file from the + menu. Preview, zoom and remove attachments before sending. Large PNG, JPEG and WebP images can be compressed locally without changing the original.
+- Read scrolling screenshots at a comfortable width. Switch conversations while an image is processing and return to the correct draft.
+- Keep drafts and settings in place while switching views. Tab animations respect reduced motion, and long chats do less work while you type.
+- Open live observation and meeting notes separately. Choose supported Deepgram Nova models and languages for realtime transcription.
 
 ### Features
 
