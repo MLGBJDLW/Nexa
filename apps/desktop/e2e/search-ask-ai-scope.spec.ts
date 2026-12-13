@@ -585,6 +585,29 @@ test('runtime indexing snapshots survive route remount and reject stale revision
   await expect(page.getByRole('button', { name: 'Scan All', exact: true })).toBeEnabled();
 });
 
+test('search tabs move the active marker and keep the query through reduced-motion switches', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto('/');
+  const tabs = page.getByRole('group', { name: 'Search', exact: true });
+  const knowledge = tabs.getByRole('button', { name: 'Knowledge Base', exact: true });
+  const conversations = tabs.getByRole('button', { name: 'Conversations', exact: true });
+  const input = page.getByPlaceholder('Search past conversations...');
+  await expect(knowledge.locator('.nexa-tab-indicator')).toBeVisible();
+  await conversations.click();
+  await expect(conversations).toHaveAttribute('aria-pressed', 'true');
+  await expect(conversations.locator('.nexa-tab-indicator')).toBeVisible();
+  await expect(knowledge.locator('.nexa-tab-indicator')).toHaveCount(0);
+  await expect(page.locator('.nexa-tab-panel')).toHaveCSS('animation-name', 'nexa-tab-enter');
+  await input.fill('retained query');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await knowledge.click();
+  await expect(page.locator('.nexa-tab-panel')).toHaveCSS('animation-name', 'none');
+  await conversations.click();
+  await expect(input).toHaveValue('retained query');
+  await expect(conversations.locator('.nexa-tab-indicator')).toHaveCSS('transform', 'none');
+});
+
 test('returning from a follow-up restores and refreshes the search workspace', async ({ page }) => {
   await page.goto('/');
   await installAuditSearch(page);

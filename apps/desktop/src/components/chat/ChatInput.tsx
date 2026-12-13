@@ -10,6 +10,7 @@ import {
   NexaPopoverTrigger,
   NexaSelect,
 } from "../ui/overlay";
+import { TabButton, TabStrip } from "../ui/TabStrip";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { ArrowUp, CornerDownRight, Square, Paperclip, X, FileText, Workflow, ClipboardList, ChevronDown, ArchiveRestore, Loader2, Command, BrainCircuit, Sparkles, CircleDollarSign, Timer, Users, ShieldCheck, TriangleAlert, Ellipsis } from "lucide-react";
 import { toast } from "sonner";
@@ -497,6 +498,11 @@ export function ChatInput({
   const slashOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const slashListRef = useRef<HTMLDivElement>(null);
   const draftAnchor = useRef<HTMLDivElement>(null);
+  // Radix restores focus asynchronously. A second slash command may already
+  // be in progress by the time the previous picker finishes closing.
+  const preserveDraftFocus = (event: Event) => {
+    if (draftAnchor.current?.contains(document.activeElement)) event.preventDefault();
+  };
   const dragCounterRef = useRef(0);
   useEffect(() => {
     const onHidden = () => { if (document.hidden) flushDrafts(); };
@@ -1884,44 +1890,45 @@ export function ChatInput({
               </div>
             </div>
 
-            <div className="mt-1.5 grid grid-cols-4 gap-1 rounded-md border border-border/50 bg-surface-1 p-0.5" role="tablist">
+            <TabStrip className="mt-1.5 grid grid-cols-4 gap-1 rounded-md border border-border/50 bg-surface-1 p-0.5"
+              role="tablist" aria-label={t("chat.slashCommands")} indicator="inset-0 rounded bg-surface-0 shadow-sm ring-1 ring-border/60">
               {SLASH_COMMAND_TABS.map((tab) => {
                 const selected = tab === slashActiveTab;
                 const count = slashTabCounts[tab];
                 const disabledTab = tab !== "all" && count === 0;
                 return (
-                  <button
+                  <TabButton
                     key={tab}
-                    type="button"
                     data-testid={`slash-command-tab-${tab}`}
                     role="tab"
-                    aria-selected={selected}
+                    selected={selected}
                     disabled={disabledTab}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => {
                       setSlashActiveTab(tab);
                       setSlashSelectedIndex(0);
                     }}
-                    className={`flex min-w-0 items-center justify-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                    className={`flex min-w-0 items-center justify-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${
                       selected
-                        ? "bg-surface-0 text-text-primary shadow-sm ring-1 ring-border/60"
+                        ? "text-text-primary"
                         : "text-text-tertiary hover:bg-surface-2 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-35"
                     }`}
                   >
                     <span className="truncate">{getSlashTabLabel(tab)}</span>
                     <span className="shrink-0 tabular-nums text-[10px] opacity-70">{count}</span>
-                  </button>
+                  </TabButton>
                 );
               })}
-            </div>
+            </TabStrip>
           </div>
 
           {visibleSlashMatches.length > 0 ? (
             <>
               <div
+                key={slashActiveTab}
                 ref={slashListRef}
                 data-testid="slash-command-list"
-                className="max-h-52 overflow-y-auto p-1"
+                className="nexa-tab-panel max-h-52 overflow-y-auto p-1"
                 role="listbox"
                 aria-label={t("chat.slashCommands")}
               >
@@ -2405,13 +2412,13 @@ export function ChatInput({
       </Modal>
       {workspacePane && workspaceHost && <ChatWorkspaceDock host={workspaceHost} title={t(workspacePane === 'worktree' ? 'chat.worktreeTitle' : 'workflows.orchestrator')} onClose={() => onWorkspacePane(null)}>
         <div className="space-y-4 p-4">
-          <nav className="flex flex-wrap items-center gap-2 border-b border-border pb-3 text-sm">
-            <button type="button" aria-pressed={workspacePane === 'orchestration'} onClick={() => onWorkspacePane('orchestration')} className="rounded-md px-2 py-1 aria-pressed:bg-surface-2">{t('workflows.orchestrator')}</button>
-            {conversationId && <button type="button" aria-pressed={workspacePane === 'worktree'} onClick={() => onWorkspacePane('worktree')} className="rounded-md px-2 py-1 aria-pressed:bg-surface-2">{t('chat.worktreeTitle')}</button>}
+          <TabStrip role="navigation" className="flex flex-wrap items-center gap-2 border-b border-border pb-3 text-sm" indicator="inset-0 rounded-md bg-surface-2">
+            <TabButton selected={workspacePane === 'orchestration'} onClick={() => onWorkspacePane('orchestration')} className="rounded-md px-2 py-1">{t('workflows.orchestrator')}</TabButton>
+            {conversationId && <TabButton selected={workspacePane === 'worktree'} onClick={() => onWorkspacePane('worktree')} className="rounded-md px-2 py-1">{t('chat.worktreeTitle')}</TabButton>}
             {onOpenFleet && <button type="button" onClick={onOpenFleet} className="rounded-md px-2 py-1 text-accent">{t('taskCenter.fleet')}</button>}
-          </nav>
-          {workspacePane === 'worktree' && conversationId ? <ChatWorktreePanel conversationId={conversationId}/> :
-            <div className="flex flex-wrap items-center gap-3">
+          </TabStrip>
+          {workspacePane === 'worktree' && conversationId ? <div key="worktree" className="nexa-tab-panel"><ChatWorktreePanel conversationId={conversationId}/></div> :
+            <div key="orchestration" className="nexa-tab-panel flex flex-wrap items-center gap-3">
             {agentRuntime === 'api' && <label
               data-testid="chat-moa-control"
               className={`flex h-8 shrink-0 items-center gap-1 rounded-md border px-1.5 text-xs transition-colors ${
@@ -2426,6 +2433,7 @@ export function ChatInput({
                 data-testid="chat-moa-preset"
                 open={moaPickerOpen}
                 onOpenChange={setMoaPickerOpen}
+                onCloseAutoFocus={preserveDraftFocus}
                 aria-label={t("chat.moaMode")}
                 value={moaModeEnabled ? moaPreset : "direct"}
                 disabled={inputLocked}
@@ -2463,6 +2471,7 @@ export function ChatInput({
                 data-testid="chat-quality-profile"
                 open={qualityPickerOpen}
                 onOpenChange={setQualityPickerOpen}
+                onCloseAutoFocus={preserveDraftFocus}
                 aria-label={t("chat.qualityProfile")}
                 value={orchestrationProfile}
                 disabled={inputLocked}

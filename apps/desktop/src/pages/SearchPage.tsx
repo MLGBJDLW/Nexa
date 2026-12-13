@@ -38,6 +38,7 @@ import type { FileType } from '../types/document';
 import { EvidenceCardComponent } from '../components/EvidenceCard';
 import { Input } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
+import { TabButton, TabStrip } from '../components/ui/TabStrip';
 import { Badge } from '../components/ui/Badge';
 import { CardSkeleton } from '../components/ui/Skeleton';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -926,34 +927,22 @@ export function SearchPage() {
           </span>
         </div>
       )}
-      <div className="mb-4 flex items-center gap-1 border-b border-border">
-        <button
-          onClick={() => setActiveTab('kb')}
-          className={`flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors duration-fast ${
-            activeTab === 'kb'
-              ? 'border-accent text-accent'
-              : 'border-transparent text-text-tertiary hover:text-text-secondary'
-          }`}
-        >
-          <Database size={13} />
-          {t('search.knowledgeBase')}
-        </button>
-        <button
-          onClick={() => setActiveTab('conversations')}
-          className={`flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors duration-fast ${
-            activeTab === 'conversations'
-              ? 'border-accent text-accent'
-              : 'border-transparent text-text-tertiary hover:text-text-secondary'
-          }`}
-        >
-          <MessageSquare size={13} />
-          {t('search.conversationsTab')}
-        </button>
-      </div>
+      <TabStrip role="group" aria-label={t('nav.search')} className="mb-4 flex items-center gap-1 border-b border-border" indicator="inset-x-0 bottom-0 h-0.5 rounded-full bg-accent">
+        {([
+          ['kb', Database, t('search.knowledgeBase')],
+          ['conversations', MessageSquare, t('search.conversationsTab')],
+        ] as const).map(([key, Icon, label]) => (
+          <TabButton key={key} selected={activeTab === key} onClick={() => setActiveTab(key)}
+            className="flex items-center gap-1.5 px-3 pt-2 pb-2.5 text-xs font-medium text-text-tertiary hover:text-text-secondary aria-pressed:text-accent">
+            <Icon size={13} />
+            {label}
+          </TabButton>
+        ))}
+      </TabStrip>
 
       {activeTab === 'conversations' ? (
       /* ── Conversations search tab ── */
-      <div>
+      <div key="conversations" className="nexa-tab-panel">
         <div className="mb-4 flex gap-2">
           <Input
             icon={<Search size={16} />}
@@ -1041,35 +1030,20 @@ export function SearchPage() {
       </div>
       ) : (
       /* ── Knowledge Base search tab ── */
-      <>
+      <div key="kb" className="nexa-tab-panel">
 
       {/* ── Mode toggle + filters row ── */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         {/* Pill toggle */}
-        <div className="inline-flex rounded-full border border-border bg-surface-1 p-0.5">
-          <button
-            onClick={() => { chosenSearchMode = 'fts'; setSearchMode('fts'); }}
-            aria-pressed={searchMode === 'fts'}
-            className={`rounded-full px-4 py-1.5 text-xs font-medium transition-all duration-fast ${
-              searchMode === 'fts'
-                ? 'bg-accent text-white shadow-sm'
-                : 'text-text-tertiary hover:text-text-secondary'
-            }`}
-          >
-            {t('search.fts')}
-          </button>
-          <button
-            onClick={() => { chosenSearchMode = 'hybrid'; setSearchMode('hybrid'); }}
-            aria-pressed={searchMode === 'hybrid'}
-            className={`rounded-full px-4 py-1.5 text-xs font-medium transition-all duration-fast ${
-              searchMode === 'hybrid'
-                ? 'bg-accent text-white shadow-sm'
-                : 'text-text-tertiary hover:text-text-secondary'
-            }`}
-          >
-            {t('search.hybrid')}
-          </button>
-        </div>
+        <TabStrip className="inline-flex rounded-full border border-border bg-surface-1 p-0.5" indicator="inset-0 rounded-full bg-accent shadow-sm">
+          {(['fts', 'hybrid'] as const).map(mode => (
+            <TabButton key={mode} selected={searchMode === mode}
+              onClick={() => { chosenSearchMode = mode; setSearchMode(mode); }}
+              className="rounded-full px-4 py-1.5 text-xs font-medium text-text-tertiary hover:text-text-secondary aria-pressed:text-white">
+              {t(mode === 'fts' ? 'search.fts' : 'search.hybrid')}
+            </TabButton>
+          ))}
+        </TabStrip>
 
         {/* Filter toggle */}
         <Button
@@ -1435,7 +1409,7 @@ export function SearchPage() {
         />
       )}
 
-      </>
+      </div>
       )}
 
         </div>

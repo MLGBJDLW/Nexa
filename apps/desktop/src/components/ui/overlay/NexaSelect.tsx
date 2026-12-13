@@ -24,6 +24,7 @@ export interface NexaSelectProps extends NativeSelectProps {
   onChange?: (event: ChangeEvent<HTMLSelectElement>) => void;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
 }
 
 interface SelectOption {
@@ -84,6 +85,7 @@ export function NexaSelect({
   onChange,
   open,
   onOpenChange,
+  onCloseAutoFocus,
   value,
   ...props
 }: NexaSelectProps) {
@@ -133,6 +135,7 @@ export function NexaSelect({
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal container={overlayRoot}>
           <DropdownMenu.Content
+            onCloseAutoFocus={onCloseAutoFocus}
             className="nexa-overlay-content nexa-multi-select-content pointer-events-auto"
             sideOffset={6}
             collisionPadding={10}
@@ -198,6 +201,7 @@ export function NexaSelect({
       </SelectPrimitive.Trigger>
       <SelectPrimitive.Portal container={overlayRoot}>
         <SelectPrimitive.Content
+          onCloseAutoFocus={onCloseAutoFocus}
           className="nexa-overlay-content nexa-select-content pointer-events-auto"
           position="popper"
           sideOffset={6}

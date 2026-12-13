@@ -377,6 +377,17 @@ html[data-companion-window="true"] #root {
   --graph-shadow-opacity: 0.38;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .nexa-tab-panel {
+    animation: nexa-tab-enter var(--motion-duration-normal) var(--motion-ease-emphasized);
+  }
+}
+
+@keyframes nexa-tab-enter {
+  from { opacity: 0.35; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
 .nexa-collapsible-motion {
   display: grid;
   grid-template-rows: 0fr;

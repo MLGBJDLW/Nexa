@@ -2,7 +2,7 @@ import { useWorkspaceStudio } from '../lib/useWorkspaceStudio';
 import { useActiveProject } from '../components/chat/ProjectSwitcher';
 import { lazy, Suspense, useState, useEffect, useCallback, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import {
   Brain,
   FileText,
@@ -35,6 +35,7 @@ import type {
 } from '../types/knowledge';
 import { useTranslation, type TranslationKey } from '../i18n';
 import { Button } from '../components/ui/Button';
+import { TabButton, TabStrip } from '../components/ui/TabStrip';
 import { Badge, type BadgeVariant } from '../components/ui/Badge';
 import { CardSkeleton } from '../components/ui/Skeleton';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -385,36 +386,30 @@ export function KnowledgePage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex flex-wrap gap-1 px-3 pt-3 shrink-0 sm:px-6">
+      <TabStrip className="flex flex-wrap gap-1 px-3 pt-3 shrink-0 sm:px-6" indicator="inset-0 rounded-md bg-accent-subtle">
         {tabs.map(({ key, label, icon: Icon }) => (
-          <button
+          <TabButton
             key={key}
-            aria-pressed={activeTab === key}
+            selected={activeTab === key}
             onClick={() => setActiveTab(key)}
-            className={`flex items-center gap-1.5 px-3 py-2 text-sm rounded-md transition-colors duration-fast ease-out
+            className={`flex items-center gap-1.5 px-3 py-2 text-sm rounded-md
               ${activeTab === key
-                ? 'bg-accent-subtle text-accent-hover font-medium'
+                ? 'text-accent-hover font-medium'
                 : 'text-text-secondary hover:bg-surface-2 hover:text-text-primary'
               }`}
           >
             <Icon size={15} className="block shrink-0" />
             {label}
-          </button>
+          </TabButton>
         ))}
-      </div>
+      </TabStrip>
 
       {/* Content */}
       <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4">
-        {activeTab === 'collections' && <Suspense fallback={<CardSkeleton />}><CollectionsPage /></Suspense>}
-        <AnimatePresence mode="wait">
+        <div key={activeTab} className="nexa-tab-panel h-full">
+          {activeTab === 'collections' && <Suspense fallback={<CardSkeleton />}><CollectionsPage /></Suspense>}
           {activeTab === 'compile' && (
-            <motion.div
-              key="compile"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.15 }}
-            >
+            <div>
               {statsLoading ? (
                 <div className="space-y-3">
                   <CardSkeleton />
@@ -535,31 +530,17 @@ export function KnowledgePage() {
                   )}
                 </div>
               ) : null}
-            </motion.div>
+            </div>
           )}
 
           {activeTab === 'map' && (
-            <motion.div
-              key="map"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.15 }}
-              className="min-h-0"
-            >
+            <div className="min-h-0">
               <KnowledgeGraphView onOpenInsights={() => setActiveTab('insights')} />
-            </motion.div>
+            </div>
           )}
 
           {activeTab === 'insights' && (
-            <motion.div
-              key="insights"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.15 }}
-              className="space-y-4"
-            >
+            <div className="space-y-4">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-center gap-2">
                   <Badge variant="accent" icon={<Sparkles size={11} />}>
@@ -775,18 +756,11 @@ export function KnowledgePage() {
                   ))}
                 </motion.div>
               )}
-            </motion.div>
+            </div>
           )}
 
           {activeTab === 'health' && (
-            <motion.div
-              key="health"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.15 }}
-              className="space-y-4"
-            >
+            <div className="space-y-4">
               {/* Run check button */}
               <Button
                 variant="secondary"
@@ -845,9 +819,9 @@ export function KnowledgePage() {
                   </motion.div>
                 )
               ) : null}
-            </motion.div>
+            </div>
           )}
-        </AnimatePresence>
+        </div>
       </div>
     </div>
   );

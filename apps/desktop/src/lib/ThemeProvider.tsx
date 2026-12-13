@@ -297,6 +297,10 @@ function readThemePlugins(): ThemeResourcePlugin[] {
   }
 }
 
+export function useThemeDurationScale() {
+  return useContext(ThemeContext)?.activeCustomTheme?.motion.durationScale ?? 1;
+}
+
 export function useTheme() {
   const ctx = useContext(ThemeContext);
   if (!ctx) throw new Error('useTheme must be used within ThemeProvider');
