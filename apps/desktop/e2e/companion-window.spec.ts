@@ -17,6 +17,39 @@ test.beforeEach(async ({ page }) => {
     (window as any).__projectionReads = projectionReads;
     (window as any).__releaseProjection = () => releaseProjection?.();
     let cursor = { x: 544, y: 468 };
+    let petSettings: Record<string, unknown> = {};
+    const loadPetSettings = () => ({
+      enabled: true,
+      selectedPetId: null,
+      displayMode: 'always',
+      interactionMode: 'smart',
+      autoShowOnStart: true,
+      continueWhenMainHidden: localStorage.getItem('nexa-test-continue-hidden') !== 'false',
+      scale: 2,
+      animationFpsCap: 24,
+      reducedMotion: false,
+      idleActions: true,
+      autoWalk: localStorage.getItem('nexa-test-auto-walk') === 'true',
+      showBubbles: true,
+      bubbleTaskTitles: false,
+      privacyMode: true,
+      successHoldMs: 4000,
+      failureHoldMs: 6000,
+      alwaysOnTop: true,
+      visibleOnAllWorkspaces: false,
+      lockPosition: false,
+      activeRunPolicy: 'highest_priority',
+      pinnedRunId: null,
+      pinnedProjectId: null,
+      monitorId: null,
+      anchor: 'bottom_right',
+      position: null,
+      edgeSnap: true,
+      avoidTaskbar: true,
+      allowMonitorMove: true,
+      codexImportPath: null,
+      ...petSettings,
+    });
     const invoke = async (cmd: string, args: Record<string, unknown> = {}) => {
       if (cmd.startsWith('plugin:window|')) companionInvocations.push(cmd);
       switch (cmd) {
@@ -26,40 +59,7 @@ test.beforeEach(async ({ page }) => {
           }
           return listenerSeq++;
         case 'plugin:event|unlisten': return null;
-        case 'get_app_config_cmd':
-          return {
-            companion: {
-              enabled: true,
-              selectedPetId: null,
-              displayMode: 'always',
-              interactionMode: 'smart',
-              autoShowOnStart: true,
-              continueWhenMainHidden: localStorage.getItem('nexa-test-continue-hidden') !== 'false',
-              scale: 2,
-              animationFpsCap: 24,
-              reducedMotion: false,
-              idleActions: true,
-              autoWalk: localStorage.getItem('nexa-test-auto-walk') === 'true',
-              showBubbles: true,
-              bubbleTaskTitles: false,
-              privacyMode: true,
-              successHoldMs: 4000,
-              failureHoldMs: 6000,
-              alwaysOnTop: true,
-              visibleOnAllWorkspaces: false,
-              lockPosition: false,
-              activeRunPolicy: 'highest_priority',
-              pinnedRunId: null,
-              pinnedProjectId: null,
-              monitorId: null,
-              anchor: 'bottom_right',
-              position: null,
-              edgeSnap: true,
-              avoidTaskbar: true,
-              allowMonitorMove: true,
-              codexImportPath: null,
-            },
-          };
+        case 'get_companion_settings_cmd': return loadPetSettings();
         case 'scan_companion_packs_cmd':
           return {
             packs: [{
@@ -141,6 +141,13 @@ test.beforeEach(async ({ page }) => {
           (window as unknown as { __companionReady?: boolean }).__companionReady = true;
           lifecycleMarks.push({ kind: 'renderer-ready', at: performance.now() });
           return null;
+        case 'update_companion_settings_cmd': {
+          petSettings = { ...petSettings, ...(args.patch as object) };
+          const event = 'companion://settings-changed';
+          const id = listeners.get(event);
+          if (id) callbacks.get(id)?.({ id, event, payload: loadPetSettings() });
+          return loadPetSettings();
+        }
         default:
           if (
             cmd === 'show_companion_cmd'
@@ -246,6 +253,10 @@ test('companion route is independent, task-aware, and privacy-safe', async ({ pa
   expect(lifecycleMarks.find(mark => mark.kind === 'renderer-ready')?.at).toBeGreaterThanOrEqual(
     lifecycleMarks.find(mark => mark.kind === 'decoded-source-pack-1')?.at ?? Number.POSITIVE_INFINITY,
   );
+  await page.getByRole('button', { name: 'Pet actions' }).click();
+  await page.getByRole('menuitem', { name: 'Next pet' }).click();
+  await expect(page.locator('.companion-sprite')).toHaveAttribute('aria-label', 'Miso');
+  expect(await page.evaluate(() => (window as any).__companionAssetReads())).toBe(1);
 });
 
 test('does not announce renderer readiness when the first asset cannot decode', async ({ page }) => {
