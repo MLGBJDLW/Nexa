@@ -7,6 +7,16 @@
 
 * **pets:** add built-in companions, animated previews and task controls ([#677](https://github.com/MLGBJDLW/Nexa/issues/677)) ([c62b2c3](https://github.com/MLGBJDLW/Nexa/commit/c62b2c3a9fd1c88a1cab388c9f3d6b0c8263fc97))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at c62b2c3a9fd1c88a1cab388c9f3d6b0c8263fc97 -->
+
+### What's Changed
+* feat(pets): add built-in companions, animated previews and task controls by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/677
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.18...nexa-monorepo-v0.22.19
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.18](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.17...nexa-monorepo-v0.22.18) (2026-12-13)
 
 ### Highlights
