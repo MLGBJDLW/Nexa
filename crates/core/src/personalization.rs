@@ -75,8 +75,12 @@ pub fn build_preference_summary_for_query(
     db: &Database,
     user_query: Option<&str>,
 ) -> Result<String, CoreError> {
-    let (preferred_sources, avoided_sources, preferred_types, top_queries, total) = {
+    let (preferred_sources, avoided_sources, preferred_types, top_queries) = {
         let conn = db.conn();
+        let total: i64 = conn.query_row("SELECT COUNT(*) FROM feedback", [], |row| row.get(0))?;
+        if total < 3 {
+            return Ok(String::new());
+        }
 
         let mut stmt = conn.prepare(
             "SELECT s.root_path, COUNT(*) as cnt
@@ -138,20 +142,13 @@ pub fn build_preference_summary_for_query(
             .filter_map(|r| r.ok())
             .collect();
 
-        let total: i64 = conn.query_row("SELECT COUNT(*) FROM feedback", [], |row| row.get(0))?;
-
         (
             preferred_sources,
             avoided_sources,
             preferred_types,
             top_queries,
-            total,
         )
     };
-
-    if total < 3 {
-        return Ok(String::new());
-    }
 
     let query_terms = extract_query_terms(user_query.unwrap_or(""));
     let mut hints: Vec<String> = Vec::new();
@@ -261,21 +258,16 @@ pub fn build_memory_summary_for_query(
         return Ok(String::new());
     }
 
-    let compact_memories: Vec<String> = memories
-        .iter()
-        .map(|m| compact_text(&m.content, MEMORY_PROMPT_ITEM_MAX_CHARS))
-        .collect();
-
     let query_terms = extract_query_terms(user_query.unwrap_or(""));
     let mut selected_indices: Vec<usize> = Vec::new();
 
     if query_terms.is_empty() {
-        selected_indices.extend((0..compact_memories.len()).take(MEMORY_PROMPT_FALLBACK_ITEMS));
+        selected_indices.extend((0..memories.len()).take(MEMORY_PROMPT_FALLBACK_ITEMS));
     } else {
-        let mut ranked: Vec<(i32, usize)> = compact_memories
+        let mut ranked: Vec<(i32, usize)> = memories
             .iter()
             .enumerate()
-            .map(|(idx, content)| (text_relevance_score(content, &query_terms), idx))
+            .map(|(idx, memory)| (text_relevance_score(&memory.content, &query_terms), idx))
             .collect();
 
         ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -291,13 +283,25 @@ pub fn build_memory_summary_for_query(
         }
 
         if selected_indices.is_empty() {
-            selected_indices.extend((0..compact_memories.len()).take(1));
+            selected_indices.push(0);
         }
     }
 
     let selected_items: Vec<String> = selected_indices
         .into_iter()
-        .map(|idx| compact_memories[idx].clone())
+        .map(|idx| {
+            let content = &memories[idx].content;
+            let compact = compact_text(content, MEMORY_PROMPT_ITEM_MAX_CHARS);
+            // Don't hide the very preference that matched near the end of a note.
+            if compact.len() < content.len()
+                && text_relevance_score(&compact, &query_terms)
+                    < text_relevance_score(content, &query_terms)
+            {
+                content.clone()
+            } else {
+                compact
+            }
+        })
         .collect();
 
     let bullets = budgeted_bullets(selected_items, MEMORY_PROMPT_TOKEN_BUDGET);
@@ -344,7 +348,7 @@ impl Database {
         let mut stmt = conn.prepare(
             "SELECT id, content, COALESCE(source, 'manual'), created_at, updated_at
              FROM user_memories
-             ORDER BY updated_at DESC, created_at DESC",
+             ORDER BY updated_at DESC, created_at DESC, rowid DESC",
         )?;
         let rows = stmt.query_map([], |row| {
             let source_str: String = row.get(2)?;
@@ -513,59 +517,78 @@ fn validate_user_memory_content(content: &str) -> Result<String, CoreError> {
 }
 
 fn budgeted_bullets(items: Vec<String>, token_budget: u32) -> Vec<String> {
-    let mut bullets = Vec::new();
-    let mut used_tokens = 0u32;
+    let lines = items
+        .iter()
+        .map(|item| normalize_whitespace(item))
+        .filter(|item| !item.is_empty())
+        .map(|item| format!("  - {item}"));
+    budgeted_memory_lines(lines, token_budget, items.len())
+}
 
-    for item in items {
-        let compact = normalize_whitespace(&item);
-        if compact.is_empty() {
+/// Keep the best match even when a single unusually dense note exceeds the
+/// budget. Later oversized notes must not displace shorter relevant ones.
+pub(crate) fn budgeted_memory_lines(
+    items: impl Iterator<Item = String>,
+    mut remaining: u32,
+    max_items: usize,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for mut line in items {
+        let mut cost = estimate_tokens(&line);
+        if lines.is_empty() && cost > remaining {
+            let mut keep = line.chars().count();
+            while keep > 4 && cost > remaining {
+                keep /= 2;
+                line = truncate_chars(&line, keep);
+                cost = estimate_tokens(&line);
+            }
+        }
+        if cost > remaining {
             continue;
         }
-
-        let bullet = format!("  - {compact}");
-        let token_cost = estimate_tokens(&bullet);
-        if used_tokens + token_cost > token_budget {
-            if bullets.is_empty() {
-                let forced = format!("  - {}", truncate_chars(&compact, 72));
-                bullets.push(forced);
-            }
+        lines.push(line);
+        remaining -= cost;
+        if lines.len() >= max_items {
             break;
         }
-
-        bullets.push(bullet);
-        used_tokens += token_cost;
     }
+    lines
+}
 
-    bullets
+/// Shared by project and user memory search. Keep identifiers in mixed-script
+/// queries, but never manufacture a CJK phrase across punctuation or words.
+pub(crate) fn memory_search_terms(lower: &str) -> Vec<String> {
+    const MAX_TERMS: usize = 128;
+    let mut terms = Vec::new();
+    let mut seen = HashSet::new();
+    for token in crate::lexical::chat_terms(lower)
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .filter(|term| !term.is_empty())
+    {
+        let unsegmented = token.starts_with(crate::lexical::is_unsegmented_script);
+        if token.chars().nth(1).is_some() || unsegmented {
+            push_unique_term(&mut terms, &mut seen, token.to_owned());
+        }
+        if terms.len() == MAX_TERMS {
+            break;
+        }
+        if unsegmented {
+            let chars: Vec<_> = token.chars().take(MAX_TERMS).collect();
+            for width in [2, 3] {
+                for gram in chars.windows(width) {
+                    push_unique_term(&mut terms, &mut seen, gram.iter().collect());
+                    if terms.len() == MAX_TERMS {
+                        return terms;
+                    }
+                }
+            }
+        }
+    }
+    terms
 }
 
 fn extract_query_terms(text: &str) -> Vec<String> {
-    let mut terms = Vec::new();
-    let mut seen = HashSet::new();
-    let mut ascii_buf = String::new();
-    let mut cjk_buf = String::new();
-
-    let lowered = text.to_lowercase();
-    for ch in lowered.chars() {
-        if ch.is_ascii_alphanumeric() {
-            flush_cjk_terms(&mut cjk_buf, &mut terms, &mut seen);
-            ascii_buf.push(ch);
-            continue;
-        }
-
-        if is_cjk_char(ch) {
-            flush_ascii_term(&mut ascii_buf, &mut terms, &mut seen);
-            cjk_buf.push(ch);
-            continue;
-        }
-
-        flush_ascii_term(&mut ascii_buf, &mut terms, &mut seen);
-        flush_cjk_terms(&mut cjk_buf, &mut terms, &mut seen);
-    }
-
-    flush_ascii_term(&mut ascii_buf, &mut terms, &mut seen);
-    flush_cjk_terms(&mut cjk_buf, &mut terms, &mut seen);
-    terms
+    memory_search_terms(&text.to_lowercase())
 }
 
 fn push_unique_term(terms: &mut Vec<String>, seen: &mut HashSet<String>, term: String) {
@@ -573,32 +596,6 @@ fn push_unique_term(terms: &mut Vec<String>, seen: &mut HashSet<String>, term: S
         return;
     }
     terms.push(term);
-}
-
-fn flush_ascii_term(ascii_buf: &mut String, terms: &mut Vec<String>, seen: &mut HashSet<String>) {
-    if ascii_buf.len() >= 2 {
-        push_unique_term(terms, seen, std::mem::take(ascii_buf));
-    } else {
-        ascii_buf.clear();
-    }
-}
-
-fn flush_cjk_terms(cjk_buf: &mut String, terms: &mut Vec<String>, seen: &mut HashSet<String>) {
-    if cjk_buf.is_empty() {
-        return;
-    }
-
-    let chars: Vec<char> = cjk_buf.chars().collect();
-    if chars.len() >= 2 {
-        for window in chars.windows(2) {
-            let term: String = window.iter().collect();
-            push_unique_term(terms, seen, term);
-        }
-    } else {
-        push_unique_term(terms, seen, chars[0].to_string());
-    }
-
-    cjk_buf.clear();
 }
 
 fn text_relevance_score(text: &str, query_terms: &[String]) -> i32 {
@@ -625,25 +622,9 @@ fn text_relevance_score(text: &str, query_terms: &[String]) -> i32 {
     matches * 2 + long_match_bonus
 }
 
-fn is_cjk_char(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{4E00}'..='\u{9FFF}'   // CJK Unified Ideographs
-            | '\u{3400}'..='\u{4DBF}' // CJK Extension A
-            | '\u{F900}'..='\u{FAFF}' // CJK Compatibility Ideographs
-            | '\u{3000}'..='\u{303F}' // CJK Symbols and Punctuation
-            | '\u{3040}'..='\u{309F}' // Hiragana
-            | '\u{30A0}'..='\u{30FF}' // Katakana
-            | '\u{AC00}'..='\u{D7AF}' // Hangul Syllables
-    )
-}
-
 // ---------------------------------------------------------------------------
 // Auto memory extraction
 // ---------------------------------------------------------------------------
-
-/// Maximum input characters sent to the extraction prompt.
-const EXTRACT_MAX_INPUT: usize = 6_000;
 
 /// Maximum characters per individual message included in the extraction input.
 const EXTRACT_MSG_CAP: usize = 500;
@@ -651,20 +632,83 @@ const EXTRACT_MSG_CAP: usize = 500;
 /// Minimum number of user+assistant messages before extraction is worthwhile.
 const EXTRACT_MIN_MESSAGES: usize = 5;
 
-/// Minimum turns since the last extraction before we extract again.
-/// Stored as a conversation-level key in the DB app_config table.
+/// Read at most five recent turns per extraction, including their replies.
 const EXTRACT_MIN_TURN_INTERVAL: usize = 5;
 
-fn truncate_to_char_boundary(text: &str, max_len: usize) -> &str {
-    if text.len() <= max_len {
-        return text;
+fn memory_transcript<'a>(
+    newest_first: impl Iterator<Item = (&'a Role, &'a str)>,
+) -> Option<String> {
+    let mut lines = Vec::new();
+    let mut user_bytes = 0;
+    for (role, content) in newest_first {
+        let content = content.trim();
+        if content.is_empty() {
+            continue;
+        }
+        let label = match role {
+            Role::User => "User",
+            Role::Assistant => "Assistant",
+            _ => continue,
+        };
+        let excerpt = content.chars().take(EXTRACT_MSG_CAP).collect::<String>();
+        if role == &Role::User {
+            user_bytes += excerpt.len();
+        }
+        lines.push(format!("{label}: {excerpt}"));
+        if lines.len() == 2 * EXTRACT_MIN_TURN_INTERVAL {
+            break;
+        }
     }
+    if lines.len() < EXTRACT_MIN_MESSAGES || user_bytes < 100 {
+        return None;
+    }
+    lines.reverse();
+    Some(lines.join("\n"))
+}
 
-    let mut end = max_len;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+fn recent_memory_transcript(
+    db: &Database,
+    conversation_id: &str,
+) -> Result<Option<String>, CoreError> {
+    // Count indexed turn roots first. Never hydrate old images, tool calls,
+    // reasoning or artifacts for a text-only background extraction.
+    let conn = db.conn();
+    let mut stmt = conn.prepare_cached(
+        "WITH turns AS NOT MATERIALIZED (
+             SELECT id, sort_order FROM messages WHERE conversation_id = ?1
+             AND role = 'user' AND COALESCE(display_artifact_kind, '')
+                 NOT IN ('steering', 'questionResponse', 'checkpointContinuation')
+         ), recent AS (
+             SELECT id, sort_order FROM turns
+             WHERE (SELECT COUNT(*) FROM turns) % ?2 = 0
+             ORDER BY sort_order DESC, id DESC LIMIT ?2
+         ), replies AS (
+             SELECT id FROM messages WHERE conversation_id = ?1 AND role = 'assistant'
+             AND sort_order >= (SELECT MIN(sort_order) FROM recent)
+             AND COALESCE(display_artifact_kind, '') <> 'replayableRuntimeContext'
+             AND content <> '' AND COALESCE(tool_calls_json, '[]') = '[]'
+             ORDER BY sort_order DESC, id DESC LIMIT ?2
+         )
+         SELECT role = 'user', substr(content, 1, ?3) FROM messages
+         WHERE id IN (SELECT id FROM recent UNION ALL SELECT id FROM replies)
+         ORDER BY sort_order DESC, id DESC",
+    )?;
+    let rows = stmt
+        .query_map(
+            rusqlite::params![conversation_id, EXTRACT_MIN_TURN_INTERVAL, EXTRACT_MSG_CAP],
+            |row| {
+                let role = if row.get::<_, bool>(0)? {
+                    Role::User
+                } else {
+                    Role::Assistant
+                };
+                Ok((role, row.get::<_, String>(1)?))
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(memory_transcript(
+        rows.iter().map(|(role, text)| (role, text.as_str())),
+    ))
 }
 
 const EXTRACT_SYSTEM_PROMPT: &str = r#"You are a memory extraction assistant. Analyze the conversation and extract key personal facts, preferences, or decisions the user has shared that would be useful to remember in future conversations.
@@ -688,26 +732,40 @@ pub async fn extract_memories_from_conversation(
     model: &str,
     provider_type: Option<ProviderType>,
 ) -> Result<Vec<String>, CoreError> {
-    // Only consider user + assistant messages.
-    let relevant: Vec<_> = messages
-        .iter()
-        .filter(|m| matches!(m.role, Role::User | Role::Assistant))
-        .collect();
-
-    if relevant.len() < EXTRACT_MIN_MESSAGES {
+    let Some(transcript) = memory_transcript(
+        messages
+            .iter()
+            .rev()
+            .filter(|message| {
+                message.tool_calls.is_empty()
+                    && !matches!(
+                        message
+                            .artifacts
+                            .as_ref()
+                            .and_then(|a| a.get("kind"))
+                            .and_then(|k| k.as_str()),
+                        Some(
+                            "steering"
+                                | "questionResponse"
+                                | "checkpointContinuation"
+                                | "replayableRuntimeContext"
+                        )
+                    )
+            })
+            .map(|message| (&message.role, message.content.as_str())),
+    ) else {
         return Ok(vec![]);
-    }
+    };
+    extract_from_transcript(&transcript, existing_memories, llm, model, provider_type).await
+}
 
-    // Check if user provided substantial content (not just "yes"/"ok").
-    let user_content_len: usize = relevant
-        .iter()
-        .filter(|m| matches!(m.role, Role::User))
-        .map(|m| m.content.trim().len())
-        .sum();
-    if user_content_len < 100 {
-        return Ok(vec![]);
-    }
-
+async fn extract_from_transcript(
+    transcript: &str,
+    existing_memories: &[UserMemory],
+    llm: &dyn LlmProvider,
+    model: &str,
+    provider_type: Option<ProviderType>,
+) -> Result<Vec<String>, CoreError> {
     // Build existing-memories block.
     let existing_block = if existing_memories.is_empty() {
         "(none)".to_string()
@@ -718,26 +776,6 @@ pub async fn extract_memories_from_conversation(
             .collect::<Vec<_>>()
             .join("\n")
     };
-
-    // Build conversation transcript.
-    let mut transcript_parts = Vec::new();
-    for msg in &relevant {
-        let role_label = match msg.role {
-            Role::User => "User",
-            Role::Assistant => "Assistant",
-            _ => continue,
-        };
-        let text = if msg.content.len() > EXTRACT_MSG_CAP {
-            truncate_to_char_boundary(&msg.content, EXTRACT_MSG_CAP)
-        } else {
-            &msg.content
-        };
-        transcript_parts.push(format!("{role_label}: {text}"));
-    }
-    let mut transcript = transcript_parts.join("\n");
-    if transcript.len() > EXTRACT_MAX_INPUT {
-        transcript = truncate_to_char_boundary(&transcript, EXTRACT_MAX_INPUT).to_string();
-    }
 
     let user_prompt = format!(
         "Existing memories (do not duplicate):\n{existing_block}\n\nConversation:\n{transcript}"
@@ -773,7 +811,7 @@ fn parse_memory_json(text: &str) -> Result<Vec<String>, CoreError> {
     // Try to find a JSON array in the response (the LLM may wrap it in markdown).
     let json_text = if let Some(start) = text.find('[') {
         if let Some(end) = text.rfind(']') {
-            &text[start..=end]
+            text.get(start..=end).unwrap_or(text)
         } else {
             text
         }
@@ -783,13 +821,11 @@ fn parse_memory_json(text: &str) -> Result<Vec<String>, CoreError> {
 
     let parsed: Vec<String> = serde_json::from_str(json_text).unwrap_or_default();
 
-    // Filter out empty/too-long entries.
+    let mut seen = HashSet::new();
     Ok(parsed
         .into_iter()
-        .filter(|s| {
-            let trimmed = s.trim();
-            !trimmed.is_empty() && trimmed.len() <= USER_MEMORY_MAX_CHARS
-        })
+        .filter_map(|text| validate_user_memory_content(&text).ok())
+        .filter(|text| seen.insert(text.to_lowercase()))
         .collect())
 }
 
@@ -804,45 +840,33 @@ pub async fn auto_extract_and_save(
     model: &str,
     provider_type: Option<ProviderType>,
 ) -> Result<usize, CoreError> {
-    // Load conversation messages.
-    let messages = db.get_messages(conversation_id)?;
-
-    // Rate-limit: count user messages since we don't track extraction per-conversation.
-    let user_msg_count = messages
-        .iter()
-        .filter(|m| matches!(m.role, Role::User))
-        .count();
-    if user_msg_count < EXTRACT_MIN_TURN_INTERVAL {
+    let Some(transcript) = recent_memory_transcript(db, conversation_id)? else {
         return Ok(0);
-    }
-
-    // Only extract every EXTRACT_MIN_TURN_INTERVAL user messages.
-    // Use modular arithmetic: extract when user_msg_count is a multiple.
-    if user_msg_count % EXTRACT_MIN_TURN_INTERVAL != 0 {
-        return Ok(0);
-    }
+    };
 
     let existing = db.list_user_memories()?;
+    if existing.len() >= USER_MEMORY_MAX_ITEMS {
+        return Ok(0);
+    }
     let extracted =
-        extract_memories_from_conversation(&messages, &existing, llm, model, provider_type).await?;
+        extract_from_transcript(&transcript, &existing, llm, model, provider_type).await?;
 
     let mut saved = 0usize;
+    let mut known: Vec<_> = existing.iter().map(|m| m.content.to_lowercase()).collect();
     for memory_text in extracted {
-        // Double-check deduplication: skip if any existing memory contains the same text.
-        let dominated = existing.iter().any(|m| {
-            m.content
-                .to_lowercase()
-                .contains(&memory_text.to_lowercase())
-                || memory_text
-                    .to_lowercase()
-                    .contains(&m.content.to_lowercase())
-        });
-        if dominated {
+        let lower = memory_text.to_lowercase();
+        if known
+            .iter()
+            .any(|text| text.contains(&lower) || lower.contains(text))
+        {
             continue;
         }
 
         match db.create_user_memory_with_source(&memory_text, MemorySource::AutoExtracted) {
-            Ok(_) => saved += 1,
+            Ok(_) => {
+                known.push(lower);
+                saved += 1;
+            }
             Err(e) => {
                 warn!("Failed to save auto-extracted memory: {e}");
                 break; // Likely hit the limit.
@@ -1011,5 +1035,96 @@ mod tests {
         let terms = extract_query_terms("请用中文回答 and keep concise");
         assert!(terms.contains(&"中文".to_string()));
         assert!(terms.contains(&"concise".to_string()));
+    }
+
+    #[test]
+    fn extraction_projects_only_recent_turns_at_the_interval() {
+        let db = Database::open_memory().unwrap();
+        let conversation = db
+            .create_conversation(&crate::conversation::CreateConversationInput {
+                provider: "local".into(),
+                model: "test".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        for turn in 1..=10 {
+            for (index, (role, text, kind)) in [
+                ("user", format!("request-{turn} {}", "记".repeat(600)), None),
+                ("tool", "irrelevant".into(), None),
+                ("user", "private control".into(), Some("questionResponse")),
+                (
+                    "user",
+                    "private checkpoint".into(),
+                    Some("checkpointContinuation"),
+                ),
+                ("assistant", format!("response-{turn}"), None),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                db.conn().execute(
+                    "INSERT INTO messages(id,conversation_id,sort_order,role,content,artifacts_json)
+                     VALUES (?1,?2,?3,?4,?5,?6)",
+                    params![format!("{turn}-{index}"), conversation.id, turn * 10 + index, role, text,
+                        kind.map(|kind| serde_json::json!({"kind":kind}).to_string())],
+                ).unwrap();
+            }
+            let transcript = recent_memory_transcript(&db, &conversation.id).unwrap();
+            if turn % EXTRACT_MIN_TURN_INTERVAL != 0 {
+                assert!(transcript.is_none());
+                continue;
+            }
+            let text = transcript.unwrap();
+            assert_eq!(text.lines().count(), 10);
+            assert!(text.starts_with(&format!("User: request-{} ", turn - 4)));
+            assert!(text.ends_with(&format!("Assistant: response-{turn}")));
+            assert_eq!(
+                text.lines().next().unwrap().chars().count(),
+                "User: ".len() + EXTRACT_MSG_CAP
+            );
+            assert!(!text.contains("private") && !text.contains("irrelevant"));
+        }
+    }
+
+    #[test]
+    fn extraction_validates_characters_and_deduplicates_normalized_results() {
+        let chinese = "偏好".repeat(100);
+        let data = serde_json::json!([
+            chinese,
+            " Keep  it short. ",
+            "keep it SHORT.",
+            " ",
+            "超".repeat(241)
+        ]);
+        assert_eq!(
+            parse_memory_json(&data.to_string()).unwrap(),
+            [chinese, "Keep it short.".to_string()]
+        );
+        assert!(parse_memory_json("bad ] response [").unwrap().is_empty());
+    }
+
+    #[test]
+    fn long_term_memory_preserves_matches_near_the_end() {
+        let db = Database::open_memory().unwrap();
+        db.create_user_memory(&format!(
+            "{} My preferred export is Parquet.",
+            "a ".repeat(80)
+        ))
+        .unwrap();
+        db.create_user_memory("An unrelated fact.").unwrap();
+        let summary = build_memory_summary_for_query(&db, Some("Parquet")).unwrap();
+        assert!(summary.contains("Parquet"));
+        assert!(!summary.contains("unrelated"));
+    }
+
+    #[test]
+    fn memory_search_respects_script_boundaries() {
+        let terms = memory_search_terms("中文SQLite查询，报告");
+        assert!(terms.iter().any(|term| term == "SQLite"));
+        assert!(terms.iter().any(|term| term == "查询"));
+        assert!(!terms.iter().any(|term| term == "询报"));
     }
 }

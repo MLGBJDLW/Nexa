@@ -406,7 +406,16 @@ fn fts_query(query: &str) -> String {
         .split_whitespace()
         .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
         .filter(|word| !word.is_empty())
-        .map(|word| format!("\"{}\"", word.replace('"', "")))
+        .take(64)
+        .map(|word| {
+            format!(
+                "\"{}\"",
+                word.chars()
+                    .take(MEMORY_CONTENT_MAX_CHARS)
+                    .filter(|c| *c != '"')
+                    .collect::<String>()
+            )
+        })
         .collect::<Vec<_>>()
         .join(" OR ")
 }
@@ -765,31 +774,45 @@ impl Database {
             |row| row.get(0),
         )?;
 
-        if fts_exists {
-            let fts = fts_query(trimmed);
-            if !fts.is_empty() {
-                let mut stmt = conn.prepare(
-                    "SELECT p.id, p.title, p.content, p.tags_json, p.source, p.confidence,
+        let indexed = |fts: &str| -> Result<Vec<AgentProceduralMemory>, CoreError> {
+            let mut stmt = conn.prepare_cached(
+                "SELECT p.id, p.title, p.content, p.tags_json, p.source, p.confidence,
                             p.created_at, p.updated_at
                      FROM fts_agent_procedural_memories f
                      JOIN agent_procedural_memories p ON p.id = f.memory_id
                      WHERE fts_agent_procedural_memories MATCH ?1
-                     ORDER BY bm25(fts_agent_procedural_memories)
+                     ORDER BY bm25(fts_agent_procedural_memories), p.updated_at DESC, p.rowid DESC
                      LIMIT ?2",
-                )?;
-                let rows = stmt.query_map(
-                    rusqlite::params![fts, limit.clamp(1, 100) as i64],
-                    procedural_memory_from_row,
-                )?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row?);
+            )?;
+            let rows = stmt.query_map(
+                rusqlite::params![fts, limit.clamp(1, 100) as i64],
+                procedural_memory_from_row,
+            )?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        };
+        if fts_exists {
+            let fts = fts_query(trimmed);
+            if !fts.is_empty() {
+                let out = indexed(&fts)?;
+                // unicode61 stores an unspaced Han sentence as one token.
+                // Fall through for a literal phrase inside that token only on
+                // an index miss, retaining the fast indexed path for other text.
+                if !out.is_empty() || !trimmed.chars().any(crate::lexical::is_unsegmented_script) {
+                    return Ok(out);
                 }
-                return Ok(out);
             }
         }
 
-        let pattern = format!("%{}%", trimmed.replace('%', "\\%").replace('_', "\\_"));
+        if trimmed.chars().count() > MEMORY_CONTENT_MAX_CHARS {
+            return Ok(Vec::new());
+        }
+        let pattern = format!(
+            "%{}%",
+            trimmed
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
         let mut stmt = conn.prepare(
             "SELECT id, title, content, tags_json, source, confidence, created_at, updated_at
              FROM agent_procedural_memories
@@ -805,6 +828,17 @@ impl Database {
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
+        }
+        // The index contains the original mixed tokens. Only broaden a miss
+        // after both token and literal searches so "SQLite" cannot displace
+        // "SQLite数据库" when the caller requests one result.
+        if out.is_empty() && fts_exists {
+            if let std::borrow::Cow::Owned(split) = crate::lexical::chat_terms(trimmed) {
+                let fts = fts_query(&split);
+                if !fts.is_empty() {
+                    return indexed(&fts);
+                }
+            }
         }
         Ok(out)
     }
@@ -1517,6 +1551,50 @@ mod tests {
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title, "SQLite FTS recovery");
+    }
+
+    #[test]
+    fn procedural_memory_search_prefers_complete_mixed_tokens_over_partial_hits() {
+        let db = Database::open_memory().unwrap();
+        for title in ["SQLite数据库", "示例SQLite备份流程", "SQLite"] {
+            db.create_agent_procedural_memory(&CreateAgentProceduralMemoryInput {
+                title: title.into(),
+                content: "Maintenance".into(),
+                tags: vec![],
+                source: None,
+                confidence: None,
+            })
+            .unwrap();
+        }
+        for (query, expected) in [
+            ("SQLite数据库", "SQLite数据库"),
+            ("SQLite备份", "示例SQLite备份流程"),
+            ("了解SQLite用法", "SQLite"),
+        ] {
+            let hits = db.search_agent_procedural_memories(query, 1).unwrap();
+            assert_eq!(hits[0].title, expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn procedural_memory_search_matches_embedded_chinese_phrases() {
+        let db = Database::open_memory().unwrap();
+        db.create_agent_procedural_memory(&CreateAgentProceduralMemoryInput {
+            title: "项目索引维护".into(),
+            content: "先备份数据再重建索引。".into(),
+            tags: vec!["SQLite".into()],
+            source: None,
+            confidence: None,
+        })
+        .unwrap();
+        for query in ["重建索引", "检查SQLite数据库"] {
+            let hits = db.search_agent_procedural_memories(query, 5).unwrap();
+            assert_eq!(hits.len(), 1, "{query}");
+        }
+        assert!(db
+            .search_agent_procedural_memories("重建%引", 5)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

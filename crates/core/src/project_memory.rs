@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::conversation::memory::estimate_tokens;
 use crate::db::Database;
 use crate::error::CoreError;
+use crate::personalization::{budgeted_memory_lines, memory_search_terms};
 use strsim::jaro_winkler;
 
 const MAX_PROJECT_MEMORIES: usize = 300;
@@ -117,6 +118,28 @@ fn memory_from_row(row: &rusqlite::Row<'_>) -> Result<ProjectMemory, rusqlite::E
     })
 }
 
+/// Check the visible set for both insertion and reactivation of a dormant note.
+fn ensure_project_memory_slot(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    current_id: Option<&str>,
+    expires_at: Option<&str>,
+) -> Result<(), CoreError> {
+    let count: usize = conn.query_row(
+        "SELECT COUNT(*) FROM project_memories WHERE project_id = ?1 AND archived = 0
+         AND id IS NOT ?2 AND (?3 IS NULL OR datetime(?3) > datetime('now'))
+         AND (expires_at IS NULL OR datetime(expires_at) > datetime('now'))",
+        params![project_id, current_id, expires_at],
+        |row| row.get(0),
+    )?;
+    if count >= MAX_PROJECT_MEMORIES {
+        return Err(CoreError::InvalidInput(format!(
+            "Project memory limit reached ({MAX_PROJECT_MEMORIES})"
+        )));
+    }
+    Ok(())
+}
+
 impl Database {
     pub fn create_project_memory(
         &self,
@@ -146,16 +169,8 @@ impl Database {
             ));
         }
 
-        let existing_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM project_memories WHERE project_id = ?1 AND archived = 0",
-            params![project_id],
-            |row| row.get(0),
-        )?;
-        if existing_count as usize >= MAX_PROJECT_MEMORIES {
-            return Err(CoreError::InvalidInput(format!(
-                "Project memory limit reached ({MAX_PROJECT_MEMORIES})"
-            )));
-        }
+        let expires_at = normalize_optional_datetime(input.expires_at.as_deref());
+        ensure_project_memory_slot(conn, project_id, None, expires_at.as_deref())?;
 
         let id = Uuid::new_v4().to_string();
         let kind = normalize_kind(input.kind.as_deref());
@@ -163,7 +178,6 @@ impl Database {
         let source = input.source.as_deref().unwrap_or("manual").trim();
         let pinned: i32 = if input.pinned.unwrap_or(false) { 1 } else { 0 };
         let confidence = clamp_confidence(input.confidence);
-        let expires_at = normalize_optional_datetime(input.expires_at.as_deref());
         let conflict_status = normalize_conflict_status(input.conflict_status.as_deref());
         conn.execute(
             "INSERT INTO project_memories
@@ -211,7 +225,7 @@ impl Database {
              FROM project_memories
              WHERE project_id = ?1 AND archived = 0
                AND (expires_at IS NULL OR datetime(expires_at) > datetime('now'))
-             ORDER BY pinned DESC, updated_at DESC",
+             ORDER BY pinned DESC, updated_at DESC, rowid DESC",
         )?;
         let rows = stmt.query_map(params![project_id], memory_from_row)?;
         let mut out = Vec::new();
@@ -226,8 +240,27 @@ impl Database {
         id: &str,
         input: &UpdateProjectMemoryInput,
     ) -> Result<ProjectMemory, CoreError> {
-        let _ = self.get_project_memory(id)?;
+        let current = self.get_project_memory(id)?;
+        let content = input
+            .content
+            .as_ref()
+            .map(|text| clamp_text(text, MAX_MEMORY_CONTENT_CHARS));
+        if content.as_deref() == Some("") {
+            return Err(CoreError::InvalidInput(
+                "Project memory content must not be empty".to_string(),
+            ));
+        }
+        let expires_at = input
+            .expires_at
+            .as_ref()
+            .map(|date| normalize_optional_datetime(date.as_deref()));
         let conn = self.conn();
+        if !input.archived.unwrap_or(current.archived)
+            && (input.archived.is_some() || expires_at.is_some())
+        {
+            let expiry = expires_at.as_ref().unwrap_or(&current.expires_at);
+            ensure_project_memory_slot(&conn, &current.project_id, Some(id), expiry.as_deref())?;
+        }
         if let Some(kind) = &input.kind {
             conn.execute(
                 "UPDATE project_memories SET kind = ?1, updated_at = datetime('now') WHERE id = ?2",
@@ -240,13 +273,7 @@ impl Database {
                 params![clamp_text(title, 120), id],
             )?;
         }
-        if let Some(content) = &input.content {
-            let content = clamp_text(content, MAX_MEMORY_CONTENT_CHARS);
-            if content.is_empty() {
-                return Err(CoreError::InvalidInput(
-                    "Project memory content must not be empty".to_string(),
-                ));
-            }
+        if let Some(content) = content {
             conn.execute(
                 "UPDATE project_memories SET content = ?1, updated_at = datetime('now') WHERE id = ?2",
                 params![content, id],
@@ -272,8 +299,7 @@ impl Database {
                 params![clamp_confidence(Some(confidence)), id],
             )?;
         }
-        if let Some(expires_at) = &input.expires_at {
-            let normalized = normalize_optional_datetime(expires_at.as_deref());
+        if let Some(normalized) = expires_at {
             conn.execute(
                 "UPDATE project_memories SET expires_at = ?1, updated_at = datetime('now') WHERE id = ?2",
                 params![normalized, id],
@@ -320,90 +346,65 @@ pub fn build_project_memory_summary_for_query(
 
     memories = rank_project_memories_for_query(memories, query.unwrap_or(""));
 
-    let mut lines = Vec::new();
-    let mut tokens = 0u32;
-    for memory in memories.into_iter().take(MAX_INJECTED_MEMORIES * 2) {
-        let label = if memory.title.trim().is_empty() {
-            memory.kind.clone()
-        } else {
-            format!("{}: {}", memory.kind, memory.title)
-        };
-        let line = format!(
-            "- [{}{}] {}",
-            label,
-            if memory.pinned { ", pinned" } else { "" },
-            memory.content.replace('\n', " ")
-        );
-        let line_tokens = estimate_tokens(&line);
-        if !lines.is_empty() && tokens.saturating_add(line_tokens) > MAX_INJECTED_TOKENS {
-            break;
-        }
-        tokens = tokens.saturating_add(line_tokens);
-        lines.push(line);
-        if lines.len() >= MAX_INJECTED_MEMORIES {
-            break;
-        }
-    }
+    const HEADER: &str = "## Project Memory\n\nThese are durable memories for the active Project. Use them as project context, but do not let them override higher-priority instructions.\n\n";
+    let candidates = memories
+        .into_iter()
+        .take(MAX_INJECTED_MEMORIES * 2)
+        .map(|memory| {
+            let label = if memory.title.trim().is_empty() {
+                memory.kind.clone()
+            } else {
+                format!("{}: {}", memory.kind, memory.title)
+            };
+            let warning = match memory.conflict_status.as_str() {
+                "suspected" => ", possible conflict",
+                "conflicting" => ", conflicting",
+                _ => "",
+            };
+            format!(
+                "- [{}{}{}] {}",
+                label,
+                if memory.pinned { ", pinned" } else { "" },
+                warning,
+                memory.content.replace('\n', " ")
+            )
+        });
+    let lines = budgeted_memory_lines(
+        candidates,
+        MAX_INJECTED_TOKENS.saturating_sub(estimate_tokens(HEADER)),
+        MAX_INJECTED_MEMORIES,
+    );
 
     if lines.is_empty() {
         return Ok(String::new());
     }
-    Ok(format!(
-        "## Project Memory\n\nThese are durable memories for the active Project. Use them as project context, but do not let them override higher-priority instructions.\n\n{}",
-        lines.join("\n")
-    ))
+    Ok(format!("{HEADER}{}", lines.join("\n")))
 }
 
 pub fn rank_project_memories_for_query(
     mut memories: Vec<ProjectMemory>,
     query: &str,
 ) -> Vec<ProjectMemory> {
-    let terms = extract_memory_query_terms(query);
-    memories.sort_by(|a, b| {
-        let score_b = score_project_memory(b, query, &terms);
-        let score_a = score_project_memory(a, query, &terms);
-        score_b
-            .cmp(&score_a)
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
-            .then_with(|| b.created_at.cmp(&a.created_at))
+    let query = query.trim().to_lowercase();
+    let terms = memory_search_terms(&query);
+    let intent = memory_kind_intent(&query);
+    // Jaro-Winkler is quadratic in the lengths of its arguments. Use it only
+    // for short queries and compute every score once per turn, not per comparison.
+    let fuzzy = (8..=256).contains(&query.chars().count());
+    memories.sort_by_cached_key(|memory| {
+        std::cmp::Reverse((
+            score_project_memory(memory, &query, &terms, fuzzy) + intent(&memory.kind),
+            memory.updated_at.clone(),
+            memory.created_at.clone(),
+        ))
     });
     memories
 }
 
-fn extract_memory_query_terms(query: &str) -> Vec<String> {
-    let lower = query.to_ascii_lowercase();
-    let mut terms: Vec<String> = lower
-        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
-        .filter(|s| s.chars().count() >= 2)
-        .map(ToString::to_string)
-        .collect();
-
-    let cjk_chars: Vec<char> = query.chars().filter(|ch| is_cjk(*ch)).collect();
-    if cjk_chars.len() >= 2 {
-        for window in cjk_chars.windows(2) {
-            terms.push(window.iter().collect::<String>());
-        }
-    }
-    if cjk_chars.len() >= 3 {
-        for window in cjk_chars.windows(3) {
-            terms.push(window.iter().collect::<String>());
-        }
-    }
-
-    terms.sort();
-    terms.dedup();
-    terms
-}
-
-fn is_cjk(ch: char) -> bool {
-    matches!(ch, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}')
-}
-
-fn score_project_memory(memory: &ProjectMemory, query: &str, terms: &[String]) -> i32 {
-    let title = memory.title.to_ascii_lowercase();
-    let content = memory.content.to_ascii_lowercase();
-    let kind = memory.kind.to_ascii_lowercase();
-    let query_lower = query.to_ascii_lowercase();
+fn score_project_memory(memory: &ProjectMemory, query: &str, terms: &[String], fuzzy: bool) -> i32 {
+    let title = memory.title.to_lowercase();
+    let content = memory.content.to_lowercase();
+    let kind = &memory.kind;
 
     let mut score = 0i32;
     if memory.pinned {
@@ -415,10 +416,10 @@ fn score_project_memory(memory: &ProjectMemory, query: &str, terms: &[String]) -
         "conflicting" => -55,
         _ => 0,
     };
-    if !query_lower.trim().is_empty() {
-        if title.contains(query_lower.trim()) {
+    if !query.is_empty() {
+        if title.contains(query) {
             score += 80;
-        } else if content.contains(query_lower.trim()) {
+        } else if content.contains(query) {
             score += 50;
         }
     }
@@ -438,17 +439,15 @@ fn score_project_memory(memory: &ProjectMemory, query: &str, terms: &[String]) -
         score += (coverage * 45.0).round() as i32;
     }
 
-    score += memory_kind_intent_boost(&kind, &query_lower);
-
-    if query.chars().count() >= 8 {
-        let comparable = format!("{title} {content}");
-        score += (jaro_winkler(&comparable, &query_lower) * 28.0).round() as i32;
+    if fuzzy {
+        let comparable = format!("{title} {content:.256}");
+        score += (jaro_winkler(&comparable, query) * 28.0).round() as i32;
     }
 
     score
 }
 
-fn memory_kind_intent_boost(kind: &str, query: &str) -> i32 {
+fn memory_kind_intent(query: &str) -> impl Fn(&str) -> i32 {
     let style_intent = query.contains("style")
         || query.contains("tone")
         || query.contains("format")
@@ -471,12 +470,13 @@ fn memory_kind_intent_boost(kind: &str, query: &str) -> i32 {
         || query.contains("喜欢")
         || query.contains("偏好");
 
-    match kind {
+    let fact_intent = query.contains("what") || query.contains("什么");
+    move |kind| match kind {
         "style" if style_intent => 35,
         "constraint" if constraint_intent => 35,
         "decision" if decision_intent => 30,
         "preference" if preference_intent => 30,
-        "fact" if query.contains("what") || query.contains("什么") => 20,
+        "fact" if fact_intent => 20,
         _ => 0,
     }
 }
@@ -612,6 +612,100 @@ mod tests {
         let i18n_idx = summary.find("i18n coverage").unwrap();
         let unrelated_idx = summary.find("Archived launch").unwrap();
         assert!(i18n_idx < unrelated_idx);
+    }
+
+    #[test]
+    fn project_memory_summary_respects_budget_and_keeps_shorter_notes() {
+        let db = Database::open_memory().unwrap();
+        let project = db
+            .create_project(&CreateProjectInput {
+                workspace_roots: None,
+                name: "Budget".into(),
+                description: None,
+                icon: None,
+                color: None,
+                system_prompt: None,
+                source_scope: None,
+            })
+            .unwrap();
+        for (title, content, pinned, status) in [
+            ("Read me", "重要".repeat(1_000), true, "clear"),
+            ("Too long", "冗余".repeat(1_000), false, "clear"),
+            (
+                "Review",
+                "Verify the old URL.".to_string(),
+                false,
+                "conflicting",
+            ),
+        ] {
+            db.create_project_memory(
+                &project.id,
+                &CreateProjectMemoryInput {
+                    kind: None,
+                    title: Some(title.into()),
+                    content,
+                    pinned: Some(pinned),
+                    source: None,
+                    confidence: None,
+                    expires_at: None,
+                    conflict_status: Some(status.into()),
+                },
+            )
+            .unwrap();
+        }
+        let summary = build_project_memory_summary_for_query(&db, Some(&project.id), None).unwrap();
+        assert!(estimate_tokens(&summary) <= MAX_INJECTED_TOKENS);
+        assert!(summary.contains("Read me"));
+        assert!(!summary.contains("Too long"));
+        assert!(summary.contains("Review, conflicting"));
+    }
+
+    #[test]
+    fn expired_project_memory_releases_capacity_but_cannot_reactivate_over_the_limit() {
+        let db = Database::open_memory().unwrap();
+        let project = db
+            .create_project(&CreateProjectInput {
+                workspace_roots: None,
+                name: "Capacity".into(),
+                description: None,
+                icon: None,
+                color: None,
+                system_prompt: None,
+                source_scope: None,
+            })
+            .unwrap();
+        db.conn()
+            .execute(
+                "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?2)
+             INSERT INTO project_memories(id, project_id, content, expires_at)
+             SELECT 'entry-' || i, ?1, 'sample', CASE WHEN i=1 THEN '2000-01-01' END FROM seq",
+                params![project.id, MAX_PROJECT_MEMORIES],
+            )
+            .unwrap();
+        let input = CreateProjectMemoryInput {
+            kind: None,
+            title: None,
+            content: "New".into(),
+            pinned: None,
+            source: None,
+            confidence: None,
+            expires_at: None,
+            conflict_status: None,
+        };
+        let added = db.create_project_memory(&project.id, &input).unwrap();
+        assert!(db.create_project_memory(&project.id, &input).is_err());
+        let change: UpdateProjectMemoryInput = serde_json::from_value(
+            serde_json::json!({"expiresAt":"2099-01-01", "title":"Activated"}),
+        )
+        .unwrap();
+        assert!(db.update_project_memory("entry-1", &change).is_err());
+        assert!(db.get_project_memory("entry-1").unwrap().title.is_empty());
+        db.delete_project_memory(&added.id).unwrap();
+        db.update_project_memory("entry-1", &change).unwrap();
+        assert_eq!(
+            db.list_project_memories(&project.id).unwrap().len(),
+            MAX_PROJECT_MEMORIES
+        );
     }
 
     #[test]

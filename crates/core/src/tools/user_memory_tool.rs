@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 
 use crate::error::CoreError;
-use crate::personalization::UserMemory;
+use crate::personalization::{memory_search_terms, UserMemory};
 
 use super::{Tool, ToolCategory, ToolDef, ToolResult};
 
@@ -41,35 +41,10 @@ fn clamp_limit(limit: Option<usize>) -> usize {
     limit.unwrap_or(10).clamp(1, 50)
 }
 
-fn extract_terms(query: &str) -> Vec<String> {
-    let mut terms: Vec<String> = query
-        .to_ascii_lowercase()
-        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
-        .filter(|term| term.chars().count() >= 2)
-        .map(ToString::to_string)
-        .collect();
-
-    let cjk: Vec<char> = query
-        .chars()
-        .filter(|ch| matches!(ch, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}'))
-        .collect();
-    for size in [2usize, 3usize] {
-        if cjk.len() >= size {
-            for window in cjk.windows(size) {
-                terms.push(window.iter().collect());
-            }
-        }
-    }
-    terms.sort();
-    terms.dedup();
-    terms
-}
-
 fn score_memory(memory: &UserMemory, query: &str, terms: &[String]) -> i32 {
-    let content = memory.content.to_ascii_lowercase();
-    let query = query.to_ascii_lowercase();
+    let content = memory.content.to_lowercase();
     let mut score = 0;
-    if !query.trim().is_empty() && content.contains(query.trim()) {
+    if content.contains(query) {
         score += 60;
     }
     for term in terms {
@@ -80,15 +55,22 @@ fn score_memory(memory: &UserMemory, query: &str, terms: &[String]) -> i32 {
     score
 }
 
-fn rank_memories(mut memories: Vec<UserMemory>, query: &str) -> Vec<UserMemory> {
-    let terms = extract_terms(query);
-    memories.sort_by(|a, b| {
-        score_memory(b, query, &terms)
-            .cmp(&score_memory(a, query, &terms))
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
-            .then_with(|| b.created_at.cmp(&a.created_at))
-    });
-    memories
+fn rank_memories(memories: Vec<UserMemory>, query: &str) -> Vec<UserMemory> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return memories;
+    }
+    let terms = memory_search_terms(&query);
+    let mut scored: Vec<_> = memories
+        .into_iter()
+        .filter_map(|memory| {
+            let score = score_memory(&memory, &query, &terms);
+            (score > 0).then_some((score, memory))
+        })
+        .collect();
+    // Stable sorting preserves recency from list_user_memories on ties.
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    scored.into_iter().map(|(_, memory)| memory).collect()
 }
 
 fn format_memories(memories: &[UserMemory]) -> String {
@@ -256,6 +238,17 @@ impl Tool for UserMemoryTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_omits_unrelated_user_memories() {
+        let db = Database::open_memory().unwrap();
+        db.create_user_memory("Keep ISO dates.").unwrap();
+        db.create_user_memory("默认导出 CSV 文件。").unwrap();
+        let hits = rank_memories(db.list_user_memories().unwrap(), "请导出CSV");
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].content.contains("CSV"));
+        assert!(rank_memories(hits, "unrelated").is_empty());
+    }
 
     #[tokio::test]
     async fn record_then_search_user_memory() {
