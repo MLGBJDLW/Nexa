@@ -207,7 +207,7 @@ an uncertain action.
 
 ## Installed ACP agents
 
-The bundled External agents catalog includes 44 supported official agents,
+The bundled External agents catalog includes 45 supported official agents,
 plus Hermes and a custom ACP entry. Settings reads the
 [official ACP directory](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
 through one host-owned cache, checking at most hourly unless explicitly refreshed.
@@ -226,6 +226,7 @@ Common CLI entrypoints include:
 | Agent | Command | Preparation |
 | --- | --- | --- |
 | Gemini CLI | `gemini --acp` | Install the official CLI and complete its login |
+| Google Antigravity | `agy acp --process-per-session` | Choose the bundled registry release or select an installed AGY executable in Advanced |
 | OpenCode | `opencode acp` | Install and configure its native providers/account |
 | Hermes Agent | `hermes acp` | Install with the ACP extra and configure its native account |
 | GitHub Copilot CLI (ACP) | `copilot --acp` | Use the official CLI login; this route supports native Copilot tools and Nexa host MCP tools |
@@ -323,8 +324,12 @@ The adapter's ACP `authenticate` acknowledgement is a no-op. Discovery confirms
 the connection and available models, not key validity, quota or subscription
 entitlement. A missing key is reported before any prompt is sent.
 
-Antigravity ACP support is suspended. Its adapter and Google-specific setup have
-been removed; directory refresh and cached entries cannot re-enable it.
+For **Google Antigravity**, use **Settings → AI Providers → Add Provider →
+External agents**. The managed release runs the CLI's native ACP server.
+If you already use AGY, set the absolute path to `agy` or `agy.exe` under
+**Advanced** and leave the argument override blank. Check the connection and
+choose a sign-in method offered by that CLI if prompted. Older profiles that
+point to `agy_acp_server` need their executable and arguments updated.
 
 If session creation instead fails with a generic configuration error, Settings
 retains both the diagnostic and the advertised native setup methods. This does

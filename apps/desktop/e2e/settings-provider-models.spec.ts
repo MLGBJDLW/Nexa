@@ -3411,6 +3411,7 @@ test("subscription catalog failure invalidates stale models and prevents saving"
 });
 
 for (const [name, provider, presetId] of [
+  ['Google Antigravity', 'acp_antigravity_acp', 'acp-antigravity-acp'],
   ['Gemini CLI', 'gemini_cli', 'gemini-cli'], ['OpenCode', 'opencode', 'opencode'], ['Hermes Agent', 'hermes', 'hermes'],
   ['GitHub Copilot CLI', 'github_copilot_acp', 'copilot-acp'], ['Claude Code', 'claude_code_acp', 'claude-code-acp'],
   ['Codex CLI', 'codex_acp', 'codex-acp'], ['Qwen Code', 'qwen_code', 'qwen-code'], ['Goose', 'goose', 'goose'], ['Auggie', 'auggie', 'auggie'],
@@ -3489,10 +3490,10 @@ test('registry agents and custom ACP profiles expose validated literal launch co
   await page.getByRole('tab',{name:'AI Providers',exact:true}).click();
   await page.getByRole('button',{name:'Add Provider',exact:true}).click();
   await page.getByRole('tab',{name:'External agents',exact:true}).click();
-  for (const id of ['acp-pi-acp','acp-kimi-code','acp-kiro','opencode','acp-cursor','acp-cline','acp-mistral-vibe','custom-acp']) {
+  for (const id of ['acp-pi-acp','acp-antigravity-acp','acp-kimi-code','acp-kiro','opencode','acp-cursor','acp-cline','acp-mistral-vibe','custom-acp']) {
     await expect(page.locator(`[data-provider-preset-id="${id}"]`)).toHaveCount(1);
   }
-  for (const id of ['acp-kimi','acp-antigravity-acp','acp-opencode-v2']) {
+  for (const id of ['acp-kimi','acp-opencode-v2']) {
     await expect(page.locator(`[data-provider-preset-id="${id}"]`)).toHaveCount(0);
   }
   await page.locator('[data-provider-preset-id="acp-pi-acp"]').click();
@@ -3866,6 +3867,15 @@ test('settings tabs support keyboard navigation, compact model choices and reduc
   await expect(page.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', 'settings-tab-theme');
   await page.keyboard.press('End');
   await expect(page.getByRole('tab', { name: 'Extensions', exact: true })).toBeFocused();
+  const providers = page.getByRole('tab', { name: 'AI Providers', exact: true });
+  await providers.click();
+  const kinds = page.getByTestId('llm-connection-kinds');
+  await kinds.getByRole('tab', { selected: true }).press('ArrowRight');
+  const agents = kinds.getByRole('tab', { name: 'External agents' });
+  await expect(agents).toBeFocused();
+  await expect(agents).toHaveAttribute('aria-selected', 'true');
+  await expect(agents.locator('.nexa-tab-indicator')).toBeVisible();
+  await expect(providers.locator('.nexa-tab-indicator')).toBeVisible();
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.getByRole('tab', { name: 'Models & Embedding', exact: true }).click();
   await expect(page.getByTestId('settings-tab-panel')).toHaveAttribute('data-reduce-motion', 'true');

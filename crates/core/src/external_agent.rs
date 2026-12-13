@@ -489,16 +489,20 @@ mod tests {
 
     #[test]
     fn published_registry_entries_share_the_acp_route_and_preserve_platform_arguments() {
-        let presets = presets();
+        // A concurrent directory refresh can discover more agents than we ship.
+        let presets = bundled_presets();
         let published = presets
             .iter()
             .filter(|preset| preset.registry_id.is_some())
             .collect::<Vec<_>>();
-        assert_eq!(published.len(), 44);
-        assert!(published.iter().all(|preset| !matches!(
-            preset.registry_id.as_deref(),
-            Some("antigravity-acp" | "kimi")
-        )));
+        assert_eq!(published.len(), 45);
+        assert!(preset("acp_kimi").is_none());
+        let agy = preset("acp_antigravity_acp").unwrap();
+        assert_eq!(agy.registry_id.as_deref(), Some("antigravity-acp"));
+        assert_eq!(
+            agy.launch_args(&ExternalAgentLaunch::default()),
+            ["acp", "--process-per-session"]
+        );
         let providers = presets
             .iter()
             .map(|preset| &preset.provider)

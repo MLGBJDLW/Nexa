@@ -96,7 +96,13 @@ test('updated ACP packages remain version-pinned and preserve companion archive 
       else assert.equal(agent.registrySource, 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json', `${agent.id} unpinned archive needs official registry provenance`);
     }
   }
-  assert.ok(!agents.some(p => p.registryId === 'antigravity-acp'));
+  const agy = agents.find(p => p.registryId === 'antigravity-acp');
+  assert.equal(agy.provider, 'acp_antigravity_acp');
+  assert.equal(Object.keys(agy.distribution.binary).length, 6);
+  for (const binary of Object.values(agy.distribution.binary)) {
+    assert.match(binary.sha256, /^[a-f0-9]{64}$/);
+    assert.deepEqual(binary.args, ['acp', '--process-per-session']);
+  }
 });
 
 test('registry refresh keeps reviewed archive pins without carrying them to a new artifact', () => {
