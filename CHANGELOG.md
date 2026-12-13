@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.19](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.18...nexa-monorepo-v0.22.19) (2026-12-13)
+
+
+### Features
+
+* **pets:** add built-in companions, animated previews and task controls ([#677](https://github.com/MLGBJDLW/Nexa/issues/677)) ([c62b2c3](https://github.com/MLGBJDLW/Nexa/commit/c62b2c3a9fd1c88a1cab388c9f3d6b0c8263fc97))
+
 ## [0.22.18](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.17...nexa-monorepo-v0.22.18) (2026-12-13)
 
 ### Highlights
