@@ -11,36 +11,42 @@ type Selection = { pending: true; name: string } | { pending: false; error: stri
 export function useRemoteAttachmentPicker(owner: string, imagesOnly: boolean | undefined) {
   const { t } = useTranslation();
   const [selections, setSelections] = useState(new Map<string, Selection>());
-  const active = useRef(new Set<string>());
+  const active = useRef(new Map<string, symbol>());
   useEffect(() => () => active.current.clear(), []);
-  function update(selection?: Selection) {
+  function update(selection?: Selection, id = owner) {
     setSelections(previous => {
+      if (!selection && !previous.has(id)) return previous;
       const next = new Map(previous);
-      if (selection) next.set(owner, selection);
-      else next.delete(owner);
+      if (selection) next.set(id, selection);
+      else next.delete(id);
       return next;
     });
   }
   async function add(files: File[], existing: DraftAttachment[], append: (items: DraftAttachment[]) => void) {
     if (!files.length || active.current.has(owner)) return;
-    active.current.add(owner);
+    const token = Symbol();
+    active.current.set(owner, token);
     update({ pending: true, name: files[0].name });
     try {
       const items = await prepareRemoteAttachments(existing, files, imagesOnly);
-      if (!active.current.has(owner)) {
+      if (active.current.get(owner) !== token) {
         for (const item of items) item.dispose();
         return;
       }
       append(items);
       update();
     } catch (error) {
-      if (active.current.has(owner)) update({ pending: false, error: error instanceof RemoteAttachmentError
+      if (active.current.get(owner) === token) update({ pending: false, error: error instanceof RemoteAttachmentError
         ? t(error.key, { name: error.fileName }) : t('remote.attachmentImageFailed', { name: files[0].name }) });
     } finally {
-      active.current.delete(owner);
+      if (active.current.get(owner) === token) active.current.delete(owner);
     }
   }
-  return { selection: selections.get(owner), add, dismiss: () => update(), busy: () => active.current.has(owner) };
+  function cancel(id: string) {
+    active.current.delete(id);
+    update(undefined, id);
+  }
+  return { selection: selections.get(owner), add, cancel, dismiss: () => update(), busy: () => active.current.has(owner) };
 }
 
 function fileSize(size: number) {

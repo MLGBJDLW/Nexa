@@ -280,6 +280,17 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     for (const item of attachmentsRef.current) item.dispose();
     for (const draft of storedDrafts.current.values()) for (const item of draft.attachments) item.dispose();
   }, []);
+  function discardDeletedDraft(id: string) {
+    if (!id) return;
+    picker.cancel(id);
+    if (draftOwner.current === id) {
+      selectConversation('');
+      pendingSend.current = null;
+      localStorage.removeItem(`nexa.remote.chat.${client.paired.manifest.serverId}`);
+    }
+    for (const item of storedDrafts.current.get(id)?.attachments ?? []) item.dispose();
+    storedDrafts.current.delete(id);
+  }
   function updateDraftFiles(items: DraftAttachment[]) {
     const previous = draftOwner.current === conversationId ? attachmentsRef.current : storedDrafts.current.get(conversationId)?.attachments;
     for (const item of previous ?? []) if (!items.includes(item)) item.dispose();
@@ -292,6 +303,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     }
   }
   const [sending, setSending] = useState(false);
+  const [allocatingVoiceChat, setAllocatingVoiceChat] = useState(false);
   const sendLock = useRef(false);
   const voiceLaunch = useRef<{ conversationId: string; handle: Promise<{runId: string; conversationId: string} | undefined> } | null>(null);
   const [archived, setArchived] = useState<Conversation[]>([]);
@@ -391,9 +403,9 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   const {executionMode, powerMode, collaborationMode} = composerSettings;
   const agentMode = {executionMode, powerMode, collaborationMode};
   const hasDraft = Boolean(draft.trim() || attachments.length || preparing);
-  const canAttach = client.composerOptionsAvailable !== false && !running && !sending && !preparing;
+  const canAttach = client.composerOptionsAvailable !== false && !running && !sending && !preparing && !allocatingVoiceChat;
   function chooseFiles(files: File[]) {
-    if (!canAttach || !files.length) return;
+    if (!canAttach || sendLock.current || !files.length) return;
     if (optionsOpen) {
       setOptionsOpen(false);
       optionsTrigger.current?.focus({ preventScroll: true });
@@ -567,6 +579,9 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         if (event.payload?.ids?.includes(selectedConversation.current) && event.payload?.action !== 'restore') {
           selectConversation(''); pendingSend.current = null;
           localStorage.removeItem(`nexa.remote.chat.${client.paired.manifest.serverId}`);
+        }
+        if (event.payload?.action === 'remove') {
+          for (const id of event.payload.ids ?? []) discardDeletedDraft(id);
         }
         void list().catch(errorText);
       }
@@ -926,6 +941,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         const count = await client.rpc<number>('chat.deleteArchived', { conversationId: id });
         deleted++;
         if (count > 0 && selectedConversation.current === id) { selectConversation(''); pendingSend.current = null; }
+        if (count > 0) discardDeletedDraft(id);
       }
       setDeleteArchivedIds(null);
     } catch (error) { setDeleteArchivedIds(deleteArchivedIds.slice(deleted)); errorText(error); }
@@ -943,6 +959,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         selectConversation(""); pendingSend.current = null;
         localStorage.removeItem(`nexa.remote.chat.${client.paired.manifest.serverId}`);
       }
+      if (count !== 0 && manageTarget.action === 'delete') discardDeletedDraft(manageTarget.item.id);
       setManageTarget(null); await list(); if (archivesOpen) await listArchived();
     } catch (error) { errorText(error); }
     finally { setManaging(false); }
@@ -953,7 +970,11 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     if (conversationId) return conversationId;
     if (!connectionId) throw new Error(t('live.selectConnection'));
     if (sendLock.current) throw new Error(t('remote.runRunning'));
+    if (picker.busy()) throw new Error(t('remote.attachmentPreparing'));
+    // A blank draft is about to acquire a durable owner. Do not start an
+    // asynchronous attachment write with the old owner during allocation.
     sendLock.current = true;
+    setAllocatingVoiceChat(true);
     let allocated: Conversation | undefined;
     try {
       allocated = await client.rpc<Conversation>('chat.create', {connectionId, modelSelection, forDuplex: true});
@@ -970,6 +991,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       throw error;
     } finally {
       sendLock.current = false;
+      setAllocatingVoiceChat(false);
     }
   }
   async function steer(message: string, runId: string, fromDraft: boolean) {
