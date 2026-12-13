@@ -2,6 +2,7 @@
   "agent-quality": { "route": "/settings?tab=agent_quality", "label": "settings.tabAgentQuality" },
   "tool-approvals": { "route": "/settings?tab=appearance", "label": "settings.packageHost.permissions" },
   "appearance": { "route": "/settings?tab=appearance", "label": "settings.appearance" },
+  "companion": { "route": "/settings?tab=appearance", "label": "companion.title" },
   "sources": { "route": "/sources", "label": "nav.sources" },
   "data-privacy": { "route": "/settings?tab=data_privacy", "label": "settings.tabDataPrivacy" },
   "office-runtime": { "route": "/settings?tab=models_embedding", "label": "settings.documentTools" },

@@ -201,7 +201,7 @@ const COMMON_COMMANDS: Array<Omit<SlashCommandOption, "id" | "kind" | "sourceLab
   {
     name: "pet",
     title: "Desktop Pet (alias)",
-    description: "Alias for /pets; accepts show, hide, settings, reset, or select <id>.",
+    description: "Use /pets with enable, show, hide, lock, unlock, settings, reset or select <id>.",
     action: "companion",
   },
 ];

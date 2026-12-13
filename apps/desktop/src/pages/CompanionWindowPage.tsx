@@ -2,34 +2,38 @@ import { PhysicalPosition } from '@tauri-apps/api/dpi';
 import { listen } from '@tauri-apps/api/event';
 import { currentMonitor, cursorPosition, getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  ArrowUpRight, Check, CircleAlert, Ellipsis, EyeOff, Hand, Lock, LockOpen, MousePointer2,
+  Pause, Play, Settings2, Shuffle, X,
+} from 'lucide-react';
+import {
   useCallback,
   useEffect,
-  useMemo,
   useReducer,
   useRef,
   useState,
 } from 'react';
 
+import { CompanionSprite, type DecodedCompanionRuntime } from '../features/companion/CompanionSprite';
+import { scanCompanionPacks, readCompanionAsset } from '../features/companion/catalog';
 import { DEFAULT_COMPANION_SETTINGS } from '../features/companion/defaults';
 import {
   decodeImageSource,
   classifyDragDirection,
   reduceCompanionBehavior,
-  resolveAnimationFrame,
   resolveDragDirection,
   resolveLookDirection,
   resolveWalkStep,
-  selectCompanionAnimation,
   taskBehavior,
-  type CompanionBehaviorState,
 } from '../features/companion/runtime';
 import { useTranslation } from '../i18n';
 import * as api from '../lib/api';
 import type { CompanionSettings } from '../types/conversation';
+import './CompanionWindow.css';
 
 const STATE_HYSTERESIS_MS = 180;
 const DRAG_THRESHOLD_PX = 6;
 const CLICK_SEQUENCE_MS = 850;
+const LONG_PRESS_MS = 540;
 const IDLE_GESTURE_DELAY_MS = 8_000;
 const AUTO_WALK_DELAY_MS = 6_000;
 const AUTO_WALK_DURATION_MS = 4_000;
@@ -45,159 +49,27 @@ function afterNextPaint(): Promise<void> {
   });
 }
 
-interface DecodedCompanionRuntime {
-  pack: api.NormalizedCompanionPack;
-  asset: string;
-}
-
-const SINGLE_PASS_BEHAVIORS = new Set<CompanionBehaviorState>([
-  'beingPetted',
-  'clicked',
-  'dropped',
-  'waving',
-  'reactingToSuccess',
-  'reactingToFailure',
-]);
-
-function Sprite({
-  runtime,
-  state,
-  behavior,
-  settings,
-  reducedMotion,
-  active,
-  terminal,
-  lookDirection,
-  onAnimationComplete,
-}: {
-  runtime: DecodedCompanionRuntime | null;
-  state: api.CompanionState;
-  behavior: CompanionBehaviorState;
-  settings: CompanionSettings;
-  reducedMotion: boolean;
-  active: boolean;
-  terminal: boolean;
-  lookDirection: number | null;
-  onAnimationComplete: () => void;
-}) {
-  const selected = useMemo(() => {
-    if (runtime?.pack.dialect === 'codex_desktop_v2' && lookDirection !== null) {
-      const key = `look${lookDirection}`;
-      const animation = runtime.pack.animations[key];
-      if (animation) return { key, animation };
-    }
-    return selectCompanionAnimation(runtime?.pack ?? null, state, behavior);
-  }, [behavior, lookDirection, runtime?.pack, state]);
-  const [frameIndex, setFrameIndex] = useState(0);
-  const completionRef = useRef(onAnimationComplete);
-  completionRef.current = onAnimationComplete;
-  const singlePass = terminal || SINGLE_PASS_BEHAVIORS.has(behavior);
-  const playbackKey = runtime && selected
-    ? `${runtime.pack.contentHash}:${selected.key}:${singlePass ? 'once' : 'loop'}`
-    : 'fallback';
-
-  useEffect(() => {
-    setFrameIndex(0);
-  }, [playbackKey]);
-
-  useEffect(() => {
-    if (!active || !selected || reducedMotion || selected.animation.frames.length <= 1) {
-      return;
-    }
-    const fps = Math.max(1, Math.min(selected.animation.fps, settings.animationFpsCap));
-    const looping = selected.animation.looping && !singlePass;
-    const startedAt = performance.now();
-    let animationFrame = 0;
-    let wakeTimer = 0;
-    let completionSent = false;
-    const frameDurationMs = 1_000 / fps;
-    const tick = (now: number) => {
-      const next = resolveAnimationFrame(
-        now - startedAt,
-        fps,
-        selected.animation.frames.length,
-        looping,
-      );
-      setFrameIndex(current => current === next.index ? current : next.index);
-      if (next.completed) {
-        if (!completionSent) {
-          completionSent = true;
-          completionRef.current();
-        }
-        return;
-      }
-      const elapsed = Math.max(0, now - startedAt);
-      const nextBoundary = (Math.floor(elapsed / frameDurationMs) + 1) * frameDurationMs;
-      const waitMs = Math.max(0, nextBoundary - elapsed);
-      if (waitMs > 20) {
-        wakeTimer = window.setTimeout(() => {
-          animationFrame = window.requestAnimationFrame(tick);
-        }, Math.max(0, waitMs - 8));
-      } else {
-        animationFrame = window.requestAnimationFrame(tick);
-      }
-    };
-    animationFrame = window.requestAnimationFrame(tick);
-    return () => {
-      window.clearTimeout(wakeTimer);
-      window.cancelAnimationFrame(animationFrame);
-    };
-  }, [active, playbackKey, reducedMotion, selected, settings.animationFpsCap, singlePass]);
-
-  if (!runtime || !selected) {
-    return (
-      <div
-        className={`companion-fallback companion-fallback--${state}`}
-        aria-label="Nexa Desktop Pet"
-      >
-        <span className="companion-fallback__ear companion-fallback__ear--left" />
-        <span className="companion-fallback__ear companion-fallback__ear--right" />
-        <span className="companion-fallback__eye companion-fallback__eye--left" />
-        <span className="companion-fallback__eye companion-fallback__eye--right" />
-        <span className="companion-fallback__mouth" />
-      </div>
-    );
-  }
-
-  const frame = selected.animation.frames[
-    Math.min(frameIndex, selected.animation.frames.length - 1)
-  ] ?? 0;
-  const column = frame % runtime.pack.frame.columns;
-  const row = Math.floor(frame / runtime.pack.frame.columns);
-  const x = runtime.pack.frame.columns <= 1
-    ? 0
-    : (column / (runtime.pack.frame.columns - 1)) * 100;
-  const y = runtime.pack.frame.rows <= 1
-    ? 0
-    : (row / (runtime.pack.frame.rows - 1)) * 100;
-  const aspect = runtime.pack.frame.width / runtime.pack.frame.height;
-
-  return (
-    <div
-      className="companion-sprite"
-      aria-label={runtime.pack.displayName}
-      data-animation={selected.key}
-      style={{
-        aspectRatio: `${aspect}`,
-        backgroundImage: `url(${runtime.asset})`,
-        backgroundPosition: `${x}% ${y}%`,
-        backgroundSize: `${runtime.pack.frame.columns * 100}% ${runtime.pack.frame.rows * 100}%`,
-      }}
-    />
-  );
-}
-
 export function CompanionWindowPage() {
   const geometryRevision = useRef(0);
   const { t } = useTranslation();
   const [settings, setSettings] = useState<CompanionSettings>(DEFAULT_COMPANION_SETTINGS);
   const [runtime, setRuntime] = useState<DecodedCompanionRuntime | null>(null);
-  const [runtimeLoaded, setRuntimeLoaded] = useState(false);
+  const [rendererReady, setRendererReady] = useState(false);
   const [projection, setProjection] = useState<api.CompanionProjection | null>(null);
   const [stableProjection, setStableProjection] = useState<api.CompanionProjection | null>(null);
   const [behavior, dispatchBehavior] = useReducer(reduceCompanionBehavior, 'idle');
   const [terminalAnimationConsumed, setTerminalAnimationConsumed] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
+  const [hint, setHint] = useState('');
+  const [motionPaused, setMotionPaused] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failedAction, setFailedAction] = useState(false);
+  const [packs, setPacks] = useState<api.NormalizedCompanionPack[]>([]);
+  const actionsTrigger = useRef<HTMLButtonElement>(null);
+  const actionsMenu = useRef<HTMLDivElement>(null);
+  const pressTimer = useRef<number | undefined>(undefined);
+  const longPressOpenedMenu = useRef(false);
+  const actionPending = useRef(false);
   const [visible, setVisible] = useState(false);
   const [systemReducedMotion, setSystemReducedMotion] = useState(false);
   const [mainWindowVisible, setMainWindowVisible] = useState<boolean | null>(null);
@@ -206,9 +78,18 @@ export function CompanionWindowPage() {
   const refreshTimer = useRef<number | null>(null);
   const projectionRefreshPending = useRef(false);
   const projectionRefreshRequested = useRef(false);
+  const explicitlyHidden = useRef<boolean | null>(null);
+  const projectionDirty = useRef(false);
   const runtimeRequest = useRef(0);
   const runtimeRef = useRef<DecodedCompanionRuntime | null>(null);
-  const rendererReadySent = useRef(false);
+  const catalogRef = useRef<{
+    path: string | null;
+    scan: Promise<api.CompanionPackCatalog>;
+    packs?: api.NormalizedCompanionPack[];
+  } | null>(null);
+  const runtimeRetry = useRef<number | undefined>(undefined);
+  const enabled = useRef(settings.enabled);
+  enabled.current = settings.enabled;
   const pointer = useRef<{
     id: number;
     x: number;
@@ -221,6 +102,7 @@ export function CompanionWindowPage() {
   const nextIdleAction = useRef<'gesture' | 'walk'>('walk');
 
   const refreshProjection = useCallback(async () => {
+    if (!enabled.current) return;
     projectionRefreshRequested.current = true;
     if (projectionRefreshPending.current) return;
     projectionRefreshPending.current = true;
@@ -230,61 +112,100 @@ export function CompanionWindowPage() {
         const next = await api.getGlobalCompanionProjection().catch(() => null);
         // If an event arrived during this read, immediately fetch the latest
         // state once. Never accumulate simultaneous history queries.
-        setProjection(next);
-      } while (projectionRefreshRequested.current);
+        if (enabled.current) setProjection(next);
+      } while (enabled.current && projectionRefreshRequested.current);
     } finally {
       projectionRefreshPending.current = false;
     }
   }, []);
 
   const scheduleProjectionRefresh = useCallback(() => {
-    if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
+    // A continuous stream of events must not postpone a task change forever.
+    if (refreshTimer.current !== null) return;
     refreshTimer.current = window.setTimeout(() => {
       refreshTimer.current = null;
       void refreshProjection();
     }, 250);
   }, [refreshProjection]);
 
-  const loadRuntime = useCallback(async () => {
+  const loadRuntime = useCallback(async function load(
+    changed?: CompanionSettings | null,
+    attempt = 0,
+  ): Promise<void> {
+    window.clearTimeout(runtimeRetry.current);
     const request = ++runtimeRequest.current;
+    // A deletion can clear selectedPetId before the settings read below
+    // resolves. Invalidate synchronously so that event cannot reuse the
+    // removed pack, even when it supersedes this request.
+    if (!changed) {
+      catalogRef.current = null;
+      setPacks([]);
+    }
     try {
-      const [config, catalog] = await Promise.all([
-        api.getAppConfig(),
-        api.scanCompanionPacks(),
-      ]);
+      const nextSettings = changed ?? await api.getCompanionSettings();
       if (runtimeRequest.current !== request) return;
-      const nextSettings = config.companion ?? DEFAULT_COMPANION_SETTINGS;
-      const nextPack = catalog.packs.find(candidate => candidate.id === nextSettings.selectedPetId)
-        ?? catalog.packs[0]
-        ?? null;
+      // Native startup stays hidden until an explicit show unless Always
+      // and auto-show are both set. Later visibility events take precedence.
+      explicitlyHidden.current ??= !(nextSettings.enabled && nextSettings.displayMode === 'always'
+        && nextSettings.autoShowOnStart);
       setSettings(nextSettings);
+      if (!nextSettings.enabled) {
+        runtimeRef.current = null;
+        catalogRef.current = null;
+        setRuntime(null);
+        setPacks([]);
+        setRendererReady(false);
+        return;
+      }
+      // Settings events include a full snapshot. Avoid rescanning the packs
+      // on lock, scale or position changes. A null event forces a refresh.
+      const path = nextSettings.codexImportPath ?? null;
+      let catalog = catalogRef.current;
+      if (!catalog || catalog.path !== path || (catalog.packs && nextSettings.selectedPetId &&
+          !catalog.packs.some(item => item.id === nextSettings.selectedPetId))) {
+        catalog = { path, scan: scanCompanionPacks() };
+        catalogRef.current = catalog;
+      }
+      let available = catalog.packs;
+      if (!available) {
+        // Concurrent settings changes for the same directory share one scan.
+        available = (await catalog.scan).packs;
+        if (runtimeRequest.current !== request) return;
+        catalog.packs = available;
+        setPacks(available);
+      }
+      const nextPack = available.find(candidate => candidate.id === nextSettings.selectedPetId)
+        ?? available[0];
       if (!nextPack) {
         // Keep an already committed runtime visible. On first launch there is
         // no decoded frame to show, so leave the native window hidden.
-        if (runtimeRef.current) setRuntimeLoaded(true);
-        return;
+        throw new Error('No companion packs available');
       }
       const currentRuntime = runtimeRef.current;
       if (
         currentRuntime?.pack.id === nextPack.id
         && currentRuntime.pack.contentHash === nextPack.contentHash
       ) {
-        setRuntimeLoaded(true);
         return;
       }
-      const nextAsset = await api.readCompanionAsset(nextPack.id, nextPack.contentHash);
+      const nextAsset = await readCompanionAsset(nextPack.id, nextPack.contentHash);
       await decodeImageSource(nextAsset.dataUrl);
       if (runtimeRequest.current !== request) return;
       const decodedRuntime = { pack: nextPack, asset: nextAsset.dataUrl };
       runtimeRef.current = decodedRuntime;
       setRuntime(decodedRuntime);
-      setRuntimeLoaded(true);
     } catch (error) {
+      if (runtimeRequest.current !== request) return;
+      if (!catalogRef.current?.packs) catalogRef.current = null;
       console.error('[companion] failed to load decoded runtime', error);
       // A failed refresh must not replace a committed pet. A failed first
       // decode must not announce readiness and expose the fallback surface.
-      if (runtimeRequest.current === request && runtimeRef.current) {
-        setRuntimeLoaded(true);
+      if (!runtimeRef.current && attempt < 2) {
+        runtimeRetry.current = window.setTimeout(() => {
+          if (request === runtimeRequest.current) void load(null, attempt + 1);
+        }, 800 * 3 ** attempt);
+      } else {
+        setFailedAction(true);
       }
     }
   }, []);
@@ -292,12 +213,26 @@ export function CompanionWindowPage() {
   useEffect(() => {
     document.documentElement.dataset.companionWindow = 'true';
     void loadRuntime();
-    void refreshProjection();
     return () => {
       runtimeRequest.current += 1;
+      window.clearTimeout(runtimeRetry.current);
+      window.clearTimeout(pressTimer.current);
+      pointer.current = null;
       delete document.documentElement.dataset.companionWindow;
     };
-  }, [loadRuntime, refreshProjection]);
+  }, [loadRuntime]);
+
+  useEffect(() => {
+    if (!settings.enabled) {
+      projectionDirty.current = false;
+      projectionRefreshRequested.current = false;
+      setProjection(null);
+      return;
+    }
+    projectionDirty.current = false;
+    void refreshProjection();
+  }, [settings.enabled, settings.displayMode, settings.privacyMode, settings.bubbleTaskTitles, settings.activeRunPolicy,
+    settings.pinnedRunId, settings.pinnedProjectId, refreshProjection]);
 
   useEffect(() => {
     const query = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -314,20 +249,30 @@ export function CompanionWindowPage() {
   }, []);
 
   useEffect(() => {
-    if (!runtimeLoaded || rendererReadySent.current) return;
-    let outerFrame = 0;
-    let innerFrame = 0;
-    outerFrame = window.requestAnimationFrame(() => {
-      innerFrame = window.requestAnimationFrame(() => {
-        rendererReadySent.current = true;
-        void api.companionRendererReady();
-      });
-    });
-    return () => {
-      window.cancelAnimationFrame(outerFrame);
-      window.cancelAnimationFrame(innerFrame);
+    if (!settings.enabled || !runtime || rendererReady) return;
+    // The asset has decoded and React has committed the sprite. A hidden
+    // WebView can suspend animation frames until the native window is shown.
+    let cancelled = false;
+    let retry: number | undefined;
+    const announce = async (attempt: number) => {
+      try {
+        await api.companionRendererReady();
+        if (!cancelled) setRendererReady(true);
+      } catch {
+        if (cancelled) return;
+        if (attempt >= 3) {
+          setFailedAction(true);
+          return;
+        }
+        retry = window.setTimeout(() => { void announce(attempt + 1); }, 300 * 3 ** attempt);
+      }
     };
-  }, [runtimeLoaded]);
+    void announce(0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(retry);
+    };
+  }, [settings.enabled, runtime, rendererReady]);
 
   useEffect(() => {
     if (!projection || !stableProjection || projection.terminal) {
@@ -353,33 +298,50 @@ export function CompanionWindowPage() {
     setTerminalAnimationConsumed(false);
   }, [stableProjection?.runId, stableProjection?.state, stableProjection?.terminal]);
 
+  const displayMode = useRef(settings.displayMode);
+  displayMode.current = settings.displayMode;
+
   useEffect(() => {
     const unlisten = Promise.all([
-      listen('companion://projection-changed', scheduleProjectionRefresh),
-      listen('companion://settings-changed', () => { void loadRuntime(); }),
-      listen<boolean>('companion://visibility', event => setVisible(event.payload)),
+      listen('companion://projection-changed', () => {
+        if (!enabled.current) return;
+        if (explicitlyHidden.current && displayMode.current !== 'during_tasks') projectionDirty.current = true;
+        else scheduleProjectionRefresh();
+      }),
+      listen<CompanionSettings | null>('companion://settings-changed', event => { void loadRuntime(event.payload); }),
+      listen('companion://catalog-changed', () => { void loadRuntime(); }),
+      listen<boolean>('companion://visibility', event => {
+        explicitlyHidden.current = !event.payload;
+        setVisible(event.payload);
+        if (event.payload && projectionDirty.current) {
+          projectionDirty.current = false;
+          void refreshProjection();
+        }
+        if (!event.payload) setContextMenuOpen(false);
+      }),
       listen<boolean>('companion://main-visibility', event => setMainWindowVisible(event.payload)),
     ]);
     return () => {
       if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
       void unlisten.then(callbacks => callbacks.forEach(callback => callback()));
     };
-  }, [loadRuntime, scheduleProjectionRefresh]);
+  }, [loadRuntime, refreshProjection, scheduleProjectionRefresh]);
 
   useEffect(() => {
-    if (!settings.enabled) return;
+    if (!settings.enabled || !rendererReady) return;
     if (mainWindowVisible === false && !settings.continueWhenMainHidden) {
       void api.hideCompanion();
       return;
     }
-    if (settings.displayMode === 'always') {
-      if (mainWindowVisible === true && !settings.continueWhenMainHidden) {
-        void api.showCompanion();
-      }
-      return;
+    if (settings.displayMode === 'always' && mainWindowVisible === true && !settings.continueWhenMainHidden) {
+      void api.showCompanion();
     }
-    if (settings.displayMode !== 'during_tasks') return;
-    if (projection && !projection.terminal) {
+  }, [settings.enabled, rendererReady, mainWindowVisible, settings.continueWhenMainHidden, settings.displayMode]);
+
+  useEffect(() => {
+    if (!settings.enabled || !rendererReady || settings.displayMode !== 'during_tasks') return;
+    if (mainWindowVisible === false && !settings.continueWhenMainHidden) return;
+    if (projection && !projection.terminal && projection.state !== 'idle' && projection.state !== 'sleeping') {
       void api.showCompanion();
       return;
     }
@@ -388,8 +350,10 @@ export function CompanionWindowPage() {
     return () => window.clearTimeout(timer);
   }, [
     projection?.runId,
-    projection?.state,
+    projection?.state === 'idle' || projection?.state === 'sleeping',
+    projection?.state === 'failed',
     projection?.terminal,
+    rendererReady,
     mainWindowVisible,
     settings.continueWhenMainHidden,
     settings.displayMode,
@@ -399,28 +363,50 @@ export function CompanionWindowPage() {
   ]);
 
   useEffect(() => {
-    let persistTimer: number | null = null;
+    // A completed run may be the last event. Ask the host for the next task
+    // after its terminal hold without polling or expiring a pinned selection.
+    if (!projection?.terminal) return;
+    const hold = projection.state === 'failed' ? settings.failureHoldMs : settings.successHoldMs;
+    const timer = window.setTimeout(() => { void refreshProjection(); }, hold + 50);
+    return () => window.clearTimeout(timer);
+  }, [projection?.runId, projection?.state, projection?.terminal, refreshProjection,
+    settings.failureHoldMs, settings.successHoldMs]);
+
+  useEffect(() => {
     const companionWindow = getCurrentWindow();
     const moved = companionWindow.onMoved(() => {
       geometryRevision.current++;
-      if (persistTimer !== null) window.clearTimeout(persistTimer);
-      persistTimer = window.setTimeout(() => { void api.persistCompanionPosition(); }, 250);
     });
     const resized = companionWindow.onResized(() => { geometryRevision.current++; });
     return () => {
-      if (persistTimer !== null) window.clearTimeout(persistTimer);
       void moved.then(unlisten => unlisten());
       void resized.then(unlisten => unlisten());
     };
   }, []);
 
   const stableState = terminalAnimationConsumed ? 'idle' : stableProjection?.state ?? 'idle';
-  const effectiveBehavior = behavior === 'idle' ? taskBehavior(stableState) : behavior;
+  const effectiveBehavior = behavior === 'idle' || (behavior === 'hovering' && stableState !== 'idle')
+    ? taskBehavior(stableState) : behavior;
   const reducedMotion = settings.reducedMotion || systemReducedMotion;
-  const motionActive = visible && pageVisible;
+  const motionActive = settings.enabled && visible && pageVisible && !contextMenuOpen && !motionPaused;
 
   useEffect(() => {
-    const canTrack = runtime?.pack.dialect === 'codex_desktop_v2'
+    if (!failedAction) return;
+    const timer = window.setTimeout(() => setFailedAction(false), 2600);
+    return () => window.clearTimeout(timer);
+  }, [failedAction]);
+
+  useEffect(() => {
+    if (pageVisible && !explicitlyHidden.current && settings.interactionMode !== 'click_through') return;
+    window.clearTimeout(pressTimer.current);
+    if (pointer.current?.dragging) dispatchBehavior({ type: 'dragEnded' });
+    pointer.current = null;
+    setContextMenuOpen(false);
+  }, [pageVisible, settings.interactionMode, visible]);
+
+  const hasDirectionalLook = !!runtime?.pack.animations.look0;
+  useEffect(() => {
+    const canTrack = hasDirectionalLook
       && motionActive
       && !reducedMotion
       && stableState === 'idle'
@@ -463,7 +449,7 @@ export function CompanionWindowPage() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [behavior, motionActive, reducedMotion, runtime?.pack.dialect, stableState]);
+  }, [behavior, motionActive, reducedMotion, hasDirectionalLook, stableState]);
 
   useEffect(() => {
     if (reducedMotion || !motionActive || stableState !== 'idle' || behavior !== 'idle') return;
@@ -551,6 +537,9 @@ export function CompanionWindowPage() {
           positionWritePending = true;
           void companionWindow
             .setPosition(new PhysicalPosition(Math.round(x), position.y))
+            .catch(() => {
+              if (!cancelled) dispatchBehavior({ type: 'animationCompleted' });
+            })
             .finally(() => { positionWritePending = false; });
         }
         if (next.turned) {
@@ -559,7 +548,6 @@ export function CompanionWindowPage() {
         }
         if (now - startedAt >= AUTO_WALK_DURATION_MS) {
           dispatchBehavior({ type: 'animationCompleted' });
-          void api.persistCompanionPosition();
           return;
         }
         animationFrame = window.requestAnimationFrame(tick);
@@ -591,7 +579,13 @@ export function CompanionWindowPage() {
   }, [behavior]);
 
   const beginPointer = (event: React.PointerEvent<HTMLElement>) => {
-    if (event.button !== 0 || settings.interactionMode === 'click_through') return;
+    longPressOpenedMenu.current = false;
+    if (event.button !== 0 || pointer.current || settings.interactionMode === 'click_through'
+      || (event.target as Element).closest('button, [role="menu"]')) return;
+    if (contextMenuOpen) {
+      setContextMenuOpen(false);
+      return;
+    }
     pointer.current = {
       id: event.pointerId,
       x: event.clientX,
@@ -600,7 +594,14 @@ export function CompanionWindowPage() {
       direction: behavior === 'walkingLeft' || behavior === 'draggingLeft' ? 'left' : 'right',
       lastCursor: null,
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* A synthetic event may not have a native pointer. */ }
+    const pressed = pointer.current;
+    pressTimer.current = window.setTimeout(() => {
+      if (pointer.current !== pressed || pressed.dragging) return;
+      pointer.current = null;
+      longPressOpenedMenu.current = true;
+      setContextMenuOpen(true);
+    }, LONG_PRESS_MS);
   };
 
   const movePointer = (event: React.PointerEvent<HTMLElement>) => {
@@ -609,10 +610,13 @@ export function CompanionWindowPage() {
       !pressed
       || pressed.id !== event.pointerId
       || pressed.dragging
-      || settings.lockPosition
-      || settings.interactionMode !== 'smart'
     ) return;
     if (Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) < DRAG_THRESHOLD_PX) return;
+    window.clearTimeout(pressTimer.current);
+    if (settings.lockPosition || settings.interactionMode !== 'smart') {
+      pointer.current = null;
+      return;
+    }
     pressed.dragging = true;
     pressed.direction = resolveDragDirection(
       event.clientX - pressed.x,
@@ -629,7 +633,7 @@ export function CompanionWindowPage() {
     const stepManualDrag = async (
       cursorOrigin: { x: number; y: number },
       windowOrigin: { x: number; y: number },
-      writeState: { pending: boolean },
+      writeState: { pending: boolean; x?: number; y?: number },
     ) => {
       if (pointer.current !== pressed || !pressed.dragging) return;
       try {
@@ -650,13 +654,14 @@ export function CompanionWindowPage() {
         } else {
           pressed.lastCursor = cursor;
         }
-        if (!writeState.pending) {
+        const x = Math.round(windowOrigin.x + cursor.x - cursorOrigin.x);
+        const y = Math.round(windowOrigin.y + cursor.y - cursorOrigin.y);
+        if (!writeState.pending && (writeState.x !== x || writeState.y !== y)) {
           writeState.pending = true;
           void companionWindow
-            .setPosition(new PhysicalPosition(
-              Math.round(windowOrigin.x + (cursor.x - cursorOrigin.x)),
-              Math.round(windowOrigin.y + (cursor.y - cursorOrigin.y)),
-            ))
+            .setPosition(new PhysicalPosition(x, y))
+            .then(() => { writeState.x = x; writeState.y = y; })
+            .catch(() => { if (pointer.current === pressed) setFailedAction(true); })
             .finally(() => { writeState.pending = false; });
         }
       } catch {
@@ -699,6 +704,7 @@ export function CompanionWindowPage() {
   const endPointer = (event: React.PointerEvent<HTMLElement>) => {
     const pressed = pointer.current;
     if (!pressed || pressed.id !== event.pointerId) return;
+    window.clearTimeout(pressTimer.current);
     pointer.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
@@ -708,28 +714,79 @@ export function CompanionWindowPage() {
       void api.persistCompanionPosition();
       return;
     }
+    if (event.type !== 'pointerup') return;
     const now = performance.now();
     clickTimes.current = [...clickTimes.current.filter(time => now - time <= CLICK_SEQUENCE_MS), now];
     dispatchBehavior({ type: 'clicked', clickCount: clickTimes.current.length });
   };
 
-  const setInteractionMode = (mode: CompanionSettings['interactionMode']) => {
+  const closeMenu = () => {
     setContextMenuOpen(false);
-    setSettings(current => ({
-      ...current,
-      interactionMode: mode,
-      lockPosition: mode === 'locked',
-    }));
-    void api.setCompanionInteraction(mode);
+    requestAnimationFrame(() => actionsTrigger.current?.focus({ preventScroll: true }));
   };
 
-  const label = settings.privacyMode
-    ? projection?.terminal
-      ? t('companion.taskFinished')
-      : projection
-        ? t('companion.working')
-        : t('companion.ready')
-    : projection?.label ?? t('companion.ready');
+  useEffect(() => {
+    if (!contextMenuOpen) return;
+    setHint('');
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeMenu();
+      }
+    };
+    const onBlur = () => setContextMenuOpen(false);
+    window.addEventListener('keydown', escape);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', escape);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [contextMenuOpen]);
+
+  const act = async (operation: () => Promise<unknown> | void) => {
+    if (actionPending.current) return;
+    actionPending.current = true;
+    setBusy(true);
+    setFailedAction(false);
+    try {
+      await operation();
+      setContextMenuOpen(false);
+    } catch {
+      // Native errors may include user paths or task details.
+      setFailedAction(true);
+    } finally {
+      actionPending.current = false;
+      setBusy(false);
+    }
+  };
+  const setInteractionMode = async (mode: CompanionSettings['interactionMode']) => {
+    await api.setCompanionInteraction(mode);
+    setSettings(current => ({ ...current, interactionMode: mode, lockPosition: mode === 'locked' }));
+  };
+  const waiting = projection?.state === 'waitingForApproval' || projection?.state === 'waitingForUser';
+  const task = projection && projection.state !== 'idle' && projection.state !== 'sleeping' ? projection : null;
+  const openTask = () => { if (task) return api.executeCompanionCommand(`task ${task.runId}`); };
+  const generic = waiting ? t('companion.needsAttention')
+    : task?.terminal ? t('companion.taskFinished') : t('companion.working');
+  const label = settings.privacyMode || !settings.bubbleTaskTitles || task?.terminal || !task?.label.trim()
+    ? generic : task.label.trim();
+  const locked = settings.interactionMode === 'locked' || settings.lockPosition;
+  const currentIndex = packs.findIndex(pack => pack.id === runtime?.pack.id);
+  const next = packs.length > 1 ? packs[(currentIndex + 1) % packs.length] : null;
+  const actions = [
+    ...(next ? [{
+      icon: Shuffle, name: t('companion.nextPet'), run: () => api.updateCompanionSettings({ selectedPetId: next.id }),
+    }] : []),
+    { icon: motionPaused ? Play : Pause, name: t(motionPaused ? 'companion.resumeAnimation' : 'companion.pauseAnimation'),
+      run: () => setMotionPaused(value => !value) },
+    { icon: locked ? LockOpen : Lock, name: t(locked ? 'companion.unlockPosition' : 'companion.lockPosition'),
+      run: () => setInteractionMode(locked ? 'smart' : 'locked') },
+    { icon: Settings2, name: t('companion.configure'), run: () => api.executeCompanionCommand('settings') },
+    { icon: MousePointer2, name: t('companion.interactionClickThrough'), run: () => setInteractionMode('click_through') },
+    { icon: EyeOff, name: t('companion.hidePet'), run: api.hideCompanion },
+  ];
+  const statusIcon = waiting ? <Hand/> : task?.state === 'succeeded' ? <Check/>
+    : task?.terminal ? <CircleAlert/> : <i className="companion-pulse"/>;
 
   return (
     <main
@@ -738,6 +795,9 @@ export function CompanionWindowPage() {
       data-behavior={effectiveBehavior}
       data-facing={behavior === 'walkingLeft' || behavior === 'draggingLeft' ? 'left' : 'right'}
       data-visible={visible}
+      data-motion={motionActive && !reducedMotion}
+      data-transitions={visible && pageVisible && !reducedMotion && !motionPaused}
+      data-menu-open={contextMenuOpen}
       data-auto-walk={settings.autoWalk}
       data-look-direction={lookDirection ?? 'none'}
       data-interaction-mode={settings.interactionMode}
@@ -749,16 +809,51 @@ export function CompanionWindowPage() {
       onPointerMove={movePointer}
       onPointerUp={endPointer}
       onPointerCancel={endPointer}
-      onDoubleClick={() => { void api.executeCompanionCommand('settings'); }}
+      onLostPointerCapture={endPointer}
+      onClickCapture={event => {
+        // A touch release can synthesize a click on the menu item that just
+        // appeared under the finger. A new pointerdown starts a real choice.
+        if (!longPressOpenedMenu.current || event.detail === 0) return;
+        longPressOpenedMenu.current = false;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      onDoubleClick={event => {
+        if (!contextMenuOpen && !(event.target as Element).closest('button')) {
+          void act(() => api.executeCompanionCommand('settings'));
+        }
+      }}
       onContextMenu={(event) => {
         event.preventDefault();
+        if (pointer.current?.dragging) return;
+        window.clearTimeout(pressTimer.current);
+        if (pointer.current) longPressOpenedMenu.current = true;
+        pointer.current = null;
         setContextMenuOpen(true);
       }}
     >
-      {settings.showBubbles && projection && (
-        <div className="companion-bubble" role="status">{label}</div>
-      )}
-      <Sprite
+      <div className="companion-toolbar" hidden={contextMenuOpen}>
+        {failedAction ? <span className="companion-bubble" role="alert">{t('companion.actionFailed')}</span>
+          : settings.showBubbles && task && (
+            <button type="button" className="companion-bubble"
+              data-tone={waiting ? 'attention' : task.state === 'succeeded' ? 'success' : task.terminal ? 'ended' : 'active'}
+              title={t('companion.openTask')} aria-label={t('companion.openTask')}
+              disabled={busy} onClick={() => void act(openTask)}>
+              <span aria-hidden className="companion-indicator">{statusIcon}</span>
+              <span role="status" aria-atomic="true">{label}</span>
+            </button>
+          )}
+        <button type="button" className="companion-actions-trigger" ref={actionsTrigger}
+          title={t('companion.actions')} aria-label={t('companion.actions')} aria-haspopup="menu"
+          aria-expanded={contextMenuOpen} onClick={event => {
+            setContextMenuOpen(true);
+            if (event.detail === 0) requestAnimationFrame(() =>
+              actionsMenu.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus());
+          }}>
+          <Ellipsis aria-hidden />
+        </button>
+      </div>
+      <CompanionSprite
         runtime={runtime}
         state={stableState}
         behavior={effectiveBehavior}
@@ -776,16 +871,36 @@ export function CompanionWindowPage() {
       />
       <div className="companion-shadow" aria-hidden="true" />
       {contextMenuOpen && (
-        <div className="companion-context-menu" role="menu" onPointerDown={event => event.stopPropagation()}>
-          <button type="button" role="menuitem" onClick={() => { setContextMenuOpen(false); void api.executeCompanionCommand('settings'); }}>
-            {t('companion.configure')}
-          </button>
-          {settings.interactionMode === 'locked' ? (
-            <button type="button" role="menuitem" onClick={() => setInteractionMode('smart')}>{t('companion.unlockPosition')}</button>
-          ) : (
-            <button type="button" role="menuitem" onClick={() => setInteractionMode('locked')}>{t('companion.lockPosition')}</button>
-          )}
-          <button type="button" role="menuitem" onClick={() => setInteractionMode('click_through')}>{t('companion.interactionClickThrough')}</button>
+        <div className="companion-context-menu" role="menu" ref={actionsMenu}
+          aria-label={t('companion.actions')} aria-busy={busy} onKeyDown={event => {
+            const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled'));
+            const index = items.indexOf(event.target as HTMLButtonElement);
+            if (!items.length || index < 0) return;
+            const cols = getComputedStyle(event.currentTarget).getPropertyValue('--cols').trim();
+            const step = Number(cols) || 1;
+            const jump: Record<string, number> = { ArrowUp: -step, ArrowDown: step, ArrowLeft: -1, ArrowRight: 1 };
+            const target = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
+              event.key in jump ? (index + jump[event.key] + items.length) % items.length : -1;
+            if (target < 0) return;
+            event.preventDefault();
+            items[target].focus();
+          }}>
+          <div className="companion-menu-header">
+            <strong>{failedAction ? t('companion.actionFailed') : hint || runtime?.pack.displayName || t('companion.title')}</strong>
+            <button type="button" onClick={closeMenu} aria-label={t('common.close')}><X/></button>
+          </div>
+          {task && <button type="button" role="menuitem" className="companion-open-task"
+            disabled={busy} onClick={() => void act(openTask)} aria-label={t('companion.openTask')}>
+            <ArrowUpRight/><span>{t('companion.openTask')}</span>
+          </button>}
+          {actions.map(({ icon: Icon, name, run }) => (
+            <button type="button" role="menuitem" key={name} disabled={busy}
+              title={name} aria-label={name} onClick={() => void act(run)}
+              onPointerEnter={() => setHint(name)} onPointerLeave={() => setHint('')}
+              onFocus={() => setHint(name)} onBlur={() => setHint('')}>
+              <Icon/><span>{name}</span>
+            </button>
+          ))}
         </div>
       )}
     </main>

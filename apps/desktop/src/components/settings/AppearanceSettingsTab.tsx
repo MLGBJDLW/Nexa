@@ -161,8 +161,8 @@ export function AppearanceSettingsTab({
         {/* Separator */}
         <div className="border-t border-border" />
 
-        <CollapsiblePanel title={t('companion.title')} testId="companion-preferences">
-          <CompanionSettingsCard appConfig={appConfig} loading={appConfigLoading} onChange={onAppConfigChange} onSave={(next) => onAppConfigSave(next)} />
+        <CollapsiblePanel title={t('companion.title')} surface="companion" description={t('companion.description')} testId="companion-preferences">
+          <CompanionSettingsCard settings={appConfig?.companion} projects={dreamProjects} loading={!appConfig || appConfigLoading} />
         </CollapsiblePanel>
 
         <SettingsRow label={t('settings.appearance.language')} description={t('settings.appearance.language.description')} htmlFor="settings-language">

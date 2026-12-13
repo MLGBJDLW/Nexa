@@ -14,6 +14,7 @@
 | [Native mobile application](MOBILE_APP.md) | Run tasks on Android, pair a computer, manage phone-control permissions, or build the independent mobile release |
 | [Voice and Live](LIVE.md) | Use dictation, live audio/video input, records, and summaries |
 | [Computer Use and local images](COMPUTER_USE.md) | Native input, physical coordinates, control feedback, recovery, and direct image inspection |
+| [Desktop Pets](DESKTOP_PETS.md) | Pick a pet, follow project tasks, import a pack or recover a hidden pet |
 | [Local HTML preview](local-html-preview.md) | Open interactive local HTML with an explicit asset list |
 | [Generative chat UI](GENERATIVE_CHAT_UI.md) | Create structured views, live HTML previews, and isolated local interactions in chat |
 | [Scheduled tasks](SCHEDULED_TASKS.md) | Configure recurrence, approvals, unattended tools, or isolated repository work |

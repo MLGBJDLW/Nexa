@@ -1,8 +1,8 @@
 use std::sync::Mutex;
 
 use nexa_core::app_settings::{
-    AppConfig, CompanionAnchor, CompanionDisplayMode, CompanionInteractionMode,
-    CompanionLogicalPosition, CompanionSettings,
+    CompanionAnchor, CompanionDisplayMode, CompanionInteractionMode, CompanionLogicalPosition,
+    CompanionSettings,
 };
 use serde::Serialize;
 use tauri::{
@@ -27,6 +27,8 @@ pub struct CompanionWindowState {
 #[derive(Debug, Default)]
 struct CompanionWindowRuntime {
     renderer_ready: bool,
+    settings: CompanionSettings,
+    pending_show: bool,
     last_error: Option<String>,
 }
 
@@ -112,12 +114,27 @@ fn target_monitor(window: &WebviewWindow, settings: &CompanionSettings) -> Optio
         .or_else(|| monitors.into_iter().next())
 }
 
+fn available_area(
+    monitor: &tauri::Monitor,
+    settings: &CompanionSettings,
+) -> PhysicalRect<i32, u32> {
+    if settings.avoid_taskbar {
+        *monitor.work_area()
+    } else {
+        PhysicalRect {
+            position: *monitor.position(),
+            size: *monitor.size(),
+        }
+    }
+}
+
 fn clamped_position(
     monitor: &tauri::Monitor,
     window_size: PhysicalSize<u32>,
     settings: &CompanionSettings,
 ) -> PhysicalPosition<i32> {
-    let (min_x, _, max_x, max_y) = work_area_bounds(monitor.work_area(), window_size);
+    let area = available_area(monitor, settings);
+    let (min_x, _, max_x, max_y) = work_area_bounds(&area, window_size);
     let scale_factor = monitor.scale_factor();
     let (x, y) = match settings.position {
         Some(position) => (
@@ -135,11 +152,7 @@ fn clamped_position(
             CompanionAnchor::BottomRight | CompanionAnchor::Free => (max_x, max_y),
         },
     };
-    clamp_position_to_work_area(
-        monitor.work_area(),
-        window_size,
-        PhysicalPosition::new(x, y),
-    )
+    clamp_position_to_work_area(&area, window_size, PhysicalPosition::new(x, y))
 }
 
 fn place_inside_work_area(
@@ -151,8 +164,12 @@ fn place_inside_work_area(
     let window_size = window
         .outer_size()
         .unwrap_or_else(|_| PhysicalSize::new(COMPANION_WIDTH as u32, COMPANION_HEIGHT as u32));
+    let target = clamped_position(&monitor, window_size, settings);
+    if window.outer_position().ok() == Some(target) {
+        return Ok(());
+    }
     window
-        .set_position(clamped_position(&monitor, window_size, settings))
+        .set_position(target)
         .map_err(|error| format!("Failed to position Companion window: {error}"))
 }
 
@@ -164,18 +181,27 @@ fn keep_current_position_inside_work_area(
     window: &WebviewWindow,
     settings: &CompanionSettings,
 ) -> Result<(), String> {
-    if should_reapply_configured_anchor(settings.anchor, settings.position.is_some()) {
+    if (!settings.auto_walk || settings.lock_position || settings.reduced_motion)
+        && should_reapply_configured_anchor(settings.anchor, settings.position.is_some())
+    {
         return place_inside_work_area(window, settings);
     }
-    let monitor = target_monitor(window, settings)
-        .ok_or_else(|| "No monitor is available for the Companion window".to_string())?;
-    let window_size = window
-        .outer_size()
-        .unwrap_or_else(|_| PhysicalSize::new(COMPANION_WIDTH as u32, COMPANION_HEIGHT as u32));
+    let monitor = if settings.allow_monitor_move {
+        window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| target_monitor(window, settings))
+    } else {
+        target_monitor(window, settings)
+    }
+    .ok_or_else(|| "No monitor is available for the Companion window".to_string())?;
+    let window_size = window.outer_size().map_err(|error| error.to_string())?;
     let current = window
         .outer_position()
         .map_err(|error| format!("Failed to read Companion window position: {error}"))?;
-    let clamped = clamp_position_to_work_area(monitor.work_area(), window_size, current);
+    let clamped =
+        clamp_position_to_work_area(&available_area(&monitor, settings), window_size, current);
     if clamped == current {
         return Ok(());
     }
@@ -187,6 +213,7 @@ fn keep_current_position_inside_work_area(
 fn apply_window_attributes(
     window: &WebviewWindow,
     settings: &CompanionSettings,
+    previous: Option<&CompanionSettings>,
 ) -> Result<(), String> {
     if let Err(error) = window.set_always_on_top(settings.always_on_top) {
         log::warn!("[companion-window] topmost state is unsupported: {error}");
@@ -199,49 +226,88 @@ fn apply_window_attributes(
     ) {
         log::warn!("[companion-window] click-through is unsupported: {error}");
     }
-    window
-        .set_size(LogicalSize::new(
-            COMPANION_WIDTH * f64::from(settings.scale),
-            COMPANION_HEIGHT * f64::from(settings.scale),
-        ))
-        .map_err(|error| format!("Failed to scale Companion window: {error}"))?;
-    place_inside_work_area(window, settings)
+    if previous.is_none_or(|prev| prev.scale != settings.scale) {
+        window
+            .set_size(LogicalSize::new(
+                COMPANION_WIDTH * f64::from(settings.scale),
+                COMPANION_HEIGHT * f64::from(settings.scale),
+            ))
+            .map_err(|error| format!("Failed to scale Companion window: {error}"))?;
+    }
+    if previous.is_none_or(|prev| {
+        prev.position != settings.position
+            || prev.anchor != settings.anchor
+            || prev.monitor_id != settings.monitor_id
+            || prev.scale != settings.scale
+            || prev.avoid_taskbar != settings.avoid_taskbar
+    }) {
+        place_inside_work_area(window, settings)?;
+    }
+    Ok(())
+}
+
+fn should_show_after_change(previous: &CompanionSettings, settings: &CompanionSettings) -> bool {
+    settings.enabled
+        && settings.display_mode == CompanionDisplayMode::Always
+        && (!previous.enabled || previous.display_mode != settings.display_mode)
 }
 
 pub fn apply_companion_settings(app: &AppHandle, settings: &CompanionSettings, show: bool) {
+    let (previous, show_now) = {
+        let Some(state) = app.try_state::<CompanionWindowState>() else {
+            return;
+        };
+        let Ok(mut runtime) = state.inner.lock() else {
+            return;
+        };
+        if runtime.settings == *settings {
+            return;
+        }
+        let previous = std::mem::replace(&mut runtime.settings, settings.clone());
+        let request = show && should_show_after_change(&previous, settings);
+        if !settings.enabled || previous.display_mode != settings.display_mode {
+            runtime.pending_show = false;
+        }
+        if !settings.enabled {
+            runtime.renderer_ready = false;
+        }
+        if request && !runtime.renderer_ready {
+            runtime.pending_show = true;
+        }
+        (previous, request && runtime.renderer_ready)
+    };
+    let _ = app.emit("companion://settings-changed", settings);
     let Some(window) = app.get_webview_window(COMPANION_WINDOW_LABEL) else {
         record_error(app, "Companion window is unavailable on this platform");
         return;
     };
-    if let Err(error) = apply_window_attributes(&window, settings) {
+    if let Err(error) = apply_window_attributes(&window, settings, Some(&previous)) {
         record_error(app, error);
     }
-    if !settings.enabled {
-        let _ = window.hide();
-        let _ = app.emit("companion://visibility", false);
-        return;
-    }
-    let ready = app
-        .try_state::<CompanionWindowState>()
-        .and_then(|state| {
-            state
-                .inner
-                .lock()
-                .ok()
-                .map(|runtime| runtime.renderer_ready)
-        })
-        .unwrap_or(false);
-    if show && ready && settings.display_mode != CompanionDisplayMode::Manual {
-        if let Err(error) = window.show() {
-            record_error(app, format!("Failed to show Companion window: {error}"));
-        } else {
-            let _ = app.emit("companion://visibility", true);
+    if !settings.enabled
+        || (previous.display_mode != settings.display_mode
+            && settings.display_mode == CompanionDisplayMode::Manual)
+    {
+        if let Err(error) = hide_companion(app) {
+            record_error(app, error);
+        }
+    } else if show_now {
+        if let Err(error) = show_companion(app) {
+            record_error(app, error);
         }
     }
 }
 
 pub fn create_companion_window(app: &AppHandle, settings: &CompanionSettings) {
-    app.manage(CompanionWindowState::default());
+    app.manage(CompanionWindowState {
+        inner: Mutex::new(CompanionWindowRuntime {
+            settings: settings.clone(),
+            pending_show: settings.enabled
+                && settings.auto_show_on_start
+                && settings.display_mode == CompanionDisplayMode::Always,
+            ..Default::default()
+        }),
+    });
     let builder = WebviewWindowBuilder::new(
         app,
         COMPANION_WINDOW_LABEL,
@@ -265,7 +331,7 @@ pub fn create_companion_window(app: &AppHandle, settings: &CompanionSettings) {
 
     match builder.build() {
         Ok(window) => {
-            if let Err(error) = apply_window_attributes(&window, settings) {
+            if let Err(error) = apply_window_attributes(&window, settings, None) {
                 record_error(app, error);
             }
             let app_handle = app.clone();
@@ -273,18 +339,18 @@ pub fn create_companion_window(app: &AppHandle, settings: &CompanionSettings) {
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(3));
                 loop {
                     interval.tick().await;
-                    let Ok(config) = load_config(&app_handle) else {
+                    let Ok(settings) = load_settings(&app_handle) else {
                         continue;
                     };
                     let Some(window) = app_handle.get_webview_window(COMPANION_WINDOW_LABEL) else {
                         break;
                     };
-                    if config.companion.enabled && window.is_visible().unwrap_or(false) {
+                    if settings.enabled && window.is_visible().unwrap_or(false) {
                         // Declarative anchors follow work-area changes. Free or
                         // persisted placement uses the live native position so
                         // automatic roaming is not reset every three seconds.
                         if let Err(error) =
-                            keep_current_position_inside_work_area(&window, &config.companion)
+                            keep_current_position_inside_work_area(&window, &settings)
                         {
                             record_error(&app_handle, error);
                         }
@@ -299,37 +365,78 @@ pub fn create_companion_window(app: &AppHandle, settings: &CompanionSettings) {
     }
 }
 
-fn load_config(app: &AppHandle) -> Result<AppConfig, String> {
-    app.try_state::<AppState>()
-        .ok_or_else(|| "Application state is unavailable".to_string())?
-        .db
-        .load_app_config()
-        .map_err(|error| error.to_string())
+fn load_settings(app: &AppHandle) -> Result<CompanionSettings, String> {
+    let state = app
+        .try_state::<CompanionWindowState>()
+        .ok_or("Companion runtime is unavailable")?;
+    let runtime = state
+        .inner
+        .lock()
+        .map_err(|_| "Companion runtime lock is poisoned")?;
+    Ok(runtime.settings.clone())
 }
 
-fn save_config(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
-    app.try_state::<AppState>()
-        .ok_or_else(|| "Application state is unavailable".to_string())?
+#[tauri::command]
+pub fn get_companion_settings_cmd(app: AppHandle) -> Result<CompanionSettings, String> {
+    load_settings(&app)
+}
+
+pub(crate) fn update_settings(
+    app: &AppHandle,
+    update: impl FnOnce(&mut CompanionSettings),
+) -> Result<CompanionSettings, String> {
+    let settings = app
+        .try_state::<AppState>()
+        .ok_or("Application state is unavailable")?
         .db
-        .save_app_config(config)
-        .map_err(|error| error.to_string())
+        .update_companion_settings(|settings| {
+            update(settings);
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+    apply_companion_settings(app, &settings, true);
+    Ok(settings)
 }
 
 pub fn show_companion(app: &AppHandle) -> Result<(), String> {
-    let config = load_config(app)?;
-    if !config.companion.enabled {
-        return Err("Desktop Companion is disabled in Appearance settings".to_string());
-    }
     let window = app
         .get_webview_window(COMPANION_WINDOW_LABEL)
-        .ok_or_else(|| "Companion window is unavailable".to_string())?;
-    apply_window_attributes(&window, &config.companion)?;
+        .ok_or("Companion window is unavailable")?;
+    {
+        let state = app
+            .try_state::<CompanionWindowState>()
+            .ok_or("Companion runtime is unavailable")?;
+        let mut runtime = state
+            .inner
+            .lock()
+            .map_err(|_| "Companion runtime lock is poisoned")?;
+        if !runtime.settings.enabled {
+            return Err("Desktop Companion is disabled in Appearance settings".to_string());
+        }
+        if !runtime.renderer_ready {
+            runtime.pending_show = true;
+            return Ok(());
+        }
+    }
+    if window.is_visible().unwrap_or(false) {
+        return Ok(());
+    }
     window.show().map_err(|error| error.to_string())?;
+    if let Some(state) = app.try_state::<CompanionWindowState>() {
+        if let Ok(mut runtime) = state.inner.lock() {
+            runtime.pending_show = false;
+        }
+    }
     let _ = app.emit("companion://visibility", true);
     Ok(())
 }
 
 pub fn hide_companion(app: &AppHandle) -> Result<(), String> {
+    if let Some(state) = app.try_state::<CompanionWindowState>() {
+        if let Ok(mut runtime) = state.inner.lock() {
+            runtime.pending_show = false;
+        }
+    }
     app.get_webview_window(COMPANION_WINDOW_LABEL)
         .ok_or_else(|| "Companion window is unavailable".to_string())?
         .hide()
@@ -339,54 +446,46 @@ pub fn hide_companion(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn unlock_companion(app: &AppHandle) -> Result<(), String> {
-    let mut config = load_config(app)?;
-    config.companion.interaction_mode = CompanionInteractionMode::Smart;
-    config.companion.lock_position = false;
-    save_config(app, &config)?;
-    let window = app
-        .get_webview_window(COMPANION_WINDOW_LABEL)
-        .ok_or_else(|| "Companion window is unavailable".to_string())?;
-    window
-        .set_ignore_cursor_events(false)
-        .map_err(|error| error.to_string())
+    set_companion_interaction_cmd(app.clone(), CompanionInteractionMode::Smart)
 }
 
 pub fn lock_companion(app: &AppHandle) -> Result<(), String> {
-    let mut config = load_config(app)?;
-    config.companion.interaction_mode = CompanionInteractionMode::Locked;
-    config.companion.lock_position = true;
-    save_config(app, &config)?;
-    let window = app
-        .get_webview_window(COMPANION_WINDOW_LABEL)
-        .ok_or_else(|| "Companion window is unavailable".to_string())?;
-    window
-        .set_ignore_cursor_events(false)
-        .map_err(|error| error.to_string())
+    set_companion_interaction_cmd(app.clone(), CompanionInteractionMode::Locked)
 }
 
 pub fn reset_companion_position(app: &AppHandle) -> Result<(), String> {
-    let mut config = load_config(app)?;
-    config.companion.position = None;
-    config.companion.monitor_id = None;
-    save_config(app, &config)?;
+    let settings = update_settings(app, |settings| {
+        settings.position = None;
+        settings.monitor_id = None;
+        if settings.anchor == CompanionAnchor::Free {
+            settings.anchor = CompanionAnchor::BottomRight;
+        }
+    })?;
     let window = app
         .get_webview_window(COMPANION_WINDOW_LABEL)
-        .ok_or_else(|| "Companion window is unavailable".to_string())?;
-    place_inside_work_area(&window, &config.companion)
+        .ok_or("Companion window is unavailable")?;
+    place_inside_work_area(&window, &settings)
 }
 
 #[tauri::command]
 pub fn companion_renderer_ready_cmd(app: AppHandle) -> Result<(), String> {
-    let state = app
-        .try_state::<CompanionWindowState>()
-        .ok_or_else(|| "Companion runtime is unavailable".to_string())?;
-    state
-        .inner
-        .lock()
-        .map_err(|_| "Companion runtime lock is poisoned".to_string())?
-        .renderer_ready = true;
-    let config = load_config(&app)?;
-    apply_companion_settings(&app, &config.companion, config.companion.auto_show_on_start);
+    let show = {
+        let state = app
+            .try_state::<CompanionWindowState>()
+            .ok_or("Companion runtime is unavailable")?;
+        let mut runtime = state
+            .inner
+            .lock()
+            .map_err(|_| "Companion runtime lock is poisoned")?;
+        if !runtime.settings.enabled {
+            return Ok(());
+        }
+        runtime.renderer_ready = true;
+        runtime.pending_show
+    };
+    if show {
+        show_companion(&app)?;
+    }
     Ok(())
 }
 
@@ -417,11 +516,21 @@ pub fn set_companion_interaction_cmd(
     app: AppHandle,
     mode: CompanionInteractionMode,
 ) -> Result<(), String> {
-    let mut config = load_config(&app)?;
-    config.companion.interaction_mode = mode;
-    save_config(&app, &config)?;
-    apply_companion_settings(&app, &config.companion, false);
+    update_settings(&app, |settings| {
+        settings.interaction_mode = mode;
+        settings.lock_position = mode == CompanionInteractionMode::Locked;
+    })?;
     Ok(())
+}
+
+fn snap_to_edge(value: i32, min: i32, max: i32, distance: i32) -> i32 {
+    if value <= min.saturating_add(distance) {
+        min
+    } else if value >= max.saturating_sub(distance) {
+        max
+    } else {
+        value
+    }
 }
 
 #[tauri::command]
@@ -429,22 +538,49 @@ pub fn persist_companion_position_cmd(app: AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window(COMPANION_WINDOW_LABEL)
         .ok_or_else(|| "Companion window is unavailable".to_string())?;
-    let monitor = window
-        .current_monitor()
-        .map_err(|error| error.to_string())?
-        .or_else(|| window.primary_monitor().ok().flatten())
-        .ok_or_else(|| "No monitor is available".to_string())?;
+    let settings = load_settings(&app)?;
+    if settings.lock_position || settings.interaction_mode == CompanionInteractionMode::Locked {
+        return Ok(());
+    }
+    let monitor = if settings.allow_monitor_move {
+        window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| target_monitor(&window, &settings))
+    } else {
+        target_monitor(&window, &settings)
+    }
+    .ok_or("No monitor is available")?;
     let position = window.outer_position().map_err(|error| error.to_string())?;
     let scale_factor = monitor.scale_factor();
-    let mut config = load_config(&app)?;
-    config.companion.monitor_id = Some(monitor_identity(&monitor));
-    config.companion.anchor = CompanionAnchor::Free;
-    config.companion.position = Some(CompanionLogicalPosition {
-        x: f64::from(position.x.saturating_sub(monitor.position().x)) / scale_factor,
-        y: f64::from(position.y.saturating_sub(monitor.position().y)) / scale_factor,
-        scale_factor,
-    });
-    save_config(&app, &config)
+    let size = window.outer_size().map_err(|error| error.to_string())?;
+    let area = available_area(&monitor, &settings);
+    let (min_x, min_y, max_x, max_y) = work_area_bounds(&area, size);
+    let distance = if settings.edge_snap {
+        (scale_factor * 12.0).round() as i32
+    } else {
+        0
+    };
+    let clamped = PhysicalPosition::new(
+        snap_to_edge(position.x, min_x, max_x, distance),
+        snap_to_edge(position.y, min_y, max_y, distance),
+    );
+    if position != clamped {
+        window
+            .set_position(clamped)
+            .map_err(|error| error.to_string())?;
+    }
+    update_settings(&app, |settings| {
+        settings.monitor_id = Some(monitor_identity(&monitor));
+        settings.anchor = CompanionAnchor::Free;
+        settings.position = Some(CompanionLogicalPosition {
+            x: f64::from(clamped.x.saturating_sub(monitor.position().x)) / scale_factor,
+            y: f64::from(clamped.y.saturating_sub(monitor.position().y)) / scale_factor,
+            scale_factor,
+        });
+    })?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -465,7 +601,7 @@ pub fn get_companion_window_diagnostics_cmd(app: AppHandle) -> CompanionWindowDi
         })
         .unwrap_or((false, Some("Companion runtime is unavailable".to_string())));
     let window = app.get_webview_window(COMPANION_WINDOW_LABEL);
-    let config = load_config(&app).ok();
+    let config = load_settings(&app).ok();
     CompanionWindowDiagnostics {
         platform: std::env::consts::OS,
         window_available: window.is_some(),
@@ -475,7 +611,7 @@ pub fn get_companion_window_diagnostics_cmd(app: AppHandle) -> CompanionWindowDi
             .and_then(|window| window.is_visible().ok())
             .unwrap_or(false),
         click_through: config.is_some_and(|config| {
-            config.companion.interaction_mode == CompanionInteractionMode::ClickThrough
+            config.interaction_mode == CompanionInteractionMode::ClickThrough
         }),
         last_error: runtime.1,
         limitations: platform_limitations(),
@@ -505,6 +641,28 @@ fn platform_limitations() -> Vec<&'static str> {
 mod tests {
     use super::*;
     use tauri::{PhysicalPosition, PhysicalRect, PhysicalSize};
+
+    #[test]
+    fn appearance_edits_preserve_manual_visibility() {
+        let mut settings = CompanionSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        assert!(should_show_after_change(
+            &CompanionSettings::default(),
+            &settings
+        ));
+        let previous = settings.clone();
+        settings.scale = 1.5;
+        assert!(!should_show_after_change(&previous, &settings));
+        settings.display_mode = CompanionDisplayMode::DuringTasks;
+        assert!(!should_show_after_change(
+            &CompanionSettings::default(),
+            &settings
+        ));
+        assert_eq!(snap_to_edge(-1880, -1890, -150, 12), -1890);
+        assert_eq!(snap_to_edge(-1880, -1890, -150, 0), -1880);
+    }
 
     #[test]
     fn work_area_clamp_keeps_window_inside_negative_origin_monitor() {

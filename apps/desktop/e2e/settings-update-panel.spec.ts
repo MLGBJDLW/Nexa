@@ -9,6 +9,7 @@ test.beforeEach(async ({ page }) => {
     const listeners = new Map<number, { event: string; handlerId: number }>();
     let callbackSeq = 1;
     let listenerSeq = 1;
+    let petSettings: Record<string, unknown> = {};
     (window as unknown as { __emitConnectionChange: () => void }).__emitConnectionChange = () => {
       for (const [id, listener] of listeners) {
         if (listener.event === 'agent-configs-changed') callbackMap.get(listener.handlerId)?.({ id, event: listener.event, payload: {} });
@@ -128,6 +129,7 @@ test.beforeEach(async ({ page }) => {
           ], defaultProfileId: "powershell", warnings: [] };
         case "get_app_config_cmd":
           return {
+            companion: petSettings,
             defaultSearchLimit: 20,
             minSearchSimilarity: 0.2,
             maxTextFileSize: 104857600,
@@ -142,6 +144,14 @@ test.beforeEach(async ({ page }) => {
           };
         case "scan_companion_packs_cmd":
           return { packs: [], errors: [] };
+        case "update_companion_settings_cmd":
+          petSettings = { ...petSettings, ...(_args.patch as object) };
+          for (const [id, listener] of listeners) {
+            if (listener.event === 'companion://settings-changed') {
+              callbackMap.get(listener.handlerId)?.({ id, event: listener.event, payload: petSettings });
+            }
+          }
+          return petSettings;
         case "save_app_config_cmd":
           (window as unknown as { __savedAppConfig?: unknown }).__savedAppConfig = _args.config;
           return null;
@@ -306,19 +316,23 @@ test("close-to-tray is visible in appearance and saves immediately", async ({ pa
 });
 
 test("desktop pet settings are visible and persist locally", async ({ page }) => {
-  await page.goto("/settings");
-  await page.getByRole("tab", { name: "Appearance" }).click();
-
-  await page.getByTestId("companion-preferences-trigger").click();
+  await page.goto("/settings?tab=appearance&surface=companion");
   const card = page.getByTestId("companion-settings-card");
-  await expect(card.getByRole("heading", { name: "Desktop Pets" })).toBeVisible();
-  await card.getByRole("button", { name: "Configure" }).click();
+  await expect(card.getByRole("heading", { name: "Miso" })).toBeVisible();
+  await card.getByRole("button", { name: /Pico/ }).click();
+  await card.getByRole("button", { name: "Sleep" }).click();
+  await expect(card.locator('[data-animation="sleeping"][aria-label="Pico"]')).toBeVisible();
   await expect(card.getByText("Codex home")).toBeVisible();
-  await expect(card.getByText("Show the small status mirror in Chat")).toHaveCount(0);
-  await card.getByRole("checkbox", { name: "Enable desktop pet" }).check();
-  await expect.poll(() => page.evaluate(() => (
-    window as unknown as { __savedAppConfig?: { companion?: { enabled?: boolean } } }
-  ).__savedAppConfig?.companion?.enabled)).toBe(true);
+  const enabled = card.getByRole("switch", { name: "Enable desktop pet" });
+  await enabled.click();
+  await expect(enabled).toBeChecked();
+  await card.getByRole('tab', { name: 'Pet packs' }).press('ArrowRight');
+  await card.getByRole('switch', { name: 'Reduce motion' }).click();
+  await expect(card.getByRole('switch', { name: 'Walk around automatically' })).toBeDisabled();
+  await card.getByRole('tab', { name: 'Tasks' }).click();
+  await expect(card.getByRole('switch', { name: 'Hide task content in desktop bubbles' })).toBeChecked();
+  await expect(card.getByRole('heading', { name: 'Pico' })).toBeVisible();
+  expect(await page.evaluate(() => '__savedAppConfig' in window)).toBe(false);
 });
 
 test("unsupported stored update source falls back to GitHub", async ({ page }) => {
