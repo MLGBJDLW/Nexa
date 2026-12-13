@@ -227,6 +227,12 @@ impl Message {
             .unwrap_or_default()
     }
 
+    /// Provider protocols encode tool screenshots and hook output as user
+    /// input. Their host-assigned lifetime keeps them out of request selection.
+    pub(crate) fn is_user_request(&self) -> bool {
+        self.role == Role::User && self.prompt_lifetime() != PromptLifetime::Step
+    }
+
     /// Get the combined text content from all text parts.
     pub fn text_content(&self) -> String {
         self.parts

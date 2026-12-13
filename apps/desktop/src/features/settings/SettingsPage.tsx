@@ -32,6 +32,7 @@ import type { QualityEvalReport } from '../../types/qualityEval';
 import { useTranslation, type Locale } from '../../i18n';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Button } from '../../components/ui/Button';
+import { TabButton, TabStrip } from '../../components/ui/TabStrip';
 import { AppearanceSettingsTab } from '../../components/settings/AppearanceSettingsTab';
 import type { SkillFilter } from '../../components/settings/ExtensionsSettingsTab';
 import type { ProviderView } from '../../components/settings/ProvidersSettingsTab';
@@ -1583,55 +1584,43 @@ export function SettingsPage() {
         >
           {tabs.map(tab => <option key={tab.id} value={tab.id}>{tab.label}</option>)}
         </select>
-        <div
+        <TabStrip
           role="tablist"
+          indicator="inset-0 rounded-md bg-accent shadow-sm"
           aria-label={t('settings.title')}
           className="hidden flex-wrap gap-1 rounded-lg border border-border bg-surface-1 p-1 md:flex"
           data-theme-surface="chrome"
         >
           {tabs.map((tab) => (
-            <button
+            <TabButton
               key={tab.id}
               id={`settings-tab-${tab.id}`}
-              type="button"
               role="tab"
-              aria-selected={activeTab === tab.id}
+              selected={activeTab === tab.id}
               aria-controls={`settings-panel-${tab.id}`}
-              tabIndex={activeTab === tab.id ? 0 : -1}
               aria-current={activeTab === tab.id ? 'page' : undefined}
               onClick={() => handleTabChange(tab.id)}
-              onKeyDown={(event) => {
-                const index = tabs.findIndex(item => item.id === tab.id);
-                const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index - 1 + tabs.length) % tabs.length : -1;
-                if (next < 0) return;
-                event.preventDefault();
-                document.getElementById(`settings-tab-${tabs[next].id}`)?.focus();
-                handleTabChange(tabs[next].id);
-              }}
               disabled={modelStorageSaving}
-              className={`relative isolate flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors duration-fast cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
                 activeTab === tab.id
                   ? 'text-white'
                   : 'text-text-tertiary hover:text-text-secondary hover:bg-surface-2'
               }`}
             >
-              {activeTab === tab.id && <motion.span aria-hidden="true" layoutId={reduceMotion ? undefined : 'settings-active-tab'} className="absolute inset-0 -z-10 rounded-md bg-accent shadow-sm" transition={reduceMotion ? INSTANT_TRANSITION : { type: 'spring', stiffness: 480, damping: 38 }} />}
               {tab.icon}
               {tab.label}
               {isTabDirty(tab.id) && (
                 <span className="w-1.5 h-1.5 rounded-full bg-warning" />
               )}
-            </button>
+            </TabButton>
           ))}
-        </div>
+        </TabStrip>
 
       </div>
 
       {/* ── Tab: Appearance ─────────────────────────────────────── */}
-      <motion.div key={activeTab} id={`settings-panel-${activeTab}`} role="tabpanel" aria-labelledby={`settings-tab-${activeTab}`} tabIndex={0}
-        initial={reduceMotion ? false : { opacity: 0, y: 7 }} animate={{ opacity: 1, y: 0 }}
-        transition={reduceMotion ? INSTANT_TRANSITION : SOFT_FADE_TRANSITION}
-        className="min-w-0 space-y-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40" data-testid="settings-tab-panel" data-reduce-motion={reduceMotion ? 'true' : 'false'}>
+      <div key={activeTab} id={`settings-panel-${activeTab}`} role="tabpanel" aria-labelledby={`settings-tab-${activeTab}`} tabIndex={0}
+        className="nexa-tab-panel min-w-0 space-y-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40" data-testid="settings-tab-panel" data-reduce-motion={reduceMotion ? 'true' : 'false'}>
       <SettingsSurfaceContext.Provider value={surfaceTarget}>
       <Suspense fallback={<div role="status" className="p-4 text-sm text-text-tertiary">{t('common.loading')}</div>}>
       {activeTab === 'appearance' && (
@@ -1961,7 +1950,7 @@ export function SettingsPage() {
 
       </Suspense>
       </SettingsSurfaceContext.Provider>
-      </motion.div>
+      </div>
 
       <ConfirmDialog
         open={pendingTab !== null}

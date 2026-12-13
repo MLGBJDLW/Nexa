@@ -34,6 +34,13 @@ pub fn is_retired(provider: &str) -> bool {
 }
 
 fn supported(preset: &ExternalAgentPreset) -> bool {
+    // The old standalone Antigravity helper used this same registry id. A
+    // cached selection of that helper must not shadow the new native CLI.
+    if preset.provider == "acp_antigravity_acp"
+        && preset.args.first().map(String::as_str) != Some("acp")
+    {
+        return false;
+    }
     !is_retired(&preset.provider)
         && !preset
             .registry_id
@@ -134,6 +141,7 @@ impl Cache {
         let mut resolved = self
             .selected
             .get(provider)
+            .filter(|preset| supported(preset))
             .or(bundled)
             .or_else(|| {
                 self.available
@@ -623,7 +631,7 @@ mod tests {
     }
     #[test]
     fn retired_agents_cannot_return_through_directory_or_selected_cache() {
-        for id in ["antigravity-acp", "kimi"] {
+        for id in retired_registry_ids().iter().map(String::as_str) {
             assert!(normalize(&directory(id, "agent@1.0.0")).unwrap().is_empty());
             let retired = ExternalAgentPreset {
                 provider: format!("acp_{}", id.replace('-', "_")),
@@ -643,6 +651,27 @@ mod tests {
                 .registry_id
                 .as_deref()
                 == Some(id)));
+        }
+    }
+
+    #[test]
+    fn antigravity_uses_the_native_cli_even_with_a_stale_helper_selection() {
+        let provider = "acp_antigravity_acp";
+        let mut old = Cache::default().resolve(provider).unwrap();
+        old.args = vec!["--uid=".into()];
+        old.command = "agy_acp_server.par".into();
+        assert!(!supported(&old));
+        let cache = Cache {
+            selected: BTreeMap::from([(provider.into(), old)]),
+            ..Default::default()
+        };
+        let current = cache.resolve(provider).unwrap();
+        assert!(current.managed_distribution);
+        assert_eq!(current.args, ["acp", "--process-per-session"]);
+        validate_distribution(&current).unwrap();
+        for binary in current.distribution.unwrap().binary.values() {
+            assert_eq!(binary.args, current.args);
+            assert!(binary.sha256.is_some());
         }
     }
 
@@ -690,7 +719,11 @@ mod tests {
             .remove(0);
         assert!(newer.launch_env(&ExternalAgentLaunch::default()).is_empty());
         let bundled = Cache::default().resolve("acp_glm_acp_agent").unwrap();
-        assert_eq!(bundled.args, ["--yes", "glm-acp-agent@1.19.0"]);
+        let package = format!(
+            "glm-acp-agent@{}",
+            bundled.registry_version.as_ref().unwrap()
+        );
+        assert_eq!(bundled.args, ["--yes", package.as_str()]);
         let mut refreshed = bundled.clone();
         refreshed.description = "Old directory model list".into();
         let cache = Cache {

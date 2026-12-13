@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { NexaSelect } from '../components/ui/overlay';
+import { TabButton, TabStrip } from '../components/ui/TabStrip';
 import { useNavigate, useSearchParams } from 'react-router';
 import {
   Activity,
@@ -539,28 +540,27 @@ export function WorkflowsPage() {
             {tr('refresh')}
           </Button>
         </div>
-        <div className="mt-4 flex flex-wrap gap-1 rounded-md border border-border/70 bg-surface-0 p-1">
+        <TabStrip className="mt-4 flex flex-wrap gap-1 rounded-md border border-border/70 bg-surface-0 p-1" indicator="inset-0 rounded-md bg-accent-subtle">
           {TAB_ITEMS.map(({ id, label, icon: Icon }) => (
-            <button
+            <TabButton
               key={id}
-              type="button"
               onClick={() => setTab(id)}
-              aria-pressed={tab === id}
-              className={`inline-flex h-9 items-center gap-2 rounded-md px-3 text-sm transition-colors ${
-                tab === id ? 'bg-accent-subtle text-accent' : 'text-text-secondary hover:bg-surface-2 hover:text-text-primary'
+              selected={tab === id}
+              className={`inline-flex h-9 items-center gap-2 rounded-md px-3 text-sm ${
+                tab === id ? 'text-accent' : 'text-text-secondary hover:bg-surface-2 hover:text-text-primary'
               }`}
             >
               <Icon className="h-4 w-4" />
               {tr(label)}
-            </button>
+            </TabButton>
           ))}
-        </div>
+        </TabStrip>
       </header>
 
       {loading ? (
         <div className="flex flex-1 items-center justify-center text-sm text-text-tertiary">{tr('loading')}</div>
       ) : (
-        <main className="flex-1 space-y-6 p-6">
+        <main key={tab} className="nexa-tab-panel flex-1 space-y-6 p-6">
           {tab === 'templates' && (
             <div className="grid gap-4 xl:grid-cols-[1fr_360px]">
               <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -665,24 +665,24 @@ export function WorkflowsPage() {
                     <textarea className={textareaClass()} value={form.prompt} readOnly={Boolean(form.recipe)} onChange={(event) => setForm({ ...form, prompt: event.target.value })} />
                   </Field>
                   <Field label={tr('trigger')}>
-                    <div className="grid grid-cols-3 gap-1 rounded-md border border-border/70 bg-surface-0 p-1">
+                    <TabStrip className="grid grid-cols-2 gap-1 rounded-md border border-border/70 bg-surface-0 p-1 sm:grid-cols-4" indicator="inset-0 rounded-md bg-accent-subtle">
                       {[
                         ['schedule', tr('schedule')],
                         ['folder', tr('folder')],
                         ['manual', tr('manual')],
                         ['material_batch', tr('batch')],
                       ].map(([id, label]) => (
-                        <button
+                        <TabButton
                           key={id}
-                          type="button"
+                          selected={form.trigger.kind === id}
                           aria-label={label}
                           onClick={() => updateTriggerKind(id as WorkflowAutomationTrigger['kind'])}
-                          className={`h-8 rounded-md text-xs transition-colors ${form.trigger.kind === id ? 'bg-accent-subtle text-accent' : 'text-text-secondary hover:bg-surface-2'}`}
+                          className={`min-h-8 rounded-md text-xs ${form.trigger.kind === id ? 'text-accent' : 'text-text-secondary hover:bg-surface-2'}`}
                         >
                           {label}
-                        </button>
+                        </TabButton>
                       ))}
-                    </div>
+                    </TabStrip>
                   </Field>
                   {form.trigger.kind === 'schedule' && (
                     <div className="space-y-3 rounded-md border border-border/70 bg-surface-0/50 p-3">

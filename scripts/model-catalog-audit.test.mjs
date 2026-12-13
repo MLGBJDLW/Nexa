@@ -471,10 +471,13 @@ for (const id of ['cohere/transcribe-2', 'cohere/transcribe-2-nano']) {
 assert.equal(orStt.transcription.transcriptDelivery, 'finalOnly');
 assert.equal(orStt.transcription.engineStreamingCapable, false);
 assert.equal(orStt.models.find(model => model.recommended).id, 'openai/whisper-large-v3-turbo');
-for (const id of ['nace-ai/drex-v1.5', 'nace-ai/drex-v2.0']) {
+for (const [id, deadline] of [
+  ['nace-ai/drex-v1.5', '2026-12-15'], ['nace-ai/drex-v2.0', '2026-12-15'],
+  ['nace-ai/drex-max', '2026-12-19'], ['nace-ai/drex-max-finance', '2026-12-19'],
+]) {
   const model = openRouterDecision.models.find(model => model.id === id);
   assert.equal(model.status, 'deprecated');
-  assert.equal(model.deprecationDate, '2026-12-15');
+  assert.equal(model.deprecationDate, deadline);
   assert.equal(model.replacementModelId, undefined);
   assert.equal(orText(id), undefined);
 }

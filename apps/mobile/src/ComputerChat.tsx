@@ -3,6 +3,7 @@ import { RemotePreviewProvider } from '../../desktop/src/features/remote/RemoteP
 import type { MobileChatPresentation } from '../../desktop/src/features/remote/MobileChatShell';
 import type { NativeClient } from './nativeClient';
 import { useEffect, useMemo, useState } from 'react';
+import { Monitor } from 'lucide-react';
 import { MobileDialog } from '../../desktop/src/features/remote/MobileChatShell';
 import { remoteLiveTransport } from '../../desktop/src/features/remote/remoteLiveTransport';
 
@@ -21,7 +22,7 @@ export default function ComputerChat({ client, presentation }: { client: NativeC
     return () => window.removeEventListener('nexa:activityStopped', leaveLive);
   }, []);
   const footer = <>{presentation.drawerFooter}
-    {supportsRemoteScreen(client.paired.manifest.capabilities) && <button onClick={() => setPanel('screen')}>{t('remote.screenTitle')}</button>}
+    {supportsRemoteScreen(client.paired.manifest.capabilities) && <button onClick={() => setPanel('screen')}><Monitor size={18}/>{t('remote.screenTitle')}</button>}
   </>;
   return <RemotePreviewProvider client={client}>
     <RemoteChat client={client} liveTransport={transport} onObserve={() => setPanel('live')} mobile={{...presentation, drawerFooter:footer}} initialDraft={draft} onDraftConsumed={() => setDraft('')}/>

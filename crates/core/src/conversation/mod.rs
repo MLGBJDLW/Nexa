@@ -133,6 +133,32 @@ pub const PROVIDER_TURN_ENVELOPE_ARTIFACT_KEY: &str = "providerTurnEnvelope";
 pub const PROVIDER_REPLAY_BOUNDARY_ARTIFACT_KEY: &str = "providerReplayBoundary";
 
 const INTERNAL_RUNTIME_CONTEXT_KIND: &str = "replayableRuntimeContext";
+// Keep the first two terms identical to the partial index in migration 135.
+// The final guard also covers imported runtime context with a user role.
+pub(crate) const ROOT_PREDICATE: &str = "role = 'user' AND COALESCE(display_artifact_kind, '') NOT IN ('steering', 'questionResponse', 'checkpointContinuation') AND COALESCE(display_artifact_kind, '') <> 'replayableRuntimeContext'";
+
+impl ConversationMessage {
+    /// A continuation belongs to the prompt it amends, even with a user role.
+    pub(crate) fn starts_turn(&self) -> bool {
+        self.role == Role::User && !self.is_turn_control()
+    }
+
+    pub(crate) fn is_turn_control(&self) -> bool {
+        matches!(
+            self.artifacts
+                .as_ref()
+                .and_then(|a| a.get("kind"))
+                .and_then(serde_json::Value::as_str),
+            Some(
+                "steering"
+                    | "questionResponse"
+                    | "checkpointContinuation"
+                    | INTERNAL_RUNTIME_CONTEXT_KIND
+            )
+        )
+    }
+}
+
 const CONTEXT_COMPACTION_KIND: &str = "contextCompaction";
 const LEGACY_VISIBLE_HISTORY_SUMMARY_PREFIX: &str = "Verified legacy visible-history summary";
 const LEGACY_LOWER_AUTHORITY_NOTICE: &str =
@@ -4862,6 +4888,13 @@ fn insert_checkpoint_branch(
              project_id,NULLIF(NULLIF(trim(persona_id),'default'),''),agent_config_id,model_selection_json
          FROM conversations WHERE id=?3",
         rusqlite::params![branch,title,source])?;
+    // Explicit links override the project scope. Losing them on a branch
+    // can silently expand the next search to unrelated sources.
+    tx.execute(
+        "INSERT INTO conversation_sources(conversation_id, source_id)
+         SELECT ?1, source_id FROM conversation_sources WHERE conversation_id=?2",
+        rusqlite::params![branch, source],
+    )?;
     Ok(())
 }
 
@@ -8850,7 +8883,24 @@ mod tests {
         })
         .unwrap();
 
+        let folder = tempfile::tempdir().unwrap();
+        let source = db
+            .add_source(CreateSourceInput {
+                root_path: folder.path().to_string_lossy().to_string(),
+                include_globs: vec![],
+                exclude_globs: vec![],
+                watch_enabled: false,
+            })
+            .unwrap();
+        db.link_sources(&conv.id, std::slice::from_ref(&source.id))
+            .unwrap();
         let branch = db.branch_checkpoint(&cp_id).unwrap();
+        db.unlink_source(&conv.id, &source.id).unwrap();
+        assert_eq!(
+            db.get_effective_conversation_source_scope(&branch.conversation.id)
+                .unwrap(),
+            vec![source.id]
+        );
         assert_ne!(branch.conversation.id, conv.id);
         assert_eq!(branch.message_count, 3);
         assert_eq!(branch.conversation.provider, "openai");

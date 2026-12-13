@@ -171,8 +171,8 @@ test('opening an archive preview while a draft file is loading preserves the act
   await page.evaluate(() => (window as any).finishDraftWrite());
   await page.locator('.native-chat-header button').first().click();
   await page.keyboard.press('Escape');
-  await page.locator('.native-plus').click();
-  await expect(page.locator('#remote-composer-options')).toContainText('notes.txt');
+  await expect(page.locator('.native-plus')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('remote-draft-files')).toContainText('notes.txt');
 });
 
 async function savePackFromComputer(dialog: import('@playwright/test').Locator) {

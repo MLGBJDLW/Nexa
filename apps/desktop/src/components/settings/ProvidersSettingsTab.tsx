@@ -30,6 +30,7 @@ import {
   type ProviderPreset,
 } from '../../lib/providerPresets';
 import { ProviderIcon } from '../../lib/providerIcons';
+import { TabButton, TabStrip } from '../ui/TabStrip';
 import { compactModelSearch } from '../../lib/modelSearch';
 import type { AgentConfig, AppConfig, SaveAgentConfigInput } from '../../types/conversation';
 import { Badge } from '../ui/Badge';
@@ -291,14 +292,14 @@ export function ProvidersSettingsTab({
   return (
     <Section icon={<Bot size={20} />} title={t('settings.aiProviders')} delay={0.03}>
       {providerView !== 'form' && <div className="mb-3 min-w-0" data-testid="llm-connection-kinds">
-        <div role="tablist" aria-label={t('settings.llmConnectionKind')} className="inline-flex max-w-full gap-1 rounded-lg bg-surface-2 p-1">
-          {(['api', 'agents'] as const).map(kind => <button key={kind} role="tab" aria-selected={kind === connectionKind}
+        <TabStrip role="tablist" aria-label={t('settings.llmConnectionKind')} className="inline-flex max-w-full gap-1 rounded-lg bg-surface-2 p-1" indicator="inset-0 rounded-md bg-surface-1 shadow-sm">
+          {(['api', 'agents'] as const).map(kind => <TabButton key={kind} role="tab" selected={kind === connectionKind}
             onClick={() => { setConnectionKind(kind); setProviderQuery(''); }}
-            className={`min-w-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${kind === connectionKind ? 'bg-surface-1 text-text-primary shadow-sm' : 'text-text-tertiary hover:text-text-primary'}`}>
+            className="min-w-0 rounded-md px-3 py-1.5 text-xs font-medium text-text-tertiary hover:text-text-primary aria-selected:text-text-primary">
             {t(kind === 'api' ? 'settings.apiConnections' : 'settings.externalAgents')}
-          </button>)}
-        </div>
-        <p className="mt-2 text-xs leading-5 text-text-tertiary">{t(connectionKind === 'api' ? 'settings.apiConnectionsHint' : 'settings.externalAgentsHint')}</p>
+          </TabButton>)}
+        </TabStrip>
+        <p key={connectionKind} className="nexa-tab-panel mt-2 text-xs leading-5 text-text-tertiary">{t(connectionKind === 'api' ? 'settings.apiConnectionsHint' : 'settings.externalAgentsHint')}</p>
         {connectionKind === 'agents' && <div className="mt-2 flex flex-wrap items-center gap-2">
           <Button size="sm" variant="secondary" disabled={agentRegistry.checking} onClick={() => void checkExternalAgentUpdates()}>{agentRegistry.checking ? <Loader2 size={14} className="animate-spin" /> : null}{t('settings.externalAgentCheckUpdates')}</Button>
           {agentRegistry.snapshot?.checkedAt && <span className="text-xs text-text-tertiary">{t('settings.externalAgentRegistryChecked', { time: new Date(agentRegistry.snapshot.checkedAt * 1000).toLocaleString() })}</span>}
@@ -366,7 +367,7 @@ export function ProvidersSettingsTab({
               })}
             </Badge>
           </div>
-          <div className="grid grid-cols-1 gap-2">
+          <div key={connectionKind} className="nexa-tab-panel grid grid-cols-1 gap-2">
             {providerPresetResults.map((preset) => {
               const isConfigured = configuredPresetIds.has(preset.id);
               return (
@@ -413,7 +414,7 @@ export function ProvidersSettingsTab({
           )}
         </div>
       ) : (
-        <div className="min-w-0 space-y-3">
+        <div key={connectionKind} className="nexa-tab-panel min-w-0 space-y-3">
           <div
             className="flex flex-col gap-2 rounded-lg border border-border bg-surface-2/60 p-3 sm:flex-row sm:items-center sm:justify-between"
             data-provider-category="chat-reasoning"

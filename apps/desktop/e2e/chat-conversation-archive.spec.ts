@@ -694,6 +694,54 @@ test('project editor stays above the glass sidebar and covers the viewport', asy
   await expect(editor).toBeHidden();
 });
 
+test('project memory filters locally and edits the original record without losing a new draft', async ({ page }) => {
+  await page.goto('/chat/conv-active');
+  const sidebar = page.getByTestId('chat-history-sidebar');
+  await sidebar.getByRole('button', { name: 'Legacy project', exact: true }).click();
+  await page.evaluate(() => {
+    const state = window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
+      memoryCalls: unknown[];
+    };
+    const original = state.__TAURI_INTERNALS__.invoke;
+    state.memoryCalls = [];
+    const memory = { id: 'original', projectId: 'project-legacy', kind: 'constraint', title: 'Reports',
+      content: 'Export as PDF', pinned: true, conflictStatus: 'suspected', source: 'dream', updatedAt: '2026-01-01' };
+    state.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command === 'list_project_memories_cmd') {
+        state.memoryCalls.push(command);
+        return [memory, { ...memory, id:'other', title:'Unrelated', content:'Other topic', pinned:false, conflictStatus:'clear' }];
+      }
+      if (command === 'update_project_memory_cmd') {
+        state.memoryCalls.push(args);
+        return { ...memory, ...(args?.input as object) };
+      }
+      return original(command, args);
+    };
+  });
+  await sidebar.getByRole('button', {name:'Project memory', exact:true}).click();
+  const dialog = page.getByRole('dialog');
+  const draft = dialog.locator('textarea');
+  await draft.fill('Unfinished note');
+  const search = dialog.getByRole('searchbox');
+  await search.fill('missing');
+  await expect(dialog.getByText('No results found')).toBeVisible();
+  await search.fill('pdf');
+  await expect(dialog.getByText('Unrelated')).toBeHidden();
+  await dialog.getByRole('button', {name:'Edit', exact:true}).click();
+  await expect(draft).toHaveValue('Export as PDF');
+  await draft.fill('更'.repeat(2001));
+  await expect(dialog.getByRole('button', {name:'Save', exact:true})).toBeDisabled();
+  await draft.fill('Export as Markdown');
+  await dialog.getByRole('button', {name:'Save', exact:true}).click();
+  await expect(dialog.getByText('Export as Markdown')).toBeVisible();
+  await expect(draft).toHaveValue('Unfinished note');
+  expect(await page.evaluate(() => (window as unknown as {memoryCalls:unknown[]}).memoryCalls)).toEqual([
+    'list_project_memories_cmd',
+    {id:'original', input:{content:'Export as Markdown'}},
+  ]);
+});
+
 test('creating a project opens its own new conversation and first send uses that project', async ({ page }, testInfo) => {
   await page.goto('/chat/conv-active');
   const sidebar = page.getByTestId('chat-history-sidebar');

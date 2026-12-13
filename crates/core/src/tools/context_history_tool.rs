@@ -156,10 +156,19 @@ impl Tool for ContextHistoryTool {
                 args.before_id.as_deref(),
                 args.limit.unwrap_or(10),
             ),
-            "search" => db.search_context_history(
+            "search" => db.search_context_history_page(
                 &conversation,
                 args.query.as_deref().unwrap_or_default(),
                 args.limit.unwrap_or(8),
+                match (args.before_id.as_deref(), args.item) {
+                    (None, None) => None,
+                    (Some(id), Some(item)) => Some((id, item)),
+                    _ => {
+                        return Err(CoreError::InvalidInput(
+                            "Pass both before_id and item from the previous search page.".into(),
+                        ))
+                    }
+                },
             ),
             "read" => db.read_context_history(
                 &conversation,

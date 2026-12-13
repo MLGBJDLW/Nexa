@@ -14,7 +14,15 @@ export interface SttCatalogItem {
   id: string;
   name: string;
   recommended?: boolean;
+  /** A restricted list, with the provider's default code first. */
+  languageOptions?: string[];
   descriptor: ModelDescriptor;
+}
+
+export function sttLanguageForModel(model: SttCatalogItem | undefined, current?: string | null) {
+  const options = model?.languageOptions;
+  if (!options?.length) return current;
+  return options.find(code => code.toLowerCase() === current?.trim().toLowerCase()) ?? options[0];
 }
 
 export type SttAudioInput = 'completeFile' | 'chunkStream';

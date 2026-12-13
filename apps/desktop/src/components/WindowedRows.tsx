@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { defaultRangeExtractor, useVirtualizer, useWindowVirtualizer } from '@tanstack/react-virtual';
 
 interface Props<T> {
@@ -44,9 +44,13 @@ function MeasuredRows<T>({ rows, rowKey, estimate, gap = 0, pinnedIndex, childre
     window.addEventListener('resize', update);
     return () => { observer.disconnect(); window.removeEventListener('resize', update); };
   }, []);
-  const focusedIndex = focused === null ? -1 : rows.findIndex((row, index) => rowKey(row, index) === focused);
+  // The virtualizer invalidates all measurements when getItemKey changes.
+  // Keep it stable while scrolling or updating the contents of a live row.
+  const getItemKey = useCallback((index: number) => rowKey(rows[index], index), [rows, rowKey]);
+  const focusedIndex = useMemo(() => focused === null ? -1 :
+    rows.findIndex((_, index) => getItemKey(index) === focused), [focused, rows, getItemKey]);
   const options = {
-    count: rows.length, estimateSize: () => estimate, getItemKey: (index: number) => rowKey(rows[index], index),
+    count: rows.length, estimateSize: () => estimate, getItemKey,
     gap, overscan: 5, scrollMargin: scroll?.offset ?? 0,
     rangeExtractor: (range: Parameters<typeof defaultRangeExtractor>[0]) => {
       const indices = defaultRangeExtractor(range);

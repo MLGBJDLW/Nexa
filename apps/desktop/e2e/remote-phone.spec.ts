@@ -647,6 +647,28 @@ test('paired Fleet opens the owner of an idle bound worktree', async ({page}) =>
   await expect(chats).toHaveValue('chat-2');
 });
 
+test('phone screen navigation preserves the unsent message and files', async ({page}) => {
+  const app = await fixture(page);
+  app.enableScreen();
+  await page.setViewportSize({width: 320, height: 720});
+  await page.goto('/phone.html#pair=123456&server=desktop-1');
+  const tabs = page.getByRole('navigation', {name:'Phone navigation'});
+  const draft = page.getByLabel('Message', {exact:true});
+  await draft.fill('Notes');
+  await page.getByLabel('Attach files', {exact:true}).setInputFiles({name:'notes.txt', mimeType:'text/plain', buffer:Buffer.from('Draft')});
+  await expect(page.getByText('notes.txt', {exact:true})).toBeVisible();
+  await tabs.getByRole('button', {name:'Device screen'}).click();
+  await expect(page.getByTestId('device-screen')).toBeVisible();
+  await expect(page.getByTestId('remote-chat')).toBeHidden();
+  expect(await tabs.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await tabs.getByRole('button', {name:'Chat', exact:true}).click();
+  await expectDraft(draft, 'Notes');
+  await expect(page.getByText('notes.txt', {exact:true})).toBeVisible();
+  await page.getByRole('button', {name:'Send',exact:true}).click();
+  await expect.poll(() => app.counts().actions.find(item => item.method === 'chat.start')?.params.attachments)
+    .toMatchObject([{originalName:'notes.txt',base64Data:Buffer.from('Draft').toString('base64')}]);
+});
+
 test('paired screen follows grant changes and drops control across reconnection', async ({page}) => {
   const app = await fixture(page);
   app.enableScreen();
@@ -1806,11 +1828,10 @@ test("an old chat launch cannot clear the new conversation draft", async ({
 
 
 test('phone sidebar opens an older body match without paging through the intervening chat', async ({ page }) => {
-  await page.goto('/?projects');
-  await page.evaluate(async () => {
+  await page.addInitScript(() => {
     localStorage.setItem('fixture.chatProjects.phone', JSON.stringify({ projects: [{ id:'reports', name:'Reports' }], memberships:{ old:'reports' } }));
-    const path='/e2e/fixtures/mobile-continuity.tsx'; (await import(/* @vite-ignore */ path)).renderMobileContinuity();
   });
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&projects');
   const phone = page.locator('.mobile-app');
   await phone.locator('.native-chat-header button').first().click();
   await phone.getByRole('button', { name: 'Search all conversations' }).click();
@@ -1861,8 +1882,7 @@ test('paired web search opens title and intermediate message hits outside the fi
 });
 
 test('native phone reuses blank drafts, streams before completion, and manages conversations', async ({ page }, testInfo) => {
-  await page.goto('/');
-  await page.evaluate(async () => { const path='/e2e/fixtures/mobile-continuity.tsx'; (await import(/* @vite-ignore */ path)).renderMobileContinuity(); });
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat');
   const phone = page.locator('.mobile-app');
   const fresh = phone.getByRole('button', {name:'New conversation',exact:true});
   await fresh.dblclick(); await fresh.click();
@@ -1940,8 +1960,7 @@ test('native client refreshes negotiated chat capabilities after reconnect', asy
 
 
 test('native phone settles intermediate replies behind activity and keeps its final answer visible', async ({page}) => {
-  await page.goto('/');
-  await page.evaluate(async () => { const path='/e2e/fixtures/mobile-continuity.tsx'; (await import(/* @vite-ignore */ path)).renderMobileContinuity(); });
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat');
   const phone=page.locator('.mobile-app');
   await phone.getByLabel('Message',{exact:true}).fill('Review report');
   await phone.getByRole('button',{name:'Send',exact:true}).click();

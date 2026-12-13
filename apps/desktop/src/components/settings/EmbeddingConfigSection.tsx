@@ -20,6 +20,7 @@ import type { AgentConfig } from '../../types/conversation';
 import type { ScanProgress } from '../../types/ingest';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
+import { TabButton, TabStrip } from '../ui/TabStrip';
 import { Input } from '../ui/Input';
 import { Section } from './SettingsSection';
 import { SharedCredentialNotice } from './SharedCredentialNotice';
@@ -138,30 +139,27 @@ export function EmbeddingConfigSection({
           {/* Provider pills */}
           <div>
             <p className="mb-2 text-sm font-medium text-text-primary">{t('settings.embeddingProvider')}</p>
-            <div className="inline-flex rounded-full border border-border bg-surface-1 p-0.5">
+            <TabStrip className="inline-flex rounded-full border border-border bg-surface-1 p-0.5" indicator="inset-0 rounded-full bg-accent shadow-sm">
               {(['local', 'api', 'tfidf'] as const).map((provider) => (
-                <button
+                <TabButton
                   key={provider}
+                  selected={embedConfig.provider === provider}
                   onClick={() => updateConfig({ provider })}
-                  className={`rounded-full px-4 py-1.5 text-xs font-medium transition-all duration-fast cursor-pointer ${
-                    embedConfig.provider === provider
-                      ? 'bg-accent text-white shadow-sm'
-                      : 'text-text-tertiary hover:text-text-secondary'
-                  }`}
+                  className="rounded-full px-4 py-1.5 text-xs font-medium text-text-tertiary hover:text-text-secondary aria-pressed:text-white"
                 >
                   {provider === 'local'
                     ? t('settings.embeddingLocal')
                     : provider === 'api'
                       ? t('settings.embeddingApi')
                       : t('settings.embeddingTfidf')}
-                </button>
+                </TabButton>
               ))}
-            </div>
+            </TabStrip>
           </div>
 
           {/* Local model status */}
           {embedConfig.provider === 'local' && (
-            <div className="rounded-lg border border-border bg-surface-2 p-4 space-y-3">
+            <div className="nexa-tab-panel rounded-lg border border-border bg-surface-2 p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <p className="text-sm font-medium text-text-primary">{t('settings.embeddingLocalModel')}</p>
                 <div className="flex items-center gap-2 text-sm">
@@ -192,7 +190,7 @@ export function EmbeddingConfigSection({
 
           {/* API panel */}
           {embedConfig.provider === 'api' && (
-            <div className="rounded-lg border border-border bg-surface-2 p-4 space-y-3">
+            <div className="nexa-tab-panel rounded-lg border border-border bg-surface-2 p-4 space-y-3">
               <div className="space-y-2">
                 <SettingsRow label={t('settings.provider')}>
                   <NexaSelect
@@ -302,7 +300,7 @@ export function EmbeddingConfigSection({
 
           {/* TF-IDF warning */}
           {embedConfig.provider === 'tfidf' && (
-            <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 p-3">
+            <div className="nexa-tab-panel flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 p-3">
               <AlertTriangle size={16} className="mt-0.5 shrink-0 text-warning" />
               <p className="text-sm text-warning">{t('settings.embeddingTfidfWarning')}</p>
             </div>

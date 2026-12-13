@@ -25,6 +25,7 @@ static SETTINGS: Mutex<()> = Mutex::const_new(());
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Connection {
     preset_id: String,
+    model: Option<String>,
     base_url: String,
     language: Option<String>,
     #[serde(default)]
@@ -35,6 +36,7 @@ impl Connection {
     fn config(&self) -> Result<SpeechToTextConfig, String> {
         meeting_input(
             &self.preset_id,
+            self.model.as_deref(),
             &self.base_url,
             self.language.as_deref(),
             &self.api_key,
@@ -65,8 +67,10 @@ pub(crate) async fn configured(app: &AppHandle) -> Result<bool, String> {
 
 fn public_status(saved: Option<&Connection>) -> Value {
     match saved {
-        Some(c) => json!({"configured": c.config().is_ok(), "presetId":c.preset_id,
-            "baseUrl":c.base_url,"language":c.language}),
+        Some(c) => {
+            json!({"configured": c.config().is_ok(), "presetId":c.preset_id, "model":c.model,
+            "baseUrl":c.base_url,"language":c.language})
+        }
         None => json!({"configured":false,"presetId":null,"baseUrl":null,"language":null}),
     }
 }
@@ -235,6 +239,7 @@ mod tests {
     fn phone_keys_stay_private_and_bound_to_the_exact_service_and_region() {
         let mut saved = Connection {
             preset_id: "deepgram-realtime".into(),
+            model: None,
             base_url: "wss://api.deepgram.com/v1/listen".into(),
             language: Some("multi".into()),
             api_key: "fixture-private".into(),
@@ -245,6 +250,12 @@ mod tests {
         let mut edit: Connection = serde_json::from_value(status).unwrap();
         edit.update(Some(&saved)).unwrap();
         assert_eq!(edit.api_key, saved.api_key);
+        assert_eq!(edit.config().unwrap().model, "nova-3");
+        edit.model = Some("nova-2".into());
+        assert_eq!(edit.config().unwrap().model, "nova-2");
+        edit.model = Some("unknown".into());
+        assert!(edit.config().is_err());
+        edit.model = None;
         edit.api_key.clear();
         edit.base_url = "wss://api.eu.deepgram.com/v1/listen".into();
         assert!(edit.update(Some(&saved)).is_err());

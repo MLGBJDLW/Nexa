@@ -127,7 +127,7 @@ impl ContextWindow {
 }
 
 fn same_user_request(message: &Message, active: &Message) -> bool {
-    message.role == Role::User
+    message.is_user_request()
         && (message.revision() == active.revision() || message.parts == active.parts)
 }
 
@@ -171,11 +171,7 @@ impl ContextReductionPlan {
             .nth(1)
             .or_else(|| assistant_starts.first())
             .copied()
-            .or_else(|| {
-                messages
-                    .iter()
-                    .rposition(|message| message.role == Role::User)
-            })?;
+            .or_else(|| messages.iter().rposition(Message::is_user_request))?;
         let mut protected = messages
             .iter()
             .enumerate()
@@ -188,7 +184,7 @@ impl ContextReductionPlan {
         for (index, _) in messages
             .iter()
             .enumerate()
-            .filter(|(_, message)| message.role == Role::User)
+            .filter(|(_, message)| message.is_user_request())
             .rev()
             .take(2)
         {
@@ -199,7 +195,10 @@ impl ContextReductionPlan {
             suffix[index] = suffix[index + 1].saturating_add(costs[index]);
         }
         let mut pending = HashSet::new();
-        let mut retained_cost = costs[..prefix_end].iter().copied().sum::<u32>();
+        let mut retained_cost = costs[..prefix_end]
+            .iter()
+            .copied()
+            .fold(0, u32::saturating_add);
         let mut removed_cost = 0_u32;
         let mut selected = None;
         for index in prefix_end..last_boundary {
@@ -326,6 +325,16 @@ mod tests {
         assert!(window
             .validate_request(&messages, Some(&active), 100)
             .is_ok());
+        let observation = active
+            .clone()
+            .with_prompt_cache_hint(
+                crate::llm::PromptStability::Replayable,
+                crate::llm::CacheBoundaryHint::StableEvidenceEnd,
+            )
+            .with_prompt_lifetime(crate::llm::PromptLifetime::Step);
+        assert!(window
+            .validate_request(&[observation], Some(&active), 100)
+            .is_err());
     }
 
     #[test]

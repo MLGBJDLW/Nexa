@@ -168,11 +168,21 @@ screens, password input and apps that prohibit capture remain protected.
 
 Phone tasks share desktop model discovery and searchable provider/model choices,
 web search and URL fetching, image and document attachments, follow-up suggestions and saved
-thinking history. Long thinking blocks load on demand. Choose **Ask** or
-**Allow all** beside the composer. When supported by the host, the Plan icon switches between planning and execution without opening attachments; Plan mode still excludes mutating tools even
+thinking history. Long thinking blocks load on demand. Tap **+ → Tool Approval**
+to change how the agent requests permission. A shield shortcut stays on the
+toolbar when you choose **Allow all** or **Deny all**. When supported by the host,
+the Plan icon switches between planning and execution. Plan mode still excludes mutating tools even
 when Allow all is selected. Each conversation retains its own model and reasoning
 intensity while connection credentials can continue to synchronize. Supported
 models reason by default; the picker offers intensity controls.
+
+Use **+** to select photos, take a picture or attach documents. Review the
+previews above the draft, swipe across them to see more, tap a photo to zoom
+or use **×** to remove an item. A message can carry eight files totaling 8 MiB.
+If the selection exceeds that budget, Nexa can resize and compress selected
+PNG, JPEG and WebP images locally (up to 32 MiB and 48 megapixels each).
+The draft marks compressed copies. The original files on the phone stay
+unchanged. GIFs and documents count at their original sizes.
 
 Interactive chart requests prefer inline `nexa-ui` components. Completed answers
 have local follow-up choices when the model omits valid suggestions. These choices

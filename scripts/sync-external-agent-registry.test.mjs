@@ -24,11 +24,16 @@ test('registry refresh keeps reviewed runner constraints only for the same packa
     for (const version of ['1.0.0', '2.0.0']) {
       fs.writeFileSync(input, JSON.stringify({ version: '1.0.0', agents: [{
         id: 'example', name: 'Example', version, repository: 'https://example.org/agent',
-        distribution: { uvx: { package: `example==${version}`, args: ['acp'] } },
-      }, ...['antigravity-acp', 'kimi'].map(id => ({ id, name: 'Retired agent', version: '1.0.0', distribution: { npx: { package: 'agent@1.0.0' } } }))] }));
+        distribution: { uvx: { package: `example==${version}`, runnerArgs: ['--offline'], args: ['acp'] } },
+      }, { id: 'kimi', name: 'Retired agent', version: '1.0.0', distribution: { npx: { package: 'agent@1.0.0' } } },
+      { id: 'antigravity-acp', name: 'Google Antigravity', version, distribution: { binary: {
+        'linux-x86_64': { cmd: './antigravity', args: ['acp','--process-per-session'], archive: 'https://example.org/agy.tar.gz' },
+      } } }] }));
       execFileSync(process.execPath, [script, input], { stdio: 'pipe' });
-      const imported = JSON.parse(fs.readFileSync(output, 'utf8'))[0];
-      assert.ok(!JSON.parse(fs.readFileSync(output, 'utf8')).some(agent => ['antigravity-acp', 'kimi'].includes(agent.registryId)));
+      const entries = JSON.parse(fs.readFileSync(output, 'utf8'));
+      const imported = entries[0];
+      assert.ok(!entries.some(agent => agent.registryId === 'kimi'));
+      assert.deepEqual(entries.find(agent => agent.provider === 'acp_antigravity_acp').args, ['acp','--process-per-session']);
       assert.deepEqual(imported.distribution.uvx.runnerArgs, version === '1.0.0' ? runnerArgs : undefined);
       assert.deepEqual(imported.args, [...(version === '1.0.0' ? runnerArgs : []), `example==${version}`, 'acp']);
     }

@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { AlertTriangle, Eye, FileText, Pencil, Save, SplitSquareHorizontal, Upload, X } from 'lucide-react';
 import { Button } from '../ui/Button';
+import { TabButton, TabStrip } from '../ui/TabStrip';
 import { Input } from '../ui/Input';
 import { useTranslation } from '../../i18n';
 import * as api from '../../lib/api';
@@ -214,23 +215,19 @@ export function SkillEditor({ skill, onSave, onCancel, onDirtyChange }: SkillEdi
       />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex rounded-md border border-border bg-surface-2 p-0.5">
+        <TabStrip className="inline-flex rounded-md border border-border bg-surface-2 p-0.5" indicator="inset-0 rounded bg-accent">
           {tabs.map((tab) => (
-            <button
+            <TabButton
               key={tab.id}
-              type="button"
+              selected={mode === tab.id}
               onClick={() => setMode(tab.id)}
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs transition-colors ${
-                mode === tab.id
-                  ? 'bg-accent text-white'
-                  : 'text-text-secondary hover:text-text-primary'
-              }`}
+              className="inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs text-text-secondary hover:text-text-primary aria-pressed:text-white"
             >
               {tab.icon}
               {tab.label}
-            </button>
+            </TabButton>
           ))}
-        </div>
+        </TabStrip>
         {!skill && (
           <Button variant="ghost" size="sm" icon={<Upload size={14} />} onClick={handleImportClick}>
             {t('settings.skillImportMd')}
@@ -293,7 +290,7 @@ export function SkillEditor({ skill, onSave, onCancel, onDirtyChange }: SkillEdi
           className={`grid gap-3 ${mode === 'split' ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}
         >
           {showEditor && (
-            <div className="relative">
+            <div className="nexa-tab-panel relative">
               {frontmatterRange && (
                 <FrontmatterBand content={content} range={frontmatterRange} />
               )}
@@ -331,7 +328,7 @@ export function SkillEditor({ skill, onSave, onCancel, onDirtyChange }: SkillEdi
               content={previewDoc}
               fallbackName={name}
               fallbackDescription={description}
-              className="max-h-[480px] overflow-auto"
+              className="nexa-tab-panel max-h-[480px] overflow-auto"
             />
           )}
         </div>

@@ -61,8 +61,10 @@ test.describe('Android duplex composer', () => {
       await plus.tap();
       await page.locator('input[type=file][multiple]').first().setInputFiles({name:'note.txt',mimeType:'text/plain',buffer:Buffer.from('note')});
       await expect(slot.getByRole('button',{name:'Send',exact:true})).toBeEnabled();
+      await expect(plus).toHaveAttribute('aria-expanded','false');
+      await expect(page.getByTestId('remote-draft-files')).toContainText('note.txt');
       await page.getByRole('button',{name:'Remove attachment'}).tap();
-      await plus.tap();
+      await expect(page.getByTestId('remote-draft-files')).toHaveCount(0);
       await call.tap();
       await expect.poll(() => page.evaluate(() => (window as any).phoneDuplex.audio())).toBeGreaterThan(1);
       const activity = page.getByRole('dialog',{name:'Voice conversation'});

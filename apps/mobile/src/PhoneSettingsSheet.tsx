@@ -2,7 +2,8 @@ import { NativeError, nativeErrorDetail } from '../../desktop/src/features/remot
 import { ServiceAccountSharing } from '../../desktop/src/features/remote/ServiceAccountSharing';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Check, ChevronRight, Loader2, Plus, RefreshCw, Search, X } from 'lucide-react';
+import { AudioLines, Bot, Check, ChevronRight, HardDrive, Languages, Loader2, Mic, Plug, Plus, RefreshCw, Search, ShieldCheck, X, Globe } from 'lucide-react';
+import '../../desktop/src/features/remote/mobileTabs.css';
 import { useTranslation } from '../../desktop/src/i18n';
 import { findProviderPreset, PROVIDER_PRESETS, removedProviderModel, type ProviderPreset } from '../../desktop/src/lib/providerPresets';
 import { ContextPolicyPopover } from '../../desktop/src/components/chat/ContextPolicyPopover';
@@ -52,6 +53,10 @@ function PhoneStorageSettings() {
 }
 
 const defaultExpandedGroups = { connections: true, storage: true };
+const groupIcons = {
+  connections: Plug, sync: RefreshCw, permissions: ShieldCheck, duplex: AudioLines,
+  speech: Mic, web: Globe, agent: Bot, storage: HardDrive, language: Languages,
+};
 const presets = PROVIDER_PRESETS.filter(preset => !preset.runtime && (preset.requiresApiKey || usesDiscoveredReasoning(preset.provider)) && !['bedrock','vertex','github_copilot_api'].includes(preset.provider));
 const phoneContextPolicy = {
   getModelContextPolicy: (connectionId: string, model: string) => local<ModelContextPolicySnapshot>('modelContextPolicy', { connectionId, model }),
@@ -70,7 +75,10 @@ function presetFor(record?: PhoneConnection): PhonePreset {
 function SettingsSearch({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   const { t } = useTranslation();
   const field = useRef<HTMLInputElement>(null);
-  const [compact, setCompact] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+  // Keep a live filter visible and editable even when matching settings
+  // expand and the keyboard moves the sheet.
+  const compact = scrolled && !value;
   const scrollWhileEditing = useRef(false);
   useEffect(() => {
     const sheet = field.current?.closest('dialog');
@@ -91,10 +99,10 @@ function SettingsSearch({ value, onChange }: { value: string; onChange: (value: 
         anchor = top;
         return;
       }
-      if (top <= 12) setCompact(false);
-      if (top > 64 && top - anchor >= 24) {
+      if (top <= 98) setScrolled(false);
+      if (top > 128 && top - anchor >= 24) {
         field.current?.blur();
-        setCompact(true);
+        setScrolled(true);
       }
       if (top < anchor || top - anchor >= 24) anchor = top;
     };
@@ -111,13 +119,13 @@ function SettingsSearch({ value, onChange }: { value: string; onChange: (value: 
       sheet.removeEventListener('keydown', keyScroll);
     };
   }, []);
-  const focus = () => { scrollWhileEditing.current = false; setCompact(false); field.current?.focus({ preventScroll: true }); };
+  const focus = () => { scrollWhileEditing.current = false; setScrolled(false); field.current?.focus({ preventScroll: true }); };
   const label = t('remote.mobileSettingsSearch');
   return <div className="mobile-settings-search" data-compact={compact}>
     <button type="button" className="mobile-icon-button" aria-label={label} aria-expanded={!compact}
       tabIndex={compact ? 0 : -1} onClick={focus}><Search size={18}/></button>
     <input ref={field} type="search" aria-label={label} placeholder={label} value={value}
-      tabIndex={compact ? -1 : 0} aria-hidden={compact || undefined} onFocus={() => { scrollWhileEditing.current = false; setCompact(false); }}
+      tabIndex={compact ? -1 : 0} aria-hidden={compact || undefined} onFocus={() => { scrollWhileEditing.current = false; setScrolled(false); }}
       onChange={event => { scrollWhileEditing.current = false; onChange(event.target.value); }} />
     {value && !compact && <button type="button" className="mobile-icon-button" aria-label={t('common.clear')}
       onClick={() => { onChange(''); focus(); }}><X size={16}/></button>}
@@ -214,38 +222,43 @@ export default function PhoneSettingsSheet({ open, initialDuplex = false, state,
   const matches = (id: GroupId) => (query.length > 0 || (id === 'storage') === (tab === 'data_privacy')) && (id !== 'sync' || state.hosts.length > 0) && query.every(word => groups[id].join(' ').toLocaleLowerCase().includes(word));
   const isExpanded = (id: GroupId) => query.length ? !searchCollapsed[id] : !!expanded[id];
   const editorOpen = !selectedId || (editingConnection ?? query.length > 0);
-  const group = (id: GroupId, children: ReactNode) => <details className="mobile-settings-group" hidden={!matches(id)} open={isExpanded(id)}>
-    <summary onClick={event => { event.preventDefault(); (query.length ? setSearchCollapsed : setExpanded)(current => ({ ...current, [id]: !current[id] })); }}>
-      <span>{groups[id][0]}{id === 'connections' && initialRecord && <small>{initialRecord.model}</small>}</span>
-      <ChevronRight size={17}/>
-    </summary><div className="mobile-settings-group-body">{children}</div>
-  </details>;
+  const group = (id: GroupId, children: ReactNode) => {
+    const Icon = groupIcons[id];
+    return <details className="mobile-settings-group nexa-tab-panel" hidden={!matches(id)} open={isExpanded(id)}>
+      <summary onClick={event => { event.preventDefault(); (query.length ? setSearchCollapsed : setExpanded)(current => ({ ...current, [id]: !current[id] })); }}>
+        <Icon size={18} aria-hidden/>
+        <span>{groups[id][0]}{id === 'connections' && initialRecord && !isExpanded(id) && <small>{initialRecord.model}</small>}</span>
+        <ChevronRight size={17} aria-hidden/>
+      </summary>
+      <div className="mobile-settings-group-body">{children}</div>
+    </details>;
+  };
   if (open && savedKey) return <PhoneCapabilityLink key={savedKey.id} {...savedKey} connections={state.connections ?? []}
     onDismiss={() => { setSavedKey(null); onClose(); }}/>;
   return <>
     <MobileDialog open={open} title={t('remote.mobileSettings')} onClose={onClose}>
-      <nav className="mobile-settings-tabs" aria-label={t('remote.mobileSettings')}>
-        <button type="button" aria-pressed={tab === 'general'} onClick={() => { setTab('general'); setSearch(''); }}>{t('remote.mobileSettings')}</button>
+      <nav className="mobile-tabs mobile-settings-tabs" aria-label={t('remote.mobileSettings')}>
+        <button type="button" aria-pressed={tab === 'general'} onClick={() => { setTab('general'); setSearch(''); }}>{t('companion.general')}</button>
         <button type="button" aria-pressed={tab === 'data_privacy'} onClick={() => { setTab('data_privacy'); setSearch(''); }}>{t('settings.tabDataPrivacy')}</button>
       </nav>
       <SettingsSearch value={search} onChange={value => { setSearch(value); setSearchCollapsed({}); }}/>
       {!(Object.keys(groups) as GroupId[]).some(matches) && <p role="status" className="mobile-section-hint">{t('remote.mobileSettingsNoResults')}</p>}
       {error && <div role="alert" className="mobile-error"><NativeError detail={error}/></div>}
       {group('connections', <>
-      {!!state.connections?.length && <label className="mobile-connection-picker">{t('remote.mobileConnections')}<select aria-label={t('remote.mobileConnections')} value={selectedId} disabled={busy} onChange={event => {
+      {!!state.connections?.length && <label className="mobile-connection-picker"><select aria-label={t('remote.mobileConnections')} value={selectedId} disabled={busy} onChange={event => {
         const record = state.connections?.find(record => record.id === event.target.value);
         if (record) void action(async () => { await invoke('mobile_connection', { action: 'select', id: record.id }); loadRecord(record); });
       }}><option value="" disabled>{t('remote.mobileAddConnection')}</option>{state.connections.map(record => <option key={record.id} value={record.id}>{record.name} · {record.model}</option>)}</select></label>}
-      {selectedId && <div className="mobile-settings-section">
+      {selectedId && <div className="mobile-connection-actions">
         <small>{state.hosts.filter(computer => state.connections?.find(item => item.id === selectedId)?.syncedWith?.includes(computer.id)).map(hostLabel).join(', ') || t('remote.mobilePhone')}</small>
         <button disabled={busy} onClick={() => void action(async () => {
           setProbeResult('');
           await invoke('mobile_connection', {action: 'test', id: selectedId});
           setProbeResult(t('settings.connectionSuccess'));
         })}>{t('settings.testConnection')}</button>
-        {probeResult && <p role="status">{probeResult}</p>}
+        <button className="mobile-add-connection" disabled={busy} onClick={() => { loadRecord(); setEditingConnection(true); }}><Plus size={16}/>{t('remote.mobileAddConnection')}</button>
+        {probeResult && <p role="status"><Check size={16}/>{probeResult}</p>}
       </div>}
-      <button className="mobile-add-connection" disabled={busy} onClick={() => { loadRecord(); setEditingConnection(true); }}><Plus size={16}/>{t('remote.mobileAddConnection')}</button>
       <details className="mobile-connection-editor" open={editorOpen}>
       <summary hidden={!selectedId} onClick={event => { event.preventDefault(); setEditingConnection(!editorOpen); }}>
         {t('common.edit')}<ChevronRight size={16}/>

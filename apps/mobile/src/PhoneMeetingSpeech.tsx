@@ -3,11 +3,13 @@ import { ChevronDown, ShieldCheck, UsersRound } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { NativeError, nativeErrorDetail } from '../../desktop/src/features/remote/nativeError';
 import { useTranslation } from '../../desktop/src/i18n';
+import { defaultSttItem, sttLanguageForModel } from '../../desktop/src/lib/sttProviderPresets';
 import { phoneMeetingPresets } from './PhoneCloudSpeechFields';
 
 interface Status {
   configured: boolean;
   presetId: string | null;
+  model?: string | null;
   baseUrl: string | null;
   language: string | null;
 }
@@ -21,6 +23,7 @@ export function PhoneMeetingSpeech() {
   const [expanded, setExpanded] = useState(false);
   const [saved, setSaved] = useState<Status>();
   const [choice, setChoice] = useState('');
+  const [selection, setSelection] = useState<string | null>(null);
   const [region, setRegion] = useState('');
   const [language, setLanguage] = useState('multi');
   const [credentials, setCredentials] = useState<string[]>([]);
@@ -32,13 +35,18 @@ export function PhoneMeetingSpeech() {
     ?? phoneMeetingPresets.find(item => item.id === (locale.startsWith('zh') ? 'tencent-realtime' : 'deepgram-realtime'))
     ?? phoneMeetingPresets[0];
   const nova = preset.apiStyle === 'deepgram_realtime_asr';
+  const models = preset.models.filter(model => model.descriptor.lifecycle !== 'removed');
+  const model = selection ?? defaultSttItem(models)?.id ?? '';
+  const selectedModel = models.find(item => item.id === model);
+  const selectedLanguage = sttLanguageForModel(selectedModel, language) ?? 'multi';
   const baseUrl = nova && region === europeanNova ? region : preset.baseUrl;
   const reuse = saved?.configured && saved.presetId === preset.id && saved.baseUrl === baseUrl;
   const fields = nova ? [t('settings.apiKey')] : ['AppID', 'SecretId', 'SecretKey'];
   const empty = !credentials.some(value => value?.trim());
-  const ready = empty ? reuse : fields.every((_, index) => credentials[index]?.trim());
+  const ready = !!selectedModel && (empty ? reuse : fields.every((_, index) => credentials[index]?.trim()));
   const reset = (state?: Status) => {
     setChoice(state?.presetId ?? ''); setRegion(state?.baseUrl ?? '');
+    setSelection(state?.model ?? null);
     setLanguage(state?.language ?? 'multi'); setCredentials([]); setConfirm(false);
   };
   useEffect(() => {
@@ -53,7 +61,7 @@ export function PhoneMeetingSpeech() {
     setPending(action); setError(''); setNotice('');
     try {
       const input = action === 'clear' ? null : {
-        presetId: preset.id, baseUrl, language: nova ? language.trim() || 'multi' : null,
+        presetId: preset.id, model, baseUrl, language: nova ? selectedLanguage.trim() || 'multi' : null,
         apiKey: empty ? '' : credentials.map(value => value.trim()).join(':'),
       };
       if (action === 'test') {
@@ -87,10 +95,16 @@ export function PhoneMeetingSpeech() {
       onChange={() => { setNotice(''); setError(''); setConfirm(false); }}>
       <p className="text-xs leading-relaxed text-text-secondary">{t('remote.meetingSpeechHint')}</p>
       <label>{t('settings.provider')}
-        <select value={preset.id} onChange={event => { setChoice(event.target.value); setCredentials([]); setRegion(''); }}>
+        <select value={preset.id} onChange={event => { setChoice(event.target.value); setSelection(null); setCredentials([]); setRegion(''); }}>
           {phoneMeetingPresets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </label>
+      {(models.length > 1 || !selectedModel) && <label>{t('remote.model')}
+        <select value={model} onChange={event => setSelection(event.target.value)}>
+          {!selectedModel && <option value={model} disabled>{model}</option>}
+          {models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>
+      </label>}
       {nova && <>
         <label>{t('settings.modelMetaRegion')}
           <select value={baseUrl} onChange={event => { setRegion(event.target.value); setCredentials([]); }}>
@@ -98,11 +112,16 @@ export function PhoneMeetingSpeech() {
           </select>
         </label>
         <label>{t('remote.mobileSpeechLanguage')}
-          <input list={id + '-languages'} value={language} autoCapitalize="none" spellCheck={false} placeholder="multi"
-            onChange={event => setLanguage(event.target.value)}/>
-          <datalist id={id + '-languages'}><option value="multi"/>
-            {availableLocales.map(item => <option key={item.code} value={item.code}>{item.name}</option>)}
-          </datalist>
+          {selectedModel?.languageOptions?.length ?
+            <select value={selectedLanguage} onChange={event => setLanguage(event.target.value)}>
+              {selectedModel.languageOptions.map(code => <option key={code} value={code}>{code}</option>)}
+            </select> : <>
+              <input list={id + '-languages'} value={language} autoCapitalize="none" spellCheck={false} placeholder="multi"
+                onChange={event => setLanguage(event.target.value)}/>
+              <datalist id={id + '-languages'}><option value="multi"/>
+                {availableLocales.map(item => <option key={item.code} value={item.code}>{item.name}</option>)}
+              </datalist>
+            </>}
         </label>
       </>}
       {reuse && <p className="text-xs text-text-secondary">{t('remote.meetingSpeechKey')}</p>}

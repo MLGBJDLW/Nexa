@@ -1312,17 +1312,17 @@ impl AgentExecutor {
                 preserve_history_for_handoff: true,
             },
         );
-        let current_user_was_preserved = messages
+        let Some(active_request) = messages
             .iter()
-            .rev()
-            .find(|message| message.role == Role::User)
-            .is_some_and(|message| message.parts.as_slice() == user_parts.as_slice());
-        if !current_user_was_preserved {
+            .rfind(|message| message.is_user_request())
+            .filter(|message| message.parts.as_slice() == user_parts.as_slice())
+            .cloned()
+        else {
             return Err(CoreError::InvalidInput(
                 "The current user message could not fit in the model context after reserving system, response, and tool budgets. Reduce enabled tools or use a larger context window."
                     .to_string(),
             ));
-        }
+        };
 
         // --- 2. Privacy redaction on outgoing user content --------------------
         let privacy_cfg = privacy_lease.policy.config().clone();
@@ -1331,12 +1331,6 @@ impl AgentExecutor {
         // provider usage (or a conservative estimate for unreported attempts)
         // so delegated-worker hard caps cover every LLM request, not only the
         // visible ReAct samples.
-        let active_request = messages
-            .iter()
-            .rev()
-            .find(|message| message.role == Role::User)
-            .expect("the current user was retained before privacy processing")
-            .clone();
         let mut total_usage = pre_summarization_usage;
         let mut last_prompt_tokens: u32 = 0;
         let mut generation_metrics = None;

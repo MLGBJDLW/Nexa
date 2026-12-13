@@ -29,6 +29,7 @@ import { useProgress, progressStore } from '../lib/progressStore';
 import { useTranslation } from '../i18n';
 import type { TranslationKeys } from '../i18n/types';
 import { Button } from '../components/ui/Button';
+import { TabButton, TabStrip } from '../components/ui/TabStrip';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { Input } from '../components/ui/Input';
 import { TagInput, parseTags } from '../components/ui/TagInput';
@@ -904,37 +905,37 @@ export function SourcesPage() {
                             </div>
                           </div>
 
-                          <div className="inline-flex w-fit rounded-md border border-border bg-surface-0 p-0.5">
+                          <TabStrip className="inline-flex w-fit rounded-md border border-border bg-surface-0 p-0.5" indicator="inset-0 rounded bg-surface-3 shadow-sm">
                             {([
                               ['files', t('sources.browse'), FolderSearch],
                               ['overview', t('settings.advanced'), Info],
                             ] as const).map(([tab, label, Icon]) => {
                               const selected = activeDetailTab === tab;
                               return (
-                                <button
+                                <TabButton
                                   key={tab}
-                                  type="button"
+                                  selected={selected}
                                   onClick={() => setSourceDetailTabs((prev) => ({ ...prev, [source.id]: tab }))}
-                                  className={`inline-flex h-8 items-center gap-1.5 rounded px-3 text-xs transition-colors ${
+                                  className={`inline-flex h-8 items-center gap-1.5 rounded px-3 text-xs ${
                                     selected
-                                      ? 'bg-surface-3 text-text-primary shadow-sm'
+                                      ? 'text-text-primary'
                                       : 'text-text-tertiary hover:bg-surface-2 hover:text-text-secondary'
                                   }`}
                                 >
                                   <Icon size={13} />
                                   {label}
-                                </button>
+                                </TabButton>
                               );
                             })}
-                          </div>
+                          </TabStrip>
                         </div>
 
                         {activeDetailTab === 'files' ? (
-                          <div className="p-3">
+                          <div key="files" className="nexa-tab-panel p-3">
                             <SourceFileTree sourceId={source.id} />
                           </div>
                         ) : (
-                          <div className="grid gap-3 p-3 lg:grid-cols-[1.2fr_0.8fr]">
+                          <div key="overview" className="nexa-tab-panel grid gap-3 p-3 lg:grid-cols-[1.2fr_0.8fr]">
                             <div className="space-y-3">
                               {scanProgress && scanProgress.sourceId === source.id && isActivelyScanning && scanProgress.total > 0 && (
                                 <div className="rounded-lg border border-border bg-surface-0 p-3">

@@ -5,6 +5,7 @@ import { MeetingAudioLibrary } from './meetingAudioLibrary';
 import type { MeetingSettings, MeetingSkill } from './liveTransport';
 import { locales, type Locale } from '../../i18n/types';
 import { NexaSelect } from '../../components/ui/overlay';
+import { TabButton, TabStrip } from '../../components/ui/TabStrip';
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
 import { Activity, CircleStop, FileText, MicOff, Users, Loader2, MessageCircle, Mic, Radio, Trash2, X } from 'lucide-react';
 import { useTranslation, type TranslationKey } from '../../i18n';
@@ -52,7 +53,8 @@ function savedSetup(key?: string): LiveSetup {
   } catch { return {}; }
 }
 
-export function LiveWorkspace({ transport, onSendToChat, background = false, onReturn, captureRef }: {
+export function LiveWorkspace({ transport, onSendToChat, background = false, onReturn, captureRef, initialObservation }: {
+  initialObservation?: boolean;
   captureRef?: Ref<{active: boolean; canLeave?: boolean; native?: boolean; stop: () => Promise<void>}>;
   transport: LiveTransport; onSendToChat: (text: string) => void; background?: boolean; onReturn?: () => void;
 }) {
@@ -60,7 +62,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
   const live = useMeetingWorkspace(transport);
   const phone = transport.phoneMeetings;
   const [saved] = useState(() => savedSetup(transport.preferenceKey));
-  const [skill, setSkill] = useState<MeetingSkill | undefined>(transport.editMeeting ? saved.skill ?? (phone ? 'minutes' : undefined) : undefined);
+  const [skill, setSkill] = useState<MeetingSkill | undefined>(transport.editMeeting && !initialObservation ? saved.skill ?? (phone ? 'minutes' : undefined) : undefined);
   const [language, setLanguage] = useState<Locale>(saved.language ?? locale);
   const [keepAudio, setKeepAudio] = useState(false);
   const [expandCapture, setExpandCapture] = useState(false);
@@ -343,13 +345,13 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
       </div>
       <span role="status" className="flex items-center gap-2 rounded-lg border border-border bg-surface-1 px-3 py-2 text-sm"><span className={`h-2 w-2 rounded-full ${live.active ? 'bg-success motion-safe:animate-pulse' : 'bg-text-tertiary'}`} />{t(`live.${status}` as TranslationKey)}</span>
     </header>
-    {transport.editMeeting && !live.active && !meeting && <div className="flex w-fit max-w-full gap-1 self-start rounded-xl border border-border bg-surface-1 p-1" role="group" aria-label={t('live.title')}>
-      {([false,true] as const).map(enabled => <button key={String(enabled)} type="button" aria-pressed={!!skill === enabled}
-        className={'flex min-h-10 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium ' + (!!skill === enabled ? 'bg-accent/10 text-accent' : 'text-text-secondary hover:bg-surface-2')}
+    {transport.editMeeting && !live.active && !meeting && <TabStrip indicator="inset-0 rounded-lg bg-accent/10" className="flex w-fit max-w-full gap-1 self-start rounded-xl border border-border bg-surface-1 p-1" role="group" aria-label={t('live.title')}>
+      {([false,true] as const).map(enabled => <TabButton key={String(enabled)} selected={!!skill === enabled}
+        className={'flex min-h-10 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium ' + (!!skill === enabled ? 'text-accent' : 'text-text-secondary hover:bg-surface-2')}
         onClick={() => chooseSkill(enabled ? skill ?? 'minutes' : undefined, language)}>
         {enabled ? <Users size={16}/> : <Activity size={16}/>}{t(enabled ? 'live.meeting' : 'live.observation')}
-      </button>)}
-    </div>}
+      </TabButton>)}
+    </TabStrip>}
     {live.active && skill && <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface-0 p-2 shadow-sm">
       <span className="mr-auto inline-flex items-center gap-2 px-2 text-sm font-medium tabular-nums">
         <Radio size={16} className={live.muted ? 'text-text-tertiary' : 'text-accent'}/>

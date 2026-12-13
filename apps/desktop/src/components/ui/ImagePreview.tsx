@@ -34,7 +34,11 @@ export function ImagePreview({ src, alt = '', className, ...props }: ComponentPr
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
   }, [open]);
-  const fittedWidth = size.width ? Math.min(size.width, Math.max(1, viewport.width * 0.94 - 28), Math.max(1, viewport.height * 0.9 - 84) * size.width / size.height) : undefined;
+  // Full-height fitting turns scrolling screenshots into unreadable slivers.
+  // Start those at reading width and use the existing vertical scroll area.
+  const availableWidth = Math.max(1, viewport.width * 0.94 - 28);
+  const fittedWidth = size.width && size.height ? Math.min(size.width, availableWidth,
+    size.height > size.width * 3 ? availableWidth : Math.max(1, viewport.height * 0.9 - 84) * size.width / size.height) : undefined;
   return <>
     <button
       type="button"
@@ -56,7 +60,7 @@ export function ImagePreview({ src, alt = '', className, ...props }: ComponentPr
         onClick={event => { if (event.target === event.currentTarget) close(); }}
       >
         <div className="flex h-full min-h-0 flex-col">
-          <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+          <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2 max-sm:gap-0 max-sm:px-1 max-sm:py-1 max-sm:[&>button]:min-h-11 max-sm:[&>button]:min-w-11">
             <span className="min-w-0 flex-1 truncate text-sm" title={alt}>{alt}</span>
             <button type="button" className="rounded p-2 hover:bg-surface-3 disabled:opacity-40" aria-label={t('preview.zoomOut')} disabled={zoom <= 0.25} onClick={() => setZoom(value => Math.max(0.25, value / 1.5))}><ZoomOut size={18} /></button>
             <button type="button" className="rounded px-2 py-1 text-xs hover:bg-surface-3" aria-label={t('preview.resetZoom')} onClick={() => setZoom(1)}><RotateCcw size={16} /></button>

@@ -10,12 +10,7 @@ pub(super) fn endpoint(config: &crate::app_settings::SpeechToTextConfig) -> Resu
     }
     let mut url = Url::parse(config.base_url.as_deref().unwrap_or_default())
         .map_err(|_| "Invalid Deepgram URL")?;
-    let language = config
-        .language
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "auto")
-        .unwrap_or("multi");
+    let language = config.deepgram_language().ok_or("Invalid Nova language")?;
     url.query_pairs_mut()
         .append_pair("model", config.model.trim())
         .append_pair("language", language)

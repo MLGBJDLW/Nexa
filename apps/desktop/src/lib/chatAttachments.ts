@@ -1,6 +1,9 @@
 import type { ImageAttachment } from "../types/conversation";
 
 export const REMOTE_ATTACHMENT_COUNT = 8;
+// Both the phone host and the paired desktop validate the *encoded files*
+// after preparation. The RPC envelope also needs room for base64 and JSON.
+export const REMOTE_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 
 export function remoteAttachmentsFit(
   attachments: readonly (ImageAttachment | { size: number })[],
@@ -13,7 +16,7 @@ export function remoteAttachmentsFit(
     const padding = base64Data.endsWith("==") ? 2 : base64Data.endsWith("=") ? 1 : 0;
     return sum + (base64Data.length / 4) * 3 - padding;
   }, 0);
-  return bytes + newFileSizes.reduce((sum, size) => sum + size, 0) <= 8 * 1024 * 1024;
+  return bytes + newFileSizes.reduce((sum, size) => sum + size, 0) <= REMOTE_ATTACHMENT_BYTES;
 }
 
 const ALLOWED_MIME_TYPES = new Set([

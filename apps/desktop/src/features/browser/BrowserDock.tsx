@@ -1154,8 +1154,8 @@ export function BrowserDock({
 
         <div className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5">
           {session?.tabs.map((tab) => (
-            <div key={tab.id} className={`group flex h-7 min-w-24 max-w-40 items-center gap-1 rounded-md border px-2 text-[10px] ${tab.active ? 'border-cyan-400/25 bg-cyan-400/10 text-text-primary' : 'border-transparent bg-surface-2/60 text-text-tertiary hover:bg-surface-3'}`}>
-              <button type="button" onClick={() => void activateTab(tab.id)} className="min-w-0 flex-1 truncate text-left" title={shortTitle(tab)}>{shortTitle(tab)}</button>
+            <div key={tab.id} className={`group flex h-7 min-w-24 max-w-40 items-center gap-1 rounded-md border px-2 text-[10px] motion-safe:transition-colors ${tab.active ? 'border-cyan-400/25 bg-cyan-400/10 text-text-primary' : 'border-transparent bg-surface-2/60 text-text-tertiary hover:bg-surface-3'}`}>
+              <button type="button" aria-pressed={tab.active} onClick={() => void activateTab(tab.id)} className="min-w-0 flex-1 truncate text-left" title={shortTitle(tab)}>{shortTitle(tab)}</button>
               <button type="button" onClick={() => void closeTab(tab.id)} className="opacity-0 transition-opacity group-hover:opacity-100" aria-label={t('browser.closeTab')}><X size={11} /></button>
             </div>
           ))}

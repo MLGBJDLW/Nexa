@@ -48,12 +48,14 @@ const presets = registry.agents.filter(agent => !retired.has(agent.id)).map(agen
       }
     }
   }
-  // Compatibility constraints are reviewed with one exact package release;
-  // a new package pin must be validated again instead of inheriting them.
+  // Match runtime discovery. Only local, previously reviewed constraints for
+  // this exact release may influence the package runner.
   for (const kind of ['npx', 'uvx']) {
     const runner = distribution[kind];
+    if (!runner) continue;
+    delete runner.runnerArgs;
     const pinned = existing?.distribution?.[kind];
-    if (runner && !runner.runnerArgs && runner.package === pinned?.package && pinned.runnerArgs) {
+    if (runner.package === pinned?.package && pinned?.runnerArgs) {
       runner.runnerArgs = pinned.runnerArgs;
     }
   }

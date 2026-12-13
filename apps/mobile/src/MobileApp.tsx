@@ -203,7 +203,19 @@ export function MobileApp() {
   const openSettings = useCallback(() => { setSettingsDuplex(false); setSettingsLoaded(true); setSettingsOpen(true); }, []);
   const openFiles = useCallback(() => setFilesOpen(true), []);
   const targetLabel = target === 'phone' ? t('remote.mobilePhone') : t('remote.mobileComputer');
-  const heading = <button className="mobile-target-button" onClick={() => setTargetsOpen(true)} aria-label={t('remote.mobileTarget')}><Logo size={26} decorative/><span><strong>Nexa</strong><small>{target === 'phone' ? targetLabel : [host ? hostLabel(host) : targetLabel, connection.phase === 'connected' ? (connection.endpoint?.kind === 'lan' ? t('remote.lan') : connection.endpoint?.kind === 'ssh' ? 'SSH' : t('remote.online')) : t(connection.phase === 'revoked' ? 'remote.revoked' : 'remote.reconnecting')].join(' · ')}<ChevronDown size={12}/></small></span></button>;
+  const connectionLabel = connection.phase === 'connected'
+    ? (connection.endpoint?.kind === 'lan' ? t('remote.lan') : connection.endpoint?.kind === 'ssh' ? 'SSH' : t('remote.online'))
+    : t(connection.phase === 'revoked' ? 'remote.revoked' : 'remote.reconnecting');
+  const heading = <button className="mobile-target-button" onClick={() => setTargetsOpen(true)}
+    aria-label={t('remote.mobileTarget')} aria-haspopup="dialog" aria-expanded={targetsOpen}>
+    <Logo size={26} decorative/>
+    <span className="min-w-0"><strong>Nexa</strong>
+      <small><span className="truncate">{host ? hostLabel(host) : targetLabel}</span>
+        {host && <span className="shrink-0">· {connectionLabel}</span>}
+        <ChevronDown size={13}/>
+      </small>
+    </span>
+  </button>;
   const drawerFooter = <><button onClick={() => setWorkspaceOpen(true)}><FolderOpen size={18}/>{t('remote.workingSets')}</button><button onClick={() => setTargetsOpen(true)}><Smartphone size={18}/>{t('remote.mobileTarget')}</button><button onClick={openFiles}><FolderOpen size={18}/>{t('remote.mobileFiles')}</button><button onClick={openSettings}><Settings size={18}/>{t('remote.mobileSettings')}</button></>;
   const projectStore = useMemo(() => client && sharesWorkspace(client.paired) ? desktopProjects(client) : phoneChatProjects(target === 'phone' ? null : target), [target,client]);
   const presentation: MobileChatPresentation = { heading, drawerFooter, projectStore, saveCapture: (relativePath,content,photo) => invoke('mobile_files', {action:photo?'savePhoto':'saveNote',relativePath,content}),

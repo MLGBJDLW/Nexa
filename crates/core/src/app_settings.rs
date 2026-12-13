@@ -248,6 +248,28 @@ impl Default for SpeechToTextConfig {
 }
 
 impl SpeechToTextConfig {
+    pub(crate) fn deepgram_language(&self) -> Option<&str> {
+        let model = crate::speech_credentials::speech_input_presets()
+            .iter()
+            .find(|preset| preset.api_style == "deepgram_realtime_asr")?
+            .resolve_model(Some(&self.model))?;
+        let language = self
+            .language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "auto");
+        let Some(options) = &model.language_options else {
+            return Some(language.unwrap_or("multi"));
+        };
+        match language {
+            None => options.first(),
+            Some(code) => options
+                .iter()
+                .find(|option| option.eq_ignore_ascii_case(code)),
+        }
+        .map(String::as_str)
+    }
+
     /// The microphone's Qwen preset is realtime. Upgrade the old official
     /// file-only preset without changing the account, region, or custom URLs.
     fn normalize_dictation(&mut self) -> bool {
@@ -340,8 +362,7 @@ impl SpeechToTextConfig {
                     && parts.next().is_none()
             }
             "deepgram_realtime_asr" => {
-                self.model.trim() == "nova-3"
-                    && !self.api_key.trim().is_empty()
+                !self.api_key.trim().is_empty()
                     && matches!(
                         self.base_url.as_deref(),
                         Some(
@@ -349,6 +370,7 @@ impl SpeechToTextConfig {
                                 | "wss://api.eu.deepgram.com/v1/listen"
                         )
                     )
+                    && self.deepgram_language().is_some()
             }
             "mistral_realtime_asr" => {
                 matches!(
@@ -1687,6 +1709,24 @@ mod tests {
             ..SpeechToTextConfig::default()
         };
         assert!(realtime.is_configured());
+
+        let mut nova = SpeechToTextConfig {
+            provider: "deepgram".into(),
+            api_style: "deepgram_realtime_asr".into(),
+            base_url: Some("wss://api.deepgram.com/v1/listen".into()),
+            model: "nova-2-meeting".into(),
+            ..realtime.clone()
+        };
+        assert_eq!(nova.deepgram_language(), Some("en"));
+        nova.language = Some("multi".into());
+        assert!(!nova.is_configured());
+        nova.model = "nova-3-medical".into();
+        assert!(nova.is_configured());
+        nova.model = "unknown".into();
+        assert!(!nova.is_configured());
+        nova.model = "nova-3".into();
+        nova.base_url = Some("wss://example.org/v1/listen".into());
+        assert!(!nova.is_configured());
 
         let mut mistral = SpeechToTextConfig {
             provider: "mistral".into(),

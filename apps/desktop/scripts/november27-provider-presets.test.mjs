@@ -115,6 +115,16 @@ test('the eight additional OpenRouter retirements do not redirect saved IDs or t
     assert.equal(row?.status, 'active', id);
     assert.equal(row.deprecationDate, undefined, id);
   }
+  const openai = readCatalog('provider-presets.json').find(preset => preset.id === 'openai');
+  for (const [id, snapshot] of [
+    ['gpt-5', '2025-08-07'], ['gpt-5-mini', '2025-08-07'], ['gpt-5-nano', '2025-08-07'],
+    ['gpt-5-pro', '2025-10-06'], ['o3', '2025-04-16'], ['o3-pro', '2025-06-10'],
+  ]) {
+    const row = openai.models.find(model => model.id === id);
+    assert.equal(row?.status, 'removed', id);
+    assert.equal(row.deprecationDate, '2026-12-11', id);
+    assert.ok(row.aliases.includes(`${id}-${snapshot}`), id);
+  }
   for (const id of ['openai/gpt-5-image', 'openai/gpt-5-pro', 'openai/o3', 'openai/o3-pro']) {
     const row = chat.models.find(model => model.id === id);
     assert.equal(row?.status, 'removed', id);

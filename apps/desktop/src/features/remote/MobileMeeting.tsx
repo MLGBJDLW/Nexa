@@ -1,6 +1,7 @@
 import { FieldPhotoCapture } from './FieldPhotoCapture';
 import { fieldNotePhotos, type ReadCapturePhoto } from './fieldNotePhotos';
-import { REMOTE_ATTACHMENT_COUNT, remoteAttachmentsFit } from '../../lib/chatAttachments';
+import { getAllowedAttachmentMediaType, REMOTE_ATTACHMENT_COUNT, remoteAttachmentsFit } from '../../lib/chatAttachments';
+import { prepareRemoteImage, RemoteAttachmentError } from '../../lib/remoteAttachments';
 import type { ImageAttachment } from '../../types/conversation';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { NativeError, nativeErrorDetail } from './nativeError';
@@ -45,6 +46,7 @@ export function MobileMeeting({speech, open, onClose, onInsert, draftKey, saveCa
   const [instructions, setInstructions] = useState(() => { try { return localStorage.getItem(key + '.instructions') || ''; } catch { return ''; } });
   const [error, setError] = useState<ReactNode>(null);
   const [saving,setSaving] = useState(false);
+  const photoPending = useRef(false);
   const [inserting,setInserting] = useState(false);
   const [saved,setSaved] = useState('');
   const mounted = useRef(true);
@@ -96,19 +98,30 @@ export function MobileMeeting({speech, open, onClose, onInsert, draftKey, saveCa
     });
   }
   async function addPhoto(file?:File) {
-    if (!file || !saveCapture || saving) return;
-    setSaving(true); setError('');
+    if (!file || !saveCapture || saving || inserting || photoPending.current) return;
+    photoPending.current = true;
+    setSaving(true); setError(''); setSaved(t('remote.attachmentPreparing'));
     try {
-      if (file.size > 8*1024*1024) { setError(t('remote.attachmentLimit')); return; }
-      const ext = ({'image/jpeg':'jpg','image/png':'png','image/webp':'webp'} as Record<string,string>)[file.type];
-      if (!ext) { setError(t('remote.attachmentUnsupported',{name:file.name})); return; }
-      const data = await new Promise<string>((resolve,reject) => { const reader=new FileReader(); reader.onload=()=>resolve(String(reader.result).split(',')[1]); reader.onerror=()=>reject(reader.error); reader.readAsDataURL(file); });
+      const photo = await prepareRemoteImage(file);
+      const type = getAllowedAttachmentMediaType(photo.type, photo.name);
+      const ext = type === 'image/jpeg' ? 'jpg' : type === 'image/png' ? 'png' : 'webp';
+      const data = await new Promise<string>((resolve,reject) => { const reader=new FileReader(); reader.onload=()=>resolve(String(reader.result).split(',')[1]); reader.onerror=()=>reject(reader.error); reader.readAsDataURL(photo); });
       const timestamp = new Date();
       const path = await saveCapture('Photo-'+timestamp.getTime()+'.'+ext,data,true);
       const entry = '['+timestamp.toLocaleTimeString()+'] !['+t('live.camera')+']('+path.split('/').map(encodeURIComponent).join('/')+')';
-      if (mounted.current) append(entry);
-      else localStorage.setItem(key,[localStorage.getItem(key),entry].filter(Boolean).join('\n'));
-    } catch (cause) { if (mounted.current) setError(<NativeError detail={nativeErrorDetail(cause)}/>); } finally { if (mounted.current) setSaving(false); }
+      if (mounted.current) {
+        append(entry);
+        setSaved(photo === file ? '' : t('remote.attachmentOptimized'));
+      } else localStorage.setItem(key,[localStorage.getItem(key),entry].filter(Boolean).join('\n'));
+    } catch (cause) {
+      if (mounted.current) {
+        setSaved('');
+        setError(cause instanceof RemoteAttachmentError ? t(cause.key, {name: cause.fileName}) : <NativeError detail={nativeErrorDetail(cause)}/>);
+      }
+    } finally {
+      photoPending.current = false;
+      if (mounted.current) setSaving(false);
+    }
   }
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);

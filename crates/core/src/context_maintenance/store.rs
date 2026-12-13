@@ -232,8 +232,9 @@ pub(crate) fn commit_context_checkpoint_cancellable(
     } else {
         tx.query_row(
             "SELECT COUNT(*) + 1 FROM messages
-         WHERE conversation_id = ?1 AND sort_order >= ?2",
-            rusqlite::params![input.conversation_id, input.retained_start_sort_order],
+             WHERE conversation_id = ?1 AND (sort_order >= ?2 OR (role = 'system' AND sort_order < ?3))
+               AND COALESCE(display_artifact_kind,'') <> 'replayableRuntimeContext'",
+            rusqlite::params![input.conversation_id, input.retained_start_sort_order, input.source_start_sort_order],
             |row| row.get::<_, usize>(0),
         )?
     };
@@ -381,10 +382,9 @@ fn uncompacted_projection_messages(
             database.get_messages(conversation_id)?,
         ));
     }
-    Ok(model_history_messages(get_messages_from_sort_order(
+    Ok(model_history_messages(get_projection_messages(
         database,
         conversation_id,
-        i64::MIN,
         None,
         max_bytes,
     )?))
@@ -403,20 +403,26 @@ fn load_context_projection_inner(
             projected: false,
         });
     };
-    let retained_ids_json = serde_json::to_string(&checkpoint.retained_tail_message_ids)?;
-    let fresh_handoff = checkpoint
-        .summary
-        .starts_with(crate::context_history::FRESH_HISTORY_HEADER);
-    let tail = get_messages_from_sort_order(
+    let mut messages = model_history_messages(get_projection_messages(
         database,
         conversation_id,
-        checkpoint.retained_start_sort_order,
-        fresh_handoff.then_some((
-            checkpoint.snapshot_high_watermark,
-            retained_ids_json.as_str(),
-        )),
+        Some(&checkpoint),
         max_bytes,
-    )?;
+    )?);
+    // The planner deliberately excludes stable system instructions from
+    // summaries. Keep them ahead of the locator, just like a live handoff.
+    let prefix_end = messages
+        .iter()
+        .take_while(|message| {
+            message.role == Role::System && message.sort_order <= checkpoint.snapshot_high_watermark
+        })
+        .count();
+    let summary_order = messages
+        .get(prefix_end)
+        .map_or(checkpoint.retained_start_sort_order, |message| {
+            message.sort_order
+        })
+        .saturating_sub(1);
     let summary = ConversationMessage {
         id: format!("context-compaction:{}", checkpoint.id),
         conversation_id: conversation_id.to_string(),
@@ -430,14 +436,11 @@ fn load_context_projection_inner(
             "checkpointId": checkpoint.id.clone(),
         })),
         created_at: String::new(),
-        sort_order: checkpoint.retained_start_sort_order.saturating_sub(1),
+        sort_order: summary_order,
         thinking: None,
         image_attachments: None,
     };
-    let tail = model_history_messages(tail);
-    let mut messages = Vec::with_capacity(tail.len() + 1);
-    messages.push(summary);
-    messages.extend(tail);
+    messages.insert(prefix_end, summary);
     Ok(ContextProjection {
         messages,
         checkpoint_id: Some(checkpoint.id),
@@ -554,13 +557,22 @@ fn active_checkpoint(
     .transpose()
 }
 
-fn get_messages_from_sort_order(
+fn get_projection_messages(
     database: &Database,
     conversation_id: &str,
-    start_sort_order: i64,
-    fresh_tail: Option<(i64, &str)>,
+    checkpoint: Option<&ActiveCheckpoint>,
     max_bytes: Option<usize>,
 ) -> Result<Vec<ConversationMessage>, CoreError> {
+    let fresh = checkpoint.filter(|c| {
+        c.summary
+            .starts_with(crate::context_history::FRESH_HISTORY_HEADER)
+    });
+    let retained_ids = fresh
+        .map(|c| serde_json::to_string(&c.retained_tail_message_ids))
+        .transpose()?;
+    let prefix_end = checkpoint
+        .filter(|c| fresh.is_none() && !c.source_message_ids.is_empty())
+        .map(|c| c.source_start_sort_order);
     let conn = database.conn();
     let order = if max_bytes.is_some() { "DESC" } else { "ASC" };
     let mut statement = conn.prepare(&format!(
@@ -574,7 +586,7 @@ fn get_messages_from_sort_order(
                   ELSE NULL END AS artifacts_json,
              token_count, created_at, sort_order, thinking, (SELECT payload FROM chat_message_images WHERE message_id=messages.id) AS image_attachments_json
            FROM messages
-           WHERE conversation_id = ?1 AND sort_order >= ?2
+           WHERE conversation_id = ?1 AND (sort_order >= ?2 OR (role = 'system' AND sort_order < ?6))
              AND (?3 IS NULL OR sort_order > ?3 OR id IN (SELECT value FROM json_each(?4)))
              AND (?5 IS NULL OR (role <> 'tool' AND (tool_calls_json IS NULL OR tool_calls_json = '[]')))
          )
@@ -590,10 +602,11 @@ fn get_messages_from_sort_order(
     let rows = statement.query_map(
         rusqlite::params![
             conversation_id,
-            start_sort_order,
-            fresh_tail.map(|(watermark, _)| watermark),
-            fresh_tail.map_or("[]", |(_, ids)| ids),
-            max_bytes.map(|bytes| bytes.min(i64::MAX as usize) as i64)
+            checkpoint.map_or(i64::MIN, |c| c.retained_start_sort_order),
+            fresh.map(|c| c.snapshot_high_watermark),
+            retained_ids,
+            max_bytes.map(|bytes| bytes.min(i64::MAX as usize) as i64),
+            prefix_end,
         ],
         |row| {
             Ok((
@@ -804,6 +817,53 @@ mod tests {
                 .projected
         );
         assert_eq!(database.get_messages(&conversation.id).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn summary_projection_keeps_the_policy_before_the_checkpoint() {
+        let database = Database::open_memory().unwrap();
+        let id = database
+            .create_conversation(&CreateConversationInput {
+                provider: "custom".into(),
+                model: "test".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap()
+            .id;
+        for (index, role) in [Role::System, Role::User, Role::Assistant, Role::User]
+            .into_iter()
+            .enumerate()
+        {
+            add_message(&database, &id, index as i64, role);
+        }
+        let canonical = database.get_messages(&id).unwrap();
+        let input = checkpoint_input(&id, "policy", &canonical[1..3], vec!["message-3".into()], 3);
+        assert_eq!(
+            commit_context_checkpoint(&database, &input, &CancellationToken::new()).unwrap(),
+            CommitOutcome::Committed { messages_after: 3 }
+        );
+        add_message(&database, &id, 4, Role::Assistant);
+        for projection in [
+            load_context_projection(&database, &id).unwrap(),
+            load_context_handoff_projection(&database, &id, 1024).unwrap(),
+        ] {
+            assert_eq!(
+                projection
+                    .messages
+                    .iter()
+                    .map(|message| message.id.as_str())
+                    .collect::<Vec<_>>(),
+                [
+                    "message-0",
+                    "context-compaction:policy",
+                    "message-3",
+                    "message-4"
+                ]
+            );
+        }
     }
 
     #[test]

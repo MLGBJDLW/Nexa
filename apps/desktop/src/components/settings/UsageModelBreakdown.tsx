@@ -6,6 +6,7 @@ import { usageModelIdentity } from '../../features/usage/modelIdentity';
 import { compactModelSearch } from '../../lib/modelSearch';
 import type { UsageBreakdownRow } from '../../lib/api';
 import { ProviderIcon, resolveProviderIconMeta } from '../../lib/providerIcons';
+import { TabButton, TabStrip } from '../ui/TabStrip';
 
 export function usageProviderLabel(provider: string): string {
   const meta = resolveProviderIconMeta({ provider, providerId: provider });
@@ -48,16 +49,19 @@ export function UsageModelBreakdown({ rows }: { rows: UsageBreakdownRow[] }) {
           <h3 className="text-sm font-semibold text-text-primary">{t('usage.providerModel')}</h3>
           <p className="mt-1 text-xs text-text-tertiary">{t('usage.groupHint')}</p>
         </div>
-        <div className="flex rounded-lg bg-surface-2 p-1" aria-label={t('usage.groupBy')} role="group">
-          {(['provider', 'model'] as const).map((mode) => <button key={mode} type="button" aria-pressed={groupBy === mode} onClick={() => setGroupBy(mode)} className={`rounded-md px-3 py-1.5 text-xs ${groupBy === mode ? 'bg-surface-0 font-medium text-text-primary shadow-sm' : 'text-text-tertiary hover:text-text-primary'}`}>{t(mode === 'provider' ? 'usage.byProvider' : 'usage.byModel')}</button>)}
-        </div>
+        <TabStrip className="flex rounded-lg bg-surface-2 p-1" aria-label={t('usage.groupBy')} role="group" indicator="inset-0 rounded-md bg-surface-0 shadow-sm">
+          {(['provider', 'model'] as const).map((mode) => <TabButton key={mode} selected={groupBy === mode} onClick={() => setGroupBy(mode)}
+            className="rounded-md px-3 py-1.5 text-xs text-text-tertiary hover:text-text-primary aria-pressed:font-medium aria-pressed:text-text-primary">
+            {t(mode === 'provider' ? 'usage.byProvider' : 'usage.byModel')}
+          </TabButton>)}
+        </TabStrip>
         <label className="flex w-full items-center gap-2 rounded-lg border border-border bg-surface-0 px-3 py-2 text-text-tertiary">
           <Search size={14} aria-hidden="true" />
           <input type="search" aria-label={t('usage.searchModels')} placeholder={t('usage.searchModels')} value={search} onChange={(event) => setSearch(event.target.value)} className="min-w-0 flex-1 bg-transparent text-xs text-text-primary outline-none" />
         </label>
       </div>
       {groups.length === 0 ? <p className="p-6 text-center text-xs text-text-tertiary">{t('usage.empty')}</p> : (
-        <div className="divide-y divide-border">
+        <div key={groupBy} className="nexa-tab-panel divide-y divide-border">
           {groups.map((group) => <details key={`${groupBy}:${group.key}`} open className="group/usage" data-testid="usage-model-group">
             <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-4 py-3 hover:bg-surface-2">
               <ChevronDown size={14} className="shrink-0 text-text-tertiary transition-transform group-not-open/usage:-rotate-90" />

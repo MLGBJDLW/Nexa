@@ -8,14 +8,36 @@ use crate::{
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RoutePreset {
-    id: String,
-    provider: String,
-    api_style: String,
-    base_url: String,
+pub struct RoutePreset {
+    pub id: String,
+    pub provider: String,
+    pub api_style: String,
+    pub base_url: String,
+    models: Vec<RouteModel>,
 }
 
-fn presets(feature: &str) -> &'static [RoutePreset] {
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteModel {
+    pub id: String,
+    #[serde(default)]
+    recommended: bool,
+    status: Option<String>,
+    pub(crate) language_options: Option<Vec<String>>,
+}
+
+impl RoutePreset {
+    /// Only legacy records without a model inherit the recommended choice.
+    /// A deleted or unrecognized explicit selection must never be substituted.
+    pub fn resolve_model(&self, selection: Option<&str>) -> Option<&RouteModel> {
+        self.models.iter().find(|model| {
+            model.status.as_deref() != Some("removed")
+                && selection.map_or(model.recommended, |id| id.trim() == model.id)
+        })
+    }
+}
+
+pub(crate) fn presets(feature: &str) -> &'static [RoutePreset] {
     static IMAGE: OnceLock<Vec<RoutePreset>> = OnceLock::new();
     static STT: OnceLock<Vec<RoutePreset>> = OnceLock::new();
     static TTS: OnceLock<Vec<RoutePreset>> = OnceLock::new();

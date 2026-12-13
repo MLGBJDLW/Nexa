@@ -7,6 +7,7 @@ import type { Project } from '../../types/project';
 import { useTranslation, type TranslationKey } from '../../i18n';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
+import { TabButton, TabStrip } from '../ui/TabStrip';
 import { Input } from '../ui/Input';
 import { Modal } from '../ui/Modal';
 import { WorkspaceRulesPanel } from './WorkspaceRulesPanel';
@@ -165,28 +166,27 @@ export function ProjectWorkspacePanel({ projectId, open, onClose, onManageFolder
     >
       <div className="space-y-4">
         {projectId && <SendPack kind="project" id={projectId}/>}
-        <div className="grid grid-cols-4 gap-1 rounded-lg bg-surface-1 p-1" role="tablist">
+        <TabStrip className="grid grid-cols-4 gap-1 rounded-lg bg-surface-1 p-1" role="tablist" aria-label={t('project.workspaceTitle')} indicator="inset-0 rounded-md bg-surface-0 shadow-sm">
           {tabs.map(({ id, label, icon: Icon }) => (
-            <button
+            <TabButton
               key={id}
-              type="button"
               role="tab"
-              aria-selected={activeTab === id}
+              selected={activeTab === id}
               onClick={() => setActiveTab(id)}
-              className={`flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs transition-colors ${
+              className={`flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs ${
                 activeTab === id
-                  ? 'bg-surface-0 text-text-primary shadow-sm'
+                  ? 'text-text-primary'
                   : 'text-text-tertiary hover:text-text-secondary'
               }`}
             >
               <Icon size={13} />
               <span>{label}</span>
-            </button>
+            </TabButton>
           ))}
-        </div>
+        </TabStrip>
 
         {activeTab === 'overview' && (
-          <div className="space-y-4">
+          <div className="nexa-tab-panel space-y-4">
             {project && onManageFolders && <button type="button" data-testid="project-workspace-folders"
               onClick={() => onManageFolders(project)}
               className="flex w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-surface-0/60 px-3 py-2.5 text-left transition-colors hover:border-border-hover">
@@ -239,7 +239,7 @@ export function ProjectWorkspacePanel({ projectId, open, onClose, onManageFolder
         )}
 
         {activeTab === 'state' && (
-          <div className="max-h-[30rem] space-y-4 overflow-auto pr-1">
+          <div className="nexa-tab-panel max-h-[30rem] space-y-4 overflow-auto pr-1">
             <WorkspaceItemGroup label={t('project.workspaceDecisions')} items={workspace?.decisions ?? []} />
             <WorkspaceItemGroup label={t('project.workspaceConstraints')} items={workspace?.constraints ?? []} />
             <WorkspaceItemGroup label={t('project.workspaceTasks')} items={workspace?.tasks ?? []} />
@@ -279,7 +279,7 @@ export function ProjectWorkspacePanel({ projectId, open, onClose, onManageFolder
         )}
 
         {activeTab === 'knowledge' && (
-          <div className="space-y-4">
+          <div className="nexa-tab-panel space-y-4">
             <div className="rounded-md border border-border bg-surface-1 p-3">
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <Input value={subject} onChange={(event) => setSubject(event.target.value)} placeholder={t('project.workspaceClaimSubject')} />
@@ -334,7 +334,7 @@ export function ProjectWorkspacePanel({ projectId, open, onClose, onManageFolder
         )}
 
         {activeTab === 'timeline' && (
-          <div className="max-h-[28rem] space-y-4 overflow-auto pr-1">
+          <div className="nexa-tab-panel max-h-[28rem] space-y-4 overflow-auto pr-1">
             {(workspace?.events.length ?? 0) === 0 ? (
               <div className="rounded-md border border-dashed border-border px-3 py-8 text-center text-xs text-text-tertiary">
                 {t('project.workspaceTimelineEmpty')}

@@ -76,3 +76,38 @@ html[data-remote='true'] textarea {
   .remote-composer + section > span[title] { flex: 1 1 0; }
   .remote-composer + section > [role="status"]:empty { display: none; }
 }
+
+/* A draft's attachments remain visible independently of the picker. */
+.remote-draft-strip {
+  display: flex; gap: 8px; overflow-x: auto; overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity; scrollbar-width: thin; padding: 3px 3px 7px;
+}
+.remote-draft-strip:empty { display: none; }
+.remote-draft-file {
+  flex: none; display: flex; align-items: center; gap: 9px; min-width: 0;
+  max-width: min(90%, 264px); padding: 5px 0 5px 5px; scroll-snap-align: start;
+  background: var(--color-surface-1); border: 1px solid var(--color-border); border-radius: 16px;
+}
+.remote-draft-file > button:first-child, .remote-draft-file img, .remote-draft-icon {
+  flex: none; display: grid; place-items: center; width: 46px; height: 46px;
+  border-radius: 11px; object-fit: cover; object-position: center top;
+}
+.remote-draft-icon { background: var(--color-surface-0); color: var(--color-accent); }
+.remote-draft-file[role=status] { padding-inline: 14px; min-height: 54px; }
+.remote-draft-name { display: grid; gap: 2px; min-width: 0; line-height: 18px; font-size: 13px; }
+.remote-draft-name bdi, .remote-draft-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-draft-name small { color: var(--color-text-secondary); font-size: 11px; }
+.remote-draft-file > button:last-child, .remote-attachment-error button {
+  display: grid; place-items: center; width: 44px; height: 44px; flex: none; border-radius: 50%; color: var(--color-text-secondary);
+}
+.remote-draft-file > button:last-child:active { background: var(--color-surface-2); }
+.remote-attachment-error {
+  display: flex; align-items: center; justify-content: space-between; padding-inline-start: 12px;
+  font-size: 13px; line-height: 1.5; background: color-mix(in srgb, var(--color-danger) 8%, transparent);
+  color: var(--color-danger); border-radius: 14px; overflow-wrap: anywhere;
+}
+.remote-attachment-error span { max-height: 5.5em; overflow: auto; padding-block: 6px; }
+@media (prefers-reduced-motion: no-preference) {
+  .remote-draft-file { animation: remote-file-enter 180ms cubic-bezier(.16,1,.3,1); }
+}
+@keyframes remote-file-enter { from { opacity: 0; transform: translateY(5px) scale(.98); } }
