@@ -89,6 +89,7 @@ import type {
 import type {
   AgentConfig,
   AppConfig,
+  CompanionSettings,
   SaveAgentConfigInput,
   Conversation,
   ConversationMessage,
@@ -1561,6 +1562,12 @@ export const getCompanionProjection = (runId: string) =>
 export const getGlobalCompanionProjection = () =>
   invoke<CompanionProjection | null>('get_global_companion_projection_cmd');
 
+export const updateCompanionSettings = (patch: Partial<CompanionSettings>) =>
+  invoke<CompanionSettings>('update_companion_settings_cmd', { patch });
+
+export const getCompanionSettings = () =>
+  invoke<CompanionSettings>('get_companion_settings_cmd');
+
 export const scanCompanionPacks = () =>
   invoke<CompanionPackCatalog>('scan_companion_packs_cmd');
 
@@ -1570,8 +1577,8 @@ export const importCompanionPack = (manifestPath: string) =>
 export const readCompanionAsset = (petId: string, contentHash: string) =>
   invoke<CompanionAssetData>('read_companion_asset_cmd', { petId, contentHash });
 
-export const deleteManagedCompanionPack = (petId: string) =>
-  invoke<void>('delete_managed_companion_pack_cmd', { petId });
+export const deleteManagedCompanionPack = (petId: string, contentHash: string) =>
+  invoke<void>('delete_managed_companion_pack_cmd', { petId, contentHash });
 
 export interface CompanionWindowDiagnostics {
   platform: string;

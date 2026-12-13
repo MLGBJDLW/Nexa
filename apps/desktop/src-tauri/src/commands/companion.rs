@@ -21,21 +21,29 @@ fn managed_companion_root(app: &AppHandle) -> Result<PathBuf, String> {
 fn configured_codex_home(state: &AppState) -> Result<Option<PathBuf>, String> {
     let config = state
         .db
-        .load_app_config()
+        .load_companion_settings()
         .map_err(|error| error.to_string())?;
-    Ok(discover_codex_home(
-        config.companion.codex_import_path.as_deref(),
-    ))
+    Ok(discover_codex_home(config.codex_import_path.as_deref()))
+}
+
+// Pack validation may hash multiple sheets on a slow disk or a network
+// mount. Never do this on the webview thread or an async executor worker.
+async fn pack_io<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn scan_companion_packs_cmd(
+pub async fn scan_companion_packs_cmd(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<CompanionPackCatalog, String> {
     let managed_root = managed_companion_root(&app)?;
     let codex_home = configured_codex_home(&state)?;
-    Ok(scan_companion_packs(&managed_root, codex_home.as_deref()))
+    pack_io(move || Ok(scan_companion_packs(&managed_root, codex_home.as_deref()))).await
 }
 
 fn canonical_manifest_parent(manifest_path: &Path) -> Result<PathBuf, String> {
@@ -102,8 +110,11 @@ fn copy_validated_pack(
             .map_err(|error| format!("Failed to copy Companion spritesheet: {error}"))?;
         // The staging directory is intentionally randomized; bind the
         // manifest id to its final managed directory after the atomic rename.
-        load_companion_pack(&staged_manifest, false)
+        let staged = load_companion_pack(&staged_manifest, false)
             .map_err(|error| format!("Staged Companion validation failed: {error}"))?;
+        if staged.content_hash != pack.content_hash {
+            return Err("Companion Pack changed during import".to_string());
+        }
         fs::rename(&staging, &destination)
             .map_err(|error| format!("Failed to atomically install Companion Pack: {error}"))?;
         Ok(())
@@ -116,15 +127,21 @@ fn copy_validated_pack(
 }
 
 #[tauri::command]
-pub fn import_companion_pack_cmd(
+pub async fn import_companion_pack_cmd(
     app: AppHandle,
     manifest_path: String,
 ) -> Result<NormalizedCompanionPack, String> {
-    let manifest_path = PathBuf::from(manifest_path);
-    let pack = load_companion_pack(&manifest_path, false).map_err(|error| error.to_string())?;
-    let managed_root = managed_companion_root(&app)?;
-    let installed_manifest = copy_validated_pack(&manifest_path, &pack, &managed_root)?;
-    load_companion_pack(&installed_manifest, true).map_err(|error| error.to_string())
+    pack_io(move || {
+        let manifest_path = PathBuf::from(manifest_path);
+        let pack = load_companion_pack(&manifest_path, false).map_err(|error| error.to_string())?;
+        let managed_root = managed_companion_root(&app)?;
+        let installed_manifest = copy_validated_pack(&manifest_path, &pack, &managed_root)?;
+        let installed =
+            load_companion_pack(&installed_manifest, true).map_err(|error| error.to_string())?;
+        let _ = app.emit("companion://catalog-changed", ());
+        Ok(installed)
+    })
+    .await
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -135,7 +152,7 @@ pub struct CompanionAssetData {
 }
 
 #[tauri::command]
-pub fn read_companion_asset_cmd(
+pub async fn read_companion_asset_cmd(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     pet_id: String,
@@ -143,92 +160,120 @@ pub fn read_companion_asset_cmd(
 ) -> Result<CompanionAssetData, String> {
     let managed_root = managed_companion_root(&app)?;
     let codex_home = configured_codex_home(&state)?;
-    let catalog = scan_companion_packs(&managed_root, codex_home.as_deref());
-    let pack = catalog
-        .packs
-        .into_iter()
-        .find(|pack| pack.id == pet_id && pack.content_hash == content_hash)
-        .ok_or_else(|| "Companion Pack identity is stale or unavailable".to_string())?;
-    let bytes = fs::read(&pack.spritesheet_path)
-        .map_err(|error| format!("Failed to read Companion spritesheet: {error}"))?;
-    if bytes.len() > 10 * 1024 * 1024 {
-        return Err("Companion spritesheet exceeds the safe size limit".to_string());
-    }
-    let mime = match Path::new(&pack.spritesheet_path)
-        .extension()
-        .and_then(|value| value.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("png") => "image/png",
-        Some("webp") => "image/webp",
-        _ => return Err("Companion spritesheet has an unsupported type".to_string()),
-    };
-    Ok(CompanionAssetData {
-        data_url: format!(
-            "data:{mime};base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(bytes)
-        ),
-        content_hash: pack.content_hash,
+    pack_io(move || {
+        let (pack, bytes) = nexa_core::companion::read_companion_asset(
+            &managed_root,
+            codex_home.as_deref(),
+            &pet_id,
+            &content_hash,
+        )
+        .map_err(|error| error.to_string())?;
+        let mime = match Path::new(&pack.spritesheet_path)
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("png") => "image/png",
+            Some("webp") => "image/webp",
+            _ => return Err("Companion spritesheet has an unsupported type".to_string()),
+        };
+        Ok(CompanionAssetData {
+            data_url: format!(
+                "data:{mime};base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            ),
+            content_hash: pack.content_hash,
+        })
     })
+    .await
 }
 
 #[tauri::command]
-pub fn delete_managed_companion_pack_cmd(app: AppHandle, pet_id: String) -> Result<(), String> {
-    let managed_root = managed_companion_root(&app)?;
-    let catalog = scan_companion_packs(&managed_root, None);
-    let pack = catalog
-        .packs
-        .into_iter()
-        .find(|pack| pack.id == pet_id && pack.managed)
-        .ok_or_else(|| "Managed Companion Pack was not found".to_string())?;
-    let canonical_root = managed_root
-        .canonicalize()
-        .map_err(|error| format!("Managed Companion directory is unavailable: {error}"))?;
-    let target = managed_root
-        .join(&pack.id)
-        .canonicalize()
-        .map_err(|error| format!("Managed Companion Pack is unavailable: {error}"))?;
-    if target == canonical_root || !target.starts_with(&canonical_root) {
-        return Err("Refusing to delete outside the managed Companion directory".to_string());
-    }
-    let manifest = ["companion.json", "pet.json"]
-        .into_iter()
-        .map(|name| target.join(name))
-        .find(|path| path.is_file())
-        .ok_or_else(|| "Managed Companion Pack manifest is unavailable".to_string())?;
-    let current = load_companion_pack(&manifest, true)
-        .map_err(|error| format!("Managed Companion Pack failed identity validation: {error}"))?;
-    if current.id != pack.id || current.content_hash != pack.content_hash {
-        return Err("Managed Companion Pack identity changed; refresh before deleting".to_string());
-    }
-    fs::remove_dir_all(target)
-        .map_err(|error| format!("Failed to delete managed Companion Pack: {error}"))
+pub async fn delete_managed_companion_pack_cmd(
+    app: AppHandle,
+    pet_id: String,
+    content_hash: String,
+) -> Result<(), String> {
+    pack_io(move || {
+        let managed_root = managed_companion_root(&app)?;
+        let (pack, _) =
+            nexa_core::companion::read_companion_asset(&managed_root, None, &pet_id, &content_hash)
+                .map_err(|error| error.to_string())?;
+        let canonical_root = managed_root
+            .canonicalize()
+            .map_err(|error| format!("Managed Companion directory is unavailable: {error}"))?;
+        let target = managed_root
+            .join(&pack.id)
+            .canonicalize()
+            .map_err(|error| format!("Managed Companion Pack is unavailable: {error}"))?;
+        if target.parent() != Some(canonical_root.as_path())
+            || target.file_name() != Some(std::ffi::OsStr::new(&pack.id))
+        {
+            return Err("Refusing to delete outside the managed Companion directory".to_string());
+        }
+        let manifest = ["companion.json", "pet.json"]
+            .into_iter()
+            .map(|name| target.join(name))
+            .find(|path| path.is_file())
+            .ok_or_else(|| "Managed Companion Pack manifest is unavailable".to_string())?;
+        let current = load_companion_pack(&manifest, true).map_err(|error| {
+            format!("Managed Companion Pack failed identity validation: {error}")
+        })?;
+        if current.id != pack.id || current.content_hash != pack.content_hash {
+            return Err(
+                "Managed Companion Pack identity changed; refresh before deleting".to_string(),
+            );
+        }
+        fs::remove_dir_all(target)
+            .map_err(|error| format!("Failed to delete managed Companion Pack: {error}"))?;
+        let _ = app.emit("companion://catalog-changed", ());
+        Ok(())
+    })
+    .await
 }
 
-fn update_companion_settings(
-    app: &AppHandle,
-    state: &AppState,
-    update: impl FnOnce(&mut CompanionSettings),
+#[tauri::command]
+pub fn update_companion_settings_cmd(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    patch: serde_json::Map<String, serde_json::Value>,
 ) -> Result<CompanionSettings, String> {
-    let mut config = state
+    let settings = state
         .db
-        .load_app_config()
+        .update_companion_settings(|settings| {
+            let mut current = serde_json::to_value(&*settings)?;
+            let values = current
+                .as_object_mut()
+                .ok_or_else(|| CoreError::Internal("Invalid companion settings".into()))?;
+            if let Some(key) = patch.keys().find(|key| !values.contains_key(*key)) {
+                return Err(CoreError::InvalidInput(format!(
+                    "Unknown companion setting: {key}"
+                )));
+            }
+            let set_mode = patch.contains_key("interactionMode");
+            let set_lock = patch.contains_key("lockPosition");
+            values.extend(patch);
+            *settings = serde_json::from_value(current)?;
+            use nexa_core::app_settings::CompanionInteractionMode;
+            if set_mode && !set_lock {
+                settings.lock_position =
+                    settings.interaction_mode == CompanionInteractionMode::Locked;
+            } else if set_lock
+                && !set_mode
+                && settings.interaction_mode != CompanionInteractionMode::ClickThrough
+            {
+                settings.interaction_mode = if settings.lock_position {
+                    CompanionInteractionMode::Locked
+                } else {
+                    CompanionInteractionMode::Smart
+                };
+            }
+            Ok(())
+        })
         .map_err(|error| error.to_string())?;
-    update(&mut config.companion);
-    state
-        .db
-        .save_app_config(&config)
-        .map_err(|error| error.to_string())?;
-    let _ = app.emit("companion://settings-changed", &config.companion);
-    Ok(config.companion)
-}
-
-fn is_active_status(status: &str) -> bool {
-    !matches!(
-        status.trim().to_ascii_lowercase().as_str(),
-        "completed" | "succeeded" | "failed" | "timed_out" | "cancelled" | "canceled"
-    )
+    crate::companion_window::apply_companion_settings(&app, &settings, settings.enabled);
+    Ok(settings)
 }
 
 fn companion_state_priority(state: CompanionState) -> u8 {
@@ -249,17 +294,20 @@ fn companion_state_priority(state: CompanionState) -> u8 {
     }
 }
 
-fn terminal_hold_is_active(
+fn should_display_run(
     run: &nexa_core::companion::CompanionRunCandidate,
     settings: &CompanionSettings,
 ) -> bool {
+    if !run.projection.terminal {
+        return true;
+    }
     let Some(finished_at) = run.finished_at.as_deref() else {
         return false;
     };
     let Ok(finished_at) = DateTime::parse_from_rfc3339(finished_at) else {
         return false;
     };
-    let hold_ms = if run.status.eq_ignore_ascii_case("failed") {
+    let hold_ms = if run.projection.state == CompanionState::Failed {
         settings.failure_hold_ms
     } else {
         settings.success_hold_ms
@@ -272,18 +320,20 @@ fn terminal_hold_is_active(
 pub async fn get_global_companion_projection_cmd(
     state: tauri::State<'_, AppState>,
 ) -> Result<Option<CompanionProjection>, String> {
-    // Config loading can migrate defaults. Keep it on the writer, then use
-    // the independent reader for the projection, without holding either lock.
-    let settings = state
-        .db_executor
-        .write(Database::load_app_config)
-        .await
-        .map_err(|error| error.to_string())?
-        .value
-        .companion;
     state
         .db_executor
-        .read(move |db| global_companion_projection(db, &settings))
+        .read(|db| {
+            let settings = db.load_companion_settings()?;
+            let mut projection = global_companion_projection(db, &settings)?;
+            if let Some(item) = &mut projection {
+                // Event labels and terminal error details can contain private
+                // paths or prompts. Keep them out of the floating renderer.
+                if settings.privacy_mode || !settings.bubble_task_titles || item.terminal {
+                    item.label.clear();
+                }
+            }
+            Ok(projection)
+        })
         .await
         .map(|execution| execution.value)
         .map_err(|error| error.to_string())
@@ -294,50 +344,33 @@ fn global_companion_projection(
     settings: &CompanionSettings,
 ) -> Result<Option<CompanionProjection>, CoreError> {
     if settings.active_run_policy == CompanionActiveRunPolicy::PinnedRun {
-        if let Some(run_id) = settings.pinned_run_id.as_deref() {
-            return db.get_companion_projection(run_id).map(Some);
-        }
-    }
-    let runs = db.list_companion_run_candidates()?;
-    if settings.active_run_policy == CompanionActiveRunPolicy::HighestPriority {
-        let mut selected: Option<(u8, CompanionProjection)> = None;
-        for item in &runs {
-            if !is_active_status(&item.status) && !terminal_hold_is_active(item, settings) {
-                continue;
-            }
-            let projection = db.get_companion_projection(&item.id)?;
-            let priority = companion_state_priority(projection.state);
-            if selected
-                .as_ref()
-                .is_none_or(|(current, _)| priority > *current)
-            {
-                selected = Some((priority, projection));
-            }
-        }
-        return Ok(selected.map(|(_, projection)| projection));
-    }
-    let selected =
-        match settings.active_run_policy {
-            CompanionActiveRunPolicy::PinnedRun => settings
-                .pinned_run_id
-                .as_deref()
-                .and_then(|run_id| runs.iter().find(|item| item.id == run_id)),
-            CompanionActiveRunPolicy::PinnedProject => settings
-                .pinned_project_id
-                .as_deref()
-                .and_then(|project_id| {
-                    runs.iter().find(|item| {
-                        item.project_id.as_deref() == Some(project_id)
-                            && (is_active_status(&item.status)
-                                || terminal_hold_is_active(item, settings))
-                    })
-                }),
-            CompanionActiveRunPolicy::HighestPriority => unreachable!("handled above"),
+        let Some(id) = settings.pinned_run_id.as_deref() else {
+            return Ok(None);
         };
-
-    selected
-        .map(|item| db.get_companion_projection(&item.id))
-        .transpose()
+        let Some(run) = db.companion_run_candidate(id)? else {
+            return Ok(None);
+        };
+        if !should_display_run(&run, settings) {
+            return Ok(None);
+        }
+        return Ok(Some(run.projection));
+    }
+    let project = if settings.active_run_policy == CompanionActiveRunPolicy::PinnedProject {
+        let Some(id) = settings.pinned_project_id.as_deref() else {
+            return Ok(None);
+        };
+        Some(id)
+    } else {
+        None
+    };
+    let runs = db.companion_run_candidates_for_project(project)?;
+    // Rows are newest first. Keep that ordering for ties within a project
+    // and across projects, with approval requests ahead of routine progress.
+    Ok(runs
+        .into_iter()
+        .filter(|item| should_display_run(item, settings))
+        .min_by_key(|item| std::cmp::Reverse(companion_state_priority(item.projection.state)))
+        .map(|item| item.projection))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -348,7 +381,7 @@ pub struct CompanionCommandResult {
 }
 
 #[tauri::command]
-pub fn companion_command_cmd(
+pub async fn companion_command_cmd(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     input: String,
@@ -377,57 +410,56 @@ pub fn companion_command_cmd(
             crate::companion_window::unlock_companion(&app)?;
             "Desktop Pet unlocked".to_string()
         }
-        "enable" => {
-            let settings = update_companion_settings(&app, &state, |settings| {
-                settings.enabled = true;
-            })?;
-            crate::companion_window::apply_companion_settings(&app, &settings, true);
-            "Desktop Pet enabled".to_string()
+        "lock" => {
+            crate::companion_window::lock_companion(&app)?;
+            "Desktop Pet locked".to_string()
         }
-        "disable" => {
-            let settings = update_companion_settings(&app, &state, |settings| {
-                settings.enabled = false;
-            })?;
-            crate::companion_window::apply_companion_settings(&app, &settings, false);
-            "Desktop Pet disabled".to_string()
+        "enable" | "disable" => {
+            let enabled = action == "enable";
+            crate::companion_window::update_settings(&app, |settings| settings.enabled = enabled)?;
+            format!("Desktop Pet {action}d")
         }
         "select" => {
-            let pet_id = parts
-                .next()
-                .ok_or_else(|| "Usage: /pet select <pet-id>".to_string())?;
-            let managed_root = managed_companion_root(&app)?;
-            let codex_home = configured_codex_home(&state)?;
-            let catalog = scan_companion_packs(&managed_root, codex_home.as_deref());
-            let pack = catalog
-                .packs
-                .iter()
-                .find(|pack| pack.id == pet_id)
-                .ok_or_else(|| format!("Desktop Pet '{pet_id}' was not found"))?;
-            update_companion_settings(&app, &state, |settings| {
-                settings.selected_pet_id = Some(pack.id.clone());
-            })?;
-            format!("Selected Desktop Pet '{}'", pack.display_name)
+            let pet_id = parts.next().ok_or_else(|| "Usage: /pet select <pet-id>".to_string())?;
+            let name = match pet_id {
+                "builtin:miso" => "Miso".to_string(),
+                "builtin:pico" => "Pico".to_string(),
+                _ => {
+                    let managed_root = managed_companion_root(&app)?;
+                    let codex_home = configured_codex_home(&state)?;
+                    pack_io(move || Ok(scan_companion_packs(&managed_root, codex_home.as_deref()))).await?.packs.into_iter()
+                        .find(|pack| pack.id == pet_id)
+                        .ok_or_else(|| format!("Desktop Pet '{pet_id}' was not found"))?.display_name
+                }
+            };
+            crate::companion_window::update_settings(&app, |settings| settings.selected_pet_id = Some(pet_id.to_string()))?;
+            format!("Selected Desktop Pet '{name}'")
+        }
+        "task" => {
+            let run_id = parts.next().ok_or_else(|| "Usage: /pet task <run-id>".to_string())?;
+            let run = state.db.companion_run_candidate(run_id).map_err(|error| error.to_string())?
+                .ok_or_else(|| "Desktop Pet task was removed".to_string())?;
+            crate::show_main_window(&app);
+            app.emit_to("main", "companion://open-task", run.conversation_id).map_err(|error| error.to_string())?;
+            "Opened Desktop Pet task".to_string()
         }
         "settings" => {
             open_settings = true;
-            if let Some(window) = app.get_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-            }
+            crate::show_main_window(&app);
             let _ = app.emit("companion://open-settings", ());
             "Opened Desktop Pet settings".to_string()
         }
         "status" | "" => {
-            let config = state.db.load_app_config().map_err(|error| error.to_string())?;
+            let config = state.db.load_companion_settings().map_err(|error| error.to_string())?;
             format!(
                 "Desktop Pet is {} ({:?})",
-                if config.companion.enabled { "enabled" } else { "disabled" },
-                config.companion.interaction_mode
+                if config.enabled { "enabled" } else { "disabled" },
+                config.interaction_mode
             )
         }
         _ => {
             return Err(
-                "Unknown pet command. Use show, hide, sleep, toggle, enable, disable, unlock, reset, settings, status, or select <id>"
+                "Unknown pet command. Use show, hide, sleep, toggle, enable, disable, lock, unlock, reset, settings, status, task <run-id>, or select <id>"
                     .to_string(),
             )
         }
