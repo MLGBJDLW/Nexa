@@ -15,6 +15,7 @@ import {
   validTencentAsrCredentials,
   findSttProviderPreset,
   STT_PROVIDER_PRESETS,
+  sttLanguageForModel,
   sttRuntimeCapabilities,
 } from '../../lib/sttProviderPresets';
 import type { AgentConfig, AppConfig, SpeechToTextConfig } from '../../types/conversation';
@@ -92,9 +93,8 @@ export function SpeechToTextSettingsPanel({
   );
   const scopeActive = Boolean(matchedPreset && scopedPresets.some((preset) => preset.id === matchedPreset.id));
   const activePreset = scopeActive ? matchedPreset! : scopedPresets[0];
-  const selectedModelDescriptor = activePreset.models.find(
-    (model) => model.id === config.model,
-  )?.descriptor;
+  const selectedModel = activePreset.models.find(model => model.id === config.model);
+  const selectedModelDescriptor = selectedModel?.descriptor;
   const deliversLiveInterim = sttRuntimeCapabilities(config).transcriptDelivery === 'interimAndFinal';
   const isWhisper = config.apiStyle === 'local_whisper';
   const isSherpa = config.apiStyle === 'sherpa_onnx';
@@ -263,7 +263,9 @@ export function SpeechToTextSettingsPanel({
                 ) : (
                   <CatalogModelPicker
                     value={config.model}
-                    onValueChange={(model) => update({ model })}
+                    onValueChange={model => update({ model, language: sttLanguageForModel(
+                      activePreset.models.find(item => item.id === model), config.language,
+                    ) ?? null })}
                     models={activePreset.models}
                     surface="speech_to_text"
                   />
@@ -274,7 +276,15 @@ export function SpeechToTextSettingsPanel({
             {!isWhisper && !isTencent && (
               <div className="space-y-2">
                 <SettingsRow label={t('settings.sttLanguage')}>
-                  <Input aria-label={t('settings.sttLanguage')} value={config.language ?? ''} onChange={(event) => update({ language: event.target.value || null })} placeholder={isSherpa ? 'auto' : 'zh / en'} />
+                  {selectedModel?.languageOptions?.length ? (
+                    <NexaSelect aria-label={t('settings.sttLanguage')}
+                      value={sttLanguageForModel(selectedModel, config.language) ?? ''}
+                      onChange={event => update({ language: event.target.value })}>
+                      {selectedModel.languageOptions.map(code => <option key={code} value={code}>{code}</option>)}
+                    </NexaSelect>
+                  ) : (
+                    <Input aria-label={t('settings.sttLanguage')} value={config.language ?? ''} onChange={(event) => update({ language: event.target.value || null })} placeholder={isSherpa ? 'auto' : 'zh / en'} />
+                  )}
                 </SettingsRow>
               </div>
             )}

@@ -1,7 +1,16 @@
 //! Speech inherits keys at the same endpoint boundary as the provider UI.
 //! Only exact reviewed endpoints may share keys across API paths or aliases.
+pub use crate::capability_credentials::RoutePreset;
 use crate::provider_credentials::scope;
 use crate::{app_settings::AppConfig, db::Database, error::CoreError};
+
+pub fn speech_input_presets() -> &'static [RoutePreset] {
+    crate::capability_credentials::presets("stt")
+}
+
+pub fn speech_output_presets() -> &'static [RoutePreset] {
+    crate::capability_credentials::presets("tts")
+}
 
 /// Return the speech preset's endpoint for a specific saved connection.
 pub fn connection_speech_endpoint(

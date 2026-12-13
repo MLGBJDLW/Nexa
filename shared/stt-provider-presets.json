@@ -426,12 +426,12 @@
   },
   {
     "id": "deepgram-realtime",
-    "name": "Deepgram Nova-3 · Live",
+    "name": "Deepgram Nova · Live",
     "provider": "deepgram",
     "apiStyle": "deepgram_realtime_asr",
     "requiresApiKey": true,
     "baseUrl": "wss://api.deepgram.com/v1/listen",
-    "description": "Streaming Nova-3 with per-word speaker labels in Live (experimental). Choose a language or use multilingual recognition.",
+    "description": "Streaming Nova with per-word speaker labels in Live (experimental). Use multi for code switching. Nova-3 Medical supports multi and English language codes.",
     "transcription": {
       "audioInput": "chunkStream",
       "transcriptDelivery": "interimAndFinal",
@@ -449,11 +449,49 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-11"
-      }
+        "lastVerifiedAt": "2026-12-13"
+      },
+      {
+        "id": "nova-3-medical",
+        "name": "Nova-3 Medical",
+        "languageOptions": ["multi", "en", "en-US", "en-AU", "en-CA", "en-GB", "en-IE", "en-IN", "en-NZ"],
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-13"
+      },
+      {
+        "id": "nova-3-pharma",
+        "name": "Nova-3 Pharma",
+        "languageOptions": ["en", "en-US", "en-AU", "en-CA", "en-GB", "en-IE", "en-IN", "en-NZ"],
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-13"
+      },
+      {
+        "id": "nova-2",
+        "name": "Nova-2",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-13"
+      },
+      {"id":"nova-2-meeting","name":"Nova-2 Meeting","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-phonecall","name":"Nova-2 Phone Call","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-finance","name":"Nova-2 Finance","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-conversationalai","name":"Nova-2 Conversational AI","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-voicemail","name":"Nova-2 Voicemail","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-video","name":"Nova-2 Video","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-medical","name":"Nova-2 Medical","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-drivethru","name":"Nova-2 Drive Thru","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-automotive","name":"Nova-2 Automotive","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-atc","name":"Nova-2 Air Traffic Control","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"}
     ],
-    "lastVerifiedAt": "2026-12-11",
+    "lastVerifiedAt": "2026-12-13",
     "documentationUrls": [
+      "https://developers.deepgram.com/docs/multilingual-code-switching",
+      "https://developers.deepgram.com/docs/models-languages-overview",
       "https://developers.deepgram.com/reference/speech-to-text/listen-streaming",
       "https://developers.deepgram.com/docs/diarization"
     ]

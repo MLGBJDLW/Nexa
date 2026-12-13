@@ -1,10 +1,11 @@
-use std::sync::OnceLock;
-
 use nexa_core::{
-    app_settings::AppConfig, connection_sync::SharedModelConnection,
-    speech_credentials::connection_speech_endpoint,
+    app_settings::AppConfig,
+    connection_sync::SharedModelConnection,
+    speech_credentials::{
+        connection_speech_endpoint, speech_input_presets, speech_output_presets, RoutePreset,
+    },
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::speech;
 
@@ -12,24 +13,29 @@ use crate::speech;
 /// system dictation. Never send these keys to a user-provided gateway.
 pub(crate) fn meeting_input(
     preset: &str,
+    selection: Option<&str>,
     base_url: &str,
     language: Option<&str>,
     api_key: &str,
 ) -> Result<nexa_core::app_settings::SpeechToTextConfig, String> {
-    let (provider, api_style, model) = match preset {
-        "tencent-realtime" => (
-            "tencent-asr",
-            "tencent_realtime_asr",
-            "16k_zh_en_speaker_2.0",
-        ),
-        "deepgram-realtime" => ("deepgram", "deepgram_realtime_asr", "nova-3"),
-        _ => return Err("speech_configuration".into()),
-    };
+    let route = speech_input_presets()
+        .iter()
+        .find(|p| {
+            p.id == preset
+                && matches!(
+                    p.api_style.as_str(),
+                    "deepgram_realtime_asr" | "tencent_realtime_asr"
+                )
+        })
+        .ok_or("speech_configuration")?;
+    let model = route
+        .resolve_model(selection)
+        .ok_or("speech_configuration")?;
     let config = nexa_core::app_settings::SpeechToTextConfig {
-        provider: provider.into(),
-        api_style: api_style.into(),
+        provider: route.provider.clone(),
+        api_style: route.api_style.clone(),
         api_key: api_key.trim().into(),
-        model: model.into(),
+        model: model.id.clone(),
         base_url: Some(base_url.into()),
         language: language.map(str::to_owned),
         ..Default::default()
@@ -46,23 +52,6 @@ pub(crate) fn meeting_input(
     Ok(config)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Preset {
-    id: String,
-    provider: String,
-    api_style: String,
-    base_url: String,
-}
-
-fn presets(raw: &str, supported: fn(&str) -> bool) -> Vec<Preset> {
-    serde_json::from_str::<Vec<Preset>>(raw)
-        .expect("bundled speech presets")
-        .into_iter()
-        .filter(|preset| supported(&preset.api_style))
-        .collect()
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Route {
@@ -74,9 +63,14 @@ struct Route {
     api_style: &'static str,
 }
 
-fn routes(source: &SharedModelConnection, presets: &'static [Preset]) -> Vec<Route> {
+fn routes(
+    source: &SharedModelConnection,
+    presets: &'static [RoutePreset],
+    supported: fn(&str) -> bool,
+) -> Vec<Route> {
     presets
         .iter()
+        .filter(|preset| supported(&preset.api_style))
         .filter_map(|preset| {
             let base_url = connection_speech_endpoint(
                 &source.provider,
@@ -127,20 +121,6 @@ pub fn resolve(
     sources: &[&SharedModelConnection],
     list_connections: bool,
 ) -> Vec<SpeechConnection> {
-    static INPUT: OnceLock<Vec<Preset>> = OnceLock::new();
-    static OUTPUT: OnceLock<Vec<Preset>> = OnceLock::new();
-    let input_presets = INPUT.get_or_init(|| {
-        presets(
-            include_str!("../../../../shared/stt-provider-presets.json"),
-            speech::supports_input,
-        )
-    });
-    let output_presets = OUTPUT.get_or_init(|| {
-        presets(
-            include_str!("../../../../shared/tts-provider-presets.json"),
-            speech::supports_output,
-        )
-    });
     // Retain automatic scope-based inheritance for pre-existing unbound settings.
     config.inherit_speech_credentials(sources.iter().map(|source| {
         (
@@ -168,8 +148,8 @@ pub fn resolve(
         {
             continue;
         }
-        let input_routes = routes(source, input_presets);
-        let output_routes = routes(source, output_presets);
+        let input_routes = routes(source, speech_input_presets(), speech::supports_input);
+        let output_routes = routes(source, speech_output_presets(), speech::supports_output);
         if input_selected {
             resolve_bound_key(
                 source,
