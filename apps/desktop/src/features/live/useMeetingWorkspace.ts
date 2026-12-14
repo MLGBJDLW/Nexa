@@ -169,7 +169,8 @@ export function useMeetingWorkspace(transport: LiveTransport) {
   };
 
   return {
-    ...live, capture, speech, checking, starting, closing,
+    ...live, capture, speech, checking, starting,
+    closing: closing || live.finalizing || !!capture?.stopping,
     active: live.active || !!capture || starting,
     busy: live.busy || starting || closing || !!capture?.stopping,
     muted: capture?.muted ?? live.muted,

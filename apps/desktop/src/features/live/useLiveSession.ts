@@ -55,6 +55,7 @@ export function useLiveSession(
   const viewedId = useRef(snapshot?.id);
   viewedId.current = snapshot?.id;
   const [busy, setBusy] = useState(false);
+  const [finalizing, setFinalizing] = useState<string>();
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<MediaStream | null>(null);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
@@ -178,6 +179,7 @@ export function useLiveSession(
     active.current = null;
     starting.current = false;
     clearCapture();
+    setFinalizing(current => current === id ? undefined : current);
     setBusy(false);
     finishChat(id);
     if (error) setError(error);
@@ -199,12 +201,15 @@ export function useLiveSession(
     const pending = clearCapture(false);
     starting.current = false;
     const id = active.current;
-    if (mounted.current) setBusy(false);
+    if (mounted.current) {
+      setBusy(false);
+      if (local || (id && id === meetingId.current)) setFinalizing(local ?? id ?? undefined);
+    }
     if (local) {
       await pending;
       if (localId.current === local) {
         localId.current = null;
-        if (mounted.current) setLocalOnly(false);
+        if (mounted.current) { setLocalOnly(false); setFinalizing(undefined); }
       }
       return;
     }
@@ -216,6 +221,7 @@ export function useLiveSession(
         return ended;
       }
       catch (err) { if (mounted.current && active.current === id) setError(message(err)); }
+      finally { if (mounted.current) setFinalizing(current => current === id ? undefined : current); }
     } else if (opening.current) {
       await opening.current;
     }
@@ -478,8 +484,11 @@ export function useLiveSession(
         const archive = keepAudio && !request.voiceConversation
           ? new MeetingAudioRecorder(transport.preferenceKey ?? 'preview', session, sessionClock, trackRecording(mine, false)) : null;
         recording.current = archive;
+        // Allow a short IPC stall to catch up in order. Remote peers have
+        // their own replay window and duplex calls prioritize low latency.
         const queue = new LiveAudioQueue(packetFrames * 2, bytes => transport.audio(opened.id, bytes),
-          err => { if (mine === generation.current) fail(err); }, transport.audioWindow, transport.recoverAudio);
+          err => { if (mine === generation.current) fail(err); }, transport.audioWindow, transport.recoverAudio,
+          request.meeting && !transport.recoverAudio ? 64 : undefined);
         audioQueue.current = queue;
         archive?.pause('muted', muteRequested.current);
         archive?.setSending(connected.current && providerReady.current);
@@ -560,7 +569,7 @@ export function useLiveSession(
     }
   }, [transport, fail, stop, stopSession, syncMicrophone, t, trackRecording]);
   return { snapshot, setSnapshot, busy, error, setError, preview, previewImage, start, stop, startLocalRecording,
-    localOnly, reconnecting: !localOnly && reconnecting, speaking, muted, audioState, analyser: voice.analyser,
+    localOnly, finalizing: !!finalizing, reconnecting: !localOnly && reconnecting, speaking, muted, audioState, analyser: voice.analyser,
     outputAnalyser: playback.current?.analyser ?? null, setMicrophoneMuted, playbackOverrun,
     active: localOnly || busy || Boolean(snapshot && !liveEnded(snapshot.phase)) };
 }

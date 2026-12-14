@@ -421,11 +421,20 @@ export function useVoiceRecorder(deviceId?: string | null): UseVoiceRecorderRetu
     activeSegmentStartedAtRef.current = 0;
     updateDuration();
     recordingRef.current = false;
+    // Stop sampling synchronously. The worklet can still flush PCM it already
+    // owns, even if the WebView is slow to acknowledge the last packet.
+    streamRef.current?.getAudioTracks().forEach(track => { track.enabled = false; });
     setIsRecording(false);
     setIsPaused(false);
     setCaptureState('idle');
-    await flushWorklet({ stopAfter: true });
-    teardown(false);
+    const generation = captureGenerationRef.current;
+    try {
+      // pauseRecording already flushed this graph. A suspended context may
+      // never run another processor callback until it is resumed.
+      if (!pausedRef.current || flushWaitersRef.current.size) await flushWorklet({ stopAfter: true });
+    } finally {
+      if (generation === captureGenerationRef.current) teardown(false);
+    }
   }, [flushWorklet, teardown, updateDuration]);
 
   const cancelRecording = useCallback(() => {

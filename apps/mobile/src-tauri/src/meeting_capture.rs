@@ -651,7 +651,9 @@ pub(crate) async fn mobile_meeting(
             if !p.stopping {
                 device(&app, &p.id, "stop", json!({})).await?;
             }
-            rx.wait_for(|progress| progress.finished)
+            // Acknowledge microphone shutdown separately from speech replay
+            // and disk I/O. Status polling owns the final archive barrier.
+            rx.wait_for(|progress| progress.stopping || progress.finished)
                 .await
                 .map_err(|_| "Phone recording stopped unexpectedly")?;
         }

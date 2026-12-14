@@ -62,7 +62,12 @@ test.beforeEach(async ({ page, context }) => {
         case 'live_snapshot_cmd':state.snapshots++;if(!holdReady)state.snapshot.phase='listening';return structuredClone(state.snapshot);
         case 'live_audio_cmd':if (!(args instanceof Uint8Array) || !args.byteLength || args.byteLength % 2 || new Headers(options?.headers).get('x-nexa-live-session') !== state.snapshot.id) throw new Error('Expected session-scoped raw PCM16 bytes');(window as any).__measureMic?.(args);state.audio++;if(state.snapshot.phase==='connecting')state.earlyAudio++;return null;
         case 'live_frame_cmd':Object.assign(window,{__submittedFrame:args.data});state.frames++;state.snapshot.metrics.framesSubmitted=state.frames;state.snapshot.metrics.lastResponseMs=85;state.snapshot.entries=[{id:'observation',role:'assistant',text:'A diagram is visible. The speaker proposes a Friday deadline.',atMs:1400,complete:false}];emit({type:'entry',entry:state.snapshot.entries[0]});emit({type:'metrics',metrics:state.snapshot.metrics});return null;
-        case 'stop_live_cmd':state.stopped++;if(failStop){failStop=false;throw new Error('Stop response lost');}state.snapshot.phase='stopped';return structuredClone(state.snapshot);
+        case 'stop_live_cmd':
+          state.stopped++;
+          if(failStop){failStop=false;throw new Error('Stop response lost');}
+          if ((window as any).__slowAsr) await new Promise(resolve => { (window as any).__drained = resolve; });
+          state.snapshot.phase='stopped';
+          return structuredClone(state.snapshot);
         case 'summarize_live_cmd':return {snapshot:structuredClone(state.snapshot),summary:'Decision: review the diagram by Friday. Owner remains unconfirmed.'};
         case 'list_live_records_cmd':return state.stopped?[{id:state.snapshot.id,startedAt:state.snapshot.startedAt,model:state.snapshot.model}]:[];
         case 'load_live_record_cmd':return {snapshot:structuredClone(state.snapshot),summary:'Archived summary'};
@@ -680,7 +685,12 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await page.setViewportSize({width:375,height:812});
   await expect.poll(() => workspace.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({path:'.artifacts/meeting-phone.png',fullPage:true});
+  await page.evaluate(() => { (window as any).__slowAsr = true; });
   await workspace.getByRole('button',{name:'Stop capture',exact:true}).click();
+  await expect(workspace.getByRole('button', {name:/Mic off/})).toBeDisabled();
+  await expect.poll(async () => (await state(page)).tracks.every(s => s === 'ended')).toBe(true);
+  await page.waitForFunction(() => !!(window as any).__drained);
+  await page.evaluate(() => (window as any).__drained());
   await expect(workspace.getByTestId('meeting-audio-library')).toBeVisible();
   await workspace.getByRole('button',{name:'Highlights',exact:true}).click();
   await expect(lines).toHaveCount(1);

@@ -326,7 +326,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     catch (error) { if (recordRequest.current === request) live.setError(String(error)); }
     finally { if (recordRequest.current === request) setSummarizing(false); }
   }
-  const status = live.localOnly ? 'offlineRecording' : (live.busy && !live.snapshot) || (live.reconnecting && live.active) ? 'connecting' : live.speaking ? 'speaking' : live.snapshot?.phase ?? 'stopped';
+  const status = live.closing ? 'finalizing' : live.muted ? 'micMuted' : live.localOnly ? 'offlineRecording' : (live.busy && !live.snapshot) || (live.reconnecting && live.active) ? 'connecting' : live.speaking ? 'speaking' : live.snapshot?.phase ?? 'stopped';
   function sendToChat() {
     const evidence = summary || live.snapshot?.entries.map(entry =>
       meeting && entry.role === 'user' ? meetingLine(entry, meeting.notes, t('live.speaker'), t('live.partial'))
@@ -354,13 +354,13 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     </TabStrip>}
     {live.active && skill && <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface-0 p-2 shadow-sm">
       <span className="mr-auto inline-flex items-center gap-2 px-2 text-sm font-medium tabular-nums">
-        <Radio size={16} className={live.muted ? 'text-text-tertiary' : 'text-accent'}/>
+        {live.closing ? <Loader2 size={16} className="motion-safe:animate-spin"/> : <Radio size={16} className={live.muted ? 'text-text-tertiary' : 'text-accent'}/>}
         {stamp(Math.max(live.snapshot?.metrics.audioMs ?? 0, live.audioState.seconds * 1000))}
       </span>
-      <button type="button" aria-label={t(live.muted ? 'live.unmuteMic' : 'live.muteMic')} className={button + ' min-h-11'} disabled={live.starting || live.closing || live.capture?.stopping || (live.busy && !live.audioState.enabled)} onClick={() => live.setMicrophoneMuted(!live.muted)}>
+      <button type="button" aria-label={t(live.muted ? 'live.unmuteMic' : 'live.muteMic')} className={button + ' min-h-11'} disabled={live.starting || live.closing || (live.busy && !live.audioState.enabled)} onClick={() => live.setMicrophoneMuted(!live.muted)}>
         {live.muted ? <Mic size={16}/> : <MicOff size={16}/>}<span className="hidden sm:inline">{t(live.muted ? 'live.unmuteMic' : 'live.muteMic')}</span>
       </button>
-      <button type="button" className={button + ' border-danger/40 text-danger'} disabled={live.closing || live.capture?.stopping} onClick={() => void stop()}><CircleStop size={16}/>{t('live.stop')}</button>
+      <button type="button" className={button + ' min-h-11 border-danger/40 text-danger'} disabled={live.closing} onClick={() => void stop()}><CircleStop size={16}/>{t(live.closing ? 'live.finalizing' : 'live.stop')}</button>
     </div>}
     {phone && skill && (!live.snapshot || live.active) && <aside data-testid="phone-capture" className="space-y-1.5 rounded-xl border border-border bg-surface-1 px-3 py-2.5 text-xs leading-relaxed text-text-secondary">
       <div className="flex items-start gap-2"><Radio size={16} className="mt-0.5 shrink-0 text-accent"/>
