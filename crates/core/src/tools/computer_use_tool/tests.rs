@@ -738,6 +738,7 @@ async fn window_inventory_pages_filtered_results_and_waits_for_the_requested_pro
         "action":"wait_for_window", "process_id":7, "app_name":"editor", "max_results":1, "timeout_ms":200
     })).unwrap();
     let target = WindowSnapshot {
+        dpi: 96,
         input_epoch: Default::default(),
         id: 42,
         pid: 7,
@@ -961,6 +962,7 @@ fn provider_call_ids_are_namespaced_by_turn_and_observation_for_persistent_activ
 #[test]
 fn observation_tokens_are_scoped_to_the_listed_window() {
     let snapshot = WindowSnapshot {
+        dpi: 96,
         input_epoch: Default::default(),
         id: 42,
         pid: 7,
@@ -1008,6 +1010,7 @@ fn observation_tokens_are_scoped_to_the_listed_window() {
 #[test]
 fn approval_preview_is_exact_conversation_scoped_and_hides_typed_text() {
     let snapshot = WindowSnapshot {
+        dpi: 96,
         input_epoch: super::super::computer_input::window_epoch(420),
         id: 420,
         pid: 7,
@@ -1141,6 +1144,7 @@ fn approval_preview_is_exact_conversation_scoped_and_hides_typed_text() {
 #[test]
 fn observation_token_is_single_use_for_control() {
     let snapshot = WindowSnapshot {
+        dpi: 96,
         input_epoch: super::super::computer_input::window_epoch(84),
         id: 84,
         pid: 9,
@@ -1534,6 +1538,7 @@ fn reusable_grants_bind_verified_process_window_and_task_not_observation_tokens(
             Some("window-scope-test"),
             vec![ObservedWindow {
                 snapshot: WindowSnapshot {
+                    dpi: 96,
                     input_epoch: Default::default(),
                     id: 400,
                     pid: 7,
@@ -2986,6 +2991,11 @@ fn windows_control_smoke(
             eprintln!(
                 "Already-focused native window: no dispatched input in shared and legacy receipts"
             );
+        }
+        if let Some(error) = &capture.semantic_error {
+            return Err(format!(
+                "Initial window observation could not resolve controls: {error}"
+            ));
         }
         if verify_semantic_state {
             let model_view = semantic_observation_for_llm("initial", &capture);

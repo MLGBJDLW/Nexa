@@ -192,6 +192,7 @@ async fn full_journal_preserves_audio_across_a_cancelled_flush() {
 }
 
 struct Capture {
+    speech: Option<nexa_core::app_settings::SpeechToTextConfig>,
     app: AppHandle,
     manager: LiveSessionManager,
     asr: MeetingAsr,
@@ -222,8 +223,8 @@ impl Capture {
         if activation.try_recv().is_ok() {
             return Err("Meeting start cancelled".into());
         }
-        if self.incremental {
-            self.asr.start(&self.app, &self.manager, &p.id).await?;
+        if let Some(config) = self.speech.take() {
+            self.asr.start(&self.manager, &p.id, config).await?;
         }
         if activation.try_recv().is_ok() {
             return Err("Meeting start cancelled".into());
@@ -474,12 +475,21 @@ async fn start(
         return Err("Meeting start cancelled".into());
     }
     let tick = Instant::now();
+    let mut speech = None;
     let snapshot = if local {
         None
     } else {
         let runtime = RuntimeSlot.get(app).await?;
-        let request =
+        let request: live::Start =
             serde_json::from_value(input["request"].clone()).map_err(|e| e.to_string())?;
+        if request.protocol.is_none() {
+            speech = Some(
+                crate::connections::meeting_speech(app)
+                    .await?
+                    .resolve(request.asr.as_ref(), Some(16_000))?
+                    .0,
+            );
+        }
         Some(live::start(app, runtime, manager, request, true).await?)
     };
     let (progress, started) = match &snapshot {
@@ -504,6 +514,7 @@ async fn start(
         ),
     };
     let mut capture = Capture {
+        speech,
         app: app.clone(),
         manager: manager.clone(),
         asr: asr.clone(),
@@ -584,6 +595,11 @@ pub(crate) async fn mobile_meeting(
     if action == "speech" {
         return Ok(json!(meeting_asr::configured(&app).await?));
     }
+    if action == "speechChoices" {
+        return Ok(json!(crate::connections::meeting_speech(&app)
+            .await?
+            .choices(Some(16_000))));
+    }
     let id = input["sessionId"].as_str().unwrap_or_default().to_string();
     if matches!(
         action.as_str(),
@@ -651,7 +667,9 @@ pub(crate) async fn mobile_meeting(
             if !p.stopping {
                 device(&app, &p.id, "stop", json!({})).await?;
             }
-            rx.wait_for(|progress| progress.finished)
+            // Acknowledge microphone shutdown separately from speech replay
+            // and disk I/O. Status polling owns the final archive barrier.
+            rx.wait_for(|progress| progress.stopping || progress.finished)
                 .await
                 .map_err(|_| "Phone recording stopped unexpectedly")?;
         }

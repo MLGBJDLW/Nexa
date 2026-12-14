@@ -509,7 +509,7 @@ pub(super) fn respond(protocol: NativeLiveProtocol, meeting: bool) -> Option<Val
         }
         NativeLiveProtocol::GeminiLive => {
             let prompt = if meeting {
-                "Apply the configured meeting task and output language to the new evidence only. Do not repeat previous results."
+                "Apply the configured meeting task and output language. For interpretation translate only new speech. For notes return the updated, complete document."
             } else {
                 "Briefly summarize meaningful new observations and speech since your last update. Avoid repeating unchanged details."
             };

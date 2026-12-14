@@ -304,11 +304,12 @@ pub(super) async fn run_socket(
         options
             .meeting
             .as_ref()
-            .map(|settings| settings.instructions(&options.purpose))
+            .map(|settings| settings.live_instructions(&options.purpose))
             .unwrap_or_else(|| super::observation_instructions(&options.purpose))
     };
     let definitions = host.map(|bridge| bridge.definitions());
     let mut decoder = Decoder::new(voice);
+    let mut draft = meeting_tail::Draft::new(options.meeting.as_ref());
     let mut setup = config.setup_functions(
         &instructions,
         voice,
@@ -541,7 +542,7 @@ pub(super) async fn run_socket(
                                 // Gemini also closes the user side of model-only turns.
                                 // An empty completion must not replace the caller's request.
                                 if role == "user" && (!text.trim().is_empty() || !append) { speech_id = Some(id.clone()); }
-                                session.entry(&id, role, &text, append, complete);
+                                draft.entry(session, &id, role, &text, append, complete);
                             }
                             NativeEvent::Started => {
                                 responding = true;
@@ -561,6 +562,7 @@ pub(super) async fn run_socket(
                                 }
                             }
                             NativeEvent::Interrupted => {
+                                draft.clear();
                                 speech_id = None;
                                 if voice {
                                     session.update(|_| LiveEventKind::PlaybackInterrupted);
@@ -578,7 +580,7 @@ pub(super) async fn run_socket(
                                     pending_transcripts += 1;
                                 }
                             }
-                            NativeEvent::TurnComplete => { responding = false; session.response_time(response_started); session.phase(LivePhase::Listening, None); }
+                            NativeEvent::TurnComplete => { draft.finish_turn(session, config.protocol, &value); responding = false; session.response_time(response_started); session.phase(LivePhase::Listening, None); }
                             NativeEvent::Error(error) => return Err(config.safe_error(&error)),
                             NativeEvent::Notice(notice) => session.entry("provider:go-away", "notice", notice, false, true),
                             NativeEvent::Ready | NativeEvent::Closed(_) | NativeEvent::ContinuousCaption { .. } | NativeEvent::ClientTask { .. } => {}
@@ -733,6 +735,7 @@ pub(super) async fn run_socket(
             .reunite(source)
             .map_err(|_| "Unable to finish Live audio")?;
         let tail = meeting_tail::Pending {
+            draft,
             audio: pending_audio_bytes > 0,
             commits: usize::from(awaiting_commit),
             transcripts: pending_transcripts,

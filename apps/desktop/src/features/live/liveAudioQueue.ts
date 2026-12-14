@@ -8,13 +8,13 @@ export class LiveAudioQueue {
   private paused = false;
   private finishing = false;
   private finished: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
-  constructor(private readonly packetBytes: number, private readonly send: (data: Uint8Array) => Promise<void>, private readonly fail: (error: unknown) => void, private readonly windowSize = 1, private readonly recover?: () => void) {}
+  constructor(private readonly packetBytes: number, private readonly send: (data: Uint8Array) => Promise<void>, private readonly fail: (error: unknown) => void, private readonly windowSize = 1, private readonly recover?: () => void, private readonly backlogPackets = 8) {}
   append(chunk: Uint8Array): boolean {
     if (this.closed || this.finishing) return false;
     // Paused samples are intentionally omitted. Returning false would make the
     // recorder's contiguous-delivery guard terminal and prevent reconnection.
     if (this.paused) return true;
-    if (this.queue.length >= 8 || this.bytes + chunk.byteLength > this.packetBytes * 2) {
+    if (this.queue.length >= this.backlogPackets || this.bytes + chunk.byteLength > this.packetBytes * 2) {
       if (this.recover) { this.pause(); this.recover(); return true; }
       this.close(); this.fail(new Error('Live audio is backpressured. Reconnect to continue.')); return false;
     }

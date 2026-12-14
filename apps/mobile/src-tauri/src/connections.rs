@@ -125,6 +125,28 @@ pub async fn get(app: &AppHandle, id: Option<&str>) -> Result<SharedModelConnect
         .ok_or("Configure or synchronize a model connection first.".into())
 }
 
+pub(crate) async fn meeting_speech(
+    app: &AppHandle,
+) -> Result<nexa_core::realtime_transcription::MeetingAsrCatalog, String> {
+    let mut catalog = nexa_core::realtime_transcription::MeetingAsrCatalog::new(
+        crate::meeting_asr::saved_config(app).await?,
+    );
+    let _guard = STORE.lock().await;
+    let store = load(app).await?;
+    let mut accounts = store.connections.values().collect::<Vec<_>>();
+    accounts.sort_by_key(|record| (&record.name, &record.id));
+    for cfg in accounts {
+        catalog.account(
+            &cfg.id,
+            &cfg.name,
+            &cfg.provider,
+            cfg.base_url.as_deref(),
+            &cfg.api_key,
+        );
+    }
+    Ok(catalog)
+}
+
 pub async fn live_connections(app: &AppHandle) -> Result<Vec<Value>, String> {
     let _guard = STORE.lock().await;
     let store = load(app).await?;

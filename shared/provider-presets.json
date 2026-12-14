@@ -4190,10 +4190,10 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-05",
+        "lastVerifiedAt": "2026-12-14",
         "documentationRef": "https://openrouter.ai/~deepseek/deepseek-flash-latest",
         "contextTokens": 1048576,
-        "maxOutputTokens": 384000,
+        "maxOutputTokens": 393216,
         "inputModalities": [
           "text",
           "image"
@@ -4224,25 +4224,18 @@
         "supportedParameters": [
           "frequency_penalty",
           "include_reasoning",
-          "logit_bias",
           "logprobs",
-          "max_completion_tokens",
           "max_tokens",
-          "min_p",
-          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
-          "repetition_penalty",
           "response_format",
-          "seed",
           "stop",
           "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
           "tools",
-          "top_k",
           "top_logprobs",
           "top_p"
         ]
@@ -6062,6 +6055,126 @@
         "documentationRef": "https://openrouter.ai/z-ai/glm-5.3"
       },
       {
+        "id": "~z-ai/glm-latest:free",
+        "name": "Z.ai: GLM Latest (free)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "regions": [
+          "global"
+        ],
+        "lastVerifiedAt": "2026-12-14",
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 943718,
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "effortBudgetExclusive": true,
+            "defaultEffort": "max",
+            "defaultEnabled": true
+          }
+        },
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "max_tokens",
+          "min_p",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_p"
+        ],
+        "documentationRef": "https://openrouter.ai/~z-ai/glm-latest:free"
+      },
+      {
+        "id": "z-ai/glm-5.3:free",
+        "name": "Z.ai: GLM 5.3 (free)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "regions": [
+          "global"
+        ],
+        "lastVerifiedAt": "2026-12-14",
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 943718,
+        "capabilities": {
+          "vision": false,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "effortBudgetExclusive": true,
+            "defaultEffort": "max",
+            "defaultEnabled": true
+          }
+        },
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "max_tokens",
+          "min_p",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "repetition_penalty",
+          "response_format",
+          "seed",
+          "stop",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_k",
+          "top_p"
+        ],
+        "documentationRef": "https://openrouter.ai/z-ai/glm-5.3:free"
+      },
+      {
         "id": "z-ai/glm-5.3-flash",
         "name": "Z.AI: GLM 5.3 Flash",
         "tagKey": "providers.tagFast",
@@ -6400,10 +6513,10 @@
         "name": "Qwen: Qwen3.8 27B",
         "tagKey": "providers.tagCoding",
         "contextTokens": 1024000,
-        "maxOutputTokens": 235929,
+        "maxOutputTokens": 128000,
         "source": "official",
         "status": "active",
-        "lastVerifiedAt": "2026-12-03",
+        "lastVerifiedAt": "2026-12-14",
         "modalities": [
           "text",
           "image",
@@ -14602,9 +14715,9 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-10-08",
+        "lastVerifiedAt": "2026-12-14",
         "documentationRef": "https://openrouter.ai/qwen/qwen3-vl-235b-a22b-instruct",
-        "maxOutputTokens": 32768
+        "maxOutputTokens": 16384
       },
       {
         "id": "qwen/qwen3-max",
@@ -22729,9 +22842,9 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-28",
+        "lastVerifiedAt": "2026-12-14",
         "documentationRef": "https://openrouter.ai/thinkingmachines/inkling",
-        "maxOutputTokens": 471859,
+        "maxOutputTokens": 262144,
         "capabilities": {
           "vision": true,
           "reasoning": {
@@ -24160,6 +24273,68 @@
         },
         "documentationRef": "https://openrouter.ai/openrouter/auto-beta",
         "maxOutputTokens": 128000
+      },
+      {
+        "id": "deepseek/deepseek-v4.1-flash-1214",
+        "name": "DeepSeek: DeepSeek V4.1 Flash 1214",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "regions": [
+          "global"
+        ],
+        "lastVerifiedAt": "2026-12-14",
+        "releaseDate": "2026-12-14",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 393216,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [
+              "none",
+              "low",
+              "high",
+              "max"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "effortBudgetExclusive": true,
+            "defaultEffort": "high",
+            "defaultEnabled": true
+          }
+        },
+        "documentationRef": "https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214",
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "stop",
+          "strict_tool_schemas",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_logprobs",
+          "top_p"
+        ]
       },
       {
         "id": "deepseek/deepseek-v4.1-flash-1017",
@@ -26467,6 +26642,40 @@
           "vision": true
         },
         "documentationRef": "https://www.qiniu.com/ai/model/z-ai/glm-5.4"
+      },
+      {
+        "id": "deepseek/deepseek-v4.1-flash-1214",
+        "name": "DeepSeek V4.1 Flash 1214",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-14",
+        "regions": [
+          "cn-mainland"
+        ],
+        "contextTokens": 1000000,
+        "maxOutputTokens": 384000,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "documentationRef": "https://www.qiniu.com/ai/model/deepseek/deepseek-v4.1-flash-1214"
       }
     ]
   },
@@ -30100,8 +30309,8 @@
     "models": [
       {
         "id": "deepseek-flash",
-        "name": "DeepSeek V4.1 Flash 1017",
-        "version": "DeepSeek-V4.1-Flash-1017",
+        "name": "DeepSeek V4.1 Flash 1214",
+        "version": "DeepSeek-V4.1-Flash-1214",
         "tagKey": "providers.tagLatest",
         "source": "official",
         "status": "active",
@@ -30112,8 +30321,8 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-30",
-        "releaseDate": "2026-10-17",
+        "lastVerifiedAt": "2026-12-14",
+        "releaseDate": "2026-12-14",
         "inputModalities": [
           "text",
           "image"
@@ -30142,9 +30351,10 @@
             "thinkingBudget": {
               "enabled": false
             }
-          }
+          },
+          "parallelToolCalling": true
         },
-        "documentationRef": "https://api-docs.deepseek.com/api/list-models/",
+        "documentationRef": "https://api-docs.deepseek.com/quick_start/pricing/",
         "nativeWebSearch": {
           "dialect": "deepSeekResponses",
           "supportsDomains": false,
@@ -30213,7 +30423,7 @@
       {
         "id": "deepseek-v4-flash",
         "name": "DeepSeek V4 Flash",
-        "version": "DeepSeek-V4.1-Flash-1017",
+        "version": "DeepSeek-V4.1-Flash-1214",
         "tagKey": "providers.tagFast",
         "source": "official",
         "status": "legacy",
@@ -30223,7 +30433,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-30",
+        "lastVerifiedAt": "2026-12-14",
         "releaseDate": "2026-07-31",
         "inputModalities": [
           "text",
@@ -30251,7 +30461,8 @@
             "thinkingBudget": {
               "enabled": false
             }
-          }
+          },
+          "parallelToolCalling": true
         },
         "replacementModelId": "deepseek-flash",
         "deprecationDate": "2026-09-10",
@@ -30262,7 +30473,7 @@
       {
         "id": "deepseek-v4-flash-vision-exp",
         "name": "DeepSeek V4 Flash Vision Experimental",
-        "version": "DeepSeek-V4.1-Flash-1017",
+        "version": "DeepSeek-V4.1-Flash-1214",
         "tagKey": "providers.tagVision",
         "source": "official",
         "status": "legacy",
@@ -30272,7 +30483,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-30",
+        "lastVerifiedAt": "2026-12-14",
         "releaseDate": "2026-08-21",
         "inputModalities": [
           "text",
@@ -30302,7 +30513,8 @@
             "thinkingBudget": {
               "enabled": false
             }
-          }
+          },
+          "parallelToolCalling": true
         },
         "replacementModelId": "deepseek-flash",
         "deprecationDate": "2026-09-10",
@@ -31253,6 +31465,45 @@
             }
           }
         }
+      },
+      {
+        "id": "MiniMax-M4-Highspeed",
+        "name": "MiniMax M4 Highspeed (Pay-as-you-go)",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-14",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 262144,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "documentationRef": "https://platform.minimax.io/docs/api-reference/text-chat-openai",
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "defaultEffort": "max",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "access": "account_enablement"
       },
       {
         "id": "MiniMax-M3",
@@ -39275,6 +39526,43 @@
         }
       },
       {
+        "id": "glm-5-4-261123",
+        "name": "GLM 5.4 (261123)",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-14",
+        "documentationRef": "https://console.volcengine.com/ark/region:cn-beijing/docs/model-list",
+        "contextTokens": 1024000,
+        "maxOutputTokens": 128000,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "defaultEffort": "max",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "supportsStructuredOutput": true
+      },
+      {
         "id": "glm-5-3-flash-260828",
         "name": "glm-5-3-flash-260828",
         "source": "official",
@@ -40936,6 +41224,46 @@
           "vision": true,
           "reasoning": {}
         }
+      },
+      {
+        "id": "minimax/minimax-m4-highspeed",
+        "name": "MiniMax M4 Highspeed",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-14",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 262144,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportedParameters": [
+          "model",
+          "messages",
+          "stream",
+          "max_completion_tokens",
+          "temperature",
+          "top_p",
+          "tools",
+          "tool_choice"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "documentationRef": "https://zenmux.ai/minimax/minimax-m4-highspeed"
       }
     ]
   },
@@ -41348,6 +41676,34 @@
         ]
       },
       {
+        "id": "deepseek-v4.1-flash-economy",
+        "name": "DeepSeek V4.1 Flash Economy",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-14",
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true
+        },
+        "contextTokens": 1000000,
+        "maxOutputTokens": 393216,
+        "regions": [
+          "cn-mainland"
+        ],
+        "recommended": false
+      },
+      {
         "id": "deepseek-v4.1-flash",
         "name": "DeepSeek-V4.1-Flash",
         "source": "official",
@@ -41717,6 +42073,34 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": false,
+        "capabilities": {
+          "vision": true
+        },
+        "contextTokens": 1000000,
+        "maxOutputTokens": 262144,
+        "regions": [
+          "cn-mainland"
+        ],
+        "recommended": false
+      },
+      {
+        "id": "minimax-m4-highspeed",
+        "name": "MiniMax M4 Highspeed",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-14",
         "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
         "inputModalities": [
           "text",
@@ -42311,6 +42695,34 @@
         ]
       },
       {
+        "id": "deepseek-v4.1-flash-economy",
+        "name": "DeepSeek V4.1 Flash Economy",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-14",
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true
+        },
+        "contextTokens": 1000000,
+        "maxOutputTokens": 393216,
+        "regions": [
+          "singapore"
+        ],
+        "recommended": false
+      },
+      {
         "id": "deepseek-v4.1-flash",
         "name": "DeepSeek-V4.1-Flash",
         "source": "official",
@@ -42657,6 +43069,34 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": false,
+        "capabilities": {
+          "vision": true
+        },
+        "contextTokens": 1000000,
+        "maxOutputTokens": 262144,
+        "regions": [
+          "singapore"
+        ],
+        "recommended": false
+      },
+      {
+        "id": "minimax-m4-highspeed",
+        "name": "MiniMax M4 Highspeed",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-14",
         "documentationRef": "https://cloud.tencent.com/document/product/1823/130051",
         "inputModalities": [
           "text",
@@ -43853,6 +44293,34 @@
         "access": "account_enablement",
         "productReadiness": "known",
         "lastVerifiedAt": "2026-12-08",
+        "documentationRef": "https://www-sg.tencentcloud.com/document/product/1300/78934",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": false,
+        "capabilities": {
+          "vision": true
+        },
+        "contextTokens": 1000000,
+        "maxOutputTokens": 262144,
+        "regions": [
+          "singapore"
+        ],
+        "recommended": false
+      },
+      {
+        "id": "minimax-m4-highspeed",
+        "name": "MiniMax M4 Highspeed",
+        "source": "official",
+        "status": "active",
+        "access": "account_enablement",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-14",
         "documentationRef": "https://www-sg.tencentcloud.com/document/product/1300/78934",
         "inputModalities": [
           "text",

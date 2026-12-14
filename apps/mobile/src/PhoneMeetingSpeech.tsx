@@ -35,13 +35,17 @@ export function PhoneMeetingSpeech() {
     ?? phoneMeetingPresets.find(item => item.id === (locale.startsWith('zh') ? 'tencent-realtime' : 'deepgram-realtime'))
     ?? phoneMeetingPresets[0];
   const nova = preset.apiStyle === 'deepgram_realtime_asr';
+  const tencent = preset.apiStyle === 'tencent_realtime_asr';
   const models = preset.models.filter(model => model.descriptor.lifecycle !== 'removed');
   const model = selection ?? defaultSttItem(models)?.id ?? '';
   const selectedModel = models.find(item => item.id === model);
   const selectedLanguage = sttLanguageForModel(selectedModel, language) ?? 'multi';
   const baseUrl = nova && region === europeanNova ? region : preset.baseUrl;
   const reuse = saved?.configured && saved.presetId === preset.id && saved.baseUrl === baseUrl;
-  const fields = nova ? [t('settings.apiKey')] : ['AppID', 'SecretId', 'SecretKey'];
+  const fields = tencent ? ['AppID', 'SecretId', 'SecretKey'] : [t('settings.apiKey')];
+  const savedPreset = phoneMeetingPresets.find(item => item.id === saved?.presetId);
+  const savedModel = savedPreset?.models.find(item => item.id === saved?.model)
+    ?? (savedPreset && !saved?.model ? defaultSttItem(savedPreset.models) : null);
   const empty = !credentials.some(value => value?.trim());
   const ready = !!selectedModel && (empty ? reuse : fields.every((_, index) => credentials[index]?.trim()));
   const reset = (state?: Status) => {
@@ -85,7 +89,7 @@ export function PhoneMeetingSpeech() {
       <UsersRound size={17} className="text-accent"/>
       <span className="min-w-0 flex-1">{t('remote.meetingSpeech')}
         {saved?.configured && <span className="mt-1 flex items-center gap-1 text-xs font-normal text-text-secondary">
-          <ShieldCheck size={14}/>{phoneMeetingPresets.find(item => item.id === saved.presetId)?.name}
+          <ShieldCheck size={14}/><span className="min-w-0 wrap-anywhere">{savedPreset?.name} · {savedModel?.name ?? saved.model}</span>
         </span>}
       </span>
       <ChevronDown size={16} className={expanded ? 'rotate-180' : ''}/>
@@ -99,12 +103,15 @@ export function PhoneMeetingSpeech() {
           {phoneMeetingPresets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </label>
-      {(models.length > 1 || !selectedModel) && <label>{t('remote.model')}
+      <label>{t('remote.model')}
         <select value={model} onChange={event => setSelection(event.target.value)}>
           {!selectedModel && <option value={model} disabled>{model}</option>}
           {models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
-      </label>}
+      </label>
+      {selectedModel && <p className="text-xs text-text-secondary">
+        {t(selectedModel.nativeDiarization ? 'live.nativeDiarization' : 'live.localDiarization')}
+      </p>}
       {nova && <>
         <label>{t('settings.modelMetaRegion')}
           <select value={baseUrl} onChange={event => { setRegion(event.target.value); setCredentials([]); }}>
@@ -126,7 +133,7 @@ export function PhoneMeetingSpeech() {
       </>}
       {reuse && <p className="text-xs text-text-secondary">{t('remote.meetingSpeechKey')}</p>}
       {fields.map((field, index) => <label key={field}>{field}
-        <input type={nova || index === 2 ? 'password' : 'text'} autoComplete="off" autoCapitalize="none"
+        <input type={!tencent || index === 2 ? 'password' : 'text'} autoComplete="off" autoCapitalize="none"
           spellCheck={false} inputMode={field === 'AppID' ? 'numeric' : 'text'} value={credentials[index] ?? ''}
           placeholder={reuse && empty ? '••••••••' : field}
           onChange={event => { const next = [...credentials]; next[index] = event.target.value; setCredentials(next); }}/>

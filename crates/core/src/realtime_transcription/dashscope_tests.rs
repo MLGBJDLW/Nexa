@@ -64,7 +64,12 @@ async fn dashscope_task_protocol_covers_live_capture_replay_and_failure() {
         let config = crate::app_settings::SpeechToTextConfig {
             provider: "alibaba_model_studio".into(),
             api_style: "dashscope_streaming_asr".into(),
-            model: "qwen-audio-3.1-asr-flash-streaming".into(),
+            model: match mode {
+                "replay" => "paraformer-realtime-v2",
+                "failure" => "fun-asr-realtime",
+                _ => "qwen-audio-3.1-asr-flash-streaming",
+            }
+            .into(),
             api_key: "test".into(),
             base_url: Some(format!("http://{address}/api-ws/v1")),
             ..Default::default()

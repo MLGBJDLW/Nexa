@@ -92,11 +92,13 @@ test('OpenRouter advertises current parameters on physical and moving routes', (
   assert.equal(model('openrouter', 'tencent/hy3').replacementModelId, undefined);
 });
 
-test('stable Alibaba Decision Model is opt-in on the two supported workspace routes', () => {
+test('stable Alibaba Decision Model is opt-in and bound to its workspace region', () => {
   const decisions = read('system-one-provider-presets');
   const routes = decisions.filter(preset => preset.models.some(row => row.id === 'decision-model'));
-  assert.deepEqual(routes.map(route => route.id), ['alibaba-model-studio-cn', 'alibaba-model-studio-intl']);
-  for (const [route, region] of [[routes[0], 'cn-beijing'], [routes[1], 'ap-southeast-1']]) {
+  const regions = { cn: 'cn-beijing', intl: 'ap-southeast-1', us: 'us-east-1', de: 'eu-central-1', jp: 'ap-northeast-1', hk: 'cn-hongkong' };
+  assert.equal(routes.length, Object.keys(regions).length);
+  for (const [suffix, region] of Object.entries(regions)) {
+    const route = routes.find(item => item.id === `alibaba-model-studio-${suffix}`);
     const row = route.models.find(row => row.id === 'decision-model');
     assert.equal(route.baseUrl, '');
     assert.equal(route.baseUrlPlaceholder, `https://<WorkspaceId>.${region}.maas.aliyuncs.com/compatible-mode/v1`);
@@ -106,8 +108,12 @@ test('stable Alibaba Decision Model is opt-in on the two supported workspace rou
     assert.equal(row.contextTokens, 268_288);
     assert.deepEqual(row.inputModalities, ['text', 'image']);
     assert.deepEqual(row.outputModalities, ['decisions']);
+    if (suffix !== 'cn' && suffix !== 'intl') {
+      assert.equal(route.models.length, 1);
+      continue;
+    }
     const announced = route.models.find(m => m.id === 'decision-model-preview');
-    assert.equal(announced.status, 'deprecated');
+    assert.equal(announced.status, 'removed');
     assert.equal(announced.deprecationDate, '2026-12-14');
     assert.equal(announced.access, 'account_enablement');
     assert.equal(announced.replacementModelId, undefined);

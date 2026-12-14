@@ -1350,6 +1350,7 @@ fn main() {
             async commands::cancel_voice_audio_spool_cmd(session_id, state),
             async commands::start_realtime_transcription_cmd(app_handle, app_state, realtime_state, live_capture),
             async commands::live_connections_cmd(app),
+            async commands::meeting_asr_choices_cmd(app),
             async commands::save_live_voice_account_cmd(app, protocol, base_url, key),
             async commands::remove_live_voice_account_cmd(app, id),
             async commands::test_live_handshake_cmd(app, selection),

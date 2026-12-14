@@ -21,18 +21,33 @@ pub struct RoutePreset {
 pub struct RouteModel {
     pub id: String,
     #[serde(default)]
+    aliases: Vec<String>,
+    #[serde(default)]
+    pub(crate) regions: Vec<String>,
+    /// The live adapter requests and consumes the provider's own speaker labels.
+    #[serde(default)]
+    pub native_diarization: bool,
+    #[serde(default)]
     recommended: bool,
     status: Option<String>,
     pub(crate) language_options: Option<Vec<String>>,
 }
 
 impl RoutePreset {
+    pub fn models(&self) -> impl Iterator<Item = &RouteModel> {
+        self.models
+            .iter()
+            .filter(|model| model.status.as_deref() != Some("removed"))
+    }
+
     /// Only legacy records without a model inherit the recommended choice.
     /// A deleted or unrecognized explicit selection must never be substituted.
     pub fn resolve_model(&self, selection: Option<&str>) -> Option<&RouteModel> {
-        self.models.iter().find(|model| {
-            model.status.as_deref() != Some("removed")
-                && selection.map_or(model.recommended, |id| id.trim() == model.id)
+        self.models().find(|model| {
+            selection.map_or(model.recommended, |id| {
+                let id = id.trim();
+                id == model.id || model.aliases.iter().any(|alias| alias == id)
+            })
         })
     }
 }

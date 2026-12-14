@@ -15,6 +15,8 @@ import {
   validTencentAsrCredentials,
   findSttProviderPreset,
   STT_PROVIDER_PRESETS,
+  sttHasNativeDiarization,
+  sttModelsForEndpoint,
   sttLanguageForModel,
   sttRuntimeCapabilities,
 } from '../../lib/sttProviderPresets';
@@ -93,7 +95,8 @@ export function SpeechToTextSettingsPanel({
   );
   const scopeActive = Boolean(matchedPreset && scopedPresets.some((preset) => preset.id === matchedPreset.id));
   const activePreset = scopeActive ? matchedPreset! : scopedPresets[0];
-  const selectedModel = activePreset.models.find(model => model.id === config.model);
+  const availableModels = useMemo(() => sttModelsForEndpoint(activePreset, config.baseUrl), [activePreset, config.baseUrl]);
+  const selectedModel = availableModels.find(model => model.id === config.model || model.descriptor.aliases.includes(config.model));
   const selectedModelDescriptor = selectedModel?.descriptor;
   const deliversLiveInterim = sttRuntimeCapabilities(config).transcriptDelivery === 'interimAndFinal';
   const isWhisper = config.apiStyle === 'local_whisper';
@@ -105,7 +108,10 @@ export function SpeechToTextSettingsPanel({
     ? featureCredential(agentConfigs, 'stt', STT_PROVIDER_PRESETS.filter(p => p.provider === config.provider && p.apiStyle === config.apiStyle), config.provider, config.baseUrl, config.connectionId)
     : null;
   const resolvedApiKey = config.apiKey.trim() || sharedKeySource?.apiKey.trim() || '';
-  const configured = scopeActive && (!isTencent || validTencentAsrCredentials(resolvedApiKey)) && (isWhisper || (isSherpa
+  const validModel = activePreset.transcription.audioInput !== 'chunkStream'
+    || (selectedModel && selectedModel.descriptor.lifecycle !== 'removed');
+  const configured = scopeActive && validModel
+    && (!isTencent || validTencentAsrCredentials(resolvedApiKey)) && (isWhisper || (isSherpa
     ? Boolean(
         config.executablePath?.trim()
         && config.tokensPath?.trim()
@@ -264,13 +270,16 @@ export function SpeechToTextSettingsPanel({
                   <CatalogModelPicker
                     value={config.model}
                     onValueChange={model => update({ model, language: sttLanguageForModel(
-                      activePreset.models.find(item => item.id === model), config.language,
+                      availableModels.find(item => item.id === model), config.language,
                     ) ?? null })}
-                    models={activePreset.models}
+                    models={availableModels}
                     surface="speech_to_text"
                   />
                 )}
                 <ModelDescriptorBadges descriptor={selectedModelDescriptor} surface="speech_to_text" />
+                {scopeActive && deliversLiveInterim && validModel && <p className="text-xs text-text-secondary">
+                  {t(sttHasNativeDiarization(config) ? 'live.nativeDiarization' : 'live.localDiarization')}
+                </p>}
               </div>
             )}
             {!isWhisper && !isTencent && (

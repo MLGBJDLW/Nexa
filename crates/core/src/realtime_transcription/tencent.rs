@@ -32,10 +32,16 @@ fn signed_url(
     // V2 signs the host, path and sorted query, without scheme or signature.
     // https://cloud.tencent.com/document/product/1093/131127
     let expired = timestamp + 300;
+    let model = config.model.trim();
+    let diarization = if config.native_diarization() {
+        "&speaker_diarization=1"
+    } else {
+        ""
+    };
     let canonical = format!(
-        "asr.cloud.tencent.com/asr/v2/{app}?engine_model_type=16k_zh_en_speaker_2.0\
+        "asr.cloud.tencent.com/asr/v2/{app}?engine_model_type={model}\
          &expired={expired}&needvad=1&nonce={nonce}&result_mod=1&secretid={id}\
-         &sentence_strategy=0&speaker_diarization=1&timestamp={timestamp}&voice_format=1&voice_id={voice}"
+         &sentence_strategy=0{diarization}&timestamp={timestamp}&voice_format=1&voice_id={voice}"
     );
     let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret.as_bytes());
     let signature = STANDARD.encode(hmac::sign(&key, canonical.as_bytes()));
@@ -96,6 +102,7 @@ pub(super) async fn connect(config: &SpeechToTextConfig) -> Result<Socket, Strin
 
 #[derive(Default)]
 pub(super) struct Stream {
+    plain: bool,
     epoch: u32,
     base_bytes: u64,
     confirmed_id: Option<u64>,
@@ -113,6 +120,13 @@ struct Row {
 }
 
 impl Stream {
+    pub(super) fn new(config: &SpeechToTextConfig) -> Self {
+        Self {
+            plain: config.model.trim() == "16k_zh_en_2.0",
+            ..Self::default()
+        }
+    }
+
     pub(super) fn reconnect(&mut self, confirmed: u64) {
         self.epoch += 1;
         self.base_bytes = confirmed;
@@ -155,7 +169,9 @@ impl Stream {
                 Some(1) => true,
                 _ => return Err(INVALID.into()),
             };
-            let speaker = item["speaker_id"].as_u64().filter(|n| *n <= 9);
+            let speaker = item["speaker_id"]
+                .as_u64()
+                .filter(|n| !self.plain && *n <= 9);
             let final_seen = self.confirmed_id.is_some_and(|last| id <= last);
             if final_seen {
                 let Some(row) = self.recent.get_mut(&id) else {
@@ -224,7 +240,18 @@ impl Stream {
             }
             let row = &self.recent[&id];
             if let Some((_, callback)) = &events.live {
-                let label = row.speaker.map(|n| format!("{}·{}", self.epoch + 1, n + 1));
+                let native = row.speaker.map(|n| format!("{}·{}", self.epoch + 1, n + 1));
+                let base = self.base_bytes / 32;
+                let label = if row.complete {
+                    let start =
+                        base.saturating_add(item["start_time"].as_u64().unwrap_or_default());
+                    let end = base.saturating_add(item["end_time"].as_u64().unwrap_or_default());
+                    audio
+                        .voices
+                        .resolve(native.as_deref(), start, end.min(audio.sent / 32))
+                } else {
+                    native.map(|id| audio.voices.labels.get(&id).cloned().unwrap_or(id))
+                };
                 callback(
                     if row.complete { "final" } else { "interim" },
                     Some(&row.text),
@@ -290,6 +317,13 @@ mod tests {
             &speaker_diarization=1&timestamp=1700000000&voice_format=1&voice_id=123e4567-e89b-42d3-a456-426614174000\
             &signature=4NHT76h8h9DmDniLhZX%2BW2q%2FWR8%3D";
         assert!(url == expected, "Tencent V2 test vector mismatch");
+        config.model = "16k_zh_en_2.0".into();
+        let plain = request(&config).unwrap();
+        assert!(plain.contains("engine_model_type=16k_zh_en_2.0&"));
+        assert!(!plain.contains("speaker_diarization"));
+        config.model = "16k_zh_en_2.0&unsafe=1".into();
+        assert!(request(&config).is_err());
+        config.model = "16k_zh_en_speaker_2.0".into();
         let rejected = json!({"code":4002, "message":url, "speaker_context_id":"private"});
         assert!(
             check_code(&rejected).unwrap_err() == "Tencent ASR authentication failed",

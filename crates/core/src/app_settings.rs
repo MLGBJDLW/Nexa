@@ -248,6 +248,14 @@ impl Default for SpeechToTextConfig {
 }
 
 impl SpeechToTextConfig {
+    pub fn native_diarization(&self) -> bool {
+        crate::speech_credentials::speech_input_presets()
+            .iter()
+            .find(|preset| preset.api_style == self.api_style)
+            .and_then(|preset| preset.resolve_model(Some(&self.model)))
+            .is_some_and(|model| model.native_diarization)
+    }
+
     pub(crate) fn deepgram_language(&self) -> Option<&str> {
         let model = crate::speech_credentials::speech_input_presets()
             .iter()
@@ -339,7 +347,7 @@ impl SpeechToTextConfig {
                 }
             }
             "openai_realtime_transcription" => {
-                self.model.trim() == "gpt-live-transcribe"
+                matches!(self.model.trim(), "gpt-live-transcribe" | "gpt-transcribe")
                     && !self.api_key.trim().is_empty()
                     && self
                         .base_url
@@ -348,7 +356,7 @@ impl SpeechToTextConfig {
             }
             "tencent_realtime_asr" => {
                 let mut parts = self.api_key.trim().split(':');
-                self.model.trim() == "16k_zh_en_speaker_2.0"
+                matches!(self.model.trim(), "16k_zh_en_speaker_2.0" | "16k_zh_en_2.0")
                     && self.base_url.as_deref() == Some("wss://asr.cloud.tencent.com/asr/v2")
                     && parts
                         .next()
@@ -407,10 +415,9 @@ impl SpeechToTextConfig {
             "dashscope_streaming_asr" => {
                 crate::dashscope_speech::is_streaming_asr_model(&self.model)
                     && !self.api_key.trim().is_empty()
-                    && self
-                        .base_url
-                        .as_deref()
-                        .is_some_and(|v| !v.trim().is_empty())
+                    && self.base_url.as_deref().is_some_and(|base| {
+                        crate::dashscope_speech::streaming_model_available(base, &self.model)
+                    })
             }
             "openai_transcription"
             | "dashscope_asr"
@@ -1801,6 +1808,12 @@ mod tests {
             ..SpeechToTextConfig::default()
         };
         assert!(realtime.is_configured());
+        assert!(!realtime.native_diarization());
+        assert!(SpeechToTextConfig {
+            model: "gpt-transcribe".into(),
+            ..realtime.clone()
+        }
+        .is_configured());
 
         let mut nova = SpeechToTextConfig {
             provider: "deepgram".into(),
@@ -1814,6 +1827,8 @@ mod tests {
         assert!(!nova.is_configured());
         nova.model = "nova-3-medical".into();
         assert!(nova.is_configured());
+        nova.model = "nova-3-general".into();
+        assert!(nova.is_configured() && nova.native_diarization());
         nova.model = "unknown".into();
         assert!(!nova.is_configured());
         nova.model = "nova-3".into();
@@ -1832,6 +1847,7 @@ mod tests {
         ] {
             mistral.model = alias.into();
             assert!(mistral.is_configured());
+            assert_eq!(mistral.native_diarization(), alias.contains("transcribe"));
         }
         mistral.model = "voxtral-mini-transcribe-latest".into();
         assert!(!mistral.is_configured());

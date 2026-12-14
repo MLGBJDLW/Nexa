@@ -65,6 +65,7 @@ export function localLiveTransport(client: LocalClient): LiveTransport {
       return `Background task ${runId} was accepted. Follow its progress in the selected chat.`;
     },
     connections: () => live('connections'),
+    speechChoices: () => meeting('speechChoices'),
     start: request => live('start', request),
     snapshot: sessionId => live('snapshot', {sessionId}),
     frame: (sessionId, mimeType, data) => live('frame', {sessionId, mimeType, data}),

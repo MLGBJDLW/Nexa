@@ -94,12 +94,13 @@
     "apiStyle": "openai_realtime_transcription",
     "requiresApiKey": true,
     "baseUrl": "https://api.openai.com/v1",
-    "description": "Streams 24 kHz PCM microphone audio over a Realtime session and returns transcript deltas while you speak.",
+    "description": "Streams 24 kHz PCM audio. GPT Live Transcribe returns text as you speak. GPT Transcribe starts after each committed turn.",
     "transcription": {"audioInput": "chunkStream", "transcriptDelivery": "interimAndFinal", "interimSemantics": "appendDelta", "finalization": "clientCommit", "transport": "websocket", "sampleRateHz": 24000, "engineStreamingCapable": true},
     "models": [
-      {"id": "gpt-live-transcribe", "name": "GPT Live Transcribe", "source": "official", "productReadiness": "known", "recommended": true, "lastVerifiedAt": "2026-09-29"}
+      {"id": "gpt-live-transcribe", "name": "GPT Live Transcribe", "source": "official", "productReadiness": "known", "recommended": true, "lastVerifiedAt": "2026-12-14"},
+      {"id": "gpt-transcribe", "name": "GPT Transcribe · Committed turns", "source": "official", "productReadiness": "known", "recommended": false, "lastVerifiedAt": "2026-12-14"}
     ],
-    "lastVerifiedAt": "2026-09-29",
+    "lastVerifiedAt": "2026-12-14",
     "documentationUrls": ["https://developers.openai.com/api/docs/guides/realtime-transcription"]
   },
   {
@@ -125,15 +126,18 @@
     "apiStyle": "dashscope_streaming_asr",
     "requiresApiKey": true,
     "baseUrl": "https://dashscope.aliyuncs.com/api-ws/v1/inference",
-    "description": "Live multilingual Qwen Audio recognition with sentence snapshots and task completion.",
+    "description": "Stream 16 kHz audio to Qwen Audio, Fun-ASR or Paraformer. The available models depend on your Alibaba Cloud region.",
     "transcription": {"audioInput": "chunkStream", "transcriptDelivery": "interimAndFinal", "interimSemantics": "replaceSnapshot", "finalization": "taskFinish", "transport": "websocket", "sampleRateHz": 16000, "engineStreamingCapable": true},
     "models": [
-      {"id": "qwen-audio-3.1-asr-flash-streaming", "name": "Qwen Audio 3.1 ASR Flash Streaming", "source": "official", "productReadiness": "known", "recommended": true, "lastVerifiedAt": "2026-09-29"},
-      {"id": "qwen-audio-3.0-asr-flash-streaming", "name": "Qwen Audio 3.0 ASR Flash Streaming", "source": "official", "productReadiness": "known", "recommended": false, "lastVerifiedAt": "2026-09-29"},
-      {"id": "qwen-audio-3.1-asr-flash-message", "name": "Qwen Audio 3.1 ASR Flash Message", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-09-29"}
+      {"id": "qwen-audio-3.1-asr-flash-streaming", "name": "Qwen Audio 3.1 ASR Flash Streaming", "source": "official", "productReadiness": "known", "recommended": true, "regions": ["cn-beijing", "ap-southeast-1"], "lastVerifiedAt": "2026-12-14"},
+      {"id": "qwen-audio-3.0-asr-flash-streaming", "name": "Qwen Audio 3.0 ASR Flash Streaming", "source": "official", "productReadiness": "known", "recommended": false, "regions": ["cn-beijing", "ap-southeast-1", "eu-central-1"], "lastVerifiedAt": "2026-12-14"},
+      {"id": "qwen-audio-3.1-asr-flash-message", "name": "Qwen Audio 3.1 ASR Flash Message", "source": "official", "productReadiness": "known", "regions": ["cn-beijing", "ap-southeast-1"], "lastVerifiedAt": "2026-12-14"},
+      {"id": "fun-asr-realtime", "name": "Fun-ASR Realtime", "source": "official", "productReadiness": "known", "recommended": false, "regions": ["cn-beijing", "ap-southeast-1"], "lastVerifiedAt": "2026-12-14", "documentationRef": "https://help.aliyun.com/en/model-studio/fun-asr-client-events"},
+      {"id": "fun-asr-realtime-2026-02-28", "name": "Fun-ASR Realtime (2026-02-28, Beijing)", "source": "official", "productReadiness": "known", "recommended": false, "regions": ["cn-beijing"], "lastVerifiedAt": "2026-12-14", "documentationRef": "https://help.aliyun.com/en/model-studio/fun-asr-client-events"},
+      {"id": "paraformer-realtime-v2", "name": "Paraformer Realtime v2 (Beijing)", "source": "official", "productReadiness": "known", "recommended": false, "regions": ["cn-beijing"], "lastVerifiedAt": "2026-12-14", "documentationRef": "https://help.aliyun.com/en/model-studio/paraformer-client-events"}
     ],
-    "lastVerifiedAt": "2026-09-29",
-    "documentationUrls": ["https://help.aliyun.com/en/model-studio/real-time-speech-recognition-user-guide", "https://help.aliyun.com/en/model-studio/qwen-audio-3-1-asr-flash-message"]
+    "lastVerifiedAt": "2026-12-14",
+    "documentationUrls": ["https://help.aliyun.com/en/model-studio/real-time-speech-recognition-user-guide", "https://help.aliyun.com/en/model-studio/qwen-audio-3-1-asr-flash-message", "https://help.aliyun.com/en/model-studio/fun-asr-server-events", "https://help.aliyun.com/en/model-studio/paraformer-server-events"]
   },
   {
     "id": "alibaba-qwen-audio",
@@ -397,7 +401,7 @@
     "apiStyle": "tencent_realtime_asr",
     "requiresApiKey": true,
     "baseUrl": "wss://asr.cloud.tencent.com/asr/v2",
-    "description": "Live speaker separation for mixed Chinese and English. Requires Tencent Cloud ASR V2 access. Experimental. Speaker context sharing is off.",
+    "description": "Tencent Cloud ASR V2 for Chinese, English and regional dialects. Speaker 2.0 labels speakers in real time. Speaker context sharing is off.",
     "transcription": {
       "audioInput": "chunkStream",
       "transcriptDelivery": "interimAndFinal",
@@ -411,14 +415,24 @@
       {
         "id": "16k_zh_en_speaker_2.0",
         "name": "Chinese + English · Speaker 2.0",
+        "nativeDiarization": true,
         "recommended": true,
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-11"
+        "lastVerifiedAt": "2026-12-14"
+      },
+      {
+        "id": "16k_zh_en_2.0",
+        "name": "Chinese + English · 2.0",
+        "recommended": false,
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-14"
       }
     ],
-    "lastVerifiedAt": "2026-12-11",
+    "lastVerifiedAt": "2026-12-14",
     "documentationUrls": [
       "https://cloud.tencent.com/document/product/1093/131127",
       "https://cloud.tencent.com/document/product/1093/130881"
@@ -444,6 +458,8 @@
     "models": [
       {
         "id": "nova-3",
+        "aliases": ["nova-3-general"],
+        "nativeDiarization": true,
         "name": "Nova-3",
         "recommended": true,
         "source": "official",
@@ -453,6 +469,7 @@
       },
       {
         "id": "nova-3-medical",
+        "nativeDiarization": true,
         "name": "Nova-3 Medical",
         "languageOptions": ["multi", "en", "en-US", "en-AU", "en-CA", "en-GB", "en-IE", "en-IN", "en-NZ"],
         "source": "official",
@@ -462,6 +479,7 @@
       },
       {
         "id": "nova-3-pharma",
+        "nativeDiarization": true,
         "name": "Nova-3 Pharma",
         "languageOptions": ["en", "en-US", "en-AU", "en-CA", "en-GB", "en-IE", "en-IN", "en-NZ"],
         "source": "official",
@@ -471,22 +489,24 @@
       },
       {
         "id": "nova-2",
+        "aliases": ["nova-2-general"],
+        "nativeDiarization": true,
         "name": "Nova-2",
         "source": "official",
         "status": "active",
         "productReadiness": "known",
         "lastVerifiedAt": "2026-12-13"
       },
-      {"id":"nova-2-meeting","name":"Nova-2 Meeting","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
-      {"id":"nova-2-phonecall","name":"Nova-2 Phone Call","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
-      {"id":"nova-2-finance","name":"Nova-2 Finance","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
-      {"id":"nova-2-conversationalai","name":"Nova-2 Conversational AI","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
-      {"id":"nova-2-voicemail","name":"Nova-2 Voicemail","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
-      {"id":"nova-2-video","name":"Nova-2 Video","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
-      {"id":"nova-2-medical","name":"Nova-2 Medical","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
-      {"id":"nova-2-drivethru","name":"Nova-2 Drive Thru","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
-      {"id":"nova-2-automotive","name":"Nova-2 Automotive","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
-      {"id":"nova-2-atc","name":"Nova-2 Air Traffic Control","languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"}
+      {"id":"nova-2-meeting","name":"Nova-2 Meeting","nativeDiarization":true,"languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-phonecall","name":"Nova-2 Phone Call","nativeDiarization":true,"languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-finance","name":"Nova-2 Finance","nativeDiarization":true,"languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-conversationalai","name":"Nova-2 Conversational AI","nativeDiarization":true,"languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-voicemail","name":"Nova-2 Voicemail","nativeDiarization":true,"languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-video","name":"Nova-2 Video","nativeDiarization":true,"languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-medical","name":"Nova-2 Medical","nativeDiarization":true,"languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-drivethru","name":"Nova-2 Drive Thru","nativeDiarization":true,"languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-automotive","name":"Nova-2 Automotive","nativeDiarization":true,"languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"},
+      {"id":"nova-2-atc","name":"Nova-2 Air Traffic Control","nativeDiarization":true,"languageOptions":["en","en-US"],"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-13"}
     ],
     "lastVerifiedAt": "2026-12-13",
     "documentationUrls": [
@@ -503,7 +523,7 @@
     "apiStyle": "mistral_realtime_asr",
     "requiresApiKey": true,
     "baseUrl": "https://api.mistral.ai/v1/audio/transcriptions/realtime",
-    "description": "Voxtral 3 streams 16 kHz PCM and returns incremental and final transcripts.",
+    "description": "Voxtral 3 streams 16 kHz PCM and labels speakers in live meetings. Realtime 2602 only returns text.",
     "transcription": {
       "audioInput": "chunkStream",
       "transcriptDelivery": "interimAndFinal",
@@ -516,6 +536,7 @@
     "models": [
       {
         "id": "voxtral-mini-transcribe-realtime-3-0",
+        "nativeDiarization": true,
         "aliases": ["voxtral-mini-transcribe-realtime-3", "voxtral-mini-transcribe-realtime-latest"],
         "name": "Voxtral Mini Realtime 3",
         "access": "public",
@@ -523,7 +544,7 @@
         "status": "preview",
         "productReadiness": "known",
         "recommended": true,
-        "lastVerifiedAt": "2026-11-05",
+        "lastVerifiedAt": "2026-12-14",
         "documentationRef": "https://docs.mistral.ai/studio/audio/speech-to-text/transcribe-in-realtime"
       },
       {
@@ -541,9 +562,10 @@
       }
     ],
     "documentationUrls": [
-      "https://docs.mistral.ai/studio/audio/speech-to-text/transcribe-in-realtime"
+      "https://docs.mistral.ai/studio/audio/speech-to-text/transcribe-in-realtime",
+      "https://docs.mistral.ai/studio/audio/speech-to-text/diarize-speakers"
     ],
-    "lastVerifiedAt": "2026-11-19"
+    "lastVerifiedAt": "2026-12-14"
   },
   {
     "id": "mistral",

@@ -18,7 +18,7 @@ function identity(entry: LiveEntry, notes: MeetingNotes) {
 export function projectedSpeech(entry: LiveEntry, notes: MeetingNotes, speaker: string) {
   const id = identity(entry, notes);
   const edit = notes.edits[entry.id];
-  const name = id ? notes.people[id] || speaker + ' ' + id : '';
+  const name = id ? notes.people[id] || speaker + ' ' + id.replace(/^local-/, '') : '';
   return { id, name, marked: !!edit?.marked, text: edit?.text ?? entry.text };
 }
 
@@ -49,8 +49,8 @@ function EditSpeech({ entry, entries, editor, people, close }: {
   const stale = notes.revision !== base.revision || base.speaker !== original.id
     || (draftSource !== undefined && draftSource !== entry.text);
   const [person, setPerson] = useState(original.id);
-  const [name, setName] = useState('');
-  const [rename, setRename] = useState(false);
+  const [name, setName] = useState(notes.people[original.id] ?? '');
+  const [rename, setRename] = useState(!!original.id);
   const [merge, setMerge] = useState(false);
   const previous = notes.edits[entry.id];
   const isNew = person === '+';
@@ -58,7 +58,7 @@ function EditSpeech({ entry, entries, editor, people, close }: {
   async function save() {
     const next = { ...notes, people: {...notes.people}, edits: {...notes.edits} };
     const id = isNew ? crypto.randomUUID() : person;
-    if (isNew || rename) next.people[id] = name.trim();
+    if (isNew || (rename && name.trim())) next.people[id] = name.trim();
     if (canMerge && merge) {
       next.aliases = { ...notes.aliases, [original.id]: id };
       for (const [source, target] of Object.entries(next.aliases)) {
@@ -71,14 +71,16 @@ function EditSpeech({ entry, entries, editor, people, close }: {
       if (text === entry.text) delete change.text;
       else change.text = text;
     }
-    next.edits[entry.id] = change;
+    if (Object.keys(change).length) next.edits[entry.id] = change;
+    else delete next.edits[entry.id];
     if (await editor.update(next)) close();
   }
   return <div className="space-y-2 rounded-xl border border-accent/30 bg-surface-1 p-3" data-testid="meeting-edit">
     <label className="block space-y-1 text-xs text-text-secondary">
       <span>{t('live.speaker')}</span>
       <NexaSelect className={field} value={person} onChange={event => {
-        setPerson(event.target.value); setName(''); setRename(false); setMerge(false);
+        const value = event.target.value;
+        setPerson(value); setName(notes.people[value] ?? ''); setRename(!!value && value === original.id); setMerge(false);
       }}>
         <option value="">{t('live.unassigned')}</option>
         {[...people].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
@@ -106,7 +108,7 @@ function EditSpeech({ entry, entries, editor, people, close }: {
     {stale && <p role="alert" className="text-xs text-danger">{t('live.editChanged')}</p>}
     <div className="flex justify-end gap-2">
       <button type="button" className={panelButton} disabled={editor.busy} onClick={close}>{t('common.cancel')}</button>
-      <button type="button" className={panelButton + ' bg-accent/10 !text-accent'} disabled={editor.busy || stale || !text.trim() || ((rename || isNew) && !name.trim())} onClick={() => void save()}>{t('common.save')}</button>
+      <button type="button" className={panelButton + ' bg-accent/10 !text-accent'} disabled={editor.busy || stale || !text.trim() || (isNew && !name.trim())} onClick={() => void save()}>{t('common.save')}</button>
     </div>
   </div>;
 }
@@ -136,7 +138,7 @@ export const MeetingTranscript = memo(function MeetingTranscript({entries, edito
       if ((markedOnly && !row.marked) || (search && !(row.name + ' ' + row.text).toLocaleLowerCase().includes(search))) return [];
       return [{entry, row}];
     });
-    return {people, filtered, marked, speakerLabels: entries.some(e => e.speakerId)};
+    return {people, filtered, marked, speakerLabels: entries.some(e => e.speakerId?.startsWith('local-')) ? 'live.localDiarization' as const : 'live.labelsBeta' as const};
   }, [entries, notes, query, markedOnly, t]);
   // Keep the focused editor mounted across search changes and rolling-window eviction.
   const visible = filtered.slice(-limit);
@@ -164,7 +166,7 @@ export const MeetingTranscript = memo(function MeetingTranscript({entries, edito
         <Bookmark size={15} fill={markedOnly ? 'currentColor' : 'none'}/>{marked}
       </button>
     </div>
-    <p className="flex items-center gap-1.5 px-4 pt-2 text-xs text-text-tertiary"><Users size={14}/>{speakerLabels ? t('live.labelsBeta') : t('live.manualSpeakers')} · {people.size}</p>
+    <p className="flex items-center gap-1.5 px-4 pt-2 text-xs text-text-tertiary"><Users size={14}/>{t(speakerLabels)} · {people.size}</p>
     <div ref={scroller} className="max-h-[55dvh] min-h-36 overflow-y-auto p-3 [scrollbar-width:thin]" aria-live="polite">
       <div ref={body} className="divide-y divide-border/60">
         {filtered.length > limit && <button type="button" className={panelButton + ' w-full'} onClick={() => setLimit(n => n + 60)}>{t('live.earlier')} · {filtered.length-limit}</button>}

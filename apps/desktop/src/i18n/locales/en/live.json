@@ -1,4 +1,10 @@
 {
+  "rollingHint": "Notes update automatically as people speak. Each update replaces the previous draft.",
+  "nativeDiarization": "Built-in speaker labels",
+  "localDiarization": "Speaker labels estimated on this device",
+  "asrProvider": "Transcription service (ASR)",
+  "asrModel": "Speech recognition model",
+  "finalizing": "Mic off · Finishing…",
   "waterScene": "Water scene",
   "waterScene.shoal": "Sunlit shoal",
   "waterScene.stream": "Forest stream",

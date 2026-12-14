@@ -51,7 +51,33 @@ pub fn is_streaming_asr_model(model: &str) -> bool {
         "qwen-audio-3.1-asr-flash-streaming"
             | "qwen-audio-3.0-asr-flash-streaming"
             | "qwen-audio-3.1-asr-flash-message"
+            | "fun-asr-realtime"
+            | "fun-asr-realtime-2026-02-28"
+            | "paraformer-realtime-v2"
     )
+}
+
+pub(crate) fn streaming_model_available(base: &str, model: &str) -> bool {
+    if base.trim().is_empty() {
+        return false;
+    }
+    let region = Url::parse(base.trim())
+        .and_then(|url| url.join("/compatible-mode/v1"))
+        .ok()
+        .and_then(|mut url| {
+            if url.scheme() == "wss" {
+                url.set_scheme("https").ok()?;
+            }
+            crate::provider_catalog::alibaba_model_catalog_region(url.as_str())
+        });
+    // Custom gateways don't imply an official deployment region.
+    region.is_none_or(|region| {
+        crate::speech_credentials::speech_input_presets()
+            .iter()
+            .find(|route| route.api_style == "dashscope_streaming_asr")
+            .and_then(|route| route.resolve_model(Some(model)))
+            .is_some_and(|item| item.regions.iter().any(|r| r == region))
+    })
 }
 
 pub fn is_realtime_asr_model(model: &str) -> bool {
@@ -61,12 +87,61 @@ pub fn is_realtime_asr_model(model: &str) -> bool {
     )
 }
 
+/// Fun-ASR accepts one language. Paraformer and the February snapshot have
+/// narrower lists than Qwen. Omit unsupported hints and let ASR auto-detect.
+pub(crate) fn streaming_languages(model: &str, language: Option<&str>) -> Vec<String> {
+    let hints = crate::speech_to_text::transcription_language_hints(language);
+    let (supported, limit) = match model.trim() {
+        "fun-asr-realtime" => (
+            "zh en ja ko vi th id ms tl hi ar fr de es pt ru it nl sv da fi no el pl cs hu ro bg hr sk",
+            1,
+        ),
+        "fun-asr-realtime-2026-02-28" => ("zh en ja", 1),
+        "paraformer-realtime-v2" => ("zh en ja yue ko de fr ru", 4),
+        _ => return hints.into_iter().take(4).collect(),
+    };
+    hints
+        .iter()
+        .filter_map(|hint| hint.split(['-', '_']).next())
+        .map(str::to_ascii_lowercase)
+        .filter(|lang| supported.split_whitespace().any(|code| code == lang))
+        .take(limit)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn task_endpoints_preserve_region_and_migrate_legacy_tts_paths() {
+        let singapore = "wss://workspace.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference";
+        assert!(streaming_model_available(singapore, "fun-asr-realtime"));
+        assert!(!streaming_model_available(
+            singapore,
+            "paraformer-realtime-v2"
+        ));
+        assert!(!streaming_model_available(
+            "https://dashscope-intl.aliyuncs.com/api-ws/v1/inference",
+            "fun-asr-realtime-2026-02-28"
+        ));
+        let frankfurt = "https://workspace.eu-central-1.maas.aliyuncs.com/api-ws/v1/inference";
+        assert!(streaming_model_available(
+            frankfurt,
+            "qwen-audio-3.0-asr-flash-streaming"
+        ));
+        assert!(!streaming_model_available(
+            frankfurt,
+            "qwen-audio-3.1-asr-flash-streaming"
+        ));
+        assert_eq!(
+            streaming_languages("fun-asr-realtime", Some("zh-CN en")),
+            ["zh"]
+        );
+        assert_eq!(
+            streaming_languages("paraformer-realtime-v2", Some("es yue")),
+            ["yue"]
+        );
         for (base, expected) in [
             (
                 "https://dashscope.aliyuncs.com/api/v1/services/audio/tts",

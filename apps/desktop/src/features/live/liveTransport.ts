@@ -11,9 +11,11 @@ export interface MeetingNotes {
   edits: Record<string, {speaker?: string; text?: string; marked?: boolean}>;
 }
 export interface MeetingSettings { skill: MeetingSkill; language: Locale; notes: MeetingNotes }
+export interface MeetingResult { skill: MeetingSkill; language: Locale; text: string; atMs: number }
 export interface LiveEntry { speakerId?: string; id: string; role: string; text: string; atMs: number; complete: boolean }
 export interface LiveMetrics { framesReceived: number; framesSubmitted: number; framesReplaced: number; audioMs: number; lastResponseMs: number | null; omittedEntries: number }
 export interface LiveSnapshot {
+  meetingResult?: MeetingResult;
   meeting?: MeetingSettings;
   pendingDelegations?: LiveDelegation[];
   voiceConversation?: boolean;
@@ -34,7 +36,10 @@ export interface LiveConnection {
   duplexOnly?: boolean; voiceConversation?: boolean;
   vision: 'supported' | 'unsupported' | 'unknown';
 }
+export interface MeetingAsrSelection { connectionId: string | null; presetId: string; model: string }
+export interface MeetingAsrChoice { selection: MeetingAsrSelection; account: string | null; nativeDiarization: boolean; isDefault: boolean }
 export interface StartLiveRequest {
+  asr?: MeetingAsrSelection;
   meeting?: Pick<MeetingSettings, 'skill' | 'language'>;
   voice?: string;
   chatTools?: boolean;
@@ -49,6 +54,7 @@ export interface LiveRecordRef { id: string; startedAt: string; model: string }
 export interface LiveDelegation { id: string; prompt: string }
 export type DuplexDelegate = (prompt: string, signal: AbortSignal, callId: string) => Promise<string>;
 export type LiveEvent = { sessionId: string; sequence: number } & (
+  { type: 'meetingResult'; result: MeetingResult } |
   { type: 'delegations'; pending: LiveDelegation[] } |
   { type: 'outputAudio'; itemId: string; contentIndex: number; data: string } |
   { type: 'playbackInterrupted' } |
@@ -83,6 +89,7 @@ export interface LiveTransport {
   connection?(listener: (state: 'connected' | 'reconnecting' | 'closed') => void): () => void;
   isTransientError?(error: unknown): boolean;
   connections(): Promise<LiveConnection[]>;
+  speechChoices?(): Promise<MeetingAsrChoice[]>;
   recentChats?(): Promise<{ id: string; title: string }[]>;
   startBoundTask?(conversationId: string, sessionId: string, callId: string, prompt: string, signal: AbortSignal): Promise<string>;
   duplexPreference?(): Promise<DuplexSelection | null>;
@@ -119,6 +126,7 @@ export function applyLiveEvent(snapshot: LiveSnapshot, event: LiveEvent): LiveSn
   const next = { ...snapshot, sequence: event.sequence };
   if (event.type === 'state') return { ...next, phase: event.phase, error: event.error };
   if (event.type === 'metrics') return { ...next, metrics: event.metrics };
+  if (event.type === 'meetingResult') return { ...next, meetingResult: event.result };
   if (event.type === 'delegations') return { ...next, pendingDelegations: event.pending };
   if (event.type !== 'entry') return next;
   const entries = [...snapshot.entries];

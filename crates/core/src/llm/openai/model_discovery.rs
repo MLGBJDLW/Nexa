@@ -963,10 +963,22 @@ pub(super) fn snapshot_from_models(
             && descriptor
                 .id
                 .eq_ignore_ascii_case(UPSTAGE_CONTRIBUTOR_MODEL_ID);
+        // DeepSeek publishes a stable family name on /models. Keep the
+        // verified revision in the picker unless a new name supersedes it.
+        let unversioned_flash = preset_id == Some("deepseek")
+            && key == "deepseek-flash"
+            && model.name.as_deref().is_some_and(|name| {
+                name.trim().eq_ignore_ascii_case(&key)
+                    || descriptor
+                        .version
+                        .as_deref()
+                        .and_then(|version| version.rsplit_once('-'))
+                        .is_some_and(|(family, _)| name.trim().eq_ignore_ascii_case(family))
+            });
         if let Some(name) = model
             .name
             .as_deref()
-            .filter(|name| !name.trim().is_empty() && !keep_disclosure)
+            .filter(|name| !name.trim().is_empty() && !keep_disclosure && !unversioned_flash)
         {
             descriptor.display_name = name.to_string();
         }
@@ -1757,8 +1769,22 @@ mod tests {
             let row: RawModelEntry = serde_json::from_value(raw.clone()).unwrap();
             row.into_model(provider.catalog_preset_id())
         };
-        let models = [decode(&direct)];
+        let flash: RawModelEntry = serde_json::from_value(serde_json::json!({
+            "id": "deepseek-flash", "name": "DeepSeek-V4.1-Flash"
+        }))
+        .unwrap();
+        let models = [
+            decode(&direct),
+            flash.into_model(direct.catalog_preset_id()),
+        ];
         let snapshot = snapshot_from_models(&direct, Some(&models), None, None);
+        let flash = snapshot
+            .descriptors
+            .iter()
+            .find(|m| m.id == "deepseek-flash")
+            .unwrap();
+        assert_eq!(flash.display_name, "DeepSeek V4.1 Flash 1214");
+        assert!(flash.capabilities.vision && flash.capabilities.parallel_tool_calling);
         let entry = snapshot
             .descriptors
             .iter()

@@ -1,9 +1,32 @@
 //! Meeting-only processing. Speaker identities are local to one recording.
 //! Corrections are a separate layer so a later ASR revision never erases them.
-use super::{LiveEntry, LiveMode, LiveSessionManager, LiveSnapshot};
+use super::{LiveEntry, LiveEventKind, LiveMode, LiveSessionManager, LiveSnapshot, Session};
 use crate::{db::Database, error::CoreError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// Native audio models return transcript turns on the same socket, without
+/// ASR speaker IDs. Use the accepted PCM clock, which excludes muted time.
+#[derive(Default)]
+pub(super) struct NativeVoices {
+    tracker: crate::realtime_transcription::voice::VoiceTracker,
+    bytes: u64,
+    cursor: u64,
+    end: u64,
+}
+
+impl NativeVoices {
+    pub(super) fn push(&mut self, pcm: &[u8], rate: u32) {
+        self.tracker.push(self.bytes, pcm, rate);
+        self.bytes += pcm.len() as u64;
+        self.end = self.bytes * 500 / u64::from(rate);
+    }
+
+    pub(super) fn finish_turn(&mut self) -> Option<String> {
+        let start = std::mem::replace(&mut self.cursor, self.end);
+        self.tracker.speaker(start, self.end)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,7 +64,75 @@ pub struct MeetingSettings {
     notes: Notes,
 }
 
+/// A single replaceable document lives in the archive header. The immutable
+/// speech journal and streaming translations keep their own ordered rows.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingResult {
+    skill: Skill,
+    language: String,
+    text: String,
+    at_ms: u64,
+}
+
+impl MeetingResult {
+    pub(super) fn evidence(&self) -> LiveEntry {
+        LiveEntry {
+            id: "meeting:result".into(),
+            role: "assistant".into(),
+            speaker_id: None,
+            text: self.text.clone(),
+            at_ms: self.at_ms,
+            complete: true,
+        }
+    }
+}
+
+impl Session {
+    pub(super) fn publish_result(&self, settings: &MeetingSettings, text: &str) -> bool {
+        let mut accepted = false;
+        self.update(|snapshot| {
+            let current = snapshot.meeting.as_ref().is_some_and(|m| {
+                m.skill == settings.skill
+                    && m.language == settings.language
+                    && (snapshot.mode != LiveMode::Incremental
+                        || m.notes.revision == settings.notes.revision)
+            });
+            if !current || text.trim().is_empty() {
+                return LiveEventKind::Metrics {
+                    metrics: snapshot.metrics.clone(),
+                };
+            }
+            let result = MeetingResult {
+                skill: settings.skill,
+                language: settings.language.clone(),
+                text: text.trim().to_owned(),
+                at_ms: self.started.elapsed().as_millis() as u64,
+            };
+            snapshot.meeting_result = Some(result.clone());
+            accepted = true;
+            if let Some(archive) = &self.archive {
+                archive.wake.notify_one();
+            }
+            LiveEventKind::MeetingResult { result }
+        });
+        accepted
+    }
+}
+
 impl MeetingSettings {
+    pub(super) fn rolling(&self) -> bool {
+        self.skill != Skill::Translate
+    }
+
+    pub(super) fn live_instructions(&self, purpose: &str) -> String {
+        let mut instructions = self.instructions(purpose);
+        if self.rolling() {
+            instructions.push_str(" Maintain one concise, self-contained document for the entire meeting so far. Each reply REPLACES the previous document. Merge new evidence, retain supported decisions, owners, deadlines and open issues, remove duplicates and superseded facts. Correct earlier names and statements using the latest corrections at the same timestamps. Keep it under 800 words. Never output a change log or a preamble.");
+        }
+        instructions
+    }
+
     pub fn validate_start(&self) -> Result<(), String> {
         if self.notes != Notes::default() {
             return Err("Start a meeting with empty notes".into());

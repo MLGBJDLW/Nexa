@@ -137,11 +137,25 @@ test('new models are bound to implemented transports and unknown realtime models
     assert.deepEqual(tts.ttsSpeedRange(eleven, eleven.baseUrl, id), [1, 1]);
   }
   const config = { provider: 'alibaba_model_studio', apiStyle: 'dashscope_realtime_asr', model: 'qwen3-asr-flash-realtime-2026-02-10' };
+  const streaming = stt.STT_PROVIDER_PRESETS.find(p => p.apiStyle === 'dashscope_streaming_asr');
+  assert.ok(streaming.models.every(m => m.descriptor.capabilities.realtime));
+  const available = base => stt.sttModelsForEndpoint(streaming, base);
+  assert.equal(stt.defaultSttItem(available('https://work.eu-central-1.maas.aliyuncs.com/api-ws/v1/inference')).id, 'qwen-audio-3.0-asr-flash-streaming');
+  assert.equal(available('https://dashscope-intl.aliyuncs.com/api-ws/v1/inference').some(m => m.id === 'paraformer-realtime-v2'), false);
+  assert.equal(available('https://proxy.example/v1/inference').length, streaming.models.length);
   assert.equal(stt.sttRuntimeCapabilities(config).transcriptDelivery, 'interimAndFinal');
   assert.equal(stt.sttRuntimeCapabilities({ ...config, model: 'qwen3-asr-flash-realtime-2099-01-01' }).transcriptDelivery, 'finalOnly');
   const mistral = { provider: 'mistral', apiStyle: 'mistral_realtime_asr' };
   for (const model of ['voxtral-mini-realtime-latest', 'voxtral-mini-transcribe-realtime-latest', 'voxtral-mini-transcribe-realtime-3']) {
     assert.equal(stt.sttRuntimeCapabilities({ ...mistral, model }).transcriptDelivery, 'interimAndFinal', model);
+    assert.equal(stt.sttHasNativeDiarization({ ...mistral, model }), model.includes('transcribe'));
+  }
+  for (const provider of stt.STT_PROVIDER_PRESETS) {
+    for (const { id: model } of provider.models) {
+      const native = provider.id === 'deepgram-realtime' || model === '16k_zh_en_speaker_2.0'
+        || model === 'voxtral-mini-transcribe-realtime-3-0';
+      assert.equal(stt.sttHasNativeDiarization({ ...provider, model }), native, model);
+    }
   }
   assert.equal(stt.sttRuntimeCapabilities({ ...mistral, model: 'voxtral-mini-transcribe-latest' }).transcriptDelivery, 'finalOnly');
   const local = stt.STT_PROVIDER_PRESETS.find(p => p.id === 'local-whisper');

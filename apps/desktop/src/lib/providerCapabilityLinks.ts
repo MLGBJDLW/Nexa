@@ -6,7 +6,7 @@ import { savedConnectionModelFeatures } from './connectionModelFeatures';
 import type { ProviderModelCatalogSnapshot } from './providerModelCatalog';
 import { credentialFeatureEndpoint } from './providerCredentials';
 import { IMAGE_PROVIDER_PRESETS, imageConfigFromPreset } from './imageProviderPresets';
-import { STT_PROVIDER_PRESETS, defaultSttItem } from './sttProviderPresets';
+import { STT_PROVIDER_PRESETS, defaultSttItem, sttModelsForEndpoint } from './sttProviderPresets';
 import { TTS_PROVIDER_PRESETS, defaultTtsItem, ttsSpeedRange, ttsVoiceForModel } from './ttsProviderPresets';
 import { EMBEDDING_PROVIDER_PRESETS, defaultEmbeddingModel } from './embeddingProviderPresets';
 import { SYSTEM_ONE_PROVIDERS, DEFAULT_SYSTEM_ONE_CONFIG, changeSystemOneProvider } from './systemOneProviders';
@@ -62,7 +62,9 @@ export function providerCapabilityLinks(source: AgentConfig, app: AppConfig, emb
     if (!endpoint) continue;
     const current = app.speechToText;
     const same = current?.baseUrl === endpoint && current.apiStyle === preset.apiStyle;
-    const model = (same && current.model) || defaultSttItem(preset.models)?.id || '';
+    const models = sttModelsForEndpoint(preset, endpoint);
+    const compatible = models === preset.models || models.some(item => item.id === current?.model);
+    const model = (same && compatible && current.model) || defaultSttItem(models)?.id || '';
     add('stt', preset.id, preset.name, 'settings.speechToText', endpoint, model, same ? current : { ...current, connectionId: null },
       { speechToText: { ...current, ...binding, provider: preset.provider, apiStyle: preset.apiStyle, baseUrl: endpoint, model, language: current?.language ?? null } });
   }

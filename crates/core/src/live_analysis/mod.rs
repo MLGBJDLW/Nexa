@@ -11,7 +11,7 @@ mod host;
 pub use host::{forward_live_events, summarize_live_record, terminal_live_event};
 mod incremental;
 mod meeting;
-pub use meeting::MeetingSettings;
+pub use meeting::{MeetingResult, MeetingSettings};
 mod native;
 mod preference;
 mod protocol;
@@ -106,6 +106,8 @@ pub struct LiveMetrics {
 #[serde(rename_all = "camelCase")]
 pub struct LiveSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting_result: Option<MeetingResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meeting: Option<MeetingSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
@@ -137,6 +139,9 @@ pub struct LiveEvent {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum LiveEventKind {
+    MeetingResult {
+        result: MeetingResult,
+    },
     Delegations {
         pending: Vec<LiveDelegation>,
     },
@@ -240,6 +245,7 @@ enum Input {
 }
 
 struct Session {
+    native_voices: Option<Mutex<meeting::NativeVoices>>,
     archive: Option<archive::Journal>,
     owner: String,
     audio_only: bool,
@@ -390,6 +396,17 @@ impl Session {
             if let Some((at_ms, speaker)) = timing {
                 entry.at_ms = at_ms;
                 entry.speaker_id = speaker;
+            } else if role == "user"
+                && complete
+                && !entry.complete
+                && (!text.is_empty() || !entry.text.is_empty())
+            {
+                if let Some(voices) = &self.native_voices {
+                    entry.speaker_id = voices
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .finish_turn();
+                }
             }
             if append {
                 let remaining = MAX_ENTRY_CHARS.saturating_sub(entry.text.chars().count());
@@ -557,6 +574,7 @@ impl LiveSessionManager {
         let (frames, frame_rx) = watch::channel(None);
         let (events, _) = broadcast::channel(64);
         let snapshot = LiveSnapshot {
+            meeting_result: None,
             meeting: options.meeting.clone(),
             conversation_id: options.conversation_id.clone(),
             voice_conversation: options.voice_conversation,
@@ -577,6 +595,8 @@ impl LiveSessionManager {
             .take()
             .filter(|_| options.conversation_id.is_none());
         let session = Arc::new(Session {
+            native_voices: (mode != LiveMode::Incremental && options.meeting.is_some())
+                .then(Mutex::default),
             archive: archive_db.as_ref().map(|_| archive::Journal::default()),
             owner: owner.into(),
             audio_only,
@@ -794,10 +814,17 @@ impl LiveSessionManager {
             return Err("Translation is reconnecting".into());
         }
         let length = pcm.len();
-        session
+        let packet = session
             .input
-            .try_send(Input::Audio(pcm))
+            .try_reserve()
             .map_err(|_| "Live audio is backpressured or closed; pause capture and reconnect")?;
+        if let Some(voices) = &session.native_voices {
+            voices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(&pcm, state.sample_rate);
+        }
+        packet.send(Input::Audio(pcm));
         state.metrics.audio_ms += length as u64 * 1000 / (u64::from(state.sample_rate) * 2);
         session.touch();
         Ok(())
@@ -868,7 +895,10 @@ impl LiveSessionManager {
             {
                 return Err("No active incremental speech session".into());
             }
-            if entry.text.trim().is_empty()
+            // Replays can join several interim rows into a single final.
+            // A tombstone may clear an existing row but never create one.
+            if (entry.text.trim().is_empty()
+                && (!entry.complete || !state.entries.iter().any(|old| old.id == entry.id)))
                 || state.entries.iter().any(|old| {
                     old.id == entry.id
                         && old.complete

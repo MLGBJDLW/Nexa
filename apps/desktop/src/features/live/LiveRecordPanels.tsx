@@ -1,10 +1,10 @@
-import { MeetingTranscript, type MeetingEditor } from './MeetingTranscript';
+import { MeetingTranscript, stamp, type MeetingEditor } from './MeetingTranscript';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Activity, FileText, Maximize2, Mic, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import { StreamingMarkdown } from '../../components/chat/StreamingMarkdown';
 import { observeScrollFollow } from '../../lib/scrollFollow';
-import type { LiveEntry, LiveSnapshot } from './liveTransport';
+import type { LiveEntry, LiveSnapshot, MeetingResult } from './liveTransport';
 import { CopyTextButton } from '../../components/ui/CopyTextButton';
 
 const EntryPanel = memo(function EntryPanel({ entries, speech, conversation = false, heading }: { entries: LiveEntry[]; heading?: string; speech: boolean; conversation?: boolean }) {
@@ -43,6 +43,24 @@ const EntryPanel = memo(function EntryPanel({ entries, speech, conversation = fa
   </section>;
 });
 
+const RunningNotes = memo(function RunningNotes({ result }: {result?: MeetingResult}) {
+  const {t} = useTranslation();
+  const [cleared, setCleared] = useState<number>();
+  const text = result?.atMs === cleared ? '' : result?.text ?? '';
+  return <section data-testid="live-observation-panel" className="min-w-0 overflow-hidden rounded-xl border border-border bg-surface-1/60">
+    <header className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3 text-sm font-medium">
+      <Activity size={15} className="text-accent"/><h2 className="mr-auto">{t('live.liveResults')}</h2>
+      {text && result && <><time className="text-xs tabular-nums text-text-tertiary">{stamp(result.atMs)}</time>
+        <CopyTextButton text={text} label={t('citation.copy') + ' · ' + t('live.liveResults')}/>
+        <button type="button" className="rounded-lg p-2 text-text-secondary hover:bg-surface-2" aria-label={t('common.close')} onClick={() => setCleared(result.atMs)}><X size={15}/></button></>}
+      {!text && result && <button type="button" className="p-2 text-xs text-accent" onClick={() => setCleared(undefined)}>{t('common.undo')}</button>}
+    </header>
+    <div aria-live="polite" className="max-h-[55dvh] min-h-28 overflow-y-auto break-words p-4 text-sm leading-relaxed">
+      {text ? <StreamingMarkdown content={text} isStreaming={false} reduceMotion/> : <p className="text-xs text-text-tertiary">{t('live.rollingHint')}</p>}
+    </div>
+  </section>;
+});
+
 export function LiveRecordPanels({ snapshot, summary, controls, summarizing, editor, active }: {
   editor?: MeetingEditor; active?: boolean;
   snapshot: LiveSnapshot | null; summary: string; controls: ReactNode; summarizing: boolean;
@@ -58,16 +76,23 @@ export function LiveRecordPanels({ snapshot, summary, controls, summarizing, edi
     const observations: LiveEntry[] = [];
     const notices: LiveEntry[] = [];
     for (const entry of snapshot?.entries ?? []) {
-      if (entry.role === 'user') speech.push(entry);
+      if (entry.role === 'user') { if (entry.text.trim() || snapshot?.meeting?.notes.edits[entry.id]?.text) speech.push(entry); }
       else if (entry.role === 'notice') notices.push(entry);
       else observations.push(entry);
     }
     return { speech, observations, notices };
-  }, [snapshot?.entries]);
+  }, [snapshot?.entries, snapshot?.meeting?.notes]);
   const meeting = snapshot?.meeting;
   const showResults = results ?? (active && meeting?.skill === 'translate');
   const title = meeting ? t(('live.' + meeting.skill) as 'live.minutes' | 'live.actions' | 'live.questions' | 'live.translate') : t('live.summaryTitle');
-  const analysis = <EntryPanel key={snapshot?.id + ':observations'} entries={observations} speech={false} conversation={snapshot?.voiceConversation} heading={meeting ? t('live.liveResults') : undefined}/>;
+  const result = snapshot?.meetingResult;
+  const relevant = result && (!active || (result.skill === meeting?.skill && result.language === meeting.language));
+  const rolling = meeting && meeting.skill !== 'translate' && (active || relevant);
+  const analysis = <>
+    {(rolling || (!active && result)) && <RunningNotes key={snapshot?.id} result={relevant ? result : undefined}/>}
+    {(!rolling || (!active && observations.length > 0)) &&
+      <EntryPanel key={snapshot?.id + ':observations'} entries={observations} speech={false} conversation={snapshot?.voiceConversation} heading={meeting ? t('live.liveResults') : undefined}/>}
+  </>;
   const summaryContent = summary
     ? <StreamingMarkdown content={summary} isStreaming={false} reduceMotion />
     : <p className="text-sm leading-relaxed text-text-tertiary">{t(summarizing ? 'live.summaryWorking' : meeting ? 'live.meetingResultHint' : 'live.summaryEmpty')}</p>;

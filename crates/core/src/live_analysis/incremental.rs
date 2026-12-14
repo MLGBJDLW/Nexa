@@ -74,6 +74,12 @@ pub(super) async fn run(
                 .map(|m| (m.skill, m.language.clone()));
             if previous_task != task {
                 last_observation.clear();
+                if task
+                    .as_ref()
+                    .is_some_and(|(skill, _)| *skill != Skill::Translate)
+                {
+                    processed.clear();
+                }
                 previous_task = task;
                 retry_at = Instant::now();
                 backoff = 2;
@@ -125,11 +131,25 @@ pub(super) async fn run(
                 session.frame_sent(&frame, &mut frame_sequence);
             }
             request.messages = vec![
-                Message::text(Role::System, settings.instructions(&options.purpose)),
+                Message::text(Role::System, settings.live_instructions(&options.purpose)),
                 user,
             ];
-            match observe(session, provider.as_ref(), &request).await {
+            match observe(session, provider.as_ref(), &request, settings.rolling()).await {
                 Ok(output) => {
+                    if settings.rolling() && !session.publish_result(settings, &output) {
+                        // An edit raced generation. Retry corrected evidence, but
+                        // don't replay old speech as new translation turns.
+                        if session
+                            .snapshot()
+                            .meeting
+                            .is_some_and(|m| m.skill == Skill::Translate)
+                        {
+                            processed.extend(batch);
+                        }
+                        pending = true;
+                        session.phase(LivePhase::Listening, None);
+                        continue;
+                    }
                     processed.extend(batch);
                     last_observation = output;
                     backoff = 2;
@@ -183,7 +203,7 @@ pub(super) async fn run(
             ),
             user,
         ];
-        let output = observe(session, provider.as_ref(), &request).await?;
+        let output = observe(session, provider.as_ref(), &request, false).await?;
         last_observation = output;
         session.phase(LivePhase::Listening, None);
     }
@@ -223,6 +243,7 @@ async fn observe(
     session: &Session,
     provider: &dyn LlmProvider,
     request: &CompletionRequest,
+    rolling: bool,
 ) -> Result<String, String> {
     let turn = uuid::Uuid::new_v4();
     let mut id = format!("observation:{turn}");
@@ -250,6 +271,16 @@ async fn observe(
             ProviderStreamEvent::Chunk { chunk } => {
                 let mut delta = chunk.delta.as_str();
                 has_text |= !delta.trim().is_empty();
+                if rolling {
+                    // Do not replace a good document with partial output. Publish
+                    // once per turn instead of cloning the text on every token.
+                    written += delta.chars().count();
+                    if written > super::MAX_ENTRY_CHARS {
+                        return Err("Meeting notes exceeded the response budget".into());
+                    }
+                    context.push_str(delta);
+                    delta = "";
+                }
                 while !delta.is_empty() {
                     let used = written % super::MAX_ENTRY_CHARS;
                     if written > 0 && used == 0 {
@@ -281,9 +312,11 @@ async fn observe(
             ProviderStreamEvent::ReplayState { .. } => {}
         }
     }
-    session.entry(&id, "assistant", "", true, completed);
+    if !rolling {
+        session.entry(&id, "assistant", "", true, completed);
+    }
     session.response_time(started);
-    if (!completed || !has_text) && session.snapshot().meeting.is_some() {
+    if (!completed || !has_text) && (rolling || session.snapshot().meeting.is_some()) {
         return Err("Incomplete meeting analysis".into());
     }
     Ok(context)

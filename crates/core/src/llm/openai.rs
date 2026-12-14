@@ -1147,6 +1147,8 @@ fn build_request_body_with_config(
         reasoning_profile.id.as_str(),
         "vercel-glm54-reasoning-v1"
             | "qiniu-glm54-chat-v1"
+            | "qiniu-flash-chat-v1"
+            | "zenmux-m4-highspeed-chat-v1"
             | "baseten-glm54-chat-v1"
             | "verda-glm54-chat-v1"
             | "tencent-glm54-chat-v1"
@@ -1541,6 +1543,8 @@ fn build_responses_request_with_tools(
     let mut input = responses_input::responses_input_for_session(
         &request.messages,
         persistent_session(request, dialect),
+        dialect == super::native_search::NativeSearchDialect::DeepSeekResponses
+            && request.model.trim().eq_ignore_ascii_case("deepseek-flash"),
     )?;
     let mut tools = tools;
     if multi_agent {
@@ -4905,6 +4909,7 @@ mod tests {
         );
         for (model, default, mandatory) in [
             ("doubao-seed-2-1-turbo-260628", "high", false),
+            ("glm-5-4-261123", "max", true),
             ("glm-5-3-flash-260828", "max", true),
             ("kimi-k3-1-pro-261024", "max", true),
             ("deepseek-v4-1-flash-260910", "high", false),
@@ -5602,7 +5607,11 @@ mod tests {
             ReplayHistoryProjection::Caller(ReasoningReplayPolicy::RequiredOnToolCall)
         ));
 
-        for model in ["MiniMax-M3.1-Flash-Preview", "MiniMax-M4"] {
+        for model in [
+            "MiniMax-M3.1-Flash-Preview",
+            "MiniMax-M4",
+            "MiniMax-M4-Highspeed",
+        ] {
             request.model = model.into();
             let next = serde_json::to_value(build_request_body_with_config(
                 &request,
@@ -9711,6 +9720,8 @@ data: [DONE]
             (openrouter, "z-ai/glm-5.4", true),
             (openrouter, "~z-ai/glm-latest", true),
             (openrouter, "z-ai/glm-5.3", false),
+            (openrouter, "z-ai/glm-5.3:free", true),
+            (openrouter, "~z-ai/glm-latest:free", true),
             (openrouter, "z-ai/glm-5.3-flash", false),
             (
                 (ProviderType::OpenAi, "https://ai-gateway.vercel.sh/v1"),
@@ -9985,6 +9996,29 @@ data: [DONE]
             true
         );
         assert!(body(verda, &request).get("chat_template_args").is_none());
+
+        let qiniu = "https://api.qnaigc.com/v1";
+        request.model = "deepseek/deepseek-v4.1-flash-1214".into();
+        request.max_tokens = Some(2048);
+        let flash = body(qiniu, &request);
+        assert_eq!(flash["thinking"]["type"], "enabled");
+        assert_eq!(flash["max_tokens"], 2048);
+        assert_eq!(
+            flash["messages"][1]["reasoning_content"],
+            "Earlier reasoning"
+        );
+        request.reasoning_enabled = Some(false);
+        assert_eq!(body(qiniu, &request)["thinking"]["type"], "disabled");
+        let zenmux = "https://zenmux.ai/api/v1";
+        request.model = "minimax/minimax-m4-highspeed".into();
+        let highspeed = body(zenmux, &request);
+        assert_eq!(highspeed["max_completion_tokens"], 2048);
+        assert!(highspeed.get("thinking").is_none());
+        assert!(highspeed.get("max_tokens").is_none());
+        assert_eq!(
+            replay_policy(qiniu, &request.model),
+            ReasoningReplayPolicy::Unknown
+        );
 
         for (endpoint, model) in [
             ("https://tokenhub.tencentmaas.com/plan/v3", "glm-5-3"),
@@ -11643,6 +11677,10 @@ data: [DONE]
         .unwrap();
         let mut request = endpoint_reasoning_request("deepseek-flash");
         request.reasoning_effort = Some(ReasoningEffort::Max);
+        request.messages[0].parts.push(ContentPart::Image {
+            media_type: "image/png".into(),
+            data: "AQID".into(),
+        });
         request.tools = Some(vec![ToolDefinition {
             name: super::super::native_search::LOCAL_WEB_SEARCH_TOOL.into(),
             description: "Search using Nexa's configured provider".into(),
@@ -11659,6 +11697,8 @@ data: [DONE]
         .unwrap();
         assert_eq!(body["model"], "deepseek-flash");
         assert_eq!(body["reasoning"]["effort"], "max");
+        assert_eq!(body["input"][0]["content"][1]["type"], "input_image");
+        assert_eq!(body["parallel_tool_calls"], true);
         assert_eq!(body["tools"][0]["type"], "function");
         assert_eq!(
             body["tools"][0]["name"],

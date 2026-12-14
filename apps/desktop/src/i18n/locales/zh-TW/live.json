@@ -1,4 +1,10 @@
 {
+  "rollingHint": "發言後會自動整理重點，最新結果會取代上一版。",
+  "nativeDiarization": "模型內建說話人區分",
+  "localDiarization": "本機估計說話人，結果可能有誤",
+  "asrProvider": "轉寫服務（ASR）",
+  "asrModel": "語音辨識模型",
+  "finalizing": "已停止收音，正在完成…",
   "waterScene": "水景",
   "waterScene.shoal": "日光淺灘",
   "waterScene.stream": "林間溪流",

@@ -160,11 +160,19 @@ Open the model details to check where audio goes **before** starting. Obtain
 permission from everyone whose voice or screen will be captured.
 
 - Desktop, paired clients and standalone Android can use streaming speech
-  with a separate analysis model. The incremental path processes stable new or
+  with a separate analysis model. Choose **Transcription service (ASR)** and
+  **Speech recognition model** before starting. These choices do not change
+  dictation settings. Only compatible saved accounts appear. A paired client
+  uses the host's credentials. The incremental path processes stable new or
   corrected lines. It checks for translation work every second, action items
   and questions every ten seconds and minutes every thirty seconds. Completion
   time depends on the network and model. Switching tasks or languages bypasses
   the previous interval. A failed analysis backs off while captions continue.
+- Minutes, action items and questions each show one updated document. Copy
+  takes the current draft. Close hides it until the next update and Undo
+  restores it. The previous draft stays readable if generation is interrupted.
+  Live translation keeps individual turns in order. The transcript is separate
+  from both. Generate a full report after stopping to include the final words.
 - Native realtime models receive the microphone directly. Choose the task
   before starting. Check the selected model's media support before sharing
   a camera or screen.
@@ -186,14 +194,14 @@ You can record immediately without pairing or adding an account. Online
 features use the connections saved on the phone.
 
 1. For automatic speaker labels, open **Settings → Speech → Meeting transcription
-   and speakers**. Choose Tencent ASR V2 or Deepgram Nova-3, check the language
+   and speakers**. Choose a supported 16 kHz service, check the language
    and region, test the connection and save it. Testing opens a connection
    without sending microphone audio. This account is separate from dictation.
 2. Select **Phone transcription with speaker labels**, an analysis model, a
    skill and the output language. The speech service receives audio. The model
    receives text. You can switch skills or languages during this meeting.
-   Dedicated translation models receive audio directly and support manual
-   speaker assignment.
+   Dedicated translation models receive audio directly. The 24 kHz OpenAI
+   transcription route requires a desktop or paired host.
 3. Start with Nexa visible. Allow microphone access and notifications. For
    microphone-only meetings you can choose **Continue in background**, switch
    apps or lock the screen. Tap the notification to return. You can mute or
@@ -229,18 +237,29 @@ Use the microphone button to pause audio input. Screen or camera sharing can
 continue while the microphone is muted. Narrow screens have separate transcript
 and results views. The stop control stays in reach while scrolling.
 
-Select a line to correct its words or assign a speaker. Add a person, rename
+Models marked **Built-in speaker labels** provide their own speaker groups.
+For other microphone streams, Nexa estimates groups from pitch and spectral
+features of voiced audio on the device running transcription. The short
+feature history and group centers stay in memory for that session. No extra
+audio service receives the recording. Brief, overlapping or similar voices can
+be unassigned or grouped incorrectly. Speaker numbers do not identify people.
+
+Select a labeled line and enter a name once. It applies to earlier and future
+lines with that label in this meeting. Add a person, rename
 one throughout the meeting, reassign just one line, or review the affected lines
 before merging labels. Undo reverses the most recent saved edit. Review automatic
 labels carefully, especially after a reconnect. A repeated number on another
 connection does not establish identity. Use the bookmark on a line to flag it,
 then filter highlights or search by name or text. Copy uses the current filter.
 
+**Stop capture** turns off microphone input before final speech processing
+and saving finish. Use **Mute microphone** to pause and resume instead.
 Stop capture before generating a full result. Choose the task, language and
 report model, then select **Generate from record**. Changes invalidate the old
 result. Generating again can incur provider charges. Check the result against
 the source, especially where a label is uncertain or capture was interrupted.
-Continue in Chat prepares a draft for review. On Android, **Meeting notes** also
+Continue in Chat uses the full report if available. Otherwise it includes the
+last complete live draft and the corrected transcript. On Android, **Meeting notes** also
 supports quick typed or dictated notes with a title, time markers, highlights
 and action items. Draft handoff is explicit.
 

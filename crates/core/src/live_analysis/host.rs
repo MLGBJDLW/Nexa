@@ -122,8 +122,15 @@ pub async fn summarize_live_record(
     let mut result = String::new();
     let mut batch = String::new();
     let has_speech = snapshot.entries.iter().any(|e| e.role == "user");
-    for e in &snapshot.entries {
+    // Include the last completed draft once, even for visual-only evidence.
+    // Supply corrections after it so the record remains authoritative.
+    let draft = snapshot.meeting_result.as_ref().map(|r| r.evidence());
+    for e in draft.iter().chain(&snapshot.entries) {
         if translate && has_speech && e.role == "assistant" {
+            continue;
+        }
+        let evidence = evidence_text(snapshot, e);
+        if evidence.trim().is_empty() {
             continue;
         }
         let line = format!(
@@ -131,7 +138,7 @@ pub async fn summarize_live_record(
             e.at_ms,
             e.role,
             if e.complete { "complete" } else { "partial" },
-            evidence_text(snapshot, e)
+            evidence
         );
         let mut rest = line.as_str();
         while !rest.is_empty() {

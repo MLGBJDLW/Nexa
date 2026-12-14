@@ -2242,6 +2242,7 @@ async fn live_records_preserve_summary_and_enforce_device_ownership() {
     let db = crate::db::Database::new(&path).unwrap();
     let record = LiveRecord {
         snapshot: LiveSnapshot {
+            meeting_result: None,
             meeting: None,
             pending_delegations: vec![],
             conversation_id: None,
@@ -2771,6 +2772,49 @@ async fn long_incremental_translation_preserves_each_character_in_the_archive() 
 }
 
 #[tokio::test]
+async fn meeting_notes_replace_one_document_and_reject_a_stale_revision() {
+    let manager = LiveSessionManager::default();
+    let db = crate::db::Database::open_memory().unwrap();
+    let observer = Arc::new(SlowObserver {
+        requests: Default::default(),
+        release: Default::default(),
+    });
+    let settings: MeetingSettings =
+        serde_json::from_value(json!({"skill":"minutes","language":"en"})).unwrap();
+    let live = manager
+        .start(
+            "owner",
+            LiveRoute::Incremental {
+                provider: observer.clone(),
+                request: Default::default(),
+            },
+            LiveOptions {
+                meeting: Some(settings.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    manager
+        .transcript("owner", &live.id, "one", "Ship on Friday", false, true)
+        .unwrap();
+    observer.release.notify_one();
+    let session = manager.session("owner", &live.id).unwrap();
+    until(|| session.snapshot().meeting_result.is_some()).await;
+    assert!(observer.requests.lock().unwrap()[0].messages[0]
+        .text_content()
+        .contains("REPLACES"));
+    assert!(session.publish_result(&settings, "Updated notes"));
+    manager
+        .edit_meeting(&db, "owner", &live.id, settings.clone())
+        .unwrap();
+    assert!(!session.publish_result(&settings, "Obsolete draft"));
+    let stopped = manager.stop("owner", &live.id).await.unwrap();
+    assert_eq!(stopped.entries.len(), 1);
+    assert_eq!(stopped.entries[0].text, "Ship on Friday");
+    assert_eq!(json!(stopped)["meetingResult"]["text"], "Updated notes");
+}
+
+#[tokio::test]
 async fn meeting_switches_to_translation_without_replaying_finalized_turns_or_waiting_for_minutes()
 {
     let manager = LiveSessionManager::default();
@@ -2981,6 +3025,7 @@ fn duplex_transcript_survives_disconnect_and_repeated_stop_in_the_bound_chat() {
         at_ms: 125,
     };
     let mut snapshot = LiveSnapshot {
+        meeting_result: None,
         meeting: None,
         conversation_id: Some(chat.clone()),
         voice_conversation: true,

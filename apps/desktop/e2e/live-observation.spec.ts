@@ -39,6 +39,10 @@ test.beforeEach(async ({ page, context }) => {
           Object.assign(window,{__capturedMonitor:jpeg});return jpeg;
         }
         case 'test_live_handshake_cmd': Object.assign(window, { __testedDuplex:args.selection }); return null;
+        case 'meeting_asr_choices_cmd': return [
+          {selection:{connectionId:null,presetId:'deepgram-realtime',model:'nova-3'}, nativeDiarization:true, isDefault:true},
+          ...['gpt-live-transcribe','gpt-transcribe'].map(model => ({selection:{connectionId:'openai',presetId:'openai-live',model}, account:'Work',nativeDiarization:false,isDefault:false})),
+        ];
         case 'live_connections_cmd':{
           const voice = sessionStorage.getItem('test.workspaceVoice');
           if (voice) return [JSON.parse(voice)];
@@ -62,7 +66,12 @@ test.beforeEach(async ({ page, context }) => {
         case 'live_snapshot_cmd':state.snapshots++;if(!holdReady)state.snapshot.phase='listening';return structuredClone(state.snapshot);
         case 'live_audio_cmd':if (!(args instanceof Uint8Array) || !args.byteLength || args.byteLength % 2 || new Headers(options?.headers).get('x-nexa-live-session') !== state.snapshot.id) throw new Error('Expected session-scoped raw PCM16 bytes');(window as any).__measureMic?.(args);state.audio++;if(state.snapshot.phase==='connecting')state.earlyAudio++;return null;
         case 'live_frame_cmd':Object.assign(window,{__submittedFrame:args.data});state.frames++;state.snapshot.metrics.framesSubmitted=state.frames;state.snapshot.metrics.lastResponseMs=85;state.snapshot.entries=[{id:'observation',role:'assistant',text:'A diagram is visible. The speaker proposes a Friday deadline.',atMs:1400,complete:false}];emit({type:'entry',entry:state.snapshot.entries[0]});emit({type:'metrics',metrics:state.snapshot.metrics});return null;
-        case 'stop_live_cmd':state.stopped++;if(failStop){failStop=false;throw new Error('Stop response lost');}state.snapshot.phase='stopped';return structuredClone(state.snapshot);
+        case 'stop_live_cmd':
+          state.stopped++;
+          if(failStop){failStop=false;throw new Error('Stop response lost');}
+          if ((window as any).__slowAsr) await new Promise(resolve => { (window as any).__drained = resolve; });
+          state.snapshot.phase='stopped';
+          return structuredClone(state.snapshot);
         case 'summarize_live_cmd':return {snapshot:structuredClone(state.snapshot),summary:'Decision: review the diagram by Friday. Owner remains unconfirmed.'};
         case 'list_live_records_cmd':return state.stopped?[{id:state.snapshot.id,startedAt:state.snapshot.startedAt,model:state.snapshot.model}]:[];
         case 'load_live_record_cmd':return {snapshot:structuredClone(state.snapshot),summary:'Archived summary'};
@@ -626,6 +635,10 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await selectControl(workspace.getByLabel('Visual input'), 'monitor:test-monitor');
   await workspace.getByRole('button',{name:'Meeting assistant',exact:true}).click();
   await expect(workspace.getByLabel('Visual input')).toContainText('No video');
+  await expect(workspace.getByText('Built-in speaker labels', {exact:true})).toBeVisible();
+  await selectControl(workspace.getByLabel('Transcription service (ASR)'), JSON.stringify(['openai','openai-live']));
+  await selectControl(workspace.getByLabel('Speech recognition model'), 'gpt-transcribe');
+  await expect(workspace.getByText('Speaker labels estimated on this device')).toBeVisible();
   await workspace.getByRole('button',{name:'Live translation'}).click();
   await selectControl(workspace.getByLabel('Output language'), 'zh-CN');
   await workspace.getByRole('checkbox',{name:/Save microphone audio/}).check();
@@ -633,6 +646,7 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
   expect(await page.evaluate(() => (window as any).__liveRequest)).toMatchObject({
     meeting:{skill:'translate',language:'zh-CN'}, images:false,
+    asr:{connectionId:'openai',presetId:'openai-live',model:'gpt-transcribe'},
   });
   expect(await page.evaluate(() => (window as any).__capturedMonitor)).toBeUndefined();
   await page.evaluate(() => {
@@ -646,7 +660,7 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await expect(lines).toHaveCount(3);
   await lines.first().getByRole('button',{name:/Edit/}).click();
   const edit = workspace.getByTestId('meeting-edit');
-  await edit.getByRole('checkbox',{name:/Rename throughout/}).check();
+  await expect(edit.getByRole('checkbox',{name:/Rename throughout/})).toBeChecked();
   await page.evaluate(() => {
     const w = window as any;
     const entry = w.__live.snapshot.entries[0];
@@ -658,6 +672,20 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await edit.getByRole('button',{name:'Save',exact:true}).click();
   await expect(lines.nth(1)).toContainText('Mei');
   await expect(lines.last()).not.toContainText('Mei');
+  await page.evaluate(() => {
+    const w = window as any;
+    const entry = {id:'u4',role:'user',text:'Agreed.',speakerId:'1·1',complete:true,atMs:720};
+    w.__live.snapshot.entries.push(entry); w.__emitLive({type:'entry',entry});
+  });
+  await expect(lines.nth(3)).toContainText('Mei');
+  const revise = async (words: string) => {
+    await lines.nth(1).getByRole('button', {name:/Edit/}).click();
+    await edit.getByLabel('Transcript').fill(words);
+    await edit.getByRole('button', {name:'Save',exact:true}).click();
+    await expect(lines.nth(1)).toContainText(words);
+  };
+  await revise('On Monday.');
+  await revise('On Friday.');
   await lines.first().getByRole('button',{name:/Highlights/}).click();
   await page.evaluate(() => {
     const w = window as any;
@@ -669,6 +697,16 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await expect(lines.first()).toContainText('Mei');
   await workspace.getByRole('button',{name:'Action items',exact:true}).click();
   await expect(workspace.getByRole('button',{name:'Action items',exact:true})).toHaveAttribute('aria-pressed','true');
+  await page.evaluate(() => {
+    const w = window as any;
+    for (const [atMs, text] of [[1000, 'Original deadline'], [2000, 'Revised deadline']]) {
+      const result = {skill:'actions',language:'zh-CN',atMs,text};
+      w.__live.snapshot.meetingResult = result;
+      w.__emitLive({type:'meetingResult',result});
+    }
+  });
+  await expect(workspace.getByTestId('live-observation-panel')).toContainText('Revised deadline');
+  await expect(workspace.getByTestId('live-observation-panel')).not.toContainText('Original deadline');
   await expect(workspace.getByText(/Recordings on this device · 0:0[2-9]/)).toBeVisible();
   await workspace.getByRole('button',{name:'Mute microphone',exact:true}).click();
   await lines.first().getByTitle('Play recording').click();
@@ -680,7 +718,12 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await page.setViewportSize({width:375,height:812});
   await expect.poll(() => workspace.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({path:'.artifacts/meeting-phone.png',fullPage:true});
+  await page.evaluate(() => { (window as any).__slowAsr = true; });
   await workspace.getByRole('button',{name:'Stop capture',exact:true}).click();
+  await expect(workspace.getByRole('button', {name:/Mic off/})).toBeDisabled();
+  await expect.poll(async () => (await state(page)).tracks.every(s => s === 'ended')).toBe(true);
+  await page.waitForFunction(() => !!(window as any).__drained);
+  await page.evaluate(() => (window as any).__drained());
   await expect(workspace.getByTestId('meeting-audio-library')).toBeVisible();
   await workspace.getByRole('button',{name:'Highlights',exact:true}).click();
   await expect(lines).toHaveCount(1);

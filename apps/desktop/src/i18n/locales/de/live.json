@@ -1,4 +1,10 @@
 {
+  "rollingHint": "Die Notizen werden automatisch aktualisiert und ersetzen die vorherige Fassung.",
+  "nativeDiarization": "Integrierte Sprechertrennung",
+  "localDiarization": "Sprecher lokal geschätzt",
+  "asrProvider": "Transkriptionsdienst (ASR)",
+  "asrModel": "Spracherkennungsmodell",
+  "finalizing": "Mikro aus · Abschluss läuft…",
   "waterScene": "Wasserlandschaft",
   "waterScene.shoal": "Sonnige Untiefe",
   "waterScene.stream": "Waldbach",

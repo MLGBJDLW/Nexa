@@ -204,7 +204,8 @@ export function projectModelDescriptor(
     ?? (source === 'discovered'
       ? 'discoverable'
       : 'known');
-  const realtime = context.apiStyle?.toLowerCase().includes('realtime') ?? false;
+  const realtime = context.apiStyle === 'dashscope_streaming_asr'
+    || context.apiStyle?.toLowerCase().includes('realtime');
   const rawCapabilities = model.capabilities ?? {};
 
   return {
@@ -429,6 +430,7 @@ export function alibabaWorkspaceRegion(baseUrl: string): string | null {
       ['.ap-southeast-1.maas.aliyuncs.com', 'ap-southeast-1'],
       ['.ap-northeast-1.maas.aliyuncs.com', 'ap-northeast-1'],
       ['.eu-central-1.maas.aliyuncs.com', 'eu-central-1'],
+      ['.us-east-1.maas.aliyuncs.com', 'us-east-1'],
     ]) {
       if (!host.endsWith(suffix)) continue;
       const workspaceId = host.slice(0, -suffix.length);

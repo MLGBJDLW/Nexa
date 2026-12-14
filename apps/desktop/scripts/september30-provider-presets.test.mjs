@@ -28,11 +28,15 @@ test('native models project current limits and preserve gated preview identity i
   assert.deepEqual(stable.capabilities.reasoning.effortLevels, ['low', 'medium', 'high', 'xhigh', 'max']);
   for (const [provider, baseUrl, model, output, structured] of [
     ['open_ai', 'https://api.minimax.io/v1', 'MiniMax-M4', 262_144, undefined],
+    ['open_ai', 'https://api.minimax.io/v1', 'MiniMax-M4-Highspeed', 262_144, undefined],
     ['openrouter', 'https://openrouter.ai/api/v1', 'minimax/minimax-m4', 524_288, false],
     ['open_ai', 'https://ai-gateway.vercel.sh/v1', 'minimax/minimax-m4', 262_144, true],
     ['open_ai', 'https://tokenhub.tencentmaas.com/v1', 'minimax-m4', 262_144, false],
     ['open_ai', 'https://tokenhub-intl.tencentmaas.com/v1', 'minimax-m4', 262_144, false],
     ['open_ai', 'https://tokenhub-intl.tencentcloudmaas.com/v1', 'minimax-m4', 262_144, false],
+    ['open_ai', 'https://tokenhub.tencentmaas.com/v1', 'minimax-m4-highspeed', 262_144, false],
+    ['open_ai', 'https://tokenhub-intl.tencentmaas.com/v1', 'minimax-m4-highspeed', 262_144, false],
+    ['open_ai', 'https://tokenhub-intl.tencentcloudmaas.com/v1', 'minimax-m4-highspeed', 262_144, false],
   ]) {
     const row = find({ provider, baseUrl, model });
     assert.equal(row.id, model);
@@ -44,6 +48,11 @@ test('native models project current limits and preserve gated preview identity i
 });
 
 test('gateway reasoning controls and regional hosted models do not leak into direct or subscription routes', () => {
+  const economy = { provider: 'open_ai', model: 'deepseek-v4.1-flash-economy' };
+  for (const baseUrl of ['https://tokenhub.tencentmaas.com/v1', 'https://tokenhub-intl.tencentmaas.com/v1']) {
+    assert.equal(find({ ...economy, baseUrl }).descriptor.limits.maxOutputTokens, 393_216);
+  }
+  assert.equal(find({ ...economy, baseUrl: 'https://tokenhub-intl.tencentcloudmaas.com/v1' }), null);
   const router = { provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1' };
   const glm = find({ ...router, model: 'z-ai/glm-5.3-prime' });
   assert.deepEqual(glm.capabilities.reasoning.effortLevels, ['low', 'high', 'max']);
