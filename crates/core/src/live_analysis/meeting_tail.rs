@@ -14,6 +14,7 @@ pub(super) struct Draft<'a> {
     settings: Option<&'a crate::live_analysis::MeetingSettings>,
     id: String,
     text: String,
+    text_complete: bool,
 }
 
 impl<'a> Draft<'a> {
@@ -22,12 +23,45 @@ impl<'a> Draft<'a> {
             settings: settings.filter(|s| s.rolling()),
             id: String::new(),
             text: String::new(),
+            text_complete: false,
         }
     }
 
     pub(super) fn clear(&mut self) {
         self.text.clear();
         self.id.clear();
+        self.text_complete = false;
+    }
+
+    pub(super) fn finish_turn(
+        &mut self,
+        session: &Session,
+        protocol: NativeLiveProtocol,
+        event: &serde_json::Value,
+    ) {
+        // OpenAI and Qwen close a text part even when the enclosing response
+        // was cancelled or ran out of tokens. Only a matching successful
+        // response can commit it. Gemini closes the turn in serverContent.
+        let confirmed = if protocol == NativeLiveProtocol::GeminiLive {
+            event
+                .pointer("/serverContent/turnComplete")
+                .and_then(|v| v.as_bool())
+                == Some(true)
+        } else {
+            event.pointer("/response/status").and_then(|v| v.as_str()) == Some("completed")
+                && event
+                    .pointer("/response/id")
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|response| self.id.strip_prefix("output:") == Some(response))
+        };
+        if let Some(settings) = self.settings.filter(|_| confirmed && self.text_complete) {
+            if !self.text.trim().is_empty()
+                && self.text.chars().count() <= crate::live_analysis::MAX_ENTRY_CHARS
+            {
+                session.publish_result(settings, &self.text);
+            }
+        }
+        self.clear();
     }
 
     pub(super) fn entry(
@@ -39,10 +73,10 @@ impl<'a> Draft<'a> {
         append: bool,
         complete: bool,
     ) {
-        let Some(settings) = self.settings.filter(|_| role == "assistant") else {
+        if self.settings.is_none() || role != "assistant" {
             session.entry(id, role, text, append, complete);
             return;
-        };
+        }
         if self.id != id || !append {
             id.clone_into(&mut self.id);
             self.text.clear();
@@ -50,14 +84,7 @@ impl<'a> Draft<'a> {
         if self.text.len() <= crate::live_analysis::MAX_ENTRY_CHARS * 4 {
             self.text.push_str(text);
         }
-        if complete {
-            if !self.text.trim().is_empty()
-                && self.text.chars().count() <= crate::live_analysis::MAX_ENTRY_CHARS
-            {
-                session.publish_result(settings, &self.text);
-            }
-            self.clear();
-        }
+        self.text_complete = complete;
     }
 }
 
@@ -130,7 +157,7 @@ impl Pending<'_> {
                         }
                         NativeEvent::Interrupted => self.draft.clear(),
                         NativeEvent::TurnComplete => {
-                            self.draft.clear();
+                            self.draft.finish_turn(session, config.protocol, &value);
                             if gemini {
                                 self.audio = false;
                             }
@@ -222,6 +249,12 @@ async fn stop_after_one_packet_collects_the_last_native_meeting_caption() {
                     peer.send(packet(json!({"serverContent":{"inputTranscription":{"text":"last words"},"modelTurn":{"parts":[{"text":"and after"}]},"turnComplete":true}}))).await.unwrap();
                 } else {
                     assert_eq!(end,packet(json!({"type":"input_audio_buffer.commit"})));
+                    let kind = if protocol == OpenAiRealtime { "response.output_text.done" } else { "response.text.done" };
+                    for (id,status) in [("good","completed"), ("limit","incomplete"), ("stop","cancelled")] {
+                        peer.send(packet(json!({"type":"response.created","response":{"id":id}}))).await.unwrap();
+                        peer.send(packet(json!({"type":kind,"response_id":id,"text":id}))).await.unwrap();
+                        peer.send(packet(json!({"type":"response.done","response":{"id":id,"status":status}}))).await.unwrap();
+                    }
                     peer.send(packet(json!({"type":"input_audio_buffer.committed","item_id":"a"}))).await.unwrap();
                     peer.send(packet(json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"a","transcript":"last words"}))).await.unwrap();
                 }
@@ -232,8 +265,10 @@ async fn stop_after_one_packet_collects_the_last_native_meeting_caption() {
             assert!(ended.entries.iter().any(|e|e.complete && e.role=="user" && e.text=="last words"));
             if protocol == GeminiLive {
                 assert_eq!(json!(ended)["meetingResult"]["text"], "Before and after");
-                assert!(!ended.entries.iter().any(|e| e.role == "assistant"));
+            } else {
+                assert_eq!(json!(ended)["meetingResult"]["text"], "good");
             }
+            assert!(!ended.entries.iter().any(|e| e.role == "assistant"));
         }).await.unwrap();
     }
 }

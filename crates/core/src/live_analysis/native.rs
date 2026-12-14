@@ -580,7 +580,7 @@ pub(super) async fn run_socket(
                                     pending_transcripts += 1;
                                 }
                             }
-                            NativeEvent::TurnComplete => { draft.clear(); responding = false; session.response_time(response_started); session.phase(LivePhase::Listening, None); }
+                            NativeEvent::TurnComplete => { draft.finish_turn(session, config.protocol, &value); responding = false; session.response_time(response_started); session.phase(LivePhase::Listening, None); }
                             NativeEvent::Error(error) => return Err(config.safe_error(&error)),
                             NativeEvent::Notice(notice) => session.entry("provider:go-away", "notice", notice, false, true),
                             NativeEvent::Ready | NativeEvent::Closed(_) | NativeEvent::ContinuousCaption { .. } | NativeEvent::ClientTask { .. } => {}
