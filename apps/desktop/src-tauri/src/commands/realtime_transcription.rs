@@ -19,17 +19,6 @@ pub async fn start_realtime_transcription_cmd(
     realtime_state: State<'_, RealtimeTranscriptionState>,
     live_capture: Option<bool>,
 ) -> Result<String, String> {
-    start_realtime_transcription(app_handle, app_state, realtime_state, live_capture, None).await
-}
-
-pub(super) async fn start_realtime_transcription(
-    app_handle: AppHandle,
-    app_state: State<'_, super::AppState>,
-    realtime_state: State<'_, RealtimeTranscriptionState>,
-    live_capture: Option<bool>,
-    live_callback: Option<LiveTranscriptCallback>,
-) -> Result<String, String> {
-    let started = std::time::Instant::now();
     let config = app_state
         .db_executor
         .write(|db| Ok(db.load_speech_app_config()?.speech_to_text))
@@ -40,7 +29,7 @@ pub(super) async fn start_realtime_transcription(
         frontend: Arc::new(move |event| {
             emit_app_event(&app_handle, REALTIME_TRANSCRIPTION_EVENT, event);
         }),
-        live: live_callback.map(|callback| (started, callback)),
+        live: None,
     };
     let _ = live_capture;
     speech::start_realtime_session(config, &realtime_state, events).await

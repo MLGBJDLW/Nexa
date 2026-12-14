@@ -16,6 +16,7 @@ export const desktopLiveTransport: LiveTransport = {
   preferenceKey: 'desktop',
   nativeScreenCapture: true,
   connections: () => invoke('live_connections_cmd'),
+  speechChoices: () => invoke('meeting_asr_choices_cmd'),
   recentChats: () => invoke('list_conversations_cmd'),
   duplexPreference: readDesktopDuplexPreference,
   models: cachedModelChoices((connectionId, probe) => invoke('model_choices_cmd', { connectionId, model: probe?.model })),

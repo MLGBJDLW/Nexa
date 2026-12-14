@@ -17,11 +17,12 @@ pub(crate) const OWNER: &str = "local-phone";
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Start {
+    pub(crate) asr: Option<nexa_core::realtime_transcription::MeetingAsrSelection>,
     meeting: Option<MeetingSettings>,
     connection_id: String,
     conversation_id: Option<String>,
     model_selection: Option<TurnModelSelection>,
-    protocol: Option<NativeLiveProtocol>,
+    pub(crate) protocol: Option<NativeLiveProtocol>,
     native_model: Option<String>,
     voice: Option<String>,
     microphone: bool,
@@ -79,6 +80,9 @@ pub(crate) async fn start(
     input: Start,
     phone_service: bool,
 ) -> Result<LiveSnapshot, String> {
+    if input.asr.is_some() && (!phone_service || input.protocol.is_some()) {
+        return Err("Select a microphone-only streaming meeting to use separate ASR.".into());
+    }
     if phone_service
         && (input.meeting.is_none()
             || input.images

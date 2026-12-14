@@ -1,4 +1,8 @@
 {
+  "nativeDiarization": "Identification intégrée des locuteurs",
+  "localDiarization": "Locuteurs estimés sur cet appareil",
+  "asrProvider": "Service de transcription (ASR)",
+  "asrModel": "Modèle de reconnaissance vocale",
   "finalizing": "Micro coupé · Finalisation…",
   "waterScene": "Paysage aquatique",
   "waterScene.shoal": "Haut-fond ensoleillé",

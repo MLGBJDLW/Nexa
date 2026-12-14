@@ -1,4 +1,8 @@
 {
+  "nativeDiarization": "話者分離内蔵",
+  "localDiarization": "端末で話者を推定（誤認の可能性あり）",
+  "asrProvider": "文字起こしサービス（ASR）",
+  "asrModel": "音声認識モデル",
   "finalizing": "録音停止・処理中…",
   "waterScene": "水景",
   "waterScene.shoal": "陽だまりの浅瀬",

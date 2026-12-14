@@ -1,4 +1,8 @@
 {
+  "nativeDiarization": "Integrierte Sprechertrennung",
+  "localDiarization": "Sprecher lokal geschätzt",
+  "asrProvider": "Transkriptionsdienst (ASR)",
+  "asrModel": "Spracherkennungsmodell",
   "finalizing": "Mikro aus · Abschluss läuft…",
   "waterScene": "Wasserlandschaft",
   "waterScene.shoal": "Sonnige Untiefe",

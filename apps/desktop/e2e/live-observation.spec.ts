@@ -39,6 +39,10 @@ test.beforeEach(async ({ page, context }) => {
           Object.assign(window,{__capturedMonitor:jpeg});return jpeg;
         }
         case 'test_live_handshake_cmd': Object.assign(window, { __testedDuplex:args.selection }); return null;
+        case 'meeting_asr_choices_cmd': return [
+          {selection:{connectionId:null,presetId:'deepgram-realtime',model:'nova-3'}, nativeDiarization:true, isDefault:true},
+          ...['gpt-live-transcribe','gpt-transcribe'].map(model => ({selection:{connectionId:'openai',presetId:'openai-live',model}, account:'Work',nativeDiarization:false,isDefault:false})),
+        ];
         case 'live_connections_cmd':{
           const voice = sessionStorage.getItem('test.workspaceVoice');
           if (voice) return [JSON.parse(voice)];
@@ -631,6 +635,10 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await selectControl(workspace.getByLabel('Visual input'), 'monitor:test-monitor');
   await workspace.getByRole('button',{name:'Meeting assistant',exact:true}).click();
   await expect(workspace.getByLabel('Visual input')).toContainText('No video');
+  await expect(workspace.getByText('Built-in speaker labels', {exact:true})).toBeVisible();
+  await selectControl(workspace.getByLabel('Transcription service (ASR)'), JSON.stringify(['openai','openai-live']));
+  await selectControl(workspace.getByLabel('Speech recognition model'), 'gpt-transcribe');
+  await expect(workspace.getByText('Speaker labels estimated on this device')).toBeVisible();
   await workspace.getByRole('button',{name:'Live translation'}).click();
   await selectControl(workspace.getByLabel('Output language'), 'zh-CN');
   await workspace.getByRole('checkbox',{name:/Save microphone audio/}).check();
@@ -638,6 +646,7 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await expect.poll(async () => (await state(page)).audio).toBeGreaterThan(0);
   expect(await page.evaluate(() => (window as any).__liveRequest)).toMatchObject({
     meeting:{skill:'translate',language:'zh-CN'}, images:false,
+    asr:{connectionId:'openai',presetId:'openai-live',model:'gpt-transcribe'},
   });
   expect(await page.evaluate(() => (window as any).__capturedMonitor)).toBeUndefined();
   await page.evaluate(() => {
@@ -651,7 +660,7 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await expect(lines).toHaveCount(3);
   await lines.first().getByRole('button',{name:/Edit/}).click();
   const edit = workspace.getByTestId('meeting-edit');
-  await edit.getByRole('checkbox',{name:/Rename throughout/}).check();
+  await expect(edit.getByRole('checkbox',{name:/Rename throughout/})).toBeChecked();
   await page.evaluate(() => {
     const w = window as any;
     const entry = w.__live.snapshot.entries[0];
@@ -663,6 +672,12 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await edit.getByRole('button',{name:'Save',exact:true}).click();
   await expect(lines.nth(1)).toContainText('Mei');
   await expect(lines.last()).not.toContainText('Mei');
+  await page.evaluate(() => {
+    const w = window as any;
+    const entry = {id:'u4',role:'user',text:'Agreed.',speakerId:'1·1',complete:true,atMs:720};
+    w.__live.snapshot.entries.push(entry); w.__emitLive({type:'entry',entry});
+  });
+  await expect(lines.nth(3)).toContainText('Mei');
   await lines.first().getByRole('button',{name:/Highlights/}).click();
   await page.evaluate(() => {
     const w = window as any;

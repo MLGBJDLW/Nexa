@@ -58,12 +58,12 @@ export function LiveRecordPanels({ snapshot, summary, controls, summarizing, edi
     const observations: LiveEntry[] = [];
     const notices: LiveEntry[] = [];
     for (const entry of snapshot?.entries ?? []) {
-      if (entry.role === 'user') speech.push(entry);
+      if (entry.role === 'user') { if (entry.text.trim() || snapshot?.meeting?.notes.edits[entry.id]?.text) speech.push(entry); }
       else if (entry.role === 'notice') notices.push(entry);
       else observations.push(entry);
     }
     return { speech, observations, notices };
-  }, [snapshot?.entries]);
+  }, [snapshot?.entries, snapshot?.meeting?.notes]);
   const meeting = snapshot?.meeting;
   const showResults = results ?? (active && meeting?.skill === 'translate');
   const title = meeting ? t(('live.' + meeting.skill) as 'live.minutes' | 'live.actions' | 'live.questions' | 'live.translate') : t('live.summaryTitle');

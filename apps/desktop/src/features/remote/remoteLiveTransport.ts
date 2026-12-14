@@ -14,6 +14,8 @@ export function remoteLiveTransport(client: Pick<RemoteClient, 'models' | 'paire
     audioWindow: 16,
     recoverAudio: () => client.recoverAudio(),
     connections: () => client.rpc('live.connections'),
+    speechChoices: client.paired.manifest.capabilities?.includes('live-meeting-asr-v1')
+      ? () => client.rpc('live.meetingAsr') : undefined,
     models: client.models,
     start: (request) => client.rpc('live.start', { request }),
     snapshot: (sessionId) => client.rpc('live.snapshot', { sessionId }),

@@ -1,4 +1,8 @@
 {
+  "nativeDiarization": "Separação de falantes integrada",
+  "localDiarization": "Falantes estimados neste dispositivo",
+  "asrProvider": "Serviço de transcrição (ASR)",
+  "asrModel": "Modelo de reconhecimento de voz",
   "finalizing": "Microfone desligado · Finalizando…",
   "waterScene": "Paisagem aquática",
   "waterScene.shoal": "Águas rasas ao sol",

@@ -34,7 +34,10 @@ export interface LiveConnection {
   duplexOnly?: boolean; voiceConversation?: boolean;
   vision: 'supported' | 'unsupported' | 'unknown';
 }
+export interface MeetingAsrSelection { connectionId: string | null; presetId: string; model: string }
+export interface MeetingAsrChoice { selection: MeetingAsrSelection; account: string | null; nativeDiarization: boolean; isDefault: boolean }
 export interface StartLiveRequest {
+  asr?: MeetingAsrSelection;
   meeting?: Pick<MeetingSettings, 'skill' | 'language'>;
   voice?: string;
   chatTools?: boolean;
@@ -83,6 +86,7 @@ export interface LiveTransport {
   connection?(listener: (state: 'connected' | 'reconnecting' | 'closed') => void): () => void;
   isTransientError?(error: unknown): boolean;
   connections(): Promise<LiveConnection[]>;
+  speechChoices?(): Promise<MeetingAsrChoice[]>;
   recentChats?(): Promise<{ id: string; title: string }[]>;
   startBoundTask?(conversationId: string, sessionId: string, callId: string, prompt: string, signal: AbortSignal): Promise<string>;
   duplexPreference?(): Promise<DuplexSelection | null>;

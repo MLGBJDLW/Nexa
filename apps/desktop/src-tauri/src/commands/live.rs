@@ -6,6 +6,10 @@ use super::{
 use nexa_core::{
     live_analysis::*,
     llm::{create_provider, CompletionRequest},
+    realtime_transcription::{
+        start_realtime_session, MeetingAsrCatalog, MeetingAsrChoice, MeetingAsrSelection,
+        RealtimeEventSink,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -69,6 +73,7 @@ pub struct LiveConnection {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartLiveRequest {
+    pub asr: Option<MeetingAsrSelection>,
     pub meeting: Option<MeetingSettings>,
     pub conversation_id: Option<String>,
     pub connection_id: String,
@@ -336,6 +341,33 @@ pub async fn connections(app: &AppHandle) -> Result<Vec<LiveConnection>, String>
         .map_err(|e| e.to_string())
 }
 
+async fn asr_catalog(app: &AppHandle) -> Result<MeetingAsrCatalog, String> {
+    app.state::<AppState>()
+        .db_executor
+        .write(|db| {
+            let mut catalog =
+                MeetingAsrCatalog::new(Some(db.load_speech_app_config()?.speech_to_text));
+            for cfg in db.list_agent_configs()? {
+                catalog.account(
+                    &cfg.id,
+                    &cfg.name,
+                    &cfg.provider,
+                    cfg.base_url.as_deref(),
+                    &cfg.api_key,
+                );
+            }
+            Ok(catalog)
+        })
+        .await
+        .map(|r| r.value)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn meeting_asr_choices_cmd(app: AppHandle) -> Result<Vec<MeetingAsrChoice>, String> {
+    Ok(asr_catalog(&app).await?.choices(None))
+}
+
 fn saved_connections(
     db: &nexa_core::db::Database,
 ) -> Result<Vec<LiveConnection>, nexa_core::error::CoreError> {
@@ -428,6 +460,12 @@ pub async fn start(
     }
     let available = connection(&cfg);
     let mut rate = 24_000;
+    let mut speech = None;
+    if input.asr.is_some()
+        && (input.meeting.is_none() || input.protocol.is_some() || !input.microphone)
+    {
+        return Err("A separate ASR selection requires a streaming microphone meeting.".into());
+    }
     let route = if let Some(protocol) = input.protocol {
         if !available.native_protocols.contains(&protocol) {
             return Err(
@@ -471,38 +509,9 @@ pub async fn start(
             return Err("Choose a vision model for camera or screen analysis".into());
         }
         if input.microphone {
-            let stt = app
-                .state::<AppState>()
-                .db_executor
-                .write(|db| Ok(db.load_speech_app_config()?.speech_to_text))
-                .await
-                .map_err(|e| e.to_string())?
-                .value;
-            if !stt.is_configured()
-                || !matches!(
-                    stt.api_style.as_str(),
-                    "openai_realtime_transcription"
-                        | "gemini_realtime_asr"
-                        | "tencent_realtime_asr"
-                        | "deepgram_realtime_asr"
-                        | "mistral_realtime_asr"
-                        | "dashscope_realtime_asr"
-                        | "dashscope_streaming_asr"
-                )
-            {
-                return Err("Configure streaming speech recognition in Settings before using a microphone with incremental Live".into());
-            }
-            if matches!(
-                stt.api_style.as_str(),
-                "dashscope_realtime_asr"
-                    | "dashscope_streaming_asr"
-                    | "gemini_realtime_asr"
-                    | "tencent_realtime_asr"
-                    | "deepgram_realtime_asr"
-                    | "mistral_realtime_asr"
-            ) {
-                rate = 16_000;
-            }
+            let (stt, hz) = asr_catalog(app).await?.resolve(input.asr.as_ref(), None)?;
+            rate = hz;
+            speech = Some(stt);
         }
         LiveRoute::Incremental {
             provider: create_provider(db_config_to_provider_config(&cfg, Some(90)))
@@ -571,7 +580,7 @@ pub async fn start(
             .await
             .map_err(|e| e.to_string())?;
     }
-    if input.protocol.is_none() && input.microphone {
+    if let Some(stt) = speech {
         let manager = live.manager.clone();
         let live_id = id.clone();
         let callback_owner = owner.to_owned();
@@ -622,12 +631,13 @@ pub async fn start(
                 }
             },
         );
-        let asr = match start_realtime_transcription(
-            app.clone(),
-            app.state(),
-            app.state(),
-            Some(true),
-            Some(callback),
+        let asr = match start_realtime_session(
+            stt,
+            &app.state::<RealtimeTranscriptionState>(),
+            RealtimeEventSink {
+                frontend: Arc::new(|_| {}),
+                live: Some((std::time::Instant::now(), callback)),
+            },
         )
         .await
         {

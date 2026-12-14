@@ -604,6 +604,7 @@ pub(crate) fn desktop_pairing_capabilities() -> Vec<String> {
         "chat-duplex-default-v1".into(),
         "live-record-management-v1".into(),
         "live-meeting-v1".into(),
+        "live-meeting-asr-v1".into(),
     ]
 }
 
@@ -886,6 +887,7 @@ impl RemoteHost for DesktopHost {
                 Ok(Value::Null)
             }
             LiveConnections => value(live::connections(app).await?),
+            LiveMeetingAsr => value(live::meeting_asr_choices_cmd(app.clone()).await?),
             LiveDuplexPreference => value(live::duplex_preference(app).await?),
             LiveStart { request } => {
                 let request = serde_json::from_value(request).map_err(|e| e.to_string())?;
