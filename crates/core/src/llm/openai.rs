@@ -4905,6 +4905,7 @@ mod tests {
         );
         for (model, default, mandatory) in [
             ("doubao-seed-2-1-turbo-260628", "high", false),
+            ("glm-5-4-261123", "max", true),
             ("glm-5-3-flash-260828", "max", true),
             ("kimi-k3-1-pro-261024", "max", true),
             ("deepseek-v4-1-flash-260910", "high", false),
@@ -5602,7 +5603,11 @@ mod tests {
             ReplayHistoryProjection::Caller(ReasoningReplayPolicy::RequiredOnToolCall)
         ));
 
-        for model in ["MiniMax-M3.1-Flash-Preview", "MiniMax-M4"] {
+        for model in [
+            "MiniMax-M3.1-Flash-Preview",
+            "MiniMax-M4",
+            "MiniMax-M4-Highspeed",
+        ] {
             request.model = model.into();
             let next = serde_json::to_value(build_request_body_with_config(
                 &request,
@@ -9711,6 +9716,8 @@ data: [DONE]
             (openrouter, "z-ai/glm-5.4", true),
             (openrouter, "~z-ai/glm-latest", true),
             (openrouter, "z-ai/glm-5.3", false),
+            (openrouter, "z-ai/glm-5.3:free", true),
+            (openrouter, "~z-ai/glm-latest:free", true),
             (openrouter, "z-ai/glm-5.3-flash", false),
             (
                 (ProviderType::OpenAi, "https://ai-gateway.vercel.sh/v1"),

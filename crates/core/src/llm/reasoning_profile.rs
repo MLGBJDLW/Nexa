@@ -934,7 +934,10 @@ pub fn resolve_reasoning_profile(
     if is_minimax_public_endpoint(provider, base_url) && model.starts_with("minimax-m") {
         if matches!(
             model.as_str(),
-            "minimax-m4" | "minimax-m3.1-flash" | "minimax-m3.1-flash-preview"
+            "minimax-m4"
+                | "minimax-m4-highspeed"
+                | "minimax-m3.1-flash"
+                | "minimax-m3.1-flash-preview"
         ) {
             let mut value = profile(
                 key,
@@ -1050,7 +1053,8 @@ pub fn resolve_reasoning_profile(
     if is_doubao_public_endpoint(provider, base_url)
         && matches!(
             model.as_str(),
-            "glm-5-3-flash-260828"
+            "glm-5-4-261123"
+                | "glm-5-3-flash-260828"
                 | "kimi-k3-1-pro-261024"
                 | "deepseek-v4-1-flash-260910"
                 | "deepseek-v4-1-flash-261017"
@@ -1060,7 +1064,7 @@ pub fn resolve_reasoning_profile(
                 | "deepseek-v4-flash-ga-260731"
         )
     {
-        let glm = model == "glm-5-3-flash-260828";
+        let glm = matches!(model.as_str(), "glm-5-4-261123" | "glm-5-3-flash-260828");
         let kimi = model == "kimi-k3-1-pro-261024";
         let mandatory = glm || kimi;
         let glm52 = model == "glm-5-2-260617";
@@ -1076,6 +1080,8 @@ pub fn resolve_reasoning_profile(
                 "ark-glm52-v1"
             } else if deepseek4 {
                 "ark-deepseek-v4-v1"
+            } else if model == "glm-5-4-261123" {
+                "ark-glm54-v1"
             } else if glm {
                 "ark-glm53-flash-v1"
             } else {
@@ -1093,7 +1099,7 @@ pub fn resolve_reasoning_profile(
                 ReasoningEffortMapping::ArkDeepSeekV4
             } else if mandatory {
                 // Ark documents the same low/high/max alias mapping for K3.1
-                // and GLM 5.3. Do not use Moonshot's direct wire contract.
+                // and GLM 5.3 Flash / 5.4.
                 ReasoningEffortMapping::ArkGlm
             } else {
                 ReasoningEffortMapping::ArkDeepSeek
