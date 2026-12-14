@@ -8,13 +8,67 @@ use serde_json::json;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-pub(super) struct Pending {
+/// The same text accumulator spans normal playback and the final socket
+/// drain. Only a completed response may replace the previous document.
+pub(super) struct Draft<'a> {
+    settings: Option<&'a crate::live_analysis::MeetingSettings>,
+    id: String,
+    text: String,
+}
+
+impl<'a> Draft<'a> {
+    pub(super) fn new(settings: Option<&'a crate::live_analysis::MeetingSettings>) -> Self {
+        Self {
+            settings: settings.filter(|s| s.rolling()),
+            id: String::new(),
+            text: String::new(),
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.text.clear();
+        self.id.clear();
+    }
+
+    pub(super) fn entry(
+        &mut self,
+        session: &Session,
+        id: &str,
+        role: &str,
+        text: &str,
+        append: bool,
+        complete: bool,
+    ) {
+        let Some(settings) = self.settings.filter(|_| role == "assistant") else {
+            session.entry(id, role, text, append, complete);
+            return;
+        };
+        if self.id != id || !append {
+            id.clone_into(&mut self.id);
+            self.text.clear();
+        }
+        if self.text.len() <= crate::live_analysis::MAX_ENTRY_CHARS * 4 {
+            self.text.push_str(text);
+        }
+        if complete {
+            if !self.text.trim().is_empty()
+                && self.text.chars().count() <= crate::live_analysis::MAX_ENTRY_CHARS
+            {
+                session.publish_result(settings, &self.text);
+            }
+            self.clear();
+        }
+    }
+}
+
+pub(super) struct Pending<'a> {
+    pub(super) draft: Draft<'a>,
     pub(super) audio: bool,
     pub(super) commits: usize,
     pub(super) transcripts: usize,
 }
 
-impl Pending {
+impl Pending<'_> {
     pub(super) async fn finish(
         mut self,
         session: &Session,
@@ -41,7 +95,11 @@ impl Pending {
                 };
                 send(socket, end).await?;
             }
-            while (gemini && self.audio) || self.commits > 0 || self.transcripts > 0 {
+            while (gemini && self.audio)
+                || self.commits > 0
+                || self.transcripts > 0
+                || !self.draft.text.is_empty()
+            {
                 let value = receive(socket, config).await?;
                 // OpenAI's automatic VAD can seal the buffer just before our
                 // explicit commit. Still await the original item's transcript.
@@ -64,22 +122,19 @@ impl Pending {
                             append,
                             complete,
                         } => {
-                            if role != "assistant"
-                                || !session
-                                    .snapshot
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .meeting
-                                    .as_ref()
-                                    .is_some_and(|m| m.rolling())
-                            {
-                                session.entry(&id, role, &text, append, complete);
-                            }
+                            self.draft
+                                .entry(session, &id, role, &text, append, complete);
                             if role == "user" && complete {
                                 self.transcripts = self.transcripts.saturating_sub(1);
                             }
                         }
-                        NativeEvent::TurnComplete if gemini => self.audio = false,
+                        NativeEvent::Interrupted => self.draft.clear(),
+                        NativeEvent::TurnComplete => {
+                            self.draft.clear();
+                            if gemini {
+                                self.audio = false;
+                            }
+                        }
                         NativeEvent::Error(message) => return Err(config.safe_error(&message)),
                         _ => {}
                     }
@@ -152,12 +207,19 @@ async fn stop_after_one_packet_collects_the_last_native_meeting_caption() {
                 tokio::task::yield_now().await;
             }
             manager.audio("phone",&live.id,vec![2; live.sample_rate as usize / 5]).unwrap();
-            let service = async {
+            if protocol == GeminiLive {
                 peer.next().await.unwrap().unwrap();
+                peer.send(packet(json!({"serverContent":{"modelTurn":{"parts":[{"text":"Before "}]}}}))).await.unwrap();
+                while manager.input_state("phone", &live.id).unwrap().1 != LivePhase::Analyzing {
+                    tokio::task::yield_now().await;
+                }
+            }
+            let service = async {
+                if protocol != GeminiLive { peer.next().await.unwrap().unwrap(); }
                 let end = peer.next().await.unwrap().unwrap();
                 if protocol == GeminiLive {
                     assert_eq!(end,packet(json!({"realtimeInput":{"audioStreamEnd":true}})));
-                    peer.send(packet(json!({"serverContent":{"inputTranscription":{"text":"last words"},"turnComplete":true}}))).await.unwrap();
+                    peer.send(packet(json!({"serverContent":{"inputTranscription":{"text":"last words"},"modelTurn":{"parts":[{"text":"and after"}]},"turnComplete":true}}))).await.unwrap();
                 } else {
                     assert_eq!(end,packet(json!({"type":"input_audio_buffer.commit"})));
                     peer.send(packet(json!({"type":"input_audio_buffer.committed","item_id":"a"}))).await.unwrap();
@@ -168,6 +230,10 @@ async fn stop_after_one_packet_collects_the_last_native_meeting_caption() {
             let ended=ended.unwrap();
             assert_eq!(ended.phase,LivePhase::Stopped);
             assert!(ended.entries.iter().any(|e|e.complete && e.role=="user" && e.text=="last words"));
+            if protocol == GeminiLive {
+                assert_eq!(json!(ended)["meetingResult"]["text"], "Before and after");
+                assert!(!ended.entries.iter().any(|e| e.role == "assistant"));
+            }
         }).await.unwrap();
     }
 }
