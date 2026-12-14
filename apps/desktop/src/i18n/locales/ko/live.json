@@ -1,4 +1,5 @@
 {
+  "rollingHint": "발언에 맞춰 요약을 자동으로 갱신합니다.",
   "nativeDiarization": "모델의 화자 분리",
   "localDiarization": "기기에서 화자 추정 (오차 가능)",
   "asrProvider": "음성 인식 서비스 (ASR)",

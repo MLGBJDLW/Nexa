@@ -689,6 +689,16 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
   await expect(lines.first()).toContainText('Mei');
   await workspace.getByRole('button',{name:'Action items',exact:true}).click();
   await expect(workspace.getByRole('button',{name:'Action items',exact:true})).toHaveAttribute('aria-pressed','true');
+  await page.evaluate(() => {
+    const w = window as any;
+    for (const [atMs, text] of [[1000, 'Original deadline'], [2000, 'Revised deadline']]) {
+      const result = {skill:'actions',language:'zh-CN',atMs,text};
+      w.__live.snapshot.meetingResult = result;
+      w.__emitLive({type:'meetingResult',result});
+    }
+  });
+  await expect(workspace.getByTestId('live-observation-panel')).toContainText('Revised deadline');
+  await expect(workspace.getByTestId('live-observation-panel')).not.toContainText('Original deadline');
   await expect(workspace.getByText(/Recordings on this device · 0:0[2-9]/)).toBeVisible();
   await workspace.getByRole('button',{name:'Mute microphone',exact:true}).click();
   await lines.first().getByTitle('Play recording').click();

@@ -1,4 +1,5 @@
 {
+  "rollingHint": "發言後會自動整理重點，最新結果會取代上一版。",
   "nativeDiarization": "模型內建說話人區分",
   "localDiarization": "本機估計說話人，結果可能有誤",
   "asrProvider": "轉寫服務（ASR）",

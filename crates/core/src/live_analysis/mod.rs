@@ -11,7 +11,7 @@ mod host;
 pub use host::{forward_live_events, summarize_live_record, terminal_live_event};
 mod incremental;
 mod meeting;
-pub use meeting::MeetingSettings;
+pub use meeting::{MeetingResult, MeetingSettings};
 mod native;
 mod preference;
 mod protocol;
@@ -106,6 +106,8 @@ pub struct LiveMetrics {
 #[serde(rename_all = "camelCase")]
 pub struct LiveSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting_result: Option<MeetingResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meeting: Option<MeetingSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
@@ -137,6 +139,9 @@ pub struct LiveEvent {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum LiveEventKind {
+    MeetingResult {
+        result: MeetingResult,
+    },
     Delegations {
         pending: Vec<LiveDelegation>,
     },
@@ -569,6 +574,7 @@ impl LiveSessionManager {
         let (frames, frame_rx) = watch::channel(None);
         let (events, _) = broadcast::channel(64);
         let snapshot = LiveSnapshot {
+            meeting_result: None,
             meeting: options.meeting.clone(),
             conversation_id: options.conversation_id.clone(),
             voice_conversation: options.voice_conversation,

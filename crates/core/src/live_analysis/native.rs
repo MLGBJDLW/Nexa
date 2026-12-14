@@ -304,11 +304,12 @@ pub(super) async fn run_socket(
         options
             .meeting
             .as_ref()
-            .map(|settings| settings.instructions(&options.purpose))
+            .map(|settings| settings.live_instructions(&options.purpose))
             .unwrap_or_else(|| super::observation_instructions(&options.purpose))
     };
     let definitions = host.map(|bridge| bridge.definitions());
     let mut decoder = Decoder::new(voice);
+    let mut draft = (String::new(), String::new());
     let mut setup = config.setup_functions(
         &instructions,
         voice,
@@ -535,6 +536,22 @@ pub(super) async fn run_socket(
                             }
                             NativeEvent::Entry { id, role, text, append, complete } => {
                                 if role == "assistant" { last_progress = Instant::now(); }
+                                if let Some(settings) = options.meeting.as_ref().filter(|m| role == "assistant" && m.rolling()) {
+                                    if draft.0 != id || !append {
+                                        draft.0 = id;
+                                        draft.1.clear();
+                                    }
+                                    if draft.1.len() <= super::MAX_ENTRY_CHARS * 4 {
+                                        draft.1.push_str(&text);
+                                    }
+                                    if complete {
+                                        if draft.1.chars().count() <= super::MAX_ENTRY_CHARS {
+                                            session.publish_result(settings, &draft.1);
+                                        }
+                                        draft.1.clear();
+                                    }
+                                    continue;
+                                }
                                 if role == "user" && complete {
                                     pending_transcripts = pending_transcripts.saturating_sub(1);
                                 }

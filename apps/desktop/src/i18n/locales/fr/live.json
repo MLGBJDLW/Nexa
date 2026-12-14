@@ -1,4 +1,5 @@
 {
+  "rollingHint": "Les notes se mettent à jour automatiquement et remplacent la version précédente.",
   "nativeDiarization": "Identification intégrée des locuteurs",
   "localDiarization": "Locuteurs estimés sur cet appareil",
   "asrProvider": "Service de transcription (ASR)",

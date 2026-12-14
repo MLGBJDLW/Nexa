@@ -64,7 +64,17 @@ impl Pending {
                             append,
                             complete,
                         } => {
-                            session.entry(&id, role, &text, append, complete);
+                            if role != "assistant"
+                                || !session
+                                    .snapshot
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .meeting
+                                    .as_ref()
+                                    .is_some_and(|m| m.rolling())
+                            {
+                                session.entry(&id, role, &text, append, complete);
+                            }
                             if role == "user" && complete {
                                 self.transcripts = self.transcripts.saturating_sub(1);
                             }

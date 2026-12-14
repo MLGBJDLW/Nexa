@@ -1,4 +1,5 @@
 {
+  "rollingHint": "Die Notizen werden automatisch aktualisiert und ersetzen die vorherige Fassung.",
   "nativeDiarization": "Integrierte Sprechertrennung",
   "localDiarization": "Sprecher lokal geschätzt",
   "asrProvider": "Transkriptionsdienst (ASR)",

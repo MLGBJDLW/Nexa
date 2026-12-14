@@ -1,4 +1,5 @@
 {
+  "rollingHint": "As notas são atualizadas automaticamente e substituem a versão anterior.",
   "nativeDiarization": "Separação de falantes integrada",
   "localDiarization": "Falantes estimados neste dispositivo",
   "asrProvider": "Serviço de transcrição (ASR)",
