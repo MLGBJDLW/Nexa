@@ -287,6 +287,7 @@ fn snapshot(window: &Window) -> Result<WindowSnapshot, CoreError> {
         || executable_path_hash == host_executable_hash()?
         || executable_name.eq_ignore_ascii_case(host_executable_name()?);
     Ok(WindowSnapshot {
+        dpi: unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(HWND(handle)) },
         input_epoch: super::super::computer_input::window_epoch(handle as usize as u64),
         id: handle as usize as u64,
         pid: native_pid,
@@ -655,6 +656,7 @@ pub(super) fn capture_user_share_window(source_id: &str) -> Result<String, CoreE
 
 fn same_capture_surface(left: &WindowSnapshot, right: &WindowSnapshot) -> bool {
     left.id == right.id
+        && left.dpi == right.dpi
         && left.pid == right.pid
         && left.process_started_at_100ns == right.process_started_at_100ns
         && left.executable_path_hash == right.executable_path_hash
@@ -1267,7 +1269,7 @@ fn observe_window_pixels(
     pixels: WindowPixels,
     options: CaptureOptions,
 ) -> Result<CapturedWindow, CoreError> {
-    let mut capture = capture_elements_for_pixels(pixels, options, collect_elements)?;
+    let mut capture = capture_elements_for_pixels(pixels, options, true, collect_elements)?;
     if options.include_elements {
         menus::observe(&mut capture, options)?;
         if capture.snapshot.modal_owner.is_some() {
@@ -1290,6 +1292,7 @@ fn capture_window_with_elements(
     capture_elements_for_pixels(
         capture_model_pixels(expected, options.detail_region)?,
         options,
+        false,
         collect,
     )
 }
@@ -1297,6 +1300,7 @@ fn capture_window_with_elements(
 fn capture_elements_for_pixels(
     pixels: WindowPixels,
     options: CaptureOptions,
+    retry_unstable: bool,
     collect: impl FnOnce(
         &WindowSnapshot,
         u32,
@@ -1341,11 +1345,50 @@ fn capture_elements_for_pixels(
                 "Target changed before semantic observation verification. Capture again.",
             ));
         }
-        let verification_image = capture_rgba(verification_window, &verification_snapshot)?.image;
-        let verification = model_pixels(verification_image);
+        let verification_start = Instant::now();
+        let verification_ms = observation_time_ms();
+        let frame = capture_rgba(verification_window, &verification_snapshot)?;
+        let native_dimensions = frame.image.dimensions();
+        let verification = model_pixels(frame.image);
         let consistent = verification.dimensions() == image.dimensions()
             && screenshot_signatures_match(&signature, &super::frame_signature(&verification));
         if !consistent {
+            // The first paint can settle while UIA walks a newly opened
+            // window. Discard every old mapping and bracket one new walk
+            // with fresh pixels. Never replay input or follow a new target.
+            if retry_unstable
+                && post_capture.input_epoch
+                    == super::super::computer_input::window_epoch(post_capture.id)
+                && modal_owner_matches(
+                    modal_owner.as_deref(),
+                    observed_modal_owner(&verification_snapshot).as_deref(),
+                )
+            {
+                let fresh = if options.detail_region.is_some() {
+                    capture_model_pixels(&post_capture, options.detail_region)?
+                } else {
+                    let mut snapshot = current_window_for_access(&post_capture, true)?.1;
+                    snapshot.modal_owner.clone_from(&modal_owner);
+                    WindowPixels {
+                        started_at: verification_start,
+                        captured_at_ms: verification_ms,
+                        detail: None,
+                        snapshot,
+                        image: verification,
+                        native_dimensions,
+                        backend: frame.backend,
+                    }
+                };
+                if same_capture_surface(&post_capture, &fresh.snapshot)
+                    && post_capture.input_epoch == fresh.snapshot.input_epoch
+                    && modal_owner_matches(
+                        modal_owner.as_deref(),
+                        fresh.snapshot.modal_owner.as_deref(),
+                    )
+                {
+                    return capture_elements_for_pixels(fresh, options, false, collect_elements);
+                }
+            }
             elements.clear();
             semantic_error = Some("Window pixels changed while collecting UI semantics. Element mappings were withheld; observe again for current controls.".into());
         }
@@ -3098,6 +3141,8 @@ pub(super) fn control_window(
     }
     if requires_captured_state
         && (current.width != observed.snapshot.width
+            || current.dpi == 0
+            || current.dpi != observed.snapshot.dpi
             || current.height != observed.snapshot.height
             || current.x != observed.snapshot.x
             || current.y != observed.snapshot.y)
@@ -3105,7 +3150,7 @@ pub(super) fn control_window(
         return Err(ControlFailure::pre_commit_as(
             PreCommitFailureKind::ObservationStale,
             invalid(
-            "Desktop observation is stale because the target window moved or resized. Observe it again before acting.",
+            "Desktop observation is stale because the window moved, resized or changed display scale. Observe it again before acting.",
             ),
         ));
     }
@@ -4571,6 +4616,7 @@ $window.ShowDialog() | Out-Null
         let model_width = crate::media::MAX_LLM_IMAGE_DIMENSION;
         let model_height = model_width / 2;
         let current = WindowSnapshot {
+            dpi: 144,
             input_epoch: Default::default(),
             id: 42,
             pid: 7,
@@ -4590,6 +4636,9 @@ $window.ShowDialog() | Out-Null
             observation_only: false,
             modal_owner: None,
         };
+        let mut rescaled = current.clone();
+        rescaled.dpi = 96;
+        assert!(!same_capture_surface(&current, &rescaled));
         let observed = ObservedWindow {
             snapshot: current.clone(),
             image_width: Some(model_width),

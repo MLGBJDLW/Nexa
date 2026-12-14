@@ -2,6 +2,26 @@
 
 [Documentation](../README.md) / [Computer Use](COMPUTER_USE.md)
 
+## DeepSeek Harness comparison, December 14, 2026
+
+The [Harness Windows driver](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/computer-use/cua-windows/native/entry/Accessibility.cs#L23-L78)
+binds accessibility elements to a traversal and rechecks the window.
+Its [operation preparation](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/computer-use/cua-windows/native/entry/OperationPrepare.cs#L43-L54)
+also checks the pixel rectangle and display scale before input. Nexa now
+includes window DPI in the same checks as geometry. If pixels change while
+Windows enumerates controls, Nexa discards those mappings and can use the
+verification frame for one more read of the same window. A second mismatch
+keeps the screenshot without actionable elements. Only observation can repeat.
+The existing input monitor, foreground checks and post-action verification
+still apply. See [Windows observation and control](../../crates/core/src/tools/computer_use_tool/windows.rs).
+
+Harness [returns tool evidence under its call ID](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/llm/llm-deepseek/src/serialize.ts#L117-L143).
+For DeepSeek Flash, Nexa now sends each marked screenshot and description with
+the matching [Responses function output](https://api-docs.deepseek.com/guides/responses_api/#image-input).
+This preserves attribution when several windows return images out of order.
+User uploads and unmatched evidence stay in the original message. Nexa uses
+its existing computer tools, permissions and coordinate conventions.
+
 On November 14, 2026, we compared the Windows window API and browser contracts in the local reference archive with Nexa desktop 0.19.9 and Android 0.3.9 (baseline `b28b5d74`). The following differences are tied to that baseline so the review can be repeated against another release.
 
 ## What an agent could do in those releases

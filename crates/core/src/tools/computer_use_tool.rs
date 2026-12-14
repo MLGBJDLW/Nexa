@@ -160,6 +160,8 @@ struct ScreenshotGuard {
 struct WindowSnapshot {
     #[serde(skip)]
     input_epoch: super::computer_input::InputEpoch,
+    #[serde(default)]
+    dpi: u32,
     id: u64,
     pid: u32,
     process_started_at_100ns: u64,
