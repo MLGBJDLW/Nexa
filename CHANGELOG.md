@@ -7,6 +7,17 @@
 
 * **meetings:** Add speaker grouping, rolling notes, responsive capture and DeepSeek Flash 1214 support ([#680](https://github.com/MLGBJDLW/Nexa/issues/680)) ([99cd97f](https://github.com/MLGBJDLW/Nexa/commit/99cd97fb5d5f96dca4e99ddfce50bb8eb8008ab9))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 16c64009a306f90b6678f9fb40d2e81a299e58df -->
+
+### What's Changed
+* chore(catalog): refresh five verified ACP release pins by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/679
+* feat(meetings): Add speaker grouping, rolling notes and reliable stop controls by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/680
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.19...nexa-monorepo-v0.22.20
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.19](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.18...nexa-monorepo-v0.22.19) (2026-12-13)
 
 ### Highlights
