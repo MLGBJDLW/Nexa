@@ -415,10 +415,9 @@ impl SpeechToTextConfig {
             "dashscope_streaming_asr" => {
                 crate::dashscope_speech::is_streaming_asr_model(&self.model)
                     && !self.api_key.trim().is_empty()
-                    && self
-                        .base_url
-                        .as_deref()
-                        .is_some_and(|v| !v.trim().is_empty())
+                    && self.base_url.as_deref().is_some_and(|base| {
+                        crate::dashscope_speech::streaming_model_available(base, &self.model)
+                    })
             }
             "openai_transcription"
             | "dashscope_asr"

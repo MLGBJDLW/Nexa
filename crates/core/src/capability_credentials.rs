@@ -22,6 +22,8 @@ pub struct RouteModel {
     pub id: String,
     #[serde(default)]
     aliases: Vec<String>,
+    #[serde(default)]
+    pub(crate) regions: Vec<String>,
     /// The live adapter requests and consumes the provider's own speaker labels.
     #[serde(default)]
     pub native_diarization: bool,

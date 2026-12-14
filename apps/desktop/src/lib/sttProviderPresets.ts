@@ -1,6 +1,7 @@
 import sttProviderPresets from '../../../../shared/stt-provider-presets.json';
 import {
   attachModelDescriptors,
+  alibabaWorkspaceRegion,
   canonicalModelProviderId,
   inferModelCatalogRegion,
   modelEndpointId,
@@ -86,6 +87,27 @@ export const STT_PROVIDER_PRESETS: SttProviderPreset[] =
 
 export function validTencentAsrCredentials(value: string) {
   return /^\d+:[a-zA-Z0-9]+:[^:\s]+$/.test(value.trim());
+}
+
+/** Match the official desktop / phone meeting routes, leaving custom gateways alone. */
+export function sttModelsForEndpoint(preset: SttProviderPreset, baseUrl?: string | null): SttCatalogItem[] {
+  if (!baseUrl || preset.apiStyle !== 'dashscope_streaming_asr') return preset.models;
+  try {
+    const url = new URL(baseUrl);
+    if (url.protocol === 'wss:') url.protocol = 'https:';
+    const base = new URL('/compatible-mode/v1', url);
+    const region = alibabaWorkspaceRegion(base.href)
+      ?? (base.origin === 'https://dashscope.aliyuncs.com' ? 'cn-beijing'
+        : base.origin === 'https://dashscope-intl.aliyuncs.com' ? 'ap-southeast-1'
+          : base.origin === 'https://dashscope-us.aliyuncs.com' ? 'us-east-1' : null);
+    if (!region) return preset.models;
+    const available = preset.models.filter(item => item.descriptor.regions.includes(region));
+    // Frankfurt has one compatible streaming model. Bind its own default on
+    // explicit selection without changing the shared Beijing preset.
+    return available.length === 1 ? [{ ...available[0], recommended: true }] : available;
+  } catch {
+    return preset.models;
+  }
 }
 
 export function sttHasNativeDiarization(config: {

@@ -204,7 +204,8 @@ export function projectModelDescriptor(
     ?? (source === 'discovered'
       ? 'discoverable'
       : 'known');
-  const realtime = context.apiStyle?.toLowerCase().includes('realtime') ?? false;
+  const realtime = context.apiStyle === 'dashscope_streaming_asr'
+    || context.apiStyle?.toLowerCase().includes('realtime');
   const rawCapabilities = model.capabilities ?? {};
 
   return {

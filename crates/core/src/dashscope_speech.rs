@@ -57,6 +57,29 @@ pub fn is_streaming_asr_model(model: &str) -> bool {
     )
 }
 
+pub(crate) fn streaming_model_available(base: &str, model: &str) -> bool {
+    if base.trim().is_empty() {
+        return false;
+    }
+    let region = Url::parse(base.trim())
+        .and_then(|url| url.join("/compatible-mode/v1"))
+        .ok()
+        .and_then(|mut url| {
+            if url.scheme() == "wss" {
+                url.set_scheme("https").ok()?;
+            }
+            crate::provider_catalog::alibaba_model_catalog_region(url.as_str())
+        });
+    // Custom gateways don't imply an official deployment region.
+    region.is_none_or(|region| {
+        crate::speech_credentials::speech_input_presets()
+            .iter()
+            .find(|route| route.api_style == "dashscope_streaming_asr")
+            .and_then(|route| route.resolve_model(Some(model)))
+            .is_some_and(|item| item.regions.iter().any(|r| r == region))
+    })
+}
+
 pub fn is_realtime_asr_model(model: &str) -> bool {
     matches!(
         model.trim(),
@@ -92,6 +115,33 @@ mod tests {
 
     #[test]
     fn task_endpoints_preserve_region_and_migrate_legacy_tts_paths() {
+        let singapore = "wss://workspace.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference";
+        assert!(streaming_model_available(singapore, "fun-asr-realtime"));
+        assert!(!streaming_model_available(
+            singapore,
+            "paraformer-realtime-v2"
+        ));
+        assert!(!streaming_model_available(
+            "https://dashscope-intl.aliyuncs.com/api-ws/v1/inference",
+            "fun-asr-realtime-2026-02-28"
+        ));
+        let frankfurt = "https://workspace.eu-central-1.maas.aliyuncs.com/api-ws/v1/inference";
+        assert!(streaming_model_available(
+            frankfurt,
+            "qwen-audio-3.0-asr-flash-streaming"
+        ));
+        assert!(!streaming_model_available(
+            frankfurt,
+            "qwen-audio-3.1-asr-flash-streaming"
+        ));
+        assert_eq!(
+            streaming_languages("fun-asr-realtime", Some("zh-CN en")),
+            ["zh"]
+        );
+        assert_eq!(
+            streaming_languages("paraformer-realtime-v2", Some("es yue")),
+            ["yue"]
+        );
         for (base, expected) in [
             (
                 "https://dashscope.aliyuncs.com/api/v1/services/audio/tts",
