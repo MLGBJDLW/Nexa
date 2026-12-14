@@ -15,6 +15,16 @@ keeps the screenshot without actionable elements. Only observation can repeat.
 The existing input monitor, foreground checks and post-action verification
 still apply. See [Windows observation and control](../../crates/core/src/tools/computer_use_tool/windows.rs).
 
+An isolated Windows fixture reproduced an extra source of false changes.
+The same window yielded an initial 640 × 330 texture, then a 626 × 323 visible
+frame. The first texture had transparent padding along the right and bottom.
+The [capture adapter](../../crates/core/src/tools/computer_use_tool/windows/capture.rs)
+now trims only zero-filled padding when the texture matches the full
+[window rectangle](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowrect)
+and the visible dimensions are smaller. Other mismatches still invalidate raw
+coordinates. This keeps the initial observation, the wait probe and the
+action readback in the same coordinate space.
+
 Harness [returns tool evidence under its call ID](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/packages/llm/llm-deepseek/src/serialize.ts#L117-L143).
 For DeepSeek Flash, Nexa now sends each marked screenshot and description with
 the matching [Responses function output](https://api-docs.deepseek.com/guides/responses_api/#image-input).

@@ -324,6 +324,47 @@ impl Drop for ActionScope {
     }
 }
 
+// The first WGC texture can still have GetWindowRect's invisible resize
+// borders. Later textures use the visible DWM dimensions. Recognize only
+// zero-filled padding at the right and bottom. Never rescale or trim a
+// nonempty pixel to make a mismatched coordinate transform appear valid.
+fn visible_wgc_frame(image: RgbaImage, target: &WindowSnapshot) -> RgbaImage {
+    let (width, height) = (target.width, target.height);
+    let mut rect = RECT::default();
+    if image.dimensions() == (width, height)
+        || width == 0
+        || height == 0
+        || image.width() < width
+        || image.height() < height
+        || unsafe { GetWindowRect(hwnd(target.id), &mut rect) }.is_err()
+        || image.dimensions()
+            != (
+                rect.right.abs_diff(rect.left),
+                rect.bottom.abs_diff(rect.top),
+            )
+    {
+        return image;
+    }
+    let stride = image.width() as usize * 4;
+    let kept = width as usize * 4;
+    if image
+        .as_raw()
+        .chunks_exact(stride)
+        .enumerate()
+        .any(|(y, row)| {
+            let padding = if y < height as usize {
+                &row[kept..]
+            } else {
+                row
+            };
+            padding.iter().any(|&byte| byte != 0)
+        })
+    {
+        return image;
+    }
+    image::imageops::crop_imm(&image, 0, 0, width, height).to_image()
+}
+
 pub(super) fn capture_rgba(
     window: Window,
     expected: &WindowSnapshot,
@@ -357,7 +398,7 @@ pub(super) fn capture_rgba(
     });
     if let Some(image) = warm {
         return Ok(CaptureFrame {
-            image,
+            image: visible_wgc_frame(image, expected),
             backend: "windows_graphics_capture",
         });
     }
@@ -371,7 +412,7 @@ fn capture_with_primary(
     ensure_visible(expected)?;
     match run_capture_job(primary, Duration::from_secs(3)) {
         Ok(image) => Ok(CaptureFrame {
-            image,
+            image: visible_wgc_frame(image, expected),
             backend: "windows_graphics_capture",
         }),
         Err(primary_error) => {
