@@ -10,6 +10,7 @@
 | [Model catalog audit](MODEL_CATALOG_AUDIT.md) | Provider coverage, verified model metadata and discovery limits |
 | [Chat models, December 13](MODEL_CATALOG_EVIDENCE_2026_12_13.md) | OpenAI shutdowns, local tags, gateway availability and discovery limits |
 | [Media and decisions, December 13](MEDIA_CATALOG_EVIDENCE_2026_12_13.md) | Realtime transcription, language options and public media inventories |
+| [Agent runtimes, December 14](AGENT_CATALOG_EVIDENCE_2026_12_14.md) | Five verified ACP release pins, public endpoint coverage and route boundaries |
 | [Agent runtimes, December 13](AGENT_CATALOG_EVIDENCE_2026_12_13.md) | Native Antigravity ACP, GitLab Duo, release checksums and account discovery |
 | [Model catalog lifecycle follow-up, December 8](MODEL_CATALOG_LIFECYCLE_2026_12_08.md) | Exact OpenRouter chat and embedding retirements, with saved IDs retained |
 | [Model lifecycle notices, December 12](MODEL_CATALOG_EVIDENCE_2026_12_12_LIFECYCLE.md) | Upcoming Alibaba Model Studio and Tencent TokenHub changes, affected regions and preserved model IDs |
