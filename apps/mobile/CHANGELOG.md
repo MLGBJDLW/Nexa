@@ -2,6 +2,12 @@
 
 ## [0.6.17](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.16...nexa-mobile-v0.6.17) (2026-12-14)
 
+### Highlights
+
+- Choose a meeting transcription service and model separately from the analysis model. Android shows compatible 16 kHz routes and marks models with built-in speaker labels.
+- Name a speaker once to update past and future lines in the meeting. When the service supplies no labels, Nexa estimates speaker groups on the device. Review similar or overlapping voices before relying on assignments.
+- Copy one updated set of minutes, action items or open questions. Live translations and the corrected transcript remain in order.
+- Mute and resume the microphone during a meeting. Stop capture releases the microphone while the remaining captions and recording finish saving.
 
 ### Features
 
