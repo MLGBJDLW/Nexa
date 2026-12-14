@@ -670,6 +670,8 @@ pub fn resolve_reasoning_profile(
     if matches!(provider, ProviderType::OpenAi | ProviderType::Custom) {
         let hosted = match (key.endpoint_id.as_str(), model.as_str()) {
             ("qiniu-ai", "z-ai/glm-5.4") => Some("qiniu-glm54-chat-v1"),
+            ("qiniu-ai", "deepseek/deepseek-v4.1-flash-1214") => Some("qiniu-flash-chat-v1"),
+            ("zenmux", "minimax/minimax-m4-highspeed") => Some("zenmux-m4-highspeed-chat-v1"),
             ("baseten", "zai-org/glm-5.4") => Some("baseten-glm54-chat-v1"),
             ("verda", "glm-5-4") => Some("verda-glm54-chat-v1"),
             ("friendli", "zai-org/glm-5.4") => Some("friendli-glm54-chat-v1"),
@@ -698,6 +700,18 @@ pub fn resolve_reasoning_profile(
                 ReasoningBudgetField::None,
             );
             match id {
+                // The gateways expose different controls from the native APIs.
+                "qiniu-flash-chat-v1" => {
+                    value.mode_control = ThinkingModeControl::ThinkingType;
+                    value.default_enabled = Some(true);
+                    value.preserve_reasoning_history = true;
+                    value.omit_temperature_when_reasoning = true;
+                }
+                "zenmux-m4-highspeed-chat-v1" => {
+                    value.mode_control = ThinkingModeControl::AlwaysOn;
+                    value.preserve_reasoning_history = true;
+                    value.use_max_completion_tokens = true;
+                }
                 "baseten-glm54-chat-v1" => {
                     value.mode_control = ThinkingModeControl::AlwaysOn;
                     value.effort_field = ReasoningEffortField::TopLevel;

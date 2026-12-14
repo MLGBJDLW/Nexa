@@ -1147,6 +1147,8 @@ fn build_request_body_with_config(
         reasoning_profile.id.as_str(),
         "vercel-glm54-reasoning-v1"
             | "qiniu-glm54-chat-v1"
+            | "qiniu-flash-chat-v1"
+            | "zenmux-m4-highspeed-chat-v1"
             | "baseten-glm54-chat-v1"
             | "verda-glm54-chat-v1"
             | "tencent-glm54-chat-v1"
@@ -9992,6 +9994,29 @@ data: [DONE]
             true
         );
         assert!(body(verda, &request).get("chat_template_args").is_none());
+
+        let qiniu = "https://api.qnaigc.com/v1";
+        request.model = "deepseek/deepseek-v4.1-flash-1214".into();
+        request.max_tokens = Some(2048);
+        let flash = body(qiniu, &request);
+        assert_eq!(flash["thinking"]["type"], "enabled");
+        assert_eq!(flash["max_tokens"], 2048);
+        assert_eq!(
+            flash["messages"][1]["reasoning_content"],
+            "Earlier reasoning"
+        );
+        request.reasoning_enabled = Some(false);
+        assert_eq!(body(qiniu, &request)["thinking"]["type"], "disabled");
+        let zenmux = "https://zenmux.ai/api/v1";
+        request.model = "minimax/minimax-m4-highspeed".into();
+        let highspeed = body(zenmux, &request);
+        assert_eq!(highspeed["max_completion_tokens"], 2048);
+        assert!(highspeed.get("thinking").is_none());
+        assert!(highspeed.get("max_tokens").is_none());
+        assert_eq!(
+            replay_policy(qiniu, &request.model),
+            ReasoningReplayPolicy::Unknown
+        );
 
         for (endpoint, model) in [
             ("https://tokenhub.tencentmaas.com/plan/v3", "glm-5-3"),

@@ -26642,6 +26642,40 @@
           "vision": true
         },
         "documentationRef": "https://www.qiniu.com/ai/model/z-ai/glm-5.4"
+      },
+      {
+        "id": "deepseek/deepseek-v4.1-flash-1214",
+        "name": "DeepSeek V4.1 Flash 1214",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-14",
+        "regions": [
+          "cn-mainland"
+        ],
+        "contextTokens": 1000000,
+        "maxOutputTokens": 384000,
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "defaultEnabled": true,
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "documentationRef": "https://www.qiniu.com/ai/model/deepseek/deepseek-v4.1-flash-1214"
       }
     ]
   },
@@ -41190,6 +41224,46 @@
           "vision": true,
           "reasoning": {}
         }
+      },
+      {
+        "id": "minimax/minimax-m4-highspeed",
+        "name": "MiniMax M4 Highspeed",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-14",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 262144,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportedParameters": [
+          "model",
+          "messages",
+          "stream",
+          "max_completion_tokens",
+          "temperature",
+          "top_p",
+          "tools",
+          "tool_choice"
+        ],
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "documentationRef": "https://zenmux.ai/minimax/minimax-m4-highspeed"
       }
     ]
   },
