@@ -77,7 +77,8 @@ impl MeetingStream {
     /// Validate the provider handshake without opening the microphone.
     pub async fn check(config: &SpeechToTextConfig) -> Result<(), String> {
         let dialect = Self::dialect(config)?;
-        let mut socket = session::connect(config, dialect, "")
+        let task_id = uuid::Uuid::new_v4().simple().to_string();
+        let mut socket = session::connect(config, dialect, &task_id, true)
             .await
             .map_err(|_| "speech_cloud_failed")?;
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
@@ -85,13 +86,15 @@ impl MeetingStream {
     }
 
     fn dialect(config: &SpeechToTextConfig) -> Result<RealtimeDialect, String> {
-        match RealtimeDialect::from_config(config)? {
-            dialect @ (RealtimeDialect::Deepgram | RealtimeDialect::Tencent) => Ok(dialect),
-            _ => Err("Choose a speaker-aware meeting transcription service.".into()),
+        let dialect = RealtimeDialect::from_config(config)?;
+        if dialect.sample_rate() == 16_000 {
+            Ok(dialect)
+        } else {
+            Err("Phone meetings require 16 kHz streaming transcription.".into())
         }
     }
 
-    /// Only the two speaker-aware PCM16 providers are enabled for this stream.
+    /// Keep the same PCM clock for native capture, replay and speech results.
     pub fn start(
         config: SpeechToTextConfig,
         callback: LiveTranscriptCallback,

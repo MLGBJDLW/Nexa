@@ -24,8 +24,16 @@ pub(crate) fn meeting_input(
             p.id == preset
                 && matches!(
                     p.api_style.as_str(),
-                    "deepgram_realtime_asr" | "tencent_realtime_asr"
+                    "deepgram_realtime_asr"
+                        | "tencent_realtime_asr"
+                        | "gemini_realtime_asr"
+                        | "mistral_realtime_asr"
+                        | "dashscope_realtime_asr"
+                        | "dashscope_streaming_asr"
                 )
+                && (base_url == p.base_url
+                    || (p.api_style == "deepgram_realtime_asr"
+                        && base_url == "wss://api.eu.deepgram.com/v1/listen"))
         })
         .ok_or("speech_configuration")?;
     let model = route
