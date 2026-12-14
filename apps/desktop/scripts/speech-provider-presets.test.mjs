@@ -142,6 +142,14 @@ test('new models are bound to implemented transports and unknown realtime models
   const mistral = { provider: 'mistral', apiStyle: 'mistral_realtime_asr' };
   for (const model of ['voxtral-mini-realtime-latest', 'voxtral-mini-transcribe-realtime-latest', 'voxtral-mini-transcribe-realtime-3']) {
     assert.equal(stt.sttRuntimeCapabilities({ ...mistral, model }).transcriptDelivery, 'interimAndFinal', model);
+    assert.equal(stt.sttHasNativeDiarization({ ...mistral, model }), model.includes('transcribe'));
+  }
+  for (const provider of stt.STT_PROVIDER_PRESETS) {
+    for (const { id: model } of provider.models) {
+      const native = provider.id === 'deepgram-realtime' || model === '16k_zh_en_speaker_2.0'
+        || model === 'voxtral-mini-transcribe-realtime-3-0';
+      assert.equal(stt.sttHasNativeDiarization({ ...provider, model }), native, model);
+    }
   }
   assert.equal(stt.sttRuntimeCapabilities({ ...mistral, model: 'voxtral-mini-transcribe-latest' }).transcriptDelivery, 'finalOnly');
   const local = stt.STT_PROVIDER_PRESETS.find(p => p.id === 'local-whisper');

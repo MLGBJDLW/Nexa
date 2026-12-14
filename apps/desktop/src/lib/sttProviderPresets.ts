@@ -14,6 +14,8 @@ export interface SttCatalogItem {
   id: string;
   name: string;
   recommended?: boolean;
+  /** This realtime adapter can request speaker labels from this model. */
+  nativeDiarization?: boolean;
   /** A restricted list, with the provider's default code first. */
   languageOptions?: string[];
   descriptor: ModelDescriptor;
@@ -84,6 +86,17 @@ export const STT_PROVIDER_PRESETS: SttProviderPreset[] =
 
 export function validTencentAsrCredentials(value: string) {
   return /^\d+:[a-zA-Z0-9]+:[^:\s]+$/.test(value.trim());
+}
+
+export function sttHasNativeDiarization(config: {
+  provider: string;
+  apiStyle: string;
+  model?: string;
+} | null | undefined): boolean {
+  const id = config?.model?.trim();
+  return !!id && !!findSttProviderPreset(config)?.models.some(model =>
+    model.nativeDiarization && model.descriptor.lifecycle !== 'removed'
+    && (model.id === id || model.descriptor.aliases.includes(id)));
 }
 
 export function defaultSttItem(items: SttCatalogItem[]): SttCatalogItem | null {

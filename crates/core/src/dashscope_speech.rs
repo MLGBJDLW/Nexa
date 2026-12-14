@@ -51,6 +51,9 @@ pub fn is_streaming_asr_model(model: &str) -> bool {
         "qwen-audio-3.1-asr-flash-streaming"
             | "qwen-audio-3.0-asr-flash-streaming"
             | "qwen-audio-3.1-asr-flash-message"
+            | "fun-asr-realtime"
+            | "fun-asr-realtime-2026-02-28"
+            | "paraformer-realtime-v2"
     )
 }
 
@@ -59,6 +62,28 @@ pub fn is_realtime_asr_model(model: &str) -> bool {
         model.trim(),
         "qwen3-asr-flash-realtime" | "qwen3-asr-flash-realtime-2026-02-10"
     )
+}
+
+/// Fun-ASR accepts one language. Paraformer and the February snapshot have
+/// narrower lists than Qwen. Omit unsupported hints and let ASR auto-detect.
+pub(crate) fn streaming_languages(model: &str, language: Option<&str>) -> Vec<String> {
+    let hints = crate::speech_to_text::transcription_language_hints(language);
+    let (supported, limit) = match model.trim() {
+        "fun-asr-realtime" => (
+            "zh en ja ko vi th id ms tl hi ar fr de es pt ru it nl sv da fi no el pl cs hu ro bg hr sk",
+            1,
+        ),
+        "fun-asr-realtime-2026-02-28" => ("zh en ja", 1),
+        "paraformer-realtime-v2" => ("zh en ja yue ko de fr ru", 4),
+        _ => return hints.into_iter().take(4).collect(),
+    };
+    hints
+        .iter()
+        .filter_map(|hint| hint.split(['-', '_']).next())
+        .map(str::to_ascii_lowercase)
+        .filter(|lang| supported.split_whitespace().any(|code| code == lang))
+        .take(limit)
+        .collect()
 }
 
 #[cfg(test)]
