@@ -588,13 +588,24 @@ pub(crate) fn find_endpoint_model_preset(
     base_url: Option<&str>,
     model: &str,
 ) -> Option<&'static ProviderModelPreset> {
-    let normalized_model = normalize_endpoint_model_id(model);
-    find_provider_preset(provider, base_url).and_then(|preset| {
+    let preset = find_provider_preset(provider, base_url)?;
+    let exact = |name: &str| {
         preset.models.iter().find(|candidate| {
             std::iter::once(&candidate.id)
                 .chain(candidate.aliases.iter())
-                .any(|id| normalize_endpoint_model_id(id) == normalized_model)
+                .any(|id| id.eq_ignore_ascii_case(name))
         })
+    };
+    // A published variant (e.g. :free) can have a different wire contract.
+    // Strip a routing suffix only for unknown variants, and never collapse
+    // unrelated aliases beginning with '~' to an empty model name.
+    let model = model.trim();
+    exact(model).or_else(|| {
+        let (base, _) = model.split_once([':', '~'])?;
+        if base.is_empty() {
+            return None;
+        }
+        exact(base)
     })
 }
 
@@ -1140,16 +1151,6 @@ fn normalize_model_id(model: &str) -> String {
     model.trim().to_ascii_lowercase()
 }
 
-fn normalize_endpoint_model_id(model: &str) -> String {
-    model
-        .trim()
-        .to_ascii_lowercase()
-        .split([':', '~'])
-        .next()
-        .unwrap_or_default()
-        .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1210,6 +1211,16 @@ mod tests {
 
     #[test]
     fn endpoint_context_resolution_preserves_route_and_user_authority() {
+        let route = Some("https://openrouter.ai/api/v1");
+        for id in ["z-ai/glm-5.3:free", "~z-ai/glm-latest:free", "z-ai/glm-5.3"] {
+            assert_eq!(
+                find_endpoint_model_preset("openrouter", route, id)
+                    .unwrap()
+                    .id,
+                id
+            );
+        }
+        assert!(find_endpoint_model_preset("openrouter", route, "~unknown/latest").is_none());
         assert!(endpoint_model_catalog_limits_are_authoritative(
             "openrouter",
             Some("https://openrouter.ai/api/v1"),
