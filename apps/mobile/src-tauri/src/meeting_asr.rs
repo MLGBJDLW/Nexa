@@ -116,7 +116,7 @@ struct Binding {
 }
 
 fn speaker_listener(host: LiveSessionManager, session: String) -> LiveTranscriptCallback {
-    Arc::new(move |kind, text, _, key, timing| match kind {
+    Arc::new(move |kind, text, update, key, timing| match kind {
         "reconnecting" => host.notice(
             OWNER,
             &session,
@@ -128,18 +128,37 @@ fn speaker_listener(host: LiveSessionManager, session: String) -> LiveTranscript
             "Speech recognition stopped. Check the phone speech connection.",
         ),
         "interim" | "final" => {
-            let (Some(text), Some(key), Some((at_ms, speaker))) = (text, key, timing) else {
+            let (Some(text), Some(key)) = (text, key) else {
                 return;
             };
-            let entry = LiveEntry {
-                id: format!("speech:{key}"),
-                role: "user".into(),
-                text: text.into(),
-                at_ms,
-                speaker_id: speaker.map(str::to_owned),
-                complete: kind == "final",
+            let id = format!("speech:{key}");
+            let complete = kind == "final";
+            let result = if let Some((at_ms, speaker)) = timing {
+                host.timed_transcript(
+                    OWNER,
+                    &session,
+                    LiveEntry {
+                        id,
+                        role: "user".into(),
+                        text: text.into(),
+                        at_ms,
+                        speaker_id: speaker.map(str::to_owned),
+                        complete,
+                    },
+                )
+            } else {
+                // A text-only interim has no final PCM interval yet. The timed
+                // result replaces this same row once the utterance is complete.
+                host.transcript(
+                    OWNER,
+                    &session,
+                    &id,
+                    text,
+                    update == Some("appendDelta"),
+                    complete,
+                )
             };
-            if host.timed_transcript(OWNER, &session, entry).is_err() {
+            if result.is_err() {
                 host.notice(OWNER, &session, "A speech segment could not be saved.");
             }
         }
