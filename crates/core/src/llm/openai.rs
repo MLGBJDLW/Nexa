@@ -1543,6 +1543,8 @@ fn build_responses_request_with_tools(
     let mut input = responses_input::responses_input_for_session(
         &request.messages,
         persistent_session(request, dialect),
+        dialect == super::native_search::NativeSearchDialect::DeepSeekResponses
+            && request.model.trim().eq_ignore_ascii_case("deepseek-flash"),
     )?;
     let mut tools = tools;
     if multi_agent {

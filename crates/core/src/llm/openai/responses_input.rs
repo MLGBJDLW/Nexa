@@ -141,12 +141,44 @@ fn validate_responses_input_items(
 pub(super) fn responses_input_items(
     messages: &[Message],
 ) -> Result<Vec<serde_json::Value>, CoreError> {
-    responses_input_for_session(messages, None)
+    responses_input_for_session(messages, None, false)
+}
+
+// A single host-generated observation can contain screenshots from multiple
+// parallel calls. Bind only its marked ranges to the immediately preceding
+// batch. User uploads and unmatched evidence stay in the original message.
+fn screen_output_indices(items: &[serde_json::Value], evidence: &Message) -> Vec<Option<usize>> {
+    let outputs = items
+        .iter()
+        .enumerate()
+        .rev()
+        .take_while(|(_, item)| item["type"] == "function_call_output")
+        .filter_map(|(index, item)| responses_call_id(item).map(|id| (id, index)))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut indices = vec![None; evidence.parts.len()];
+    for (range, id) in evidence.screen_tool_parts() {
+        let (Some(parts), Some(&index)) =
+            (evidence.parts.get(range.clone()), outputs.get(id.as_str()))
+        else {
+            continue;
+        };
+        if parts
+            .iter()
+            .any(|part| matches!(part, ContentPart::Image { .. }))
+            && parts
+                .iter()
+                .all(|part| matches!(part, ContentPart::Text { .. } | ContentPart::Image { .. }))
+        {
+            indices[range.clone()].fill(Some(index));
+        }
+    }
+    indices
 }
 
 pub(super) fn responses_input_for_session(
     messages: &[Message],
     persistent_session: Option<&str>,
+    inline_screen_results: bool,
 ) -> Result<Vec<serde_json::Value>, CoreError> {
     let mut items = Vec::new();
     let mut assistant_output_groups = Vec::new();
@@ -236,20 +268,41 @@ pub(super) fn responses_input_for_session(
         }
         let assistant_output_start = (message.role == Role::Assistant).then_some(items.len());
 
+        let screen_outputs = if inline_screen_results
+            && message.role == Role::User
+            && !message.screen_tool_parts().is_empty()
+        {
+            screen_output_indices(&items, message)
+        } else {
+            Vec::new()
+        };
         let mut content = Vec::new();
-        for part in &message.parts {
+        for (index, part) in message.parts.iter().enumerate() {
+            let destination = if let Some(&Some(output_index)) = screen_outputs.get(index) {
+                let output = &mut items[output_index]["output"];
+                if let serde_json::Value::String(text) = output {
+                    let mut blocks = Vec::new();
+                    if !text.is_empty() {
+                        blocks.push(serde_json::json!({"type":"input_text","text":text}));
+                    }
+                    *output = serde_json::Value::Array(blocks);
+                }
+                output.as_array_mut().unwrap_or(&mut content)
+            } else {
+                &mut content
+            };
             match part {
                 ContentPart::Text { text }
                     if text.is_empty() && !replay_items.is_empty() && message.provider_turn().is_some_and(|turn| turn.route.provider_family == "openai") => {}
-                ContentPart::Text { text } if !text.trim().is_empty() || !(message.has_images() || message.has_documents()) => content.push(serde_json::json!({
+                ContentPart::Text { text } if !text.trim().is_empty() || !(message.has_images() || message.has_documents()) => destination.push(serde_json::json!({
                     "type": if message.role == Role::Assistant { "output_text" } else { "input_text" },
                     "text": text,
                 })),
-                ContentPart::Image { media_type, data } => content.push(serde_json::json!({
+                ContentPart::Image { media_type, data } => destination.push(serde_json::json!({
                     "type": "input_image",
                     "image_url": format!("data:{media_type};base64,{data}"),
                 })),
-                ContentPart::Document { document } => content.push(serde_json::json!({
+                ContentPart::Document { document } => destination.push(serde_json::json!({
                     "type": "input_file", "filename": document.name,
                     "file_data": format!("data:{};base64,{}", document.media_type, document.data()),
                 })),
@@ -314,6 +367,80 @@ pub(super) fn responses_input_for_session(
 mod tests {
     use super::*;
     use crate::llm::openai::parse_responses_completion;
+
+    #[test]
+    fn deepseek_flash_returns_parallel_screenshots_under_their_tool_call_ids() {
+        use crate::llm::native_search::NativeSearchDialect::{DeepSeekResponses, OpenAiResponses};
+        use crate::llm::{CompletionRequest, ToolCallRequest};
+
+        let mut assistant = Message::text(Role::Assistant, "Inspect both windows");
+        assistant.tool_calls = Some(
+            ["a", "b"]
+                .map(|id| ToolCallRequest {
+                    id: id.into(),
+                    name: "computer_use".into(),
+                    arguments: r#"{"action":"observe","target":{"kind":"window"}}"#.into(),
+                    thought_signature: None,
+                })
+                .into(),
+        );
+        let image = |data: &str| ContentPart::Image {
+            media_type: "image/png".into(),
+            data: data.into(),
+        };
+        let mut evidence = Message::text(Role::User, "Window B");
+        evidence
+            .parts
+            .extend([image("Qg=="), image("QQ=="), image("Qw==")]);
+        let mut follow_up = Message::text(Role::User, "Compare with my upload");
+        follow_up.parts.push(image("RA=="));
+        let mut request = CompletionRequest {
+            model: "deepseek-flash".into(),
+            messages: vec![
+                assistant,
+                Message::text_with_name(Role::Tool, "first", "a"),
+                Message::text_with_name(Role::Tool, "second", "b"),
+                evidence.with_screen_tool_parts(vec![
+                    (0..2, "b".into()),
+                    (2..3, "a".into()),
+                    (3..4, "missing".into()),
+                ]),
+                follow_up,
+            ],
+            ..Default::default()
+        };
+        let input = |request: &CompletionRequest, dialect| {
+            super::super::build_generic_responses_request(request, dialect).unwrap()["input"].take()
+        };
+        let wire = input(&request, DeepSeekResponses);
+        assert_eq!(
+            wire[3]["output"],
+            serde_json::json!([
+                {"type":"input_text","text":"first"},
+                {"type":"input_image","image_url":"data:image/png;base64,QQ=="}
+            ])
+        );
+        assert_eq!(
+            wire[4]["output"],
+            serde_json::json!([
+                {"type":"input_text","text":"second"},
+                {"type":"input_text","text":"Window B"},
+                {"type":"input_image","image_url":"data:image/png;base64,Qg=="}
+            ])
+        );
+        assert_eq!(
+            wire[5]["content"][0]["image_url"],
+            "data:image/png;base64,Qw=="
+        );
+        assert_eq!(
+            wire[6]["content"][1]["image_url"],
+            "data:image/png;base64,RA=="
+        );
+        assert_eq!(wire.to_string().matches("input_image").count(), 4);
+        assert_eq!(input(&request, OpenAiResponses)[3]["output"], "first");
+        request.model = "deepseek-v4-pro".into();
+        assert_eq!(input(&request, DeepSeekResponses)[3]["output"], "first");
+    }
 
     #[test]
     fn responses_tool_loop_replays_encrypted_reasoning_before_function_state() {
