@@ -48,6 +48,26 @@ with a thinking switch. Explicit 1017 snapshots elsewhere keep their own IDs.
   [Qwen3 VL 235B](https://openrouter.ai/api/v1/models/qwen/qwen3-vl-235b-a22b-instruct/endpoints)
   and [Inkling](https://openrouter.ai/api/v1/models/thinkingmachines/inkling/endpoints).
 
+## Meeting transcription
+
+Seven WebSocket presets cover 29 selectable realtime model IDs across six
+providers. The phone recorder supplies 16 kHz PCM to six of those presets
+(27 model IDs). Availability depends on the selected account and region.
+
+| Provider | Live speaker labels | Verified contract |
+| --- | --- | --- |
+| [Deepgram](https://developers.deepgram.com/docs/diarization) | 14 [Nova 2 and 3 models](https://developers.deepgram.com/docs/models-languages-overview) | `diarize_model=v1` labels individual words. The two general aliases map to their respective families. |
+| [Tencent](https://cloud.tencent.com/document/product/1093/131127) | `16k_zh_en_speaker_2.0` | The [Go SDK](https://github.com/TencentCloud/tencentcloud-speech-sdk-go/blob/master/asr/speakerrecognizer.go) uses sentence snapshots. Speaker IDs can arrive late. Cloud speaker context remains off. The standard `16k_zh_en_2.0` engine accepts speech without diarization. |
+| [Mistral](https://docs.mistral.ai/studio/audio/speech-to-text/diarize-speakers) | Voxtral Mini Realtime 3 | Set `diarize` during [session setup](https://github.com/mistralai/client-python/blob/main/src/mistralai/extra/realtime/transcription.py). Consecutive `transcription.segment` fragments share a turn. Null timestamps require approximate playback positions. |
+| [Google](https://aistudio.google.com/docs/live-api/live-transcribe) | Local estimate | Both Live Transcribe generations use manual endpointing. The live API rejects requests for speaker labels. |
+| [OpenAI](https://developers.openai.com/api/docs/guides/realtime-transcription) | Local estimate | GPT Live Transcribe streams text during speech. GPT Transcribe begins at the committed turn. Both require 24 kHz PCM on this adapter. |
+| [Alibaba](https://www.alibabacloud.com/help/en/model-studio/real-time-speech-recognition-user-guide) | Local estimate | [Fun-ASR](https://help.aliyun.com/en/model-studio/fun-asr-client-events) and [Paraformer](https://help.aliyun.com/en/model-studio/paraformer-client-events) share the task protocol with Qwen Audio. Only Qwen Audio 3.0 Streaming is listed for the [Frankfurt endpoint](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-streaming-websocket-sdk-ios). The 8 kHz telephony models require a different input rate. |
+
+Local speaker estimates are scoped to one recording. Live labels are anonymous
+and can change after reconnecting. Protocol tests use local WebSocket fixtures.
+The narrow-screen settings check used a simulated mobile credential store.
+Neither check involved sending a recording to a provider.
+
 ## Coverage and limitations
 
 At 13:16 UTC, `node scripts/model-catalog-audit.mjs --live-public` validated
