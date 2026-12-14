@@ -455,8 +455,16 @@ function testGlm53AndDeepSeekCurrentModelsExposeOfficialCapabilities(): void {
   }
   const vision = deepseekModels.find(model => model.id === 'deepseek-flash');
   assert(vision, 'DeepSeek vision model');
+  assertEqual(vision.descriptor.version, 'DeepSeek-V4.1-Flash-1214', 'current Flash revision');
+  assertEqual(vision.descriptor.capabilities.parallelToolCalling, true, 'Flash parallel tools');
   assertEqual(vision.descriptor.capabilities.vision, true, 'DeepSeek vision capability');
   assert(vision.descriptor.inputModalities.includes('image'), 'DeepSeek vision input modality');
+  for (const id of ['deepseek/deepseek-v4.1-flash-1214', '~deepseek/deepseek-flash-latest']) {
+    const routed = openrouterModels.find(model => model.id === id);
+    assert(routed, `${id} should be listed by OpenRouter`);
+    assertEqual(routed.descriptor.limits.maxOutputTokens, 393_216, `${id} routed output`);
+    assertEqual(routed.descriptor.capabilities.vision, true, `${id} routed vision`);
+  }
 
   for (const codingPlanUrl of [
     'https://open.bigmodel.cn/api/coding/paas/v4',

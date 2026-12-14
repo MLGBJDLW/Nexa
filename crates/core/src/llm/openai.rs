@@ -11643,6 +11643,10 @@ data: [DONE]
         .unwrap();
         let mut request = endpoint_reasoning_request("deepseek-flash");
         request.reasoning_effort = Some(ReasoningEffort::Max);
+        request.messages[0].parts.push(ContentPart::Image {
+            media_type: "image/png".into(),
+            data: "AQID".into(),
+        });
         request.tools = Some(vec![ToolDefinition {
             name: super::super::native_search::LOCAL_WEB_SEARCH_TOOL.into(),
             description: "Search using Nexa's configured provider".into(),
@@ -11659,6 +11663,8 @@ data: [DONE]
         .unwrap();
         assert_eq!(body["model"], "deepseek-flash");
         assert_eq!(body["reasoning"]["effort"], "max");
+        assert_eq!(body["input"][0]["content"][1]["type"], "input_image");
+        assert_eq!(body["parallel_tool_calls"], true);
         assert_eq!(body["tools"][0]["type"], "function");
         assert_eq!(
             body["tools"][0]["name"],

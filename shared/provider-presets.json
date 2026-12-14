@@ -4190,10 +4190,10 @@
         "source": "official",
         "status": "active",
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-05",
+        "lastVerifiedAt": "2026-12-14",
         "documentationRef": "https://openrouter.ai/~deepseek/deepseek-flash-latest",
         "contextTokens": 1048576,
-        "maxOutputTokens": 384000,
+        "maxOutputTokens": 393216,
         "inputModalities": [
           "text",
           "image"
@@ -4224,25 +4224,18 @@
         "supportedParameters": [
           "frequency_penalty",
           "include_reasoning",
-          "logit_bias",
           "logprobs",
-          "max_completion_tokens",
           "max_tokens",
-          "min_p",
-          "parallel_tool_calls",
           "presence_penalty",
           "reasoning",
           "reasoning_effort",
-          "repetition_penalty",
           "response_format",
-          "seed",
           "stop",
           "strict_tool_schemas",
           "structured_outputs",
           "temperature",
           "tool_choice",
           "tools",
-          "top_k",
           "top_logprobs",
           "top_p"
         ]
@@ -24162,6 +24155,68 @@
         "maxOutputTokens": 128000
       },
       {
+        "id": "deepseek/deepseek-v4.1-flash-1214",
+        "name": "DeepSeek: DeepSeek V4.1 Flash 1214",
+        "source": "official",
+        "status": "active",
+        "access": "public",
+        "productReadiness": "known",
+        "recommended": false,
+        "regions": [
+          "global"
+        ],
+        "lastVerifiedAt": "2026-12-14",
+        "releaseDate": "2026-12-14",
+        "inputModalities": [
+          "text",
+          "image"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "supportsStructuredOutput": true,
+        "contextTokens": 1048576,
+        "maxOutputTokens": 393216,
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [
+              "none",
+              "low",
+              "high",
+              "max"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            },
+            "effortBudgetExclusive": true,
+            "defaultEffort": "high",
+            "defaultEnabled": true
+          }
+        },
+        "documentationRef": "https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214",
+        "supportedParameters": [
+          "frequency_penalty",
+          "include_reasoning",
+          "logprobs",
+          "max_tokens",
+          "presence_penalty",
+          "reasoning",
+          "reasoning_effort",
+          "response_format",
+          "stop",
+          "strict_tool_schemas",
+          "structured_outputs",
+          "temperature",
+          "tool_choice",
+          "tools",
+          "top_logprobs",
+          "top_p"
+        ]
+      },
+      {
         "id": "deepseek/deepseek-v4.1-flash-1017",
         "name": "DeepSeek: DeepSeek V4.1 Flash 1017",
         "source": "official",
@@ -30100,8 +30155,8 @@
     "models": [
       {
         "id": "deepseek-flash",
-        "name": "DeepSeek V4.1 Flash 1017",
-        "version": "DeepSeek-V4.1-Flash-1017",
+        "name": "DeepSeek V4.1 Flash 1214",
+        "version": "DeepSeek-V4.1-Flash-1214",
         "tagKey": "providers.tagLatest",
         "source": "official",
         "status": "active",
@@ -30112,8 +30167,8 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-30",
-        "releaseDate": "2026-10-17",
+        "lastVerifiedAt": "2026-12-14",
+        "releaseDate": "2026-12-14",
         "inputModalities": [
           "text",
           "image"
@@ -30142,9 +30197,10 @@
             "thinkingBudget": {
               "enabled": false
             }
-          }
+          },
+          "parallelToolCalling": true
         },
-        "documentationRef": "https://api-docs.deepseek.com/api/list-models/",
+        "documentationRef": "https://api-docs.deepseek.com/quick_start/pricing/",
         "nativeWebSearch": {
           "dialect": "deepSeekResponses",
           "supportsDomains": false,
@@ -30213,7 +30269,7 @@
       {
         "id": "deepseek-v4-flash",
         "name": "DeepSeek V4 Flash",
-        "version": "DeepSeek-V4.1-Flash-1017",
+        "version": "DeepSeek-V4.1-Flash-1214",
         "tagKey": "providers.tagFast",
         "source": "official",
         "status": "legacy",
@@ -30223,7 +30279,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-30",
+        "lastVerifiedAt": "2026-12-14",
         "releaseDate": "2026-07-31",
         "inputModalities": [
           "text",
@@ -30251,7 +30307,8 @@
             "thinkingBudget": {
               "enabled": false
             }
-          }
+          },
+          "parallelToolCalling": true
         },
         "replacementModelId": "deepseek-flash",
         "deprecationDate": "2026-09-10",
@@ -30262,7 +30319,7 @@
       {
         "id": "deepseek-v4-flash-vision-exp",
         "name": "DeepSeek V4 Flash Vision Experimental",
-        "version": "DeepSeek-V4.1-Flash-1017",
+        "version": "DeepSeek-V4.1-Flash-1214",
         "tagKey": "providers.tagVision",
         "source": "official",
         "status": "legacy",
@@ -30272,7 +30329,7 @@
         "regions": [
           "global"
         ],
-        "lastVerifiedAt": "2026-11-30",
+        "lastVerifiedAt": "2026-12-14",
         "releaseDate": "2026-08-21",
         "inputModalities": [
           "text",
@@ -30302,7 +30359,8 @@
             "thinkingBudget": {
               "enabled": false
             }
-          }
+          },
+          "parallelToolCalling": true
         },
         "replacementModelId": "deepseek-flash",
         "deprecationDate": "2026-09-10",
