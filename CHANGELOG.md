@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.20](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.19...nexa-monorepo-v0.22.20) (2026-12-14)
+
+
+### Features
+
+* **meetings:** Add speaker grouping, rolling notes, responsive capture and DeepSeek Flash 1214 support ([#680](https://github.com/MLGBJDLW/Nexa/issues/680)) ([99cd97f](https://github.com/MLGBJDLW/Nexa/commit/99cd97fb5d5f96dca4e99ddfce50bb8eb8008ab9))
+
 ## [0.22.19](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.18...nexa-monorepo-v0.22.19) (2026-12-13)
 
 ### Highlights
