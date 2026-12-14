@@ -435,6 +435,7 @@ pub(crate) fn alibaba_workspace_region(base_url: &str) -> Option<&'static str> {
         (".cn-hongkong.maas.aliyuncs.com", "cn-hongkong"),
         (".ap-northeast-1.maas.aliyuncs.com", "ap-northeast-1"),
         (".eu-central-1.maas.aliyuncs.com", "eu-central-1"),
+        (".us-east-1.maas.aliyuncs.com", "us-east-1"),
     ]
     .into_iter()
     .find_map(|(suffix, region)| {

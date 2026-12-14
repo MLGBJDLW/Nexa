@@ -161,7 +161,7 @@
     "documentationRef": "https://help.aliyun.com/zh/model-studio/decision-model-api",
     "lastVerifiedAt": "2026-10-08",
     "models": [
-      {"id":"decision-model-preview","name":"Decision Model Preview","status":"deprecated","access":"account_enablement","source":"official","deprecationDate":"2026-12-14","lastVerifiedAt":"2026-12-12","documentationRef":"https://help.aliyun.com/zh/model-studio/model-depreciation"},
+      {"id":"decision-model-preview","name":"Decision Model Preview","status":"removed","access":"account_enablement","source":"official","deprecationDate":"2026-12-14","lastVerifiedAt":"2026-12-14","documentationRef":"https://help.aliyun.com/zh/model-studio/model-depreciation"},
       {"id":"decision-model-preview-2026-09-24","name":"Decision Model Preview (2026-09-24)","status":"preview","access":"account_enablement","source":"official","lastVerifiedAt":"2026-10-15","documentationRef":"https://help.aliyun.com/zh/model-studio/decision-model-tuning-guide"},
       {"id":"decision-model","name":"Decision Model","status":"active","access":"account_enablement","source":"official","productReadiness":"known","recommended":false,"releaseDate":"2026-11-25","lastVerifiedAt":"2026-11-26","documentationRef":"https://docs.modelstudio.console.alibabacloud.com/en/model-studio/decision-model-api","contextTokens":268288,"regions":["cn-beijing"],"inputModalities":["text","image"],"outputModalities":["decisions"]}
     ]
@@ -174,9 +174,53 @@
     "documentationRef": "https://help.aliyun.com/zh/model-studio/decision-model-api",
     "lastVerifiedAt": "2026-10-08",
     "models": [
-      {"id":"decision-model-preview","name":"Decision Model Preview","status":"deprecated","access":"account_enablement","source":"official","deprecationDate":"2026-12-14","lastVerifiedAt":"2026-12-12","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/model-depreciation"},
+      {"id":"decision-model-preview","name":"Decision Model Preview","status":"removed","access":"account_enablement","source":"official","deprecationDate":"2026-12-14","lastVerifiedAt":"2026-12-14","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/model-depreciation"},
       {"id":"decision-model-preview-2026-09-24","name":"Decision Model Preview (2026-09-24)","status":"preview","access":"account_enablement","source":"official","lastVerifiedAt":"2026-10-15","documentationRef":"https://help.aliyun.com/zh/model-studio/decision-model-tuning-guide"},
       {"id":"decision-model","name":"Decision Model","status":"active","access":"account_enablement","source":"official","productReadiness":"known","recommended":false,"releaseDate":"2026-11-25","lastVerifiedAt":"2026-11-26","documentationRef":"https://docs.modelstudio.console.alibabacloud.com/en/model-studio/decision-model-api","contextTokens":268288,"regions":["ap-southeast-1"],"inputModalities":["text","image"],"outputModalities":["decisions"]}
+    ]
+  },
+  {
+    "id": "alibaba-model-studio-us",
+    "name": "Alibaba Model Studio Decisions (Virginia)",
+    "baseUrl": "",
+    "baseUrlPlaceholder": "https://<WorkspaceId>.us-east-1.maas.aliyuncs.com/compatible-mode/v1",
+    "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/decision-model-api",
+    "lastVerifiedAt": "2026-12-14",
+    "models": [
+      {"id":"decision-model","name":"Decision Model","status":"active","access":"account_enablement","source":"official","productReadiness":"known","recommended":false,"releaseDate":"2026-11-25","lastVerifiedAt":"2026-12-14","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/decision-model-api","contextTokens":268288,"regions":["us-east-1"],"inputModalities":["text","image"],"outputModalities":["decisions"]}
+    ]
+  },
+  {
+    "id": "alibaba-model-studio-de",
+    "name": "Alibaba Model Studio Decisions (Frankfurt)",
+    "baseUrl": "",
+    "baseUrlPlaceholder": "https://<WorkspaceId>.eu-central-1.maas.aliyuncs.com/compatible-mode/v1",
+    "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/decision-model-api",
+    "lastVerifiedAt": "2026-12-14",
+    "models": [
+      {"id":"decision-model","name":"Decision Model","status":"active","access":"account_enablement","source":"official","productReadiness":"known","recommended":false,"releaseDate":"2026-11-25","lastVerifiedAt":"2026-12-14","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/decision-model-api","contextTokens":268288,"regions":["eu-central-1"],"inputModalities":["text","image"],"outputModalities":["decisions"]}
+    ]
+  },
+  {
+    "id": "alibaba-model-studio-jp",
+    "name": "Alibaba Model Studio Decisions (Tokyo)",
+    "baseUrl": "",
+    "baseUrlPlaceholder": "https://<WorkspaceId>.ap-northeast-1.maas.aliyuncs.com/compatible-mode/v1",
+    "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/decision-model-api",
+    "lastVerifiedAt": "2026-12-14",
+    "models": [
+      {"id":"decision-model","name":"Decision Model","status":"active","access":"account_enablement","source":"official","productReadiness":"known","recommended":false,"releaseDate":"2026-11-25","lastVerifiedAt":"2026-12-14","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/decision-model-api","contextTokens":268288,"regions":["ap-northeast-1"],"inputModalities":["text","image"],"outputModalities":["decisions"]}
+    ]
+  },
+  {
+    "id": "alibaba-model-studio-hk",
+    "name": "Alibaba Model Studio Decisions (Hong Kong)",
+    "baseUrl": "",
+    "baseUrlPlaceholder": "https://<WorkspaceId>.cn-hongkong.maas.aliyuncs.com/compatible-mode/v1",
+    "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/decision-model-api",
+    "lastVerifiedAt": "2026-12-14",
+    "models": [
+      {"id":"decision-model","name":"Decision Model","status":"active","access":"account_enablement","source":"official","productReadiness":"known","recommended":false,"releaseDate":"2026-11-25","lastVerifiedAt":"2026-12-14","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/decision-model-api","contextTokens":268288,"regions":["cn-hongkong"],"inputModalities":["text","image"],"outputModalities":["decisions"]}
     ]
   }
 ]

@@ -66,6 +66,7 @@ impl SystemOneConfig {
             && !self.api_key.trim().is_empty()
             && !self.model.trim().is_empty()
             && endpoint(self).is_ok()
+            && catalog_model(&self.provider, self.model.trim()).is_ok()
     }
 }
 
@@ -320,17 +321,19 @@ pub(crate) fn base_endpoint(config: &SystemOneConfig) -> Result<reqwest::Url, Co
             "Enter the provider's HTTPS System One base URL in Settings.".into(),
         )
     })?;
-    let expected_host = reqwest::Url::parse(&preset.base_url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned));
-    let host_matches = match config.provider.as_str() {
-        "alibaba-model-studio-cn" => {
-            crate::provider_catalog::alibaba_workspace_region(base) == Some("cn-beijing")
-        }
-        "alibaba-model-studio-intl" => {
-            crate::provider_catalog::alibaba_workspace_region(base) == Some("ap-southeast-1")
-        }
-        _ => url.host_str() == expected_host.as_deref(),
+    let host_matches = if preset.base_url.is_empty() {
+        // Workspace routes and shared credentials use the same region allowlist.
+        crate::provider_credentials::feature_endpoint(
+            &config.provider,
+            Some(base),
+            "systemOne",
+            &preset.id,
+            &preset.base_url,
+        )
+        .is_some()
+    } else {
+        reqwest::Url::parse(&preset.base_url)
+            .is_ok_and(|expected| url.host_str() == expected.host_str())
     };
     let path = url.path().trim_end_matches('/');
     let expected_path = if config.provider.starts_with("alibaba-model-studio-") {
@@ -404,6 +407,22 @@ impl crate::db::Database {
     }
 }
 
+fn catalog_model(
+    provider: &str,
+    model: &str,
+) -> Result<Option<&'static SystemOneModel>, CoreError> {
+    let entry = presets()
+        .iter()
+        .find(|preset| preset.id == provider)
+        .and_then(|preset| preset.models.iter().find(|row| row.id == model));
+    if (provider == "siliconflow-cn" && model == "diffusiongemma")
+        || entry.is_some_and(|row| row.status == "removed")
+    {
+        return Err(CoreError::InvalidInput(format!("The selected structured decision model '{model}' has been retired on {provider}. Choose an available model in Settings. No paid route was selected automatically.")));
+    }
+    Ok(entry)
+}
+
 fn prepare_request(
     config: &SystemOneConfig,
     request: &DecisionRequest,
@@ -411,15 +430,7 @@ fn prepare_request(
 ) -> Result<DecisionRequest, CoreError> {
     request.validate()?;
     let model = request.model.as_deref().unwrap_or(&config.model).trim();
-    let catalog_model = presets()
-        .iter()
-        .find(|preset| preset.id == config.provider)
-        .and_then(|preset| preset.models.iter().find(|row| row.id == model));
-    if (config.provider == "siliconflow-cn" && model == "diffusiongemma")
-        || catalog_model.is_some_and(|row| row.status == "removed")
-    {
-        return Err(CoreError::InvalidInput(format!("The selected structured decision model '{model}' has been retired on {}. Choose an available model in Settings; no replacement or paid route was selected automatically.", config.provider)));
-    }
+    let catalog_model = catalog_model(&config.provider, model)?;
     let mut state = request.state.clone();
     policy.redact_data(&mut state);
     let mut questions = BTreeMap::new();
@@ -866,6 +877,10 @@ mod tests {
         for (provider, region) in [
             ("alibaba-model-studio-cn", "cn-beijing"),
             ("alibaba-model-studio-intl", "ap-southeast-1"),
+            ("alibaba-model-studio-us", "us-east-1"),
+            ("alibaba-model-studio-de", "eu-central-1"),
+            ("alibaba-model-studio-jp", "ap-northeast-1"),
+            ("alibaba-model-studio-hk", "cn-hongkong"),
         ] {
             let base = format!("https://workspace.{region}.maas.aliyuncs.com/compatible-mode/v1");
             let config = SystemOneConfig {
@@ -881,6 +896,20 @@ mod tests {
             let routed = prepare_request(&config, &request, &policy).unwrap();
             assert_eq!(routed.model.as_deref(), Some("decision-model"));
             assert_eq!(config.model, "decision-model-preview");
+            if matches!(region, "cn-beijing" | "ap-southeast-1") {
+                assert!(catalog_model(provider, &config.model).is_err());
+                assert!(catalog_model(provider, "decision-model-preview-2026-09-24").is_ok());
+            }
+            let other = if region == "cn-beijing" {
+                "us-east-1"
+            } else {
+                "cn-beijing"
+            };
+            assert!(endpoint(&SystemOneConfig {
+                base_url: Some(base.replace(region, other)),
+                ..config
+            })
+            .is_err());
         }
     }
 
