@@ -4,8 +4,11 @@ use transcript::RealtimeTranscript;
 #[cfg(test)]
 mod gemini_tests;
 mod meeting;
+mod selection;
 pub use meeting::{MeetingStream, MeetingStreamStatus};
+pub use selection::{MeetingAsrCatalog, MeetingAsrChoice, MeetingAsrSelection};
 mod session;
+pub(crate) mod voice;
 use std::collections::HashMap;
 use std::io::SeekFrom;
 use std::path::Path;
@@ -91,9 +94,7 @@ impl RealtimeDialect {
             return Err("Realtime transcription is not fully configured".to_string());
         }
         match config.api_style.as_str() {
-            "openai_realtime_transcription" if config.model.trim() == "gpt-live-transcribe" => {
-                Ok(Self::OpenAi)
-            }
+            "openai_realtime_transcription" => Ok(Self::OpenAi),
             "deepgram_realtime_asr" => Ok(Self::Deepgram),
             "tencent_realtime_asr" => Ok(Self::Tencent),
             "mistral_realtime_asr" => Ok(Self::Mistral),
@@ -108,9 +109,7 @@ impl RealtimeDialect {
             {
                 Ok(Self::DashScopeTask)
             }
-            "openai_realtime_transcription"
-            | "dashscope_realtime_asr"
-            | "dashscope_streaming_asr" => Err(format!(
+            "dashscope_realtime_asr" | "dashscope_streaming_asr" => Err(format!(
                 "Unsupported realtime transcription model for {}: {}",
                 config.api_style,
                 config.model.trim()
@@ -278,10 +277,10 @@ fn build_session_update(
             }
         }),
         RealtimeDialect::OpenAi => {
-            let mut transcription = serde_json::json!({
-                "model": model.trim(),
-                "delay": "low"
-            });
+            let mut transcription = serde_json::json!({"model": model.trim()});
+            if model.trim() == "gpt-live-transcribe" {
+                transcription["delay"] = serde_json::json!("low");
+            }
             let languages = language_hints(language);
             if !languages.is_empty() {
                 transcription["languages"] = serde_json::json!(languages);
@@ -306,7 +305,7 @@ fn build_session_update(
         RealtimeDialect::DashScopeTask => {
             let mut parameters =
                 serde_json::json!({"format":"pcm", "sample_rate":16000, "heartbeat":true});
-            let languages: Vec<_> = language_hints(language).into_iter().take(4).collect();
+            let languages = crate::dashscope_speech::streaming_languages(model, language);
             if model.trim() == "qwen-audio-3.1-asr-flash-message" {
                 parameters["intermediate_result_enabled"] = serde_json::json!(true);
             } else if !languages.is_empty() {
@@ -687,7 +686,7 @@ pub async fn start_realtime_session(
     let dialect = RealtimeDialect::from_config(&config)?;
 
     let task_id = Uuid::new_v4().simple().to_string();
-    let socket = session::connect(&config, dialect, &task_id).await?;
+    let socket = session::connect(&config, dialect, &task_id, events.live.is_some()).await?;
 
     let session_id = Uuid::new_v4().to_string();
     let (command_tx, command_rx) = mpsc::channel(REALTIME_COMMAND_BUFFER);
@@ -1263,6 +1262,16 @@ mod tests {
             serde_json::json!(["zh-cn", "en"])
         );
         assert!(payload["session"]["audio"]["input"]["turn_detection"].is_null());
+        let committed = build_session_update(
+            RealtimeDialect::OpenAi,
+            "gpt-transcribe",
+            Some("en"),
+            "test-task",
+        );
+        assert_eq!(
+            committed["session"]["audio"]["input"]["transcription"],
+            serde_json::json!({"model":"gpt-transcribe","languages":["en"]})
+        );
 
         let dashscope = build_session_update(
             RealtimeDialect::DashScope,

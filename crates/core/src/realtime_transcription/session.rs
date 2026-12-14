@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod deepgram;
 #[path = "tencent.rs"]
 mod tencent;
+#[path = "voxtral.rs"]
+mod voxtral;
 use tokio::io::AsyncWriteExt;
 use tokio::time::Instant;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -57,6 +59,7 @@ pub(super) async fn connect(
     config: &crate::app_settings::SpeechToTextConfig,
     dialect: RealtimeDialect,
     task_id: &str,
+    meeting: bool,
 ) -> Result<Socket, String> {
     if dialect == RealtimeDialect::Tencent {
         return tencent::connect(config).await;
@@ -125,12 +128,13 @@ pub(super) async fn connect(
     }
     // gpt-live-transcribe requires client commits; server/semantic VAD is not
     // supported even when this session belongs to a Live meeting.
+    let mut update =
+        build_session_update(dialect, &config.model, config.language.as_deref(), task_id);
+    if meeting && dialect == RealtimeDialect::Mistral && config.native_diarization() {
+        update["session"]["diarize"] = Value::Bool(true);
+    }
     socket
-        .send(Message::Text(
-            build_session_update(dialect, &config.model, config.language.as_deref(), task_id)
-                .to_string()
-                .into(),
-        ))
+        .send(Message::Text(update.to_string().into()))
         .await
         .map_err(|error| format!("Unable to configure realtime transcription: {error}"))?;
     wait_for_session_ready(&mut socket, dialect, task_id, false)
@@ -141,6 +145,7 @@ pub(super) async fn connect(
 
 #[derive(Default)]
 struct LiveClock {
+    bytes_per_ms: u64,
     // (absolute PCM position in ms, additional elapsed time in ms). Only keep
     // pauses that can still affect an unconfirmed word or a reconnect replay.
     pauses: std::collections::VecDeque<(u64, u64)>,
@@ -153,21 +158,24 @@ impl LiveClock {
         start_bytes: u64,
         bytes: usize,
         received: std::time::Instant,
+        rate: u32,
     ) {
         let Some((started, _)) = &events.live else {
             return;
         };
         // Measure before the ASR queue, so provider backpressure/replay is
-        // independent of microphone pauses. PCM16 mono 16 kHz = 32 bytes/ms.
+        // independent of microphone pauses. PCM16 mono at 16 or 24 kHz.
+        self.bytes_per_ms = u64::from(rate) / 500;
         let elapsed = received.saturating_duration_since(*started).as_millis() as u64;
-        let shift = elapsed.saturating_sub((start_bytes + bytes as u64) / 32);
+        let shift = elapsed.saturating_sub((start_bytes + bytes as u64) / self.bytes_per_ms);
         // Ignore small variations in the arrival of 100 ms microphone packets.
         if self
             .pauses
             .back()
             .is_none_or(|(_, last)| shift > last + 150)
         {
-            self.pauses.push_back((start_bytes / 32, shift));
+            self.pauses
+                .push_back((start_bytes / self.bytes_per_ms, shift));
         }
     }
 
@@ -194,7 +202,58 @@ enum JournalStorage {
     Memory(std::collections::VecDeque<u8>, Arc<AtomicU64>),
 }
 
+/// Native labels are authoritative within one provider socket. A new socket
+/// can reuse those numbers for different people. Carry a label across only
+/// when its local acoustic cluster has a unique, non-conflicting match.
+#[derive(Default)]
+struct LiveVoices {
+    tracker: super::voice::VoiceTracker,
+    epoch: String,
+    labels: HashMap<String, String>,
+    clusters: HashMap<String, Option<String>>,
+}
+
+impl LiveVoices {
+    fn native(&mut self, id: &str, start_ms: u64, end_ms: u64) -> String {
+        let epoch = id.split_once('·').map_or("", |(prefix, _)| prefix);
+        if self.epoch != epoch {
+            self.labels.clear();
+            epoch.clone_into(&mut self.epoch);
+        }
+        let key = self.tracker.speaker(start_ms, end_ms);
+        let label = self.labels.get(id).cloned().unwrap_or_else(|| {
+            let matched = key
+                .as_ref()
+                .and_then(|k| self.clusters.get(k)?.as_ref())
+                .filter(|old| !self.labels.values().any(|used| used == *old));
+            let next = matched.cloned().unwrap_or_else(|| id.to_owned());
+            self.labels.insert(id.to_owned(), next.clone());
+            next
+        });
+        if let Some(key) = key {
+            self.clusters
+                .entry(key)
+                .and_modify(|value| {
+                    if value.as_ref() != Some(&label) {
+                        *value = None;
+                    }
+                })
+                .or_insert_with(|| Some(label.clone()));
+        }
+        label
+    }
+
+    fn resolve(&mut self, native: Option<&str>, start: u64, end: u64) -> Option<String> {
+        if let Some(id) = native {
+            return Some(self.native(id, start, end));
+        }
+        let key = self.tracker.speaker(start, end)?;
+        self.clusters.get(&key).cloned().unwrap_or(Some(key))
+    }
+}
+
 struct AudioJournal {
+    voices: LiveVoices,
     clock: LiveClock,
     storage: JournalStorage,
     origin: u64,
@@ -216,6 +275,7 @@ impl AudioJournal {
     fn empty(storage: JournalStorage) -> Self {
         Self {
             storage,
+            voices: LiveVoices::default(),
             origin: 0,
             confirmed: 0,
             end: 0,
@@ -231,12 +291,13 @@ impl AudioJournal {
         dialect: RealtimeDialect,
         events: &RealtimeEventSink,
     ) -> Result<(), String> {
-        if matches!(
-            dialect,
-            RealtimeDialect::Deepgram | RealtimeDialect::Tencent
-        ) {
-            self.clock.track(events, self.end, bytes.len(), received);
-        }
+        self.clock.track(
+            events,
+            self.end,
+            bytes.len(),
+            received,
+            dialect.sample_rate(),
+        );
         self.append(bytes).await
     }
     async fn append(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -279,7 +340,8 @@ impl AudioJournal {
     }
     async fn confirm(&mut self, end: u64) -> Result<(), String> {
         self.confirmed = self.confirmed.max(end.min(self.sent));
-        self.clock.confirm(self.confirmed / 32);
+        self.clock
+            .confirm(self.confirmed / self.clock.bytes_per_ms.max(32));
         let file = match &mut self.storage {
             JournalStorage::Memory(data, pending) => {
                 let bytes = self.confirmed - self.origin;
@@ -365,10 +427,55 @@ struct LiveSentences<'a> {
     callback: &'a LiveTranscriptCallback,
     published: Vec<(String, bool)>,
     seen: usize,
+    cursor_ms: u64,
+    vad: HashMap<String, (u64, Option<u64>)>,
 }
 
 impl LiveSentences<'_> {
-    fn publish(&mut self, checkpoint: u64, (index, text, complete): (usize, &str, bool)) {
+    fn timing(&mut self, event: &Value) {
+        let Some(id) = event["item_id"].as_str() else {
+            return;
+        };
+        match event["type"].as_str() {
+            Some("input_audio_buffer.speech_started") => {
+                if let Some(start) = event["audio_start_ms"].as_u64() {
+                    self.vad.insert(id.to_owned(), (start, None));
+                }
+            }
+            Some("input_audio_buffer.speech_stopped") => {
+                if let Some((_, end)) = self.vad.get_mut(id) {
+                    *end = event["audio_end_ms"].as_u64();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn publish(
+        &mut self,
+        audio: &mut AudioJournal,
+        event: &Value,
+        (index, text, complete): (usize, &str, bool),
+    ) {
+        let checkpoint = audio.confirmed;
+        let base = checkpoint / 32;
+        let sent = audio.sent / 32;
+        let sentence = event
+            .pointer("/payload/output/sentence")
+            .unwrap_or(&Value::Null);
+        let vad = event["item_id"].as_str().and_then(|id| self.vad.get(id));
+        let start = sentence["begin_time"]
+            .as_u64()
+            .or_else(|| vad.map(|v| v.0))
+            .map_or(self.cursor_ms.max(base), |ms| base.saturating_add(ms))
+            .min(sent);
+        let end = sentence["end_time"]
+            .as_u64()
+            .or_else(|| vad.and_then(|v| v.1))
+            .map_or(sent, |ms| base.saturating_add(ms).min(sent));
+        if complete {
+            self.cursor_ms = self.cursor_ms.max(end);
+        }
         self.seen = self.seen.max(index + 1);
         if self.published.len() == index {
             self.published.push(Default::default());
@@ -380,12 +487,17 @@ impl LiveSentences<'_> {
         }
         text.clone_into(previous);
         *was_complete = complete;
+        let speaker = if complete {
+            audio.voices.resolve(None, start, end)
+        } else {
+            None
+        };
         (self.callback)(
             if complete { "final" } else { "interim" },
             Some(text),
             Some("replaceSnapshot"),
             Some(&format!("audio-{checkpoint}-{index}")),
-            None,
+            Some((audio.clock.meeting_ms(start), speaker.as_deref())),
         );
     }
 
@@ -397,7 +509,13 @@ impl LiveSentences<'_> {
             if *complete && !replayed.contains(text.trim()) {
                 continue;
             }
-            self.publish(checkpoint, (index, "", true));
+            (self.callback)(
+                "final",
+                Some(""),
+                Some("replaceSnapshot"),
+                Some(&format!("audio-{checkpoint}-{index}")),
+                Some((0, None)),
+            );
         }
         self.published.clear();
         self.seen = 0;
@@ -500,7 +618,7 @@ pub(super) async fn run_buffered(
     let mut delay = Duration::from_millis(250);
     let mut sequence = 0;
     let socket = loop {
-        match connect(&config, dialect, &task_id).await {
+        match connect(&config, dialect, &task_id, true).await {
             Ok(socket) => break socket,
             Err(message) if permanent_provider_error(&message) => return Err(message),
             Err(_) => {
@@ -565,6 +683,7 @@ pub(super) async fn replay(
         return Err("Managed realtime WAV length does not match its header".into());
     }
     let audio = AudioJournal {
+        voices: LiveVoices::default(),
         storage: JournalStorage::File(file),
         origin: 0,
         confirmed: 0,
@@ -574,7 +693,7 @@ pub(super) async fn replay(
         clock: LiveClock::default(),
     };
     let task_id = Uuid::new_v4().simple().to_string();
-    let socket = connect(config, dialect, &task_id).await?;
+    let socket = connect(config, dialect, &task_id, false).await?;
     let (sender, commands) = mpsc::channel(1);
     let (response, result) = oneshot::channel();
     sender
@@ -611,7 +730,12 @@ async fn run_with_audio(
     mut audio: AudioJournal,
 ) -> Result<(), String> {
     let mut deepgram = deepgram::Stream::default();
-    let mut tencent = tencent::Stream::default();
+    let mut tencent = tencent::Stream::new(&config);
+    let mut voxtral = events
+        .live
+        .as_ref()
+        .filter(|_| dialect == RealtimeDialect::Mistral && config.native_diarization())
+        .map(|(_, callback)| voxtral::Stream::new(callback));
     let tencent_v2 = dialect == RealtimeDialect::Tencent;
     let buffered = matches!(audio.storage, JournalStorage::Memory(..));
     let mut flushed_until = 0;
@@ -626,6 +750,8 @@ async fn run_with_audio(
             callback,
             published: Vec::new(),
             seen: 0,
+            cursor_ms: 0,
+            vad: HashMap::new(),
         });
     let mut sequence = 0;
     let mut pending_final = None;
@@ -686,6 +812,9 @@ async fn run_with_audio(
                         if !reconnect { match tokio::time::timeout(WRITE_TIMEOUT, socket.send(audio_message(dialect, &bytes))).await {
                             Ok(Ok(())) => {
                                 last_packet = Instant::now();
+                                if events.live.is_some() {
+                                    audio.voices.tracker.push(audio.sent, &bytes, dialect.sample_rate());
+                                }
                                 audio.sent += bytes.len() as u64;
                                 if tencent_v2 {
                                     input_started = true;
@@ -699,11 +828,10 @@ async fn run_with_audio(
                             }
                             _ => reconnect = true,
                         } }
-                        // Voxtral sends its only final on input_audio.end. Bound
-                        // the unfinished utterance by rotating on a pause after
-                        // 15 s, or at the existing 30 s continuous speech limit.
+                        // Text-only Voxtral sends its only final on input_audio.end.
+                        // Diarized Voxtral emits turns while the socket stays open.
                         let segment = matches!(dialect, RealtimeDialect::OpenAi | RealtimeDialect::Gemini)
-                            || (events.live.is_some() && dialect == RealtimeDialect::Mistral
+                            || (events.live.is_some() && dialect == RealtimeDialect::Mistral && voxtral.is_none()
                                 && boundary.frames >= u64::from(dialect.sample_rate()) * 15);
                         if !reconnect && segment && commit { pending_commit = Some(audio.sent); }
                     }
@@ -711,7 +839,7 @@ async fn run_with_audio(
                     // phone service. Leave half the replay budget for audio
                     // arriving while a terminal acknowledgment is outstanding.
                     let unconfirmed = audio.sent - audio.confirmed;
-                    if buffered && !reconnect && pending_commit.is_none() && unconfirmed >= 60 * 32_000 {
+                    if (buffered || voxtral.is_some()) && !reconnect && pending_commit.is_none() && unconfirmed >= 60 * 32_000 {
                         pending_commit = Some(audio.sent);
                     }
                     if buffered && dialect == RealtimeDialect::Deepgram && !reconnect && pending_commit.is_none()
@@ -808,12 +936,26 @@ async fn run_with_audio(
                                 }
                             }
                             reconnect = true;
-                        } else { match parse_server_event(dialect, &event) {
+                        } else {
+                        if let Some(rows) = &mut voxtral {
+                            match event["type"].as_str() {
+                                Some("transcription.segment" | "transcription.text.delta") => {
+                                    rows.segment(&mut audio, &event);
+                                    continue;
+                                }
+                                Some("transcription.done") if pending_commit.is_some() => {
+                                    rows.finish(&mut audio, &event);
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(rows) = &mut sentences { rows.timing(&event); }
+                        match parse_server_event(dialect, &event) {
                             ParsedRealtimeServerEvent::Interim { utterance_id, text, update } => {
                                 if utterance_id.as_ref().is_some_and(|id| acknowledged_items.contains(id)) { continue; }
                                 let item = transcript.update(utterance_id.as_deref(), &text, update == TranscriptUpdate::AppendDelta, false);
                                 if let Some(rows) = &mut sentences {
-                                    rows.publish(audio.confirmed, item);
+                                    rows.publish(&mut audio, &event, item);
                                     continue;
                                 }
                                 let current = transcript.snapshot();
@@ -833,7 +975,7 @@ async fn run_with_audio(
                                     pending_commit = Some(audio.sent);
                                 }
                                 if let Some(rows) = &mut sentences {
-                                    rows.publish(audio.confirmed, item);
+                                    rows.publish(&mut audio, &event, item);
                                 } else if !checkpoint {
                                     let current = transcript.snapshot();
                                     let logical_id = format!("audio-{}", audio.confirmed);
@@ -859,14 +1001,20 @@ async fn run_with_audio(
                 let text = transcript.finish()?;
                 let start = audio.confirmed;
                 let end = pending_commit.take().unwrap_or(audio.sent);
+                let scale = u64::from(dialect.sample_rate()) / 500;
+                let at = audio.clock.meeting_ms(start / scale);
                 append_transcript(&mut prefix, &text);
                 audio.confirm(end).await?;
                 if pending_final.is_some() { final_progress_at = Some(Instant::now()); }
                 if let Some(rows) = &mut sentences {
                     rows.seal(start, &text);
+                } else if let Some((_, callback)) = &events.live {
+                    if voxtral.is_none() {
+                    let speaker = audio.voices.resolve(None, start / scale, end / scale);
+                    callback("final", Some(&text), Some("replaceSnapshot"), Some(&format!("audio-{start}")), Some((at, speaker.as_deref())));
+                    }
                 } else {
-                    let emitted = if events.live.is_some() { &text } else { &prefix };
-                    emit_realtime_event(events, session_id, &mut sequence, "final", Some(emitted), Some(TranscriptUpdate::ReplaceSnapshot), Some(&format!("audio-{start}")));
+                    emit_realtime_event(events, session_id, &mut sequence, "final", Some(&prefix), Some(TranscriptUpdate::ReplaceSnapshot), Some(&format!("audio-{start}")));
                 }
                 transcript = RealtimeTranscript::default();
                 expected_item = None;
@@ -881,6 +1029,7 @@ async fn run_with_audio(
                     || should_rotate(dialect, connected_at.elapsed());
             }
             if reconnect {
+                if let Some(rows) = &mut voxtral { rows.reconnect(); }
                 deepgram.reconnect(audio.confirmed);
                 if tencent_v2 || paused_stream {
                     if tencent_v2 && input_started { tencent.reconnect(audio.confirmed); }
@@ -906,7 +1055,11 @@ async fn run_with_audio(
                 boundary = UtteranceBoundary::default();
                 input_started = false;
                 transcript = RealtimeTranscript::default();
-                if let Some(rows) = &mut sentences { rows.seen = 0; }
+                if let Some(rows) = &mut sentences {
+                    rows.seen = 0;
+                    rows.cursor_ms = audio.confirmed / 32;
+                    rows.vad.clear();
+                }
                 let mut planned = paused_stream || (checkpoint && events.live.is_some());
                 if !planned {
                     emit_realtime_event(events, session_id, &mut sequence, "reconnecting", None, None, None);
@@ -919,7 +1072,7 @@ async fn run_with_audio(
                     let delay = if planned { Duration::ZERO } else { retry_delay };
                     let reconnect = async {
                         tokio::time::sleep(delay).await;
-                        connect(&config, dialect, &task_id).await
+                        connect(&config, dialect, &task_id, events.live.is_some()).await
                     };
                     tokio::pin!(reconnect);
                     let result = loop {
@@ -1152,8 +1305,13 @@ mod tests {
         };
         // Supply the connected loopback socket directly. Production endpoint
         // validation stays strict, and a failed fixture cannot contact a real account.
+        let mut config = crate::app_settings::SpeechToTextConfig::default();
+        if dialect == RealtimeDialect::Mistral {
+            config.api_style = "mistral_realtime_asr".into();
+            config.model = "voxtral-mini-transcribe-realtime-3-0".into();
+        }
         let actor = run(
-            Default::default(),
+            config,
             dialect,
             "test".into(),
             client,
@@ -1303,7 +1461,7 @@ mod tests {
                 live: live.then_some((std::time::Instant::now(), callback)),
             };
             let actor = async {
-                let socket = connect(&config, dialect, "fixture").await.unwrap();
+                let socket = connect(&config, dialect, "fixture", live).await.unwrap();
                 run(
                     config,
                     dialect,

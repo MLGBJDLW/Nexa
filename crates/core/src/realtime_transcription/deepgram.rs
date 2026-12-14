@@ -134,10 +134,13 @@ impl Stream {
         let id = format!("audio-{}", audio.confirmed);
         if complete {
             if let Some((_, callback)) = &events.live {
-                for (i, span) in spans(alternative, self.epoch + 1, start_ms)
-                    .into_iter()
-                    .enumerate()
-                {
+                let turns = spans(alternative, self.epoch + 1, start_ms);
+                for (i, span) in turns.iter().enumerate() {
+                    let start = self.base_bytes / 32 + span.start_ms;
+                    let until = turns
+                        .get(i + 1)
+                        .map_or(end / 32, |s| self.base_bytes / 32 + s.start_ms);
+                    let speaker = audio.voices.resolve(span.speaker.as_deref(), start, until);
                     let part = if i == 0 {
                         id.clone()
                     } else {
@@ -148,10 +151,7 @@ impl Stream {
                         Some(&span.text),
                         Some("replaceSnapshot"),
                         Some(&part),
-                        Some((
-                            audio.clock.meeting_ms(self.base_bytes / 32 + span.start_ms),
-                            span.speaker.as_deref(),
-                        )),
+                        Some((audio.clock.meeting_ms(start), speaker.as_deref())),
                     );
                 }
             }
@@ -261,6 +261,7 @@ mod tests {
                 i as u64 * 3200,
                 3200,
                 start + Duration::from_millis(end),
+                16_000,
             );
         }
         assert_eq!(clock.pauses.len(), 2);

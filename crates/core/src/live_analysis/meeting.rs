@@ -5,6 +5,29 @@ use crate::{db::Database, error::CoreError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Native audio models return transcript turns on the same socket, without
+/// ASR speaker IDs. Use the accepted PCM clock, which excludes muted time.
+#[derive(Default)]
+pub(super) struct NativeVoices {
+    tracker: crate::realtime_transcription::voice::VoiceTracker,
+    bytes: u64,
+    cursor: u64,
+    end: u64,
+}
+
+impl NativeVoices {
+    pub(super) fn push(&mut self, pcm: &[u8], rate: u32) {
+        self.tracker.push(self.bytes, pcm, rate);
+        self.bytes += pcm.len() as u64;
+        self.end = self.bytes * 500 / u64::from(rate);
+    }
+
+    pub(super) fn finish_turn(&mut self) -> Option<String> {
+        let start = std::mem::replace(&mut self.cursor, self.end);
+        self.tracker.speaker(start, self.end)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Skill {
