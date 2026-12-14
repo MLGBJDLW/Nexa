@@ -258,7 +258,8 @@ Stop capture before generating a full result. Choose the task, language and
 report model, then select **Generate from record**. Changes invalidate the old
 result. Generating again can incur provider charges. Check the result against
 the source, especially where a label is uncertain or capture was interrupted.
-Continue in Chat prepares a draft for review. On Android, **Meeting notes** also
+Continue in Chat uses the full report if available. Otherwise it includes the
+last complete live draft and the corrected transcript. On Android, **Meeting notes** also
 supports quick typed or dictated notes with a title, time markers, highlights
 and action items. Draft handoff is explicit.
 

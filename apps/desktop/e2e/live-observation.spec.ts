@@ -678,6 +678,14 @@ test('meeting skills retain speaker corrections, recordings and highlights acros
     w.__live.snapshot.entries.push(entry); w.__emitLive({type:'entry',entry});
   });
   await expect(lines.nth(3)).toContainText('Mei');
+  const revise = async (words: string) => {
+    await lines.nth(1).getByRole('button', {name:/Edit/}).click();
+    await edit.getByLabel('Transcript').fill(words);
+    await edit.getByRole('button', {name:'Save',exact:true}).click();
+    await expect(lines.nth(1)).toContainText(words);
+  };
+  await revise('On Monday.');
+  await revise('On Friday.');
   await lines.first().getByRole('button',{name:/Highlights/}).click();
   await page.evaluate(() => {
     const w = window as any;

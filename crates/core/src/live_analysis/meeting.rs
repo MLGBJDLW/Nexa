@@ -75,6 +75,19 @@ pub struct MeetingResult {
     at_ms: u64,
 }
 
+impl MeetingResult {
+    pub(super) fn evidence(&self) -> LiveEntry {
+        LiveEntry {
+            id: "meeting:result".into(),
+            role: "assistant".into(),
+            speaker_id: None,
+            text: self.text.clone(),
+            at_ms: self.at_ms,
+            complete: true,
+        }
+    }
+}
+
 impl Session {
     pub(super) fn publish_result(&self, settings: &MeetingSettings, text: &str) -> bool {
         let mut accepted = false;

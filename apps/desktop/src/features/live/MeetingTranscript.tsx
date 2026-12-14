@@ -72,6 +72,7 @@ function EditSpeech({ entry, entries, editor, people, close }: {
       else change.text = text;
     }
     if (Object.keys(change).length) next.edits[entry.id] = change;
+    else delete next.edits[entry.id];
     if (await editor.update(next)) close();
   }
   return <div className="space-y-2 rounded-xl border border-accent/30 bg-surface-1 p-3" data-testid="meeting-edit">

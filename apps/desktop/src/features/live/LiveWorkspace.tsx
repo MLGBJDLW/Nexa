@@ -341,10 +341,19 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
     finally { if (recordRequest.current === request) setSummarizing(false); }
   }
   const status = live.closing ? 'finalizing' : live.muted ? 'micMuted' : live.localOnly ? 'offlineRecording' : (live.busy && !live.snapshot) || (live.reconnecting && live.active) ? 'connecting' : live.speaking ? 'speaking' : live.snapshot?.phase ?? 'stopped';
+  const hasEvidence = !!live.snapshot?.entries.length || !!live.snapshot?.meetingResult?.text;
   function sendToChat() {
-    const evidence = summary || live.snapshot?.entries.map(entry =>
-      meeting && entry.role === 'user' ? meetingLine(entry, meeting.notes, t('live.speaker'), t('live.partial'))
-        : '[' + stamp(entry.atMs) + ' · ' + entry.role + (entry.complete ? '' : ' · ' + t('live.partial')) + '] ' + entry.text).join('\n');
+    const lines: string[] = [];
+    if (!summary && live.snapshot) {
+      const result = live.snapshot.meetingResult;
+      if (result) lines.push(`[${stamp(result.atMs)} · ${t('live.liveResults')}] ${result.text}`);
+      for (const entry of live.snapshot.entries) {
+        if (!entry.text.trim() && !meeting?.notes.edits[entry.id]?.text) continue;
+        lines.push(meeting && entry.role === 'user' ? meetingLine(entry, meeting.notes, t('live.speaker'), t('live.partial'))
+          : '[' + stamp(entry.atMs) + ' · ' + entry.role + (entry.complete ? '' : ' · ' + t('live.partial')) + '] ' + entry.text);
+      }
+    }
+    const evidence = summary || lines.join('\n');
     const handoff = meeting ? meetingSkillInstructions(t,meeting.skill,meeting.language) : t('live.handoff');
     if (evidence) onSendToChat(`${handoff}\n\n${evidence}`);
   }
@@ -487,7 +496,7 @@ export function LiveWorkspace({ transport, onSendToChat, background = false, onR
           {!offlineSetup && protocol && <p className="text-xs leading-relaxed text-text-tertiary">{t('live.localDiarization')}</p>}
         </section> : !live.localOnly && <LiveRecordPanels active={live.active} editor={editor} snapshot={live.snapshot} summary={summary} summarizing={summarizing} controls={<>
           {meeting && <MeetingSkills skill={meeting.skill} language={meeting.language} disabled={editing || summarizing || !transport.editMeeting} onChange={(next,lang) => void saveMeeting({...meeting,skill:next,language:lang})}/>}
-<div className="flex flex-wrap items-end gap-3"><label className="min-w-40 flex-1 space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.summaryModel')}</span><NexaSelect className={field} value={summaryId} disabled={summarizing} onChange={event => { setSummaryId(event.target.value); setSummaryModel(null); }}>{connections.filter(item => !item.duplexOnly).map(item => <option key={item.id} value={item.id}>{item.name} · {item.model}</option>)}</NexaSelect></label><button className={button} disabled={editing || live.active || !live.snapshot?.entries.length || !summaryId || summarizing} onClick={() => void summarize()}>{summarizing && <Loader2 size={15} className="animate-spin" />}{t(meeting ? 'live.generateResult' : 'live.summarize')}</button><button className={button} disabled={live.active || (!summary && !live.snapshot?.entries.length) || summarizing} onClick={sendToChat}><MessageCircle size={15} />{t('live.sendToChat')}</button></div>
+<div className="flex flex-wrap items-end gap-3"><label className="min-w-40 flex-1 space-y-1.5 text-xs font-medium text-text-secondary"><span>{t('live.summaryModel')}</span><NexaSelect className={field} value={summaryId} disabled={summarizing} onChange={event => { setSummaryId(event.target.value); setSummaryModel(null); }}>{connections.filter(item => !item.duplexOnly).map(item => <option key={item.id} value={item.id}>{item.name} · {item.model}</option>)}</NexaSelect></label><button className={button} disabled={editing || live.active || !hasEvidence || !summaryId || summarizing} onClick={() => void summarize()}>{summarizing && <Loader2 size={15} className="animate-spin" />}{t(meeting ? 'live.generateResult' : 'live.summarize')}</button><button className={button} disabled={live.active || (!summary && !hasEvidence) || summarizing} onClick={sendToChat}><MessageCircle size={15} />{t('live.sendToChat')}</button></div>
           {transport.models && <ConnectionModelPicker forLive connectionId={summaryId} externalAgent={summaryConnection?.externalAgent} defaultModel={summaryConnection?.model || ''} value={summaryModel} onChange={setSummaryModel} load={transport.models} label={t('live.summaryModelChoice')} disabled={summarizing} />}
         </>} />}
         {!(live.active && skill) && <section className="space-y-2" aria-label={t('live.history')}>
