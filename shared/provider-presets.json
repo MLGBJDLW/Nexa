@@ -7268,7 +7268,7 @@
         "contextTokens": 1048576,
         "maxOutputTokens": 65536,
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "lastVerifiedAt": "2026-11-14",
         "modalities": [
           "text",
@@ -7319,7 +7319,8 @@
           "tools",
           "top_p"
         ],
-        "documentationRef": "https://openrouter.ai/google/gemini-3.7-flash"
+        "documentationRef": "https://openrouter.ai/google/gemini-3.7-flash",
+        "deprecationDate": "2027-01-28"
       },
       {
         "id": "google/gemini-3.6-flash",
@@ -7328,7 +7329,7 @@
         "contextTokens": 1048576,
         "maxOutputTokens": 65536,
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "lastVerifiedAt": "2026-11-14",
         "modalities": [
           "text",
@@ -7380,7 +7381,8 @@
           "tools",
           "top_p"
         ],
-        "documentationRef": "https://openrouter.ai/google/gemini-3.6-flash"
+        "documentationRef": "https://openrouter.ai/google/gemini-3.6-flash",
+        "deprecationDate": "2027-01-28"
       },
       {
         "id": "google/gemini-3.5-flash",
@@ -10862,6 +10864,7 @@
       {
         "id": "google/gemini-3.1-flash-lite-preview",
         "name": "Google: Gemini 3.1 Flash Lite Preview",
+        "status": "deprecated",
         "tagKey": "providers.tagReasoning",
         "capabilities": {
           "vision": true,
@@ -10911,7 +10914,8 @@
         "source": "official",
         "lastVerifiedAt": "2026-11-14",
         "documentationRef": "https://openrouter.ai/google/gemini-3.1-flash-lite-preview",
-        "maxOutputTokens": 65536
+        "maxOutputTokens": 65536,
+        "deprecationDate": "2026-12-28"
       },
       {
         "id": "bytedance-seed/seed-2.0-mini",
@@ -12132,6 +12136,7 @@
       {
         "id": "openai/gpt-audio",
         "name": "OpenAI: GPT Audio",
+        "status": "deprecated",
         "capabilities": {
           "vision": false,
           "reasoning": null
@@ -12166,11 +12171,13 @@
         "source": "official",
         "lastVerifiedAt": "2026-11-14",
         "documentationRef": "https://openrouter.ai/openai/gpt-audio",
-        "maxOutputTokens": 16384
+        "maxOutputTokens": 16384,
+        "deprecationDate": "2027-01-20"
       },
       {
         "id": "openai/gpt-audio-mini",
         "name": "OpenAI: GPT Audio Mini",
+        "status": "deprecated",
         "capabilities": {
           "vision": false,
           "reasoning": null
@@ -12205,7 +12212,8 @@
         "source": "official",
         "lastVerifiedAt": "2026-11-14",
         "documentationRef": "https://openrouter.ai/openai/gpt-audio-mini",
-        "maxOutputTokens": 16384
+        "maxOutputTokens": 16384,
+        "deprecationDate": "2027-01-20"
       },
       {
         "id": "z-ai/glm-4.7-flash",
@@ -15529,8 +15537,9 @@
         "lastVerifiedAt": "2026-12-12",
         "documentationRef": "https://openrouter.ai/openai/gpt-5",
         "maxOutputTokens": 128000,
-        "status": "active",
-        "recommended": false
+        "status": "deprecated",
+        "recommended": false,
+        "deprecationDate": "2027-02-09"
       },
       {
         "id": "openai/gpt-5-mini",
@@ -15633,8 +15642,9 @@
         "lastVerifiedAt": "2026-12-12",
         "documentationRef": "https://openrouter.ai/openai/gpt-5-nano",
         "maxOutputTokens": 360000,
-        "status": "active",
-        "recommended": false
+        "status": "deprecated",
+        "recommended": false,
+        "deprecationDate": "2027-02-09"
       },
       {
         "id": "openai/gpt-oss-120b:free",
@@ -15806,6 +15816,7 @@
       {
         "id": "anthropic/claude-opus-4.1",
         "name": "Anthropic: Claude Opus 4.1",
+        "status": "deprecated",
         "tagKey": "providers.tagReasoning",
         "capabilities": {
           "vision": true,
@@ -15844,7 +15855,8 @@
         "source": "official",
         "lastVerifiedAt": "2026-11-14",
         "documentationRef": "https://openrouter.ai/anthropic/claude-opus-4.1",
-        "maxOutputTokens": 32000
+        "maxOutputTokens": 32000,
+        "deprecationDate": "2027-01-08"
       },
       {
         "id": "mistralai/codestral-2508",
@@ -16783,6 +16795,7 @@
       {
         "id": "google/gemini-2.5-pro-preview",
         "name": "Google: Gemini 2.5 Pro Preview 06-05",
+        "status": "deprecated",
         "tagKey": "providers.tagReasoning",
         "capabilities": {
           "vision": true,
@@ -16824,7 +16837,8 @@
         "source": "official",
         "lastVerifiedAt": "2026-11-14",
         "documentationRef": "https://openrouter.ai/google/gemini-2.5-pro-preview",
-        "maxOutputTokens": 65536
+        "maxOutputTokens": 65536,
+        "deprecationDate": "2026-12-28"
       },
       {
         "id": "deepseek/deepseek-r1-0528",
@@ -17515,6 +17529,7 @@
       {
         "id": "openai/gpt-4.1-mini",
         "name": "OpenAI: GPT-4.1 Mini",
+        "status": "deprecated",
         "capabilities": {
           "vision": true,
           "reasoning": null
@@ -17544,7 +17559,8 @@
         "source": "official",
         "lastVerifiedAt": "2026-11-14",
         "documentationRef": "https://openrouter.ai/openai/gpt-4.1-mini",
-        "maxOutputTokens": 32768
+        "maxOutputTokens": 32768,
+        "deprecationDate": "2027-01-14"
       },
       {
         "id": "openai/gpt-4.1-nano",

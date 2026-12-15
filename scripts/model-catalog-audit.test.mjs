@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { isChatModelId } from '../shared/chat-model-ids.mjs';
 import {
   compareEndpointModels,
@@ -482,3 +483,43 @@ for (const [id, deadline] of [
   assert.equal(orText(id), undefined);
 }
 assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~perplexity/pplx-decider-flash-latest');
+
+{
+  const presets = JSON.parse(readFileSync(new URL('../shared/provider-presets.json', import.meta.url), 'utf8'));
+  const model = (provider, id) => presets.find(row => row.id === provider).models.find(row => row.id === id);
+  const openRouterDates = {
+    'google/gemini-3.7-flash': '2027-01-28',
+    'google/gemini-3.6-flash': '2027-01-28',
+    'google/gemini-3.1-flash-lite-preview': '2026-12-28',
+    'google/gemini-2.5-pro-preview': '2026-12-28',
+    'openai/gpt-audio': '2027-01-20',
+    'openai/gpt-audio-mini': '2027-01-20',
+    'openai/gpt-5': '2027-02-09',
+    'openai/gpt-5-nano': '2027-02-09',
+    'openai/gpt-4.1-mini': '2027-01-14',
+    'anthropic/claude-opus-4.1': '2027-01-08',
+  };
+  for (const [id, date] of Object.entries(openRouterDates)) {
+    assert.equal(model('openrouter', id).status, 'deprecated', id);
+    assert.equal(model('openrouter', id).deprecationDate, date, id);
+  }
+  assert.equal(model('openai', 'gpt-5').status, 'removed');
+  assert.equal(model('google', 'gemini-4-argon').replacementModelId, 'gemini-4-carbon');
+  assert.equal(model('vertex', 'gemini-4-argon').status, 'active');
+  assert.equal(model('openrouter', 'google/gemini-4-argon').status, 'active');
+}
+
+{
+  const decisions = JSON.parse(readFileSync(new URL('../shared/system-one-provider-presets.json', import.meta.url), 'utf8'));
+  const openrouter = decisions.find(row => row.id === 'openrouter');
+  for (const [id, contextTokens, inputs] of [
+    ['nace-ai/drex-max-v2', 262144, ['text', 'image']],
+    ['morph/prism', 16384, ['text']],
+  ]) {
+    const item = openrouter.models.find(row => row.id === id);
+    assert.deepEqual([item.contextTokens, item.inputModalities, item.outputModalities, item.recommended],
+      [contextTokens, inputs, ['decisions'], false]);
+  }
+  assert.equal(openrouter.models.find(row => row.recommended).id, '~perplexity/pplx-decider-flash-latest');
+  assert.equal(openrouter.models.find(row => row.id === 'nace-ai/drex-max').deprecationDate, '2026-12-19');
+}
