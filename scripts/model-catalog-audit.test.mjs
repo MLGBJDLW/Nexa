@@ -477,7 +477,8 @@ for (const [id, deadline] of [
   ['nace-ai/drex-max', '2026-12-19'], ['nace-ai/drex-max-finance', '2026-12-19'],
 ]) {
   const model = openRouterDecision.models.find(model => model.id === id);
-  assert.equal(model.status, 'deprecated');
+  assert.equal(model.status, deadline === '2026-12-15' ? 'removed' : 'deprecated');
+  if (model.status === 'removed') assert.equal(model.recommended, false);
   assert.equal(model.deprecationDate, deadline);
   assert.equal(model.replacementModelId, undefined);
   assert.equal(orText(id), undefined);
@@ -522,4 +523,32 @@ assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~pe
   }
   assert.equal(openrouter.models.find(row => row.recommended).id, '~perplexity/pplx-decider-flash-latest');
   assert.equal(openrouter.models.find(row => row.id === 'nace-ai/drex-max').deprecationDate, '2026-12-19');
+}
+
+{
+  const read = name => JSON.parse(readFileSync(new URL(`../shared/${name}-presets.json`, import.meta.url), 'utf8')).find(row => row.id === 'openrouter');
+  const chat = read('provider').models;
+  const decisions = read('system-one-provider').models;
+  for (const [id, context, max, inputs, tools] of [
+    ['juice/juice-1', 32000, 28800, ['text', 'image'], false],
+    ['scaledown/toolcall-fast:free', 100000, 90000, ['text'], true],
+  ]) {
+    const row = chat.find(model => model.id === id);
+    assert.deepEqual([row.contextTokens, row.maxOutputTokens, row.inputModalities, row.outputModalities, row.supportsTools, row.supportsStructuredOutput, row.recommended],
+      [context, max, inputs, ['text'], tools, false, false]);
+    assert.ok(!decisions.some(model => model.id === id), id);
+  }
+  for (const [id, context, max, inputs] of [
+    ['google/gemini-decision-2', 262144, 235929, ['text', 'image', 'audio', 'video', 'file']],
+    ['liquid/d1.3', 65536, 58982, ['text', 'image']],
+    ['nvidia/nemotron-3.5-decision-8b', 131072, 117964, ['text']],
+    ['nvidia/nemotron-3.5-decision-8b:free', 131072, 117964, ['text']],
+  ]) {
+    const row = decisions.find(model => model.id === id);
+    assert.deepEqual([row.contextTokens, row.maxOutputTokens, row.inputModalities, row.outputModalities, row.recommended],
+      [context, max, inputs, ['decisions'], false]);
+    assert.ok(!chat.some(model => model.id === id), id);
+  }
+  assert.equal(decisions[0].id, 'nace-ai/drex-max-finance');
+  assert.equal(decisions.find(row => row.recommended).id, '~perplexity/pplx-decider-flash-latest');
 }

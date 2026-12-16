@@ -23,13 +23,16 @@ test('Ark announces same-route migration guidance without removing saved models'
   assert.equal(model('openrouter', 'z-ai/glm-5.1').replacementModelId, undefined);
 });
 
-test('Vertex extension and replacement do not alter Gemini API or OpenRouter', () => {
+test('Vertex and OpenRouter document separate Gemini retirements without changing Gemini API', () => {
   for (const id of ['gemini-3.6-flash', 'gemini-3.7-flash']) {
     const row = model('vertex', id);
     assert.equal(row.status, 'deprecated');
     assert.equal(row.deprecationDate, '2027-01-28');
     assert.equal(row.replacementModelId, 'gemini-4-hydrogen');
-    assert.equal(model('openrouter', 'google/' + id).status, 'active');
+    const routed = model('openrouter', 'google/' + id);
+    assert.equal(routed.status, 'deprecated');
+    assert.equal(routed.deprecationDate, '2027-01-28');
+    assert.equal(routed.replacementModelId, undefined);
   }
   assert.equal(model('google', 'gemini-3.6-flash').status, 'active');
   assert.equal(model('google', 'gemini-3.7-flash').replacementModelId, 'gemini-3.8-flash');

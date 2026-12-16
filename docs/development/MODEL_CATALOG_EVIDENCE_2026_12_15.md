@@ -67,3 +67,44 @@ references (311 HTTP 200, 63 HTTP 403, two HTTP 503, one network error) and 59
 OpenRouter exact-model/endpoint URLs (all HTTP 200). HTTP success establishes
 metadata reachability, not account or runtime support. Static validation after
 the two Decisions rows passed on 1,979 records across the same 118 projections.
+
+## December 16 follow-up on this draft
+
+The 118-endpoint audit returned 12 anonymous inventories: OpenRouter chat,
+image, embedding, speech, transcription, Decisions and video; Vercel chat,
+Qiniu chat, Friendli chat, ZenMux chat and Jina embedding. It skipped 38
+credential-gated projections, 61 without an operation catalog, six without a
+supported discovery method and one requiring the local runtime. Public catalog
+responses are not authenticated or paid inference tests. A supplemental
+recheck of 81 official documentation, catalog and exact endpoint URLs returned
+60 HTTP 200, five 401, nine 403 and seven 404. Documentation, runtime and
+region-specific access remain distinct.
+
+OpenRouter endpoint metadata on December 16 verified live-listed backends for
+[Juice 1](https://openrouter.ai/api/v1/models/juice/juice-1/endpoints)
+(32,000/28,800 context/output, text + image to text, no advertised tools),
+[ScaleDown Toolcall Fast Free](https://openrouter.ai/api/v1/models/scaledown/toolcall-fast:free/endpoints)
+(100,000/90,000, text with tools), and four exact Decisions IDs:
+[Gemini Decision 2](https://openrouter.ai/api/v1/models/google/gemini-decision-2/endpoints),
+[Liquid d1.3](https://openrouter.ai/api/v1/models/liquid/d1.3/endpoints),
+[Nemotron 3.5 Decision 8B](https://openrouter.ai/api/v1/models/nvidia/nemotron-3.5-decision-8b/endpoints),
+and its [free sibling](https://openrouter.ai/api/v1/models/nvidia/nemotron-3.5-decision-8b:free/endpoints).
+All six are opt-in. Free and paid IDs remain distinct. No native Google
+Decisions route was inferred from an aggregator. The chat test covers advertised
+tool support and the Decisions test protects existing model order and default.
+
+Drex v1.5, Drex v2.0 and Ling 3.0 Flash VL reached their advertised December 15
+retirement date. In the December 16 check they disappeared from their operation
+inventories and their exact endpoints return empty backend lists, unlike the
+previous pre-cutoff check. Keep the exact rows as removed, without substitutes.
+Drex Max and Drex Max Finance retain their separate December 19 deprecation.
+
+Deferred: Qwen3.8 Flash Next had no ready backend (reported status -2);
+Gemini Decision Latest had no exact endpoint. The DeepSeek Flash batch suffix,
+Lyria audio output, background-removal operation, three new routed voice
+entries and Vercel's new image/decision listings need their operation,
+billing/request, and adapter contracts checked before adding presets.
+PixVerse V7's native video API is documented, but Nexa has no native PixVerse
+preset and the checked OpenRouter video inventory did not add V7. Local Sage
+weights do not represent a provisioned local provider. No runtime was installed
+or inference request made. No model defaults or installed configurations changed.

@@ -4628,9 +4628,10 @@
         "id": "inclusionai/ling-3.0-flash-vl",
         "name": "inclusionAI: Ling 3.0 Flash VL",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
+        "recommended": false,
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-08",
+        "lastVerifiedAt": "2026-12-16",
         "documentationRef": "https://openrouter.ai/inclusionai/ling-3.0-flash-vl",
         "contextTokens": 131072,
         "maxOutputTokens": 32768,
@@ -26508,7 +26509,9 @@
             "defaultEffort": "high"
           }
         }
-      }
+      },
+      {"id":"juice/juice-1","name":"MagicPath: Juice 1","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-16","documentationRef":"https://openrouter.ai/api/v1/models/juice/juice-1/endpoints","contextTokens":32000,"maxOutputTokens":28800,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"supportedParameters":[],"capabilities":{"vision":true}},
+      {"id":"scaledown/toolcall-fast:free","name":"ScaleDown: Toolcall Fast (free)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-16","documentationRef":"https://openrouter.ai/api/v1/models/scaledown/toolcall-fast:free/endpoints","contextTokens":100000,"maxOutputTokens":90000,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["tools","tool_choice"]}
     ]
   },
   {

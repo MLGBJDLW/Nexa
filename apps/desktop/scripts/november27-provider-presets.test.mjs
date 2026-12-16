@@ -112,8 +112,10 @@ test('the eight additional OpenRouter retirements do not redirect saved IDs or t
   }
   for (const id of ['openai/gpt-5', 'openai/gpt-5-mini', 'openai/gpt-5-nano']) {
     const row = chat.models.find(model => model.id === id);
-    assert.equal(row?.status, 'active', id);
-    assert.equal(row.deprecationDate, undefined, id);
+    const retires = id !== 'openai/gpt-5-mini';
+    assert.equal(row?.status, retires ? 'deprecated' : 'active', id);
+    assert.equal(row.deprecationDate, retires ? '2027-02-09' : undefined, id);
+    assert.equal(row.replacementModelId, undefined, id);
   }
   const openai = readCatalog('provider-presets.json').find(preset => preset.id === 'openai');
   for (const [id, snapshot] of [
@@ -159,7 +161,8 @@ test('December 8 OpenRouter retirements preserve saved chat and vector identitie
   assert.notEqual(find('amazon/nova-pro-v1')?.status, 'removed');
 
   const ling = find('inclusionai/ling-3.0-flash-vl');
-  assert.equal(ling?.status, 'deprecated');
+  assert.equal(ling?.status, 'removed');
+  assert.equal(ling?.recommended, false);
   assert.equal(ling?.deprecationDate, '2026-12-15');
   assert.equal(ling?.replacementModelId, undefined);
   assert.equal(find('inclusionai/ling-3.0-flash-vl:free')?.status, 'removed');
