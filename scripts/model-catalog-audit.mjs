@@ -65,7 +65,7 @@ const publicCatalogPaths = new Map([
   ['text:friendli', '/models'],
   ['text:zenmux', '/models'],
   ['image:openrouter-images', '/images/models'],
-  ['decision:openrouter', '/models?output_modalities=decisions&endpoints=/api/alpha/decisions'],
+  ['decision:openrouter', '/models?output_modalities=decisions&endpoints=/api/v1/decisions'],
   ['embedding:openrouter', '/embeddings/models'],
   ['embedding:jina', '/models'],
   ['video:openrouter-video', '/videos/models'],

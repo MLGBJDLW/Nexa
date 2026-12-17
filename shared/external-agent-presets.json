@@ -346,17 +346,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "cline@3.0.76",
+      "cline@3.0.77",
       "--acp"
     ],
     "env": {},
     "docsUrl": "https://cline.bot/cli",
     "registryId": "cline",
-    "registryVersion": "3.0.76",
+    "registryVersion": "3.0.77",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "cline@3.0.76",
+        "package": "cline@3.0.77",
         "args": [
           "--acp"
         ]
@@ -376,17 +376,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@tencent-ai/codebuddy-code@2.191.1",
+      "@tencent-ai/codebuddy-code@2.191.3",
       "--acp"
     ],
     "env": {},
     "docsUrl": "https://www.codebuddy.cn/cli/",
     "registryId": "codebuddy-code",
-    "registryVersion": "2.191.1",
+    "registryVersion": "2.191.3",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@tencent-ai/codebuddy-code@2.191.1",
+        "package": "@tencent-ai/codebuddy-code@2.191.3",
         "args": [
           "--acp"
         ]
@@ -408,11 +408,11 @@
     "env": {},
     "docsUrl": "https://github.com/agentclientprotocol/codex-acp",
     "registryId": "codex-acp",
-    "registryVersion": "2.15.0",
+    "registryVersion": "2.16.1",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@agentclientprotocol/codex-acp@2.15.0"
+        "package": "@agentclientprotocol/codex-acp@2.16.1"
       }
     }
   },
@@ -924,11 +924,11 @@
     "env": {},
     "docsUrl": "https://geminicli.com",
     "registryId": "gemini",
-    "registryVersion": "0.73.0",
+    "registryVersion": "0.74.0",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@google/gemini-cli@0.73.0",
+        "package": "@google/gemini-cli@0.74.0",
         "args": [
           "--acp"
         ]
@@ -2131,11 +2131,11 @@
     "env": {},
     "docsUrl": "https://qwenlm.github.io/qwen-code-docs/en/users/overview",
     "registryId": "qwen-code",
-    "registryVersion": "0.30.0",
+    "registryVersion": "0.30.3",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@qwen-code/qwen-code@0.30.0",
+        "package": "@qwen-code/qwen-code@0.30.3",
         "args": [
           "--acp",
           "--experimental-skills"

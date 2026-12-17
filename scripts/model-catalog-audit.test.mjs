@@ -552,3 +552,65 @@ assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~pe
   assert.equal(decisions[0].id, 'nace-ai/drex-max-finance');
   assert.equal(decisions.find(row => row.recommended).id, '~perplexity/pplx-decider-flash-latest');
 }
+
+// December 17: the free Ember ID is a tombstone, never a paid substitution.
+{
+  const retired = orText('meta/muse-ember-1.1:free');
+  assert.deepEqual([retired.status, retired.deprecationDate, retired.replacementModelId], ['removed', '2026-12-16', undefined]);
+  const paid = orText('meta/muse-ember-1.1');
+  assert.deepEqual([paid.status, paid.recommended, paid.maxOutputTokens], ['active', false, 524_288]);
+  const vercel = textPresets.find(preset => preset.id === 'vercel-ai-gateway').models;
+  assert.equal(vercel.find(model => model.recommended).id, 'zai/glm-5.4');
+  assert.deepEqual(vercel.slice(-3).map(row => [row.id, row.supportsTools, row.recommended]),
+    [['deepseek/deepseek-v4.1-flash-1214', true, false], ['meta/muse-ember-1.1', true, false], ['juice/juice-1', false, false]]);
+  assert.ok(!vercel.some(model => ['typesafe-ai/jev-1.16.0', 'langchain/raven-1'].includes(model.id)));
+}
+{
+  const openRouter = (file, id = 'openrouter') =>
+    JSON.parse(readFileSync(new URL('../shared/' + file + '-provider-presets.json', import.meta.url), 'utf8'))
+      .find(preset => preset.id === id);
+  const stt = openRouter('stt');
+  assert.deepEqual([stt.models.find(m => m.id === 'stepfun/stepaudio-3-asr-max').recommended, stt.transcription.transcriptDelivery,
+    stt.transcription.engineStreamingCapable], [false, 'finalOnly', false]);
+  assert.equal(stt.models.find(m => m.recommended).id, 'openai/whisper-large-v3-turbo');
+  const tts = openRouter('tts');
+  for (const id of ['fish-audio/s3-pro', 'stepfun/stepaudio-3-tts']) {
+    const m = tts.models.find(row => row.id === id);
+    assert.deepEqual([m.outputFormats, m.speedRange, m.recommended], [['mp3'], [0.5, 2], false]);
+  }
+  assert.equal(tts.models.find(m => m.recommended).id, 'hexgrad/kokoro-82m');
+  assert.deepEqual(tts.voiceGroups.find(g => g.modelIds.includes('stepfun/stepaudio-3-tts')).voices, [
+    'lively-girl', 'livelybreezy-female', 'elegantgentle-female', 'magnetic-voiced-male',
+    'vibrant-youth', 'soft-spoken-gentleman', 'zixinnansheng',
+  ]);
+  assert.ok(tts.models.some(m => m.id === 'fish-audio/s3-pro:free'));
+  const img = openRouter('image', 'openrouter-images').models.find(m => m.id === 'meta/muse-image-2');
+  assert.deepEqual([img.inputModalities, img.outputModalities, img.recommended], [['text', 'image'], ['image'], false]);
+  const vid = openRouter('video', 'openrouter-video').models.find(m => m.modelId === 'meta/muse-video-2');
+  assert.deepEqual(vid.operationCapabilities.map(m => [m.operation, m.inputRoles, m.durationOptions[0].resolution, m.supportsAudio, m.supportsSeed]),
+    [['text_to_video', [], '720p', true, false]]);
+  assert.deepEqual(vid.operationCapabilities[0].durationOptions[0].durationsSeconds, Array.from({length:27}, (_, index) => index + 4));
+  for (const id of ['typesafe/jev-1.16', 'langchain/raven-1:free', 'perplexity/guardian-1-decider']) {
+    const row = openRouterDecision.models.find(row => row.id === id);
+    assert.deepEqual([row.recommended, row.outputModalities], [false, ['decisions']]);
+    assert.ok(!orText(id));
+  }
+  assert.equal(openRouterDecision.models.find(row => row.id === 'perplexity/pplx-decider-flash-v1.2').deprecationDate, '2026-12-28');
+  assert.equal(openRouterDecision.models.find(row => row.recommended && row.status === 'active').id, '~perplexity/pplx-decider-flash-latest');
+}
+{
+  const acp = JSON.parse(readFileSync(new URL('../shared/external-agent-presets.json', import.meta.url), 'utf8'));
+  for (const [id, version, command, pack] of [
+    ['cline', '3.0.77', 'npx', 'cline'],
+    ['codebuddy-code', '2.191.3', 'npx', '@tencent-ai/codebuddy-code'],
+    ['codex-acp', '2.16.1', 'codex-acp', '@agentclientprotocol/codex-acp'],
+    ['gemini', '0.74.0', 'gemini', '@google/gemini-cli'],
+    ['qwen-code', '0.30.3', 'qwen', '@qwen-code/qwen-code'],
+  ]) {
+    const row = acp.find(item => item.registryId === id);
+    const pin = pack + '@' + version;
+    assert.deepEqual([row.registryVersion, row.command, row.distribution.npx.package], [version, command, pin]);
+    if (command === 'npx') assert.deepEqual(row.args, ['--yes', pin, '--acp']);
+  }
+  assert.ok(!acp.some(row => ['agoragentic-acp', 'kimi'].includes(row.registryId)));
+}

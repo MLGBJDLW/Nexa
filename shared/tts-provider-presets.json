@@ -90,12 +90,15 @@
       {"id": "qwen/qwen3-tts-1.7b", "name": "Qwen: Qwen3 TTS 1.7B", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.25,4]},
       {"id": "sesame/csm-1b", "name": "Sesame: CSM 1B", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.25,4]},
       {"id": "speechify/simba-3.5", "name": "Speechify: Simba 3.5", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2]},
-      {"id": "x-ai/grok-voice-tts-1.0", "name": "SpaceXSI: Grok Voice TTS 1.0", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.7,1.5]}
+      {"id": "x-ai/grok-voice-tts-1.0", "name": "SpaceXSI: Grok Voice TTS 1.0", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.7,1.5]},
+      {"id":"fish-audio/s3-pro","name":"Fish Audio: S3 Pro (paid)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-17","documentationRef":"https://openrouter.ai/api/v1/audio/speech/models","outputFormats":["mp3"],"speedRange":[0.5,2],"voiceOptional":true},
+      {"id":"stepfun/stepaudio-3-tts","name":"StepFun: StepAudio 3 TTS","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-17","documentationRef":"https://openrouter.ai/api/v1/audio/speech/models","outputFormats":["mp3"],"speedRange":[0.5,2]}
     ],
     "voices": [
       {"id": "af_heart", "name": "af_heart", "recommended": true, "modelIds": ["hexgrad/kokoro-82m"]}
     ],
     "voiceGroups": [
+      {"modelIds":["stepfun/stepaudio-3-tts"],"voices":["lively-girl","livelybreezy-female","elegantgentle-female","magnetic-voiced-male","vibrant-youth","soft-spoken-gentleman","zixinnansheng"]},
       {
         "modelIds": ["assemblyai/assemblyai-tts-1", "assemblyai/assemblyai-tts-1-1"],
         "voices": [

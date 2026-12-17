@@ -360,7 +360,7 @@ pub(crate) fn base_endpoint(config: &SystemOneConfig) -> Result<reqwest::Url, Co
 fn endpoint(config: &SystemOneConfig) -> Result<reqwest::Url, CoreError> {
     let mut url = base_endpoint(config)?;
     let operation = match config.provider.as_str() {
-        "openrouter" => "/api/alpha/decisions".to_owned(),
+        "openrouter" => "/api/v1/decisions".to_owned(),
         "openai" => "/v1/decisions".to_owned(),
         _ => format!("{}/systemone", url.path().trim_end_matches('/')),
     };
@@ -940,7 +940,7 @@ mod tests {
         config.base_url = None;
         assert_eq!(
             endpoint(&config).unwrap().as_str(),
-            "https://openrouter.ai/api/alpha/decisions"
+            "https://openrouter.ai/api/v1/decisions"
         );
         for (id, model) in [
             ("typesafe", "jev-1.13.0"),

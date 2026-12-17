@@ -387,7 +387,9 @@ test('free Decider routes stay unique and opt-in on the Decisions provider', () 
     const matches = router.models.filter(row => row.id === id);
     assert.equal(matches.length, 1, `${id} must remain a unique selectable route`);
     const [item] = matches;
-    assert.equal(item.status, 'active');
+    const announcedRetirement = id === 'perplexity/pplx-decider-flash-v1.2';
+    assert.equal(item.status, announcedRetirement ? 'deprecated' : 'active');
+    assert.equal(item.deprecationDate, announcedRetirement ? '2026-12-28' : undefined);
     assert.equal(item.resolvedModel, undefined);
     assert.equal(item.replacementModelId, undefined);
   }

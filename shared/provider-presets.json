@@ -2390,11 +2390,11 @@
         "id": "meta/muse-ember-1.1:free",
         "name": "Meta: Muse Ember 1.1 (free)",
         "source": "official",
-        "status": "active",
+        "status": "removed",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-09",
+        "lastVerifiedAt": "2026-12-17",
         "documentationRef": "https://openrouter.ai/api/v1/models/meta/muse-ember-1.1:free/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 524288,
@@ -2440,7 +2440,8 @@
               "enabled": false
             }
           }
-        }
+        },
+        "deprecationDate": "2026-12-16"
       },
       {
         "id": "motif-technologies/motif-3",
@@ -26511,7 +26512,8 @@
         }
       },
       {"id":"juice/juice-1","name":"MagicPath: Juice 1","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-16","documentationRef":"https://openrouter.ai/api/v1/models/juice/juice-1/endpoints","contextTokens":32000,"maxOutputTokens":28800,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"supportedParameters":[],"capabilities":{"vision":true}},
-      {"id":"scaledown/toolcall-fast:free","name":"ScaleDown: Toolcall Fast (free)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-16","documentationRef":"https://openrouter.ai/api/v1/models/scaledown/toolcall-fast:free/endpoints","contextTokens":100000,"maxOutputTokens":90000,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["tools","tool_choice"]}
+      {"id":"scaledown/toolcall-fast:free","name":"ScaleDown: Toolcall Fast (free)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-16","documentationRef":"https://openrouter.ai/api/v1/models/scaledown/toolcall-fast:free/endpoints","contextTokens":100000,"maxOutputTokens":90000,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["tools","tool_choice"]},
+      {"id":"meta/muse-ember-1.1","name":"Meta: Muse Ember 1.1 (paid)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-17","documentationRef":"https://openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints","contextTokens":1048576,"maxOutputTokens":524288,"inputModalities":["text","image","video","file","audio"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_p"],"capabilities":{"vision":true}}
     ]
   },
   {
@@ -26623,7 +26625,10 @@
           "structured_outputs"
         ],
         "supportsStructuredOutput": true
-      }
+      },
+      {"id":"deepseek/deepseek-v4.1-flash-1214","name":"DeepSeek V4.1 Flash 1214","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-17","documentationRef":"https://vercel.com/ai-gateway/models/deepseek/deepseek-v4.1-flash-1214","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"regions":["us"],"capabilities":{"vision":true}},
+      {"id":"meta/muse-ember-1.1","name":"Meta Muse Ember 1.1 (paid)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-17","documentationRef":"https://vercel.com/ai-gateway/models/meta/muse-ember-1.1","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true}},
+      {"id":"juice/juice-1","name":"Juice 1","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-17","documentationRef":"https://vercel.com/ai-gateway/models/juice/juice-1","contextTokens":32000,"maxOutputTokens":32000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"supportedParameters":["max_tokens","temperature","stop","reasoning","include_reasoning"],"capabilities":{"vision":true}}
     ]
   },
   {

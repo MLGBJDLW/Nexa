@@ -9,6 +9,7 @@
 | [Agent task evaluation](AGENT_TASK_EVALUATION.md) | Contract, replay, scripted and opt-in live task evidence |
 | [Model catalog audit](MODEL_CATALOG_AUDIT.md) | Provider coverage, verified model metadata and discovery limits |
 | [Model catalog review, December 15](MODEL_CATALOG_EVIDENCE_2026_12_15.md) | OpenRouter lifecycle dates, Decisions choices and ACP registry changes |
+| [Model catalog review, December 17](MODEL_CATALOG_EVIDENCE_2026_12_17.md) | OpenRouter Decisions v1, opt-in media routes, ACP pins and frontend dependency audit |
 | [Model catalog review, December 14](MODEL_CATALOG_EVIDENCE_2026_12_14.md) | DeepSeek Flash 1214, hosted models, regional Decisions, adapter versions and public discovery |
 | [Chat models, December 13](MODEL_CATALOG_EVIDENCE_2026_12_13.md) | OpenAI shutdowns, local tags, gateway availability and discovery limits |
 | [Media and decisions, December 13](MEDIA_CATALOG_EVIDENCE_2026_12_13.md) | Realtime transcription, language options and public media inventories |
