@@ -1572,6 +1572,9 @@
           }
         }
       },
+      {"id":"mistralai/mistral-5-nano","name":"Mistral: Mistral 5 Nano","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://openrouter.ai/api/v1/models/mistralai/mistral-5-nano/endpoints","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","presence_penalty","reasoning","reasoning_effort","response_format","seed","stop","structured_outputs","tool_choice","tools","top_logprobs","top_p"]},
+      {"id":"mistralai/mistral-5-flash","name":"Mistral: Mistral 5 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://openrouter.ai/api/v1/models/mistralai/mistral-5-flash/endpoints","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","presence_penalty","reasoning","reasoning_effort","response_format","seed","stop","structured_outputs","tool_choice","tools","top_logprobs","top_p"]},
+      {"id":"deepseek/deepseek-v4.1-flash-1214:tee","name":"DeepSeek: DeepSeek V4.1 Flash 1214 (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-1214:tee/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"supportedParameters":["include_reasoning","logprobs","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"]},
       {
         "id": "google/gemini-4-neon",
         "name": "Google: Gemini 4 Neon",
@@ -22361,7 +22364,8 @@
       {
         "id": "thinkingmachines/inkling-small",
         "name": "Thinking Machines: Inkling Small",
-        "status": "active",
+        "status": "deprecated",
+        "deprecationDate": "2026-12-24",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
@@ -22395,7 +22399,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-18",
         "documentationRef": "https://openrouter.ai/thinkingmachines/inkling-small",
         "maxOutputTokens": 262144,
         "capabilities": {
@@ -26578,6 +26582,8 @@
           "structured_outputs"
         ]
       },
+      {"id":"mistral/mistral-5-nano","name":"Mistral 5 Nano","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://vercel.com/ai-gateway/models/mistral/mistral-5-nano","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}},"supportedParameters":["include_reasoning","max_tokens","reasoning","response_format","stop","structured_outputs","temperature","tool_choice","tools"]},
+      {"id":"mistral/mistral-5-flash","name":"Mistral 5 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://vercel.com/ai-gateway/models/mistral/mistral-5-flash","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}},"supportedParameters":["include_reasoning","max_tokens","reasoning","response_format","stop","structured_outputs","temperature","tool_choice","tools"]},
       {
         "id": "minimax/minimax-m4",
         "name": "MiniMax M4",
@@ -31787,6 +31793,8 @@
           "mistral-large-latest"
         ]
       },
+      {"id":"mistral-5-nano","name":"Mistral 5 Nano","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://docs.mistral.ai/models/mistral-5-nano","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"aliases":["mistral-5-0-nano"]},
+      {"id":"mistral-5-flash","name":"Mistral 5 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://docs.mistral.ai/models/mistral-5-flash","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"aliases":["mistral-5-0-flash"]},
       {
         "id": "zai-glm-5-3",
         "name": "Z.ai GLM 5.3",

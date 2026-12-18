@@ -604,8 +604,8 @@ assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~pe
     ['cline', '3.0.77', 'npx', 'cline'],
     ['codebuddy-code', '2.191.3', 'npx', '@tencent-ai/codebuddy-code'],
     ['codex-acp', '2.16.1', 'codex-acp', '@agentclientprotocol/codex-acp'],
-    ['gemini', '0.74.0', 'gemini', '@google/gemini-cli'],
-    ['qwen-code', '0.30.3', 'qwen', '@qwen-code/qwen-code'],
+    ['gemini', '0.74.1', 'gemini', '@google/gemini-cli'],
+    ['qwen-code', '0.30.6', 'qwen', '@qwen-code/qwen-code'],
   ]) {
     const row = acp.find(item => item.registryId === id);
     const pin = pack + '@' + version;

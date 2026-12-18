@@ -924,11 +924,11 @@
     "env": {},
     "docsUrl": "https://geminicli.com",
     "registryId": "gemini",
-    "registryVersion": "0.74.0",
+    "registryVersion": "0.74.1",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@google/gemini-cli@0.74.0",
+        "package": "@google/gemini-cli@0.74.1",
         "args": [
           "--acp"
         ]
@@ -2131,11 +2131,11 @@
     "env": {},
     "docsUrl": "https://qwenlm.github.io/qwen-code-docs/en/users/overview",
     "registryId": "qwen-code",
-    "registryVersion": "0.30.3",
+    "registryVersion": "0.30.6",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@qwen-code/qwen-code@0.30.3",
+        "package": "@qwen-code/qwen-code@0.30.6",
         "args": [
           "--acp",
           "--experimental-skills"
