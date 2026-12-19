@@ -696,7 +696,14 @@ test('attachment-only messages share the composer surface and send no placeholde
     return { accepted: event.defaultPrevented };
   }, data);
   expect(await paste.jsonValue()).toEqual({ accepted: true });
-  await expect(page.getByTestId('chat-attachment-thumbnail')).toBeVisible();
+  const thumbnail = page.getByTestId('chat-attachment-thumbnail');
+  await expect(thumbnail).toHaveCount(1);
+  await expect(thumbnail).toHaveCSS('width', '40px');
+  await expect(thumbnail).toHaveCSS('height', '40px');
+  await thumbnail.click();
+  await expect(page.getByRole('dialog').getByTestId('chat-attachment-preview')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('chat-attachment-preview')).toHaveCount(0);
   await expect(page.getByTestId('chat-attachments')).toHaveCSS('border-bottom-width', '0px');
   await expect(page.getByTestId('vision-turn-selector')).toHaveCSS('border-bottom-width', '0px');
   await page.getByTestId('chat-input').screenshot({ path: testInfo.outputPath('integrated-attachment.png') });
