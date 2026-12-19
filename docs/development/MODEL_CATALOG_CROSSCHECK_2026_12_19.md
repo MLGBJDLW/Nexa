@@ -1,27 +1,28 @@
 # Provider and model cross-check, December 19, 2026
 
 This follow-up to [the December 18 review](MODEL_CATALOG_EVIDENCE_2026_12_18.md)
-uses the reviewed #683 catalog as its baseline. It adds 46 operation and region
+uses the reviewed #683 catalog as its baseline. It adds 61 operation and region
 records, including one disabled direct-provider watchlist entry. Seven exact
 chat IDs now have removal markers for old configurations. Defaults, credentials,
 installed agents and embedding dimensions remain unchanged.
 
 ## Coverage
 
-At 02:39 UTC, `node scripts/model-catalog-audit.mjs --live-public` validated
-2,050 records across 118 endpoint projections. All 12 anonymous probes succeeded.
+The final static audit validated 2,065 records across 119 endpoint projections.
+The 02:39 UTC public audit reached all 12 anonymous inventories. The additional
+Flux endpoint publishes a separate WebSocket contract.
 
 | Operation | Presets | Records | Public inventory counts |
 | --- | ---: | ---: | --- |
-| Chat | 41 | 1,398 | [OpenRouter](https://openrouter.ai/api/v1/models) 475, [Vercel](https://ai-gateway.vercel.sh/v1/models) 328, [Qiniu](https://api.qnaigc.com/v1/models) 93, [Friendli](https://api.friendli.ai/serverless/v1/models) 5, [ZenMux](https://zenmux.ai/api/v1/models) 181 |
+| Chat | 41 | 1,407 | [OpenRouter](https://openrouter.ai/api/v1/models) 475, [Vercel](https://ai-gateway.vercel.sh/v1/models) 328, [Qiniu](https://api.qnaigc.com/v1/models) 93, [Friendli](https://api.friendli.ai/serverless/v1/models) 5, [ZenMux](https://zenmux.ai/api/v1/models) 181 |
 | Image | 9 | 135 | [OpenRouter](https://openrouter.ai/api/v1/images/models) 69 |
 | Embedding | 17 | 131 | [OpenRouter](https://openrouter.ai/api/v1/embeddings/models) 43, [Jina](https://api.jina.ai/v1/models) 30 across operations |
-| Transcription | 21 | 102 | [OpenRouter](https://openrouter.ai/api/v1/models?output_modalities=transcription) 38 |
+| Transcription | 22 | 108 | [OpenRouter](https://openrouter.ai/api/v1/models?output_modalities=transcription) 38 |
 | Speech synthesis | 14 | 98 | [OpenRouter](https://openrouter.ai/api/v1/audio/speech/models) 51 |
 | Decisions | 11 | 87 | [OpenRouter](https://openrouter.ai/api/v1/models?output_modalities=decisions&endpoints=/api/v1/decisions) 58 |
 | Video | 5 | 99 | [OpenRouter](https://openrouter.ai/api/v1/videos/models) 35 |
 
-Of the other 106 projections, 38 require credentials, 61 have no supported
+Of the other 107 projections, 38 require credentials, 62 have no supported
 operation inventory, six need another discovery method and one needs a local
 runtime. A separate HTTP pass reached all 288 distinct non-OpenRouter documentation
 links in the starting model and provider rows. Read-only discovery returned
@@ -84,6 +85,42 @@ No inference, installation, paid generation or account-wide entitlement check ra
   for nine of those pairs. The existing adapter applies the [published
   billing rules](https://docs.dev.runwayml.com/guides/pricing/) and leaves
   the Muse price unavailable. OpenRouter uses its own Seedance 2.6 sizes.
+
+## Follow-up on live and gateway requests
+
+- The [OpenAI WebSocket example](https://developers.openai.com/api/docs/guides/voice-websockets?api=live)
+  explicitly uses `gpt-live-1.2` with 24 kHz PCM. Nexa now offers it for
+  audio over the primary socket, with [client delegation](https://developers.openai.com/api/docs/guides/live-delegation?delegation-mode=client).
+  The [December 18 update](https://developers.openai.com/api/docs/changelog)
+  includes ten new voice IDs, including Mandarin voices Tanyang and Bailin.
+  Video input requires WebRTC and stays outside this adapter.
+- [Deepgram Flux](https://developers.deepgram.com/changelog/2026/12/17)
+  has two versioned English models, two multilingual models and two rolling
+  aliases. The global [v2 socket](https://developers.deepgram.com/reference/speech-to-text/listen-flux)
+  uses 80 ms mono PCM packets. The 1.5 multilingual ID supports
+  [55 language hints](https://developers.deepgram.com/docs/flux/language-prompting).
+  Explicit close [ends on the latest partial](https://developers.deepgram.com/docs/flux/close-stream).
+  Disconnects before that boundary replay unconfirmed audio. Flux uses local
+  speaker estimates. Nova keeps its v1 regional sockets and native labels.
+- Vercel lists [Flash 1214 Fast](https://ai-gateway.vercel.sh/v1/models/deepseek/deepseek-v4.1-flash-1214-fast),
+  [Arrow 2.5](https://ai-gateway.vercel.sh/v1/models/quiverai/arrow-2.5)
+  and [Arrow 2.5 Telos](https://ai-gateway.vercel.sh/v1/models/quiverai/arrow-2.5-telos)
+  as language models with tools. Both SVG models return text. Exact presets
+  enable tool continuations and retain the published effort choices.
+- ZenMux's [Mistral Flash](https://zenmux.ai/mistralai/mistral-5-flash),
+  [Nano](https://zenmux.ai/mistralai/mistral-5-nano),
+  [Seed Turbo](https://zenmux.ai/bytedance/doubao-seed-2.2-turbo),
+  [Coze Turbo](https://zenmux.ai/bytedance/coze-2.2-turbo),
+  [Fugu Max](https://zenmux.ai/sakana/fugu-max-v2) and
+  [Muse Ember](https://zenmux.ai/meta/muse-ember-1.1) each list a Chat
+  Completions tool contract. Mistral uses `max_tokens`. The other four
+  use `max_completion_tokens`. The two ByteDance routes use
+  [nested reasoning](https://zenmux.ai/docs/guide/advanced/reasoning.html).
+- Six [direct ByteDance video IDs](https://console.volcengine.com/ark/region:cn-beijing/docs/seedance-2-5)
+  remain on the disabled watchlist. Direct job creation, account-specific
+  storage and polling require a separate adapter. Seedance 2.6 is selectable
+  through Runway and OpenRouter. [Muse Realtime Voice](https://dev.meta.ai/docs/muse-realtime-voice)
+  also needs its own authenticated session protocol.
 
 ## Remaining inventory differences
 
