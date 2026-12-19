@@ -20,7 +20,7 @@ pub struct NativeLiveConfig {
     pub base_url: Option<String>,
 }
 
-const OPENAI_LIVE_MODELS: &[&str] = &["gpt-live-1.1", "gpt-live-1"];
+const OPENAI_LIVE_MODELS: &[&str] = &["gpt-live-1.1", "gpt-live-1", "gpt-live-1.2"];
 const QWEN_AUDIO_LIVE_MODELS: &[&str] = &[
     "qwen-audio-4.0-realtime-preview",
     "qwen-audio-3.1-realtime-flash",

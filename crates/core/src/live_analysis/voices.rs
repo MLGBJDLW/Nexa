@@ -7,8 +7,10 @@ use std::collections::BTreeMap;
 
 // https://developers.openai.com/api/reference/resources/live/methods/create/
 const GPT_LIVE: &[&str] = &[
+    "aabha",
     "alloy",
     "ash",
+    "bailin",
     "ballad",
     "beacon",
     "bossa",
@@ -27,24 +29,32 @@ const GPT_LIVE: &[&str] = &[
     "harema",
     "hornero",
     "juni",
+    "lino",
     "luciernaga",
     "marin",
     "meridian",
+    "nader",
     "nira",
     "noeul",
     "nuri",
+    "orkun",
     "pearl",
     "quartz",
     "ripple",
     "sage",
+    "sandeul",
+    "senda",
     "shida",
     "shimmer",
     "sillage",
     "stone",
+    "tanyang",
     "tempo",
     "verse",
     "vesper",
     "willow",
+    "yaz",
+    "yomna",
 ];
 // https://developers.openai.com/api/docs/guides/realtime-conversations
 const OPENAI_REALTIME: &[&str] = &[

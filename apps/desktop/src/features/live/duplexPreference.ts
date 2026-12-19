@@ -26,7 +26,7 @@ export function sessionDelegationHandler(connection: LiveConnection, protocol: L
   if (protocol !== 'openAiRealtime' && protocol !== 'qwenAudioLive') return undefined;
   // Older desktops expose the GPT-Live models without the separate capability list.
   const supported = connection.sessionDelegationModels?.includes(model)
-    ?? (protocol === 'openAiRealtime' && (model === 'gpt-live-1' || model === 'gpt-live-1.1'));
+    ?? (protocol === 'openAiRealtime' && ['gpt-live-1', 'gpt-live-1.1', 'gpt-live-1.2'].includes(model));
   return supported ? connection.sessionDelegationHandler ?? 'client' : undefined;
 }
 
