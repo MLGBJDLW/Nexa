@@ -339,10 +339,21 @@ impl AgentExecutor {
         // aggressive reduction must still target the current input; otherwise
         // a large configured target can select only an existing checkpoint and
         // miss later old exchanges that could actually reduce the request.
-        let current_target = self
-            .context_usage_breakdown(model, messages, &[], None)
-            .total_tokens
-            / 2;
+        // Preserve the fixed system prefix when computing the reduction.
+        // Otherwise a large prefix can consume every eligible exchange on
+        // the first overflow, leaving the next retry only its own summary.
+        let metrics = self.context_metrics_snapshot(model, messages, &[]);
+        let current_target =
+            messages
+                .iter()
+                .zip(&metrics.messages)
+                .fold(0u32, |total, (message, cost)| {
+                    total.saturating_add(if message.role == Role::System {
+                        cost.cache_tokens
+                    } else {
+                        cost.cache_tokens / 2
+                    })
+                });
         let target = window
             .context_budget()
             .map(|budget| (budget as f32 * COMPACTION_TARGET_USAGE) as u32)
