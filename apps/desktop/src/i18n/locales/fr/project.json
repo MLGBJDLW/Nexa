@@ -1,4 +1,5 @@
 {
+  "memoryImpact": "Déplacer ou supprimer la discussion efface {derived} entrées liées et conserve {retained} éléments de projet confirmés.",
   "memoryExpiry": "Expiration",
   "memoryNoExpiry": "Retirer la date",
   "allConversations": "Toutes les conversations",

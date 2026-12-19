@@ -1060,6 +1060,7 @@ fn main() {
             async commands::create_project_memory_cmd(state, project_id, input),
             async commands::update_project_memory_cmd(state, id, input),
             async commands::delete_project_memory_cmd(state, id),
+            async commands::conversation_memory_impact_cmd(state, conversation_id),
             commands::move_conversation_to_project_cmd,
             async commands::remove_conversation_from_project_cmd(state, conversation_id),
             // Conversations

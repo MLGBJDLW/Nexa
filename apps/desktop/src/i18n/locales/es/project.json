@@ -1,4 +1,5 @@
 {
+  "memoryImpact": "Al mover o eliminar este chat se quitan {derived} registros y se conservan {retained} elementos confirmados del proyecto.",
   "memoryExpiry": "Caduca",
   "memoryNoExpiry": "Quitar caducidad",
   "allConversations": "Todas las conversaciones",

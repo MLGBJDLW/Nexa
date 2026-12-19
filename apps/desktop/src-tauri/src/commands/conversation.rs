@@ -302,6 +302,19 @@ pub async fn delete_project_memory_cmd(
 }
 
 #[tauri::command]
+pub async fn conversation_memory_impact_cmd(
+    state: tauri::State<'_, AppState>,
+    conversation_id: String,
+) -> Result<(u64, u64), String> {
+    state
+        .db_executor
+        .read(move |db| db.conversation_memory_impact(&conversation_id))
+        .await
+        .map(|result| result.value)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn move_conversation_to_project_cmd(
     state: tauri::State<'_, AppState>,
     conversation_id: String,

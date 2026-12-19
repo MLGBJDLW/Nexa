@@ -1047,6 +1047,24 @@ impl Database {
         Ok(rows)
     }
 
+    /// Count source-bound records without loading the user's messages or notes.
+    /// The same desktop menu is used for movement and permanent deletion.
+    pub fn conversation_memory_impact(&self, id: &str) -> Result<(u64, u64), CoreError> {
+        Ok(self.conn().query_row(
+            "WITH roots AS (SELECT id FROM messages WHERE conversation_id=?1),
+              items AS (SELECT review_state FROM project_workspace_items WHERE conversation_id=?1
+                        UNION ALL SELECT review_state FROM project_events WHERE conversation_id=?1)
+             SELECT (SELECT COUNT(*) FROM conversation_episodes WHERE conversation_id=?1)
+                  + (SELECT COUNT(*) FROM items WHERE review_state<>'accepted')
+                  + (SELECT COUNT(*) FROM user_memories WHERE origin_message_id IN roots)
+                  + (SELECT COUNT(*) FROM project_memories WHERE origin_message_id IN roots)
+                  + (SELECT COUNT(*) FROM agent_procedural_memories WHERE origin_message_id IN roots)
+                  + (SELECT COUNT(*) FROM learned_successes WHERE source_message_id IN roots),
+                    (SELECT COUNT(*) FROM items WHERE review_state='accepted')",
+            [id], |row| Ok((row.get(0)?,row.get(1)?)),
+        )?)
+    }
+
     pub fn get_project_workspace_snapshot(
         &self,
         project_id: &str,
@@ -1571,6 +1589,10 @@ mod tests {
             .unwrap();
         let turn_id = successful_turn(&db, &conversation_id);
 
+        assert_eq!(
+            db.conversation_memory_impact(&conversation_id).unwrap(),
+            (0, 0)
+        );
         db.move_conversation_to_project(&conversation_id, &destination.id)
             .unwrap();
         db.record_project_turn_completion(

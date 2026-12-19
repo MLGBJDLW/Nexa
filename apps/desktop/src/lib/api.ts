@@ -2033,6 +2033,9 @@ export const updateProjectMemory = (id: string, input: UpdateProjectMemoryInput)
 export const deleteProjectMemory = (id: string) =>
   invoke<void>('delete_project_memory_cmd', { id });
 
+export const conversationMemoryImpact = (conversationId: string) =>
+  invoke<[number, number]>('conversation_memory_impact_cmd', { conversationId });
+
 export const moveConversationToProject = (conversationId: string, projectId: string) =>
   invoke<void>('move_conversation_to_project_cmd', { conversationId, projectId });
 

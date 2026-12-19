@@ -1103,7 +1103,7 @@ fn existing_conversation_id(
 ) -> Result<Option<String>, CoreError> {
     let conn = db.conn();
     let exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1 AND archived_at IS NULL AND parent_conversation_id IS NULL)",
         rusqlite::params![conversation_id],
         |row| row.get(0),
     )?;
@@ -1335,6 +1335,9 @@ pub fn review_recent_traces_for_evolution(
 
     for trace in traces {
         let conversation_id = existing_conversation_id(db, &trace.conversation_id)?;
+        if conversation_id.is_none() {
+            continue;
+        }
         let mut findings: Vec<(&str, &str, String, serde_json::Value)> = Vec::new();
 
         match trace.outcome {
@@ -1819,6 +1822,7 @@ mod tests {
     #[test]
     fn trace_review_creates_pending_skill_proposal_for_complex_success() {
         let db = Database::open_memory().unwrap();
+        db.conn().execute("INSERT INTO conversations(id,provider,model) VALUES ('conv-2','test','test-model')",[]).unwrap();
         let mut trace = AgentTrace::begin(
             "conv-2",
             "fix the code and verify it",

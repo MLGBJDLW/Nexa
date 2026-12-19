@@ -1,4 +1,5 @@
 {
+  "memoryImpact": "이 대화를 이동하거나 삭제하면 연결된 기록 {derived}개가 지워지고 확인된 프로젝트 항목 {retained}개는 유지됩니다.",
   "memoryExpiry": "만료일",
   "memoryNoExpiry": "만료일 삭제",
   "allConversations": "모든 대화",

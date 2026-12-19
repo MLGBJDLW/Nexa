@@ -1,4 +1,5 @@
 {
+  "memoryImpact": "移動や削除で関連記録 {derived} 件を削除し、確認済みのプロジェクト項目 {retained} 件を保持します。",
   "memoryExpiry": "有効期限",
   "memoryNoExpiry": "有効期限を解除",
   "allConversations": "すべての会話",
