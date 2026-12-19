@@ -39,7 +39,6 @@ pub enum SubagentLifecycleEventKind {
     Spawned,
     Queued,
     Connected,
-    ThinkingDelta,
     Stream,
     ToolStarted,
     Progress,
@@ -57,9 +56,7 @@ impl SubagentLifecycleEventKind {
             Self::Spawned | Self::Connected | Self::InputQueued | Self::InputApplied => {
                 ActivityEventKind::StateChanged
             }
-            Self::Queued | Self::ThinkingDelta | Self::Stream | Self::Progress => {
-                ActivityEventKind::Progress
-            }
+            Self::Queued | Self::Stream | Self::Progress => ActivityEventKind::Progress,
             Self::ToolStarted => ActivityEventKind::CommandStarted,
             Self::OutputDelta => ActivityEventKind::StdoutChunk,
             Self::Completed => ActivityEventKind::Completed,
