@@ -70,6 +70,10 @@ async fn workers_preserve_parent_policy_and_keep_roles_in_the_runtime_tail() {
     let mut runtime = test_runtime();
     runtime.base_config.model = Some("test-model".into());
     runtime.base_config.system_prompt = "Parent policy including exact whitespace.\n".into();
+    runtime
+        .base_config
+        .volatile_system_sections
+        .push("private-preference-marker".into());
     runtime.set_tool_registry(ToolRegistry::new());
     for role in ["researcher", "verifier"] {
         let args: SpawnSubagentArgs = serde_json::from_value(serde_json::json!({
@@ -84,6 +88,7 @@ async fn workers_preserve_parent_policy_and_keep_roles_in_the_runtime_tail() {
             runtime.base_config.system_prompt
         );
         let tail = worker.config.volatile_system_sections.join("\n");
+        assert!(!tail.contains("private-preference-marker"));
         assert!(tail.contains("Subagent Instructions"));
         assert!(tail.contains(&format!("- id: {role}")));
         assert!(worker.request_text.contains("Inspect supplied evidence"));
@@ -630,6 +635,36 @@ async fn delegated_provider_route_keeps_credentials_model_limits_and_reasoning_t
     let mut runtime = test_runtime();
     runtime.provider_config.api_key = Some("test-parent-key".into());
     runtime.base_config.model = Some("gpt-parent".into());
+    runtime
+        .base_config
+        .volatile_system_sections
+        .push("private-preference-marker".into());
+    let chat = db
+        .create_conversation(&CreateConversationInput {
+            provider: "open_ai".into(),
+            model: "gpt-parent".into(),
+            system_prompt: None,
+            collection_context: None,
+            project_id: None,
+            persona_id: None,
+        })
+        .unwrap();
+    db.add_message(&ConversationMessage {
+        id: "sensitive".into(),
+        conversation_id: chat.id.clone(),
+        role: Role::User,
+        content: "private-history-marker".into(),
+        tool_call_id: None,
+        tool_calls: vec![],
+        artifacts: None,
+        token_count: 4,
+        created_at: String::new(),
+        sort_order: 0,
+        thinking: None,
+        image_attachments: None,
+    })
+    .unwrap();
+    runtime.parent_conversation_id = Some(chat.id);
     runtime.base_config.native_vision = Some(true);
     runtime.base_config.context_window = Some(1234);
     runtime.base_config.max_iterations = 32;
@@ -656,6 +691,13 @@ async fn delegated_provider_route_keeps_credentials_model_limits_and_reasoning_t
         .await
         .unwrap();
     assert_eq!(worker.effective_provider_type, ProviderType::Anthropic);
+    assert!(worker.context_snapshot.messages.is_empty());
+    assert!(!worker.request_text.contains("private-"));
+    assert!(!worker
+        .config
+        .volatile_system_sections
+        .join("\n")
+        .contains("private-"));
     assert_eq!(worker.config.native_vision, Some(false));
     assert_eq!(worker.config.max_iterations, 24);
     assert_ne!(worker.config.context_window, Some(1234));
@@ -2468,6 +2510,7 @@ fn test_preflight_classifies_invalid_inherited_history() {
 fn test_runtime_saves_subagent_session_snapshot() {
     let runtime = test_runtime();
     runtime.save_session_snapshot(SubagentSessionSnapshot {
+        route_fingerprint: None,
         name: None,
         task_id: "worker-1".to_string(),
         last_run_id: "run-1".to_string(),
@@ -3710,6 +3753,7 @@ fn resuming_a_worker_inherits_its_name_unless_explicitly_renamed() {
     let runtime = test_runtime();
     let db = Database::open_memory().unwrap();
     runtime.save_session_snapshot(SubagentSessionSnapshot {
+        route_fingerprint: None,
         name: Some("Atlas".into()),
         task_id: "session".into(),
         last_run_id: "one".into(),

@@ -62,6 +62,10 @@ pub(super) fn resolve_subagent_route(
     };
     let mut native = runtime.parent_runtime.clone();
     let mut config = runtime.base_config.clone();
+    // The parent assembled these sections for its own query. They include
+    // private preferences, examples and a scratchpad. Retain stable policy
+    // and rebuild the worker tail from the explicit handoff.
+    config.volatile_system_sections.clear();
     let mut provider_config = runtime.provider_config.clone();
     config.provider_type = Some(provider_config.provider_type);
     if let Some(selected) = selected {

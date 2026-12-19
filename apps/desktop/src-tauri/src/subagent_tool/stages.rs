@@ -121,12 +121,12 @@ pub(super) async fn prepare_subagent_worker(
     config.catalog_limits_authoritative = Some(catalog_authoritative);
     // A worker may select a different model from the parent's image-capable
     // route. Keep exact inherited eligibility only while its identity matches.
-    if args.route.agent_config_id.is_some()
-        || catalog_authoritative
+    let changed_route = args.route.agent_config_id.is_some()
+        || native_runtime != runtime.parent_runtime
         || config.model != runtime.base_config.model
         || provider_config.provider_type != runtime.provider_config.provider_type
-        || provider_config.base_url != runtime.provider_config.base_url
-    {
+        || provider_config.base_url != runtime.provider_config.base_url;
+    if changed_route || catalog_authoritative {
         let selected_image_support = args
             .route
             .agent_config_id
@@ -184,15 +184,6 @@ pub(super) async fn prepare_subagent_worker(
     config.collaboration_mode = Default::default();
     config.orchestration_profile = Default::default();
     config.custom_orchestration = None;
-    config.volatile_system_sections.retain(|section| {
-        ![
-            "## Nexus Execution Policy",
-            "## Orchestration Quality Profile",
-            "## Mixture-of-Agents Collaboration",
-        ]
-        .iter()
-        .any(|header| section.starts_with(header))
-    });
     let effective_model = config.model.clone();
     let effective_model_id = effective_model
         .as_deref()
@@ -217,6 +208,18 @@ pub(super) async fn prepare_subagent_worker(
         .map(|kind| kind.provider())
         .unwrap_or_else(|| provider_catalog_key(effective_provider_type))
         .to_string();
+    // A worker ID alone cannot authorize replay to a different connection.
+    // Persist only the fingerprint; do not log credentials or endpoint URLs.
+    let route_fingerprint = blake3::hash(&serde_json::to_vec(&(
+        &provider_id,
+        &effective_model_id,
+        &provider_config.base_url,
+        &args.route.agent_config_id,
+    ))?)
+    .to_hex()
+    .to_string();
+    let previous_session = previous_session
+        .filter(|session| session.route_fingerprint.as_deref() == Some(route_fingerprint.as_str()));
     let catalog_limits = live_model.map(|model| model.limits.clone()).or_else(|| {
         effective_model
             .as_deref()
@@ -355,12 +358,24 @@ pub(super) async fn prepare_subagent_worker(
             .min((crate::agent_runtime::EXTERNAL_HISTORY_MAX_BYTES / 4) as u32)
             .max(1);
     }
-    let context_snapshot = runtime.context_snapshot(
-        db,
-        effective_model.as_deref().unwrap_or("default"),
-        model_context_limit,
-        handoff_token_budget,
-    );
+    let context_snapshot = if changed_route || is_judge {
+        // Do not load the parent transcript, including compacted private
+        // context, just to discard it before dispatch.
+        Arc::new(load_delegation_context_snapshot(
+            db,
+            None,
+            &effective_model_id,
+            model_context_limit,
+            0,
+        ))
+    } else {
+        runtime.context_snapshot(
+            db,
+            &effective_model_id,
+            model_context_limit,
+            handoff_token_budget,
+        )
+    };
     let context_build_ms = instant_elapsed_ms(context_build_started);
     let run_deadline_ms = resolve_delegation_run_deadline_ms(
         &runtime.base_config,
@@ -403,6 +418,19 @@ pub(super) async fn prepare_subagent_worker(
     // workers have a parent approval proxy and a surface capability lease.
     // `conversation_id=None` must never become a shared tenant key.
     effective_allowed_tools.retain(|name| !is_interactive_surface_tool(name));
+    if changed_route {
+        effective_allowed_tools.retain(|name| {
+            !matches!(
+                name.as_str(),
+                "manage_user_memory"
+                    | "manage_project_memory"
+                    | "manage_agent_memory"
+                    | "update_scratchpad"
+                    | "search_sessions"
+                    | "context_history"
+            )
+        });
+    }
     let mut effective_source_scope =
         resolve_source_scope(&inherited_source_scope, args.source_ids.as_deref());
     let inherit =
@@ -578,6 +606,7 @@ pub(super) async fn prepare_subagent_worker(
         serde_json::to_value(&preflight).unwrap_or_else(|_| serde_json::json!({}));
     let context_snapshot_artifact = serde_json::json!({
         "id": &context_snapshot.id,
+        "routeFingerprint": route_fingerprint,
         "selectedMessageIds": &context_snapshot.selected_message_ids,
         "tokenEstimate": context_snapshot.token_estimate,
         "contextCapacity": context_snapshot.context_limit,
@@ -1198,6 +1227,12 @@ pub(super) fn settle_subagent_artifact(
         effective_model_budgets: Some(input.effective_model_budgets),
     };
     runtime.save_session_snapshot(SubagentSessionSnapshot {
+        route_fingerprint: run
+            .context_snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.get("routeFingerprint"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
         name: run.name.clone(),
         task_id: input.session_id,
         last_run_id: run.id.clone(),
