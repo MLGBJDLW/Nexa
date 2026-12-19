@@ -39,6 +39,14 @@ pub(crate) fn write_embedder_config(
     conn: &rusqlite::Connection,
     config: &EmbedderConfig,
 ) -> Result<(), CoreError> {
+    if config.provider == "api" {
+        if let Some(model) = crate::embedding_provider_catalog::find_embedding_model(
+            &config.api_base_url,
+            &config.api_model,
+        ) {
+            model.ensure_available()?;
+        }
+    }
     let pairs: &[(&str, String)] = &[
         ("provider", config.provider.clone()),
         (

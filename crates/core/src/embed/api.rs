@@ -1,7 +1,7 @@
 //! Provider-specific request adapters behind one validated embedding boundary.
 use super::Embedder;
 use crate::embedding_provider_catalog::{
-    find_embedding_model, find_embedding_provider, normalize_base_url, EmbeddingApiStyle,
+    find_embedding_provider, normalize_base_url, EmbeddingApiStyle,
 };
 use crate::error::CoreError;
 use serde::Deserialize;
@@ -72,6 +72,7 @@ fn retrieval_task_profile(base_url: &str, model: &str) -> &'static str {
         "google/gemini-embedding-2" | "google/gemini-embedding-2-preview" => {
             "gemini-2-retrieval-v1"
         }
+        // Preserve the identity of previously indexed vectors after retirement.
         "nvidia/llama-nemotron-embed-vl-1b-v2:free" => "nvidia-query-passage-v1",
         "cohere/embed-5-fast"
         | "cohere/embed-5-pro"
@@ -146,10 +147,12 @@ impl ApiEmbedder {
         } else {
             config.api_model.trim()
         };
+        let preset = find_embedding_provider(&base);
         let dimensions = if config.vector_dimensions > 0 {
             config.vector_dimensions as usize
         } else {
-            find_embedding_model(&base, model)
+            preset
+                .and_then(|provider| provider.find_model(model))
                 .map(|model| model.dimensions)
                 .unwrap_or(1536)
         };
@@ -157,9 +160,7 @@ impl ApiEmbedder {
             &base,
             model,
             dimensions,
-            find_embedding_provider(&base)
-                .map(|preset| preset.api_style)
-                .unwrap_or_default(),
+            preset.map(|preset| preset.api_style).unwrap_or_default(),
         )
     }
 
@@ -201,16 +202,19 @@ impl ApiEmbedder {
             return Err(CoreError::Embedding("Embedding model is required".into()));
         }
         let preset = find_embedding_provider(&base_url);
-        let catalog_model = find_embedding_model(&base_url, &model);
+        let catalog_model = preset.and_then(|provider| provider.find_model(&model));
+        if let Some(model) = catalog_model {
+            model.ensure_available()?;
+        }
         let dimensions = dimensions
-            .or_else(|| catalog_model.as_ref().map(|model| model.dimensions))
+            .or_else(|| catalog_model.map(|model| model.dimensions))
             .unwrap_or(1536);
         if dimensions == 0 || dimensions > 65536 {
             return Err(CoreError::Embedding(
                 "Embedding dimensions must be between 1 and 65536".into(),
             ));
         }
-        if let Some(model) = &catalog_model {
+        if let Some(model) = catalog_model {
             let valid = if !model.supports_dimension_override {
                 dimensions == model.dimensions
             } else if !model.allowed_dimensions.is_empty() {
@@ -226,16 +230,11 @@ impl ApiEmbedder {
                 )));
             }
         }
-        let request_dimensions = catalog_model
-            .as_ref()
-            .map(|model| model.supports_dimension_override)
-            .unwrap_or(true);
-        let dimension_parameter = catalog_model
-            .as_ref()
-            .and_then(|model| model.dimension_parameter.clone());
+        let request_dimensions =
+            catalog_model.is_none_or(|model| model.supports_dimension_override);
+        let dimension_parameter = catalog_model.and_then(|model| model.dimension_parameter.clone());
         let style = preset.map(|preset| preset.api_style).unwrap_or_default();
         let batch_size = catalog_model
-            .as_ref()
             .and_then(|model| model.max_batch_size)
             .or_else(|| preset.map(|preset| preset.max_batch_size))
             .unwrap_or(100)
@@ -332,9 +331,6 @@ impl ApiEmbedder {
                         format!("title: none | text: {text}")
                     })
                     .collect::<Vec<_>>());
-            }
-            "nvidia-query-passage-v1" => {
-                body["input_type"] = json!(if query { "query" } else { "passage" });
             }
             "perplexity-dense-retrieval-v2" => {
                 // A flat batch keeps each indexed passage independent. Nested
@@ -548,6 +544,7 @@ pub fn test_api_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::embedding_provider_catalog::find_embedding_model;
     use std::io::Write;
     use std::net::TcpListener;
 
@@ -631,12 +628,13 @@ mod tests {
                 .to_hex()
                 .to_string()
         ));
-        let nvidia = client(router, "nvidia/llama-nemotron-embed-vl-1b-v2:free", 2048);
-        assert_eq!(nvidia.request(&["question"], true).1["input_type"], "query");
-        assert_eq!(
-            nvidia.request(&["document"], false).1["input_type"],
-            "passage"
-        );
+        let retired = "nvidia/llama-nemotron-embed-vl-1b-v2:free";
+        assert!(matches!(
+            ApiEmbedder::new("key".into(), Some(router.into()), Some(retired.into()), None),
+            Err(CoreError::InvalidInput(message)) if message.contains("retired")
+        ));
+        let private = client("https://private.example/v1", retired, 2048);
+        assert_eq!(private.model_name(), retired);
         for (model, dimensions, expected_override) in [
             ("cohere/embed-5-fast", 2048, Some(2048)),
             ("cohere/embed-5-pro", 2048, Some(2048)),
@@ -688,7 +686,7 @@ mod tests {
         let config = super::super::EmbedderConfig {
             provider: "api".into(),
             api_base_url: router.into(),
-            api_model: "nvidia/llama-nemotron-embed-vl-1b-v2:free".into(),
+            api_model: retired.into(),
             ..Default::default()
         };
         assert_eq!(config.max_chunk_chars(), Some(1008));
