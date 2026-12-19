@@ -26,9 +26,15 @@ test('native models project current limits and preserve gated preview identity i
   assert.equal(stable.descriptor.access, 'public');
   assert.equal(stable.capabilities.reasoning.mode, 'always');
   assert.deepEqual(stable.capabilities.reasoning.effortLevels, ['low', 'medium', 'high', 'xhigh', 'max']);
+  const us = findProviderPreset({ provider: 'open_ai', baseUrl: 'https://api-us.minimax.io/v1' });
+  assert.equal(us.id, 'minimax-us');
+  assert.deepEqual(us.models.map(m => m.id), ['MiniMax-M4', 'MiniMax-M4-Highspeed']);
+  assert.ok(us.models.every(m => m.descriptor.regions.includes('us') && !m.recommended));
   for (const [provider, baseUrl, model, output, structured] of [
     ['open_ai', 'https://api.minimax.io/v1', 'MiniMax-M4', 262_144, undefined],
     ['open_ai', 'https://api.minimax.io/v1', 'MiniMax-M4-Highspeed', 262_144, undefined],
+    ['open_ai', 'https://api-us.minimax.io/v1', 'MiniMax-M4', 262_144, undefined],
+    ['open_ai', 'https://api-us.minimax.io/v1', 'MiniMax-M4-Highspeed', 262_144, undefined],
     ['openrouter', 'https://openrouter.ai/api/v1', 'minimax/minimax-m4', 524_288, true],
     ['open_ai', 'https://ai-gateway.vercel.sh/v1', 'minimax/minimax-m4', 262_144, true],
     ['open_ai', 'https://tokenhub.tencentmaas.com/v1', 'minimax-m4', 262_144, false],

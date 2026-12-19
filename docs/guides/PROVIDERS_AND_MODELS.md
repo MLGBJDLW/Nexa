@@ -209,6 +209,11 @@ connection.
   list. When several instances serve one model key, Nexa uses the smallest
   reported allocation for requests addressed to the shared key.
   [LM Studio model list](https://lmstudio.ai/docs/developer/rest/list)
+- **MiniMax US** is an optional pay-as-you-go connection for `MiniMax-M4` and
+  `MiniMax-M4-Highspeed`. It sends Chat Completions to
+  `https://api-us.minimax.io/v1` using a separately configured key. Existing
+  global connections and their media credentials stay on the original host.
+  [MiniMax US hosting](https://platform.minimax.io/docs/guides/text-models-matrix)
 - **Custom OpenAI-compatible servers** can publish limits such as
   `context_length` or `max_model_len` on the selected `/v1/models` entry.
   These checks also work with private model names such as `team/assistant`.

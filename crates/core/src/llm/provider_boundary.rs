@@ -105,7 +105,16 @@ pub(super) fn is_xai_public_endpoint(provider: ProviderType, base_url: Option<&s
 
 pub(super) fn is_minimax_public_endpoint(provider: ProviderType, base_url: Option<&str>) -> bool {
     provider == ProviderType::OpenAi
-        && endpoint_matches(provider, base_url, &["api.minimax.io"], &["/v1"])
+        && endpoint_matches(
+            provider,
+            base_url,
+            &["api.minimax.io", "api-us.minimax.io"],
+            &["/v1"],
+        )
+}
+
+pub(super) fn is_minimax_m4_model(model: &str) -> bool {
+    model.eq_ignore_ascii_case("MiniMax-M4") || model.eq_ignore_ascii_case("MiniMax-M4-Highspeed")
 }
 
 pub(super) fn is_doubao_public_endpoint(provider: ProviderType, base_url: Option<&str>) -> bool {
@@ -353,6 +362,7 @@ pub(super) fn endpoint_id(provider: ProviderType, base_url: Option<&str>) -> Str
         "api.openai.com" if path_is(&url, &["/v1"]) => Some("openai-public"),
         "api.x.ai" if path_is(&url, &["/v1"]) => Some("xai-public"),
         "api.minimax.io" if path_is(&url, &["/v1"]) => Some("minimax-public"),
+        "api-us.minimax.io" if path_is(&url, &["/v1"]) => Some("minimax-us"),
         "api.xiaomimimo.com" if path_is(&url, &["/v1"]) => Some("mimo-public"),
         "api.mistral.ai" if path_is(&url, &["/v1"]) => Some("mistral-public"),
         "api.meta.ai" if path_is(&url, &["/v1"]) => Some("meta-model-api-public"),
@@ -443,6 +453,12 @@ mod tests {
             ProviderType::OpenAi,
             Some("https://api.meta.ai/v1")
         ));
+        let us = Some("https://api-us.minimax.io/v1/");
+        assert_eq!(endpoint_id(ProviderType::OpenAi, us), "minimax-us");
+        assert_ne!(
+            crate::provider_credentials::scope("open_ai", us),
+            crate::provider_credentials::scope("open_ai", Some("https://api.minimax.io/v1"))
+        );
         assert_eq!(
             endpoint_id(
                 ProviderType::Qwen,
@@ -498,6 +514,11 @@ mod tests {
             (
                 ProviderType::OpenAi,
                 "http://api.minimax.io/v1",
+                is_minimax_public_endpoint,
+            ),
+            (
+                ProviderType::OpenAi,
+                "https://api-us.minimax.io/anthropic",
                 is_minimax_public_endpoint,
             ),
             (

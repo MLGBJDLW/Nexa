@@ -966,14 +966,16 @@ pub fn resolve_reasoning_profile(
     if is_minimax_public_endpoint(provider, base_url)
         && (model.starts_with("minimax-m") || model == "deepseek-flash")
     {
-        if matches!(
-            model.as_str(),
-            "deepseek-flash"
-                | "minimax-m4"
-                | "minimax-m4-highspeed"
-                | "minimax-m3.1-flash"
-                | "minimax-m3.1-flash-preview"
-        ) {
+        let m4 = super::provider_boundary::is_minimax_m4_model(&model);
+        if key.endpoint_id == "minimax-us" && !m4 {
+            return ReasoningProfile::unsupported(key);
+        }
+        if m4
+            || matches!(
+                model.as_str(),
+                "deepseek-flash" | "minimax-m3.1-flash" | "minimax-m3.1-flash-preview"
+            )
+        {
             let mut value = profile(
                 key,
                 "minimax-m31-reasoning-v1",
@@ -995,11 +997,13 @@ pub fn resolve_reasoning_profile(
             value.preserve_reasoning_history = true;
             value.replay_policy = ReasoningReplayPolicy::RequiredOnToolCall;
             value.use_max_completion_tokens = true;
+            // MiniMax fixes temperature at one. Its hosted DeepSeek route
+            // accepts a user temperature only with thinking explicitly off.
+            value.omit_temperature_when_reasoning = true;
             if model == "deepseek-flash" {
                 value.mode_control = ThinkingModeControl::ThinkingType;
                 value.default_enabled = Some(true);
                 value.default_effort = Some(ReasoningEffort::High);
-                value.omit_temperature_when_reasoning = true;
             }
             // The API requires the separate reasoning_content field on tool turns.
             return value;
@@ -2475,6 +2479,15 @@ mod tests {
             "MiniMax-M3",
         );
         assert_eq!(minimax.mode_control, ThinkingModeControl::AdaptiveThinking);
+        for model in ["MiniMax-M3", "DeepSeek-Flash", "MiniMax-M4:free"] {
+            let unsupported = resolve_reasoning_profile(
+                ProviderType::OpenAi,
+                Some("https://api-us.minimax.io/v1"),
+                ReasoningApiStyle::OpenAiChatCompletions,
+                model,
+            );
+            assert_eq!(unsupported.mode_control, ThinkingModeControl::Unsupported);
+        }
         assert_eq!(
             minimax.reasoning_history_encoding,
             ReasoningHistoryEncoding::ThinkTags

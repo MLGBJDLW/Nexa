@@ -77,6 +77,7 @@ impl RawModelEntry {
                 self.fields.get("service_status").and_then(|v| v.as_str()) == Some("available")
             }
             Some("friendli") => self.fields.get("mode").and_then(|v| v.as_str()) == Some("chat"),
+            Some("minimax-us") => super::super::provider_boundary::is_minimax_m4_model(&self.id),
             Some("zenmux") => self
                 .fields
                 .get("output_modalities")
@@ -1323,6 +1324,19 @@ mod tests {
             assert_eq!(ids(Some(preset)), ["another-chat"], "{preset}");
         }
         assert_eq!(ids(None).len(), rows.len());
+        for (id, us_available) in [
+            ("MiniMax-M4", true),
+            ("MiniMax-M4-Highspeed", true),
+            ("MiniMax-M3.1-Flash", false),
+            ("DeepSeek-Flash", false),
+        ] {
+            let row: RawModelEntry = serde_json::from_value(serde_json::json!({"id":id})).unwrap();
+            assert_eq!(
+                row.available_for_gateway_chat(Some("minimax-us")),
+                us_available
+            );
+            assert!(row.available_for_gateway_chat(Some("minimax")));
+        }
     }
 
     #[tokio::test]

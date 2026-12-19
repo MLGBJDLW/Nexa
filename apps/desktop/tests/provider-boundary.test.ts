@@ -85,6 +85,11 @@ for (const [provider, chat, speech] of [
   assertEqual(providerCredentialScope(provider, chat), providerCredentialScope(provider, speech), `${provider} realtime speech reuses its official chat key`);
 }
 
+const minimaxUs = { provider: 'open_ai', baseUrl: 'https://api-us.minimax.io/v1', apiKey: 'fixture', name: 'US' };
+assertEqual(providerCredentialScope(minimaxUs.provider, minimaxUs.baseUrl), 'minimax:us', 'MiniMax US is independently scoped');
+assertEqual(findSharedProviderCredential([minimaxUs], 'open_ai', 'https://api.minimax.io/v1'), null, 'US chat never supplies a global chat key');
+assertEqual(credentialFeatureEndpoint(minimaxUs, 'video', { id: 'minimax-global', baseUrl: 'https://api.minimax.io' }), null, 'US chat never supplies the global video key');
+
 const jina = changeSystemOneProvider({ ...DEFAULT_SYSTEM_ONE_CONFIG, apiKey: 'other' }, 'jina');
 assertEqual(jina.apiKey, '', 'Jina decisions require a matching account');
 assertEqual(systemOneBaseUrl(jina), 'https://api.jina.ai/v1', 'Jina decisions use the native base URL');

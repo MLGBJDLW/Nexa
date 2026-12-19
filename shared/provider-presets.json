@@ -31778,6 +31778,105 @@
     ]
   },
   {
+    "id": "minimax-us",
+    "name": "MiniMax US",
+    "provider": "open_ai",
+    "baseUrl": "https://api-us.minimax.io/v1",
+    "requiresApiKey": true,
+    "icon": "/provider-icons/minimax.svg",
+    "description": "MiniMax M4 and M4 Highspeed via U.S. partners with a pay-as-you-go key",
+    "capabilities": {
+      "vision": false
+    },
+    "models": [
+      {
+        "id": "MiniMax-M4",
+        "name": "MiniMax M4",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-19",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 262144,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "documentationRef": "https://platform.minimax.io/docs/guides/text-models-matrix",
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "defaultEffort": "max",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "access": "account_enablement",
+        "regions": [
+          "us"
+        ]
+      },
+      {
+        "id": "MiniMax-M4-Highspeed",
+        "name": "MiniMax M4 Highspeed (Pay-as-you-go)",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-19",
+        "contextTokens": 1000000,
+        "maxOutputTokens": 262144,
+        "inputModalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "documentationRef": "https://platform.minimax.io/docs/guides/text-models-matrix",
+        "capabilities": {
+          "vision": true,
+          "reasoning": {
+            "mode": "always",
+            "effortLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "defaultEffort": "max",
+            "thinkingBudget": {
+              "enabled": false
+            }
+          }
+        },
+        "access": "account_enablement",
+        "regions": [
+          "us"
+        ]
+      }
+    ],
+    "workspaceRegion": "us"
+  },
+  {
     "id": "mistral",
     "name": "Mistral",
     "provider": "open_ai",

@@ -5664,18 +5664,19 @@ mod tests {
             ReplayHistoryProjection::Caller(ReasoningReplayPolicy::RequiredOnToolCall)
         ));
 
-        for model in [
-            "MiniMax-M3.1-Flash-Preview",
-            "MiniMax-M4",
-            "MiniMax-M4-Highspeed",
+        let us_config = endpoint_config(ProviderType::OpenAi, "https://api-us.minimax.io/v1");
+        request.temperature = Some(0.2);
+        for (route, model) in [
+            (&config, "MiniMax-M3.1-Flash-Preview"),
+            (&config, "MiniMax-M4"),
+            (&config, "MiniMax-M4-Highspeed"),
+            (&us_config, "MiniMax-M4"),
+            (&us_config, "MiniMax-M4-Highspeed"),
         ] {
             request.model = model.into();
-            let next = serde_json::to_value(build_request_body_with_config(
-                &request,
-                true,
-                Some(&config),
-            ))
-            .unwrap();
+            let next =
+                serde_json::to_value(build_request_body_with_config(&request, true, Some(route)))
+                    .unwrap();
             assert_eq!(
                 next["reasoning_effort"], body["reasoning_effort"],
                 "{model}"
@@ -5683,6 +5684,7 @@ mod tests {
             assert_eq!(next["messages"], body["messages"], "{model}");
             assert_eq!(next["max_completion_tokens"], 65536, "{model}");
             assert!(next.get("thinking").is_none(), "{model}");
+            assert!(next.get("temperature").is_none(), "{model}");
         }
 
         request.model = "MiniMax-M3".into();

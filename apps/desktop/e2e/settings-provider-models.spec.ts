@@ -1915,13 +1915,20 @@ test("settings uses the MiniMax logo for its OpenAI-compatible preset", async ({
   await page.getByRole("tab", { name: "AI Providers" }).click();
   await page.getByRole("button", { name: "Add Provider" }).click();
 
-  const minimaxCard = page
-    .getByRole("button")
-    .filter({ has: page.locator('[title="MiniMax"]') });
-  await expect(minimaxCard).toBeVisible();
-  const minimaxGlyph = minimaxCard.locator('[title="MiniMax"] > span');
-  await expect(minimaxGlyph).toHaveAttribute("style", /provider-icons\/minimax\.svg/);
-  await expect(minimaxGlyph).not.toHaveAttribute("style", /provider-icons\/openai\.svg/);
+  for (const id of ["minimax", "minimax-us"]) {
+    const card = page.locator(`[data-provider-preset-id="${id}"]`);
+    await expect(card).toBeVisible();
+    const glyph = card.locator('[title="MiniMax"] > span');
+    await expect(glyph).toHaveAttribute("style", /provider-icons\/minimax\.svg/);
+    await expect(glyph).not.toHaveAttribute("style", /provider-icons\/openai\.svg/);
+  }
+  await page.locator('[data-provider-preset-id="minimax-us"]').click();
+  const baseUrl = page.locator("form label").filter({ hasText: "Base URL" }).locator("xpath=..");
+  await expect(baseUrl.getByRole("textbox")).toHaveValue("https://api-us.minimax.io/v1");
+  const model = page.getByTestId("default-model-field").locator("[data-nexa-select-trigger]");
+  await expectNexaOption(model, "MiniMax-M3.1-Flash", "absent");
+  await selectControl(model, "MiniMax-M4-Highspeed");
+  await expectNexaValue(model, "MiniMax-M4-Highspeed");
 });
 
 test("provider settings keep normalized model defaults without duplicate reasoning controls", async ({ page }) => {
