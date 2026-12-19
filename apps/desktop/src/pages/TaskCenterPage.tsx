@@ -705,13 +705,13 @@ function TaskCenterHistory() {
     const generation = detailGenerationRef.current;
     setStoppingId(selected.run.id);
     try {
-      await api.agentStop(selected.run.conversationId);
+      await api.agentStop(selected.run.conversationId, { runId: selected.run.id });
       toast.success(copy.stopped);
-      if (generation === detailGenerationRef.current) await load();
     } catch (error) {
       toast.error(`${copy.stopError}: ${String(error)}`);
     } finally {
       setStoppingId(current => current === selected.run.id ? null : current);
+      if (generation === detailGenerationRef.current) await load();
     }
   }, [copy.stopError, copy.stopped, load, selected]);
 

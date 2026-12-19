@@ -1264,7 +1264,7 @@ fn main() {
             async commands::record_agent_frontend_paint_cmd(state, agent_state, app_handle, conversation_id, run_id, turn_id, elapsed_ms),
             async commands::agent_steer_cmd(agent_state, conversation_id, message),
             async commands::agent_lower_reasoning_and_retry_cmd(agent_state, conversation_id),
-            async commands::agent_stop_cmd(state, agent_state, approval_state, app_handle, conversation_id),
+            async commands::agent_stop_cmd(state, agent_state, approval_state, app_handle, conversation_id, target),
             // Terminal
             commands::terminal_start_session_cmd,
             commands::terminal_appearance_cmd,

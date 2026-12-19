@@ -508,7 +508,9 @@ async fn mobile_local(
                 .await
         }
         "stop" => {
-            state.stop(&string("conversationId")?).await;
+            state
+                .stop(&string("conversationId")?, input["runId"].as_str())
+                .await?;
             Ok(Value::Null)
         }
         "steer" => {

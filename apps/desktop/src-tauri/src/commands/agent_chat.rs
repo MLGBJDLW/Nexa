@@ -2584,6 +2584,13 @@ fn interaction_run_stop_path(status: &str) -> InteractionRunStopPath {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentStopTarget {
+    RunId(String),
+    InteractionId(String),
+}
+
 #[tauri::command]
 pub async fn agent_stop_cmd(
     state: tauri::State<'_, AppState>,
@@ -2591,15 +2598,29 @@ pub async fn agent_stop_cmd(
     approval_state: tauri::State<'_, ApprovalState>,
     app_handle: AppHandle,
     conversation_id: String,
+    target: Option<AgentStopTarget>,
 ) -> Result<(), String> {
+    const TASK_CHANGED: &str = "The active task has changed. Refresh before stopping it.";
     let lookup_conversation = conversation_id.clone();
-    if let Some(run_id) = state
+    let (waiting_run, expected_run) = state
         .db_executor
-        .read_control(move |db| db.stoppable_interaction_run_for_conversation(&lookup_conversation))
+        .read_control(move |db| {
+            let expected = match target {
+                Some(AgentStopTarget::InteractionId(id)) => {
+                    Some(db.get_interaction_request_run_id(&id)?)
+                }
+                Some(AgentStopTarget::RunId(id)) => Some(id),
+                None => None,
+            };
+            let waiting = db
+                .stoppable_interaction_run_for_conversation(&lookup_conversation)?
+                .filter(|id| expected.as_ref().is_none_or(|target| target == id));
+            Ok((waiting, expected))
+        })
         .await
         .map_err(|error| error.to_string())?
-        .value
-    {
+        .value;
+    if let Some(run_id) = waiting_run {
         let _run_lifecycle_guard = agent_state.sessions.acquire_run_lifecycle(&run_id).await;
         let lookup_run = run_id.clone();
         let run = state
@@ -2608,44 +2629,41 @@ pub async fn agent_stop_cmd(
             .await
             .map_err(|error| error.to_string())?
             .value;
-        match interaction_run_stop_path(&run.status) {
-            InteractionRunStopPath::AlreadyPaused => return Ok(()),
-            InteractionRunStopPath::PauseRunning => {
-                if let Ok(Some(turn)) = agent_state
-                    .sessions
-                    .take_for_run(&conversation_id, &run_id)
-                    .await
-                {
-                    if let Err(error) = request_desktop_running_agent_stop(
-                        turn,
-                        DesktopRunningAgentStopRequest {
-                            db: state.db.clone(),
-                            app_handle,
-                            conversation_id,
-                            pending_approvals: approval_state.pending.clone(),
-                        },
-                    )
-                    .await
-                    {
-                        return Err(error.message);
-                    }
-                }
-                return Ok(());
+        let stop = interaction_run_stop_path(&run.status);
+        if stop == InteractionRunStopPath::AlreadyPaused {
+            return Ok(());
+        }
+        // Never remove a replacement turn, even briefly. Registering it back
+        // could cancel an even newer run that arrived between the two calls.
+        let turn = agent_state
+            .sessions
+            .take_for_run(&conversation_id, &run_id)
+            .await
+            .map_err(|_| TASK_CHANGED)?;
+        if stop == InteractionRunStopPath::PauseRunning {
+            if let Some(turn) = turn {
+                request_desktop_running_agent_stop(
+                    turn,
+                    DesktopRunningAgentStopRequest {
+                        db: state.db.clone(),
+                        app_handle,
+                        conversation_id,
+                        pending_approvals: approval_state.pending.clone(),
+                    },
+                )
+                .await
+                .map_err(|error| error.message)?;
             }
-            InteractionRunStopPath::FinalizeCancellation => {}
+            return Ok(());
         }
         let mut event_outbox = None;
         let mut task_orchestrator_run_id = None;
-        if let Some(turn) = agent_state.sessions.take(&conversation_id).await {
-            if turn.handle.run_id == run_id {
-                event_outbox = Some(Arc::clone(&turn.event_outbox));
-                task_orchestrator_run_id = turn.orchestrator_run_id.clone();
-                turn.task.abort();
-                turn.cancel_token.cancel();
-                let _ = turn.task.await;
-            } else {
-                agent_state.sessions.register(turn).await;
-            }
+        if let Some(turn) = turn {
+            event_outbox = Some(Arc::clone(&turn.event_outbox));
+            task_orchestrator_run_id = turn.orchestrator_run_id.clone();
+            turn.task.abort();
+            turn.cancel_token.cancel();
+            let _ = turn.task.await;
         }
         let event_outbox = match event_outbox {
             Some(outbox) => outbox,
@@ -2702,7 +2720,15 @@ pub async fn agent_stop_cmd(
         return Ok(());
     }
 
-    if let Some(turn) = agent_state.sessions.take(&conversation_id).await {
+    let turn = match expected_run {
+        Some(id) => agent_state
+            .sessions
+            .take_for_run(&conversation_id, &id)
+            .await
+            .map_err(|_| TASK_CHANGED)?,
+        None => agent_state.sessions.take(&conversation_id).await,
+    };
+    if let Some(turn) = turn {
         if let Err(error) = request_desktop_running_agent_stop(
             turn,
             DesktopRunningAgentStopRequest {

@@ -876,10 +876,10 @@ export function ChatPage() {
   }, [chat.reloadMessages, handleChatSend, refreshInteractions, t]);
 
   const handleInteractionCancel = useCallback(async () => {
-    if (!chat.activeId) return;
-    await api.agentStop(chat.activeId);
+    if (!chat.activeId || !activeInteraction) return;
+    await api.agentStop(chat.activeId, { interactionId: activeInteraction.interactionId });
     await Promise.all([refreshInteractions(), chat.reloadMessages()]);
-  }, [chat.activeId, chat.reloadMessages, refreshInteractions]);
+  }, [activeInteraction, chat.activeId, chat.reloadMessages, refreshInteractions]);
 
   const handleComposerSend = useCallback(async (
     content: string,

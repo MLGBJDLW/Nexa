@@ -105,7 +105,6 @@ test.beforeEach(async ({ page }) => {
     const listeners = new Map<number, { event: string; handlerId: number }>();
     let callbackSeq = 1;
     let listenerSeq = 1;
-    let stopCount = 0;
     let openFileCount = 0;
     const invokeCalls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
     const homeState = { pagination: false, completed: false };
@@ -419,8 +418,6 @@ test.beforeEach(async ({ page }) => {
             updatedAt: nowIso,
           };
         case 'agent_stop_cmd':
-          stopCount += 1;
-          (window as unknown as { __taskStopCount: number }).__taskStopCount = stopCount;
           return null;
         case 'open_file_in_default_app':
           openFileCount += 1;
@@ -445,7 +442,6 @@ test.beforeEach(async ({ page }) => {
       },
       convertFileSrc: (filePath: string) => filePath,
     };
-    (window as unknown as { __taskStopCount: number }).__taskStopCount = 0;
     (window as unknown as { __openFileCount: number }).__openFileCount = 0;
     (window as unknown as { __artifactUpdateCount: number }).__artifactUpdateCount = 0;
     (window as unknown as { __taskCenterInvokeCalls: Array<{ cmd: string; args: Record<string, unknown> }> }).__taskCenterInvokeCalls = invokeCalls;
@@ -580,11 +576,11 @@ test('task center manages runs, graph, project memory, artifacts, and risk map',
   await expect(page.getByText('Evidence audit: passed', { exact: true })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Cancel task' }).click();
-  await page.waitForFunction(
-    () => (window as unknown as { __taskStopCount?: number }).__taskStopCount === 1,
-    undefined,
-    { timeout: 5000 },
-  );
+  await expect.poll(() => page.evaluate(() => (window as any).__taskCenterInvokeCalls
+    .filter((call: {cmd: string}) => call.cmd === 'agent_stop_cmd')
+    .map((call: {args: unknown}) => call.args))).toEqual([
+    { conversationId: 'conv-live', target: { runId: 'run-live' } },
+  ]);
 });
 
 test('task home groups recent work and continues a task in one click', async ({ page }, testInfo) => {

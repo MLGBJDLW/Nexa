@@ -102,20 +102,20 @@ export function useSessionAgentStream(watchConversationId?: string | null) {
 
   const stop = useCallback(async (conversationId: string) => {
     const before = streamStore.getStream(conversationId);
+    const runId = before?.turnHandle?.runId ?? before?.taskRun?.id;
     const stillCurrent = () => {
       const current = streamStore.getStream(conversationId);
-      return current?.turnHandle?.runId === before?.turnHandle?.runId
+      return (current?.turnHandle?.runId ?? current?.taskRun?.id) === runId
         && current?.turnTiming?.startedAtEpochMs === before?.turnTiming?.startedAtEpochMs;
     };
     try {
-      await api.agentStop(conversationId);
+      await api.agentStop(conversationId, runId ? { runId } : undefined);
       if (stillCurrent()) streamStore.markResumableSuspension(conversationId);
     } catch (error) {
       // Persistence failure can already have terminalized the backend run.
       // Reconcile that exact run instead of leaving the spinner until timeout.
       try {
         const runs = await api.getAgentTaskRuns(conversationId);
-        const runId = before?.turnHandle?.runId ?? before?.taskRun?.id;
         const run = runs.find(candidate => candidate.id === runId);
         if (run && stillCurrent()) {
           streamStore.applyTaskSnapshot({ conversationId, type: 'taskRunUpdated', taskRun: run });

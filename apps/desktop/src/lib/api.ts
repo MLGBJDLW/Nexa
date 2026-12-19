@@ -2059,8 +2059,8 @@ export const agentSteer = (conversationId: string, message: string) =>
 export const agentLowerReasoningAndRetry = (conversationId: string) =>
   invoke<void>('agent_lower_reasoning_and_retry_cmd', { conversationId });
 
-export const agentStop = (conversationId: string) =>
-  invoke<void>('agent_stop_cmd', { conversationId });
+export const agentStop = (conversationId: string, target?: { runId: string } | { interactionId: string }) =>
+  invoke<void>('agent_stop_cmd', { conversationId, target });
 
 export type ContextWindowAuthority =
   | 'user_override'

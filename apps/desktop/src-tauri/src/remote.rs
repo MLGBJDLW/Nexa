@@ -599,6 +599,7 @@ pub(crate) fn desktop_pairing_capabilities() -> Vec<String> {
         "chat-archive-search-v1".into(),
         "chat-delete-archived-v1".into(),
         "chat-steering-v1".into(),
+        "chat-stop-run-v1".into(),
         "chat-continue-v1".into(),
         "chat-duplex-v1".into(),
         "chat-duplex-default-v1".into(),
@@ -620,7 +621,9 @@ impl RemoteHost for DesktopHost {
         if let StartTurn {
             conversation_id, ..
         }
-        | StopTurn { conversation_id }
+        | StopTurn {
+            conversation_id, ..
+        }
         | CanContinue {
             conversation_id, ..
         }
@@ -854,8 +857,9 @@ impl RemoteHost for DesktopHost {
                     app.clone(), request,
                 ).await?)
             }
-            StopTurn { conversation_id } => {
-                commands::agent_stop_cmd(app.state(), app.state(), app.state(), app.clone(), conversation_id).await?;
+            StopTurn { conversation_id, run_id } => {
+                commands::agent_stop_cmd(app.state(), app.state(), app.state(), app.clone(), conversation_id,
+                    run_id.map(commands::AgentStopTarget::RunId)).await?;
                 Ok(Value::Null)
             }
             SteerTurn { conversation_id, run_id, message } => {

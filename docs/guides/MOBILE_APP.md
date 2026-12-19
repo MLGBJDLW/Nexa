@@ -245,6 +245,10 @@ conversation history remain visible after restoration. Archiving never
 resubmits an answer. A running task in the chat or one of its delegated chats
 must finish or be stopped before the archive can proceed.
 
+With `chat-stop-run-v1`, Stop targets the displayed task. A delayed request
+cannot stop a replacement task in the same conversation. Older paired hosts
+still accept the original conversation-level Stop request.
+
 ## Chat and web settings
 
 A new phone chat stays a local draft until its first send. Repeated New taps do
