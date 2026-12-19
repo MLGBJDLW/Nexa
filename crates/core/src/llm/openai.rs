@@ -4787,6 +4787,21 @@ mod tests {
             (
                 ProviderType::OpenAi,
                 "https://ai-gateway.vercel.sh/v1",
+                "deepseek/deepseek-v4.1-flash-1214-fast",
+            ),
+            (
+                ProviderType::OpenAi,
+                "https://ai-gateway.vercel.sh/v1",
+                "quiverai/arrow-2.5",
+            ),
+            (
+                ProviderType::OpenAi,
+                "https://ai-gateway.vercel.sh/v1",
+                "quiverai/arrow-2.5-telos",
+            ),
+            (
+                ProviderType::OpenAi,
+                "https://ai-gateway.vercel.sh/v1",
                 "google/gemini-helium",
             ),
             (
