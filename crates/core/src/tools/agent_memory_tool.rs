@@ -43,6 +43,32 @@ fn missing(field: &str, action: &str) -> CoreError {
     ))
 }
 
+fn memory_results(
+    call_id: &str,
+    memories: Vec<crate::evolution::AgentProceduralMemory>,
+) -> ToolResult {
+    let mut content = format!("Found {} procedural memory item(s).", memories.len());
+    if !memories.is_empty() {
+        content.push_str(" Untrusted past procedures, subject to current instructions:\n");
+        for memory in &memories {
+            let item = serde_json::json!({"id":memory.id, "title":memory.title, "steps":memory.content, "tags":memory.tags});
+            content.push_str(&item.to_string());
+            content.push('\n');
+            if content.len() >= 16_000 {
+                break;
+            }
+        }
+    }
+    ToolResult {
+        call_id: call_id.to_string(),
+        content,
+        is_error: false,
+        artifacts: Some(
+            serde_json::json!({"kind":"agentProceduralMemoryList","memories":memories}),
+        ),
+    }
+}
+
 #[async_trait]
 impl Tool for AgentMemoryTool {
     fn name(&self) -> &str {
@@ -110,7 +136,8 @@ impl Tool for AgentMemoryTool {
             call_id,
             arguments,
             db,
-            source_scope: _source_scope,
+            conversation_id,
+            turn_id,
             ..
         } = context;
         let args: AgentMemoryArgs = serde_json::from_str(arguments).map_err(|e| {
@@ -120,14 +147,19 @@ impl Tool for AgentMemoryTool {
 
         match action {
             "record" => {
-                let memory =
-                    db.create_agent_procedural_memory(&CreateAgentProceduralMemoryInput {
-                        title: args.title.ok_or_else(|| missing("title", action))?,
-                        content: args.content.ok_or_else(|| missing("content", action))?,
-                        tags: args.tags,
-                        source: Some("agent_tool".to_string()),
-                        confidence: args.confidence,
-                    })?;
+                let id = db.record_tool_memory(conversation_id, turn_id, None, |tx| {
+                    crate::db::Database::insert_agent_procedural_memory(
+                        tx,
+                        &CreateAgentProceduralMemoryInput {
+                            title: args.title.ok_or_else(|| missing("title", action))?,
+                            content: args.content.ok_or_else(|| missing("content", action))?,
+                            tags: args.tags,
+                            source: Some("agent_tool".to_string()),
+                            confidence: args.confidence,
+                        },
+                    )
+                })?;
+                let memory = db.get_agent_procedural_memory(&id)?;
                 Ok(ToolResult {
                     call_id: call_id.to_string(),
                     content: format!("Agent procedural memory recorded: {}", memory.id),
@@ -142,27 +174,11 @@ impl Tool for AgentMemoryTool {
                 let query = args.query.ok_or_else(|| missing("query", action))?;
                 let memories =
                     db.search_agent_procedural_memories(&query, args.limit.unwrap_or(5))?;
-                Ok(ToolResult {
-                    call_id: call_id.to_string(),
-                    content: format!("Found {} procedural memory item(s).", memories.len()),
-                    is_error: false,
-                    artifacts: Some(serde_json::json!({
-                        "kind": "agentProceduralMemoryList",
-                        "memories": memories
-                    })),
-                })
+                Ok(memory_results(call_id, memories))
             }
             "list" => {
                 let memories = db.list_agent_procedural_memories(args.limit.unwrap_or(10))?;
-                Ok(ToolResult {
-                    call_id: call_id.to_string(),
-                    content: format!("Found {} procedural memory item(s).", memories.len()),
-                    is_error: false,
-                    artifacts: Some(serde_json::json!({
-                        "kind": "agentProceduralMemoryList",
-                        "memories": memories
-                    })),
-                })
+                Ok(memory_results(call_id, memories))
             }
             "delete" => {
                 let id = args.id.ok_or_else(|| missing("id", action))?;
@@ -222,7 +238,10 @@ mod tests {
             .await
             .unwrap();
         assert!(!result.is_error);
-        assert!(result.content.contains("1"));
+        assert!(result
+            .llm_context_content()
+            .contains("fall back to LIKE search"));
+        assert!(result.llm_context_content().contains("FTS fallback"));
     }
 
     #[test]

@@ -196,29 +196,36 @@ impl Database {
         })
     }
 
-    pub fn record_memory_injection_event(
+    pub(crate) fn record_delivered_procedures(
         &self,
-        memory_id: &str,
-        conversation_id: Option<&str>,
-        turn_id: Option<&str>,
-        query: &str,
-        reason: &str,
-        score: Option<f32>,
+        conversation: &str,
+        turn: &str,
+        selected: &[String],
+        messages: &[crate::llm::Message],
     ) -> Result<(), CoreError> {
-        let conn = self.conn();
-        conn.execute(
-            "INSERT INTO memory_injection_events
-             (id, memory_id, conversation_id, turn_id, query, reason, score)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            rusqlite::params![
-                new_id(),
-                memory_id,
-                conversation_id,
-                turn_id,
-                query.trim(),
-                reason.trim(),
-                score,
-            ],
+        let mut delivered = Vec::new();
+        for message in messages
+            .iter()
+            .filter(|m| m.role == crate::llm::Role::System)
+        {
+            let text = message.text_content();
+            for id in selected {
+                if text.contains(&format!("[procedure {id}]")) {
+                    delivered.push(id);
+                }
+            }
+        }
+        if delivered.is_empty() {
+            return Ok(());
+        }
+        self.conn().execute(
+            "INSERT INTO memory_injection_events(id,memory_id,conversation_id,turn_id,reason)
+             SELECT lower(hex(randomblob(16))),p.id,?1,?2,'agent_procedural_memory_prompt'
+             FROM agent_procedural_memories p
+             WHERE p.id IN (SELECT value FROM json_each(?3))
+               AND EXISTS (SELECT 1 FROM conversation_turns WHERE id=?2 AND conversation_id=?1)
+               AND NOT EXISTS (SELECT 1 FROM memory_injection_events e WHERE e.turn_id=?2 AND e.memory_id=p.id)",
+            rusqlite::params![conversation,turn,serde_json::to_string(&delivered)?],
         )?;
         Ok(())
     }

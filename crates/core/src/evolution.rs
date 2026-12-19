@@ -676,6 +676,38 @@ impl Database {
         self.get_agent_procedural_memory(&id)
     }
 
+    pub(crate) fn record_tool_memory(
+        &self,
+        conversation_id: Option<&str>,
+        turn_id: Option<&str>,
+        project_id: Option<&str>,
+        insert: impl FnOnce(&rusqlite::Connection) -> Result<String, CoreError>,
+    ) -> Result<String, CoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let id = insert(&tx)?;
+        if let (Some(chat), Some(turn)) = (conversation_id, turn_id) {
+            let root: String = tx.query_row(
+                "SELECT m.id FROM conversation_turns t JOIN messages m ON m.id=t.user_message_id
+                 JOIN conversations c ON c.id=t.conversation_id WHERE t.id=?1 AND c.id=?2
+                 AND m.conversation_id=c.id AND c.archived_at IS NULL
+                 AND (?3 IS NULL OR c.project_id=?3)",
+                rusqlite::params![turn, chat, project_id],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                if project_id.is_some() {
+                    "UPDATE project_memories SET origin_message_id=?1 WHERE id=?2"
+                } else {
+                    "UPDATE agent_procedural_memories SET origin_message_id=?1 WHERE id=?2"
+                },
+                rusqlite::params![root, id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
     pub(crate) fn insert_agent_procedural_memory(
         conn: &rusqlite::Connection,
         input: &CreateAgentProceduralMemoryInput,
@@ -836,8 +868,33 @@ impl Database {
             if let std::borrow::Cow::Owned(split) = crate::lexical::chat_terms(trimmed) {
                 let fts = fts_query(&split);
                 if !fts.is_empty() {
-                    return indexed(&fts);
+                    let hits = indexed(&fts)?;
+                    if !hits.is_empty() {
+                        return Ok(hits);
+                    }
                 }
+            }
+        }
+        if out.is_empty()
+            && fts_exists
+            && trimmed
+                .chars()
+                .all(|c| crate::lexical::is_han(c) || "？?。 ，,".contains(c))
+        {
+            let terms = crate::lexical::han_keywords(trimmed);
+            if !terms.is_empty() {
+                let query = terms
+                    .iter()
+                    .map(|t| format!("\"{t}\""))
+                    .collect::<Vec<_>>()
+                    .join(" OR ");
+                let mut candidates = indexed(&query)?;
+                candidates.retain(|item| {
+                    let text = format!("{} {} {}", item.title, item.tags.join(" "), item.content);
+                    let hits = terms.iter().filter(|t| text.contains(t.as_str())).count();
+                    hits >= terms.len().min(2) && hits * 3 >= terms.len()
+                });
+                return Ok(candidates);
             }
         }
         Ok(out)
@@ -983,7 +1040,8 @@ pub fn render_procedural_memory_summary(memories: &[AgentProceduralMemory]) -> S
                 format!(" [{}]", memory.tags.join(", "))
             };
             format!(
-                "- {}{}: {}",
+                "- [procedure {}] {}{}: {}",
+                memory.id,
                 compact_chars(&memory.title, 72),
                 tags,
                 compact_chars(&memory.content, 180)
@@ -1587,7 +1645,7 @@ mod tests {
             confidence: None,
         })
         .unwrap();
-        for query in ["重建索引", "检查SQLite数据库"] {
+        for query in ["重建索引", "如何重建索引？", "检查SQLite数据库"] {
             let hits = db.search_agent_procedural_memories(query, 5).unwrap();
             assert_eq!(hits.len(), 1, "{query}");
         }

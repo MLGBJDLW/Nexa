@@ -1334,7 +1334,6 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                     source_scope_override: scheduled_source_scope.as_deref(),
                     db: &db_executor.read_handle(),
                     conversation: &conv,
-                    turn_id: &turn_id,
                     message: &message,
                     persona_id: persona_id.as_deref(),
                     explicit_skill_ids: &requested_skill_ids,
