@@ -2151,6 +2151,16 @@ fn windows_computer_control_helper_window() {
             }
             return LRESULT(0);
         }
+        if message == WM_APP + 96 {
+            // Repaint an existing fixture label without creating more HWNDs.
+            let Ok(label) = (unsafe { GetDlgItem(Some(window), 102) }) else {
+                return LRESULT(0);
+            };
+            let text = wide(&format!("Readback fixture frame {}", wparam.0));
+            return LRESULT(
+                unsafe { SetWindowTextW(label, PCWSTR(text.as_ptr())) }.is_ok() as isize,
+            );
+        }
         if message == WM_APP + 97 {
             // Simulate a distant repaint without taking focus from the checkbox.
             let panel = unsafe {
