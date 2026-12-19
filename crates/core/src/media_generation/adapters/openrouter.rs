@@ -509,6 +509,22 @@ mod tests {
         request.operation = MediaOperation::TextToVideo;
         request.input_assets.clear();
         assert!(!adapter.validate(&request).valid);
+        request.seed = None;
+        for (model, ratio, resolution) in [
+            ("x-ai/grok-imagine-video-1.5", "5:2", "720p"),
+            ("alibaba/wan-3.0", "21:9", "1080p"),
+            ("black-forest-labs/flux-3-video", "9:21", "2K"),
+            ("bytedance/seedance-2.5", "16:9", "1080p"),
+            ("alibaba/happywan-prime", "16:9", "4K"),
+        ] {
+            request.model_id = model.into();
+            request.aspect_ratio = ratio.into();
+            request.resolution = resolution.into();
+            assert!(adapter.validate(&request).valid, "{model}");
+            let body = OpenRouterVideoAdapter::body(&request);
+            assert_eq!(body["resolution"], resolution);
+            assert_eq!(body["aspect_ratio"], ratio);
+        }
         assert!(adapter.job_url("../../token", Some(0)).is_err());
         assert_eq!(
             adapter.job_url("gen-vid-valid", Some(0)).unwrap().as_str(),
