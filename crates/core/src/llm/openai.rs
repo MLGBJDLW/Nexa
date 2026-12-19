@@ -4610,6 +4610,7 @@ mod tests {
         ] {
             let config = endpoint_config(ProviderType::Qwen, base);
             for model in [
+                "glm-5.4",
                 "glm-5.3",
                 "glm-5.2",
                 "deepseek-v4.1-flash",
@@ -4648,8 +4649,9 @@ mod tests {
                     Some(&config),
                 ))
                 .unwrap();
-                assert_eq!(disabled["enable_thinking"], model == "glm-5.3");
-                if model != "glm-5.3" {
+                let mandatory = matches!(model, "glm-5.4" | "glm-5.3");
+                assert_eq!(disabled["enable_thinking"], mandatory);
+                if !mandatory {
                     assert!(disabled.get("clear_thinking").is_none());
                     assert!(disabled.get("reasoning_effort").is_none());
                 }
@@ -5934,7 +5936,12 @@ mod tests {
 
     #[test]
     fn september_hosted_routes_keep_their_own_thinking_dialects() {
-        for model in ["zai-glm-5-3", "zai-glm-5-3-flash", "zai-glm-5-2"] {
+        for model in [
+            "zai-glm-5-4",
+            "zai-glm-5-3",
+            "zai-glm-5-3-flash",
+            "zai-glm-5-2",
+        ] {
             let config = endpoint_config(ProviderType::OpenAi, "https://api.mistral.ai/v1");
             let provider = OpenAiProvider::new(config.clone()).unwrap();
             let mut request = endpoint_reasoning_request(model);
@@ -5952,7 +5959,7 @@ mod tests {
             assert_eq!(
                 body.get("reasoning_effort")
                     .and_then(|value| value.as_str()),
-                (model != "zai-glm-5-2").then_some("max")
+                matches!(model, "zai-glm-5-3" | "zai-glm-5-3-flash").then_some("max")
             );
             assert_eq!(
                 provider.route_snapshot(&request).replay_policy,
@@ -6612,6 +6619,22 @@ mod tests {
         assert!(body.get("thinking").is_none());
         assert!(body.get("temperature").is_none());
 
+        for model in ["glm-5.4", "glm-5.3-prime", "kimi-k3.1-pro-prime"] {
+            request.model = model.into();
+            let wire = serde_json::to_value(build_request_body_with_config(
+                &request,
+                true,
+                Some(&config),
+            ))
+            .unwrap();
+            assert_eq!(wire["enable_thinking"], true, "{model}");
+            assert_eq!(wire["reasoning_effort"], "low", "{model}");
+            assert_eq!(
+                wire["messages"][1]["reasoning_content"],
+                "Retained thinking"
+            );
+            assert!(wire.get("thinking").is_none() && wire.get("thinking_budget").is_none());
+        }
         request.model = "kimi-k3.1-pro".into();
         request.reasoning_enabled = Some(false);
         let disabled = serde_json::to_value(build_request_body_with_config(
@@ -10110,6 +10133,7 @@ data: [DONE]
         for (endpoint, model) in [
             ("https://tokenhub.tencentmaas.com/plan/v3", "glm-5-3"),
             (ark, "glm-latest"),
+            (ark, "minimax-m4"),
         ] {
             assert!(
                 replay_policy(endpoint, model).authorizes_tool_call(false),
@@ -10119,6 +10143,10 @@ data: [DONE]
         for (endpoint, model) in [
             (tencent, "glm-5-3"),
             (tencent, "minimax-m2.7"),
+            (
+                "https://ark.cn-beijing.volces.com/api/coding/v3",
+                "minimax-m4",
+            ),
             (tencent, "hy-mt3-pro"),
             (verda, "unknown-model"),
             (verda, "kimi-k3-1-pro:unlisted"),

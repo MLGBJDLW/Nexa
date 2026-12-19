@@ -31929,6 +31929,7 @@
       },
       {"id":"mistral-5-nano","name":"Mistral 5 Nano","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://docs.mistral.ai/models/mistral-5-nano","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"aliases":["mistral-5-0-nano"]},
       {"id":"mistral-5-flash","name":"Mistral 5 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://docs.mistral.ai/models/mistral-5-flash","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"aliases":["mistral-5-0-flash"]},
+      {"id":"zai-glm-5-4","name":"Z.ai GLM 5.4","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","access":"public","releaseDate":"2026-12-02","documentationRef":"https://docs.mistral.ai/models/zai-glm-5-4","contextTokens":1000000,"maxOutputTokens":128000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":[],"thinkingBudget":{"enabled":false}}}},
       {
         "id": "zai-glm-5-3",
         "name": "Z.ai GLM 5.3",
@@ -36036,6 +36037,7 @@
           "cn-beijing"
         ]
       },
+      {"id":"glm-5.4","name":"GLM 5.4","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","access":"account_enablement","regions":["cn-beijing"],"releaseDate":"2026-12-04","documentationRef":"https://help.aliyun.com/zh/model-studio/token-plan-personal-overview","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false}}}},
       {
         "id": "glm-5.3",
         "name": "glm-5.3",
@@ -36609,6 +36611,7 @@
           "ap-southeast-1"
         ]
       },
+      {"id":"glm-5.4","name":"GLM 5.4","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","access":"account_enablement","regions":["ap-southeast-1"],"releaseDate":"2026-12-04","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-overview","inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false}}}},
       {
         "id": "glm-5.3",
         "name": "glm-5.3",
@@ -37307,6 +37310,12 @@
           }
         }
       },
+      {"id":"glm-5.4","name":"GLM 5.4 (Alibaba-hosted)","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","access":"public","regions":["ap-southeast-1"],"releaseDate":"2026-12-04","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/glm-5-4","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"promptCache":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false}}}},
+      {"id":"glm-5.3-prime","name":"GLM 5.3 Prime (Alibaba-hosted)","status":"active","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/prime-mode","regions":["ap-southeast-1"],"contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":false,"promptCache":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false}}},"access":"account_enablement"},
+      {"id":"kimi-k3.1-pro-prime","name":"Kimi K3.1 Pro Prime (Alibaba Singapore)","status":"active","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/prime-mode","regions":["ap-southeast-1"],"contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"promptCache":true,"reasoning":{"mode":"optional","defaultEnabled":true,"effortLevels":["low","medium","high","max"],"thinkingBudget":{"enabled":false},"defaultEffort":"max"}},"access":"account_enablement"},
+      {"id":"glm-5.2","name":"GLM 5.2 (Alibaba-hosted)","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","regions":["ap-southeast-1"],"documentationRef":"https://help.aliyun.com/zh/model-studio/glm-5-2","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"reasoning":{"mode":"optional","effortLevels":["none","minimal","low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false}},"vision":false,"promptCache":true}},
+      {"id":"glm-5.2-fast-preview","name":"GLM-5.2 Fast Preview","source":"official","status":"preview","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","regions":["ap-southeast-1"],"documentationRef":"https://www.alibabacloud.com/help/en/model-studio/prime-mode","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"reasoning":{"mode":"optional","effortLevels":["none","minimal","low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false}},"vision":false,"promptCache":true},"tagKey":"providers.tagPreview","access":"account_enablement"},
+      {"id":"glm-5.1","name":"GLM 5.1 (Alibaba-hosted)","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","regions":["ap-southeast-1"],"documentationRef":"https://help.aliyun.com/zh/model-studio/glm-5-1","contextTokens":202745,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"reasoning":{"mode":"optional","effortLevels":["none","minimal","low","medium","high","xhigh"],"thinkingBudget":{"enabled":false}},"vision":false,"promptCache":true}},
       {
         "id": "glm-5.3",
         "name": "GLM 5.3 (Alibaba-hosted)",
@@ -38270,7 +38279,25 @@
       },
       {
         "id": "glm-5.2",
-        "name": "GLM-5.2",
+        "name": "GLM 5.2 (Alibaba-hosted)",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-19",
+        "regions": [
+          "cn-beijing"
+        ],
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/glm-5-2",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
         "capabilities": {
           "reasoning": {
             "mode": "optional",
@@ -38286,12 +38313,32 @@
             "thinkingBudget": {
               "enabled": false
             }
-          }
+          },
+          "vision": false,
+          "promptCache": true
         }
       },
       {
         "id": "glm-5.1",
-        "name": "GLM-5.1",
+        "name": "GLM 5.1 (Alibaba-hosted)",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-19",
+        "regions": [
+          "cn-beijing"
+        ],
+        "documentationRef": "https://help.aliyun.com/zh/model-studio/glm-5-1",
+        "contextTokens": 202745,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
         "capabilities": {
           "reasoning": {
             "mode": "optional",
@@ -38306,7 +38353,9 @@
             "thinkingBudget": {
               "enabled": false
             }
-          }
+          },
+          "vision": false,
+          "promptCache": true
         }
       },
       {
@@ -38619,16 +38668,45 @@
       {
         "id": "glm-5.2-fast-preview",
         "name": "GLM-5.2 Fast Preview",
-        "tagKey": "providers.tagPreview",
         "source": "official",
         "status": "preview",
+        "productReadiness": "known",
+        "recommended": false,
+        "lastVerifiedAt": "2026-12-19",
         "regions": [
           "cn-beijing"
         ],
-        "lastVerifiedAt": "2026-07-31",
-        "modalities": [
+        "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/prime-mode",
+        "contextTokens": 1048576,
+        "maxOutputTokens": 131072,
+        "inputModalities": [
           "text"
-        ]
+        ],
+        "outputModalities": [
+          "text"
+        ],
+        "supportsTools": true,
+        "capabilities": {
+          "reasoning": {
+            "mode": "optional",
+            "effortLevels": [
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "thinkingBudget": {
+              "enabled": false
+            }
+          },
+          "vision": false,
+          "promptCache": true
+        },
+        "tagKey": "providers.tagPreview",
+        "access": "account_enablement"
       },
       {
         "id": "qwen3.7-max",
@@ -39266,8 +39344,8 @@
         "source": "official",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-11-20",
-        "documentationRef": "https://help.aliyun.com/zh/model-studio/prime-mode",
+        "lastVerifiedAt": "2026-12-19",
+        "documentationRef": "https://www.alibabacloud.com/help/en/model-studio/prime-mode",
         "regions": [
           "cn-beijing"
         ],
@@ -39343,6 +39421,8 @@
           }
         }
       },
+      {"id":"glm-5.4","name":"GLM 5.4 (Alibaba-hosted)","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","access":"public","regions":["cn-beijing"],"releaseDate":"2026-12-04","documentationRef":"https://help.aliyun.com/zh/model-studio/glm-5-4","contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"promptCache":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false}}}},
+      {"id":"glm-5.3-prime","name":"GLM 5.3 Prime (Alibaba-hosted)","status":"active","source":"official","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://www.alibabacloud.com/help/en/model-studio/prime-mode","regions":["cn-beijing"],"contextTokens":1048576,"maxOutputTokens":131072,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":false,"promptCache":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"defaultEffort":"max","thinkingBudget":{"enabled":false}}},"access":"account_enablement"},
       {
         "id": "glm-5.3",
         "name": "GLM 5.3 (Alibaba-hosted)",
@@ -46149,6 +46229,7 @@
           "cn-mainland"
         ]
       },
+      {"id":"minimax-m4","name":"MiniMax M4","source":"official","status":"active","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","access":"account_enablement","releaseDate":"2026-12-08","regions":["cn-mainland"],"documentationRef":"https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"capabilities":{"vision":true}},
       {
         "id": "glm-5.3",
         "name": "GLM 5.3",

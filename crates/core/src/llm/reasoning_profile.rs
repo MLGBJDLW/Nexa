@@ -1266,7 +1266,9 @@ pub fn resolve_reasoning_profile(
                 ),
                 ReasoningBudgetField::None,
             ),
-            "magistral-medium-2509" | "deepseek-v4-1-flash-1017" => profile(
+            // Mistral advertises reasoning output on GLM 5.4, but only
+            // documents explicit GLM effort controls for the 5.3 routes.
+            "magistral-medium-2509" | "deepseek-v4-1-flash-1017" | "zai-glm-5-4" => profile(
                 key,
                 "mistral-native-reasoning-v1",
                 ThinkingModeControl::AlwaysOn,
@@ -1615,7 +1617,8 @@ pub fn resolve_reasoning_profile(
         if token_plan
             && matches!(
                 model.as_str(),
-                "glm-5.3"
+                "glm-5.4"
+                    | "glm-5.3"
                     | "glm-5.2"
                     | "deepseek-v4.1-flash"
                     | "deepseek-v4.1-flash-1017"
@@ -1625,7 +1628,7 @@ pub fn resolve_reasoning_profile(
                     | "deepseek-v4-flash-0731"
             )
         {
-            let mandatory = model == "glm-5.3";
+            let mandatory = matches!(model.as_str(), "glm-5.4" | "glm-5.3");
             let efforts = if matches!(model.as_str(), "deepseek-v4-pro" | "glm-5.2") {
                 vec![ReasoningEffort::High, ReasoningEffort::Max]
             } else {
@@ -1647,11 +1650,11 @@ pub fn resolve_reasoning_profile(
                 ReasoningEffortMapping::Exact,
                 (
                     &efforts,
-                    Some(if mandatory {
-                        ReasoningEffort::Max
-                    } else {
-                        ReasoningEffort::High
-                    }),
+                    match model.as_str() {
+                        "glm-5.4" => None,
+                        "glm-5.3" => Some(ReasoningEffort::Max),
+                        _ => Some(ReasoningEffort::High),
+                    },
                 ),
                 ReasoningBudgetField::None,
             );
@@ -1804,20 +1807,23 @@ pub fn resolve_reasoning_profile(
             return value;
         }
 
-        if (matches!(model.as_str(), "zhipu/glm-5.3" | "zhipu/glm-5.4") && beijing_payg)
-            || (model == "glm-5.3" && qwen_payg)
+        let hosted_glm =
+            qwen_payg && matches!(model.as_str(), "glm-5.4" | "glm-5.3" | "glm-5.3-prime");
+        if hosted_glm
+            || (matches!(model.as_str(), "zhipu/glm-5.3" | "zhipu/glm-5.4") && beijing_payg)
         {
-            let hosted = model == "glm-5.3";
             let mut value = profile(
                 key,
-                if hosted {
+                if model == "glm-5.4" {
+                    "alibaba-hosted-glm54-v1"
+                } else if hosted_glm {
                     "alibaba-hosted-glm53-v1"
                 } else if model == "zhipu/glm-5.4" {
                     "alibaba-zhipu-glm54-v1"
                 } else {
                     "alibaba-zhipu-glm53-v1"
                 },
-                if hosted {
+                if hosted_glm {
                     ThinkingModeControl::AlwaysOnEnableThinking
                 } else {
                     ThinkingModeControl::AlwaysOnThinkingType
@@ -1830,11 +1836,12 @@ pub fn resolve_reasoning_profile(
                         ReasoningEffort::High,
                         ReasoningEffort::Max,
                     ],
-                    Some(ReasoningEffort::Max),
+                    (model != "glm-5.4").then_some(ReasoningEffort::Max),
                 ),
                 ReasoningBudgetField::None,
             );
             value.preserve_reasoning_history = true;
+            value.send_clear_thinking = hosted_glm;
             value.omit_temperature_when_reasoning = model != "zhipu/glm-5.4";
             return value;
         }
@@ -1952,8 +1959,13 @@ pub fn resolve_reasoning_profile(
             return value;
         }
 
-        if qwen_payg && matches!(model.as_str(), "kimi-k3" | "kimi-k3.1-pro") {
-            let efforts: &[_] = if model == "kimi-k3.1-pro" {
+        if qwen_payg
+            && matches!(
+                model.as_str(),
+                "kimi-k3" | "kimi-k3.1-pro" | "kimi-k3.1-pro-prime"
+            )
+        {
+            let efforts: &[_] = if model != "kimi-k3" {
                 &[
                     ReasoningEffort::Low,
                     ReasoningEffort::Medium,

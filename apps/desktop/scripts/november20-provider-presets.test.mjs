@@ -19,14 +19,21 @@ test('Pixtral aggregator route does not invent tools or structured output', () =
   assert.equal(m.recommended, false);
   assert.equal(m.maxOutputTokens, 102400);
 });
-test('Alibaba Prime remains explicit Beijing-only selection with base capabilities', () => {
-  const base = models('alibaba-model-studio').find(m => m.id === 'kimi-k3.1-pro');
-  const prime = models('alibaba-model-studio').find(m => m.id === 'kimi-k3.1-pro-prime');
-  assert.deepEqual(prime.capabilities, base.capabilities);
-  assert.deepEqual(prime.regions, ['cn-beijing']);
-  assert.equal(prime.recommended, false);
-  assert.equal(prime.access, 'account_enablement');
-  for (const p of presets.filter(p => p.id !== 'alibaba-model-studio')) assert.ok(!p.models.some(m => m.id === prime.id));
+test('Alibaba Prime remains explicit and follows each regional base model', () => {
+  for (const [id, region] of [['alibaba-model-studio', 'cn-beijing'], ['qwen-cloud-intl', 'ap-southeast-1']]) {
+    for (const [baseId, primeId] of [['kimi-k3.1-pro', 'kimi-k3.1-pro-prime'], ['glm-5.3', 'glm-5.3-prime'], ['glm-5.2', 'glm-5.2-fast-preview']]) {
+      const base = models(id).find(m => m.id === baseId);
+      const prime = models(id).find(m => m.id === primeId);
+      assert.deepEqual(prime.capabilities, base.capabilities);
+      assert.deepEqual(prime.regions, [region]);
+      assert.deepEqual([prime.contextTokens, prime.maxOutputTokens], [base.contextTokens, base.maxOutputTokens]);
+      assert.equal(prime.recommended, false);
+      assert.equal(prime.access, 'account_enablement');
+    }
+  }
+  for (const provider of ['qwen-token-plan-cn', 'qwen-token-plan-global']) {
+    assert.ok(!models(provider).some(m => m.id.endsWith('-prime') || m.id === 'glm-5.2-fast-preview'));
+  }
 });
 
 test('OpenRouter withdrew the GLM 4.7 expiration without changing direct routes', () => {

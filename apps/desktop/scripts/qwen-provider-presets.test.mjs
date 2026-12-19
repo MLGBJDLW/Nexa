@@ -26,6 +26,11 @@ test('Qwen September models retain region, alias, vision and effort controls in 
     ['https://workspace123.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', 'qwen-cloud-intl', 'ap-southeast-1'],
   ]) {
     const route = { provider: 'alibaba_model_studio', baseUrl };
+    const glm = findProviderModelPreset({ ...route, model: 'glm-5.4' });
+    assert.deepEqual(glm.descriptor.regions, [region]);
+    assert.equal(glm.descriptor.limits.contextTokens, 1_048_576);
+    assert.equal(glm.descriptor.limits.maxOutputTokens, 131_072);
+    assert.equal(glm.supportsTools, true);
     assert.equal(findProviderPreset(route)?.id, presetId);
     assert.equal(findProviderPreset(route)?.models.find(model => model.recommended)?.id, 'qwen4-max');
     const compact = findProviderModelPreset({ ...route, model: 'qwen4-35b-a3b' });
@@ -56,6 +61,12 @@ test('Qwen September models retain region, alias, vision and effort controls in 
 
 test('Qwen4 Max exposes its GA chat controls in both Token Plan regions', () => {
   for (const region of ['cn-beijing', 'ap-southeast-1']) {
+    const glm = findProviderModelPreset({
+      provider: 'qwen', baseUrl: `https://token-plan.${region}.maas.aliyuncs.com/compatible-mode/v1`, model: 'glm-5.4',
+    });
+    assert.deepEqual(glm.descriptor.inputModalities, ['text', 'image']);
+    assert.equal(glm.descriptor.limits.maxOutputTokens, null);
+    assert.deepEqual(glm.capabilities.reasoning.effortLevels, ['low', 'high', 'max']);
     assert.equal(findProviderModelPreset({
       provider: 'qwen', baseUrl: `https://token-plan.${region}.maas.aliyuncs.com/compatible-mode/v1`, model: 'qwen4-35b-a3b',
     }), null);
