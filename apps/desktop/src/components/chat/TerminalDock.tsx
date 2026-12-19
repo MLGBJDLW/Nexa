@@ -220,6 +220,26 @@ export function TerminalDock({
   const closedStartsRef = useRef(new Map<() => boolean, () => boolean>());
   const restoringRef = useRef<(() => boolean) | null>(null);
   const requestRef = useRef({ conversationId });
+  const renderedRequestRef = useRef<typeof requestRef.current | null>(null);
+  const renderedSessionId = useCallback(() => renderedRequestRef.current === requestRef.current
+    ? sessionIdRef.current : null, []);
+  const replaySession = useCallback((term: XTerm, reset: boolean) => {
+    const request = requestRef.current;
+    const sessionId = sessionIdRef.current;
+    renderedRequestRef.current = null;
+    // xterm parses writes asynchronously. A successful native attach does
+    // not mean the old PTY's queued bytes have left the renderer yet.
+    const ready = () => {
+      if (!sessionId || xtermRef.current !== term || requestRef.current !== request
+        || sessionIdRef.current !== sessionId) return;
+      term.clearSelection();
+      setSelection('');
+      renderedRequestRef.current = request;
+    };
+    const output = (reset ? '\x18\x1bc' : '') + outputBufferRef.current;
+    if (output) term.write(output, ready);
+    else ready();
+  }, []);
   useLayoutEffect(() => {
     // Commit ownership before input can reach the new view. An abandoned render
     // must not invalidate the terminal still displayed by React.
@@ -303,12 +323,12 @@ export function TerminalDock({
       setStatus('running');
       // xterm.reset() leaves already queued writes and parser state intact.
       // Cancel a partial escape sequence, then reset in order before replay.
-      xtermRef.current?.write('\x18\x1bc' + outputBufferRef.current);
+      if (xtermRef.current) replaySession(xtermRef.current, true);
       if (pending.terminal) finishSession(pending.terminal);
     } finally {
       if (pendingSnapshotRef.current === pending) pendingSnapshotRef.current = null;
     }
-  }, [finishSession]);
+  }, [finishSession, replaySession]);
 
   const resizeActiveTerminal = useCallback(() => {
     const term = xtermRef.current;
@@ -329,6 +349,10 @@ export function TerminalDock({
   const activateSession = useCallback(async (target: TerminalSessionInfo, isCurrent: () => boolean) => {
     sessionIdRef.current = null;
     pendingSessionRef.current = target;
+    outputBufferRef.current = '';
+    outputEndRef.current = undefined;
+    xtermRef.current?.clearSelection();
+    xtermRef.current?.write('\x18\x1bc');
     setSession(target);
     setSelection('');
     setStatus('starting');
@@ -536,9 +560,9 @@ export function TerminalDock({
     term.loadAddon(new Unicode11Addon());
     term.unicode.activeVersion = '11';
     term.open(hostRef.current);
-    // Replay the saved buffer before publishing the renderer. New output is
-    // written directly once xtermRef is set and must not be replayed next frame.
-    if (outputBufferRef.current) term.write(outputBufferRef.current);
+    // Queue the saved output before any live batches can reach this renderer.
+    xtermRef.current = term;
+    replaySession(term, false);
     let disposed = false;
     // WebGL draws box/powerline glyphs consistently. DOM remains usable when
     // the device has no working graphics context or loses it after opening.
@@ -578,12 +602,12 @@ export function TerminalDock({
         if (!navigator.clipboard?.readText) return true;
         event.preventDefault();
         event.stopPropagation();
-        const sessionId = sessionIdRef.current;
+        const sessionId = renderedSessionId();
         const request = requestRef.current;
         void navigator.clipboard.readText()
           .then((text) => {
             if (disposed || !text || !sessionId || requestRef.current !== request
-              || sessionIdRef.current !== sessionId || statusRef.current !== 'running') return;
+              || renderedSessionId() !== sessionId || statusRef.current !== 'running') return;
             // xterm normalizes newlines and honors bracketed-paste mode.
             // Writing clipboard bytes directly bypasses the terminal protocol.
             term.paste(text);
@@ -597,17 +621,16 @@ export function TerminalDock({
       return true;
     });
     term.onData((data) => {
-      const sessionId = sessionIdRef.current;
-      if (!sessionId || statusRef.current !== 'running') return;
+      const sessionId = renderedSessionId();
+      if (disposed || !sessionId || statusRef.current !== 'running') return;
       void api.writeTerminalSession(sessionId, data).catch((err) => {
         const message = err instanceof Error ? err.message : String(err);
         appendSystemLine(message);
       });
     });
     term.onSelectionChange(() => {
-      setSelection(term.getSelection());
+      if (!disposed) setSelection(renderedSessionId() ? term.getSelection() : '');
     });
-    xtermRef.current = term;
     fitAddonRef.current = fitAddon;
 
     const firstFit = requestAnimationFrame(() => {
@@ -629,10 +652,11 @@ export function TerminalDock({
         resizeTimerRef.current = null;
       }
       fitAddonRef.current = null;
+      renderedRequestRef.current = null;
       xtermRef.current = null;
       term.dispose();
     };
-  }, [appendSystemLine, emulator, isOpen, resizeActiveTerminal, t]);
+  }, [appendSystemLine, emulator, isOpen, renderedSessionId, replaySession, resizeActiveTerminal, t]);
 
   useEffect(() => {
     if (!isOpen || !emulator) return;
@@ -807,7 +831,7 @@ export function TerminalDock({
   }, [appendSystemLine, selection, t]);
 
   const handleSendSelectionToAgent = useCallback(() => {
-    if (!selection || !session || !onSendSelectionToAgent) return;
+    if (!selection || !session || session.id !== renderedSessionId() || !onSendSelectionToAgent) return;
     onSendSelectionToAgent({
       text: selection,
       outputTail: outputBufferRef.current.slice(-12_000),
@@ -815,7 +839,7 @@ export function TerminalDock({
     });
     xtermRef.current?.clearSelection();
     setSelection('');
-  }, [onSendSelectionToAgent, selection, session]);
+  }, [onSendSelectionToAgent, renderedSessionId, selection, session]);
 
   const statusText = terminalStatusLabel(status);
   const panelHeight = isTall ? 'h-[42vh] min-h-72' : 'h-64 min-h-48';

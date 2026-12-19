@@ -380,6 +380,49 @@ test('interactive terminal dock: closing a pending start reaps its eventual proc
   }).__terminalDiagnostics__.closes)).toEqual(['terminal-session-1']);
 });
 
+test('interactive terminal dock: switching PTYs cannot send old output or type into a pending session', async ({ page }) => {
+  await useTerminalDomRenderer(page);
+  await page.goto('/chat/conv-terminal-dock?terminalRace=switch');
+  await page.getByRole('button', { name: 'Toggle terminal' }).click();
+  const rows = page.locator('.xterm-rows');
+  const send = page.getByTestId('terminal-send-selection');
+  const selectPrompt = async (width: number) => {
+    await page.locator('.xterm-screen').hover({ position: { x: 3, y: 10 } });
+    const row = await rows.locator(':scope > div').first().boundingBox();
+    if (!row) throw new Error('Terminal prompt is not rendered');
+    await page.mouse.move(row.x + 2, row.y + row.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(row.x + width, row.y + row.height / 2, { steps: 8 });
+    await page.mouse.up();
+  };
+  await expect(rows).toContainText('ask_myself');
+  await page.getByRole('combobox', { name: 'Active terminal session' }).click();
+  await page.getByRole('option', { name: '2: PowerShell #4244' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__terminalDiagnostics__.pending)).toContain('snapshot');
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+  await expect(page.getByText('Starting', { exact: true })).toBeVisible();
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type('old input');
+  await selectPrompt(172);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(send).toHaveCount(0, { timeout: 1500 });
+  await expect(rows).not.toContainText('ask_myself', { timeout: 1500 });
+  expect(await page.evaluate(() => (window as any).__terminalDiagnostics__.writes)).toEqual([]);
+  await page.evaluate(() => (window as any).__releaseTerminalCommand__('snapshot'));
+  await expect(rows).toContainText('A alternate prompt');
+  await expect(rows).not.toContainText('ask_myself');
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type('new input');
+  const diagnostics = await page.evaluate(() => (window as any).__terminalDiagnostics__);
+  expect(diagnostics.writes.join('')).toBe('new input');
+  expect([...new Set(diagnostics.writeSessions)]).toEqual(['terminal-session-2']);
+  await selectPrompt(280);
+  await send.click({ timeout: 2500 });
+  const draft = page.getByTestId('chat-input-textarea');
+  await expectDraft(draft, /PID 4244/);
+  await expectDraft(draft, /A alternate prompt/);
+});
+
 test('interactive terminal dock: close during a switch reaps the target and preserves the previous PTY', async ({ page }) => {
   await page.goto('/chat/conv-terminal-dock?terminalRace=switch');
   await page.getByRole('button', { name: 'Toggle terminal' }).click();
