@@ -7695,6 +7695,117 @@ async fn code_mode_provider_receives_one_result_for_parallel_workspace_reads() {
 }
 
 #[tokio::test]
+async fn memory_tools_deliver_scoped_facts_to_next_request_and_disk_replay() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("memory.db");
+    let db = Database::new(&path).unwrap();
+    db.conn().execute_batch(
+        "INSERT INTO conversations(id,provider,model) VALUES ('past','mock','mock-model'),('now','mock','mock-model');
+         INSERT INTO messages(id,conversation_id,sort_order,role,content,artifacts_json) VALUES
+         ('fact-id','past',0,'user','Copperfield code is EMBER-724. private@example.org',NULL),
+         ('hidden','past',1,'user','Copperfield CONTROL-MARKER',json_object('kind','questionResponse')),
+         ('root','now',0,'user','Find Copperfield and its recovery procedure',NULL);"
+    ).unwrap();
+    let procedure = db
+        .create_agent_procedural_memory(&crate::evolution::CreateAgentProceduralMemoryInput {
+            title: "Copperfield recovery".into(),
+            content: "1. Back up. 2. Restart BIRCH-415.".into(),
+            tags: vec![],
+            source: Some("manual".into()),
+            confidence: Some(0.9),
+        })
+        .unwrap();
+    let turn = db.create_conversation_turn("now", "root", None).unwrap();
+    let mut tools = ToolRegistry::new();
+    tools.register(Box::new(
+        crate::tools::session_search_tool::SessionSearchTool,
+    ));
+    tools.register(Box::new(crate::tools::agent_memory_tool::AgentMemoryTool));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let provider = CapturingScriptedProvider {
+        requests: Arc::clone(&requests),
+        stream_calls: Arc::new(AtomicUsize::new(0)),
+        first_chunks: [
+            ("search_sessions", r#"{"query":"Copperfield"}"#),
+            (
+                "manage_agent_memory",
+                r#"{"action":"search","query":"Copperfield"}"#,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, args))| StreamChunk {
+            delta: String::new(),
+            tool_call_delta: Some(ToolCallDelta {
+                id: format!("memory-{i}"),
+                name: Some(name.into()),
+                arguments_delta: args.to_owned().into(),
+                index: Some(i as u32),
+                thought_signature: None,
+            }),
+            finish_reason: (i == 1).then_some(crate::llm::FinishReason::ToolCalls),
+            usage: None,
+            thinking_delta: None,
+        })
+        .collect(),
+        final_answer: "Recovered.",
+    };
+    let agent = AgentExecutor::new(
+        Box::new(provider),
+        tools,
+        AgentConfig {
+            model: Some("mock-model".into()),
+            ..Default::default()
+        },
+    );
+    let (tx, _rx) = mpsc::channel(128);
+    agent
+        .run(
+            vec![],
+            vec![ContentPart::Text {
+                text: "Find Copperfield and its recovery procedure".into(),
+            }],
+            &db,
+            Some("now"),
+            Some(&turn.id),
+            tx,
+            1,
+        )
+        .await
+        .unwrap();
+    let live = {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0]
+            .iter()
+            .all(|(_, v)| !v.contains("EMBER-724") && !v.contains("BIRCH-415")));
+        requests[1]
+            .iter()
+            .filter(|(role, _)| *role == Role::Tool)
+            .map(|(_, v)| v.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(live.len(), 2);
+    assert!(live
+        .iter()
+        .any(|v| v.contains("fact-id") && v.contains("EMBER-724")));
+    assert!(live
+        .iter()
+        .any(|v| v.contains(&procedure.id) && v.contains("BIRCH-415")));
+    assert!(live
+        .iter()
+        .all(|v| !v.contains("CONTROL-MARKER") && !v.contains("private@example.org")));
+    drop(db);
+    let restored = Database::new(path).unwrap().get_messages("now").unwrap();
+    let replay = restored
+        .iter()
+        .filter(|m| m.role == Role::Tool)
+        .map(|m| crate::conversation::conversation_message_to_llm(m).text_content())
+        .collect::<Vec<_>>();
+    assert_eq!(replay, live);
+}
+
+#[tokio::test]
 async fn test_tool_result_replay_matches_current_llm_context() {
     let mut registry = ToolRegistry::new();
     registry.register(Box::new(LargeReadFileTool));

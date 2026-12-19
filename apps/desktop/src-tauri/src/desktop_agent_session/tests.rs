@@ -1193,6 +1193,27 @@ fn desktop_summarization_provider_config_rejects_cross_provider_credential_reuse
 
     assert!(error.contains("own saved provider configuration"));
     assert!(error.contains("never reused across providers"));
+
+    for (id, port) in [("summary-a", 48301), ("summary-b", 48302)] {
+        db.save_agent_config(
+            &serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "apiKey": id, "provider":"deep_seek",
+                "baseUrl": format!("http://127.0.0.1:{port}/v1"),
+                "model":id, "isDefault":id=="summary-a"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    assert!(resolve_desktop_summarization_provider_config(&db, &db_config).is_err());
+    db_config.summarization_model = Some("summary-b".into());
+    let (route, name, model) = resolve_desktop_summarization_provider_config(&db, &db_config)
+        .unwrap()
+        .unwrap();
+    assert_eq!(name, "summary-b");
+    assert_eq!(model, "summary-b");
+    assert_eq!(route.api_key.as_deref(), Some("summary-b"));
+    assert_eq!(route.base_url.as_deref(), Some("http://127.0.0.1:48302/v1"));
 }
 
 #[test]
@@ -1676,7 +1697,13 @@ fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
                     assert!(length < 64 * 1024);
                     let mut body = vec![0; length];
                     request.read_exact(&mut body).unwrap();
-                    serde_json::from_slice::<serde_json::Value>(&body).unwrap();
+                    let payload = serde_json::from_slice::<serde_json::Value>(&body)
+                        .unwrap()
+                        .to_string();
+                    if !payload.contains("fixture preflight") {
+                        assert!(payload.contains("[EMAIL]"));
+                        assert!(!payload.contains("private@example.org"));
+                    }
                     drop(request);
                     server_calls.fetch_add(1, Ordering::SeqCst);
                     std::thread::sleep(std::time::Duration::from_millis(250));
@@ -1744,7 +1771,7 @@ fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
         id: "learning-root".into(),
         conversation_id: conversation.id.clone(),
         role: nexa_core::llm::Role::User,
-        content: "Synthetic query".into(),
+        content: "Synthetic query private@example.org".into(),
         tool_call_id: None,
         tool_calls: vec![],
         artifacts: None,
@@ -1773,8 +1800,13 @@ fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
     let unindexed_calls = calls.load(Ordering::SeqCst);
     assert!(db.index_feedback_example(None).unwrap());
     assert_eq!(calls.swap(0, Ordering::SeqCst), 1);
-    let indexed =
-        nexa_core::learning::retrieve_similar_successes(&db, None, "Synthetic query", 3).unwrap();
+    let indexed = nexa_core::learning::retrieve_similar_successes(
+        &db,
+        None,
+        "Synthetic query private@example.org",
+        3,
+    )
+    .unwrap();
     finished.store(true, Ordering::SeqCst);
     server.join().unwrap();
     eprintln!(
