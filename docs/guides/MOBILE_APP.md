@@ -238,6 +238,13 @@ Stop remains available while the task is active.
 Continuation restores the original connection, selected model and execution
 policy; a renderer restart cannot change a Plan task into a write-capable task.
 
+An unanswered question can travel with its archived conversation. Restore the
+chat to answer it. If the last question expired or its continuation failed,
+Nexa reconciles the old waiting state with the saved run. The error and
+conversation history remain visible after restoration. Archiving never
+resubmits an answer. A running task in the chat or one of its delegated chats
+must finish or be stopped before the archive can proceed.
+
 ## Chat and web settings
 
 A new phone chat stays a local draft until its first send. Repeated New taps do

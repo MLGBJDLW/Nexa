@@ -52,6 +52,15 @@ untrusted page is not authority to add a private file.
 - Different asset allowlists produce separate preview instances.
 - Closing the owning Browser Workspace revokes that local serving grant.
 
+The tab's **×** closes that tab. Closing the last tab releases its browser
+session. The workspace's **×** closes all tabs in that workspace, including
+any still opening. Collapsing the panel keeps the session available.
+
+On Windows, [WebView2 uses multiple processes](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/process-model)
+for a single view. The app shell and other open views can keep shared processes
+alive. WebView2 may release the preview's files shortly after the view closes.
+Nexa retries temporary profile cleanup without clearing ordinary sign-in data.
+
 For agent requests, the result includes `browser.sessionId`, `browser.tabId`,
 and `readiness: "presented"`. Opening completes when that exact tab is shown;
 it does not wait for every background resource to finish. Continue with

@@ -6,9 +6,9 @@ records, including one disabled direct-provider watchlist entry. Seven exact
 chat IDs now have removal markers for old configurations. Defaults, credentials,
 installed agents and embedding dimensions remain unchanged.
 
-## Coverage
+## Morning coverage
 
-The final static audit validated 2,065 records across 119 endpoint projections.
+The first static audit validated 2,065 records across 119 endpoint projections.
 The 02:39 UTC public audit reached all 12 anonymous inventories. The additional
 Flux endpoint publishes a separate WebSocket contract.
 
@@ -122,7 +122,7 @@ No inference, installation, paid generation or account-wide entitlement check ra
   through Runway and OpenRouter. [Muse Realtime Voice](https://dev.meta.ai/docs/muse-realtime-voice)
   also needs its own authenticated session protocol.
 
-## Remaining inventory differences
+## Morning inventory differences
 
 The report still detects drift. Three Claude Mythos 5 IDs and GPT-5.6 Cyber
 listed no public OpenRouter backends. ERNIE Free, Particle Free and GLM 5.2
@@ -145,3 +145,48 @@ and the pins use registry digests. Cursor lacks fresh digests. Auggie
 changed its Node minimum and executable. Those two previous pins stay in place.
 [Mistral Vibe](https://api.github.com/repos/mistralai/mistral-vibe/releases/tags/v3.2.4)
 now lists Windows ARM64 and no Intel macOS archive for this version.
+
+## Follow-up at 16:28 UTC
+
+The second static pass covered 2,089 model records across 121 endpoint
+projections. A model served on several endpoints counts once per endpoint.
+All 12 anonymous inventories responded. Of the remaining projections, 39
+require credentials, 63 have no supported operation catalog, six need another
+discovery method and one requires a local runtime. The figures below include
+retirement markers and gated entries. A directory listing alone cannot
+establish access for a particular account.
+
+| Operation | Presets | Records | Anonymous inventory counts |
+| --- | ---: | ---: | --- |
+| Chat | 42 | 1,428 | OpenRouter 479, Vercel 328, Qiniu 93, Friendli 5, ZenMux 182 |
+| Image | 9 | 135 | OpenRouter 69 |
+| Embedding | 17 | 133 | OpenRouter 43, Jina 32 across operations |
+| Transcription | 22 | 108 | OpenRouter 38 |
+| Speech synthesis | 14 | 98 | OpenRouter 51 |
+| Decisions | 12 | 88 | OpenRouter 56 |
+| Video | 5 | 99 | OpenRouter 35 |
+
+- The [US MiniMax endpoint](https://platform.minimax.io/docs/api-reference/text-openai-api)
+  keeps its own credentials. [Grok](https://docs.grok.com/developers/rest-api-reference/inference)
+  shares model metadata with xAI while keeping the selected origin. New routes
+  include [INTELLECT-4](https://openrouter.ai/api/v1/models/prime-intellect/intellect-4/endpoints),
+  [Muse Glimmer](https://openrouter.ai/api/v1/models/meta/muse-glimmer-1.5/endpoints)
+  and [Helium on ZenMux](https://zenmux.ai/google/gemini-helium). The Helium
+  adapters respect both the segment limit and any lower known account limit.
+- [Jina](https://api.jina.ai/v1/models) adds v5.1 embeddings and a decisions
+  route. The voice pass compared 2,138 model and voice pairs with serving
+  backends. [Orpheus](https://openrouter.ai/canopylabs/orpheus-3b-0.1-ft)
+  now offers seven voices. Retirements apply only to verified endpoints,
+  including [Alibaba's discontinued transcription snapshots](https://www.alibabacloud.com/help/en/model-studio/model-depreciation).
+  Saved selections remain identifiable until the user chooses a replacement.
+- All 45 active registry entries now match the directory versions. Cursor
+  published six matching digests. [Auggie](https://docs.augmentcode.com/cli/reference)
+  now needs Node 22.19 or newer. The full package check covered 22 npm pins
+  and two PyPI pins. Of 146 binary entries, 122 matched independent publisher
+  digests. For the remaining 24, HTTP HEAD verified availability only.
+  Antigravity and Muse Code use registry hashes. Cortex Code and Poolside
+  retain the reviewed hashes for unchanged assets.
+
+Some public routes still have no serving backend. An empty inventory or an
+authentication error cannot establish a retirement date. The provider's live
+discovery path remains available for account-specific models.
