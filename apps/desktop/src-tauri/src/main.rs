@@ -1182,7 +1182,7 @@ fn main() {
             async commands::create_user_memory_cmd(state, content),
             async commands::update_user_memory_cmd(state, id, content),
             async commands::delete_user_memory_cmd(state, id),
-            async commands::list_agent_procedural_memories_cmd(state, limit),
+            async commands::list_agent_procedural_memories_cmd(state, limit, query),
             async commands::delete_agent_procedural_memory_cmd(state, id),
             // Agent scratchpad
             async commands::get_agent_scratchpad_cmd(state, conversation_id),
