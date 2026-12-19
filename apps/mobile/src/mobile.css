@@ -223,7 +223,7 @@
 .mobile-drawer-footer button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 46px; text-align: left; padding: 10px 12px; font-size: 13px; border-radius: 10px; }
 .mobile-drawer-footer button:active { background: var(--color-surface-1); }
 .mobile-settings-form { display: flex; flex-direction: column; gap: 17px; }
-.mobile-app label { display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--color-text-secondary); }
+.mobile-app label:where(:not(.phone-question-choice)) { display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--color-text-secondary); }
 .mobile-app :where(input,select,textarea):not(.native-composer-input,[type=checkbox],[type=radio]) { min-height: 44px; padding: 11px 12px; border: 1px solid var(--color-border); border-radius: 10px; background: transparent; color: var(--color-text-primary); width: 100%; font-size: 16px; box-shadow: none; outline: none; }
 .mobile-app input:is([type=checkbox],[type=radio]) { flex: 0 0 20px; width: 20px; height: 20px; padding: 0; accent-color: var(--color-accent); }
 .mobile-app [data-testid=conversation-storage-manager] label { flex-direction: row; align-items: center; min-height: 48px; }

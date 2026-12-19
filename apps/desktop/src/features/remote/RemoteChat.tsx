@@ -1789,8 +1789,8 @@ function PhoneQuestion({ item, onSubmit }: {
       return <fieldset key={q.id} disabled={busy} className="min-w-0 space-y-2">
         <legend className="mb-2 max-w-full text-sm">{q.question}</legend>
         {q.options?.map(option => <label key={option.label}
-          className="flex min-h-11 cursor-pointer touch-manipulation items-center gap-3 rounded-xl bg-surface-2 px-3 py-2 text-sm">
-          <input className="size-5 shrink-0" type={multi ? 'checkbox' : 'radio'} name={item.interactionId + '-' + q.id}
+          className="phone-question-choice flex min-h-11 cursor-pointer touch-manipulation items-center gap-3 rounded-xl border border-transparent bg-surface-2 px-3 py-2 text-sm text-text-primary has-checked:border-accent has-focus-visible:ring-2 has-focus-visible:ring-accent">
+          <input className="size-5 shrink-0 accent-accent" type={multi ? 'checkbox' : 'radio'} name={item.interactionId + '-' + q.id}
             checked={!omitted && checked.includes(option.label)}
             onChange={event => {
               const next = !multi ? [option.label] : event.currentTarget.checked
