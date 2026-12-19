@@ -4760,7 +4760,7 @@ mod tests {
     }
 
     #[test]
-    fn october_router_and_ark_tool_turns_authorize_and_replay_after_persistence() {
+    fn gateway_and_ark_tool_turns_authorize_and_replay_after_persistence() {
         use crate::llm::provider_turn::{
             ProviderReplayPayload, ProviderTurnEnvelope, RouteSnapshot,
         };
@@ -4772,6 +4772,16 @@ mod tests {
                 ProviderType::OpenRouter,
                 "https://openrouter.ai/api/v1",
                 "typesafe/jev-router",
+            ),
+            (
+                ProviderType::OpenAi,
+                "https://ai-gateway.vercel.sh/v1",
+                "deepseek/deepseek-v4.1-flash-1214",
+            ),
+            (
+                ProviderType::OpenAi,
+                "https://ai-gateway.vercel.sh/v1",
+                "meta/muse-ember-1.1",
             ),
             (
                 ProviderType::Qwen,
@@ -4876,6 +4886,9 @@ mod tests {
                     serde_json::Value::Array(details.clone())
                 );
                 assert!(body.get("reasoning").is_none());
+            } else if profile.key.endpoint_id == "vercel-ai-gateway" {
+                assert_eq!(body["messages"][0]["reasoning"], "Retained reasoning");
+                assert!(body["messages"][0].get("reasoning_content").is_none());
             } else {
                 assert_eq!(
                     body["messages"][0]["reasoning_content"], "Retained reasoning",

@@ -637,7 +637,8 @@
           }
         },
         "documentationRef": "https://openrouter.ai/microsoft/mai-image-2.7"
-      }
+      },
+      {"id":"meta/muse-image-2","name":"Meta: Muse Image 2","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-17","documentationRef":"https://openrouter.ai/api/v1/images/models/meta/muse-image-2/endpoints","inputModalities":["text","image"],"outputModalities":["image"],"qualityOptions":[],"sizeOptions":[{"value":"auto","label":"Auto"}],"outputFormats":["png"],"supportedParameters":{}}
     ],
     "sizeOptions": [{"value":"auto","label":"Auto"}],
     "qualityOptions": [],

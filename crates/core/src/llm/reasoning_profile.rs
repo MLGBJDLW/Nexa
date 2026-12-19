@@ -1164,6 +1164,22 @@ pub fn resolve_reasoning_profile(
                 ),
                 ReasoningBudgetField::None,
             ),
+            "mistral-5-nano" | "mistral-5-flash" => profile(
+                key,
+                "mistral-5-reasoning-v1",
+                ThinkingModeControl::AlwaysOn,
+                ReasoningEffortField::TopLevel,
+                ReasoningEffortMapping::Exact,
+                (
+                    &[
+                        ReasoningEffort::Low,
+                        ReasoningEffort::High,
+                        ReasoningEffort::Max,
+                    ],
+                    None,
+                ),
+                ReasoningBudgetField::None,
+            ),
             "zai-glm-5-3" | "zai-glm-5-3-flash" => profile(
                 key,
                 "mistral-hosted-glm53-v1",
@@ -2423,6 +2439,27 @@ mod tests {
             mistral.wire_effort(Some(&ReasoningEffort::High)).as_deref(),
             Some("high")
         );
+
+        for model in ["mistral-5-nano", "mistral-5-0-flash"] {
+            let native = resolve_reasoning_profile(
+                ProviderType::OpenAi,
+                Some("https://api.mistral.ai/v1"),
+                ReasoningApiStyle::OpenAiChatCompletions,
+                model,
+            );
+            assert_eq!(native.mode_control, ThinkingModeControl::AlwaysOn);
+            assert_eq!(native.effort_field, ReasoningEffortField::TopLevel);
+            assert_eq!(native.budget_field, ReasoningBudgetField::None);
+            assert_eq!(
+                native.wire_effort(Some(&ReasoningEffort::Max)).as_deref(),
+                Some("max")
+            );
+            assert_eq!(native.wire_effort(Some(&ReasoningEffort::None)), None);
+            assert_eq!(
+                native.reasoning_history_encoding,
+                ReasoningHistoryEncoding::MistralContentChunks
+            );
+        }
 
         let meta = resolve_reasoning_profile(
             ProviderType::OpenAi,

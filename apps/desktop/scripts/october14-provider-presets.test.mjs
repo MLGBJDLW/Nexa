@@ -387,7 +387,9 @@ test('free Decider routes stay unique and opt-in on the Decisions provider', () 
     const matches = router.models.filter(row => row.id === id);
     assert.equal(matches.length, 1, `${id} must remain a unique selectable route`);
     const [item] = matches;
-    assert.equal(item.status, 'active');
+    const announcedRetirement = id === 'perplexity/pplx-decider-flash-v1.2';
+    assert.equal(item.status, announcedRetirement ? 'deprecated' : 'active');
+    assert.equal(item.deprecationDate, announcedRetirement ? '2026-12-28' : undefined);
     assert.equal(item.resolvedModel, undefined);
     assert.equal(item.replacementModelId, undefined);
   }
@@ -416,4 +418,36 @@ test('HeyGen Decisions routes remain opt-in and retired router models retain sav
     assert.equal(entry.deprecationDate, '2026-11-15');
     assert.equal(entry.replacementModelId, undefined);
   }
+});
+
+test('December 18 Mistral 5 routes are opt-in and keep distinct reasoning contracts', () => {
+  const ids = [['mistral', '', ['low', 'high', 'max']], ['openrouter', 'mistralai/', ['low', 'high', 'max']], ['vercel-ai-gateway', 'mistral/', ['low', 'high']]];
+  for (const [provider, prefix, efforts] of ids) {
+    for (const size of ['nano', 'flash']) {
+      const entry = model(provider, `${prefix}mistral-5-${size}`);
+      assert.equal(entry.recommended, false);
+      assert.equal(entry.contextTokens, 1_048_576);
+      assert.equal(entry.maxOutputTokens, 262_144);
+      assert.deepEqual(entry.inputModalities, ['text', 'image']);
+      assert.equal(entry.supportsTools, true);
+      assert.equal(entry.supportsStructuredOutput, true);
+      assert.equal(entry.capabilities.reasoning.mode, 'always');
+      assert.deepEqual(entry.capabilities.reasoning.effortLevels, efforts);
+      assert.equal(entry.capabilities.reasoning.thinkingBudget.enabled, false);
+    }
+  }
+  assert.equal(model('mistral', 'mistral-5-0-nano').id, 'mistral-5-nano');
+  assert.equal(model('mistral', 'mistral-large-4').recommended, true);
+  assert.equal(model('openrouter', 'google/gemini-4-hydrogen').recommended, true);
+  assert.equal(model('vercel-ai-gateway', 'zai/glm-5.4').recommended, true);
+
+  const tee = model('openrouter', 'deepseek/deepseek-v4.1-flash-1214:tee');
+  assert.equal(tee.recommended, false);
+  assert.equal(tee.maxOutputTokens, 943_718);
+  assert.notEqual(tee.id, model('openrouter', 'deepseek/deepseek-v4.1-flash-1214').id);
+
+  const inkling = model('openrouter', 'thinkingmachines/inkling-small');
+  assert.equal(inkling.status, 'deprecated');
+  assert.equal(inkling.deprecationDate, '2026-12-24');
+  assert(!inkling.replacementModelId);
 });

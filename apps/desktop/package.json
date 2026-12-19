@@ -105,7 +105,7 @@
     "picomatch": "file:../../vendor/picomatch-safe",
     "tailwindcss": "^4",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
-    "vite": "^6.4.5"
+    "vite": "^6.4.6"
   },
   "overrides": {
     "katex": "$katex",

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { isChatModelId } from '../shared/chat-model-ids.mjs';
 import {
   compareEndpointModels,
@@ -476,9 +477,140 @@ for (const [id, deadline] of [
   ['nace-ai/drex-max', '2026-12-19'], ['nace-ai/drex-max-finance', '2026-12-19'],
 ]) {
   const model = openRouterDecision.models.find(model => model.id === id);
-  assert.equal(model.status, 'deprecated');
+  assert.equal(model.status, deadline === '2026-12-15' ? 'removed' : 'deprecated');
+  if (model.status === 'removed') assert.equal(model.recommended, false);
   assert.equal(model.deprecationDate, deadline);
   assert.equal(model.replacementModelId, undefined);
   assert.equal(orText(id), undefined);
 }
 assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~perplexity/pplx-decider-flash-latest');
+
+{
+  const presets = JSON.parse(readFileSync(new URL('../shared/provider-presets.json', import.meta.url), 'utf8'));
+  const model = (provider, id) => presets.find(row => row.id === provider).models.find(row => row.id === id);
+  const openRouterDates = {
+    'google/gemini-3.7-flash': '2027-01-28',
+    'google/gemini-3.6-flash': '2027-01-28',
+    'google/gemini-3.1-flash-lite-preview': '2026-12-28',
+    'google/gemini-2.5-pro-preview': '2026-12-28',
+    'openai/gpt-audio': '2027-01-20',
+    'openai/gpt-audio-mini': '2027-01-20',
+    'openai/gpt-5': '2027-02-09',
+    'openai/gpt-5-nano': '2027-02-09',
+    'openai/gpt-4.1-mini': '2027-01-14',
+    'anthropic/claude-opus-4.1': '2027-01-08',
+  };
+  for (const [id, date] of Object.entries(openRouterDates)) {
+    assert.equal(model('openrouter', id).status, 'deprecated', id);
+    assert.equal(model('openrouter', id).deprecationDate, date, id);
+  }
+  assert.equal(model('openai', 'gpt-5').status, 'removed');
+  assert.equal(model('google', 'gemini-4-argon').replacementModelId, 'gemini-4-carbon');
+  assert.equal(model('vertex', 'gemini-4-argon').status, 'active');
+  assert.equal(model('openrouter', 'google/gemini-4-argon').status, 'active');
+}
+
+{
+  const decisions = JSON.parse(readFileSync(new URL('../shared/system-one-provider-presets.json', import.meta.url), 'utf8'));
+  const openrouter = decisions.find(row => row.id === 'openrouter');
+  for (const [id, contextTokens, inputs] of [
+    ['nace-ai/drex-max-v2', 262144, ['text', 'image']],
+    ['morph/prism', 16384, ['text']],
+  ]) {
+    const item = openrouter.models.find(row => row.id === id);
+    assert.deepEqual([item.contextTokens, item.inputModalities, item.outputModalities, item.recommended],
+      [contextTokens, inputs, ['decisions'], false]);
+  }
+  assert.equal(openrouter.models.find(row => row.recommended).id, '~perplexity/pplx-decider-flash-latest');
+  assert.equal(openrouter.models.find(row => row.id === 'nace-ai/drex-max').deprecationDate, '2026-12-19');
+}
+
+{
+  const read = name => JSON.parse(readFileSync(new URL(`../shared/${name}-presets.json`, import.meta.url), 'utf8')).find(row => row.id === 'openrouter');
+  const chat = read('provider').models;
+  const decisions = read('system-one-provider').models;
+  for (const [id, context, max, inputs, tools] of [
+    ['juice/juice-1', 32000, 28800, ['text', 'image'], false],
+    ['scaledown/toolcall-fast:free', 100000, 90000, ['text'], true],
+  ]) {
+    const row = chat.find(model => model.id === id);
+    assert.deepEqual([row.contextTokens, row.maxOutputTokens, row.inputModalities, row.outputModalities, row.supportsTools, row.supportsStructuredOutput, row.recommended],
+      [context, max, inputs, ['text'], tools, false, false]);
+    assert.ok(!decisions.some(model => model.id === id), id);
+  }
+  for (const [id, context, max, inputs] of [
+    ['google/gemini-decision-2', 262144, 235929, ['text', 'image', 'audio', 'video', 'file']],
+    ['liquid/d1.3', 65536, 58982, ['text', 'image']],
+    ['nvidia/nemotron-3.5-decision-8b', 131072, 117964, ['text']],
+    ['nvidia/nemotron-3.5-decision-8b:free', 131072, 117964, ['text']],
+  ]) {
+    const row = decisions.find(model => model.id === id);
+    assert.deepEqual([row.contextTokens, row.maxOutputTokens, row.inputModalities, row.outputModalities, row.recommended],
+      [context, max, inputs, ['decisions'], false]);
+    assert.ok(!chat.some(model => model.id === id), id);
+  }
+  assert.equal(decisions[0].id, 'nace-ai/drex-max-finance');
+  assert.equal(decisions.find(row => row.recommended).id, '~perplexity/pplx-decider-flash-latest');
+}
+
+// December 17: the free Ember ID is a tombstone, never a paid substitution.
+{
+  const retired = orText('meta/muse-ember-1.1:free');
+  assert.deepEqual([retired.status, retired.deprecationDate, retired.replacementModelId], ['removed', '2026-12-16', undefined]);
+  const paid = orText('meta/muse-ember-1.1');
+  assert.deepEqual([paid.status, paid.recommended, paid.maxOutputTokens], ['active', false, 524_288]);
+  const vercel = textPresets.find(preset => preset.id === 'vercel-ai-gateway').models;
+  assert.equal(vercel.find(model => model.recommended).id, 'zai/glm-5.4');
+  assert.deepEqual(vercel.slice(-3).map(row => [row.id, row.supportsTools, row.recommended]),
+    [['deepseek/deepseek-v4.1-flash-1214', true, false], ['meta/muse-ember-1.1', true, false], ['juice/juice-1', false, false]]);
+  assert.ok(!vercel.some(model => ['typesafe-ai/jev-1.16.0', 'langchain/raven-1'].includes(model.id)));
+}
+{
+  const openRouter = (file, id = 'openrouter') =>
+    JSON.parse(readFileSync(new URL('../shared/' + file + '-provider-presets.json', import.meta.url), 'utf8'))
+      .find(preset => preset.id === id);
+  const stt = openRouter('stt');
+  assert.deepEqual([stt.models.find(m => m.id === 'stepfun/stepaudio-3-asr-max').recommended, stt.transcription.transcriptDelivery,
+    stt.transcription.engineStreamingCapable], [false, 'finalOnly', false]);
+  assert.equal(stt.models.find(m => m.recommended).id, 'openai/whisper-large-v3-turbo');
+  const tts = openRouter('tts');
+  for (const id of ['fish-audio/s3-pro', 'stepfun/stepaudio-3-tts']) {
+    const m = tts.models.find(row => row.id === id);
+    assert.deepEqual([m.outputFormats, m.speedRange, m.recommended], [['mp3'], [0.5, 2], false]);
+  }
+  assert.equal(tts.models.find(m => m.recommended).id, 'hexgrad/kokoro-82m');
+  assert.deepEqual(tts.voiceGroups.find(g => g.modelIds.includes('stepfun/stepaudio-3-tts')).voices, [
+    'lively-girl', 'livelybreezy-female', 'elegantgentle-female', 'magnetic-voiced-male',
+    'vibrant-youth', 'soft-spoken-gentleman', 'zixinnansheng',
+  ]);
+  assert.ok(tts.models.some(m => m.id === 'fish-audio/s3-pro:free'));
+  const img = openRouter('image', 'openrouter-images').models.find(m => m.id === 'meta/muse-image-2');
+  assert.deepEqual([img.inputModalities, img.outputModalities, img.recommended], [['text', 'image'], ['image'], false]);
+  const vid = openRouter('video', 'openrouter-video').models.find(m => m.modelId === 'meta/muse-video-2');
+  assert.deepEqual(vid.operationCapabilities.map(m => [m.operation, m.inputRoles, m.durationOptions[0].resolution, m.supportsAudio, m.supportsSeed]),
+    [['text_to_video', [], '720p', true, false]]);
+  assert.deepEqual(vid.operationCapabilities[0].durationOptions[0].durationsSeconds, Array.from({length:27}, (_, index) => index + 4));
+  for (const id of ['typesafe/jev-1.16', 'langchain/raven-1:free', 'perplexity/guardian-1-decider']) {
+    const row = openRouterDecision.models.find(row => row.id === id);
+    assert.deepEqual([row.recommended, row.outputModalities], [false, ['decisions']]);
+    assert.ok(!orText(id));
+  }
+  assert.equal(openRouterDecision.models.find(row => row.id === 'perplexity/pplx-decider-flash-v1.2').deprecationDate, '2026-12-28');
+  assert.equal(openRouterDecision.models.find(row => row.recommended && row.status === 'active').id, '~perplexity/pplx-decider-flash-latest');
+}
+{
+  const acp = JSON.parse(readFileSync(new URL('../shared/external-agent-presets.json', import.meta.url), 'utf8'));
+  for (const [id, version, command, pack] of [
+    ['cline', '3.0.77', 'npx', 'cline'],
+    ['codebuddy-code', '2.191.3', 'npx', '@tencent-ai/codebuddy-code'],
+    ['codex-acp', '2.16.1', 'codex-acp', '@agentclientprotocol/codex-acp'],
+    ['gemini', '0.74.1', 'gemini', '@google/gemini-cli'],
+    ['qwen-code', '0.30.6', 'qwen', '@qwen-code/qwen-code'],
+  ]) {
+    const row = acp.find(item => item.registryId === id);
+    const pin = pack + '@' + version;
+    assert.deepEqual([row.registryVersion, row.command, row.distribution.npx.package], [version, command, pin]);
+    if (command === 'npx') assert.deepEqual(row.args, ['--yes', pin, '--acp']);
+  }
+  assert.ok(!acp.some(row => ['agoragentic-acp', 'kimi'].includes(row.registryId)));
+}

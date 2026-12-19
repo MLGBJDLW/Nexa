@@ -1,35 +1,5 @@
 [
   {
-    "id": "acp-agoragentic-acp",
-    "name": "Agoragentic",
-    "provider": "acp_agoragentic_acp",
-    "runtime": "acp",
-    "baseUrl": "",
-    "requiresApiKey": false,
-    "models": [],
-    "icon": "/provider-icons/agents/agoragentic-acp.svg",
-    "description": "Agent marketplace with 174+ AI capabilities. Browse, invoke, and pay for agent services settled in USDC on Base L2.",
-    "command": "npx",
-    "args": [
-      "--yes",
-      "agoragentic-mcp@1.3.0",
-      "--acp"
-    ],
-    "env": {},
-    "docsUrl": "https://agoragentic.com",
-    "registryId": "agoragentic-acp",
-    "registryVersion": "1.3.0",
-    "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
-    "distribution": {
-      "npx": {
-        "package": "agoragentic-mcp@1.3.0",
-        "args": [
-          "--acp"
-        ]
-      }
-    }
-  },
-  {
     "id": "acp-amp-acp",
     "name": "Amp",
     "provider": "acp_amp_acp",
@@ -376,17 +346,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "cline@3.0.76",
+      "cline@3.0.77",
       "--acp"
     ],
     "env": {},
     "docsUrl": "https://cline.bot/cli",
     "registryId": "cline",
-    "registryVersion": "3.0.76",
+    "registryVersion": "3.0.77",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "cline@3.0.76",
+        "package": "cline@3.0.77",
         "args": [
           "--acp"
         ]
@@ -406,17 +376,17 @@
     "command": "npx",
     "args": [
       "--yes",
-      "@tencent-ai/codebuddy-code@2.191.1",
+      "@tencent-ai/codebuddy-code@2.191.3",
       "--acp"
     ],
     "env": {},
     "docsUrl": "https://www.codebuddy.cn/cli/",
     "registryId": "codebuddy-code",
-    "registryVersion": "2.191.1",
+    "registryVersion": "2.191.3",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@tencent-ai/codebuddy-code@2.191.1",
+        "package": "@tencent-ai/codebuddy-code@2.191.3",
         "args": [
           "--acp"
         ]
@@ -438,11 +408,11 @@
     "env": {},
     "docsUrl": "https://github.com/agentclientprotocol/codex-acp",
     "registryId": "codex-acp",
-    "registryVersion": "2.14.1",
+    "registryVersion": "2.16.1",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@agentclientprotocol/codex-acp@2.14.1"
+        "package": "@agentclientprotocol/codex-acp@2.16.1"
       }
     }
   },
@@ -954,11 +924,11 @@
     "env": {},
     "docsUrl": "https://geminicli.com",
     "registryId": "gemini",
-    "registryVersion": "0.73.0",
+    "registryVersion": "0.74.1",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@google/gemini-cli@0.73.0",
+        "package": "@google/gemini-cli@0.74.1",
         "args": [
           "--acp"
         ]
@@ -2161,11 +2131,11 @@
     "env": {},
     "docsUrl": "https://qwenlm.github.io/qwen-code-docs/en/users/overview",
     "registryId": "qwen-code",
-    "registryVersion": "0.30.0",
+    "registryVersion": "0.30.6",
     "registrySource": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
     "distribution": {
       "npx": {
-        "package": "@qwen-code/qwen-code@0.30.0",
+        "package": "@qwen-code/qwen-code@0.30.6",
         "args": [
           "--acp",
           "--experimental-skills"

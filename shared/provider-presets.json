@@ -1572,6 +1572,9 @@
           }
         }
       },
+      {"id":"mistralai/mistral-5-nano","name":"Mistral: Mistral 5 Nano","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://openrouter.ai/api/v1/models/mistralai/mistral-5-nano/endpoints","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","presence_penalty","reasoning","reasoning_effort","response_format","seed","stop","structured_outputs","tool_choice","tools","top_logprobs","top_p"]},
+      {"id":"mistralai/mistral-5-flash","name":"Mistral: Mistral 5 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://openrouter.ai/api/v1/models/mistralai/mistral-5-flash/endpoints","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"supportedParameters":["frequency_penalty","include_reasoning","logprobs","max_tokens","presence_penalty","reasoning","reasoning_effort","response_format","seed","stop","structured_outputs","tool_choice","tools","top_logprobs","top_p"]},
+      {"id":"deepseek/deepseek-v4.1-flash-1214:tee","name":"DeepSeek: DeepSeek V4.1 Flash 1214 (TEE)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-1214:tee/endpoints","contextTokens":1048576,"maxOutputTokens":943718,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"supportedParameters":["include_reasoning","logprobs","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","tool_choice","tools","top_logprobs"]},
       {
         "id": "google/gemini-4-neon",
         "name": "Google: Gemini 4 Neon",
@@ -2390,11 +2393,11 @@
         "id": "meta/muse-ember-1.1:free",
         "name": "Meta: Muse Ember 1.1 (free)",
         "source": "official",
-        "status": "active",
+        "status": "removed",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
-        "lastVerifiedAt": "2026-12-09",
+        "lastVerifiedAt": "2026-12-17",
         "documentationRef": "https://openrouter.ai/api/v1/models/meta/muse-ember-1.1:free/endpoints",
         "contextTokens": 1048576,
         "maxOutputTokens": 524288,
@@ -2440,7 +2443,8 @@
               "enabled": false
             }
           }
-        }
+        },
+        "deprecationDate": "2026-12-16"
       },
       {
         "id": "motif-technologies/motif-3",
@@ -4628,9 +4632,10 @@
         "id": "inclusionai/ling-3.0-flash-vl",
         "name": "inclusionAI: Ling 3.0 Flash VL",
         "source": "official",
-        "status": "deprecated",
+        "status": "removed",
+        "recommended": false,
         "productReadiness": "known",
-        "lastVerifiedAt": "2026-12-08",
+        "lastVerifiedAt": "2026-12-16",
         "documentationRef": "https://openrouter.ai/inclusionai/ling-3.0-flash-vl",
         "contextTokens": 131072,
         "maxOutputTokens": 32768,
@@ -7268,7 +7273,7 @@
         "contextTokens": 1048576,
         "maxOutputTokens": 65536,
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "lastVerifiedAt": "2026-11-14",
         "modalities": [
           "text",
@@ -7319,7 +7324,8 @@
           "tools",
           "top_p"
         ],
-        "documentationRef": "https://openrouter.ai/google/gemini-3.7-flash"
+        "documentationRef": "https://openrouter.ai/google/gemini-3.7-flash",
+        "deprecationDate": "2027-01-28"
       },
       {
         "id": "google/gemini-3.6-flash",
@@ -7328,7 +7334,7 @@
         "contextTokens": 1048576,
         "maxOutputTokens": 65536,
         "source": "official",
-        "status": "active",
+        "status": "deprecated",
         "lastVerifiedAt": "2026-11-14",
         "modalities": [
           "text",
@@ -7380,7 +7386,8 @@
           "tools",
           "top_p"
         ],
-        "documentationRef": "https://openrouter.ai/google/gemini-3.6-flash"
+        "documentationRef": "https://openrouter.ai/google/gemini-3.6-flash",
+        "deprecationDate": "2027-01-28"
       },
       {
         "id": "google/gemini-3.5-flash",
@@ -10862,6 +10869,7 @@
       {
         "id": "google/gemini-3.1-flash-lite-preview",
         "name": "Google: Gemini 3.1 Flash Lite Preview",
+        "status": "deprecated",
         "tagKey": "providers.tagReasoning",
         "capabilities": {
           "vision": true,
@@ -10911,7 +10919,8 @@
         "source": "official",
         "lastVerifiedAt": "2026-11-14",
         "documentationRef": "https://openrouter.ai/google/gemini-3.1-flash-lite-preview",
-        "maxOutputTokens": 65536
+        "maxOutputTokens": 65536,
+        "deprecationDate": "2026-12-28"
       },
       {
         "id": "bytedance-seed/seed-2.0-mini",
@@ -12132,6 +12141,7 @@
       {
         "id": "openai/gpt-audio",
         "name": "OpenAI: GPT Audio",
+        "status": "deprecated",
         "capabilities": {
           "vision": false,
           "reasoning": null
@@ -12166,11 +12176,13 @@
         "source": "official",
         "lastVerifiedAt": "2026-11-14",
         "documentationRef": "https://openrouter.ai/openai/gpt-audio",
-        "maxOutputTokens": 16384
+        "maxOutputTokens": 16384,
+        "deprecationDate": "2027-01-20"
       },
       {
         "id": "openai/gpt-audio-mini",
         "name": "OpenAI: GPT Audio Mini",
+        "status": "deprecated",
         "capabilities": {
           "vision": false,
           "reasoning": null
@@ -12205,7 +12217,8 @@
         "source": "official",
         "lastVerifiedAt": "2026-11-14",
         "documentationRef": "https://openrouter.ai/openai/gpt-audio-mini",
-        "maxOutputTokens": 16384
+        "maxOutputTokens": 16384,
+        "deprecationDate": "2027-01-20"
       },
       {
         "id": "z-ai/glm-4.7-flash",
@@ -15529,8 +15542,9 @@
         "lastVerifiedAt": "2026-12-12",
         "documentationRef": "https://openrouter.ai/openai/gpt-5",
         "maxOutputTokens": 128000,
-        "status": "active",
-        "recommended": false
+        "status": "deprecated",
+        "recommended": false,
+        "deprecationDate": "2027-02-09"
       },
       {
         "id": "openai/gpt-5-mini",
@@ -15633,8 +15647,9 @@
         "lastVerifiedAt": "2026-12-12",
         "documentationRef": "https://openrouter.ai/openai/gpt-5-nano",
         "maxOutputTokens": 360000,
-        "status": "active",
-        "recommended": false
+        "status": "deprecated",
+        "recommended": false,
+        "deprecationDate": "2027-02-09"
       },
       {
         "id": "openai/gpt-oss-120b:free",
@@ -15806,6 +15821,7 @@
       {
         "id": "anthropic/claude-opus-4.1",
         "name": "Anthropic: Claude Opus 4.1",
+        "status": "deprecated",
         "tagKey": "providers.tagReasoning",
         "capabilities": {
           "vision": true,
@@ -15844,7 +15860,8 @@
         "source": "official",
         "lastVerifiedAt": "2026-11-14",
         "documentationRef": "https://openrouter.ai/anthropic/claude-opus-4.1",
-        "maxOutputTokens": 32000
+        "maxOutputTokens": 32000,
+        "deprecationDate": "2027-01-08"
       },
       {
         "id": "mistralai/codestral-2508",
@@ -16783,6 +16800,7 @@
       {
         "id": "google/gemini-2.5-pro-preview",
         "name": "Google: Gemini 2.5 Pro Preview 06-05",
+        "status": "deprecated",
         "tagKey": "providers.tagReasoning",
         "capabilities": {
           "vision": true,
@@ -16824,7 +16842,8 @@
         "source": "official",
         "lastVerifiedAt": "2026-11-14",
         "documentationRef": "https://openrouter.ai/google/gemini-2.5-pro-preview",
-        "maxOutputTokens": 65536
+        "maxOutputTokens": 65536,
+        "deprecationDate": "2026-12-28"
       },
       {
         "id": "deepseek/deepseek-r1-0528",
@@ -17515,6 +17534,7 @@
       {
         "id": "openai/gpt-4.1-mini",
         "name": "OpenAI: GPT-4.1 Mini",
+        "status": "deprecated",
         "capabilities": {
           "vision": true,
           "reasoning": null
@@ -17544,7 +17564,8 @@
         "source": "official",
         "lastVerifiedAt": "2026-11-14",
         "documentationRef": "https://openrouter.ai/openai/gpt-4.1-mini",
-        "maxOutputTokens": 32768
+        "maxOutputTokens": 32768,
+        "deprecationDate": "2027-01-14"
       },
       {
         "id": "openai/gpt-4.1-nano",
@@ -22343,7 +22364,8 @@
       {
         "id": "thinkingmachines/inkling-small",
         "name": "Thinking Machines: Inkling Small",
-        "status": "active",
+        "status": "deprecated",
+        "deprecationDate": "2026-12-24",
         "access": "public",
         "productReadiness": "known",
         "recommended": false,
@@ -22377,7 +22399,7 @@
           "top_p"
         ],
         "source": "official",
-        "lastVerifiedAt": "2026-11-14",
+        "lastVerifiedAt": "2026-12-18",
         "documentationRef": "https://openrouter.ai/thinkingmachines/inkling-small",
         "maxOutputTokens": 262144,
         "capabilities": {
@@ -26492,7 +26514,10 @@
             "defaultEffort": "high"
           }
         }
-      }
+      },
+      {"id":"juice/juice-1","name":"MagicPath: Juice 1","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-16","documentationRef":"https://openrouter.ai/api/v1/models/juice/juice-1/endpoints","contextTokens":32000,"maxOutputTokens":28800,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"supportedParameters":[],"capabilities":{"vision":true}},
+      {"id":"scaledown/toolcall-fast:free","name":"ScaleDown: Toolcall Fast (free)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-16","documentationRef":"https://openrouter.ai/api/v1/models/scaledown/toolcall-fast:free/endpoints","contextTokens":100000,"maxOutputTokens":90000,"inputModalities":["text"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":false,"supportedParameters":["tools","tool_choice"]},
+      {"id":"meta/muse-ember-1.1","name":"Meta: Muse Ember 1.1 (paid)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-17","documentationRef":"https://openrouter.ai/api/v1/models/meta/muse-ember-1.1/endpoints","contextTokens":1048576,"maxOutputTokens":524288,"inputModalities":["text","image","video","file","audio"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["include_reasoning","max_tokens","reasoning","reasoning_effort","response_format","structured_outputs","temperature","tool_choice","tools","top_p"],"capabilities":{"vision":true}}
     ]
   },
   {
@@ -26557,6 +26582,8 @@
           "structured_outputs"
         ]
       },
+      {"id":"mistral/mistral-5-nano","name":"Mistral 5 Nano","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://vercel.com/ai-gateway/models/mistral/mistral-5-nano","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}},"supportedParameters":["include_reasoning","max_tokens","reasoning","response_format","stop","structured_outputs","temperature","tool_choice","tools"]},
+      {"id":"mistral/mistral-5-flash","name":"Mistral 5 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://vercel.com/ai-gateway/models/mistral/mistral-5-flash","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}},"supportedParameters":["include_reasoning","max_tokens","reasoning","response_format","stop","structured_outputs","temperature","tool_choice","tools"]},
       {
         "id": "minimax/minimax-m4",
         "name": "MiniMax M4",
@@ -26604,7 +26631,10 @@
           "structured_outputs"
         ],
         "supportsStructuredOutput": true
-      }
+      },
+      {"id":"deepseek/deepseek-v4.1-flash-1214","name":"DeepSeek V4.1 Flash 1214","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://vercel.com/ai-gateway/models/deepseek/deepseek-v4.1-flash-1214","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"regions":["us"],"capabilities":{"vision":true,"reasoning":{"mode":"optional","effortLevels":["none","low","high","max"],"disabledMode":"effort","thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}}},
+      {"id":"meta/muse-ember-1.1","name":"Meta Muse Ember 1.1 (paid)","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-19","documentationRef":"https://vercel.com/ai-gateway/models/meta/muse-ember-1.1","contextTokens":1048576,"maxOutputTokens":1048576,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"supportedParameters":["max_tokens","temperature","stop","tools","tool_choice","reasoning","include_reasoning","response_format","structured_outputs"],"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["minimal","low","medium","high","xhigh","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true}}},
+      {"id":"juice/juice-1","name":"Juice 1","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-17","documentationRef":"https://vercel.com/ai-gateway/models/juice/juice-1","contextTokens":32000,"maxOutputTokens":32000,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":false,"supportsStructuredOutput":false,"supportedParameters":["max_tokens","temperature","stop","reasoning","include_reasoning"],"capabilities":{"vision":true}}
     ]
   },
   {
@@ -31763,6 +31793,8 @@
           "mistral-large-latest"
         ]
       },
+      {"id":"mistral-5-nano","name":"Mistral 5 Nano","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://docs.mistral.ai/models/mistral-5-nano","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"aliases":["mistral-5-0-nano"]},
+      {"id":"mistral-5-flash","name":"Mistral 5 Flash","source":"official","status":"active","access":"public","productReadiness":"known","recommended":false,"lastVerifiedAt":"2026-12-18","documentationRef":"https://docs.mistral.ai/models/mistral-5-flash","contextTokens":1048576,"maxOutputTokens":262144,"inputModalities":["text","image"],"outputModalities":["text"],"supportsTools":true,"supportsStructuredOutput":true,"capabilities":{"vision":true,"reasoning":{"mode":"always","effortLevels":["low","high","max"],"thinkingBudget":{"enabled":false},"effortBudgetExclusive":true,"defaultEffort":"high","defaultEnabled":true}},"aliases":["mistral-5-0-flash"]},
       {
         "id": "zai-glm-5-3",
         "name": "Z.ai GLM 5.3",

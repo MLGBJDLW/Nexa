@@ -26,13 +26,14 @@ test('registry refresh keeps reviewed runner constraints only for the same packa
         id: 'example', name: 'Example', version, repository: 'https://example.org/agent',
         distribution: { uvx: { package: `example==${version}`, runnerArgs: ['--offline'], args: ['acp'] } },
       }, { id: 'kimi', name: 'Retired agent', version: '1.0.0', distribution: { npx: { package: 'agent@1.0.0' } } },
+      { id: 'agoragentic-acp', name: 'Withdrawn agent', version: '1.3.0', distribution: { npx: { package: 'agoragentic-mcp@1.3.0' } } },
       { id: 'antigravity-acp', name: 'Google Antigravity', version, distribution: { binary: {
         'linux-x86_64': { cmd: './antigravity', args: ['acp','--process-per-session'], archive: 'https://example.org/agy.tar.gz' },
       } } }] }));
       execFileSync(process.execPath, [script, input], { stdio: 'pipe' });
       const entries = JSON.parse(fs.readFileSync(output, 'utf8'));
       const imported = entries[0];
-      assert.ok(!entries.some(agent => agent.registryId === 'kimi'));
+      assert.ok(!entries.some(agent => ['kimi', 'agoragentic-acp'].includes(agent.registryId)));
       assert.deepEqual(entries.find(agent => agent.provider === 'acp_antigravity_acp').args, ['acp','--process-per-session']);
       assert.deepEqual(imported.distribution.uvx.runnerArgs, version === '1.0.0' ? runnerArgs : undefined);
       assert.deepEqual(imported.args, [...(version === '1.0.0' ? runnerArgs : []), `example==${version}`, 'acp']);
