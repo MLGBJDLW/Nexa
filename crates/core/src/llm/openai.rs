@@ -3426,10 +3426,27 @@ impl OpenAiProvider {
                 }
             }
         }
-        if self.catalog_preset_id() == Some("vercel-ai-gateway") {
+        let vercel = self.catalog_preset_id() == Some("vercel-ai-gateway");
+        if vercel {
             body.reasoning = self
                 .vercel_reasoning(request, body.reasoning.take())
                 .await?;
+        }
+        // Direct calls and fallbacks can bypass the agent's budget planner.
+        if let Some(requested) = body
+            .max_tokens
+            .as_mut()
+            .or(body.max_completion_tokens.as_mut())
+        {
+            if let Some(ceiling) = self
+                .gateway_segment_limits(&request.model)
+                .and_then(|route| route.limits.max_output_tokens)
+                .and_then(|tokens| u32::try_from(tokens).ok())
+            {
+                *requested = (*requested).min(ceiling);
+            }
+        }
+        if vercel {
             return Ok(body);
         }
         if let Some(effort) = &request.reasoning_effort {
@@ -3919,6 +3936,19 @@ impl LlmProvider for OpenAiProvider {
         &self,
     ) -> Result<Option<crate::provider_catalog::ProviderModelCatalogSnapshot>, CoreError> {
         Ok(self.live_capability_catalog_snapshot().await)
+    }
+
+    async fn model_limits(
+        &self,
+        model: &str,
+        _load_if_needed: bool,
+    ) -> Result<Option<super::model_contract::ResolvedCatalogLimits>, CoreError> {
+        if let Some(route) = self.gateway_segment_limits(model) {
+            return Ok(Some(route));
+        }
+        Ok(self.model_catalog_snapshot().await?.and_then(|snapshot| {
+            super::model_contract::ResolvedCatalogLimits::from_snapshot(&snapshot, model)
+        }))
     }
 
     async fn discover_picker_catalog(

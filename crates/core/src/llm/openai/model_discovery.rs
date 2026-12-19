@@ -364,8 +364,9 @@ struct CachedDiscovery {
 }
 
 type AccountCache = VecDeque<(String, Arc<tokio::sync::Mutex<CachedDiscovery>>)>;
+static ACCOUNT_CACHE: OnceLock<Mutex<AccountCache>> = OnceLock::new();
 
-fn account_cache(provider: &OpenAiProvider) -> Arc<tokio::sync::Mutex<CachedDiscovery>> {
+fn account_cache_key(provider: &OpenAiProvider) -> String {
     // Hash the complete identity without retaining credentials in cache keys.
     let mut hasher = blake3::Hasher::new();
     hasher.update(
@@ -391,9 +392,12 @@ fn account_cache(provider: &OpenAiProvider) -> Arc<tokio::sync::Mutex<CachedDisc
             .unwrap_or_default()
             .as_bytes(),
     );
-    let key = hasher.finalize().to_hex().to_string();
-    static CACHE: OnceLock<Mutex<AccountCache>> = OnceLock::new();
-    let mut cache = CACHE
+    hasher.finalize().to_hex().to_string()
+}
+
+fn account_cache(provider: &OpenAiProvider) -> Arc<tokio::sync::Mutex<CachedDiscovery>> {
+    let key = account_cache_key(provider);
+    let mut cache = ACCOUNT_CACHE
         .get_or_init(|| Mutex::new(VecDeque::new()))
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -409,6 +413,24 @@ fn account_cache(provider: &OpenAiProvider) -> Arc<tokio::sync::Mutex<CachedDisc
         cache.pop_front();
     }
     value
+}
+
+/// Only consult an existing gateway inventory. A turn without a picker lookup
+/// must not start discovery, evict another account or wait for a network read.
+fn fresh_gateway_models(provider: &OpenAiProvider) -> Option<Arc<Vec<ModelEntry>>> {
+    let key = account_cache_key(provider);
+    let account = ACCOUNT_CACHE
+        .get()?
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter()
+        .find(|(candidate, _)| candidate == &key)
+        .map(|(_, account)| Arc::clone(account))?;
+    let cached = account.try_lock().ok()?;
+    if !cached.refresh_succeeded || cached.checked_at?.elapsed() >= CATALOG_TTL {
+        return None;
+    }
+    cached.models.clone()
 }
 
 impl ModelEntry {
@@ -512,6 +534,42 @@ impl OpenAiProvider {
             self.catalog_preset_id(),
             Some("vercel-ai-gateway" | "qiniu-ai" | "friendli" | "zenmux")
         )
+    }
+
+    // Both gateways advertise the combined long-decode window. A chat request
+    // can only consume one segment, subject to any smaller account ceiling.
+    fn uses_gateway_segment_limit(&self, model: &str) -> bool {
+        model == "google/gemini-helium"
+            && matches!(
+                self.catalog_preset_id(),
+                Some("vercel-ai-gateway" | "zenmux")
+            )
+    }
+
+    pub(super) fn gateway_segment_limits(
+        &self,
+        model: &str,
+    ) -> Option<crate::llm::model_contract::ResolvedCatalogLimits> {
+        if !self.uses_gateway_segment_limit(model) {
+            return None;
+        }
+        let mut route = crate::llm::model_contract::resolve_configured_model_contract(
+            self.config.provider_type,
+            self.config.base_url.as_deref(),
+            model,
+        )
+        .catalog_limits()?;
+        if let Some(account_limit) = fresh_gateway_models(self).and_then(|models| {
+            models
+                .iter()
+                .filter(|row| row.id == model)
+                .filter_map(|row| row.max_output_tokens.filter(|tokens| *tokens > 0))
+                .min()
+        }) {
+            route.limits.max_output_tokens =
+                Some(route.limits.max_output_tokens?.min(account_limit));
+        }
+        Some(route)
     }
 
     fn uses_native_deepseek_catalog(&self) -> bool {
@@ -1098,11 +1156,7 @@ pub(super) fn snapshot_from_models(
             descriptor.limits.context_tokens = Some(context);
         }
         if let Some(output) = model.max_output_tokens.filter(|output| *output > 0) {
-            // Both gateways publish Helium's combined long-decode window as max_tokens.
-            // The chat adapter sends one generation segment per request.
-            let output = if matches!(preset_id, Some("vercel-ai-gateway" | "zenmux"))
-                && model.id == "google/gemini-helium"
-            {
+            let output = if provider.uses_gateway_segment_limit(&model.id) {
                 output.min(descriptor.limits.max_output_tokens.unwrap_or(output))
             } else {
                 output
@@ -1410,6 +1464,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn helium_segment_limits_reach_the_budget_and_wire_without_refreshing_accounts() {
+        use crate::llm::LlmProvider;
+
+        let model = "google/gemini-helium";
+        for (url, field) in [
+            ("https://ai-gateway.vercel.sh/v1", "max_tokens"),
+            ("https://zenmux.ai/api/v1", "max_completion_tokens"),
+        ] {
+            let mut gateway = provider();
+            gateway.config.provider_type = ProviderType::OpenAi;
+            gateway.config.base_url = Some(url.into());
+            gateway.config.org_id = Some("segment-limit-fixture".into());
+            let cache = account_cache(&gateway);
+            for (advertised, expected) in [(1_048_576, 65_536), (0, 65_536), (8_192, 8_192)] {
+                let row: RawModelEntry = serde_json::from_value(serde_json::json!({
+                    "id":model, "type":"language", "max_tokens":advertised,
+                    "output_modalities":["text"]
+                }))
+                .unwrap();
+                let preset = gateway.catalog_preset_id();
+                assert!(row.available_for_gateway_chat(preset));
+                let row = row.into_model(preset);
+                let picker =
+                    snapshot_from_models(&gateway, Some(std::slice::from_ref(&row)), None, None);
+                let selected = picker.descriptors.iter().find(|m| m.id == model).unwrap();
+                assert_eq!(selected.limits.max_output_tokens, Some(expected), "{url}");
+                *cache.lock().await = CachedDiscovery {
+                    models: Some(Arc::new(vec![row])),
+                    checked_at: Some(Instant::now()),
+                    refresh_succeeded: true,
+                    ..Default::default()
+                };
+                let limits = gateway.model_limits(model, true).await.unwrap().unwrap();
+                assert_eq!(limits.limits.max_output_tokens, Some(expected), "{url}");
+                for (requested, stream) in [(100_000, true), (512, false)] {
+                    let request = CompletionRequest {
+                        model: model.into(),
+                        max_tokens: Some(requested),
+                        ..Default::default()
+                    };
+                    let body = gateway.chat_body(&request, stream).await.unwrap();
+                    let wire = serde_json::to_value(body).unwrap();
+                    assert_eq!(wire[field], expected.min(u64::from(requested)), "{url}");
+                }
+            }
+            let segment = |gateway: &OpenAiProvider| {
+                gateway
+                    .gateway_segment_limits(model)
+                    .unwrap()
+                    .limits
+                    .max_output_tokens
+            };
+            let mut refreshing = cache.lock().await;
+            assert_eq!(segment(&gateway), Some(65_536));
+            refreshing.refresh_succeeded = false;
+            drop(refreshing);
+            assert_eq!(segment(&gateway), Some(65_536));
+            {
+                let mut stale = cache.lock().await;
+                stale.refresh_succeeded = true;
+                stale.checked_at = Instant::now().checked_sub(CATALOG_TTL);
+            }
+            assert_eq!(segment(&gateway), Some(65_536));
+            cache.lock().await.checked_at = Some(Instant::now());
+            assert_eq!(segment(&gateway), Some(8_192));
+            gateway.config.api_key = Some("different-fixture-account".into());
+            assert_eq!(segment(&gateway), Some(65_536));
+            gateway.config.base_url = Some("https://tenant.example/v1".into());
+            assert!(gateway.gateway_segment_limits(model).is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn public_gateway_picker_retains_endpoint_specific_model_metadata() {
         let id = "vendor/new-chat";
         for (url, fields, context, output) in [
@@ -1467,28 +1594,6 @@ mod tests {
             let model = snapshot.descriptors.iter().find(|m| m.id == id).unwrap();
             assert_eq!(model.limits.context_tokens, Some(context), "{url}");
             assert_eq!(model.limits.max_output_tokens, Some(output), "{url}");
-            if matches!(preset_id, Some("vercel-ai-gateway" | "zenmux")) {
-                for (advertised, segment) in [(1_048_576, 65_536), (8_192, 8_192)] {
-                    let helium: RawModelEntry = serde_json::from_value(serde_json::json!({
-                        "id":"google/gemini-helium", "type":"language", "max_tokens":advertised,
-                        "output_modalities":["text"]
-                    }))
-                    .unwrap();
-                    assert!(helium.available_for_gateway_chat(preset_id));
-                    let catalog = snapshot_from_models(
-                        &gateway,
-                        Some(&[helium.into_model(preset_id)]),
-                        None,
-                        None,
-                    );
-                    let selected = catalog
-                        .descriptors
-                        .iter()
-                        .find(|m| m.id == "google/gemini-helium")
-                        .unwrap();
-                    assert_eq!(selected.limits.max_output_tokens, Some(segment), "{url}");
-                }
-            }
             match preset_id {
                 Some("vercel-ai-gateway") => {
                     assert!(model.capabilities.vision && model.capabilities.tool_calling);
