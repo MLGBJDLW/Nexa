@@ -1740,10 +1740,15 @@ async fn empty_learned_memory_does_not_call_embedding_before_the_model_request()
     };
     // Establish that this exact HTTP fixture is reachable before using zero
     // requests as the regression signal. No environment/proxy mutation.
-    create_embedder(&config)
-        .unwrap()
-        .embed("fixture preflight")
-        .unwrap();
+    let preflight = config.clone();
+    tokio::task::spawn_blocking(move || {
+        create_embedder(&preflight)
+            .unwrap()
+            .embed("fixture preflight")
+            .unwrap();
+    })
+    .await
+    .unwrap();
     assert_eq!(calls.swap(0, Ordering::SeqCst), 1);
     let db = Database::open_memory().unwrap();
     db.save_embedder_config(&config).unwrap();
@@ -1813,7 +1818,13 @@ async fn empty_learned_memory_does_not_call_embedding_before_the_model_request()
             .await
             .unwrap();
     let unindexed_calls = calls.load(Ordering::SeqCst);
-    assert!(db.index_feedback_example(None).unwrap());
+    let index_db = db.clone();
+    assert!(
+        tokio::task::spawn_blocking(move || index_db.index_feedback_example(None))
+            .await
+            .unwrap()
+            .unwrap()
+    );
     assert_eq!(calls.swap(0, Ordering::SeqCst), 1);
     let indexed = nexa_core::learning::retrieve_similar_successes(
         &db,
