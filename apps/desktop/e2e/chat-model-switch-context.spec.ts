@@ -45,12 +45,6 @@ test.beforeEach(async ({ page }) => {
         updatedAt: nowIso,
       },
     };
-    if (localStorage.getItem('e2e-runtime-usage') === 'acp') {
-      Object.assign(conversations['conv-model-switch'], {
-        provider: 'hermes', agentConfigId: 'cfg-hermes', model: 'openai-codex:gpt-native',
-      });
-    }
-
     let configs = [
       {
         id: 'cfg-tiny',
@@ -95,15 +89,20 @@ test.beforeEach(async ({ page }) => {
         updatedAt: nowIso,
       },
     ];
-    configs.push({ ...configs[0], id: 'cfg-subscription', name: 'My Copilot plan', provider: 'github_copilot', model: 'unavailable-old-model', isDefault: false });
-    configs.push({ ...configs[0], id: 'cfg-codex', name: 'My Codex plan', provider: 'openai_codex', model: 'unavailable-old-model', isDefault: false });
-    configs.push({ ...configs[0], id: 'cfg-acp', name: 'My Gemini CLI', provider: 'gemini_cli', model: 'unavailable-old-model', isDefault: false });
-    configs.push({ ...configs[0], id: 'cfg-opencode', name: 'My OpenCode', provider: 'opencode', model: 'unavailable-old-model', isDefault: false });
+    configs.push({ ...configs[0], id: 'cfg-subscription', name: 'My Copilot plan', provider: 'github_copilot', model: 'gpt-native', isDefault: false });
+    configs.push({ ...configs[0], id: 'cfg-codex', name: 'My Codex plan', provider: 'openai_codex', model: 'gpt-native', isDefault: false });
+    configs.push({ ...configs[0], id: 'cfg-acp', name: 'My Gemini CLI', provider: 'gemini_cli', model: 'gpt-native', isDefault: false });
+    configs.push({ ...configs[0], id: 'cfg-opencode', name: 'My OpenCode', provider: 'opencode', model: 'gpt-native', isDefault: false });
     const copilotAcp = { ...configs[0], id: 'cfg-copilot-acp', name: 'My Copilot CLI', provider: 'github_copilot_acp', model: 'claude-sonnet-5.5', isDefault: false };
     configs.push({ ...configs[0], id: 'cfg-hermes', name: 'My Hermes', provider: 'hermes', model: 'openai-codex:gpt-native', isDefault: false });
     configs.push({ ...configs[0], id: 'cfg-glm', name: 'GLM gateway', model: 'glm-4.7', isDefault: false });
     configs.push({ ...configs[0], id: 'cfg-sonnet', name: 'Anthropic', provider: 'anthropic', model: 'claude-sonnet-5-5', contextWindow: 1000000, isDefault: false });
     configs.push({ ...configs[0], id: 'cfg-toggle', name: 'Kimi toggle', provider: 'moonshot', model: 'kimi-k2.6', isDefault: false });
+    const restored = configs.find(config => config.id === localStorage.getItem('e2e-restored-profile'));
+    if (restored) Object.assign(conversations['conv-model-switch'], {
+      provider: restored.provider, agentConfigId: restored.id,
+      model: localStorage.getItem('e2e-restored-model') ?? restored.model,
+    });
     const savedConversationModelInputs: Array<Record<string, unknown>> = [];
     (window as unknown as { __savedConversationModelInputs?: Array<Record<string, unknown>> }).__savedConversationModelInputs = savedConversationModelInputs;
 
@@ -202,6 +201,7 @@ test.beforeEach(async ({ page }) => {
             await new Promise<void>(resolve => waiters.push(resolve));
           }
           if (fixture.__catalogError) throw new Error(fixture.__catalogError);
+          if (localStorage.getItem('e2e-empty-catalog') === args.provider) return [];
           if (args.provider === 'github_copilot_acp') {
             const model = args.model ?? 'claude-sonnet-5.5';
             const levels = { 'claude-sonnet-5.5': ['low', 'medium', 'high', 'xhigh', 'max'], 'gpt-5.3-codex': ['low', 'medium', 'high', 'xhigh'] };
@@ -221,9 +221,13 @@ test.beforeEach(async ({ page }) => {
         }
         case 'list_agent_configs_cmd':
           (window as any).__configReads = ((window as any).__configReads ?? 0) + 1;
+          if (localStorage.getItem('e2e-unavailable-profile')) return configs.map(config =>
+            config.id === localStorage.getItem('e2e-unavailable-profile') ? { ...config, model: 'unavailable-old-model' } : clone(config));
+          if (localStorage.getItem('e2e-large-catalog')) return configs.map(config =>
+            config.id === 'cfg-opencode' ? { ...config, model: 'vendor/model-0' } : clone(config));
           if (localStorage.getItem('e2e-ollama')) return [...configs.map(clone), {
             ...configs[0], id: 'cfg-ollama', isDefault: false, provider: 'ollama', name: 'Local Ollama',
-            baseUrl: 'http://127.0.0.1:11434', model: 'local-first',
+            baseUrl: 'http://localhost:11434', model: 'local-first',
           }];
           if (localStorage.getItem('e2e-strata')) return [...configs.map(clone), {
             ...configs[0], id: 'cfg-strata', isDefault: false, provider: 'strata', name: 'Local Strata',
@@ -240,8 +244,12 @@ test.beforeEach(async ({ page }) => {
           if (config.provider === 'ollama') {
             const probes = JSON.parse(sessionStorage.getItem('ollama-probes') || '[]') as string[];
             sessionStorage.setItem('ollama-probes', JSON.stringify([...probes, config.model]));
+            if (localStorage.getItem('e2e-ollama') === 'offline') return null;
             return { provider: config.provider, baseUrl: config.baseUrl, refreshedAt: nowIso, liveDiscoverySucceeded: true,
-              models: ['local-first', 'local-second', 'local-third'].map(id => ({ id, name: id, status: 'active', source: 'discovered', regions: [], modalities: ['text'] })) };
+              models: ['local-second', 'local-third', 'gemma4:latest'].map(id => ({
+                id, name: id, status: 'active', source: 'discovered', regions: [], modalities: ['text'],
+                availableToCredential: id !== 'gemma4:latest',
+              })) };
           }
           if (config.provider !== 'strata') return null;
           const reasoning = { mode: 'optional', disabledMode: 'effort', defaultEffort: 'high', effortLevels: ['none', 'low', 'high', 'xhigh'], thinkingBudget: { enabled: true, minTokens: 1 } };
@@ -772,12 +780,27 @@ test('browsing an Ollama catalog probes only the selected model', async ({ page 
   await page.goto('/chat/conv-model-switch');
   await openProviderModels(page, 'cfg-ollama');
   const second = page.getByTestId('agent-model-option-cfg-ollama-local-second');
+  await expect(second).toBeVisible();
+  // Keep the saved selection even when only the two other models are installed.
+  await expect(page.getByTestId('agent-model-option-cfg-ollama-local-first')).toBeVisible();
+  const rows = page.getByTestId('agent-model-picker-menu').locator('[data-testid^="agent-model-option-cfg-ollama-"]');
+  await expect(rows).toHaveCount(3);
+  await expect(page.getByTestId('agent-model-option-cfg-ollama-gemma4:latest')).toHaveCount(0);
   await second.hover();
   await page.getByTestId('agent-model-option-cfg-ollama-local-third').hover();
   await second.click();
   await page.getByTestId('agent-reasoning-picker-trigger').click();
   await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem('ollama-probes') || '[]')))
     .toEqual(['local-first', 'local-second']);
+});
+
+test('an offline Ollama picker retains suggestions and the saved model', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('e2e-ollama', 'offline'));
+  await page.goto('/chat/conv-model-switch');
+  await openProviderModels(page, 'cfg-ollama');
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem('ollama-probes'))).toBe('["local-first"]');
+  await expect(page.getByTestId('agent-model-option-cfg-ollama-local-first')).toBeVisible();
+  await expect(page.getByTestId('agent-model-option-cfg-ollama-gemma4:latest')).toBeVisible();
 });
 
 test('Strata discovers its loaded model from chat and distinguishes Off from the provider default', async ({ page }) => {
@@ -902,10 +925,19 @@ test('provider-managed reasoning lets a stale native effort return to default', 
 
 for (const [provider, configId] of [['github_copilot', 'cfg-subscription'], ['openai_codex', 'cfg-codex']]) {
 test(`${provider} model and native reasoning selection reach the chat request`, async ({ page }) => {
+  await page.addInitScript(id => localStorage.setItem('e2e-unavailable-profile', id), configId);
   if (provider === 'openai_codex') await page.addInitScript(() => localStorage.setItem('e2e-model-peer-chat', '1'));
   await page.goto('/chat/conv-model-switch');
   const picker = page.getByTestId('agent-model-picker-trigger');
-  await openProviderModels(page, configId);
+  for (const cached of [false, true]) {
+    if (cached) await page.keyboard.press('Escape');
+    await page.getByTestId('agent-provider-picker-trigger').click();
+    await page.getByTestId(`agent-model-provider-${configId}`).click();
+    await expect(page.getByTestId(`agent-model-option-${configId}-gpt-native`)).toBeVisible();
+    await expect(page.getByTestId('agent-model-picker-menu')).toContainText('unavailable-old-model');
+    await expect(picker).toContainText('tiny-context');
+    expect(await page.evaluate(() => (window as any).__savedConversationModelInputs)).toEqual([]);
+  }
   await expect(page.getByTestId(`agent-model-option-${configId}-unavailable-old-model`)).toHaveCount(0);
   await page.getByTestId(`agent-model-option-${configId}-gpt-native`).click();
   await expect(picker).toHaveAttribute('title', new RegExp(`${provider} / gpt-native$`));
@@ -944,7 +976,8 @@ test(`${provider} model and native reasoning selection reach the chat request`, 
   if (provider === 'openai_codex') {
     await page.getByRole('button', { name: /^Other model chat/ }).click();
     await expect(picker).toContainText('tiny-context');
-    await openProviderModels(page, configId);
+    await page.getByTestId('agent-provider-picker-trigger').click();
+    await page.getByTestId(`agent-model-provider-${configId}`).click();
     await page.getByTestId(`agent-model-option-${configId}-gpt-native`).click();
     await expect(picker).toHaveAttribute('title', /openai_codex \/ gpt-native$/);
     await page.getByTestId('chat-input-textarea').fill('Use the same model in this chat.');
@@ -1120,6 +1153,28 @@ test('subscription catalog errors offer retry and retain cached models during re
   await expect(model).toBeEnabled();
 });
 
+test('an expired subscription catalog cannot restore a model after access is revoked', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/chat/conv-model-switch');
+  const provider = page.getByTestId('agent-provider-picker-trigger');
+  await provider.click();
+  await page.getByTestId('agent-model-picker-menu').getByRole('searchbox').fill('gpt-native');
+  await expect(page.getByTestId('agent-model-option-cfg-subscription-gpt-native')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.clock.fastForward(6 * 60_000);
+  await page.evaluate(() => {
+    (window as any).__holdCatalog = true;
+    localStorage.setItem('e2e-empty-catalog', 'github_copilot');
+  });
+  await provider.click();
+  await page.getByTestId('agent-model-provider-cfg-subscription').click();
+  await expect(page.getByTestId('agent-model-catalog-status')).toContainText('Refreshing models');
+  await page.evaluate(() => (window as any).__releaseCatalog());
+  await expect(page.getByTestId('agent-model-catalog-status')).toContainText('No models are available');
+  await expect(page.getByTestId('agent-model-picker-trigger')).toContainText('tiny-context');
+  expect(await page.evaluate(() => (window as any).__savedConversationModelInputs)).toEqual([]);
+});
+
 test('closing or changing providers cancels a pending native catalog selection', async ({ page }) => {
   await page.addInitScript(() => { (window as unknown as { __holdCatalog: boolean }).__holdCatalog = true; });
   for (const action of ['close', 'switch'] as const) {
@@ -1239,7 +1294,10 @@ test('generation TPS resets when the selected model changes', async ({ page }) =
 
 test('context occupancy keeps the recorded runtime after selecting another model', async ({ page }) => {
   await page.goto('/');
-  await page.evaluate(() => localStorage.setItem('e2e-runtime-usage', 'acp'));
+  await page.evaluate(() => {
+    localStorage.setItem('e2e-runtime-usage', 'acp');
+    localStorage.setItem('e2e-restored-profile', 'cfg-hermes');
+  });
   await page.goto('/chat/conv-model-switch');
   await expect(page.getByTestId('agent-provider-picker-trigger')).toHaveAttribute('title', 'My Hermes');
   await expect(page.getByRole('button', { name: /5% context used/ })).toBeVisible();
@@ -1251,6 +1309,47 @@ test('context occupancy keeps the recorded runtime after selecting another model
   await openProviderModels(page, 'cfg-codex');
   await page.getByTestId('agent-model-option-cfg-codex-gpt-native').click();
   await expect(page.getByRole('button', { name: /5% context used/ })).toBeVisible();
+});
+
+for (const [id, provider] of [['cfg-subscription', 'github_copilot'], ['cfg-codex', 'openai_codex']]) {
+  test(`restored ${provider} controls reuse the active account's context lookup`, async ({ page }) => {
+    await page.goto('/');
+    await page.evaluate(id => localStorage.setItem('e2e-restored-profile', id), id);
+    await page.goto('/chat/conv-model-switch');
+    await expect(page.getByTestId('agent-model-picker-trigger')).toContainText('Native GPT');
+    expect(await page.evaluate(() => (window as any).__catalogCalls)).toEqual([provider]);
+    await page.getByTestId('agent-reasoning-picker-trigger').click();
+    await expect(page.getByTestId('agent-model-reasoning-ultra')).toBeVisible();
+    expect(await page.evaluate(() => (window as any).__catalogCalls)).toEqual([provider]);
+    expect(await page.evaluate(() => (window as any).__savedConversationModelInputs)).toEqual([]);
+  });
+}
+
+test('restored ACP reasoning cannot switch to a different available model', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => {
+    localStorage.setItem('e2e-restored-profile', 'cfg-hermes');
+    localStorage.setItem('e2e-restored-model', 'openai-codex:retired');
+  });
+  await page.goto('/chat/conv-model-switch');
+  const picker = page.getByTestId('agent-model-picker-trigger');
+  await expect(picker).toContainText('openai-codex:retired');
+  await page.getByTestId('agent-reasoning-picker-trigger').click();
+  await expect(page.getByTestId('agent-model-picker-menu')).toContainText('Unavailable for this credential');
+  await expect(page.getByTestId('agent-model-reasoning-ultra')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__savedConversationModelInputs)).toEqual([]);
+  await page.getByTestId('agent-model-picker-menu').getByRole('button', { name: 'Select a model' }).click();
+  await expect(page.getByTestId('agent-model-option-cfg-hermes-openai-codex:gpt-native')).toBeVisible();
+  await page.evaluate(() => localStorage.setItem('e2e-empty-catalog', 'hermes'));
+  await page.getByTestId('agent-model-catalog-refresh').click();
+  await expect(page.getByTestId('agent-model-catalog-status')).toContainText('No models are available');
+  await expect(page.getByTestId('agent-model-option-cfg-hermes-openai-codex:gpt-native')).toHaveCount(0);
+  await page.evaluate(() => localStorage.removeItem('e2e-empty-catalog'));
+  await page.getByTestId('agent-model-catalog-refresh').click();
+  await expect(picker).toContainText('openai-codex:retired');
+  await page.getByTestId('agent-model-option-cfg-hermes-openai-codex:gpt-native').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__savedConversationModelInputs.at(-1)))
+    .toMatchObject({ id: 'cfg-hermes', model: 'openai-codex:gpt-native' });
 });
 
 test('a new turn does not inherit the completed turn context before native usage arrives', async ({ page }) => {
