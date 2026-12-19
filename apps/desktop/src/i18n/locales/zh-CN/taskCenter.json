@@ -1,4 +1,5 @@
 {
+  "itemTaskMismatch": "此项属于另一个任务。请刷新当前任务后重试。",
   "packagePreview": "文档内嵌预览图",
   "prerequisitesFirst": "请先采纳这些候选",
   "unmetChecks": "尚未满足的检查",

@@ -1,4 +1,5 @@
 {
+  "itemTaskMismatch": "Este elemento pertenece a otra tarea. Actualiza la tarea e inténtalo de nuevo.",
   "packagePreview": "Vista previa integrada del documento",
   "prerequisitesFirst": "Acepta primero estas propuestas",
   "unmetChecks": "Comprobaciones obligatorias",

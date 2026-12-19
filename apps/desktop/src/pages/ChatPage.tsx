@@ -965,7 +965,7 @@ export function ChatPage() {
       const resume = await api.getTaskResumePrompt(run.id);
       if (resumeOwner.current.conversation !== conversation || resumeOwner.current.run !== run.id || resumeOwner.current.status !== 'paused') return;
       if (resume.run.id !== run.id || resume.checkpoint.runId !== run.id) {
-        throw new Error('Resume checkpoint does not belong to the active task');
+        throw new Error(t('taskCenter.itemTaskMismatch'));
       }
       await chat.send(
         resume.prompt,

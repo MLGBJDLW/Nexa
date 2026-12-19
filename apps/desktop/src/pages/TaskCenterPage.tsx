@@ -160,6 +160,7 @@ const COPY_KEYS = {
   cancelEdit: 'taskCenter.cancelEdit',
   versionHistory: 'taskCenter.versionHistory',
   artifactSaved: 'taskCenter.artifactSaved',
+  itemTaskMismatch: 'taskCenter.itemTaskMismatch',
   artifactUpdated: 'taskCenter.artifactUpdated',
   titleLabel: 'taskCenter.titleLabel',
   summaryLabel: 'taskCenter.summaryLabel',
@@ -757,7 +758,7 @@ function TaskCenterHistory() {
       const resume = await api.getTaskResumePrompt(selected.run.id);
       if (generation !== detailGenerationRef.current) return;
       if (resume.run.id !== selected.run.id || resume.checkpoint.runId !== selected.run.id) {
-        throw new Error('Resume checkpoint does not belong to the selected run');
+        throw new Error(copy.itemTaskMismatch);
       }
       navigate(`/chat/${selected.run.conversationId}`, {
         state: {
@@ -770,7 +771,7 @@ function TaskCenterHistory() {
     } finally {
       setResumingId(current => current === selected.run.id ? null : current);
     }
-  }, [copy.resumeError, navigate, resumableCheckpoint, selected]);
+  }, [copy.itemTaskMismatch, copy.resumeError, navigate, resumableCheckpoint, selected]);
 
   const handleRetry = useCallback(() => {
     if (!selected) return;
@@ -818,11 +819,11 @@ function TaskCenterHistory() {
     const generation = detailGenerationRef.current;
     setSavingArtifactId(artifact.id);
     try {
-      if (artifact.runId !== runId) throw new Error('Task artifact does not belong to the selected task.');
+      if (artifact.runId !== runId) throw new Error(copy.itemTaskMismatch);
       const detail = await api.getAgentTaskArtifactDetail(runId, artifact.id);
       if (generation !== detailGenerationRef.current) return;
       if (detail.runId !== runId || detail.id !== artifact.id) {
-        throw new Error('Task artifact does not belong to the selected task.');
+        throw new Error(copy.itemTaskMismatch);
       }
       const created = await api.createAgentTaskArtifact(runId, {
         kind: detail.kind || 'artifact',
@@ -834,7 +835,7 @@ function TaskCenterHistory() {
         source: detail.source || 'task_center',
       });
       if (generation !== detailGenerationRef.current) return;
-      if (created.runId !== runId) throw new Error('Task artifact does not belong to the selected task.');
+      if (created.runId !== runId) throw new Error(copy.itemTaskMismatch);
       setSavedArtifacts((current) => [
         created,
         ...current.filter((item) => item.id !== created.id),
@@ -849,7 +850,7 @@ function TaskCenterHistory() {
     } finally {
       setSavingArtifactId(current => current === artifact.id ? null : current);
     }
-  }, [copy.artifactFallbackTitle, copy.artifactSaved, selected]);
+  }, [copy.artifactFallbackTitle, copy.artifactSaved, copy.itemTaskMismatch, selected]);
 
   const handleStartArtifactEdit = useCallback(async (artifact: AgentTaskArtifact) => {
     if (artifact.runId !== selected?.run.id) return;
@@ -879,7 +880,7 @@ function TaskCenterHistory() {
         payload: artifact.payload ?? null,
       });
       if (generation !== detailGenerationRef.current) return;
-      if (updated.id !== artifact.id || updated.runId !== artifact.runId) throw new Error('Task artifact does not belong to the selected task.');
+      if (updated.id !== artifact.id || updated.runId !== artifact.runId) throw new Error(copy.itemTaskMismatch);
       setSavedArtifacts((current) =>
         current.map((item) => (item.id === updated.id ? updated : item)),
       );
@@ -892,7 +893,7 @@ function TaskCenterHistory() {
     } finally {
       setSavingArtifactId(current => current === artifact.id ? null : current);
     }
-  }, [artifactDraft, copy.artifactUpdated, editingArtifactId, selected?.run.id]);
+  }, [artifactDraft, copy.artifactUpdated, copy.itemTaskMismatch, editingArtifactId, selected?.run.id]);
 
   const handleOpenArtifactPath = useCallback(async (path: string, reveal = false) => {
     try {

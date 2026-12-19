@@ -27,8 +27,8 @@ export function requestNexaBrowser(target: string | BrowserOpenRequest, owner: s
       clearTimeout(timer); pending.delete(request); signal?.removeEventListener('abort', abort);
       if (error) { controller.abort(); reject(error); } else resolve(result!);
     };
-    const abort = () => finish(new Error('The browser preview was cancelled.'));
-    const timer = setTimeout(() => finish(new Error('The browser did not finish opening the page.')), 20_000);
+    const abort = () => finish(new DOMException('', 'AbortError'));
+    const timer = setTimeout(() => finish(new DOMException('', 'TimeoutError')), 20_000);
     const request = { owner, run: (opener: BrowserOpener) => {
       if (started || controller.signal.aborted) return;
       started = true; pending.delete(request);

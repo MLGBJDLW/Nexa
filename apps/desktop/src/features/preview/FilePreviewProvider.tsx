@@ -452,7 +452,7 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
     const owner = conversationId ?? (agentRequestId ? undefined : currentChat) ?? 'nexa-global-browser-workspace';
     const prepared = agentRequestId ? null : await invoke<{ previewId: string; path: string; url: string; reused: boolean }>('prepare_html_preview_cmd', { path, conversationId: owner, resourcePaths });
     try {
-      if (controller.signal.aborted) throw new Error('The HTML preview was cancelled.');
+      if (controller.signal.aborted) throw new DOMException('', 'AbortError');
       const opened = requestNexaBrowser(agentRequestId ? { agentPreviewRequestId: agentRequestId } : prepared!.url, owner, controller.signal);
       if (conversationId && currentChat !== conversationId) navigate(`/chat/${encodeURIComponent(conversationId)}`);
       else if (!currentChat && location.pathname.startsWith('/chat')) navigate('/');
@@ -461,9 +461,11 @@ export function FilePreviewProvider({ children }: { children: ReactNode }) {
       return { path: prepared?.path ?? path, kind: 'html', displayMode: 'browser', warning: null, ...(agentRequestId ? { browser } : {}) };
     } catch (error) {
       if (prepared && !prepared.reused) await invoke('release_html_preview_cmd', { previewId: prepared.previewId }).catch(() => {});
+      if (error instanceof DOMException && error.name === 'AbortError') throw new Error(t('browser.previewClosed'));
+      if (error instanceof DOMException && error.name === 'TimeoutError') throw new Error(t('browser.openFailed'));
       throw error;
     } finally { if (htmlRequest.current === controller) htmlRequest.current = null; }
-  }, [location.pathname, navigate]);
+  }, [location.pathname, navigate, t]);
 
   const loadFile = useCallback(
     async (

@@ -561,8 +561,9 @@ export function BrowserDock({
       const lifecycle = conversationLifecycleRef.current;
       const generation = closeGenerationRef.current;
       const checkOpen = () => {
-        if (generation !== closeGenerationRef.current) throw new Error('The browser preview was closed.');
-        if (signal.aborted || lifecycle !== conversationLifecycleRef.current) throw new Error('The browser preview was cancelled.');
+        if (generation !== closeGenerationRef.current || signal.aborted || lifecycle !== conversationLifecycleRef.current) {
+          throw new Error(translateRef.current('browser.previewClosed'));
+        }
       };
       const closing = closingRef.current.get(conversationId);
       if (closing) await closing;
@@ -581,7 +582,7 @@ export function BrowserDock({
           checkOpen();
           const current = await refresh();
           checkOpen();
-          if (current?.id !== target.sessionId || !current.tabs.some(tab => tab.id === target.tabId)) throw new Error('The browser preview target is no longer available.');
+          if (current?.id !== target.sessionId || !current.tabs.some(tab => tab.id === target.tabId)) throw new Error(translateRef.current('browser.previewClosed'));
           const presented = await invoke<BrowserPreviewTarget>('present_agent_html_preview_cmd', args);
           checkOpen();
           return presented;
@@ -592,7 +593,7 @@ export function BrowserDock({
       const opened = await ensureSession(request.url);
       checkOpen();
       const tab = opened?.tabs.find(item => item.id === opened.activeTabId);
-      if (!opened || !tab) throw new Error('The browser did not create the requested tab.');
+      if (!opened || !tab) throw new Error(translateRef.current('browser.openFailed'));
       return { sessionId: opened.id, tabId: tab.id, readiness: 'presented' };
     });
   }, [conversationId, ensureSession, onOpenChange, refresh]);
