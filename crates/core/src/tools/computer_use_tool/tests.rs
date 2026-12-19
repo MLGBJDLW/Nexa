@@ -1863,7 +1863,12 @@ fn verify_native_fixture(case: NativeFixture) {
                 .filter(|e| e["role"] == "button" && e.get("menuImage").is_some())
                 .max_by_key(|e| e["bounds"]["x"].as_i64())
                 .expect("next month button in the LTR calendar");
-            let (changed, images) = run(&view, "click", next["name"].as_str().unwrap(), None);
+            // Calendar providers can expose both navigation buttons with the
+            // same localized name. Preserve the exact observed element ID.
+            let (changed, images) = execute(serde_json::json!({
+                "action":"click", "window_id":parent.id,
+                "observation_id":view["observationId"], "element_id":next["id"]
+            }));
             assert_eq!(images, 2, "calendar remains open after navigating");
             view = changed["observation"].clone();
         }
@@ -1893,12 +1898,11 @@ fn verify_native_fixture(case: NativeFixture) {
             .unwrap()
             .menu_images
             .is_empty());
-        let (selected, images) = run(
-            popup,
-            "click",
-            entry["name"].as_str().unwrap(),
-            Some(expected),
-        );
+        let (selected, images) = execute(serde_json::json!({
+            "action":"click", "window_id":parent.id,
+            "observation_id":popup["observationId"], "element_id":entry["id"],
+            "expected_window_title":expected
+        }));
         assert_eq!(selected["route"], "menu_item_click");
         assert_eq!(selected["interaction"]["condition"], "matched");
         assert_eq!(selected["observation"]["window"]["title"], expected);

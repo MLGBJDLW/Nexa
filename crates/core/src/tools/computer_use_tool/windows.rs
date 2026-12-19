@@ -1595,6 +1595,10 @@ fn live_element_point(
             "The live UI Automation click point is outside the approved target window. Capture again.",
         ));
     }
+    // UIA hit-tests the visible desktop. Move only our registered Stop
+    // surface before this first hit test, just as the HWND check does for
+    // coordinate input. Both proofs of ownership are still required.
+    super::super::computer_pointer_feedback::avoid_status_at(point);
     ensure_point_matches_live_element(live, point)?;
     Ok(point)
 }
@@ -4304,6 +4308,13 @@ $form.Add_Shown({
             screenshot_guard: screenshot_guard(&tree.png),
             elements: tree.elements.clone(),
         };
+        // The Stop surface can cover an element just as it can a raw pixel.
+        // Its owner must move it before UIA's first ElementFromPoint check.
+        let bounds = button.screen_bounds;
+        let _overlay = crate::tools::computer_pointer_feedback::test_stop_overlay((
+            bounds.x + (bounds.width / 2) as i32,
+            bounds.y + (bounds.height / 2) as i32,
+        ));
         let outcome = control_window(
             ControlAction::Click,
             &element_args,
