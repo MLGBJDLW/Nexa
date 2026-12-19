@@ -133,7 +133,9 @@ struct OaiReasoning {
 fn uses_gateway_reasoning(profile_id: &str) -> bool {
     matches!(
         profile_id,
-        "openrouter-normalized-reasoning-v1" | "vercel-glm54-reasoning-v1"
+        "openrouter-normalized-reasoning-v1"
+            | "vercel-glm54-reasoning-v1"
+            | "zenmux-nested-chat-v1"
     )
 }
 
@@ -141,7 +143,7 @@ fn uses_gateway_replay_details(profile_id: &str) -> bool {
     uses_gateway_reasoning(profile_id)
         || matches!(
             profile_id,
-            "zenmux-glm54-chat-v1" | "openrouter-retained-history-v1"
+            "zenmux-glm54-chat-v1" | "zenmux-catalog-chat-v1" | "openrouter-retained-history-v1"
         )
 }
 
@@ -1156,7 +1158,8 @@ fn build_request_body_with_config(
             | "verda-catalog-chat-v1"
             | "tencent-catalog-chat-v1"
             | "ark-plan-catalog-chat-v1"
-    ) || (openrouter_glm
+    ) || ((openrouter_glm
+        || reasoning_profile.key.endpoint_id == "zenmux")
         && contract.catalog_parallel_tool_calls == Some(false));
     let ling_contract = reasoning_profile.id == "alibaba-antdigital-ling-v1";
     let supports_parallel_tool_calls = !native_glm_contract
@@ -1241,7 +1244,10 @@ fn build_request_body_with_config(
             }
             if matches!(
                 reasoning_profile.id.as_str(),
-                "vercel-glm54-reasoning-v1" | "zenmux-glm54-chat-v1"
+                "vercel-glm54-reasoning-v1"
+                    | "zenmux-glm54-chat-v1"
+                    | "zenmux-catalog-chat-v1"
+                    | "zenmux-nested-chat-v1"
             ) {
                 wire.reasoning = wire.reasoning_content.take();
             }
@@ -10068,6 +10074,59 @@ data: [DONE]
         assert_eq!(highspeed["max_completion_tokens"], 2048);
         assert!(highspeed.get("thinking").is_none());
         assert!(highspeed.get("max_tokens").is_none());
+        for (model, length, effort) in [
+            (
+                "mistralai/mistral-5-flash",
+                "max_tokens",
+                "/reasoning_effort",
+            ),
+            (
+                "mistralai/mistral-5-nano",
+                "max_tokens",
+                "/reasoning_effort",
+            ),
+            (
+                "bytedance/doubao-seed-2.2-turbo",
+                "max_completion_tokens",
+                "/reasoning/effort",
+            ),
+            (
+                "bytedance/coze-2.2-turbo",
+                "max_completion_tokens",
+                "/reasoning/effort",
+            ),
+            (
+                "sakana/fugu-max-v2",
+                "max_completion_tokens",
+                "/reasoning_effort",
+            ),
+            ("meta/muse-ember-1.1", "max_completion_tokens", ""),
+        ] {
+            let mut chat = request.clone();
+            chat.model = model.into();
+            chat.reasoning_enabled = Some(true);
+            chat.reasoning_effort = Some(ReasoningEffort::High);
+            let wire = body(zenmux, &chat);
+            assert_eq!(wire[length], 2048, "{model}");
+            assert_eq!(
+                wire["messages"][1]["reasoning"], "Earlier reasoning",
+                "{model}"
+            );
+            if effort.is_empty() {
+                assert!(wire.get("reasoning_effort").is_none() && wire.get("reasoning").is_none());
+            } else {
+                assert_eq!(
+                    wire.pointer(effort).and_then(serde_json::Value::as_str),
+                    Some("high"),
+                    "{model}"
+                );
+            }
+            assert!(replay_policy(zenmux, model).authorizes_tool_call(false));
+            assert_eq!(
+                replay_policy("https://example.net/api/v1", model),
+                ReasoningReplayPolicy::Unknown
+            );
+        }
         assert_eq!(
             replay_policy(qiniu, &request.model),
             ReasoningReplayPolicy::Unknown

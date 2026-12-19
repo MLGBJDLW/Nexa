@@ -427,6 +427,7 @@ fn hosted_catalog_profile(
     let id = match key.endpoint_id.as_str() {
         "baseten" => "baseten-catalog-chat-v1",
         "verda" => "verda-catalog-chat-v1",
+        "zenmux" => "zenmux-catalog-chat-v1",
         "tencent-tokenhub-cn"
         | "tencent-tokenhub-cn-sg"
         | "tencent-tokenhub-intl"
@@ -472,6 +473,21 @@ fn hosted_catalog_profile(
     value.preserve_reasoning_history =
         key.endpoint_id != "baseten" || model == "reflection/beam-1.0";
     match (key.endpoint_id.as_str(), model) {
+        ("zenmux", _) => {
+            let parameters = preset.supported_parameters.as_deref()?;
+            let supports = |name| parameters.iter().any(|p| p == name);
+            value.use_max_completion_tokens = supports("max_completion_tokens");
+            value.omit_temperature_when_reasoning = !supports("temperature");
+            value.omit_stop_when_reasoning = !supports("stop");
+            if !supports("reasoning_effort") {
+                if supports("reasoning") {
+                    value.id = "zenmux-nested-chat-v1".into();
+                    value.effort_field = ReasoningEffortField::NestedReasoning;
+                } else {
+                    value.effort_field = ReasoningEffortField::None;
+                }
+            }
+        }
         ("baseten", "reflection/beam-1.0") => {
             value.replay_policy = ReasoningReplayPolicy::RequiredAlways
         }
