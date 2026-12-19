@@ -1,6 +1,10 @@
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import type { ImageAttachment } from '../../types/conversation';
 
+export function fitsImageEditor(width: number, height: number): boolean {
+  return width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 16_000_000;
+}
+
 export interface ImageEditSubmission {
   prompt: string;
   attachments: ImageAttachment[];

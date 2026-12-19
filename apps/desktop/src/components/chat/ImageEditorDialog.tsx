@@ -3,12 +3,11 @@ import { createPortal } from 'react-dom';
 import { Brush, Eraser, Undo2, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { useTranslation } from '../../i18n';
 import type { ImageAttachment } from '../../types/conversation';
-import type { ImageEditSubmission } from './ImageEditContext';
+import { fitsImageEditor, type ImageEditSubmission } from './ImageEditContext';
 
 type Point = { x: number; y: number };
 type Stroke = { erase: boolean; radius: number; points: Point[] };
 const MAX_BYTES = 12 * 1024 * 1024;
-const MAX_PIXELS = 16_000_000;
 
 function paint(context: CanvasRenderingContext2D, stroke: Stroke, width: number, height: number, color: string) {
   context.globalCompositeOperation = stroke.erase ? 'destination-out' : 'source-over';
@@ -77,8 +76,8 @@ export default function ImageEditorDialog({ image, onClose, onSubmit }: {
       }
       const blob = new Blob(chunks);
       const decoded = await createImageBitmap(blob);
-      if (!alive.current) { decoded.close(); return; }
-      if (decoded.width > 8192 || decoded.height > 8192 || decoded.width * decoded.height > MAX_PIXELS) { decoded.close(); throw new Error('imageSize'); }
+      if (controller.signal.aborted) { decoded.close(); return; }
+      if (!fitsImageEditor(decoded.width, decoded.height)) { decoded.close(); throw new Error('imageSize'); }
       bitmap.current = decoded;
       objectUrl = URL.createObjectURL(blob); setReadyUrl(objectUrl);
       setSize({ width: decoded.width, height: decoded.height });
