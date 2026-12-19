@@ -211,10 +211,13 @@ export function TerminalDock({
   const outputBufferRef = useRef('');
   const outputEndRef = useRef<number | undefined>(undefined);
   const pendingSnapshotRef = useRef<PendingTerminalSnapshot | null>(null);
+  // Closing targets the selected PTY even before its snapshot is ready.
+  // Input stays disabled until attachSession commits this target.
+  const pendingSessionRef = useRef<TerminalSessionInfo | null>(null);
   const listenerReadyRef = useRef<Promise<void> | null>(null);
   const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const startingRef = useRef<(() => boolean) | null>(null);
-  const closedStartsRef = useRef(new Set<() => boolean>());
+  const closedStartsRef = useRef(new Map<() => boolean, () => boolean>());
   const restoringRef = useRef<(() => boolean) | null>(null);
   const requestRef = useRef({ conversationId });
   useLayoutEffect(() => {
@@ -227,6 +230,7 @@ export function TerminalDock({
       requestRef.current = { ...requestRef.current };
       sessionIdRef.current = null;
       pendingSnapshotRef.current = null;
+      pendingSessionRef.current = null;
     };
   }, [conversationId]);
   const beginSessionRequest = useCallback(() => {
@@ -234,6 +238,7 @@ export function TerminalDock({
     const request = { conversationId };
     requestRef.current = request;
     pendingSnapshotRef.current = null;
+    pendingSessionRef.current = null;
     return () => requestRef.current === request;
   }, [conversationId]);
   const toggleTerminalPanel = useCallback(() => {
@@ -254,9 +259,9 @@ export function TerminalDock({
   }, [appendTerminalData]);
 
   const finishSession = useCallback((event: TerminalEvent) => {
-    sessionIdRef.current = null;
     setSelection('');
     if (event.kind === 'exit') {
+      sessionIdRef.current = null;
       appendSystemLine(event.signal ? `process exited by ${event.signal}` : `process exited with code ${event.exitCode ?? 'unknown'}`);
       setSession(null);
       setAvailableSessions(sessions => sessions.filter(item => item.id !== event.sessionId));
@@ -274,6 +279,7 @@ export function TerminalDock({
     isCurrent: () => boolean,
     showHeader = false,
   ) => {
+    pendingSessionRef.current = info;
     const pending: PendingTerminalSnapshot = { sessionId: info.id, output: '' };
     pendingSnapshotRef.current = pending;
     try {
@@ -286,6 +292,7 @@ export function TerminalDock({
       });
       if (!isCurrent()) return;
       sessionIdRef.current = info.id;
+      pendingSessionRef.current = null;
       const header = showHeader ? `\r\n\x1b[2m${info.shell} · ${info.cwd}\x1b[0m\r\n` : '';
       outputBufferRef.current = clampOutputBuffer(header + (snapshot?.output ?? '')
         + unseenTerminalData(pending.output, undefined, pending.end, snapshot?.outputEnd));
@@ -319,44 +326,62 @@ export function TerminalDock({
     });
   }, []);
 
-  const closeActiveSession = useCallback(async (nextStatus: TerminalStatus = 'exited') => {
-    if (startingRef.current?.()) closedStartsRef.current.add(startingRef.current);
+  const activateSession = useCallback(async (target: TerminalSessionInfo, isCurrent: () => boolean) => {
+    sessionIdRef.current = null;
+    pendingSessionRef.current = target;
+    setSession(target);
+    setSelection('');
+    setStatus('starting');
+    try {
+      const active = conversationId
+        ? await api.bindTerminalSession(target.id, conversationId)
+        : target;
+      if (isCurrent()) await attachSession(active, isCurrent);
+    } catch (switchError) {
+      if (!isCurrent()) return;
+      setError(switchError instanceof Error ? switchError.message : String(switchError));
+      setStatus('error');
+    }
+  }, [attachSession, conversationId]);
+
+  const closeActiveSession = useCallback(async (nextStatus: TerminalStatus = 'exited', restoreRemaining = true) => {
+    const target = pendingSessionRef.current ?? session;
+    const sessionId = sessionIdRef.current ?? pendingSessionRef.current?.id;
+    const pendingStart = !sessionId && startingRef.current?.() ? startingRef.current : null;
     const isCurrent = beginSessionRequest();
     if (!isCurrent) return false;
+    if (pendingStart) closedStartsRef.current.set(pendingStart, isCurrent);
     setIsRestoring(false);
-    const sessionId = sessionIdRef.current;
-    if (!sessionId) {
-      setSession(null);
-      setSelection('');
-      setStatus(nextStatus);
-      return true;
-    }
     sessionIdRef.current = null;
     setSession(null);
     setAvailableSessions((sessions) => sessions.filter((item) => item.id !== sessionId));
     setSelection('');
     setStatus(nextStatus);
     try {
-      await api.closeTerminalSession(sessionId);
+      if (sessionId) await api.closeTerminalSession(sessionId);
     } catch (err) {
       if (!isCurrent()) return false;
-      sessionIdRef.current = sessionId;
-      setSession(session);
-      if (session) setAvailableSessions((sessions) => [...sessions.filter((item) => item.id !== sessionId), session]);
+      sessionIdRef.current = sessionId ?? null;
+      setSession(target);
+      if (target) setAvailableSessions((sessions) => [...sessions.filter((item) => item.id !== sessionId), target]);
       const message = err instanceof Error ? err.message : String(err);
       setError(message);
       setStatus('error');
       appendSystemLine(message);
       return false;
     }
+    if (!isCurrent()) return false;
+    const remaining = restoreRemaining && !attachedSession && availableSessions.find(item =>
+      item.id !== sessionId && (item.conversationId ?? undefined) === conversationId);
+    if (remaining) await activateSession(remaining, isCurrent);
     return isCurrent();
-  }, [appendSystemLine, beginSessionRequest, session]);
+  }, [activateSession, appendSystemLine, attachedSession, availableSessions, beginSessionRequest, conversationId, session]);
 
   const closeTerminalDock = useCallback(async () => {
     setIsOpen(false);
     setIsTall(false);
     setError(null);
-    if (await closeActiveSession('idle')) {
+    if (await closeActiveSession('idle') && !sessionIdRef.current) {
       outputBufferRef.current = '';
       xtermRef.current?.reset();
     }
@@ -388,6 +413,7 @@ export function TerminalDock({
         conversationId: conversationId ?? null,
       });
       if (!isCurrent()) return;
+      pendingSessionRef.current = started;
       const info = conversationId
         ? await api.bindTerminalSession(started.id, conversationId)
         : started;
@@ -400,16 +426,36 @@ export function TerminalDock({
       if (isCurrent()) resizeActiveTerminal();
     } catch (err) {
       if (!isCurrent()) return;
+      if (started) {
+        // The host created a process but binding or attaching failed. Retain
+        // its handle on screen so a retry or explicit close can still reap it.
+        pendingSessionRef.current = null;
+        sessionIdRef.current = started.id;
+        setSession(started);
+      }
       const message = err instanceof Error ? err.message : String(err);
       setError(message);
       setStatus('error');
       appendSystemLine(message);
     } finally {
       if (startingRef.current === isCurrent) startingRef.current = null;
-      if (closedStartsRef.current.delete(isCurrent) && started) {
-        await api.closeTerminalSession(started.id).catch(closeError => {
-          console.warn('[TerminalDock] closing a cancelled start failed:', closeError);
-        });
+      const closing = closedStartsRef.current.get(isCurrent);
+      closedStartsRef.current.delete(isCurrent);
+      if (closing && started) {
+        const target = started;
+        try {
+          await api.closeTerminalSession(target.id);
+        } catch (closeError) {
+          if (closing()) {
+            setAvailableSessions(sessions => [...sessions.filter(item => item.id !== target.id), target]);
+            if (!sessionIdRef.current && !pendingSessionRef.current) {
+              sessionIdRef.current = target.id;
+              setSession(target);
+              setStatus('error');
+            }
+            setError(String(closeError));
+          }
+        }
       }
     }
   }, [appendSystemLine, attachSession, beginSessionRequest, conversationId, resizeActiveTerminal, selectedShell]);
@@ -431,7 +477,12 @@ export function TerminalDock({
         } else pending.terminal = payload;
         return;
       }
-      if (payload.sessionId !== sessionIdRef.current) return;
+      if (payload.sessionId !== sessionIdRef.current) {
+        if (payload.kind === 'exit') {
+          setAvailableSessions(sessions => sessions.filter(item => item.id !== payload.sessionId));
+        }
+        return;
+      }
       if (payload.kind === 'data') {
         const data = unseenTerminalData(payload.data ?? '', payload.outputStart, payload.outputEnd, outputEndRef.current);
         if (data) appendTerminalData(data);
@@ -559,7 +610,7 @@ export function TerminalDock({
     xtermRef.current = term;
     fitAddonRef.current = fitAddon;
 
-    requestAnimationFrame(() => {
+    const firstFit = requestAnimationFrame(() => {
       resizeActiveTerminal();
     });
 
@@ -571,6 +622,7 @@ export function TerminalDock({
 
     return () => {
       disposed = true;
+      cancelAnimationFrame(firstFit);
       observer.disconnect();
       if (resizeTimerRef.current) {
         clearTimeout(resizeTimerRef.current);
@@ -586,15 +638,20 @@ export function TerminalDock({
     if (!isOpen || !emulator) return;
     let disposed = false;
     let revision = 0;
-    const update = async () => {
-      const requestedRevision = ++revision;
-      const light = document.documentElement.dataset.themeMode === 'light' || theme === 'light' || theme === 'bloom';
-      const appearance = await api.getTerminalAppearance(session?.shell ?? selectedShell, light).catch(() => null);
+    let appearance: Awaited<ReturnType<typeof api.getTerminalAppearance>> | null = null;
+    let lastStyle = '';
+    let frame = 0;
+    const isLight = () => document.documentElement.dataset.themeMode === 'light' || theme === 'light' || theme === 'bloom';
+    let light = isLight();
+    const apply = async () => {
       const term = xtermRef.current;
-      if (disposed || !term || requestedRevision !== revision) return;
+      if (disposed || !term) return;
       const colors = { ...readTerminalTheme(), ...appearance?.theme };
       const fontFamily = appearance?.fontFamily
         ? `${JSON.stringify(appearance.fontFamily)}, ${TERMINAL_FONT_FALLBACK}` : readTerminalFont();
+      const style = JSON.stringify([colors, fontFamily, appearance?.fontSize, appearance?.fontWeight, appearance?.cursorStyle]);
+      if (style === lastStyle) return;
+      lastStyle = style;
       term.options.theme = colors;
       term.options.fontFamily = fontFamily;
       term.options.fontSize = appearance?.fontSize ?? 14;
@@ -607,13 +664,28 @@ export function TerminalDock({
         hostRef.current.dataset.appearanceSource = appearance?.source ?? 'Nexa';
       }
       await document.fonts.load(`${term.options.fontSize}px ${fontFamily}`).catch(() => {});
-      if (!disposed) { resizeActiveTerminal(); term.refresh(0, term.rows - 1); }
+      if (!disposed && style === lastStyle) { resizeActiveTerminal(); term.refresh(0, term.rows - 1); }
+    };
+    const update = async () => {
+      const requestedRevision = ++revision;
+      light = isLight();
+      const result = await api.getTerminalAppearance(session?.shell ?? selectedShell, light).catch(() => null);
+      if (disposed || requestedRevision !== revision) return;
+      appearance = result;
+      await apply();
     };
     void update();
     window.addEventListener('focus', update);
-    const observer = new MutationObserver(() => void update());
+    const observer = new MutationObserver(() => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (isLight() !== light) void update();
+        else void apply();
+      });
+    });
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class', 'data-theme-mode'] });
-    return () => { disposed = true; observer.disconnect(); window.removeEventListener('focus', update); };
+    return () => { disposed = true; cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener('focus', update); };
   }, [emulator, isOpen, selectedShell, session?.shell, theme, resizeActiveTerminal]);
 
   useEffect(() => {
@@ -712,23 +784,11 @@ export function TerminalDock({
     const isCurrent = beginSessionRequest();
     if (!isCurrent) return;
     setIsRestoring(false);
-    sessionIdRef.current = null;
-    setSelection('');
-    void (async () => {
-      const active = conversationId
-        ? await api.bindTerminalSession(next.id, conversationId)
-        : next;
-      if (isCurrent()) await attachSession(active, isCurrent);
-    })().catch((switchError) => {
-      if (!isCurrent()) return;
-      const message = switchError instanceof Error ? switchError.message : String(switchError);
-      setError(message);
-      setStatus('error');
-    });
-  }, [attachSession, availableSessions, beginSessionRequest, conversationId]);
+    void activateSession(next, isCurrent);
+  }, [activateSession, availableSessions, beginSessionRequest, conversationId]);
 
   const restartActiveSession = useCallback(async () => {
-    if (!await closeActiveSession('exited')) return;
+    if (!await closeActiveSession('exited', false)) return;
     await startSession(selectedShell);
   }, [closeActiveSession, selectedShell, startSession]);
 
@@ -816,7 +876,7 @@ export function TerminalDock({
             </option>
           ))}
         </NexaSelect>}
-        {!attachedSession && availableSessions.length > 1 && (
+        {!attachedSession && (availableSessions.length > 1 || (!session && availableSessions.length > 0)) && (
           <NexaSelect
             value={session?.id ?? ''}
             onChange={(event) => handleSessionChange(event.target.value)}
@@ -824,6 +884,7 @@ export function TerminalDock({
             aria-label="Active terminal session"
             title="Active terminal session"
           >
+            {!session && <option disabled value="">{statusText}</option>}
             {availableSessions.map((item, index) => (
               <option key={item.id} value={item.id}>
                 {`${index + 1}: ${item.shell}${item.processId ? ` #${item.processId}` : ''}`}

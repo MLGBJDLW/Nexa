@@ -61,6 +61,7 @@ test.beforeEach(async ({ page }) => {
       bindings: [] as Array<Record<string, unknown>>,
       writeSessions: [] as string[],
       pending: [] as string[],
+      appearanceReads: 0,
     };
     if (race === 'paste') Object.defineProperty(navigator, 'clipboard', { value: {
       readText: async () => {
@@ -237,11 +238,13 @@ test.beforeEach(async ({ page }) => {
             await hold('list');
           }
           return race === 'start' || race === 'cursor-start' ? [clone(otherSession)]
+            : race === 'close-fail' ? [clone(initialSession), clone(otherSession)]
             : race ? [clone(initialSession), clone(alternateSession), clone(otherSession)] : [];
         case 'terminal_active_session_cmd':
           return args.conversationId === otherConversation.id ? clone(otherSession)
             : race && race !== 'start' && race !== 'cursor-start' ? clone(initialSession) : null;
         case 'terminal_appearance_cmd':
+          terminalDiagnostics.appearanceReads++;
           return {
             source: 'Windows Terminal', fontFamily: 'Consolas', fontSize: 18,
             theme: { background: '#fdf6e3', foreground: '#657b83', magenta: '#d33682', cyan: '#2aa198' },
@@ -291,6 +294,16 @@ test('terminal inherits the native profile font and palette', async ({ page }, t
   await expect(page.getByTestId('terminal-screen')).toHaveCSS('font-size', '18px');
   await expect(page.getByTestId('terminal-screen')).toHaveCSS('background-color', 'rgb(253, 246, 227)');
   await page.getByTestId('terminal-screen').screenshot({ path: testInfo.outputPath('terminal-native-theme.png') });
+  const extraReads = await page.evaluate(async () => {
+    const diagnostics = (window as unknown as { __terminalDiagnostics__: { appearanceReads: number } }).__terminalDiagnostics__;
+    const before = diagnostics.appearanceReads;
+    for (let frame = 0; frame < 8; frame++) {
+      document.documentElement.style.setProperty('--terminal-test-progress', String(frame));
+      await new Promise(requestAnimationFrame);
+    }
+    return diagnostics.appearanceReads - before;
+  });
+  expect(extraReads).toBe(0);
 });
 
 async function useTerminalDomRenderer(page: Page) {
@@ -365,6 +378,26 @@ test('interactive terminal dock: closing a pending start reaps its eventual proc
   await expect.poll(() => page.evaluate(() => (window as unknown as {
     __terminalDiagnostics__: { closes: string[] };
   }).__terminalDiagnostics__.closes)).toEqual(['terminal-session-1']);
+});
+
+test('interactive terminal dock: close during a switch reaps the target and preserves the previous PTY', async ({ page }) => {
+  await page.goto('/chat/conv-terminal-dock?terminalRace=switch');
+  await page.getByRole('button', { name: 'Toggle terminal' }).click();
+  await expect(page.getByText(/^PowerShell #4242 ·/)).toBeVisible();
+  await page.getByRole('combobox', { name: 'Active terminal session' }).click();
+  await page.getByRole('option', { name: '2: PowerShell #4244' }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as {
+    __terminalDiagnostics__: { pending: string[] };
+  }).__terminalDiagnostics__.pending)).toContain('snapshot');
+  await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
+  await page.evaluate(() => (window as unknown as { __releaseTerminalCommand__: (key: string) => void }).__releaseTerminalCommand__('snapshot'));
+  await expect.poll(() => page.evaluate(() => (window as unknown as {
+    __terminalDiagnostics__: { closes: string[] };
+  }).__terminalDiagnostics__.closes), { timeout: 3000 }).toEqual(['terminal-session-2']);
+  await expect(page.getByText(/^PowerShell #4242 ·/)).toBeVisible();
+  await expect(page.getByText(/^PowerShell #4244 ·/)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
+  await expect(page.getByTestId('terminal-dock')).toHaveCount(0);
 });
 
 test('interactive terminal dock: a failed close retains the session for retry', async ({ page }) => {
