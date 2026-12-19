@@ -3559,6 +3559,14 @@ fn windows_control_smoke(
 #[test]
 #[ignore = "requires an interactive Windows desktop"]
 fn windows_window_capture_smoke_test() {
+    let screen =
+        super::monitors::capture_desktop().expect("read visible desktop without changing focus");
+    assert!(screen.monitors > 0);
+    assert_eq!(
+        image::load_from_memory(&screen.jpeg).unwrap().width(),
+        screen.width as u32
+    );
+    drop(screen);
     let windows = platform::list_windows().expect("enumerate Windows windows");
     let target = windows
         .into_iter()

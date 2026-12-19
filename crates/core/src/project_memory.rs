@@ -738,7 +738,7 @@ mod tests {
         let added = db.create_project_memory(&project.id, &input).unwrap();
         assert!(db.create_project_memory(&project.id, &input).is_err());
         let change: UpdateProjectMemoryInput = serde_json::from_value(
-            serde_json::json!({"expiresAt":"2099-01-01", "title":"Activated"}),
+            serde_json::json!({"expiresAt":"2099-01-01T00:00:00Z", "title":"Activated"}),
         )
         .unwrap();
         assert!(db.update_project_memory("entry-1", &change).is_err());
