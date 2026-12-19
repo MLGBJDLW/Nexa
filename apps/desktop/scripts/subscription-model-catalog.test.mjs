@@ -42,6 +42,28 @@ test('failed refresh preserves usable data and throttles automatic retries', asy
   assert.equal(calls, 2);
 });
 
+test('the first identity check retires unowned cached and pending model reads', async () => {
+  const queued = [];
+  const cache = harness(() => new Promise(resolve => queued.push(resolve)));
+  const unowned = cache.loadSubscriptionModels('openai_codex');
+  queued.shift()(models);
+  await unowned;
+  cache.reconcileSubscriptionAccount('openai_codex', 'signed-in');
+  assert.equal(cache.getSubscriptionCatalogs().openai_codex, undefined);
+  assert.equal(queued.length, 0, 'identifying the account does not start discovery');
+  const fresh = cache.loadSubscriptionModels('openai_codex');
+  queued.shift()([]);
+  await fresh;
+  cache.reconcileSubscriptionAccount('openai_codex', 'signed-in');
+  assert.equal((await cache.loadSubscriptionModels('openai_codex')).length, 0);
+
+  const pending = cache.loadSubscriptionModels('github_copilot');
+  cache.reconcileSubscriptionAccount('github_copilot', 'signed-in', []);
+  queued.shift()(models);
+  await assert.rejects(pending, /account changed/);
+  assert.equal(cache.getSubscriptionCatalogs().github_copilot.models.length, 0);
+});
+
 test('account change rejects late results and never restores the old account catalog', async () => {
   const resolvers = [];
   const cache = harness(() => new Promise(resolve => resolvers.push(resolve)));
