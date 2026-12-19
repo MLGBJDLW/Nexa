@@ -13,7 +13,18 @@
       {"id":"jev-preview","name":"Jev Preview","status":"preview","access":"application","resolvedModel":"jev-1.16.0","lastVerifiedAt":"2026-12-19"}
     ]
   },
-  {"id":"openai","name":"OpenAI Decisions","baseUrl":"https://api.openai.com/v1","documentationRef":"https://developers.openai.com/api/docs/guides/decisions","models":[{"id":"gpt-6-luna","name":"GPT-6 Luna Decisions","status":"active","access":"public","source":"official","lastVerifiedAt":"2026-11-05","inputModalities":["text"],"outputModalities":["decisions"]}]},
+  {"id":"openai","name":"OpenAI Decisions","baseUrl":"https://api.openai.com/v1","requiresListedModel":true,"documentationRef":"https://developers.openai.com/api/docs/guides/decisions","models":[{"id":"gpt-6-luna","name":"GPT-6 Luna Decisions","status":"active","access":"public","source":"official","lastVerifiedAt":"2026-11-05","inputModalities":["text"],"outputModalities":["decisions"]}]},
+  {
+    "id": "jina",
+    "name": "Jina AI Decisions",
+    "baseUrl": "https://api.jina.ai/v1",
+    "requiresListedModel": true,
+    "documentationRef": "https://docs.jina.ai/",
+    "lastVerifiedAt": "2026-12-19",
+    "models": [
+      {"id":"jina-decision-v1","name":"Jina Decision v1","status":"active","access":"public","source":"official","productReadiness":"known","recommended":false,"releaseDate":"2026-12-15","lastVerifiedAt":"2026-12-19","documentationRef":"https://jina.ai/models/jina-decision-v1/","contextTokens":32768,"inputModalities":["text"],"outputModalities":["decisions"]}
+    ]
+  },
   {
     "id": "openrouter",
     "name": "OpenRouter Decisions",

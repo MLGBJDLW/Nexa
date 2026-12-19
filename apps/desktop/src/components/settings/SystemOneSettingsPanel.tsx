@@ -26,6 +26,7 @@ export function SystemOneSettingsPanel({ appConfig, agentConfigs, loading, onCha
   const [showKey, setShowKey] = useState(false);
   const config = appConfig.systemOne ?? DEFAULT_SYSTEM_ONE_CONFIG;
   const preset = SYSTEM_ONE_PROVIDERS.find(item => item.id === config.provider);
+  const models = preset?.models.filter(model => model.status !== 'removed') ?? [];
   const credential = systemOneCredential(config, agentConfigs);
   const update = (patch: Partial<SystemOneConfig>) => {
     onChange({ ...appConfig, systemOne: { ...config, ...(('baseUrl' in patch || 'apiKey' in patch || 'provider' in patch) && { connectionId: null }), ...patch } });
@@ -56,9 +57,19 @@ export function SystemOneSettingsPanel({ appConfig, agentConfigs, loading, onCha
           </div>
           <div className="space-y-1.5">
             <SettingsRow label={t('settings.model')} htmlFor={`${id}-model`}>
-              <Input aria-label={t('settings.model')} id={`${id}-model`} value={config.model} list={`${id}-models`} disabled={loading} onChange={event => update({ model: event.target.value })} />
+              {preset?.requiresListedModel ? (
+                <NexaSelect aria-label={t('settings.model')} id={`${id}-model`} value={config.model.trim()} disabled={loading}
+                  className="w-full rounded-md border border-border bg-surface-1 px-3 py-2 text-sm text-text-primary"
+                  onChange={event => update({ model: event.target.value })}>
+                  {!models.some(model => model.id === config.model.trim()) &&
+                    <option disabled value={config.model.trim()}>{config.model.trim() || t('settings.selectModel')}</option>}
+                  {models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
+                </NexaSelect>
+              ) : (
+                <Input aria-label={t('settings.model')} id={`${id}-model`} value={config.model} list={`${id}-models`} disabled={loading} onChange={event => update({ model: event.target.value })} />
+              )}
             </SettingsRow>
-            <datalist id={`${id}-models`}>{preset?.models.filter(model => model.status !== 'removed').map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</datalist>
+            {!preset?.requiresListedModel && <datalist id={`${id}-models`}>{models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</datalist>}
             {systemOneModelRemoved(config.provider, config.model) && <p role="status" className="text-xs text-warning">{t('settings.retiredModelSelection', { model: config.model })}</p>}
           </div>
         </div>

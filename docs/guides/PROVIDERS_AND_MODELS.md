@@ -531,28 +531,32 @@ Sources: [Anthropic overview](https://platform.claude.com/docs/en/models/sonnet-
 [migration guide](https://platform.claude.com/docs/en/models/sonnet-5-5/migration-guide),
 and [OpenRouter model](https://openrouter.ai/anthropic/claude-sonnet-5.5).
 
-## Structured decisions with Jev
+## Structured decisions
 
 Settings → AI Providers → Structured decisions configures the optional
 `evaluate_decisions` tool. It accepts supplied state and typed Choice, Score,
 or Noul questions, returning probabilities and positional answers. Scores are
-weighted positions on the supplied scale and may be fractional. Results are
-advisory; they do not approve tools or satisfy completion gates by themselves.
+weighted positions on the supplied scale and may be fractional. A refusal
+applies only to the affected question. Other answers remain available.
+Results are advisory and cannot approve tools or satisfy completion gates.
 
 The [separate System One catalog](../../shared/system-one-provider-presets.json)
-includes TypeSafe, OpenRouter, SiliconFlow China/international, and Alibaba
-Model Studio Beijing/Singapore. Credentials are encrypted and sent only to the
-selected regional endpoint. The tool cannot override a configured account,
-endpoint, or model. Source text is projected through the current privacy policy;
-revocation or cancellation stops the request. Question and option identities
-remain stable even when custom redaction changes their business labels.
+includes TypeSafe, OpenRouter, Jina, OpenAI, SiliconFlow and regional Alibaba
+Model Studio endpoints. The tool uses the selected account, endpoint and
+model. Nexa applies the current privacy policy to source text before sending
+it. Revoking access or cancelling stops the request. Question and option
+identities remain stable when custom redaction changes their business labels.
 
-TypeSafe's direct pinned model is `jev-1.13.0`. OpenRouter accepts
-`typesafe/jev-1.13` and `~typesafe/jev-latest` through `/api/alpha/decisions`.
+[Jina Decision v1](https://jina.ai/models/jina-decision-v1/) accepts text and
+JSON. The [hosted API](https://api.jina.ai/openapi.json) accepts up to 128
+questions and requires at least two options per choice. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions)
+uses GPT-6 Luna and accepts up to 400 questions.
+
+TypeSafe supports [pinned Jev versions and rolling aliases](https://docs.typesafe.ai/models).
+OpenRouter accepts `typesafe/jev-1.13` and `~typesafe/jev-latest` through `/api/v1/decisions`.
 Saved OpenRouter selections of `jev-latest` send the router's namespaced alias.
 The separately selectable OpenRouter chat model `typesafe/jev-router` chooses
-the serving chat model and effort remotely. It is not the decision endpoint,
-and Nexa does not select it automatically. See the
+the serving chat model and effort remotely. See the
 [TypeSafe API](https://docs.typesafe.ai/api),
 [OpenRouter System One contract](https://openrouter.ai/docs/guides/community/typesafe-sdk),
 and [Jev Router contract](https://openrouter.ai/docs/guides/routing/routers/jev-router).

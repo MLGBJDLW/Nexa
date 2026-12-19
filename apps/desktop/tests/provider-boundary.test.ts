@@ -1,5 +1,5 @@
 import { credentialFeatureEndpoint, findSharedProviderCredential, providerCredentialScope } from '../src/lib/providerCredentials';
-import { changeSystemOneProvider, DEFAULT_SYSTEM_ONE_CONFIG, systemOneBaseUrl } from '../src/lib/systemOneProviders';
+import { changeSystemOneProvider, DEFAULT_SYSTEM_ONE_CONFIG, systemOneBaseUrl, systemOneConfigured } from '../src/lib/systemOneProviders';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -84,6 +84,14 @@ for (const [provider, chat, speech] of [
 ]) {
   assertEqual(providerCredentialScope(provider, chat), providerCredentialScope(provider, speech), `${provider} realtime speech reuses its official chat key`);
 }
+
+const jina = changeSystemOneProvider({ ...DEFAULT_SYSTEM_ONE_CONFIG, apiKey: 'other' }, 'jina');
+assertEqual(jina.apiKey, '', 'Jina decisions require a matching account');
+assertEqual(systemOneBaseUrl(jina), 'https://api.jina.ai/v1', 'Jina decisions use the native base URL');
+assertEqual(jina.model, 'jina-decision-v1', 'explicitly choosing Jina selects the decision model');
+assert(systemOneConfigured(jina, true), 'Jina accepts its decision model');
+assert(!systemOneConfigured({ ...jina, model: 'jina-embeddings-v5.1-omni-small' }, true), 'Jina embeddings cannot answer decisions');
+assert(!systemOneConfigured({ ...jina, provider: 'openrouter', baseUrl: null, model: 'nace-ai/drex-max' }, true), 'retired routes remain unavailable with valid credentials');
 
 const sgWorkspace = 'https://ws-a.ap-southeast-1.maas.aliyuncs.com';
 const saved = { provider: 'alibaba_model_studio', baseUrl: sgWorkspace + '/compatible-mode/v1', apiKey: 'fixture', name: 'workspace' };

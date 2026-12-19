@@ -76,6 +76,8 @@ pub struct SystemOnePreset {
     pub id: String,
     pub name: String,
     pub base_url: String,
+    #[serde(default)]
+    pub requires_listed_model: bool,
     pub models: Vec<SystemOneModel>,
 }
 
@@ -360,11 +362,10 @@ pub(crate) fn base_endpoint(config: &SystemOneConfig) -> Result<reqwest::Url, Co
 fn endpoint(config: &SystemOneConfig) -> Result<reqwest::Url, CoreError> {
     let mut url = base_endpoint(config)?;
     let operation = match config.provider.as_str() {
-        "openrouter" => "/api/v1/decisions".to_owned(),
-        "openai" => "/v1/decisions".to_owned(),
-        _ => format!("{}/systemone", url.path().trim_end_matches('/')),
+        "openrouter" | "openai" | "jina" => "decisions",
+        _ => "systemone",
     };
-    url.set_path(&operation);
+    url.set_path(&format!("{}/{operation}", url.path().trim_end_matches('/')));
     Ok(url)
 }
 
@@ -411,10 +412,13 @@ fn catalog_model(
     provider: &str,
     model: &str,
 ) -> Result<Option<&'static SystemOneModel>, CoreError> {
-    let entry = presets()
-        .iter()
-        .find(|preset| preset.id == provider)
-        .and_then(|preset| preset.models.iter().find(|row| row.id == model));
+    let preset = presets().iter().find(|preset| preset.id == provider);
+    let entry = preset.and_then(|preset| preset.models.iter().find(|row| row.id == model));
+    if preset.is_some_and(|p| p.requires_listed_model) && entry.is_none() {
+        return Err(CoreError::InvalidInput(format!(
+            "Select a supported decision model for {provider} in Settings."
+        )));
+    }
     if (provider == "siliconflow-cn" && model == "diffusiongemma")
         || entry.is_some_and(|row| row.status == "removed")
     {
@@ -431,6 +435,18 @@ fn prepare_request(
     request.validate()?;
     let model = request.model.as_deref().unwrap_or(&config.model).trim();
     let catalog_model = catalog_model(&config.provider, model)?;
+    // The hosted request schema has stricter limits than the model card.
+    // https://api.jina.ai/openapi.json (DecisionRequest, ChoiceQuestion)
+    if config.provider == "jina"
+        && (request.questions.len() > 128
+            || request.questions.values().any(|question| {
+                matches!(question, Question::Choice { criteria, .. } if criteria.len() < 2)
+            }))
+    {
+        return Err(CoreError::InvalidInput(
+            "Jina Decisions accepts up to 128 questions with at least two options per choice.".into(),
+        ));
+    }
     let mut state = request.state.clone();
     policy.redact_data(&mut state);
     let mut questions = BTreeMap::new();
@@ -523,7 +539,7 @@ pub async fn evaluate(
         biased;
         _ = cancellation.cancelled() => return Err(CoreError::Cancelled("System One evaluation cancelled.".into())),
         _ = lease.cancelled() => return Err(CoreError::Cancelled("Privacy changed during System One evaluation.".into())),
-        response = lease.scope(send(&client, url, config.api_key.trim(), &projected)) => response?,
+        response = lease.scope(send(&client, url, &config, &projected)) => response?,
     };
     lease.ensure_current()?;
     restore_answer_identity(&request, &mut response);
@@ -578,11 +594,12 @@ fn restore_answer_identity(request: &DecisionRequest, response: &mut DecisionRes
 async fn send(
     client: &reqwest::Client,
     url: reqwest::Url,
-    api_key: &str,
+    config: &SystemOneConfig,
     request: &DecisionRequest,
 ) -> Result<DecisionResponse, CoreError> {
     crate::privacy::runtime::ensure_invocation_current()?;
-    let native_openai = url.path() == "/v1/decisions";
+    // Jina and OpenAI use the same path with different request and answer formats.
+    let native_openai = config.provider == "openai";
     let wire = if native_openai {
         openai::encode(request)?
     } else {
@@ -591,7 +608,7 @@ async fn send(
     };
     let mut response = client
         .post(url)
-        .bearer_auth(api_key)
+        .bearer_auth(config.api_key.trim())
         .json(&wire)
         .send()
         .await
@@ -669,6 +686,15 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::io::{Read, Write};
+
+    fn fixture_config() -> SystemOneConfig {
+        SystemOneConfig {
+            enabled: true,
+            api_key: "fixture-key".into(),
+            model: "jev-1.13.0".into(),
+            ..Default::default()
+        }
+    }
 
     fn mixed_request() -> DecisionRequest {
         serde_json::from_value(json!({"state":{"body":"A supported document"},"questions":{
@@ -942,8 +968,16 @@ mod tests {
             endpoint(&config).unwrap().as_str(),
             "https://openrouter.ai/api/v1/decisions"
         );
+        assert!(catalog_model("openrouter", "nace-ai/drex-max").is_err());
+        assert!(catalog_model("jina", "jina-embeddings-v5.1-omni-small").is_err());
+        config.provider = "jina".into();
+        assert_eq!(
+            endpoint(&config).unwrap().as_str(),
+            "https://api.jina.ai/v1/decisions"
+        );
         for (id, model) in [
             ("typesafe", "jev-1.13.0"),
+            ("jina", "jina-decision-v1"),
             ("openrouter", "typesafe/jev-1.13"),
             ("siliconflow-cn", "Kev-4b"),
             ("siliconflow-international", "Kev-4B"),
@@ -1037,21 +1071,35 @@ mod tests {
 
     #[tokio::test]
     async fn system_one_wire_sends_typed_body_and_validates_the_real_response() {
-        let mut request = mixed_request();
-        request.model = Some("jev-1.13.0".into());
-        let (url, thread) = server("200 OK", "", mixed_response());
-        let result = send(&reqwest::Client::new(), url, "fixture-key", &request)
-            .await
-            .unwrap();
-        assert_eq!(result.model, "jev-1.13.0");
-        let (headers, body) = thread.join().unwrap();
-        assert!(headers.starts_with("POST /v1/systemone "));
-        assert!(headers
-            .to_ascii_lowercase()
-            .contains("authorization: bearer fixture-key"));
-        assert!(body.get("messages").is_none());
-        assert_eq!(body["model"], "jev-1.13.0");
-        assert_eq!(body["questions"]["score"]["type"], "score");
+        for (provider, model, path) in [
+            ("typesafe", "jev-1.13.0", "/v1/systemone"),
+            ("jina", "jina-decision-v1", "/v1/decisions"),
+        ] {
+            let config = SystemOneConfig {
+                provider: provider.into(),
+                model: model.into(),
+                ..fixture_config()
+            };
+            assert!(config.is_configured());
+            let mut request = mixed_request();
+            request.model = Some(model.into());
+            let mut response = mixed_response();
+            response["model"] = json!(model);
+            let (mut url, thread) = server("200 OK", "", response);
+            url.set_path(endpoint(&config).unwrap().path());
+            let result = send(&reqwest::Client::new(), url, &config, &request)
+                .await
+                .unwrap();
+            assert_eq!(result.model, model);
+            let (headers, body) = thread.join().unwrap();
+            assert!(headers.starts_with(&format!("POST {path} ")));
+            assert!(headers
+                .to_ascii_lowercase()
+                .contains("authorization: bearer fixture-key"));
+            assert!(body.get("messages").is_none());
+            assert_eq!(body["model"], model);
+            assert_eq!(body["questions"]["score"]["type"], "score");
+        }
     }
 
     #[tokio::test]
@@ -1063,14 +1111,14 @@ mod tests {
             json!({"secret":"fixture-key"}),
         );
         assert!(matches!(
-            send(&reqwest::Client::new(), url, "fixture-key", &request).await,
+            send(&reqwest::Client::new(), url, &fixture_config(), &request).await,
             Err(CoreError::RateLimited {
                 retry_after_secs: 12
             })
         ));
         thread.join().unwrap();
         let (url, thread) = server("401 Unauthorized", "", json!({"secret":"fixture-key"}));
-        let error = send(&reqwest::Client::new(), url, "fixture-key", &request)
+        let error = send(&reqwest::Client::new(), url, &fixture_config(), &request)
             .await
             .unwrap_err();
         assert!(!error.to_string().contains("fixture-key"));
@@ -1098,7 +1146,7 @@ mod tests {
             .scope(send(
                 &reqwest::Client::new(),
                 reqwest::Url::parse("http://127.0.0.1:1/v1/systemone").unwrap(),
-                "fixture-key",
+                &fixture_config(),
                 &mixed_request(),
             ))
             .await;
