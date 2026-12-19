@@ -2300,6 +2300,12 @@ mod tests {
             {"id":"voxtral-mini-tts-3-0"},
             {"id":"private-transcription","input_modalities":["audio"],"output_modalities":["text"]},
             {"id":"private-reranker","capabilities":{"completion_chat":false}},
+            {"id":"Qwen/Qwen3-Reranker-0.6B"},
+            {"id":"Qwen/Qwen3-VL-Reranker-8B"},
+            {"id":"jina-ai/jina-reranker-v3.5","output_modalities":["text"]},
+            {"id":"jina-ai/jina-colbert-v2"},
+            {"id":"jina-ai/jina-decision-v1"},
+            {"id":"jina-ai/jina-ocr-v1","output_modalities":["text"]},
             {"id":"another-embed","type":"embeddings"},
             {"id":"google/gemini-3.1-flash-image","architecture":{"output_modalities":["text","image"]}},
             {"id":"openai/gpt-audio","architecture":{"input_modalities":["text","audio"],"output_modalities":["text","audio"]}},
@@ -2313,7 +2319,12 @@ mod tests {
                 .filter(|model| model.supports_chat(false))
                 .map(|model| model.id.as_str())
                 .collect::<Vec<_>>(),
-            ["chat", "openai/gpt-audio", "openai/gpt-5.4-image-2"]
+            [
+                "chat",
+                "jina-ai/jina-ocr-v1",
+                "openai/gpt-audio",
+                "openai/gpt-5.4-image-2"
+            ]
         );
     }
 
