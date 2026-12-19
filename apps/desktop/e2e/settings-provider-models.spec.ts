@@ -1459,112 +1459,37 @@ test('retired Kimi stays editable and a stale cache cannot restore it to model c
   await form.screenshot({path:testInfo.outputPath('kimi-model-settings.png')});
 });
 
-test("settings provider form shows updated preset models for add and edit flows", async ({
-  page,
-}) => {
-  const modelField = () =>
-    page.getByTestId("default-model-field");
-  const expectModelOptions = async (
-    _modelSelect: Locator,
-    expectedNames: string[],
-  ) => {
-    const currentSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-    if (await currentSelect.count()) {
-      await expectNexaOptions(currentSelect, expectedNames);
-      return;
-    }
-    for (const expectedName of expectedNames) {
-      await expect(
-        modelField().getByRole("button").filter({ hasText: expectedName }).first(),
-      ).toBeVisible();
-    }
+test("settings provider form shows updated preset models for add and edit flows", async ({ page }) => {
+  const presets = JSON.parse(
+    readFileSync(new URL("../../../shared/provider-presets.json", import.meta.url), "utf8"),
+  ) as Array<{ id: string; provider: string; models: Array<{ id: string; status?: string }> }>;
+  const picker = page.getByTestId("default-model-picker");
+  const provider = page.locator("label").filter({ hasText: "Provider Type" })
+    .locator("xpath=..").locator("[data-nexa-select-trigger]:not(#image-generation-source)");
+  const checkModels = async (id: string, switchProvider = false) => {
+    const preset = presets.find(item => item.id === id)!;
+    if (switchProvider) await selectControl(provider, preset.provider);
+    const expected = preset.models.filter(model => model.status !== "removed").map(model => model.id).sort();
+    await picker.click();
+    const options = page.getByRole("option");
+    await expect(options).toHaveCount(expected.length);
+    const actual = await options.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-value")).sort());
+    expect(actual, id).toEqual(expected);
+    await page.keyboard.press("Escape");
+    await expect(options).toHaveCount(0);
   };
-  const providerField = () =>
-    page
-      .locator("label")
-      .filter({ hasText: "Provider Type" })
-      .locator("xpath=..");
 
   await page.goto("/settings");
   await page.getByRole("tab", { name: "AI Providers" }).click();
-
   await page.getByRole("button", { name: "Add Provider" }).click();
   await page.getByRole("button", { name: /Anthropic/i }).click();
-
-  let modelSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expect(modelSelect).toBeVisible();
-  await expectModelOptions(modelSelect, [
-    "Claude Opus 4.8",
-    "Claude Opus 4.7",
-    "Claude Sonnet 4.6",
-    "Claude Sonnet 4.5",
-    "Claude Haiku 4.5",
-  ]);
-
-  await selectControl(providerField().locator("[data-nexa-select-trigger]:not(#image-generation-source)"), "google");
-  modelSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expectModelOptions(modelSelect, [
-    "Gemini 3.8 Flash",
-    "Gemini 3.7 Flash",
-    "Gemini 3.6 Flash",
-    "Gemini 3.5 Flash-Lite",
-    "Gemini 3.1 Pro Preview",
-    "Gemini 2.5 Pro",
-    "Gemini 3 Flash Preview",
-  ]);
-
-  await selectControl(providerField().locator("[data-nexa-select-trigger]:not(#image-generation-source)"), "alibaba_model_studio");
-  modelSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expectModelOptions(modelSelect, [
-    "Qwen3.8 Max",
-    "Qwen3.8 Flash",
-    "Qwen3.8 2.4T A95B",
-    "Qwen3.8 27B",
-    "DeepSeek V4 Pro",
-    "Kimi K2.7 Code",
-    "GLM-5.2",
-    "MiniMax M2.5",
-    "Qwen3.7 Max",
-    "Qwen3 Max",
-    "Qwen3.5 Plus",
-    "Qwen3.6 Plus",
-    "Qwen3 VL Plus",
-  ]);
-
-  await selectControl(providerField().locator("[data-nexa-select-trigger]:not(#image-generation-source)"), "zhipu");
-  modelSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expectModelOptions(modelSelect, [
-    "GLM-5.2",
-    "GLM-5.1",
-    "GLM-5",
-    "GLM-4.7",
-    "GLM-4.6V",
-    "GLM-4.1V Thinking FlashX",
-  ]);
-
-  await selectControl(providerField().locator("[data-nexa-select-trigger]:not(#image-generation-source)"), "deep_seek");
-  modelSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expectModelOptions(modelSelect, [
-    "DeepSeek V4.1 Flash",
-    "DeepSeek V4 Pro",
-  ]);
-
-  await selectControl(providerField().locator("[data-nexa-select-trigger]:not(#image-generation-source)"), "moonshot");
-  modelSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expectModelOptions(modelSelect, ["Kimi K3", "Kimi K2.7"]);
-
+  await checkModels("anthropic");
+  for (const id of ["google", "alibaba-model-studio", "zhipu", "deepseek", "moonshot"]) {
+    await checkModels(id, true);
+  }
   await page.getByRole("button", { name: "Cancel" }).click();
   await page.getByTitle("Edit").first().click();
-
-  modelSelect = modelField().locator("[data-nexa-select-trigger]:not(#image-generation-source)");
-  await expect(modelSelect).toBeVisible();
-  await expectModelOptions(modelSelect, [
-    "Claude Opus 4.8",
-    "Claude Opus 4.7",
-    "Claude Sonnet 4.6",
-    "Claude Sonnet 4.5",
-    "Claude Haiku 4.5",
-  ]);
+  await checkModels("anthropic");
 });
 
 test("settings exposes the secret-free registry and durable runtime rollback", async ({ page }) => {
