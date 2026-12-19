@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef, useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
 import { listen } from '@tauri-apps/api/event';
 import { connectEventSubscriptions } from './eventSubscriptions';
@@ -131,6 +131,24 @@ function streamHasVisiblePreview(conversationId: string): boolean {
     stream.traceEvents.length > 0 ||
     stream.streamText.length > 0
   ));
+}
+
+// Undo notifications and native writes outlive the chat route. Keep just the
+// pending IDs in the window, and notify whichever session is mounted at commit.
+let pendingRemovalIds: ReadonlySet<string> = new Set();
+const removalListeners = new Set<(committed?: ReadonlySet<string>) => void>();
+function beginRemoval(ids: ReadonlySet<string>) {
+  pendingRemovalIds = new Set([...pendingRemovalIds, ...ids]);
+  for (const notify of removalListeners) notify();
+  return (committed: boolean) => {
+    const next = new Set(pendingRemovalIds);
+    for (const id of ids) {
+      next.delete(id);
+      if (committed && !streamStore.selectStream(id, state => state?.isStreaming)) streamStore.clearStream(id);
+    }
+    pendingRemovalIds = next;
+    for (const notify of removalListeners) notify(committed ? ids : undefined);
+  };
 }
 
 function insertMessagesByCreatedAt(
@@ -374,9 +392,8 @@ export interface UseChatSessionReturn {
     options?: ChatSendOptions,
   ) => Promise<boolean>;
   stop: () => void;
-  deleteConversation: (id: string) => Promise<void>;
-  deleteConversationsBatch: (ids: string[]) => Promise<void>;
-  deleteAllConversations: () => Promise<void>;
+  pendingRemovals: ReadonlySet<string>;
+  beginRemoval: (ids: ReadonlySet<string>) => (committed: boolean) => void;
   renameConversation: (id: string, title: string) => Promise<void>;
   setActiveConversation: (id: string) => void;
   createNewConversation: () => void;
@@ -427,7 +444,12 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
   }, [getCurrentSourceScope]);
 
   /* ── State ──────────────────────────────────────────────────────── */
-  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [conversationRows, setConversations] = useState<Conversation[]>([]);
+  const [pendingRemovals, setPendingRemovals] = useState(() => pendingRemovalIds);
+  // Hide rows during Undo without throwing away newer list reads or drafts.
+  const conversations = useMemo(() => pendingRemovals.size
+    ? conversationRows.filter(row => !pendingRemovals.has(row.id))
+    : conversationRows, [conversationRows, pendingRemovals]);
   const [openedConversation, setOpenedConversation] = useState<Conversation | null>(null);
   const [configs, setConfigs] = useState<AgentConfig[]>([]);
   const [draftConfig, setDraftConfig] = useState<AgentConfig | null>(null);
@@ -442,8 +464,10 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
   // Internal conversation id used when the caller does not control routing.
   const [internalConversationId, setInternalConversationId] = useState<string | null>(null);
 
-  // The effective active conversation id
-  const activeId = externalConversationId ?? internalConversationId;
+  // The unparameterized /chat route is an explicit draft. Browser back,
+  // archive and deletion must never reopen the previous internal selection.
+  const requestedId = 'conversationId' in options ? externalConversationId ?? null : internalConversationId;
+  const activeId = requestedId && pendingRemovals.has(requestedId) ? null : requestedId;
   const activeConversation = activeId
     ? conversations.find((conversation) => conversation.id === activeId)
       ?? (openedConversation?.id === activeId ? openedConversation : null)
@@ -874,66 +898,28 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     lastUserMessageRef.current = null;
   }, []);
 
-  const clearDeleted = useCallback((ids: Set<string>) => {
-    listRevision.current++;
-    setLoadingConvos(false);
-    setConversations(previous => previous.filter(conv => !ids.has(conv.id)));
-    timeline.clearMany(ids);
-    for (const id of ids) {
-      modelWrites.current.delete(id);
-      knownStreamConversationsRef.current.delete(id);
-      suppressedLiveUsageRef.current.delete(id);
-      systemPromptCacheRef.current.delete(id);
-    }
-    if (activeIdRef.current && ids.has(activeIdRef.current)) {
-      setInternalConversationId(null);
-      setUsageSnapshot(null);
-      setDraftConfig(null);
-    }
-  }, [timeline]);
-
-  const deleteConversation = useCallback(
-    async (id: string) => {
-      try {
-        await api.deleteConversation(id);
-        clearDeleted(new Set([id]));
-      } catch (e) {
-        toast.error(formatUserError(t('chat.deleteError'), e));
-      }
-    },
-    [clearDeleted, t],
-  );
-
-  const deleteConversationsBatch = useCallback(
-    async (ids: string[]) => {
-      try {
-        await api.deleteConversationsBatch(ids);
-        clearDeleted(new Set(ids));
-      } catch (e) {
-        toast.error(formatUserError(t('chat.deleteError'), e));
-      }
-    },
-    [clearDeleted, t],
-  );
-
-  const deleteAllConversations = useCallback(async () => {
-    try {
-      await api.deleteAllConversations();
+  useLayoutEffect(() => {
+    const onRemoval = (ids?: ReadonlySet<string>) => {
+      setPendingRemovals(pendingRemovalIds);
+      if (!ids) return;
+      // A list read started during Undo can still contain the removed rows.
       listRevision.current++;
       setLoadingConvos(false);
-      setConversations([]);
-      setInternalConversationId(null);
-      timeline.clearAll();
-      modelWrites.current.clear();
-      knownStreamConversationsRef.current.clear();
-      suppressedLiveUsageRef.current.clear();
-      systemPromptCacheRef.current.clear();
-      setUsageSnapshot(null);
-      setDraftConfig(null);
-    } catch (e) {
-      toast.error(formatUserError(t('chat.deleteError'), e));
-    }
-  }, [timeline, t]);
+      setConversations(previous => previous.filter(conv => !ids.has(conv.id)));
+      setOpenedConversation(previous => previous && ids.has(previous.id) ? null : previous);
+      setInternalConversationId(previous => previous && ids.has(previous) ? null : previous);
+      timeline.clearMany(ids);
+      for (const id of ids) {
+        modelWrites.current.delete(id);
+        knownStreamConversationsRef.current.delete(id);
+        suppressedLiveUsageRef.current.delete(id);
+        systemPromptCacheRef.current.delete(id);
+      }
+    };
+    removalListeners.add(onRemoval);
+    onRemoval();
+    return () => { removalListeners.delete(onRemoval); };
+  }, [timeline]);
 
   const renameConversation = useCallback(
     async (id: string, title: string) => {
@@ -1738,9 +1724,8 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     connectionState,
     send,
     stop,
-    deleteConversation,
-    deleteConversationsBatch,
-    deleteAllConversations,
+    pendingRemovals,
+    beginRemoval,
     renameConversation,
     setActiveConversation,
     createNewConversation,

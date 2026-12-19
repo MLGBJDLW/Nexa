@@ -1786,8 +1786,8 @@ export const archiveConversation = (id: string) =>
 export const unarchiveConversation = (id: string) =>
   invoke<Conversation>('unarchive_conversation_cmd', { id });
 
-export const deleteConversationsBatch = (ids: string[]) =>
-  invoke<number>('delete_conversations_batch_cmd', { ids });
+export const deleteConversationsBatch = (ids: string[], scope?: 'active' | 'archived') =>
+  invoke<number>('delete_conversations_batch_cmd', { ids, scope });
 
 export const deleteAllConversations = () =>
   invoke<number>('delete_all_conversations_cmd');

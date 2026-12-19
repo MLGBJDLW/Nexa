@@ -241,6 +241,9 @@ test.beforeEach(async ({ page }) => {
       },
     ];
     let active = [activeConversation];
+    if (new URL(location.href).searchParams.has('otherProject')) {
+      active.push({ ...activeConversation, id: 'conv-elsewhere', title: 'Other project', projectId: 'project-elsewhere' });
+    }
     let archived = [archivedConversation];
     const projects = [{
       id: 'project-legacy', name: 'Legacy project', description: '', icon: 'folder',
@@ -353,12 +356,27 @@ test.beforeEach(async ({ page }) => {
           active = [next, ...active];
           return clone(next);
         }
-        case 'delete_conversation_cmd': {
-          const id = String(args.id ?? '');
+        case 'delete_all_conversations_cmd': {
+          const count = active.length;
+          active = [];
+          return count;
+        }
+        case 'delete_conversations_batch_cmd': {
+          const ids = new Set(args.ids as string[]);
           if (localStorage.getItem('e2e-delay-conversation-delete') === '1') {
             localStorage.removeItem('e2e-delay-conversation-delete');
             await new Promise((resolve) => setTimeout(resolve, 750));
           }
+          if (localStorage.getItem('e2e-reject-conversation-delete') === '1') {
+            throw new Error('Cannot delete a conversation with an active task');
+          }
+          const before = active.length + archived.length;
+          if (args.scope !== 'archived') active = active.filter(item => !ids.has(item.id));
+          if (args.scope !== 'active') archived = archived.filter(item => !ids.has(item.id));
+          return before - active.length - archived.length;
+        }
+        case 'delete_conversation_cmd': {
+          const id = String(args.id ?? '');
           active = active.filter((item) => item.id !== id);
           archived = archived.filter((item) => item.id !== id);
           return null;
@@ -496,6 +514,178 @@ test('conversation actions offer archive and delete with reversible archive', as
   await expect(page.getByTestId('conversation-item-conv-active')).toBeHidden();
   await page.getByRole('button', { name: 'Undo' }).click();
   await expect(page.getByTestId('conversation-item-conv-active')).toBeVisible();
+});
+
+test('delete all keeps a conversation created while Undo is available', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/chat/conv-active');
+  await page.getByTestId('chat-sidebar-menu-trigger').click();
+  await page.getByRole('button', { name: 'Delete All', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
+  await page.getByTestId('chat-history-sidebar').getByRole('button', { name: 'New Chat' }).click();
+  const input = page.getByTestId('chat-input-textarea');
+  await input.fill('This conversation did not exist at deletion time.');
+  await input.press('Enter');
+  await expect(page).toHaveURL(/\/chat\/conv-new$/);
+  await page.clock.fastForward(5500);
+  await expect.poll(() => page.evaluate(async () => {
+    const rows = await (window as any).__TAURI_INTERNALS__.invoke('list_conversations_cmd');
+    return rows.map((row: { id: string }) => row.id);
+  }), { timeout: 8000 }).toEqual(['conv-new']);
+  await expect(page.getByTestId('conversation-item-conv-new')).toBeVisible();
+  await expect(page.getByTestId('conversation-item-conv-active')).toHaveCount(0);
+});
+
+for (const action of ['Archive', 'Delete']) test(`${action} releases the selected composer and Undo restores its draft`, async ({ page }) => {
+  await page.goto('/chat');
+  await page.getByTestId('conversation-select-conv-active').click();
+  const input = page.getByTestId('chat-input-textarea');
+  await expect(input).toHaveAttribute('data-draft-key', 'conv-active');
+  await input.fill('Keep this draft with the removed chat.');
+  await page.getByTestId('conversation-item-conv-active').hover();
+  await page.getByTestId('conversation-actions-trigger-conv-active').click();
+  await page.getByTestId('conversation-actions-conv-active').getByRole('button', { name: action }).click();
+  await expect(page).toHaveURL(/\/chat$/);
+  await expect(input).toHaveAttribute('data-draft-key', '__new__:project-legacy', { timeout: 2500 });
+  await expectDraft(input, '');
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page).toHaveURL(/\/chat\/conv-active$/);
+  await expectDraft(input, 'Keep this draft with the removed chat.');
+});
+
+test('confirmed deletion clears local drafts and cached history without clearing a new draft', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/chat/conv-archived');
+  const answer = page.getByText('This archived answer remains readable.');
+  await expect(answer).toBeVisible();
+  await page.getByTestId('archived-conversation-banner').getByRole('button', { name: 'Restore' }).click();
+  const input = page.getByTestId('chat-input-textarea');
+  await input.fill('Private draft in the conversation being deleted');
+  await page.getByTestId('conversation-item-conv-archived').hover();
+  await page.getByTestId('conversation-actions-trigger-conv-archived').click();
+  await page.getByTestId('conversation-actions-conv-archived').getByRole('button', { name: 'Delete' }).click();
+  await expect(answer).toHaveCount(0);
+  await input.fill('Keep this separate draft');
+  await page.clock.fastForward(5500);
+  await expect.poll(() => page.evaluate(async () => {
+    const rows = await (window as any).__TAURI_INTERNALS__.invoke('list_conversations_cmd');
+    return rows.map((row: { id: string }) => row.id);
+  }), { timeout: 8000 }).toEqual(['conv-active']);
+  await expectDraft(input, 'Keep this separate draft');
+  await page.goBack();
+  await expect(page).toHaveURL(/\/chat\/conv-archived$/);
+  await expect(answer).toHaveCount(0);
+  expect(await page.evaluate(() => sessionStorage.getItem('chat-input-drafts-v1'))).not.toContain('Private draft');
+});
+
+test('select all only deletes conversations in the visible project', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/chat/conv-active?otherProject');
+  const sidebar = page.getByTestId('chat-history-sidebar');
+  await sidebar.getByTestId('chat-sidebar-menu-trigger').click();
+  await sidebar.getByRole('button', { name: 'Select', exact: true }).click();
+  await sidebar.getByRole('checkbox').last().check();
+  await expect(sidebar.getByText('1 selected', { exact: true })).toBeVisible({ timeout: 2000 });
+  await sidebar.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
+  await page.clock.fastForward(5500);
+  await expect.poll(() => page.evaluate(async () => {
+    const rows = await (window as any).__TAURI_INTERNALS__.invoke('list_conversations_cmd');
+    return rows.map((row: { id: string }) => row.id);
+  })).toEqual(['conv-elsewhere']);
+});
+
+test('a rejected delete restores the row without redirecting a newer conversation', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/chat/conv-active');
+  await page.evaluate(() => localStorage.setItem('e2e-reject-conversation-delete', '1'));
+  const input = page.getByTestId('chat-input-textarea');
+  await input.fill('Keep this unsent draft when deletion is rejected.');
+  await page.getByTestId('conversation-item-conv-active').hover();
+  await page.getByTestId('conversation-actions-trigger-conv-active').click();
+  await page.getByTestId('conversation-actions-conv-active').getByRole('button', { name: 'Delete' }).click();
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
+  await input.fill('Send this on a new conversation');
+  await input.press('Enter');
+  await expect(page).toHaveURL(/\/chat\/conv-new$/);
+  await page.clock.fastForward(5500);
+  await expect(page.getByTestId('conversation-item-conv-active')).toBeVisible();
+  await expect(page).toHaveURL(/\/chat\/conv-new$/);
+  await page.getByTestId('conversation-select-conv-active').click();
+  await expectDraft(input, 'Keep this unsent draft when deletion is rejected.');
+});
+
+test('a chat restored by another client during archived deletion remains active', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/chat/conv-active');
+  await page.getByTestId('chat-archive-nav').click();
+  await page.getByTestId('archived-conversation-conv-archived').getByRole('button', { name: 'Delete' }).click();
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('unarchive_conversation_cmd', { id: 'conv-archived' }));
+  await page.clock.fastForward(5500);
+  await page.getByRole('button', { name: 'Back to conversations' }).click();
+  await page.getByTestId('conversation-select-conv-archived').click();
+  await expect(page.getByText('This archived answer remains readable.')).toBeVisible();
+  await expect(page.getByTestId('chat-input-textarea')).toHaveAttribute('data-draft-key', 'conv-archived');
+});
+
+test('delete all preserves a chat archived on another client and its draft', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/chat/conv-active?otherProject');
+  const input = page.getByTestId('chat-input-textarea');
+  await input.fill('Keep this draft with the newly archived conversation');
+  await page.getByTestId('chat-sidebar-menu-trigger').click();
+  await page.getByRole('button', { name: 'Delete All', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('archive_conversation_cmd', { id: 'conv-active' }));
+  await page.clock.fastForward(5500);
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('list_conversations_cmd'))).toEqual([]);
+  await page.getByTestId('chat-archive-nav').click();
+  await page.getByTestId('archived-conversation-conv-active').click();
+  await page.getByTestId('archived-conversation-banner').getByRole('button', { name: 'Restore' }).click();
+  await expectDraft(input, 'Keep this draft with the newly archived conversation');
+});
+
+test('an active run blocks delete all before the undo period', async ({ page }) => {
+  await page.goto('/chat/conv-active');
+  const input = page.getByTestId('chat-input-textarea');
+  await input.fill('Start a task');
+  await input.press('Enter');
+  await expect(page.getByTestId('chat-stop')).toBeVisible();
+  await page.getByTestId('chat-sidebar-menu-trigger').click();
+  await page.getByRole('button', { name: 'Delete All', exact: true }).click();
+  await expect(page.getByText('Stop the agent before archiving this conversation.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Undo' })).toHaveCount(0);
+  await expect(page.getByTestId('conversation-item-conv-active')).toBeVisible();
+});
+
+test('a pending deletion stays hidden when chat remounts during the native write', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/chat/conv-active');
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const original = host.invoke;
+    host.invoke = async (command: string, args: unknown) => {
+      if (command === 'delete_conversations_batch_cmd') {
+        await new Promise<void>(resolve => { (window as any).finishDelete = resolve; });
+      }
+      return original(command, args);
+    };
+  });
+  await page.getByTestId('chat-sidebar-menu-trigger').click();
+  await page.getByRole('button', { name: 'Delete All', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
+  await page.clock.fastForward(5500);
+  await page.waitForFunction(() => typeof (window as any).finishDelete === 'function');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await expect(page).toHaveURL(/\/settings/);
+  await page.goBack();
+  await expect(page.getByTestId('chat-input-textarea')).toBeEnabled();
+  const row = page.getByTestId('conversation-item-conv-active');
+  await expect(row).toHaveCount(0, { timeout: 2000 });
+  await page.evaluate(() => (window as any).finishDelete());
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('list_conversations_cmd'))).toEqual([]);
+  await expect(row).toHaveCount(0);
 });
 
 test('conversation quick actions remain individually clickable', async ({ page }, testInfo) => {
@@ -991,7 +1181,7 @@ test('archived deletion stays responsive and invokes the destructive command onc
 
   await expect.poll(() => page.evaluate(() =>
     (window as unknown as { __ARCHIVE_COMMANDS__: string[] })
-      .__ARCHIVE_COMMANDS__.filter((command) => command === 'delete_conversation_cmd').length,
+      .__ARCHIVE_COMMANDS__.filter((command) => command === 'delete_conversations_batch_cmd').length,
   ), { timeout: 7_000 }).toBe(1);
 
   await page.getByRole('button', { name: 'Back to conversations' }).click();
@@ -999,7 +1189,7 @@ test('archived deletion stays responsive and invokes the destructive command onc
   await page.waitForTimeout(900);
   expect(await page.evaluate(() =>
     (window as unknown as { __ARCHIVE_COMMANDS__: string[] })
-      .__ARCHIVE_COMMANDS__.filter((command) => command === 'delete_conversation_cmd').length,
+      .__ARCHIVE_COMMANDS__.filter((command) => command === 'delete_conversations_batch_cmd').length,
   )).toBe(1);
 });
 

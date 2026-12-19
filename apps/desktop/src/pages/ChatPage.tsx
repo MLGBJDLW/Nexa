@@ -1,7 +1,7 @@
 import { ChatDuplexControl, type ChatVoiceDelegate } from '../features/live/ChatDuplexControl';
 import { desktopLiveTransport } from '../features/live/desktopLiveTransport';
 import { chatVoiceResult } from '../features/live/chatVoiceResult';
-import { promoteVoiceChatDraft } from '../components/chat/ChatInput';
+import { discardChatDrafts, promoteVoiceChatDraft } from '../components/chat/ChatInput';
 import type { DuplexSelection } from '../features/live/DuplexModelSetup';
 import { ImageEditProvider } from '../components/chat/ImageEditContext';
 import { useConversationSchedules } from "../lib/useConversationSchedules";
@@ -159,22 +159,6 @@ function terminalEventDetail(events: api.ActivityEvent[]): Record<string, unknow
     }
   }
   return null;
-}
-
-function restoreConversationItems(
-  current: Conversation[],
-  previous: Conversation[],
-  restoredIds: Set<string>,
-): Conversation[] {
-  const previousIds = new Set(previous.map((conversation) => conversation.id));
-  const currentById = new Map(current.map((conversation) => [conversation.id, conversation]));
-  const additions = current.filter((conversation) => !previousIds.has(conversation.id));
-  const restored = previous.flatMap((conversation) => {
-    const latest = currentById.get(conversation.id);
-    if (latest) return [latest];
-    return restoredIds.has(conversation.id) ? [conversation] : [];
-  });
-  return [...additions, ...restored];
 }
 
 function personaExists(personas: api.PersonaProfile[], id: string): boolean {
@@ -1360,80 +1344,115 @@ export function ChatPage() {
     navigate(`/chat/${conversation.id}`, { flushSync: true });
   }, [chat.setConversations, navigate]);
 
-  const handleDeleteConversation = useCallback(
-    (id: string) => {
-      if (chat.runningConversationIds.has(id)) {
-        toast.error(t('chat.stopBeforeArchive'));
-        return;
-      }
-      const prev = chat.conversations;
-      const removed = prev.find((c) => c.id === id);
-      const wasActive = chat.activeId === id;
-      chat.setConversations(prev.filter((c) => c.id !== id));
-      if (wasActive) navigate('/chat');
-      const restore = () => {
-        chat.setConversations((current) => restoreConversationItems(current, prev, new Set([id])));
-        if (wasActive) navigate(`/chat/${id}`);
-      };
-      undoableAction({
-        message: t('chat.conversation.deleted'),
-        undoLabel: t('common.undo'),
-        onUndo: restore,
-        onConfirm: async () => {
-          try {
-            await api.deleteConversation(id);
-          } catch (e) {
-            toast.error(formatUserError(t('chat.deleteError'), e));
-            if (removed) restore();
-          }
-        },
-      });
-    },
-    [chat.conversations, chat.runningConversationIds, chat.setConversations, chat.activeId, navigate, t],
-  );
+  // Undo and native operations can outlive the route which initiated them.
+  // Restore its selection only while the replacement draft still owns the page.
+  const currentRoute = useRef<string | null>(location.key);
+  useLayoutEffect(() => {
+    currentRoute.current = location.key;
+    return () => { currentRoute.current = null; };
+  }, [location.key]);
 
-  const handleArchiveConversation = useCallback(
-    async (id: string) => {
-      if (chat.runningConversationIds.has(id)) {
-        toast.error(t('chat.stopBeforeArchive'));
-        return;
-      }
-      const prev = chat.conversations;
-      const archived = prev.find((c) => c.id === id);
-      if (!archived) return;
-      const wasActive = chat.activeId === id;
-      chat.setConversations(prev.filter((c) => c.id !== id));
-      if (wasActive) navigate('/chat');
-      const restoreArchived = (conversation: Conversation = archived) => {
-        chat.setConversations((current) => [
-          conversation,
-          ...current.filter((item) => item.id !== id),
-        ]);
-        if (wasActive) navigate(`/chat/${id}`);
-      };
-      try {
-        await api.archiveConversation(id);
-        undoableAction({
-          message: t('chat.conversation.archived'),
-          undoLabel: t('common.undo'),
-          onUndo: async () => {
-            try {
-              const restored = await api.unarchiveConversation(id);
-              restoreArchived(restored);
-            } catch (e) {
-              toast.error(formatUserError(t('chat.unarchiveError'), e));
-            }
-          },
-          onConfirm: () => {},
-        });
-      } catch (e) {
-        toast.error(formatUserError(t('chat.archiveError'), e));
-        chat.setConversations((current) => restoreConversationItems(current, prev, new Set([id])));
-        if (wasActive) navigate(`/chat/${id}`);
-      }
-    },
-    [chat.conversations, chat.runningConversationIds, chat.setConversations, chat.activeId, navigate, t],
-  );
+  const stageRemoval = useCallback((ids: ReadonlySet<string>) => {
+    const selected = chat.activeId && ids.has(chat.activeId) ? chat.activeId : null;
+    const finish = chat.beginRemoval(ids);
+    if (selected) handleNewConversation();
+    const draftRoute = currentRoute.current;
+    const restoreSelection = () => {
+      if (selected && draftRoute && currentRoute.current === draftRoute) navigate(`/chat/${selected}`);
+    };
+    return { finish, restoreSelection };
+  }, [chat.activeId, chat.beginRemoval, handleNewConversation, navigate]);
+
+  const handleDeleteBatch = useCallback((ids: string[], scope: 'active' | 'archived' = 'active') => {
+    const targets = new Set(ids);
+    if (!targets.size) return;
+    const running = () => streamStore.getRunningConversationIds().some(id => targets.has(id));
+    if (running()) {
+      toast.error(t('chat.stopBeforeArchive'));
+      return;
+    }
+    const { finish, restoreSelection } = stageRemoval(targets);
+    const undo = () => {
+      finish(false);
+      restoreSelection();
+    };
+    undoableAction({
+      message: t('chat.conversation.deleted'),
+      undoLabel: t('common.undo'),
+      onUndo: undo,
+      onConfirm: async () => {
+        if (running()) {
+          toast.error(t('chat.stopBeforeArchive'));
+          undo();
+          return;
+        }
+        let count: number;
+        try {
+          count = await api.deleteConversationsBatch([...targets], scope);
+        } catch (error) {
+          toast.error(formatUserError(t('chat.deleteError'), error));
+          undo();
+          return;
+        }
+        finish(true);
+        if (count === targets.size) {
+          discardChatDrafts(targets);
+          return;
+        }
+        // Another client archived or restored a target during Undo. Keep
+        // skipped drafts and refresh the list from the committed scope.
+        void chat.loadConversations();
+        if (count > 0) {
+          // Only the active list supports multi-selection.
+          const survivors = await api.listArchivedConversations().catch(() => null);
+          if (survivors) {
+            const archived = new Set(survivors.map(row => row.id));
+            const deleted = [...targets].filter(id => !archived.has(id));
+            if (deleted.length === count) discardChatDrafts(deleted);
+          }
+        }
+      },
+    });
+  }, [chat.loadConversations, stageRemoval, t]);
+
+  const handleDeleteConversation = useCallback((id: string) => handleDeleteBatch([id]), [handleDeleteBatch]);
+  const handleDeleteArchivedConversation = useCallback((id: string) => handleDeleteBatch([id], 'archived'), [handleDeleteBatch]);
+  const handleDeleteAll = useCallback(() => {
+    // The desktop list contains every active top-level conversation. Freeze
+    // its membership now so chats created during the undo window survive.
+    handleDeleteBatch(chat.conversations.map(conversation => conversation.id));
+  }, [chat.conversations, handleDeleteBatch]);
+
+  const handleArchiveConversation = useCallback(async (id: string) => {
+    if (chat.runningConversationIds.has(id)) {
+      toast.error(t('chat.stopBeforeArchive'));
+      return;
+    }
+    const { finish, restoreSelection } = stageRemoval(new Set([id]));
+    try {
+      await api.archiveConversation(id);
+    } catch (error) {
+      finish(false);
+      restoreSelection();
+      toast.error(formatUserError(t('chat.archiveError'), error));
+      return;
+    }
+    finish(true);
+    undoableAction({
+      message: t('chat.conversation.archived'),
+      undoLabel: t('common.undo'),
+      onUndo: async () => {
+        try {
+          const restored = await api.unarchiveConversation(id);
+          chat.setConversations(current => [restored, ...current.filter(item => item.id !== id)]);
+          restoreSelection();
+        } catch (error) {
+          toast.error(formatUserError(t('chat.unarchiveError'), error));
+        }
+      },
+      onConfirm: () => {},
+    });
+  }, [chat.runningConversationIds, chat.setConversations, stageRemoval, t]);
 
   const handleSelectArchivedConversation = useCallback((id: string, messageId?: string | null) => {
     navigate(`/chat/${id}${messageId ? `?message=${encodeURIComponent(messageId)}` : ''}`);
@@ -1445,12 +1464,6 @@ export function ChatPage() {
       ...current.filter((item) => item.id !== conversation.id),
     ]);
   }, [chat.setConversations]);
-
-  const handleArchivedConversationDeleted = useCallback((id: string) => {
-    if (chat.activeId === id) {
-      navigate('/chat');
-    }
-  }, [chat.activeId, navigate]);
 
   const [restoringArchivedConversation, setRestoringArchivedConversation] = useState(false);
   const handleRestoreActiveArchivedConversation = useCallback(async () => {
@@ -1477,69 +1490,6 @@ export function ChatPage() {
   ]);
 
   const isArchivedConversation = Boolean(chat.activeConversation?.archivedAt);
-
-  const handleDeleteBatch = useCallback(
-    (ids: string[]) => {
-      if (ids.some((id) => chat.runningConversationIds.has(id))) {
-        toast.error(t('chat.stopBeforeArchive'));
-        return;
-      }
-      const prev = chat.conversations;
-      const idSet = new Set(ids);
-      const removed = prev.filter((c) => idSet.has(c.id));
-      const previousActiveId = chat.activeId && idSet.has(chat.activeId) ? chat.activeId : null;
-      chat.setConversations(prev.filter((c) => !idSet.has(c.id)));
-      if (previousActiveId) navigate('/chat');
-      const restore = () => {
-        chat.setConversations((current) => restoreConversationItems(current, prev, idSet));
-        if (previousActiveId) navigate(`/chat/${previousActiveId}`);
-      };
-      undoableAction({
-        message: t('chat.conversation.deleted'),
-        undoLabel: t('common.undo'),
-        onUndo: restore,
-        onConfirm: async () => {
-          try {
-            await api.deleteConversationsBatch(ids);
-          } catch (e) {
-            toast.error(formatUserError(t('chat.deleteError'), e));
-            if (removed.length > 0) restore();
-          }
-        },
-      });
-    },
-    [chat.conversations, chat.runningConversationIds, chat.setConversations, chat.activeId, navigate, t],
-  );
-
-  const handleDeleteAll = useCallback(() => {
-    if (chat.runningConversationIds.size > 0) {
-      toast.error(t('chat.stopBeforeArchive'));
-      return;
-    }
-    const prev = chat.conversations;
-    const previousActiveId = chat.activeId;
-    chat.setConversations([]);
-    navigate('/chat');
-    const restore = () => {
-      chat.setConversations((current) =>
-        restoreConversationItems(current, prev, new Set(prev.map((conversation) => conversation.id))),
-      );
-      if (previousActiveId) navigate(`/chat/${previousActiveId}`);
-    };
-    undoableAction({
-      message: t('chat.conversation.deleted'),
-      undoLabel: t('common.undo'),
-      onUndo: restore,
-      onConfirm: async () => {
-        try {
-          await api.deleteAllConversations();
-        } catch (e) {
-          toast.error(formatUserError(t('chat.deleteError'), e));
-          restore();
-        }
-      },
-    });
-  }, [chat.conversations, chat.runningConversationIds, chat.setConversations, chat.activeId, navigate, t]);
 
   const followupSuggestions = useMemo(() => chat.isStreaming || chat.loadingMsgs || chat.error
     || (chat.taskRun && chat.taskRun.status !== 'completed')
@@ -1862,7 +1812,8 @@ export function ChatPage() {
             onDeleteAll={handleDeleteAll}
             onSelectArchived={handleSelectArchivedConversation}
             onArchivedRestored={handleArchivedConversationRestored}
-            onArchivedDeleted={handleArchivedConversationDeleted}
+            pendingRemovals={chat.pendingRemovals}
+            onDeleteArchived={handleDeleteArchivedConversation}
             onConversationMoved={chat.loadConversations}
           />
         </div>
