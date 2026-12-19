@@ -59,11 +59,7 @@ pub(super) fn decode(
         let name = row["name"].as_str().ok_or_else(invalid)?;
         let question = request.questions.get(name).ok_or_else(invalid)?;
         let answer = match (row["type"].as_str(), question) {
-            (Some("refusal"), _) => {
-                return Err(CoreError::Llm(
-                    "OpenAI declined to answer a decision question.".into(),
-                ))
-            }
+            (Some("refusal"), _) => Answer::Refusal {},
             (Some("predicate"), Question::Noul { .. }) => Answer::Noul {
                 noul: row["probability"].as_f64().ok_or_else(invalid)?,
             },
@@ -137,7 +133,7 @@ mod tests {
         assert_eq!(wire["questions"][0]["type"], "predicate");
         assert_eq!(wire["questions"][1]["choices"][0]["value"], "c0");
         assert_eq!(wire["questions"][2]["levels"][1]["description"], "friendly");
-        let response = json!({"model":"gpt-6-luna","usage":{"input_tokens":123,"output_tokens":0},"answers":[
+        let mut response = json!({"model":"gpt-6-luna","usage":{"input_tokens":123,"output_tokens":0},"answers":[
             {"name":"q0","type":"predicate","probability":0.9},
             {"name":"q1","type":"choice","choice":"c0","confidence":0.8,"probabilities":[
                 {"value":"c0","probability":0.8},{"value":"c1","probability":0.2}]},
@@ -148,5 +144,12 @@ mod tests {
             .unwrap()
             .validate(&request)
             .unwrap();
+        response["answers"][1] = json!({"name":"q1","type":"refusal"});
+        let partial = decode(response.to_string().as_bytes(), &request).unwrap();
+        partial.validate(&request).unwrap();
+        assert!(matches!(partial.answers["q1"], Answer::Refusal {}));
+        assert!(matches!(partial.answers["q2"], Answer::Score { .. }));
+        response["answers"][1]["name"] = json!("q2");
+        assert!(decode(response.to_string().as_bytes(), &request).is_err());
     }
 }
