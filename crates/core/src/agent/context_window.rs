@@ -220,6 +220,11 @@ impl ContextReductionPlan {
                 removed_cost = removed_cost.saturating_add(costs[index]);
             }
             let boundary = index + 1;
+            // Re-summarizing a previously restored checkpoint by itself
+            // would spend another request without advancing the source.
+            if active_request.is_none() && index == prefix_end && is_context_checkpoint(message) {
+                continue;
+            }
             if pending.is_empty() && messages[boundary].role != Role::Tool && removed_cost > 0 {
                 selected = Some(boundary);
                 if active_request.is_none()
