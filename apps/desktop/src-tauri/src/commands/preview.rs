@@ -175,7 +175,8 @@ pub struct SaveGeneratedImageResult {
     bytes_written: u64,
 }
 
-const GENERATED_IMAGE_MAX_BYTES: u64 = 50 * 1024 * 1024;
+const GENERATED_IMAGE_MAX_BYTES: u64 =
+    nexa_core::tools::image_generation_tool::GENERATED_IMAGE_MAX_BYTES as u64;
 
 // Markdown is untrusted and renders without a user-open action. It must not
 // inherit the unrestricted reader used by explicitly opened/generated media.
@@ -308,8 +309,10 @@ pub async fn read_generated_image_data_url_cmd(
     tokio::task::spawn_blocking(move || {
         let (bytes, detected_media_type) =
             read_supported_image_bytes(&path, media_type.as_deref())?;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-        Ok(format!("data:{detected_media_type};base64,{encoded}"))
+        let mut data_url = format!("data:{detected_media_type};base64,");
+        data_url.reserve_exact(bytes.len().div_ceil(3) * 4);
+        base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut data_url);
+        Ok(data_url)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -385,7 +388,7 @@ fn read_supported_image_bytes(
         return Err("Generated image is too large to preview or save.".to_string());
     }
 
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
     std::fs::File::open(file_path)
         .map_err(|e| e.to_string())?
         .take(GENERATED_IMAGE_MAX_BYTES + 1)
@@ -431,6 +434,9 @@ fn decode_image_data_url(data_url: &str) -> Result<(Vec<u8>, String), String> {
         .next()
         .unwrap_or("image/png")
         .to_string();
+    if payload.len() > nexa_core::tools::image_generation_tool::GENERATED_IMAGE_MAX_BASE64_BYTES {
+        return Err("Generated image is too large to preview or save.".to_string());
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(payload)
         .map_err(|e| format!("Generated image data URL is not valid base64: {e}"))?;

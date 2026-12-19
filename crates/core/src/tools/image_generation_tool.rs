@@ -37,6 +37,11 @@ const DEF_JSON: &str = include_str!("../../prompts/tools/generate_image.json");
 
 pub struct GenerateImageTool;
 
+/// The original file must fit the same budget used by desktop preview and export.
+pub const GENERATED_IMAGE_MAX_BYTES: usize = 50 * 1024 * 1024;
+pub const GENERATED_IMAGE_MAX_BASE64_BYTES: usize = GENERATED_IMAGE_MAX_BYTES.div_ceil(3) * 4;
+const MAX_IMAGE_JSON_BYTES: usize = GENERATED_IMAGE_MAX_BASE64_BYTES + 1024 * 1024;
+
 /// Import only the bounded inline image returned by the official Codex runtime.
 /// Upstream saved paths are never read or trusted as Nexa artifacts.
 pub fn codex_subscription_image_result(
@@ -448,13 +453,20 @@ fn selected_image_size(
     args: &GenerateImageArgs,
     model: &str,
 ) -> String {
-    let configured = config
-        .model
-        .as_deref()
-        .is_none_or(|configured| configured.trim() == model.trim())
-        .then_some(config.size.as_deref())
-        .flatten();
-    selected_text(args.size.as_deref(), configured, "1024x1024")
+    selected_text(
+        args.size.as_deref(),
+        configured_image_size(config, model),
+        "1024x1024",
+    )
+}
+
+fn configured_image_size<'a>(config: &'a ResolvedImageConfig, model: &str) -> Option<&'a str> {
+    config.size.as_deref().filter(|_| {
+        config
+            .model
+            .as_deref()
+            .is_none_or(|configured| configured.trim() == model.trim())
+    })
 }
 
 fn supports_explicit_prompt_enhancement(provider: ImageProvider) -> bool {
@@ -598,14 +610,16 @@ async fn generate_openai_image(
     provider: ImageProvider,
 ) -> Result<GeneratedImage, CoreError> {
     let is_xai = provider == ImageProvider::Xai;
-    let provider_label = if is_xai {
+    let openrouter = config.api_style.as_deref() == Some("openrouter_images");
+    let provider_label = if openrouter {
+        "OpenRouter image API"
+    } else if is_xai {
         "xAI image API"
     } else {
         "OpenAI image API"
     };
     let base_url = config.endpoint(provider);
     let base = base_url.trim_end_matches('/');
-    let openrouter = config.api_style.as_deref() == Some("openrouter_images");
     let url = if openrouter {
         format!("{base}/images")
     } else if !args.input_references.is_empty() {
@@ -614,15 +628,16 @@ async fn generate_openai_image(
         format!("{base}/images/generations")
     };
     let mut body = if openrouter {
-        let models = crate::openrouter_images::discover_models()
-            .await
-            .unwrap_or_else(|_| crate::openrouter_images::catalog_fallback());
+        let catalog = crate::openrouter_images::cached_models().await.ok();
+        let models = catalog
+            .as_deref()
+            .unwrap_or(crate::openrouter_images::bundled_models());
         let descriptor = models.iter().find(|candidate| candidate.id == model)
             .ok_or_else(|| CoreError::InvalidInput("This OpenRouter image model is unavailable. Refresh the image catalog in Settings.".into()))?;
         let mut body = crate::openrouter_images::generation_body(
             descriptor,
             &args.prompt,
-            args.size.as_deref().or(config.size.as_deref()),
+            selected_optional(args.size.as_deref(), configured_image_size(config, model)),
             selected_image_quality(config, args, model),
             output_format,
         )?;
@@ -698,6 +713,7 @@ async fn generate_openai_image(
     }
 
     let value = parse_json_body(provider_label, &bytes)?;
+    drop(bytes);
     let parsed = parse_openai_image_response(&value, output_format)?;
     if output_format == "svg" && !matches!(&parsed.payload, ImagePayload::Base64(_)) {
         return Err(CoreError::Parse(
@@ -854,8 +870,9 @@ fn validate_image_options(
         if output_format != "png" {
             return Err(invalid("This Qwen Image model returns PNG images."));
         }
-        if let Some(size) = selected_optional(args.size.as_deref(), config.size.as_deref())
-            .filter(|size| *size != "auto")
+        if let Some(size) =
+            selected_optional(args.size.as_deref(), configured_image_size(config, model))
+                .filter(|size| *size != "auto")
         {
             let wan_pro = model == "wan2.7-image-pro";
             if wan27 && (matches!(size, "1K" | "2K") || (wan_pro && size == "4K")) {
@@ -966,7 +983,11 @@ fn build_xai_images_body(
     args: &GenerateImageArgs,
     model: &str,
 ) -> Result<Value, CoreError> {
-    let size = selected_text(args.size.as_deref(), config.size.as_deref(), "auto|1k");
+    let size = selected_text(
+        args.size.as_deref(),
+        configured_image_size(config, model),
+        "auto|1k",
+    );
     let (size_ratio, size_resolution) = size.split_once('|').unwrap_or((&size, "1k"));
     let ratio = args.aspect_ratio.as_deref().unwrap_or(size_ratio).trim();
     let resolution = args
@@ -1027,14 +1048,14 @@ fn is_dalle_model(model: &str) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ImagePayload {
-    Base64(String),
-    Url(String),
+enum ImagePayload<'a> {
+    Base64(&'a str),
+    Url(&'a str),
 }
 
 #[derive(Debug, Clone)]
-struct ParsedImageResponse {
-    payload: ImagePayload,
+struct ParsedImageResponse<'a> {
+    payload: ImagePayload<'a>,
     media_type: String,
     usage: Option<Value>,
     revised_prompt: Option<String>,
@@ -1047,10 +1068,10 @@ struct MaterializedImage {
     provider_image_url: Option<String>,
 }
 
-fn parse_openai_image_response(
-    value: &Value,
+fn parse_openai_image_response<'a>(
+    value: &'a Value,
     output_format: &str,
-) -> Result<ParsedImageResponse, CoreError> {
+) -> Result<ParsedImageResponse<'a>, CoreError> {
     if let Some(item) = value
         .get("data")
         .and_then(Value::as_array)
@@ -1083,7 +1104,7 @@ fn parse_openai_image_response(
     ) {
         if let Some(b64) = value.get("b64_json").and_then(Value::as_str) {
             return Ok(ParsedImageResponse {
-                payload: ImagePayload::Base64(b64.to_string()),
+                payload: ImagePayload::Base64(b64),
                 media_type: media_type_from_value(value, output_format),
                 usage: value.get("usage").cloned(),
                 revised_prompt: value
@@ -1099,7 +1120,7 @@ fn parse_openai_image_response(
         .and_then(Value::as_str)
     {
         return Ok(ParsedImageResponse {
-            payload: ImagePayload::Url(url.to_string()),
+            payload: ImagePayload::Url(url),
             media_type: media_type_from_data_url(url)
                 .unwrap_or_else(|| media_type_for_format(output_format).to_string()),
             usage: value.get("usage").cloned(),
@@ -1112,12 +1133,12 @@ fn parse_openai_image_response(
     ))
 }
 
-fn parse_openai_image_item(
-    item: &Value,
+fn parse_openai_image_item<'a>(
+    item: &'a Value,
     usage: Option<Value>,
     top_level: &Value,
     output_format: &str,
-) -> Result<ParsedImageResponse, CoreError> {
+) -> Result<ParsedImageResponse<'a>, CoreError> {
     let media_type = explicit_media_type_from_value(item)
         .or_else(|| explicit_media_type_from_value(top_level))
         .unwrap_or_else(|| media_type_for_format(output_format).to_string());
@@ -1128,7 +1149,7 @@ fn parse_openai_image_item(
 
     if let Some(b64) = item.get("b64_json").and_then(Value::as_str) {
         return Ok(ParsedImageResponse {
-            payload: ImagePayload::Base64(b64.to_string()),
+            payload: ImagePayload::Base64(b64),
             media_type,
             usage,
             revised_prompt,
@@ -1136,7 +1157,7 @@ fn parse_openai_image_item(
     }
     if let Some(url) = item.get("url").and_then(Value::as_str) {
         return Ok(ParsedImageResponse {
-            payload: ImagePayload::Url(url.to_string()),
+            payload: ImagePayload::Url(url),
             media_type: media_type_from_data_url(url).unwrap_or(media_type),
             usage,
             revised_prompt,
@@ -1148,11 +1169,11 @@ fn parse_openai_image_item(
     ))
 }
 
-fn parse_responses_image_call(
-    item: &Value,
+fn parse_responses_image_call<'a>(
+    item: &'a Value,
     usage: Option<Value>,
     output_format: &str,
-) -> Result<ParsedImageResponse, CoreError> {
+) -> Result<ParsedImageResponse<'a>, CoreError> {
     if item.get("type").and_then(Value::as_str) != Some("image_generation_call") {
         return Err(CoreError::Llm(
             "OpenAI Responses image output item was not an image_generation_call.".into(),
@@ -1162,7 +1183,7 @@ fn parse_responses_image_call(
         CoreError::Llm("OpenAI Responses image_generation_call did not include result.".into())
     })?;
     Ok(ParsedImageResponse {
-        payload: ImagePayload::Base64(result.to_string()),
+        payload: ImagePayload::Base64(result),
         media_type: media_type_from_value(item, output_format),
         usage,
         revised_prompt: item
@@ -1195,7 +1216,7 @@ fn explicit_media_type_from_value(value: &Value) -> Option<String> {
 
 async fn materialize_image_payload(
     client: &reqwest::Client,
-    payload: &ImagePayload,
+    payload: &ImagePayload<'_>,
     fallback_media_type: &str,
     provider: &str,
 ) -> Result<MaterializedImage, CoreError> {
@@ -1235,7 +1256,7 @@ async fn generate_google_image(
     let base_url = config.endpoint(ImageProvider::Google);
     let base = base_url.trim_end_matches('/');
     let url = format!("{base}/models/{model}:generateContent");
-    let body = build_google_image_body(args, config.size.as_deref(), Some(base));
+    let body = build_google_image_body(args, configured_image_size(config, model), Some(base));
 
     let response = client
         .post(url)
@@ -1352,8 +1373,9 @@ fn build_qwen_image_body(
         parameters["prompt_extend"] =
             json!(args.effective_prompt_mode().provider_enhancement_enabled());
     }
-    if let Some(size) = selected_optional(args.size.as_deref(), config.size.as_deref())
-        .filter(|size| *size != "auto")
+    if let Some(size) =
+        selected_optional(args.size.as_deref(), configured_image_size(config, model))
+            .filter(|size| *size != "auto")
     {
         parameters["size"] = json!(size.replace('x', "*"));
     }
@@ -1388,21 +1410,45 @@ async fn download_image(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, 
             )))
         }
     }
-    let response =
-        client.get(parsed).send().await.map_err(|e| {
-            CoreError::TransientLlm(format!("Failed to download generated image: {e}"))
-        })?;
+    let response = client.get(parsed).send().await.map_err(|e| {
+        CoreError::TransientLlm(format!(
+            "Failed to download generated image: {}",
+            e.without_url()
+        ))
+    })?;
     let status = response.status();
     if !status.is_success() {
         return Err(CoreError::Llm(format!(
             "Generated image download failed with HTTP {status}."
         )));
     }
-    let bytes = response
-        .bytes()
+    image_response_bytes(response, "Image download", GENERATED_IMAGE_MAX_BYTES).await
+}
+
+fn oversized_image(provider: &str) -> CoreError {
+    CoreError::InvalidInput(format!(
+        "{provider} returned an image exceeding the 50 MiB preview and save limit. Choose a smaller size or a compressed format."
+    ))
+}
+
+async fn image_response_bytes(
+    response: reqwest::Response,
+    provider: &str,
+    limit: usize,
+) -> Result<Vec<u8>, CoreError> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > limit as u64)
+    {
+        return Err(oversized_image(provider));
+    }
+    let (bytes, truncated) = super::fetch_url_tool::read_limited_body(response, limit)
         .await
-        .map_err(|e| CoreError::Llm(format!("Failed to read generated image bytes: {e}")))?;
-    Ok(bytes.to_vec())
+        .map_err(|_| CoreError::Llm(format!("Failed to read {provider} response.")))?;
+    if truncated {
+        return Err(oversized_image(provider));
+    }
+    Ok(bytes)
 }
 
 fn decode_base64_image(b64: &str, provider: &str) -> Result<Vec<u8>, CoreError> {
@@ -1410,7 +1456,10 @@ fn decode_base64_image(b64: &str, provider: &str) -> Result<Vec<u8>, CoreError> 
         .map(|(_, data)| data)
         .unwrap_or(b64)
         .trim();
-    STANDARD
+    if data.len() > GENERATED_IMAGE_MAX_BASE64_BYTES {
+        return Err(oversized_image(provider));
+    }
+    let bytes = STANDARD
         .decode(data)
         .or_else(|_| STANDARD_NO_PAD.decode(data))
         .or_else(|_| URL_SAFE.decode(data))
@@ -1419,7 +1468,11 @@ fn decode_base64_image(b64: &str, provider: &str) -> Result<Vec<u8>, CoreError> 
             CoreError::Llm(format!(
                 "{provider} returned invalid base64 image data: {e}"
             ))
-        })
+        })?;
+    if bytes.len() > GENERATED_IMAGE_MAX_BYTES {
+        return Err(oversized_image(provider));
+    }
+    Ok(bytes)
 }
 
 async fn read_provider_body(
@@ -1433,10 +1486,21 @@ async fn read_provider_body(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let bytes = response.bytes().await.map_err(|e| {
-        CoreError::Llm(format!("Failed to read {provider_name} response body: {e}"))
-    })?;
-    Ok((status, content_type, bytes.to_vec()))
+    let bytes = if !status.is_success() {
+        // Diagnostics need only a short prefix, even for an upstream HTML error.
+        super::fetch_url_tool::read_limited_body(response, 16 * 1024)
+            .await
+            .map(|(bytes, _)| bytes)
+            .unwrap_or_default()
+    } else {
+        let limit = if image_media_type_from_content_type(&content_type).is_some() {
+            GENERATED_IMAGE_MAX_BYTES
+        } else {
+            MAX_IMAGE_JSON_BYTES
+        };
+        image_response_bytes(response, provider_name, limit).await?
+    };
+    Ok((status, content_type, bytes))
 }
 
 async fn read_provider_json(
@@ -1494,10 +1558,10 @@ fn response_body_preview(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return "<empty>".to_string();
     }
-    let text = String::from_utf8_lossy(bytes);
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut preview: String = collapsed.chars().take(500).collect();
-    if collapsed.chars().count() > 500 {
+    if bytes.len() > 4096 || collapsed.chars().count() > 500 {
         preview.push_str("...");
     }
     preview
@@ -1809,9 +1873,12 @@ mod tests {
         let mut config = test_config("open_ai", Some("https://api.x.ai/v1"));
         config.model = Some("grok-imagine-image-2.0".to_string());
         config.quality = Some("medium".to_string());
+        config.size = Some("5:2|2k".to_string());
         let mut args = test_args();
         let legacy = build_xai_images_body(&config, &args, "grok-imagine-image").unwrap();
         assert!(legacy.get("quality").is_none());
+        assert_eq!(legacy["resolution"], "1k");
+        assert_eq!(legacy["aspect_ratio"], "auto");
         assert_eq!(
             build_xai_images_body(&config, &args, "grok-imagine-image-2.0").unwrap()["quality"],
             "medium"
@@ -1862,6 +1929,27 @@ mod tests {
                 "1536x1024"
             );
             args.size = None;
+        }
+    }
+
+    #[tokio::test]
+    async fn image_download_budget_handles_declared_and_streamed_sizes() {
+        use tokio_tungstenite::tungstenite::http::Response;
+        let declared = Response::new(reqwest::Body::from(vec![0_u8; 5]));
+        assert!(image_response_bytes(declared.into(), "fixture", 4)
+            .await
+            .is_err());
+        for (limit, fits) in [(4, false), (5, true)] {
+            let chunks = futures::stream::iter([
+                Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"abc")),
+                Ok(bytes::Bytes::from_static(b"de")),
+            ]);
+            let body = Response::new(reqwest::Body::wrap_stream(chunks));
+            let result = image_response_bytes(body.into(), "fixture", limit).await;
+            assert_eq!(result.is_ok(), fits);
+            if fits {
+                assert_eq!(result.unwrap(), b"abcde");
+            }
         }
     }
 
@@ -2198,7 +2286,7 @@ mod tests {
 
         let parsed = parse_openai_image_response(&value, "png").expect("parse image");
 
-        assert_eq!(parsed.payload, ImagePayload::Base64(image_b64));
+        assert_eq!(parsed.payload, ImagePayload::Base64(&image_b64));
         assert_eq!(parsed.media_type, "image/png");
         assert_eq!(parsed.revised_prompt.as_deref(), Some("a refined prompt"));
         assert_eq!(parsed.usage.as_ref().unwrap()["total_tokens"], 12);
@@ -2214,7 +2302,7 @@ mod tests {
         let parsed = parse_openai_image_response(&value, "png").expect("parse data url");
 
         assert_eq!(parsed.media_type, "image/webp");
-        assert_eq!(parsed.payload, ImagePayload::Url(data_url.clone()));
+        assert_eq!(parsed.payload, ImagePayload::Url(&data_url));
         assert_eq!(
             decode_base64_image(&data_url, "OpenAI").unwrap(),
             b"fake-webp"
@@ -2234,7 +2322,7 @@ mod tests {
 
         let parsed = parse_openai_image_response(&value, "png").expect("parse responses call");
 
-        assert_eq!(parsed.payload, ImagePayload::Base64(image_b64));
+        assert_eq!(parsed.payload, ImagePayload::Base64(&image_b64));
         assert_eq!(
             parsed.revised_prompt.as_deref(),
             Some("revised by mainline model")
@@ -2253,7 +2341,7 @@ mod tests {
 
         let parsed = parse_openai_image_response(&value, "png").expect("parse stream event");
 
-        assert_eq!(parsed.payload, ImagePayload::Base64(image_b64));
+        assert_eq!(parsed.payload, ImagePayload::Base64(&image_b64));
         assert_eq!(parsed.media_type, "image/jpeg");
         assert_eq!(parsed.usage.as_ref().unwrap()["total_tokens"], 7);
     }

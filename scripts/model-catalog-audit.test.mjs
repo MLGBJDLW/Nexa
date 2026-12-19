@@ -462,10 +462,10 @@ const orBanana = orImages.models.find(model => model.id === 'google/gemini-nano-
 assert.equal(nativeBanana.recommended, false);
 assert.equal(orBanana.recommended, false);
 assert.equal(nativeGoogle.models.find(model => model.recommended).id, 'gemini-nano-banana-2.1');
-assert.deepEqual(orBanana.supportedParameters.resolution.values, ['1K', '2K', '4K']);
+assert.deepEqual(orBanana.supportedParameters.resolution.values, ['1K', '2K', '4K', '8K']);
 assert.deepEqual([orBanana.supportedParameters.n.max, orBanana.supportedParameters.input_references.max], [1, 14]);
 assert.ok((nativeBanana.sizeOptions ?? nativeGoogle.sizeOptions).every(size => !size.value.includes('8K')));
-assert.ok(!orBanana.sizeOptions.some(size => size.value.includes('8K')));
+assert.ok(orBanana.sizeOptions.some(size => size.value === '1:1|8K'));
 assert.equal(orText(orBanana.id), undefined);
 
 const sttPresets = (await import('../shared/stt-provider-presets.json', { with: { type: 'json' } })).default;
