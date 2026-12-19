@@ -221,8 +221,10 @@ export function TerminalDock({
   const pendingSessionRef = useRef<TerminalSessionInfo | null>(null);
   const listenerReadyRef = useRef<Promise<void> | null>(null);
   const resizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const startingRef = useRef<(() => boolean) | null>(null);
-  const closedStartsRef = useRef(new Map<() => boolean, () => boolean>());
+  const startingRef = useRef<{
+    isCurrent: () => boolean;
+    launch: Promise<TerminalSessionInfo>;
+  } | null>(null);
   const restoringRef = useRef<{
     isCurrent: () => boolean;
     listing: Promise<TerminalSessionInfo[]>;
@@ -292,6 +294,7 @@ export function TerminalDock({
       sessionIdRef.current = null;
       appendSystemLine(event.signal ? `process exited by ${event.signal}` : `process exited with code ${event.exitCode ?? 'unknown'}`);
       setSession(null);
+      setError(null);
       setAvailableSessions(sessions => sessions.filter(item => item.id !== event.sessionId));
       setStatus('exited');
     } else {
@@ -383,18 +386,22 @@ export function TerminalDock({
     const pendingList = !sessionId && restoringRef.current?.isCurrent()
       ? restoringRef.current.listing : null;
     let candidates = availableSessions;
-    const pendingStart = !sessionId && startingRef.current?.() ? startingRef.current : null;
+    const pendingStart = !sessionId && startingRef.current?.isCurrent() ? startingRef.current.launch : null;
     const isCurrent = beginSessionRequest();
     if (!isCurrent) return false;
-    if (pendingStart) closedStartsRef.current.set(pendingStart, isCurrent);
-    setIsRestoring(Boolean(pendingList));
+    setIsRestoring(Boolean(pendingList || pendingStart));
     sessionIdRef.current = null;
     setSession(null);
     setAvailableSessions((sessions) => sessions.filter((item) => item.id !== sessionId));
     setSelection('');
     setStatus(nextStatus);
     try {
-      if (pendingList) {
+      if (pendingStart) {
+        // The late launch publishes itself as active. Reap it before selecting
+        // a sibling so it cannot overwrite the restored native selection.
+        target = await pendingStart.catch(() => null);
+        sessionId = target?.id;
+      } else if (pendingList) {
         candidates = await pendingList;
         target = candidates[0] ?? null;
         sessionId = target?.id;
@@ -413,7 +420,7 @@ export function TerminalDock({
       appendSystemLine(message);
       return false;
     } finally {
-      if (pendingList && isCurrent()) setIsRestoring(false);
+      if ((pendingList || pendingStart) && isCurrent()) setIsRestoring(false);
     }
     if (!isCurrent()) return false;
     const remaining = restoreRemaining && !attachedSession && candidates.find(item =>
@@ -433,10 +440,9 @@ export function TerminalDock({
   }, [closeActiveSession]);
 
   const startSession = useCallback(async (shell: TerminalShell = selectedShell) => {
-    if (startingRef.current?.() || restoringRef.current?.isCurrent()) return;
+    if (startingRef.current?.isCurrent() || restoringRef.current?.isCurrent()) return;
     const isCurrent = beginSessionRequest();
     if (!isCurrent) return;
-    startingRef.current = isCurrent;
 
     setIsOpen(true);
     setIsRestoring(false);
@@ -451,12 +457,14 @@ export function TerminalDock({
     let started: TerminalSessionInfo | undefined;
     try {
       const term = xtermRef.current;
-      started = await api.startTerminalSession({
+      const launch = api.startTerminalSession({
         shell,
         rows: term?.rows ?? 24,
         cols: term?.cols ?? 80,
         conversationId: conversationId ?? null,
       });
+      startingRef.current = { isCurrent, launch };
+      started = await launch;
       if (!isCurrent()) return;
       // Start publishes the PTY and its initial binding atomically.
       const info = started;
@@ -480,25 +488,7 @@ export function TerminalDock({
       setStatus('error');
       appendSystemLine(message);
     } finally {
-      if (startingRef.current === isCurrent) startingRef.current = null;
-      const closing = closedStartsRef.current.get(isCurrent);
-      closedStartsRef.current.delete(isCurrent);
-      if (closing && started) {
-        const target = started;
-        try {
-          await api.closeTerminalSession(target.id);
-        } catch (closeError) {
-          if (closing()) {
-            setAvailableSessions(sessions => [...sessions.filter(item => item.id !== target.id), target]);
-            if (!sessionIdRef.current && !pendingSessionRef.current) {
-              sessionIdRef.current = target.id;
-              setSession(target);
-              setStatus('error');
-            }
-            setError(String(closeError));
-          }
-        }
-      }
+      if (startingRef.current?.isCurrent === isCurrent) startingRef.current = null;
     }
   }, [appendSystemLine, attachSession, beginSessionRequest, conversationId, resizeActiveTerminal, selectedShell]);
 
@@ -774,7 +764,19 @@ export function TerminalDock({
         if (matching[0]) await attachSession(matching[0], isCurrent);
       } catch (restoreError) {
         if (isCurrent()) {
-          console.warn('[TerminalDock] session restore failed:', restoreError);
+          const target = pendingSessionRef.current;
+          if (target) {
+            // The waiter can remove a PTY before its reader delivers Exit.
+            // Keep the ID for that event without treating this as an empty
+            // workspace or allowing input into the unrendered session.
+            pendingSessionRef.current = null;
+            sessionIdRef.current = target.id;
+            setSession(target);
+            setError(String(restoreError));
+            setStatus('error');
+          } else {
+            console.warn('[TerminalDock] session restore failed:', restoreError);
+          }
         }
       } finally {
         if (restoringRef.current?.isCurrent === isCurrent) restoringRef.current = null;
@@ -830,7 +832,7 @@ export function TerminalDock({
   };
 
   const handleSessionChange = useCallback((sessionId: string) => {
-    if (startingRef.current?.()) return;
+    if (startingRef.current?.isCurrent()) return;
     const next = availableSessions.find((item) => item.id === sessionId);
     if (!next || terminalOwner(next) !== conversationId) return;
     const isCurrent = beginSessionRequest();

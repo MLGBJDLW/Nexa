@@ -195,6 +195,9 @@ test.beforeEach(async ({ page }) => {
           }
           return null;
         case 'terminal_select_session_cmd':
+          if (race === 'secondary-start' && !terminalDiagnostics.closes.includes('terminal-session-3')) {
+            throw new Error('Restored a sibling before retiring the pending process');
+          }
           terminalDiagnostics.selections.push(String(args.sessionId));
           if (race && args.sessionId === alternateSession.id) return clone(alternateSession);
           return {
@@ -205,6 +208,11 @@ test.beforeEach(async ({ page }) => {
             conversationId: String(args.conversationId ?? ''),
           };
         case 'terminal_snapshot_session_cmd':
+          if (race === 'restore-exit' && !terminalDiagnostics.starts.length) {
+            terminalDiagnostics.pending.push('restore-exit');
+            await hold('restore-exit');
+            throw new Error('terminal session is no longer running');
+          }
           if (cursorFixture && args.sessionId === initialSession.id) {
             terminalDiagnostics.pending.push('cursor-snapshot');
             // The snapshot is already taken. A delayed native batch covers
@@ -391,6 +399,8 @@ test('interactive terminal dock: closing a pending start reaps its eventual proc
   await page.evaluate(() => (window as any).__releaseTerminalCommand__('start'));
   await expect.poll(() => page.evaluate(() => (window as any).__terminalDiagnostics__.closes)).toEqual(['terminal-session-3']);
   await expect(page.getByText(/^PowerShell #4242 ·/)).toBeVisible();
+  await expect(page.getByText('Running', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__terminalDiagnostics__.selections)).toEqual(['terminal-session-1']);
 });
 
 test('interactive terminal dock: switching PTYs cannot send old output or type into a pending session', async ({ page }) => {
@@ -460,7 +470,7 @@ test('interactive terminal dock: close during a switch reaps the target and pres
   await expect(page.getByTestId('terminal-dock')).toHaveCount(0);
 });
 
-test('interactive terminal dock: a failed close retains the session for retry', async ({ page }) => {
+test('interactive terminal dock: close failures remain retryable and late exits do not launch a replacement', async ({ page }) => {
   await page.goto('/chat/conv-terminal-dock?terminalRace=close-fail');
   await page.getByRole('button', { name: 'Toggle terminal' }).click();
   await expect(page.getByText('Running', { exact: true })).toBeVisible();
@@ -471,6 +481,15 @@ test('interactive terminal dock: a failed close retains the session for retry', 
   expect(await page.evaluate(() => (window as unknown as {
     __terminalDiagnostics__: { closes: string[] };
   }).__terminalDiagnostics__.closes)).toEqual(['terminal-session-1', 'terminal-session-1']);
+  await page.goto('/chat/conv-terminal-dock?terminalRace=restore-exit');
+  await page.getByRole('button', { name: 'Toggle terminal' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__terminalDiagnostics__.pending)).toContain('restore-exit');
+  await page.evaluate(() => (window as any).__releaseTerminalCommand__('restore-exit'));
+  await expect(page.getByText('Error', { exact: true })).toBeVisible({ timeout: 2500 });
+  await page.evaluate(() => (window as any).__emitTerminalFixtureEvent__({ sessionId: 'terminal-session-1', kind: 'exit', exitCode: 0 }));
+  await expect(page.getByRole('combobox', { name: 'Active terminal session' })).toHaveText('Exited');
+  await expect(page.getByRole('button', { name: 'Stop terminal' })).toBeDisabled();
+  expect(await page.evaluate(() => (window as any).__terminalDiagnostics__.starts)).toEqual([]);
 });
 
 for (const shortcut of ['Control+V', 'Control+Shift+V', 'Shift+Insert']) {
