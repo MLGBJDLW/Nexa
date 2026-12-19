@@ -2767,13 +2767,19 @@ pub async fn agent_stop_cmd(
         }
         let mut event_outbox = None;
         let mut task_orchestrator_run_id = None;
-        if let Some(turn) = turn {
+        let steering = if let Some(turn) = turn {
             event_outbox = Some(Arc::clone(&turn.event_outbox));
             task_orchestrator_run_id = turn.orchestrator_run_id.clone();
             turn.task.abort();
             turn.cancel_token.cancel();
             let _ = turn.task.await;
-        }
+            turn.steering_readiness
+                .persist_after_stop(state.db.as_ref(), &turn.handle)
+                .await
+                .map_err(|error| error.to_string())
+        } else {
+            Ok(())
+        };
         let event_outbox = match event_outbox {
             Some(outbox) => outbox,
             None => state
@@ -2826,7 +2832,9 @@ pub async fn agent_stop_cmd(
             summary: "Cancelled while waiting for user input",
         })
         .await;
-        return Ok(());
+        // Finish cancelling the question even if a queued correction failed
+        // to persist after its driver stopped.
+        return steering;
     }
 
     if let Some(turn) = agent_state.sessions.take(&conversation_id).await {
