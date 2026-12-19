@@ -43,6 +43,14 @@ impl Tool for SessionSearchTool {
         &[ToolCategory::Core, ToolCategory::Knowledge]
     }
 
+    fn requires_confirmation(&self, args: &serde_json::Value) -> bool {
+        args["scope"] == "global"
+    }
+
+    fn confirmation_message(&self, args: &serde_json::Value) -> Option<String> {
+        self.requires_confirmation(args).then(|| "Search conversation excerpts across all projects and share matches with the current model?".into())
+    }
+
     async fn execute(
         &self,
         context: crate::tools::ToolExecutionContext<'_>,

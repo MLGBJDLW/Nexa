@@ -180,7 +180,9 @@ impl Batch {
         let mut conn = db.conn();
         let tx = conn.transaction()?;
         if !self.current(&tx, privacy)? {
-            self.finish(&tx, "withdrawn")?;
+            // Source/policy triggers already withdrew the invalid rows. Release
+            // the rest of the batch for a fresh, independently validated claim.
+            self.finish(&tx, "pending")?;
             tx.commit()?;
             return Ok(ExtractionReport::skipped("withdrawn"));
         }

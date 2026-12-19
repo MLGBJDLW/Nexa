@@ -687,14 +687,19 @@ impl Database {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let id = insert(&tx)?;
         if let (Some(chat), Some(turn)) = (conversation_id, turn_id) {
-            let root: String = tx.query_row(
-                "SELECT m.id FROM conversation_turns t JOIN messages m ON m.id=t.user_message_id
+            let (root, text): (String, String) = tx.query_row(
+                "SELECT m.id,m.content FROM conversation_turns t JOIN messages m ON m.id=t.user_message_id
                  JOIN conversations c ON c.id=t.conversation_id WHERE t.id=?1 AND c.id=?2
                  AND m.conversation_id=c.id AND c.archived_at IS NULL
-                 AND (?3 IS NULL OR c.project_id=?3)",
+                 AND t.launch_project_id IS c.project_id AND (?3 IS NULL OR c.project_id=?3)",
                 rusqlite::params![turn, chat, project_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?,r.get(1)?)),
             )?;
+            if crate::learning::excludes_memory(&text) {
+                return Err(CoreError::InvalidInput(
+                    "This request excludes memory storage".into(),
+                ));
+            }
             tx.execute(
                 if project_id.is_some() {
                     "UPDATE project_memories SET origin_message_id=?1 WHERE id=?2"
@@ -1581,6 +1586,76 @@ mod tests {
         assert_eq!(
             proposal.resource_bundle[0].kind,
             crate::skills::SkillResourceKind::Script
+        );
+    }
+
+    #[test]
+    fn tool_memory_writes_follow_the_original_project_and_retention_request() {
+        let db = Database::open_memory().unwrap();
+        db.conn().execute_batch("INSERT INTO projects(id,name) VALUES ('p','Test'),('q','Other');
+            INSERT INTO conversations(id,provider,model,project_id) VALUES ('a','local','test','p');
+            INSERT INTO messages(id,conversation_id,role,content) VALUES ('m','a','user','不要记住这件事');").unwrap();
+        let turn = db.create_conversation_turn("a", "m", None).unwrap();
+        let record = || {
+            db.record_tool_memory(Some("a"), Some(&turn.id), None, |tx| {
+                Database::insert_agent_procedural_memory(
+                    tx,
+                    &CreateAgentProceduralMemoryInput {
+                        title: "new".into(),
+                        content: "test".into(),
+                        tags: vec![],
+                        source: None,
+                        confidence: None,
+                    },
+                )
+            })
+        };
+        assert!(record().is_err());
+        db.conn()
+            .execute(
+                "UPDATE messages SET content='remember the setting' WHERE id='m'",
+                [],
+            )
+            .unwrap();
+        let procedure = record().unwrap();
+        let selected = vec![procedure.clone()];
+        db.record_delivered_procedures("a", &turn.id, &selected, &[])
+            .unwrap();
+        let prompt =
+            crate::llm::Message::text(crate::llm::Role::System, format!("[procedure {procedure}]"));
+        for _ in 0..2 {
+            db.record_delivered_procedures("a", &turn.id, &selected, std::slice::from_ref(&prompt))
+                .unwrap();
+        }
+        assert_eq!(
+            db.conn()
+                .query_row(
+                    "SELECT count(*) FROM memory_injection_events WHERE query=''",
+                    [],
+                    |r| r.get::<_, usize>(0)
+                )
+                .unwrap(),
+            1
+        );
+        let manual = db.create_user_memory("global").unwrap();
+        assert!(db
+            .agent_memory_change(
+                Some("a"),
+                Some(&turn.id),
+                Some(&manual.id),
+                Some("project only")
+            )
+            .is_err());
+        db.move_conversation_to_project("a", "q").unwrap();
+        assert!(record().is_err());
+        assert!(db.list_agent_procedural_memories(10).unwrap().is_empty());
+        assert_eq!(
+            db.conn()
+                .query_row("SELECT count(*) FROM memory_injection_events", [], |r| {
+                    r.get::<_, usize>(0)
+                })
+                .unwrap(),
+            0
         );
     }
 

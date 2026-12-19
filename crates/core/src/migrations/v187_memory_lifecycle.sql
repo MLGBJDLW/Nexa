@@ -49,6 +49,9 @@ END;
 CREATE TRIGGER forget_turn_receipts BEFORE DELETE ON conversation_turns
 BEGIN
     DELETE FROM memory_injection_events WHERE turn_id=OLD.id;
+    DELETE FROM conversation_episodes WHERE conversation_id=OLD.conversation_id AND turn_id=OLD.id;
+    DELETE FROM project_workspace_items WHERE conversation_id=OLD.conversation_id AND turn_id=OLD.id AND review_state<>'accepted';
+    DELETE FROM project_events WHERE conversation_id=OLD.conversation_id AND turn_id=OLD.id AND review_state<>'accepted';
 END;
 
 -- Invalidate only positive classifications. Negative rows remain negative.
@@ -82,8 +85,18 @@ DELETE FROM agent_scratchpad WHERE NOT EXISTS(SELECT 1 FROM conversations WHERE 
 DELETE FROM agent_traces WHERE NOT EXISTS(SELECT 1 FROM conversations WHERE id=agent_traces.conversation_id);
 DELETE FROM project_events WHERE conversation_id IS NULL AND turn_id IS NOT NULL AND review_state='observed';
 DELETE FROM project_workspace_items WHERE conversation_id IS NULL AND turn_id IS NOT NULL AND review_state='observed';
+-- Late executor callbacks may race deletion. Use an ID-only fence because
+-- scratchpads and trace fixtures can also belong to non-chat sessions.
+CREATE TABLE forgotten_conversations (id TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TRIGGER prevent_late_scratchpad BEFORE INSERT ON agent_scratchpad
+WHEN EXISTS(SELECT 1 FROM forgotten_conversations WHERE id=NEW.conversation_id)
+BEGIN SELECT RAISE(IGNORE); END;
+CREATE TRIGGER prevent_late_trace BEFORE INSERT ON agent_traces
+WHEN EXISTS(SELECT 1 FROM forgotten_conversations WHERE id=NEW.conversation_id)
+BEGIN SELECT RAISE(IGNORE); END;
 CREATE TRIGGER forget_conversation_learning BEFORE DELETE ON conversations
 BEGIN
+    INSERT OR IGNORE INTO forgotten_conversations VALUES(OLD.id);
     DELETE FROM agent_scratchpad WHERE conversation_id=OLD.id;
     DELETE FROM agent_traces WHERE conversation_id=OLD.id;
     DELETE FROM agent_evolution_events WHERE conversation_id=OLD.id;

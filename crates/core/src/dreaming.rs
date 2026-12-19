@@ -2673,6 +2673,9 @@ mod tests {
             .execute("DELETE FROM conversations WHERE id='a'", [])
             .unwrap();
         assert!(db.get_dream_artifact(&item.id).is_err());
+        db.upsert_agent_scratchpad("a", "late after deletion")
+            .unwrap();
+        assert!(db.get_agent_scratchpad("a").unwrap().is_none());
     }
 
     #[test]

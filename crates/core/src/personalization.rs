@@ -297,10 +297,12 @@ impl Database {
             .transpose()?
             .flatten();
         if let Some(id) = id {
-            let visible:bool=tx.query_row(
+            let visible: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM user_memories WHERE id=?1
-                    AND (source_project_id IS ?2 OR (source_project_id IS NULL AND source<>'auto_extracted')))",
-                params![id,project],|r|r.get(0))?;
+                    AND source_project_id IS ?2 AND valid_until IS NULL)",
+                params![id, project],
+                |r| r.get(0),
+            )?;
             if !visible {
                 return Err(CoreError::NotFound(format!("UserMemory {id}")));
             }
@@ -330,7 +332,8 @@ impl Database {
         let id = if let Some(id) = id {
             let normalized = validate_user_memory_content(content)?;
             tx.execute(
-                "UPDATE user_memories SET source='agent_tool',content=?2,origin_message_id=?3,
+                "UPDATE user_memories SET source='agent_tool',content=?2,
+                origin_message_id=CASE WHEN source='manual' THEN NULL ELSE ?3 END,
                 updated_at=datetime('now'),fact_key=NULL WHERE id=?1",
                 params![id, normalized, origin],
             )?;
