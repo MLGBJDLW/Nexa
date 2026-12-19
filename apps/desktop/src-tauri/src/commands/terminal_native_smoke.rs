@@ -78,8 +78,12 @@ fn native_powershell_input_and_paste_keep_protocol_bytes() {
         let typed = wait_for("NEXA_TYPED_OK");
         send("Write-Output ('NEXA_' + 'PASTE_OK'); Write-Output ('多语言_' + '输入成功')\r");
         let pasted = wait_for("NEXA_PASTE_OK") && wait_for("多语言_输入成功");
-        let _ = child.kill();
-        let _ = child.wait();
+        let mut killer = TerminalKiller::new(child.as_ref()).unwrap();
+        killer.kill().unwrap();
+        child.wait().unwrap();
+        killer
+            .kill()
+            .expect("closing an exited child is idempotent");
         let captured = output.lock().unwrap().clone();
         assert!(
             initialized && typed && pasted,
@@ -148,7 +152,7 @@ fn native_wsl_terminal_close_reaps_job_control_children() {
             wsl: Some(lease),
             master: Arc::new(Mutex::new(pair.master)),
             writer,
-            killer: Arc::new(Mutex::new(child.clone_killer())),
+            killer: Some(TerminalKiller::new(child.as_ref()).unwrap()),
             shell: profile.label.clone(),
             shell_kind: profile.kind.clone(),
             cwd: cwd.display().to_string(),
@@ -216,6 +220,10 @@ fn native_wsl_terminal_close_reaps_job_control_children() {
         child_exists(&markers[1]),
         "closing one terminal killed an unrelated WSL terminal"
     );
+    state.shutdown();
+    state.shutdown();
+    assert!(state.ensure_running().is_err());
+    assert!(state.list_sessions().unwrap().is_empty());
     let errors = nexa_core::shell_environment::wsl_process::shutdown_all_blocking();
     assert!(
         errors.is_empty(),

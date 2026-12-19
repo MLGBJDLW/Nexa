@@ -292,6 +292,14 @@ fn request_application_exit(app: &tauri::AppHandle) {
             }
         }
         agent_runtime::acp::shutdown();
+        if let Some(terminals) = app.try_state::<commands::TerminalState>() {
+            let terminals = terminals.inner().clone();
+            if let Err(error) =
+                tauri::async_runtime::spawn_blocking(move || terminals.shutdown()).await
+            {
+                log::warn!("Terminal shutdown worker stopped: {error}");
+            }
+        }
         // Give child webviews their message pump until native shutdown and
         // temporary-profile cleanup complete. Exit retains a fallback path.
         if let Some(browser) = app.try_state::<browser::BrowserState>() {
@@ -1552,6 +1560,9 @@ fn main() {
         tauri::RunEvent::Exit => {
             if let Some(state) = app_handle.try_state::<commands::AppState>() {
                 state.background_work.shutdown();
+            }
+            if let Some(terminals) = app_handle.try_state::<commands::TerminalState>() {
+                terminals.shutdown();
             }
             for error in nexa_core::shell_environment::wsl_process::shutdown_all_blocking() {
                 log::warn!("WSL shutdown cleanup: {error}");
