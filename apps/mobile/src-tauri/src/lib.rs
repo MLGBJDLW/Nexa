@@ -540,8 +540,10 @@ async fn mobile_local(
             .map_err(|error| error.to_string())
             .and_then(|items| serde_json::to_value(items).map_err(|error| error.to_string())),
         "respondInteraction" => {
-            let response: nexa_core::interaction::SubmitInteractionResponse =
-                serde_json::from_value(input).map_err(|e| e.to_string())?;
+            let response = state
+                .db
+                .resolve_phone_answer(input)
+                .map_err(|e| e.to_string())?;
             if let Some(receipt) = state
                 .db
                 .phone_answer_receipt(&response)

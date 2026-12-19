@@ -1,4 +1,6 @@
 {
+  "retrySavedAnswers": "저장된 답변으로 다시 시도",
+  "retrySavedOnComputer": "페어링된 컴퓨터에서 이 채팅을 열고 저장된 답변으로 다시 시도하세요.",
   "meetingPrompt": "요약 지침",
   "duplexUpdateComputer": "페어링된 컴퓨터에서 Nexa를 업데이트한 후 이 휴대폰에서 사용할 기본 음성 모델을 선택하고 다시 연결하세요.",
   "duplexSetupOnComputer": "페어링한 컴퓨터에서 {settingsPath}을 열고 음성 대화에 사용할 기본 모델을 선택한 다음 이 휴대전화에서 다시 시도하세요.",

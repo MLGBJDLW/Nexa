@@ -1,4 +1,6 @@
 {
+  "retrySavedAnswers": "Réessayer avec les réponses enregistrées",
+  "retrySavedOnComputer": "Ouvrez cette conversation sur l’ordinateur associé pour réessayer avec vos réponses enregistrées.",
   "meetingPrompt": "Consignes de synthèse",
   "duplexUpdateComputer": "Mettez Nexa à jour sur l’ordinateur associé pour choisir un modèle vocal par défaut pour ce téléphone, puis reconnectez-vous.",
   "duplexSetupOnComputer": "Sur l’ordinateur associé, ouvrez {settingsPath} et choisissez le modèle par défaut pour les conversations vocales. Réessayez ensuite sur ce téléphone.",

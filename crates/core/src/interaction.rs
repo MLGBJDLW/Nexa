@@ -949,7 +949,18 @@ impl Database {
                     "Interaction response was already launched with different input".to_string(),
                 ));
             }
-            if launch_key.as_deref() != Some(idempotency_key.as_str()) {
+            let recovering_interrupted_launch = current_run_status == "awaiting_user_input"
+                && can_recover_answer(&tx, &input.interaction_id)?;
+            // A phone may recover an answer first launched by the desktop tray.
+            // Both deterministic keys name this exact interaction. Keep the
+            // original key and message, and reject unrelated or stale replays.
+            let phone_recovers_desktop = recovering_interrupted_launch
+                && idempotency_key == input.interaction_id
+                && launch_key
+                    .as_deref()
+                    .and_then(|key| key.strip_prefix("interaction-response:"))
+                    == Some(input.interaction_id.as_str());
+            if launch_key.as_deref() != Some(idempotency_key.as_str()) && !phone_recovers_desktop {
                 return Err(CoreError::InvalidInput(
                     "Interaction response was already launched with a different idempotency key"
                         .to_string(),
@@ -961,8 +972,6 @@ impl Database {
                 rusqlite::params![response_message_id],
                 |row| row.get::<_, i64>(0),
             )?;
-            let recovering_interrupted_launch = run_status == "awaiting_user_input"
-                && can_recover_answer(&tx, &input.interaction_id)?;
             if recovering_interrupted_launch {
                 let turn_requeued = tx.execute(
                     "UPDATE conversation_turns
@@ -1632,6 +1641,71 @@ impl Database {
         tx.commit()?;
         drop(conn);
         self.get_interaction_request(interaction_id)
+    }
+
+    /// Resolve an explicit retry on the host. Never send saved answers to a
+    /// phone or accept replacements for them. Check the same visible queue as
+    /// interactions.list and the exact waiting run in one read snapshot.
+    pub fn resolve_phone_answer(
+        &self,
+        input: serde_json::Value,
+    ) -> Result<SubmitInteractionResponse, CoreError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Retry {
+            interaction_id: String,
+            resume_token: String,
+            retry_saved: Target,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Target {
+            conversation_id: String,
+            run_id: String,
+        }
+        if input.get("retrySaved").is_none() {
+            return Ok(serde_json::from_value(input)?);
+        }
+        let retry: Retry = serde_json::from_value(input)?;
+        let target = retry.retry_saved;
+        let stale = || CoreError::InvalidInput("This question is unavailable or stale.".into());
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let request = Self::phone_interaction_queue(&tx, Some(&target.conversation_id))?
+            .into_iter()
+            .find(|item| item.interaction_id == retry.interaction_id)
+            .ok_or_else(stale)?;
+        if !matches!(
+            request.status,
+            InteractionStatus::Submitted | InteractionStatus::Acknowledged
+        ) || !matches!(
+            request.kind,
+            InteractionKind::UserInput | InteractionKind::HighRiskConfirmation
+        ) || !bool::from(
+            request
+                .resume_token
+                .as_bytes()
+                .ct_eq(retry.resume_token.as_bytes()),
+        ) {
+            return Err(stale());
+        }
+        let answers: InteractionAnswers = tx
+            .query_row(
+                "SELECT a.answers_json FROM interaction_responses a
+                 JOIN interaction_requests i ON i.id=a.interaction_id
+                 JOIN agent_task_runs r ON r.id=i.run_id AND r.turn_id=i.turn_id
+                    AND r.conversation_id=i.conversation_id
+                 WHERE i.id=?1 AND r.id=?2 AND r.status='awaiting_user_input'",
+                rusqlite::params![&retry.interaction_id, &target.run_id],
+                |row| decode_json(row.get(0)?, 0),
+            )
+            .optional()?
+            .ok_or_else(stale)?;
+        Ok(SubmitInteractionResponse {
+            interaction_id: retry.interaction_id,
+            resume_token: retry.resume_token,
+            answers: validate_answers(&request, &answers)?,
+        })
     }
 
     /// A phone can lose the acknowledgement after the launch committed.
@@ -3003,6 +3077,14 @@ mod tests {
             request.interaction_id == first.interaction_id
                 && request.status == InteractionStatus::Submitted
         }));
+        let retry = serde_json::json!({
+            "interactionId": first_input.interaction_id, "resumeToken": first_input.resume_token,
+            "retrySaved": {
+                "conversationId": fixture.conversation_id,
+                "runId": fixture.db.get_interaction_request_run_id(&first_input.interaction_id).unwrap()
+            }
+        });
+        assert_eq!(fixture.db.resolve_phone_answer(retry).unwrap(), first_input);
 
         let (second_message, second_input) = response_for(&second, "call-outbox-second");
         let second_launch = fixture
@@ -3055,9 +3137,11 @@ mod tests {
     #[test]
     fn restored_interaction_response_requeues_once_per_restart_without_duplicate_message() {
         let fixture = fixture();
+        let mut create = request_input(&fixture, "call-recover-launch");
+        create.questions[0].kind = InteractionQuestionKind::MultiChoice;
         let request = fixture
             .db
-            .create_interaction_request(&request_input(&fixture, "call-recover-launch"))
+            .create_interaction_request(&create)
             .unwrap()
             .request;
         fixture
@@ -3068,42 +3152,24 @@ mod tests {
             .db
             .mark_interaction_presented(&request.interaction_id)
             .unwrap();
-        let mut answers = InteractionAnswers::new();
-        answers.insert("scope".into(), vec!["Repo".into()]);
         let input = SubmitInteractionResponse {
-            interaction_id: request.interaction_id.clone(),
+            interaction_id: request.interaction_id,
             resume_token: request.resume_token,
-            answers,
+            answers: InteractionAnswers::from([(
+                "scope".into(),
+                vec!["Repo".into(), "App".into(), "Other".into()],
+            )]),
         };
-        let message = ConversationMessage {
-            id: Uuid::new_v4().to_string(),
-            conversation_id: fixture.conversation_id.clone(),
-            role: Role::User,
-            content: "Which scope?\nRepo".into(),
-            tool_call_id: None,
-            tool_calls: Vec::new(),
-            artifacts: Some(serde_json::json!({
-                "kind": "questionResponse",
-                "version": 2,
-                "interactionId": request.interaction_id,
-                "requestCallId": "call-recover-launch",
-                "answers": [{ "id": "scope", "question": "Which scope?", "answers": ["Repo"] }],
-            })),
-            token_count: 4,
-            created_at: String::new(),
-            sort_order: 0,
-            thinking: None,
-            image_attachments: None,
-        };
+        let (message, run) = fixture.db.prepare_phone_answer(&input).unwrap();
+        let retry = serde_json::json!({
+            "interactionId": input.interaction_id, "resumeToken": input.resume_token,
+            "retrySaved": {"conversationId": fixture.conversation_id, "runId": run.id}
+        });
+        assert!(fixture.db.resolve_phone_answer(retry.clone()).is_err());
+        let desktop_key = format!("interaction-response:{}", input.interaction_id);
         let first_launch = fixture
             .db
-            .resume_agent_turn_with_interaction_response(
-                &message,
-                None,
-                None,
-                "recover-launch",
-                &input,
-            )
+            .resume_agent_turn_with_interaction_response(&message, None, None, &desktop_key, &input)
             .unwrap();
         assert_eq!(first_launch.status, "queued");
         assert!(!first_launch.reused);
@@ -3131,15 +3197,13 @@ mod tests {
             .unwrap();
         }
 
+        assert_eq!(
+            fixture.db.resolve_phone_answer(retry.clone()).unwrap(),
+            input
+        );
         let recovered = fixture
             .db
-            .resume_agent_turn_with_interaction_response(
-                &message,
-                None,
-                None,
-                "recover-launch",
-                &input,
-            )
+            .resume_agent_turn_with_interaction_response(&message, None, None, &desktop_key, &input)
             .unwrap();
         assert_eq!(recovered.run_id, first_launch.run_id);
         assert_eq!(recovered.turn_id, first_launch.turn_id);
@@ -3157,13 +3221,7 @@ mod tests {
 
         let replayed = fixture
             .db
-            .resume_agent_turn_with_interaction_response(
-                &message,
-                None,
-                None,
-                "recover-launch",
-                &input,
-            )
+            .resume_agent_turn_with_interaction_response(&message, None, None, &desktop_key, &input)
             .unwrap();
         assert_eq!(replayed.status, "queued");
         assert!(replayed.reused);
@@ -3203,18 +3261,44 @@ mod tests {
             )
             .unwrap();
         }
+        let mut invalid = retry.clone();
+        invalid["resumeToken"] = "stale".into();
+        assert!(fixture.db.resolve_phone_answer(invalid).is_err());
+        let mut invalid = retry.clone();
+        invalid["retrySaved"]["runId"] = "other".into();
+        assert!(fixture.db.resolve_phone_answer(invalid).is_err());
+        let mut invalid = retry.clone();
+        invalid["retrySaved"]["conversationId"] = "other".into();
+        assert!(fixture.db.resolve_phone_answer(invalid).is_err());
+        let mut invalid = retry.clone();
+        invalid["answers"] = serde_json::json!({"scope":["App","Repo"]});
+        assert!(fixture.db.resolve_phone_answer(invalid).is_err());
+        let ids = std::slice::from_ref(&fixture.conversation_id);
+        fixture.db.archive_conversations_batch(ids).unwrap();
+        assert!(fixture.db.resolve_phone_answer(retry.clone()).is_err());
+        fixture
+            .db
+            .unarchive_conversation(&fixture.conversation_id)
+            .unwrap();
+        let saved = fixture.db.resolve_phone_answer(retry.clone()).unwrap();
+        assert_eq!(saved, input);
         let recovered_after_acknowledgement = fixture
             .db
             .resume_agent_turn_with_interaction_response(
                 &message,
                 None,
                 None,
-                "recover-launch",
-                &input,
+                &saved.interaction_id,
+                &saved,
             )
             .unwrap();
         assert_eq!(recovered_after_acknowledgement.status, "queued");
         assert!(!recovered_after_acknowledgement.reused);
+        assert_eq!(
+            recovered_after_acknowledgement.user_message_id,
+            first_launch.user_message_id
+        );
+        assert!(fixture.db.resolve_phone_answer(retry).is_err());
 
         fixture
             .db
@@ -3237,13 +3321,7 @@ mod tests {
             .unwrap();
         let terminal_replay = fixture
             .db
-            .resume_agent_turn_with_interaction_response(
-                &message,
-                None,
-                None,
-                "recover-launch",
-                &input,
-            )
+            .resume_agent_turn_with_interaction_response(&message, None, None, &desktop_key, &input)
             .unwrap();
         assert_eq!(terminal_replay.run_id, first_launch.run_id);
         assert_eq!(terminal_replay.status, "failed");

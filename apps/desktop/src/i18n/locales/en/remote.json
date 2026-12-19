@@ -1,4 +1,6 @@
 {
+  "retrySavedAnswers": "Retry with saved answers",
+  "retrySavedOnComputer": "Open this chat on the paired computer to retry with your saved answers.",
   "meetingPrompt": "Summary instructions",
   "duplexUpdateComputer": "Update Nexa on the paired computer to choose a default voice model for this phone, then reconnect.",
   "duplexSetupOnComputer": "On the paired computer, open {settingsPath} and choose the default model for voice conversations. Then try again on this phone.",

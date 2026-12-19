@@ -1,4 +1,6 @@
 {
+  "retrySavedAnswers": "Reintentar con las respuestas guardadas",
+  "retrySavedOnComputer": "Abre este chat en el ordenador vinculado para volver a intentarlo con tus respuestas guardadas.",
   "meetingPrompt": "Instrucciones para el resumen",
   "duplexUpdateComputer": "Actualiza Nexa en el ordenador vinculado para elegir un modelo de voz predeterminado para este teléfono. Después, vuelve a conectarte.",
   "duplexSetupOnComputer": "En el ordenador vinculado, abre {settingsPath} y elige el modelo predeterminado para las conversaciones de voz. Después, vuelve a intentarlo en este teléfono.",

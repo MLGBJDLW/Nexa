@@ -600,6 +600,7 @@ pub(crate) fn desktop_pairing_capabilities() -> Vec<String> {
         "chat-delete-archived-v1".into(),
         "chat-steering-v1".into(),
         "chat-stop-run-v1".into(),
+        "interaction-retry-v1".into(),
         "chat-continue-v1".into(),
         "chat-duplex-v1".into(),
         "chat-duplex-default-v1".into(),
@@ -877,7 +878,7 @@ impl RemoteHost for DesktopHost {
                 .remote_pending_interactions(conversation_id)
                 .await.map_err(|e| e.to_string()).and_then(value),
             RespondInteraction { input } => {
-                let input = serde_json::from_value(input).map_err(|e| e.to_string())?;
+                let input = state.db.resolve_phone_answer(input).map_err(|e| e.to_string())?;
                 if let Some(receipt) = state.db.phone_answer_receipt(&input).map_err(|e|e.to_string())? {
                     return value(receipt);
                 }

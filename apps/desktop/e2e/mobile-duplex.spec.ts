@@ -118,6 +118,15 @@ test.describe('Android duplex composer', () => {
       const resume = await page.evaluate(() => (window as any).phoneDuplex.actions.at(-1));
       expect(resume.method).toBe(target === 'phone' ? 'chat.start' : 'chat.continue');
       expect(resume.input).toMatchObject(target === 'phone' ? {conversationId:'chat',checkpointId:'checkpoint'} : {conversationId:'chat',runId:'run'});
+      await page.evaluate(() => (window as any).phoneDuplex.setRun('awaiting_user_input', false));
+      const retry = page.getByRole('button',{name:'Retry with saved answers'});
+      await expect(retry).toBeVisible();
+      await expect(page.getByLabel('Which day?')).toHaveCount(0);
+      await retry.tap();
+      await expect(retry).toHaveCount(0);
+      const saved = {interactionId:'question',resumeToken:'token',retrySaved:{conversationId:'chat',runId:'run'}};
+      expect(await page.evaluate(() => (window as any).phoneDuplex.actions.at(-1)))
+        .toEqual({method:'interactions.respond',input:target === 'phone' ? saved : {input:saved}});
     });
   }
 });

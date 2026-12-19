@@ -505,6 +505,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
     },
     enableScreen: () => { manifest.capabilities.push('screen-view-v2'); },
     enableRunStop: () => { manifest.capabilities.push('chat-stop-run-v1'); },
+    enableSavedRetry: () => { manifest.capabilities.push('interaction-retry-v1'); },
     liveEvent: (event: Record<string, unknown>) => {
       socket?.send(JSON.stringify({event:'live:event',payload:{...event,sessionId:live.id,sequence:++live.sequence}}));
     },
@@ -566,7 +567,8 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       runEvents.length = 0;
       eventSequence = 0; runStatus = 'running'; finalAnswer = null;
     },
-    requests: (questionType = "single_choice", choices?: string[]) => {
+    requests: (questionType = "single_choice", choices?: string[], status?: 'submitted' | 'acknowledged') => {
+      if (status) runStatus = 'awaiting_user_input';
       approvalItems = [
         {
           runId: "run-1",
@@ -583,6 +585,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
       interactionItems = [
         {
           interactionId: "question-1",
+          status,
           title: "Choose the release day",
           resumeToken: "resume-1",
           questions: [
@@ -1747,6 +1750,11 @@ test.describe('phone question card', () => {
     await expect.poll(() => app.counts().actions.filter(a => a.method === 'interactions.respond')
       .map(a => a.params.input.answers)).toEqual([{ day: ['Friday'] }]);
     await expect(submit).toHaveCount(0);
+    app.requests('single_choice', undefined, 'submitted');
+    app.emit('interactionRequested', {});
+    await expect(page.getByText('Open this chat on the paired computer to retry with your saved answers.')).toBeVisible();
+    await expect(page.getByRole('radio', { name: 'Friday' })).toHaveCount(0);
+    await expect(submit).toHaveCount(0);
   });
 });
 
@@ -1754,6 +1762,7 @@ test("phone custom multi-choice answers preserve checked options through edits a
   page,
 }) => {
   const app = await fixture(page);
+  app.enableSavedRetry();
   await page.goto("/phone.html#pair=123456&server=desktop-1");
   await selectControl(page.getByLabel("Conversation", { exact: true }), "chat-1");
   await expect(
@@ -1788,6 +1797,18 @@ test("phone custom multi-choice answers preserve checked options through edits a
       resumeToken: "resume-1",
       answers: { day: ["Friday", "Tuesday morning"] },
     });
+  app.requests('multi_choice', undefined, 'acknowledged');
+  await page.reload();
+  const retry = page.getByRole('button', {name:'Retry with saved answers'});
+  await expect(retry).toBeEnabled();
+  await expect(friday).toHaveCount(0);
+  await expect(custom).toHaveCount(0);
+  await retry.click();
+  await expect(retry).toHaveCount(0);
+  expect(app.counts().actions.filter(action => action.method === 'interactions.respond')
+    .slice(1).map(action => action.params.input)).toEqual([{
+      interactionId:'question-1', resumeToken:'resume-1', retrySaved:{conversationId:'chat-1', runId:'run-1'},
+    }]);
 });
 
 test("a slower public health probe still connects when the phone is away", async ({

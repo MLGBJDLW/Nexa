@@ -41,7 +41,7 @@ import { finalAnswerToSpeechText } from '../../lib/autoSpeech';
 import { defaultFollowupSuggestions, latestFollowupSuggestions } from '../../lib/followupSuggestions';
 import { applyVoiceDictationEvent, type VoiceDraftSession } from '../voice/voiceDraftProjection';
 import { RemoteComposerOptions, RemoteCollaborationOptions, defaultComposerSettings, type RemoteComposerSettings } from './RemoteComposerOptions';
-import type { AgentRunEvent, ContextUsageBreakdown, ImageAttachment } from '../../types/conversation';
+import type { AgentRunEvent, ContextUsageBreakdown, ImageAttachment, InteractionAnswers, InteractionRequest } from '../../types/conversation';
 import { enqueueStreamRunEvent, takeNextStreamRunEvent, takeAuthoritativeRunEventSuffix, type StreamEventOrderingState } from '../../lib/streaming/ordering';
 import type { RemoteTimelineItem } from './RemoteRunTimeline';
 import { RemoteTranscript, type ChatMessage } from './RemoteTranscript';
@@ -90,20 +90,11 @@ interface Approval {
     choices?: string[];
   };
 }
-interface Question {
-  id: string;
-  question: string;
-  type: string;
-  options?: { label: string; description?: string }[];
-}
-interface Interaction {
-  required?: boolean;
-  kind?: string;
-  interactionId: string;
-  title: string;
-  description?: string;
-  resumeToken: string;
-  questions: Question[];
+type Interaction = Pick<InteractionRequest, 'interactionId' | 'title' | 'description' | 'resumeToken' | 'questions'>
+  & Partial<Pick<InteractionRequest, 'kind' | 'required' | 'status'>>;
+interface SavedAnswerTarget {
+  conversationId: string;
+  runId: string;
 }
 
 interface RemoteChatProps {
@@ -1582,15 +1573,22 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         </section>
       ))}
       {interactions.map(item => (
-        <PhoneQuestion key={item.interactionId} item={item} onSubmit={async answers => {
-          const current = scope.current;
-          await client.rpc('interactions.respond', { input: {
-            interactionId: item.interactionId, resumeToken: item.resumeToken, answers,
-          } });
-          if (scope.current !== current || selectedConversation.current !== conversationId) return;
-          setInteractions(items => items.filter(pending => pending.interactionId !== item.interactionId));
-          refreshRef.current();
-        }}/>
+        <PhoneQuestion key={item.interactionId} item={item}
+          retryTarget={timelineRunId && client.paired.manifest.capabilities?.includes('interaction-retry-v1')
+            ? {conversationId, runId:timelineRunId} : undefined}
+          onSubmit={async response => {
+            const current = scope.current;
+            const selected = () => scope.current === current && selectedConversation.current === conversationId;
+            try {
+              await client.rpc('interactions.respond', { input: {
+                interactionId: item.interactionId, resumeToken: item.resumeToken, ...response,
+              } });
+              if (selected()) setInteractions(items => items.filter(pending => pending.interactionId !== item.interactionId));
+            } finally {
+              // The host can commit an answer even if the acknowledgement is lost.
+              if (selected()) refreshRef.current();
+            }
+          }}/>
       ))}
       {!messages.length && !timeline.length && !loading && (
         <div className={mobile ? "native-chat-empty" : "py-8 text-center text-sm leading-7 text-text-secondary"}>
@@ -1753,9 +1751,10 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
   );
 }
 
-function PhoneQuestion({ item, onSubmit }: {
+function PhoneQuestion({ item, retryTarget, onSubmit }: {
   item: Interaction;
-  onSubmit: (answers: Record<string, string[]>) => Promise<void>;
+  retryTarget?: SavedAnswerTarget;
+  onSubmit: (response: {answers: InteractionAnswers} | {retrySaved: SavedAnswerTarget}) => Promise<void>;
 }) {
   const { t } = useTranslation();
   const [selected, setSelected] = useState<Record<string, string[]>>({});
@@ -1772,6 +1771,10 @@ function PhoneQuestion({ item, onSubmit }: {
   }));
   const ready = Object.keys(answers).length > 0 &&
     (item.required === false || item.questions.every(q => Object.prototype.hasOwnProperty.call(answers, q.id)));
+  const saved = item.status === 'submitted' || item.status === 'acknowledged';
+  const submission = saved
+    ? retryTarget && {retrySaved: retryTarget}
+    : ready ? {answers} : undefined;
   const skip = (id: string, yes: boolean) => setSkipped(previous => {
     const next = new Set(previous);
     if (yes) next.add(id); else next.delete(id);
@@ -1780,12 +1783,12 @@ function PhoneQuestion({ item, onSubmit }: {
   return <form id={'attention-' + item.interactionId} className="min-w-0 shrink-0 space-y-3 rounded-2xl border border-border bg-surface-1 p-4 [overflow-wrap:anywhere]"
     aria-busy={busy} onSubmit={async event => {
       event.preventDefault();
-      if (!ready || sending.current) return;
+      if (!submission || sending.current) return;
       sending.current = true;
       setBusy(true);
       setFailure('');
       try {
-        await onSubmit(answers);
+        await onSubmit(submission);
       } catch (error) {
         setFailure(error instanceof Error ? error.message : String(error));
         sending.current = false;
@@ -1794,7 +1797,9 @@ function PhoneQuestion({ item, onSubmit }: {
     }}>
     <h2 className="font-medium">{item.title}</h2>
     {item.description && <p className="text-sm text-text-secondary">{item.description}</p>}
-    {item.questions.map(q => {
+    {saved ? <p role="status" className="text-sm text-text-secondary">
+      {t(retryTarget ? 'chat.questionResponseHint' : 'remote.retrySavedOnComputer')}
+    </p> : item.questions.map(q => {
       const multi = q.type === 'multi_choice';
       const checked = selected[q.id] ?? [];
       const omitted = skipped.has(q.id);
@@ -1829,8 +1834,8 @@ function PhoneQuestion({ item, onSubmit }: {
       </fieldset>;
     })}
     {failure && <p role="alert" className="text-sm text-danger">{failure}</p>}
-    <button className={remoteButton + ' min-h-11 w-full touch-manipulation'} type="submit" disabled={!ready || busy}>
-      {busy && <Loader2 size={16} className="animate-spin"/>}{t('remote.submit')}
-    </button>
+    {(!saved || retryTarget) && <button className={remoteButton + ' min-h-11 w-full touch-manipulation'} type="submit" disabled={!submission || busy}>
+      {busy && <Loader2 size={16} className="animate-spin"/>}{t(saved ? 'remote.retrySavedAnswers' : 'remote.submit')}
+    </button>}
   </form>;
 }
