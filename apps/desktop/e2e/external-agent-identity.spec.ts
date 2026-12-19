@@ -86,6 +86,9 @@ test('endpoint presets, saved accounts and model publishers keep their respectiv
 
 test('external agent SVG assets match their provenance manifest and contain no external content', () => {
   const sources = JSON.parse(readFileSync(new URL('../public/provider-icons/agents/sources.json', import.meta.url), 'utf8'));
+  for (const preset of presets.filter(preset => preset.runtime === 'acp')) {
+    expect(sources, preset.provider).toContainEqual(expect.objectContaining({ provider: preset.provider, asset: preset.icon }));
+  }
   for (const entry of sources) {
     const svg = readFileSync(new URL(`../public${entry.asset}`, import.meta.url), 'utf8');
     expect(createHash('sha256').update(svg).digest('hex')).toBe(entry.sha256);

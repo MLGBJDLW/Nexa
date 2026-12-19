@@ -1,15 +1,15 @@
 [
   {
-    "provider": "acp_agoragentic_acp",
-    "asset": "/provider-icons/agents/agoragentic-acp.svg",
-    "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/agoragentic-acp.svg",
-    "sha256": "a185cdd875bc41d6b288a639e019391b65f50df75e4d5a8ca07640786704d98b"
-  },
-  {
     "provider": "acp_amp_acp",
     "asset": "/provider-icons/agents/amp-acp.svg",
     "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/amp-acp.svg",
     "sha256": "8d89c414bec3aa422ea481996bbc7699b7dc2930a49bbd619643f2c4ad26aeb2"
+  },
+  {
+    "provider": "acp_antigravity_acp",
+    "asset": "/provider-icons/agents/antigravity-acp.svg",
+    "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/antigravity-acp.svg",
+    "sha256": "ef068db27db956dbf947b59a3e6d21e8aa170656c55ff04d0b66fa673ea852c1"
   },
   {
     "provider": "auggie",
@@ -22,6 +22,12 @@
     "asset": "/provider-icons/agents/autohand.svg",
     "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/autohand.svg",
     "sha256": "6324e552f6c85025642ca9aabf4adddb4bba318a6f9422c7053fd4c610914120"
+  },
+  {
+    "provider": "acp_bob",
+    "asset": "/provider-icons/agents/bob.svg",
+    "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/bob.svg",
+    "sha256": "c8c51486eda01dc5f31b32d4542cc469af02f86ca7558939b1618965fd515e56"
   },
   {
     "provider": "claude_code_acp",
@@ -120,6 +126,12 @@
     "sha256": "730116f6a71597622cf7efa027fe82f1dd597016f8d12c2394577757a1ab73b0"
   },
   {
+    "provider": "acp_gitlab_duo",
+    "asset": "/provider-icons/agents/gitlab-duo.svg",
+    "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/gitlab-duo.svg",
+    "sha256": "183a791a3eff7591be9f3e909caf7befdbd0140c42abecdd67ea6bf6a7b6ce05"
+  },
+  {
     "provider": "acp_glm_acp_agent",
     "asset": "/provider-icons/agents/glm-acp-agent.svg",
     "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/glm-acp-agent.svg",
@@ -162,10 +174,16 @@
     "sha256": "d246ec242fb714ae57c66ce7cfd4d24a05ec092c50b7320c340cc10bf79c7aa4"
   },
   {
-    "provider": "acp_kimi",
-    "asset": "/provider-icons/agents/kimi.svg",
-    "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/kimi.svg",
+    "provider": "acp_kimi_code",
+    "asset": "/provider-icons/agents/kimi-code.svg",
+    "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/kimi-code.svg",
     "sha256": "e3354675d761f2b27651dce3afda0fcf7351c174bc19ecffe6c907b7121165d5"
+  },
+  {
+    "provider": "acp_kiro",
+    "asset": "/provider-icons/agents/kiro.svg",
+    "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/kiro.svg",
+    "sha256": "a47a577bbffd7b44af19826af82ba113218435c675208ddcc8e1c9d4550f4f32"
   },
   {
     "provider": "acp_minimax_code",
@@ -186,6 +204,12 @@
     "sha256": "6b854c405424eb3a4020b6d15ff2d0354bc286d10f56a12f43681c0fc401fcd4"
   },
   {
+    "provider": "acp_muse_code",
+    "asset": "/provider-icons/agents/muse-code.svg",
+    "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/muse-code.svg",
+    "sha256": "19f2103e0ece26f4f0e82bb6c36964e2b537cfd5a085ffd1364fca772056fb49"
+  },
+  {
     "provider": "acp_nova",
     "asset": "/provider-icons/agents/nova.svg",
     "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/nova.svg",
@@ -195,6 +219,12 @@
     "provider": "opencode",
     "asset": "/provider-icons/agents/opencode.svg",
     "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/opencode.svg",
+    "sha256": "b60bce4476ce81c772f78313e497b98f9489a67580fd89f39354b527241edbc6"
+  },
+  {
+    "provider": "acp_opencode_v2",
+    "asset": "/provider-icons/agents/opencode.svg",
+    "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/opencode-v2.svg",
     "sha256": "b60bce4476ce81c772f78313e497b98f9489a67580fd89f39354b527241edbc6"
   },
   {

@@ -207,8 +207,8 @@ an uncertain action.
 
 ## Installed ACP agents
 
-The bundled External agents catalog includes 46 supported official entries,
-plus Hermes and a custom ACP entry. Settings reads the
+The [bundled catalog](../../shared/external-agent-presets.json) includes
+supported directory entries, Hermes and a custom ACP profile. Settings reads the
 [official ACP directory](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)
 through one host-owned cache, checking at most hourly unless explicitly refreshed.
 Directory discovery and version activation are separate: each agent keeps its
@@ -235,7 +235,7 @@ Common CLI entrypoints include:
 | Codex CLI (ACP) | `codex-acp` | Install the Agent Client Protocol Codex adapter and authenticate Codex |
 | Qwen Code | `qwen --acp` | Install and authenticate the official CLI |
 | Goose | `goose acp` | Install and configure a native provider |
-| Auggie | `auggie --acp` | Install and authenticate the Augment CLI |
+| Auggie | [`auggie --acp`](https://docs.augmentcode.com/cli/reference) | Authenticate the Augment CLI. The [Auggie 1.x package](https://registry.npmjs.org/@augmentcode%2fauggie/1.3.0) requires Node.js 22.19 or later. |
 
 **Download / check connection** prepares the selected directory version using
 its exact `npx`/`uvx` package or official platform archive. An explicit executable
@@ -252,7 +252,7 @@ to the current reviewed pin without duplication. Explicit executable
 overrides retain their complete process argument contract.
 Claude's publisher also provides Windows x64 and ARM64 archives. A directory
 refresh for the same release keeps their published SHA-256 checksums.
-[Claude ACP release assets](https://github.com/agentclientprotocol/claude-agent-acp/releases/tag/v0.117.1) ·
+[Claude ACP release assets](https://github.com/agentclientprotocol/claude-agent-acp/releases) ·
 [December 13 distribution review](../development/AGENT_CATALOG_EVIDENCE_2026_12_13.md)
 
 Archive installation preserves companion executables and publishes only a
