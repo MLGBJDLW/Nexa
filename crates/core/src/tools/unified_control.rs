@@ -518,7 +518,7 @@ fn public_parameter_help(name: &str) -> Option<&'static str> {
         "device_id" => "Exact list_devices ID; local denotes this phone.",
         "element_id" => "Observed UIA control; prefer it to pixels, including for menu items.",
         "to_element_id" => "Observed destination UIA element for drag.",
-        "coordinate_space" => "Window point units. Default: first screenshot. Use detail_pixels for local pixels in window-detail.png.",
+        "coordinate_space" => "Window point units. Default: first screenshot. Use detail_pixels in window-detail.png or desktop_pixels in its attached desktop.jpg.",
         "point" => "Pointer position. Browser uses viewport CSS pixels; window uses coordinate_space. Choose a point or a ref.",
         "x" => "Horizontal position; supply x/y together.",
         "y" => "Vertical position; supply x/y together.",
@@ -543,7 +543,7 @@ fn public_parameter_help(name: &str) -> Option<&'static str> {
         "detail_region" => "Additional native-pixel window crop. Use the overview or observed IDs for input.",
         "key_sequence" => "One window chord, e.g. ctrl+s. Use key_steps for ordered chords; use type for printable text.",
         "key_steps" => "Window chords pressed and released in order, e.g. [\"alt\",\"h\",\"b\"].",
-        "approval_scope" => "action requests one-time approval. Window grants cover the verified window and its same-process modal dialogs for this task.",
+        "approval_scope" => "For continuous screen guidance use window_screen_session on each window observe/input to include the visible desktop after separate approval. window_session shares the window only. action requests one-time approval.",
         _ => return None,
     })
 }

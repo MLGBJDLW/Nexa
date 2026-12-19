@@ -275,6 +275,7 @@ fn wait_capture_fixture(level: u8) -> CapturedWindow {
     let mut png = std::io::Cursor::new(Vec::new());
     image.write_to(&mut png, image::ImageFormat::Png).unwrap();
     CapturedWindow {
+        screen: None,
         detail: None,
         menu_images: vec![],
         started_at: Instant::now(),
@@ -337,6 +338,7 @@ fn wait_observed_fixture() -> ObservedWindow {
     let mut capture = wait_capture_fixture(0);
     capture.snapshot.input_epoch = super::super::computer_input::window_epoch(capture.snapshot.id);
     ObservedWindow {
+        screen_mapping: None,
         snapshot: capture.snapshot,
         image_width: Some(32),
         image_height: Some(32),
@@ -986,6 +988,7 @@ fn observation_tokens_are_scoped_to_the_listed_window() {
     let observation_id = remember_observation(
         Some("conversation-1"),
         vec![ObservedWindow {
+            screen_mapping: None,
             snapshot: snapshot.clone(),
             image_width: Some(800),
             image_height: Some(600),
@@ -1035,6 +1038,7 @@ fn approval_preview_is_exact_conversation_scoped_and_hides_typed_text() {
     let observation_id = remember_observation(
         Some("approval-conversation"),
         vec![ObservedWindow {
+            screen_mapping: None,
             snapshot: snapshot.clone(),
             image_width: Some(800),
             image_height: Some(600),
@@ -1170,6 +1174,7 @@ fn observation_token_is_single_use_for_control() {
     let observation_id = remember_observation(
         Some("conversation-once"),
         vec![ObservedWindow {
+            screen_mapping: None,
             snapshot: snapshot.clone(),
             image_width: Some(100),
             image_height: Some(100),
@@ -1541,6 +1546,7 @@ fn reusable_grants_bind_verified_process_window_and_task_not_observation_tokens(
         remember_observation(
             Some("window-scope-test"),
             vec![ObservedWindow {
+                screen_mapping: None,
                 snapshot: WindowSnapshot {
                     dpi: 96,
                     input_epoch: Default::default(),
@@ -1603,6 +1609,12 @@ fn reusable_grants_bind_verified_process_window_and_task_not_observation_tokens(
     let next = observe(123, None);
     let key = bind(&first, "task-a", Some("window_session"));
     assert_eq!(key, bind(&next, "task-a", None));
+    let screen_key = bind(&first, "task-a", Some("window_screen_session"));
+    assert_ne!(key, screen_key);
+    assert_eq!(
+        screen_key,
+        bind(&next, "task-a", Some("window_screen_session"))
+    );
     assert_ne!(key, bind(&next, "task-a", Some("action")));
     assert_ne!(key, bind(&first, "task-b", None));
     assert_ne!(key, bind(&observe(456, None), "task-a", None));
@@ -2932,6 +2944,7 @@ fn windows_control_smoke(
             // An activation request is not proof that Windows granted focus.
             // Establish it through the real adapter, then test the repeated no-op.
             let mut observed = ObservedWindow {
+                screen_mapping: None,
                 snapshot: capture.snapshot.clone(),
                 image_width: None,
                 image_height: None,
@@ -3076,6 +3089,7 @@ fn windows_control_smoke(
             .id
             .clone();
         let observed = ObservedWindow {
+            screen_mapping: None,
             snapshot: capture.snapshot.clone(),
             image_width: Some(capture.image_width),
             image_height: Some(capture.image_height),
@@ -3196,6 +3210,7 @@ fn windows_control_smoke(
         for text in ["中文🙂 line\r\n".repeat(120), String::new()] {
             let fresh = last.capture.as_ref().ok_or("missing capture")?;
             let observed = ObservedWindow {
+                screen_mapping: None,
                 snapshot: fresh.snapshot.clone(),
                 image_width: Some(fresh.image_width),
                 image_height: Some(fresh.image_height),
@@ -3273,6 +3288,7 @@ fn windows_control_smoke(
         }
         let fresh = last.capture.as_ref().ok_or("missing capture")?;
         let observed = ObservedWindow {
+            screen_mapping: None,
             snapshot: fresh.snapshot.clone(),
             image_width: Some(fresh.image_width),
             image_height: Some(fresh.image_height),
@@ -3376,6 +3392,7 @@ fn windows_control_smoke(
                 .find(|element| element.role == "checkbox")
                 .ok_or("missing checkbox coordinate target")?;
             let observed = ObservedWindow {
+                screen_mapping: None,
                 snapshot: fresh.snapshot.clone(),
                 image_width: Some(fresh.image_width),
                 image_height: Some(fresh.image_height),
@@ -3483,6 +3500,7 @@ fn windows_control_smoke(
         if verify_closure {
             let fresh = last.capture.as_ref().ok_or("missing pre-close capture")?;
             let observed = ObservedWindow {
+                screen_mapping: None,
                 snapshot: fresh.snapshot.clone(),
                 image_width: Some(fresh.image_width),
                 image_height: Some(fresh.image_height),

@@ -46,6 +46,27 @@ pub(super) struct DesktopFrame {
     pub(super) jpeg: Vec<u8>,
 }
 
+impl DesktopFrame {
+    pub(super) fn mapping(&self) -> super::ScreenMapping {
+        super::ScreenMapping {
+            x: self.bounds.x,
+            y: self.bounds.y,
+            width: self.bounds.width,
+            height: self.bounds.height,
+            image_width: self.width,
+            image_height: self.height,
+        }
+    }
+}
+
+pub(super) fn matches_display_bounds(mapping: super::ScreenMapping) -> bool {
+    let current = native::layout().area;
+    current.x == mapping.x
+        && current.y == mapping.y
+        && current.width == mapping.width
+        && current.height == mapping.height
+}
+
 fn capture_virtual_screen(
     layout: impl Fn() -> Layout,
     capture: impl FnOnce(Area) -> Result<Frame, String>,
