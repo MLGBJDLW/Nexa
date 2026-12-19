@@ -419,6 +419,10 @@ test('structured decisions save opt-in settings and clear credentials across pro
   await panel.locator('input[type="password"]').fill('router-fixture-key');
   await save.click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __savedAppConfig?: { systemOne: unknown } }).__savedAppConfig?.systemOne)).toMatchObject({ enabled: true, provider: 'openrouter', model: '~perplexity/pplx-decider-flash-latest', baseUrl: 'https://openrouter.ai/api/v1', apiKey: 'router-fixture-key' });
+  await selectControl(panel.getByRole('combobox', { name: 'Decision provider' }), 'jina');
+  await expectNexaValue(panel.getByRole('combobox', { name: 'Model', exact: true }), 'jina-decision-v1');
+  await expect(panel.locator('input[type="password"]')).toHaveValue('');
+  await expect(save).toBeDisabled();
   await page.setViewportSize({ width: 680, height: 820 });
   await expect.poll(() => panel.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
   await panel.screenshot({ path: testInfo.outputPath('system-one-settings.png') });
@@ -1289,6 +1293,7 @@ test.beforeEach(async ({ page }) => {
             { id: 'test-publisher/new-image', name: 'New discovered image', outputFormats: ['jpeg'], source: 'discovered', qualityOptions: ['high'], sizeOptions: [{ value: '2K', label: '2K' }], inputModalities: ['text'], outputModalities: ['image'] },
           ];
         case "synthesize_speech_preview_cmd": {
+          Object.assign(window, { __previewUsedSharedKey: (_args.config as { apiKey?: string })?.apiKey === qwenConfig.apiKey });
           const preview = {
             assetId: "speech-preview",
             path: "C:\\Nexa\\cache\\speech-preview.wav",
@@ -2431,12 +2436,13 @@ test("settings promotes low-latency speech providers with their own logos", asyn
   await expect(panel.getByTestId("tts-voice-input")).toHaveValue("account-designed-voice");
   await panel.getByRole("button", { name: "Preview voice" }).click();
   await expect(panel.locator("audio")).toHaveCount(1);
+  expect(await page.evaluate(() => (window as Window & { __previewUsedSharedKey?: boolean }).__previewUsedSharedKey)).toBe(true);
   await panel.getByTestId("tts-voice-input").fill("account-designed-voice-v2");
   await expect(panel.locator("audio")).toHaveCount(0);
   await panel.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => page.evaluate(() => (
-    window as unknown as { __savedAppConfig?: { textToSpeech?: { apiKey?: string } } }
-  ).__savedAppConfig?.textToSpeech?.apiKey)).toBe("sk-qwen-demo");
+    window as unknown as { __savedAppConfig?: { textToSpeech?: unknown } }
+  ).__savedAppConfig?.textToSpeech)).toMatchObject({ voice: "account-designed-voice-v2", apiKey: "" });
 
   await selectControl(selects.nth(0), "siliconflow");
   await selectControl(selects.nth(1), "fnlp/MOSS-TTSD-v0.5");
@@ -2476,8 +2482,8 @@ test("settings promotes low-latency speech providers with their own logos", asyn
   );
   await sttPanel.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => page.evaluate(() => (
-    window as unknown as { __savedAppConfig?: { speechToText?: { apiKey?: string } } }
-  ).__savedAppConfig?.speechToText?.apiKey)).toBe("sk-qwen-demo");
+    window as unknown as { __savedAppConfig?: { speechToText?: unknown } }
+  ).__savedAppConfig?.speechToText)).toMatchObject({ model: "qwen3-asr-flash-realtime", apiKey: "" });
 
   await selectControl(sttProvider, "alibaba-qwen-asr");
   await selectControl(sttModel, "qwen3-asr-flash");
@@ -2487,7 +2493,7 @@ test("settings promotes low-latency speech providers with their own logos", asyn
   await expect.poll(() => page.evaluate(() => (
     window as unknown as { __savedAppConfig?: { speechToText?: unknown } }
   ).__savedAppConfig?.speechToText)).toMatchObject({
-    apiStyle: "dashscope_asr", model: "qwen3-asr-flash", apiKey: "sk-qwen-demo",
+    apiStyle: "dashscope_asr", model: "qwen3-asr-flash", apiKey: "",
   });
 
   await selectControl(sttProvider, "siliconflow");
@@ -3012,6 +3018,9 @@ test("settings offers Qwen key reuse plus Jina and Mistral embedding presets", a
     "style",
     /provider-icons\/jina\.svg/,
   );
+  await selectControl(selects.nth(1), "jina-embeddings-v5.1-omni-nano");
+  await expect(section.getByRole("spinbutton")).toHaveValue("768");
+  await expect(section.getByRole("spinbutton")).toHaveAttribute("max", "768");
 
   await selectControl(selects.nth(0), "mistral");
   await selectControl(selects.nth(1), "mistral-embed");
