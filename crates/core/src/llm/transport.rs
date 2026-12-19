@@ -358,7 +358,7 @@ pub(crate) fn base_client_builder(connect_timeout: Duration) -> reqwest::ClientB
         .tcp_keepalive(TRANSPORT_TCP_KEEPALIVE)
 }
 
-fn is_loopback_endpoint(endpoint: &str) -> bool {
+pub(super) fn is_loopback_endpoint(endpoint: &str) -> bool {
     reqwest::Url::parse(endpoint).ok().is_some_and(|url| {
         url.host_str().is_some_and(|host| {
             host.eq_ignore_ascii_case("localhost")

@@ -201,6 +201,9 @@ impl OllamaToolCallIn {
 
 #[derive(Deserialize)]
 struct OllamaTagsResponse {
+    // Some proxies return an error envelope with a successful HTTP status.
+    #[serde(default, rename = "error")]
+    _error: (),
     #[serde(deserialize_with = "catalog_response::model_rows")]
     models: Vec<OllamaModelEntry>,
 }
@@ -214,6 +217,12 @@ struct OllamaModelEntry {
     remote_model: Option<String>,
 }
 
+impl OllamaModelEntry {
+    fn forwarded(&self) -> bool {
+        remote_metadata(self.remote_host.as_deref(), self.remote_model.as_deref())
+    }
+}
+
 fn remote_metadata(host: Option<&str>, model: Option<&str>) -> bool {
     [host, model]
         .into_iter()
@@ -225,6 +234,7 @@ fn remote_metadata(host: Option<&str>, model: Option<&str>) -> bool {
 /// local API even when /show returns no remote_host.
 fn is_cloud_model(model: &str) -> bool {
     let model = model.trim().to_ascii_lowercase();
+    let model = model.strip_suffix(":latest").unwrap_or(&model);
     model.ends_with(":cloud") || model.ends_with("-cloud")
 }
 
@@ -301,18 +311,39 @@ struct OllamaThinkingControls {
     default: Option<OllamaThink>,
 }
 
+/// Model capabilities and the destination of inference are independent.
+/// A loopback /show only establishes locality together with its installed tag.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum InferenceLocation {
+    #[default]
+    Unverified,
+    LoopbackShow,
+    Local,
+    Forwarded,
+}
+
 #[derive(Clone, Default)]
 struct OllamaModelInfo {
     thinking: Option<OllamaThinkingControls>,
     capabilities: Option<OllamaCapabilities>,
     serving_context: Option<u32>,
     configured_context: Option<u32>,
-    remote_inference: bool,
+    location: InferenceLocation,
 }
 
 impl OllamaModelInfo {
     fn requires_remote_policy(&self, model: &str) -> bool {
-        self.remote_inference || is_cloud_model(model) || self.capabilities.is_none()
+        self.location != InferenceLocation::Local
+            || is_cloud_model(model)
+            || self.capabilities.is_none()
+    }
+
+    fn needs_tags(&self, model: &str) -> bool {
+        self.capabilities.as_ref().is_none_or(|caps| {
+            self.location == InferenceLocation::LoopbackShow
+                && caps.accepts_images()
+                && !is_cloud_model(model)
+        })
     }
 
     fn supports_thinking(&self) -> Option<bool> {
@@ -339,8 +370,11 @@ impl CachedModelInfo {
     fn apply_tag(&mut self, tag: &OllamaModelEntry) {
         self.digest.clone_from(&tag.digest);
         self.tags_checked = true;
-        self.info.remote_inference |=
-            remote_metadata(tag.remote_host.as_deref(), tag.remote_model.as_deref());
+        if tag.forwarded() {
+            self.info.location = InferenceLocation::Forwarded;
+        } else if self.info.location == InferenceLocation::LoopbackShow {
+            self.info.location = InferenceLocation::Local;
+        }
         if self.info.capabilities.is_none() {
             self.info.capabilities = tag
                 .capabilities
@@ -350,7 +384,9 @@ impl CachedModelInfo {
     }
 
     fn matches(&self, model: &str) -> bool {
-        let ttl = if self.info.capabilities.is_some() {
+        let ttl = if self.info.capabilities.is_some()
+            && !(self.tags_checked && self.info.needs_tags(model))
+        {
             120
         } else {
             10
@@ -384,10 +420,20 @@ fn same_ollama_model(left: &str, right: &str) -> bool {
 }
 
 fn selected_tag(tags: &[OllamaModelEntry], model: &str) -> Option<usize> {
-    tags.iter().position(|tag| tag.name == model).or_else(|| {
-        tags.iter()
-            .position(|tag| same_ollama_model(&tag.name, model))
-    })
+    let mut selected = None;
+    for (index, tag) in tags.iter().enumerate() {
+        if !same_ollama_model(&tag.name, model) {
+            continue;
+        }
+        // A second spelling of :latest must not hide a forwarding declaration.
+        if tag.forwarded() {
+            return Some(index);
+        }
+        if selected.is_none() || tag.name == model {
+            selected = Some(index);
+        }
+    }
+    selected
 }
 
 fn permits_tools(model: &str, caps: Option<&OllamaCapabilities>) -> bool {
@@ -857,6 +903,8 @@ impl OllamaProvider {
     async fn show_model(&self, model: &str) -> Option<OllamaModelInfo> {
         #[derive(Deserialize)]
         struct Show {
+            #[serde(default, rename = "error")]
+            _error: (),
             thinking: Option<serde_json::Value>,
             parameters: Option<String>,
             capabilities: Option<OllamaCapabilities>,
@@ -866,10 +914,14 @@ impl OllamaProvider {
         }
         let show = self.metadata::<Show>("show", Some(model)).await.ok()?;
         Some(OllamaModelInfo {
-            remote_inference: remote_metadata(
-                show.remote_host.as_deref(),
-                show.remote_model.as_deref(),
-            ),
+            location: if remote_metadata(show.remote_host.as_deref(), show.remote_model.as_deref())
+            {
+                InferenceLocation::Forwarded
+            } else if super::transport::is_loopback_endpoint(self.base_url()) {
+                InferenceLocation::LoopbackShow
+            } else {
+                InferenceLocation::Unverified
+            },
             capabilities: show.capabilities.filter(OllamaCapabilities::is_known),
             serving_context: show.serving_context_length.filter(|n| *n > 0),
             thinking: show
@@ -902,11 +954,13 @@ impl OllamaProvider {
             // Never resurrect a replaced tag's capabilities after a failed lookup.
             let was_remote = cached.take().is_some_and(|entry| {
                 same_ollama_model(&entry.model, model)
-                    && entry.info.remote_inference
+                    && entry.info.location == InferenceLocation::Forwarded
                     && digest.is_none_or(|d| entry.digest.as_deref() == Some(d))
             });
             let mut info = self.show_model(model).await.unwrap_or_default();
-            info.remote_inference |= was_remote;
+            if was_remote {
+                info.location = InferenceLocation::Forwarded;
+            }
             *cached = Some(CachedModelInfo {
                 model: model.into(),
                 digest: digest.map(str::to_owned),
@@ -918,11 +972,11 @@ impl OllamaProvider {
         let entry = cached
             .as_mut()
             .expect("model metadata was just initialized");
-        // Most servers advertise capabilities in /show. Only fall back to the
-        // tag list for a missing declaration, once per selected model.
+        // /show may declare vision while only /tags identifies a remote
+        // manifest. Never infer local processing from capability flags alone.
         match lookup {
             ModelLookup::Picker(tag) => entry.apply_tag(tag),
-            ModelLookup::Chat if entry.info.capabilities.is_none() && !entry.tags_checked => {
+            ModelLookup::Chat if !entry.tags_checked && entry.info.needs_tags(model) => {
                 // A slow /show must not start another full timeout window.
                 if let Ok(Ok(tags)) = tokio::time::timeout_at(
                     deadline,
@@ -1016,7 +1070,7 @@ impl OllamaProvider {
         let configured = info.configured_context;
         if !load_if_needed
             || !matches!(allocation, Allocation::Cold)
-            || info.remote_inference
+            || info.location == InferenceLocation::Forwarded
             || is_cloud_model(model)
         {
             return Ok(configured);
@@ -1161,7 +1215,7 @@ impl LlmProvider for OllamaProvider {
             (info.await, Ok(None))
         };
         let requires_remote_policy = info.requires_remote_policy(model);
-        if include_limits && !requires_remote_policy {
+        if !requires_remote_policy {
             // A long-running turn may refresh metadata. Do not silently move
             // from a local authorization to a cloud model under the same tag.
             self.local_image_model.get_or_init(|| model.to_owned());
@@ -1666,26 +1720,45 @@ async fn ollama_cloud_evidence_survives_aliases_and_missing_show_without_per_fra
     use tokio::io::AsyncWriteExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}/tenant", listener.local_addr().unwrap());
+    let vision = json!(["completion", "vision"]);
+    let show = |model: &'static str| (model, 200, json!({"capabilities":vision}));
+    let tags = |models: serde_json::Value| ("", 200, json!({"models":models}));
+    let responses = [
+        (
+            "relay",
+            200,
+            json!({"capabilities":vision,"remote_host":"https://ollama.com"}),
+        ),
+        show("relay"),
+        show("split"),
+        tags(json!([{"name":"split:latest","remote_host":"https://ollama.com"}])),
+        ("inverse", 200, json!({"remote_model":"vlm"})),
+        tags(json!([{"name":"inverse","capabilities":vision}])),
+        show("duplicate"),
+        tags(json!([{"name":"duplicate"},{"name":"duplicate:latest","remote_model":"vlm"}])),
+        show("offline"),
+        ("", 503, json!({"error":"tags unavailable"})),
+        show("unlisted"),
+        tags(json!([{"name":"other:latest"}])),
+        show("local"),
+        tags(json!([{"name":"local:latest"},{"name":"local:8b","remote_model":"other"}])),
+        ("old-server", 404, json!({"error":"show unavailable"})),
+        tags(json!([{"name":"old-server","capabilities":vision}])),
+        ("alias", 404, json!({"error":"show unavailable"})),
+        tags(json!([{"name":"alias:latest","remote_model":"cloud-vlm","capabilities":vision}])),
+        show("vlm:cloud"),
+        show("vlm:32b-cloud"),
+        show("vlm-cloud:latest"),
+        ("unknown", 503, json!({"error":"unavailable"})),
+        ("", 503, json!({"error":"unavailable"})),
+    ];
+    let models: Vec<_> = responses
+        .iter()
+        .map(|&(name, _, _)| name)
+        .filter(|name| !name.is_empty())
+        .collect();
     let server = tokio::spawn(async move {
-        let vision = json!(["completion", "vision"]);
-        for (model, status, result) in [
-            (
-                "relay",
-                200,
-                json!({"capabilities":vision,"remote_host":"https://ollama.com"}),
-            ),
-            ("relay", 200, json!({"capabilities":vision})),
-            ("alias", 404, json!({"error":"show unavailable"})),
-            (
-                "",
-                200,
-                json!({"models":[{"name":"alias:latest","remote_model":"cloud-vlm","capabilities":vision}]}),
-            ),
-            ("vlm:cloud", 200, json!({"capabilities":vision})),
-            ("vlm:32b-cloud", 200, json!({"capabilities":vision})),
-            ("unknown", 503, json!({"error":"unavailable"})),
-            ("", 503, json!({"error":"unavailable"})),
-        ] {
+        for (model, status, result) in responses {
             let (mut socket, _) = listener.accept().await.unwrap();
             let bytes = super::test_http::read_body(&mut socket).await.unwrap();
             if model.is_empty() {
@@ -1709,17 +1782,7 @@ async fn ollama_cloud_evidence_survives_aliases_and_missing_show_without_per_fra
         streaming: Default::default(),
     })
     .unwrap();
-    for (index, model) in [
-        "relay",
-        "relay",
-        "alias",
-        "vlm:cloud",
-        "vlm:32b-cloud",
-        "unknown",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, model) in models.into_iter().enumerate() {
         if index == 1 {
             provider
                 .model_info
@@ -1731,7 +1794,7 @@ async fn ollama_cloud_evidence_survives_aliases_and_missing_show_without_per_fra
         }
         for _ in 0..3 {
             let info = provider.model_preflight(model, false).await.unwrap();
-            assert!(info.requires_remote_policy, "{model}");
+            assert_eq!(info.requires_remote_policy, model != "local", "{model}");
             assert_eq!(info.native_images, Some(model != "unknown"));
             assert!(info.limits.is_none());
         }
@@ -1744,6 +1807,7 @@ async fn ollama_cloud_evidence_survives_aliases_and_missing_show_without_per_fra
 fn ollama_tags_reject_error_envelopes_and_excess_rows() {
     let parse = serde_json::from_str::<OllamaTagsResponse>;
     assert!(parse(r#"{"error":"unavailable"}"#).is_err());
+    assert!(parse(r#"{"error":"partial inventory","models":[]}"#).is_err());
     assert!(parse(r#"{"models":[]}"#).unwrap().models.is_empty());
     let listing = |count| {
         let rows = r#"{"name":"x"},"#.repeat(count);
