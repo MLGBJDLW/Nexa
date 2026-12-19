@@ -36,6 +36,7 @@ import {
   taskRunIsActive,
 } from '../lib/streaming/runReconciliation';
 import { useDeveloperMode } from '../lib/developerMode';
+import { WindowedRows } from '../components/WindowedRows';
 import { WorkflowRunInspector } from '../features/workflows/WorkflowRunInspector';
 import { FleetBoard } from '../features/fleet/FleetBoard';
 import {
@@ -66,6 +67,7 @@ import type {
 type TaskDetailPanel = 'execution' | 'investigation' | 'artifacts' | 'history' | 'memory' | 'risk' | 'checkpoint';
 
 interface TaskDetailCacheEntry {
+  revision: string;
   loaded: Set<TaskDetailPanel>;
   events?: TaskCenterHistoryItem[];
   schedulerEvents?: TaskCenterHistoryItem[];
@@ -80,6 +82,9 @@ interface TaskDetailCacheEntry {
 }
 
 const TASK_CENTER_SELECTION_KEY = 'nexa-task-center-selection';
+const TASK_PAGE_SIZE = 25;
+const taskKey = (item: AgentTaskRunListItem) => item.run.id;
+const historyKey = (item: TaskCenterHistoryItem) => item.id;
 
 const COPY_KEYS = {
   title: 'taskCenter.title',
@@ -330,6 +335,7 @@ function SchedulerHistoryPanel({
   events: TaskCenterHistoryItem[];
   copy: Copy;
 }) {
+  const newest = useMemo(() => events.slice().reverse(), [events]);
   if (events.length === 0) return null;
   return (
     <section className="rounded-lg border border-border/70 bg-surface-1/70 p-4">
@@ -343,7 +349,7 @@ function SchedulerHistoryPanel({
         </span>
       </div>
       <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
-        {events.slice().reverse().map((event) => (
+        <WindowedRows rows={newest} rowKey={historyKey} estimate={64} gap={8}>{event => (
           <div key={event.id} className="rounded-md border border-border/60 bg-surface-0/75 px-3 py-2">
             <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-primary">
               <span className="line-clamp-2">{event.label}</span>
@@ -355,7 +361,7 @@ function SchedulerHistoryPanel({
               <RiskPill>{formatTime(event.createdAt)}</RiskPill>
             </div>
           </div>
-        ))}
+        )}</WindowedRows>
       </div>
     </section>
   );
@@ -418,6 +424,7 @@ function TaskCenterHistory() {
   const [selectedId, setSelectedId] = useState<string | null>(() => linkedRunId ?? localStorage.getItem(TASK_CENTER_SELECTION_KEY));
   const [nextCursor, setNextCursor] = useState<AgentTaskRunPageCursor | null>(null);
   const [events, setEvents] = useState<TaskCenterHistoryItem[]>([]);
+  const newestEvents = useMemo(() => events.slice().reverse(), [events]);
   const [schedulerEvents, setSchedulerEvents] = useState<TaskCenterHistoryItem[]>([]);
   const [graph, setGraph] = useState<AgentExecutionGraph | null>(null);
   const [investigationGraph, setInvestigationGraph] = useState<InvestigationGraph | null>(null);
@@ -440,16 +447,17 @@ function TaskCenterHistory() {
   const [resumingId, setResumingId] = useState<string | null>(null);
   const [savingMemory, setSavingMemory] = useState(false);
   const detailGenerationRef = useRef(0);
+  const panelRequests = useRef(new Map<TaskDetailPanel, symbol>());
   const listGeneration = useRef(0);
   const detailCacheRef = useRef<Map<string, TaskDetailCacheEntry>>(new Map());
   const previousDeveloperModeRef = useRef(developerMode);
   const nextCursorRef = useRef<AgentTaskRunPageCursor | null>(null);
   const autoLoadedCheckpointRunsRef = useRef<Set<string>>(new Set());
 
-  const selected = useMemo(
-    () => tasks.find((task) => task.run.id === selectedId) ?? null,
-    [selectedId, tasks],
-  );
+  const selectedIndex = useMemo(() => tasks.findIndex(task => task.run.id === selectedId), [selectedId, tasks]);
+  const selected = tasks[selectedIndex] ?? null;
+  const detailRevision = selected && !taskRunCanAcceptStop(selected.run)
+    ? JSON.stringify([selected.run.status, selected.run.updatedAt, selected.eventCount]) : null;
   const resumableCheckpoint = useMemo(
     () => selected
       ? resumableCheckpointForTask(selected.run.id, selected.run.status, resumeCheckpoints)
@@ -474,7 +482,7 @@ function TaskCenterHistory() {
     if (append) setLoadingMore(true);
     else setLoading(true);
     try {
-      const page = await api.listAgentTaskRunSummaries(25, append ? nextCursorRef.current : null);
+      const page = await api.listAgentTaskRunSummaries(TASK_PAGE_SIZE, append ? nextCursorRef.current : null);
       if (generation !== listGeneration.current) return;
       const requestedId = linkedRunId ?? localStorage.getItem(TASK_CENTER_SELECTION_KEY);
       if (!append && requestedId && !page.items.some(item => item.run.id === requestedId)) {
@@ -488,9 +496,11 @@ function TaskCenterHistory() {
           toast.error(String(error));
         }
       }
-      setTasks((current) => append
-        ? [...current, ...page.items.filter((item) => !current.some((existing) => existing.run.id === item.run.id))]
-        : page.items);
+      setTasks(current => {
+        if (!append) return page.items;
+        const existing = new Set(current.map(taskKey));
+        return [...current, ...page.items.filter(item => !existing.has(item.run.id))];
+      });
       setNextCursor(page.nextCursor ?? null);
       nextCursorRef.current = page.nextCursor ?? null;
       if (!append) {
@@ -506,13 +516,29 @@ function TaskCenterHistory() {
     }
   }, [linkedRunId, forgetMissingRun]);
 
+  // Selecting a row also changes the URL. Keep the pages already loaded
+  // instead of refetching the first page and losing the user's scroll position.
+  const selectionLoaded = linkedRunId ? tasks.some(task => task.run.id === linkedRunId) : tasks.length > 0;
   useEffect(() => {
-    void load();
-    return () => { listGeneration.current++; };
-  }, [load]);
+    if (selectionLoaded) {
+      if (linkedRunId) setSelectedId(linkedRunId);
+      return;
+    }
+    let disposed = false;
+    queueMicrotask(() => { if (!disposed) void load(); });
+    return () => { disposed = true; listGeneration.current++; };
+  }, [linkedRunId, selectionLoaded, load]);
+
+  useEffect(() => () => {
+    listGeneration.current++;
+    detailGenerationRef.current++;
+    panelRequests.current.clear();
+  }, []);
 
   useEffect(() => {
     detailGenerationRef.current += 1;
+    panelRequests.current.clear();
+    autoLoadedCheckpointRunsRef.current.clear();
     setEvents([]);
     setSchedulerEvents([]);
     setGraph(null);
@@ -522,6 +548,7 @@ function TaskCenterHistory() {
     setSavedArtifacts([]);
     setArtifactVersions({});
     setEditingArtifactId(null);
+    setArtifactDraft({ title: '', summary: '', content: '' });
     setToolAccess([]);
     setApprovalPolicies({ persisted: [], session: [] });
     setProjectMemories([]);
@@ -530,24 +557,26 @@ function TaskCenterHistory() {
     if (!selected) return;
 
     const cached = detailCacheRef.current.get(selected.run.id);
-    if (!cached || taskRunCanAcceptStop(selected.run)) return;
+    if (!cached || cached.revision !== detailRevision) {
+      detailCacheRef.current.delete(selected.run.id);
+      return;
+    }
+    detailCacheRef.current.delete(selected.run.id);
+    detailCacheRef.current.set(selected.run.id, cached);
     setEvents(cached.events ?? []);
     setSchedulerEvents(cached.schedulerEvents ?? []);
     setGraph(cached.graph ?? null);
     setInvestigationGraph(cached.investigationGraph ?? null);
     setResumeCheckpoints(cached.resumeCheckpoints ?? []);
-    setArtifacts(cached.artifacts ?? []);
-    setSavedArtifacts(cached.savedArtifacts ?? []);
-    setToolAccess(cached.toolAccess ?? []);
-    setApprovalPolicies(cached.approvalPolicies ?? { persisted: [], session: [] });
-    setProjectMemories(cached.projectMemories ?? []);
     setLoadedPanels(new Set(cached.loaded));
-  }, [selected?.run.id, selected?.run.status]);
+  }, [selected?.run.id, selected?.run.status, detailRevision]);
 
   useEffect(() => {
     if (previousDeveloperModeRef.current === developerMode) return;
     previousDeveloperModeRef.current = developerMode;
-    detailGenerationRef.current += 1;
+    // Developer mode changes only history visibility. A pending graph,
+    // checkpoint or artifact read still belongs to the selected run.
+    panelRequests.current.delete('history');
     for (const [runId, cached] of detailCacheRef.current.entries()) {
       const loaded = new Set(cached.loaded);
       loaded.delete('history');
@@ -573,9 +602,11 @@ function TaskCenterHistory() {
   }, [developerMode]);
 
   const loadDetailPanel = useCallback(async (panel: TaskDetailPanel) => {
-    if (!selected) return;
+    if (!selected || panelRequests.current.has(panel)) return;
     if (loadedPanels.has(panel) && !taskRunCanAcceptStop(selected.run)) return;
-    const generation = detailGenerationRef.current;
+    const request = Symbol(panel);
+    panelRequests.current.set(panel, request);
+    const currentRequest = () => panelRequests.current.get(panel) === request;
     const runId = selected.run.id;
     setLoadingPanels((current) => new Set([...current, panel]));
     try {
@@ -612,13 +643,19 @@ function TaskCenterHistory() {
         patch.toolAccess = nextToolAccess;
         patch.approvalPolicies = nextPolicies;
       } else {
-        patch.resumeCheckpoints = await api.listTaskResumeCheckpoints(runId).catch(() => []);
+        patch.resumeCheckpoints = await api.listTaskResumeCheckpoints(runId);
       }
-      if (generation !== detailGenerationRef.current || selected.run.id !== runId) return;
+      if (!currentRequest()) return;
 
-      const cached = detailCacheRef.current.get(runId) ?? { loaded: new Set<TaskDetailPanel>() };
-      const nextCached = { ...cached, ...patch, loaded: new Set([...cached.loaded, panel]) };
-      detailCacheRef.current.set(runId, nextCached);
+      // Only terminal evidence is reusable. Draft bodies, project memories
+      // and permissions can change independently of the task revision.
+      if (detailRevision && panel !== 'artifacts' && panel !== 'risk' && panel !== 'memory') {
+        const cache = detailCacheRef.current;
+        const cached = cache.get(runId);
+        cache.set(runId, { ...cached, ...patch, revision: detailRevision, loaded: new Set([...(cached?.loaded ?? []), panel]) });
+        // A page of recent detail is sufficient. Older runs remain reloadable.
+        if (cache.size > TASK_PAGE_SIZE) cache.delete(cache.keys().next().value!);
+      }
       if (patch.events) setEvents(patch.events);
       if (patch.schedulerEvents) setSchedulerEvents(patch.schedulerEvents);
       if ('graph' in patch) setGraph(patch.graph ?? null);
@@ -631,9 +668,10 @@ function TaskCenterHistory() {
       if (patch.projectMemories) setProjectMemories(patch.projectMemories);
       setLoadedPanels((current) => new Set([...current, panel]));
     } catch (error) {
-      if (generation === detailGenerationRef.current) toast.error(String(error));
+      if (currentRequest()) toast.error(String(error));
     } finally {
-      if (generation === detailGenerationRef.current) {
+      if (currentRequest()) {
+        panelRequests.current.delete(panel);
         setLoadingPanels((current) => {
           const next = new Set(current);
           next.delete(panel);
@@ -641,13 +679,14 @@ function TaskCenterHistory() {
         });
       }
     }
-  }, [developerMode, loadedPanels, selected]);
+  }, [developerMode, loadedPanels, selected, detailRevision]);
 
   useEffect(() => {
     if (
       !selected
       || selected.run.status !== 'paused'
       || loadedPanels.has('checkpoint')
+      || detailCacheRef.current.get(selected.run.id)?.loaded.has('checkpoint')
       || autoLoadedCheckpointRunsRef.current.has(selected.run.id)
     ) return;
 
@@ -663,51 +702,60 @@ function TaskCenterHistory() {
 
   const handleCancel = useCallback(async () => {
     if (!selected || !taskRunCanAcceptStop(selected.run)) return;
+    const generation = detailGenerationRef.current;
     setStoppingId(selected.run.id);
     try {
       await api.agentStop(selected.run.conversationId);
       toast.success(copy.stopped);
-      await load();
+      if (generation === detailGenerationRef.current) await load();
     } catch (error) {
       toast.error(`${copy.stopError}: ${String(error)}`);
     } finally {
-      setStoppingId(null);
+      setStoppingId(current => current === selected.run.id ? null : current);
     }
   }, [copy.stopError, copy.stopped, load, selected]);
 
   const handlePause = useCallback(async () => {
     if (!selected || !taskRunIsActive(selected.run)) return;
+    const generation = detailGenerationRef.current;
     setPausingId(selected.run.id);
     try {
       const runId = selected.run.id;
       await api.pauseAgentTaskRun(runId);
-      detailGenerationRef.current += 1;
       invalidateTaskCheckpointLoadState(
         detailCacheRef.current,
         autoLoadedCheckpointRunsRef.current,
         runId,
       );
+      if (generation !== detailGenerationRef.current) return;
+      panelRequests.current.delete('checkpoint');
       setResumeCheckpoints([]);
       setLoadedPanels((current) => {
         const next = new Set(current);
         next.delete('checkpoint');
         return next;
       });
-      setLoadingPanels(new Set());
+      setLoadingPanels(current => {
+        const next = new Set(current);
+        next.delete('checkpoint');
+        return next;
+      });
       toast.success(copy.pauseSaved);
       await load();
     } catch (error) {
       toast.error(`${copy.pauseError}: ${String(error)}`);
     } finally {
-      setPausingId(null);
+      setPausingId(current => current === selected.run.id ? null : current);
     }
   }, [copy.pauseError, copy.pauseSaved, load, selected]);
 
   const handleResume = useCallback(async () => {
     if (!selected || !resumableCheckpoint) return;
+    const generation = detailGenerationRef.current;
     setResumingId(selected.run.id);
     try {
       const resume = await api.getTaskResumePrompt(selected.run.id);
+      if (generation !== detailGenerationRef.current) return;
       if (resume.run.id !== selected.run.id || resume.checkpoint.runId !== selected.run.id) {
         throw new Error('Resume checkpoint does not belong to the selected run');
       }
@@ -720,7 +768,7 @@ function TaskCenterHistory() {
     } catch (error) {
       toast.error(`${copy.resumeError}: ${String(error)}`);
     } finally {
-      setResumingId(null);
+      setResumingId(current => current === selected.run.id ? null : current);
     }
   }, [copy.resumeError, navigate, resumableCheckpoint, selected]);
 
@@ -738,6 +786,7 @@ function TaskCenterHistory() {
 
   const handleSaveMemory = useCallback(async () => {
     if (!selected?.projectId) return;
+    const generation = detailGenerationRef.current;
     setSavingMemory(true);
     try {
       await api.createProjectMemory(selected.projectId, {
@@ -751,7 +800,10 @@ function TaskCenterHistory() {
         source: 'task_center',
         confidence: 0.8,
       });
-      setProjectMemories(await api.listProjectMemories(selected.projectId));
+      if (generation !== detailGenerationRef.current) return;
+      const memories = await api.listProjectMemories(selected.projectId);
+      if (generation !== detailGenerationRef.current) return;
+      setProjectMemories(memories);
       toast.success(copy.savedMemory);
     } catch (error) {
       toast.error(String(error));
@@ -781,16 +833,17 @@ function TaskCenterHistory() {
         payload: detail.payload,
         source: detail.source || 'task_center',
       });
-      const versions = await api.listAgentTaskArtifactVersions(created.id);
       if (generation !== detailGenerationRef.current) return;
+      if (created.runId !== runId) throw new Error('Task artifact does not belong to the selected task.');
       setSavedArtifacts((current) => [
         created,
         ...current.filter((item) => item.id !== created.id),
       ]);
-      setArtifactVersions((current) => ({ ...current, [created.id]: versions }));
       setEditingArtifactId(created.id);
       setArtifactDraft(artifactDraftFromSaved(created));
       toast.success(copy.artifactSaved);
+      const versions = await api.listAgentTaskArtifactVersions(created.id);
+      if (generation === detailGenerationRef.current) setArtifactVersions(current => ({ ...current, [created.id]: versions }));
     } catch (error) {
       if (generation === detailGenerationRef.current) toast.error(String(error));
     } finally {
@@ -799,19 +852,23 @@ function TaskCenterHistory() {
   }, [copy.artifactFallbackTitle, copy.artifactSaved, selected]);
 
   const handleStartArtifactEdit = useCallback(async (artifact: AgentTaskArtifact) => {
+    if (artifact.runId !== selected?.run.id) return;
+    const generation = detailGenerationRef.current;
     setEditingArtifactId(artifact.id);
     setArtifactDraft(artifactDraftFromSaved(artifact));
     if (!artifactVersions[artifact.id]) {
       try {
         const versions = await api.listAgentTaskArtifactVersions(artifact.id);
-        setArtifactVersions((current) => ({ ...current, [artifact.id]: versions }));
+        if (generation === detailGenerationRef.current) setArtifactVersions(current => ({ ...current, [artifact.id]: versions }));
       } catch (error) {
-        toast.error(String(error));
+        if (generation === detailGenerationRef.current) toast.error(String(error));
       }
     }
-  }, [artifactVersions]);
+  }, [artifactVersions, selected?.run.id]);
 
   const handleSaveArtifact = useCallback(async (artifact: AgentTaskArtifact) => {
+    if (artifact.runId !== selected?.run.id || artifact.id !== editingArtifactId) return;
+    const generation = detailGenerationRef.current;
     setSavingArtifactId(artifact.id);
     try {
       const updated = await api.updateAgentTaskArtifact(artifact.id, {
@@ -821,19 +878,21 @@ function TaskCenterHistory() {
         paths: artifact.paths,
         payload: artifact.payload ?? null,
       });
-      const versions = await api.listAgentTaskArtifactVersions(updated.id);
+      if (generation !== detailGenerationRef.current) return;
+      if (updated.id !== artifact.id || updated.runId !== artifact.runId) throw new Error('Task artifact does not belong to the selected task.');
       setSavedArtifacts((current) =>
         current.map((item) => (item.id === updated.id ? updated : item)),
       );
-      setArtifactVersions((current) => ({ ...current, [updated.id]: versions }));
-      setArtifactDraft(artifactDraftFromSaved(updated));
+      setArtifactDraft(current => current === artifactDraft ? artifactDraftFromSaved(updated) : current);
       toast.success(copy.artifactUpdated);
+      const versions = await api.listAgentTaskArtifactVersions(updated.id);
+      if (generation === detailGenerationRef.current) setArtifactVersions(current => ({ ...current, [updated.id]: versions }));
     } catch (error) {
-      toast.error(String(error));
+      if (generation === detailGenerationRef.current) toast.error(String(error));
     } finally {
-      setSavingArtifactId(null);
+      setSavingArtifactId(current => current === artifact.id ? null : current);
     }
-  }, [artifactDraft, copy.artifactUpdated]);
+  }, [artifactDraft, copy.artifactUpdated, editingArtifactId, selected?.run.id]);
 
   const handleOpenArtifactPath = useCallback(async (path: string, reveal = false) => {
     try {
@@ -950,7 +1009,7 @@ function TaskCenterHistory() {
             </div>
           ) : (
             <div className="space-y-2">
-              {tasks.map((task) => {
+              <WindowedRows rows={tasks} rowKey={taskKey} estimate={146} gap={8} pinnedIndex={selectedIndex}>{task => {
                 const active = selected?.run.id === task.run.id;
                 return (
                   <button
@@ -987,7 +1046,7 @@ function TaskCenterHistory() {
                     </div>
                   </button>
                 );
-              })}
+              }}</WindowedRows>
               {nextCursor ? (
                 <button
                   type="button"
@@ -1454,7 +1513,7 @@ function TaskCenterHistory() {
                         onLoad={() => void loadDetailPanel('history')}
                       />
                     ) : <div className="space-y-2">
-                      {events.slice().reverse().map((event) => (
+                      <WindowedRows rows={newestEvents} rowKey={historyKey} estimate={56} gap={8} pinnedIndex={0}>{event => (
                         <div key={event.id} className="flex items-start gap-2 rounded-md border border-border/60 bg-surface-0/75 px-3 py-2">
                           <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
                           <div className="min-w-0 flex-1">
@@ -1465,7 +1524,7 @@ function TaskCenterHistory() {
                             <div className="mt-0.5 text-[11px] text-text-tertiary">{formatTime(event.createdAt)}</div>
                           </div>
                         </div>
-                      ))}
+                      )}</WindowedRows>
                     </div>}
                   </section>
                 </div>

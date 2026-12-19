@@ -497,12 +497,33 @@ test('task center manages runs, graph, project memory, artifacts, and risk map',
   await expect(page.getByRole('heading', { name: 'Prepare board brief' })).toBeVisible();
   const workflow = page.getByTestId('workflow-run-inspector');
   await expect(workflow).toContainText('No successful test receipt yet.');
+  const listReads = await page.evaluate(() => (window as any).__taskCenterInvokeCalls
+    .filter((call: { cmd: string }) => call.cmd === 'list_agent_task_run_summaries_cmd').length);
+  expect(listReads).toBe(initialCalls.filter(cmd => cmd === 'list_agent_task_run_summaries_cmd').length);
   await expect(workflow).toContainText('Required for completion');
   await workflow.getByRole('button', { name: /Review source evidence/ }).click();
   await expect(workflow).toContainText('Evidence collected');
   await workflow.screenshot({ path: testInfo.outputPath('workflow-run-timeline.png') });
-  await page.getByRole('button', { name: 'Execution Graph' }).click();
+  await page.evaluate(() => {
+    const state = window as any;
+    const original = state.__TAURI_INTERNALS__.invoke;
+    const gate = new Promise<void>(resolve => { state.__releaseGraph = resolve; });
+    state.__TAURI_INTERNALS__.invoke = async (cmd: string, args: unknown) => {
+      const result = await original(cmd, args);
+      if (cmd === 'get_agent_execution_graph_cmd') await gate;
+      return result;
+    };
+  });
+  await page.getByRole('button', { name: 'Execution Graph' }).dblclick();
+  await page.evaluate(async () => {
+    window.dispatchEvent(new CustomEvent('nexa-developer-mode-change', { detail: true }));
+    await new Promise(requestAnimationFrame);
+    (window as any).__releaseGraph();
+    window.dispatchEvent(new CustomEvent('nexa-developer-mode-change', { detail: false }));
+  });
   await expect(page.locator('body')).toContainText('Collect evidence');
+  expect(await page.evaluate(() => (window as any).__taskCenterInvokeCalls
+    .filter((call: { cmd: string }) => call.cmd === 'get_agent_execution_graph_cmd').length)).toBe(1);
   await expect(page.locator('body')).toContainText('Check citations');
   await expect(page.locator('body')).toContainText('Challenge assumptions');
   await page.getByRole('button', { name: 'Artifacts' }).click();
