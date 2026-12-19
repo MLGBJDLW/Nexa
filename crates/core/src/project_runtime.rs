@@ -929,7 +929,7 @@ impl Database {
         project_id: &str,
         limit: usize,
     ) -> Result<Vec<ProjectEvent>, CoreError> {
-        self.project_events_matching(project_id, limit, None)
+        self.project_events_matching(project_id, limit, None, false)
     }
 
     fn project_events_matching(
@@ -937,6 +937,7 @@ impl Database {
         project_id: &str,
         limit: usize,
         pattern: Option<&str>,
+        current_only: bool,
     ) -> Result<Vec<ProjectEvent>, CoreError> {
         let conn = self.conn();
         let mut statement = conn.prepare(
@@ -944,14 +945,20 @@ impl Database {
                     provenance_json, confidence, review_state, valid_from, valid_to,
                     created_at, updated_at
              FROM project_events
-             WHERE project_id = ?1 AND review_state NOT IN ('rejected','needs_review')
+             WHERE project_id = ?1 AND (NOT ?4 OR (
+               review_state NOT IN ('rejected','needs_review')
                AND (valid_from IS NULL OR julianday(valid_from)<=julianday('now'))
-               AND (valid_to IS NULL OR julianday(valid_to)>julianday('now'))
+               AND (valid_to IS NULL OR julianday(valid_to)>julianday('now'))))
              ORDER BY CASE WHEN ?3 IS NOT NULL THEN nexa_graph_match(?3, summary, title, NULL, NULL, NULL) ELSE 0 END DESC, created_at DESC, id DESC LIMIT ?2",
         )?;
         let rows = statement
             .query_map(
-                params![project_id, limit.clamp(1, 200) as i64, pattern],
+                params![
+                    project_id,
+                    limit.clamp(1, 200) as i64,
+                    pattern,
+                    current_only
+                ],
                 event_from_row,
             )?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1088,7 +1095,7 @@ impl Database {
                 .then_with(|| right.created_at.cmp(&left.created_at))
         });
         episodes.truncate(MAX_BOOTSTRAP_EPISODES);
-        let mut events = self.project_events_matching(project_id, 20, pattern.as_deref())?;
+        let mut events = self.project_events_matching(project_id, 20, pattern.as_deref(), true)?;
         events.sort_by(|left, right| {
             let left_score = relevance(&format!("{} {}", left.title, left.summary), &terms);
             let right_score = relevance(&format!("{} {}", right.title, right.summary), &terms);
@@ -1453,6 +1460,27 @@ mod tests {
             )
             .unwrap();
         assert_eq!(superseded, 1);
+
+        // The third revision omits Decisions altogether. The timeline
+        // must retain that event even for a snapshot with no query terms.
+        db.record_project_turn_completion(
+            &conversation_id,
+            &turn_id,
+            "run-final",
+            "Delivered the release.",
+        )
+        .unwrap();
+        let history = db.list_project_events(&project_id, 100).unwrap();
+        let retired = history
+            .iter()
+            .find(|e| e.valid_to.is_some())
+            .expect("retired decision in timeline");
+        for query in [None, Some("append-safe")] {
+            let current = db
+                .get_project_workspace_snapshot(&project_id, query)
+                .unwrap();
+            assert!(!current.events.iter().any(|e| e.id == retired.id));
+        }
     }
 
     #[test]
