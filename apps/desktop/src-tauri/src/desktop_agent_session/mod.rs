@@ -35,14 +35,13 @@ use nexa_core::context_pack::{
 };
 use nexa_core::conversation::memory::ResolvedContextWindow;
 use nexa_core::conversation::{
-    AgentConfig as DbAgentConfig, AgentSubtaskRun, Conversation, ConversationMessage,
-    ImageAttachment,
+    AgentConfig as DbAgentConfig, AgentSubtaskRun, Conversation, ImageAttachment,
 };
 use nexa_core::db::Database;
 use nexa_core::error::CoreError;
 use nexa_core::llm::{
     create_provider, model_supports_vision, ContentPart, LlmProvider, Message, ProviderConfig,
-    ProviderType, ReasoningEffort, Role,
+    ProviderType, ReasoningEffort,
 };
 use nexa_core::mcp::{McpManager, McpServer};
 use nexa_core::mixture_of_agents::{AgentCollaborationMode, MoaPresetId};

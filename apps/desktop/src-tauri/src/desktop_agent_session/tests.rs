@@ -4,10 +4,10 @@ use nexa_core::agent_run::{AgentRunEventKind, AgentRunPhase};
 use nexa_core::app_settings::ShellAccessMode;
 use nexa_core::approval::{ApprovalRisk, ToolApprovalMode};
 use nexa_core::conversation::{
-    AgentTaskRun, CollectionContext, CreateConversationInput, ImageAttachment,
+    AgentTaskRun, CollectionContext, ConversationMessage, CreateConversationInput, ImageAttachment,
 };
 use nexa_core::db_executor::DatabaseExecutor;
-use nexa_core::llm::ProviderType;
+use nexa_core::llm::{ProviderType, Role};
 use nexa_core::run_event_outbox::{AgentRunEventDelivery, AgentRunEventOutboxes};
 use nexa_core::runtime::{ActiveAgentTurn, AgentTurnHandle};
 use nexa_core::sources::CreateSourceInput;
@@ -49,6 +49,8 @@ fn recovery_finalization_persists_suspended_artifacts_and_preserves_resumed_runs
         "queued",
         "running",
         "cancelled",
+        "failed",
+        "completed",
     ] {
         let message = ConversationMessage {
             id: format!("recovery-{status}"),
@@ -106,6 +108,17 @@ fn recovery_finalization_persists_suspended_artifacts_and_preserves_resumed_runs
             &outcome,
             &artifacts,
         ));
+        if !matches!(status, "paused" | "awaiting_user_input") {
+            // The reply or stop committed after the old executor's status
+            // read but before it finished building its (large) snapshot.
+            assert!(finalize_suspended_task_artifacts(
+                &db,
+                &run.id,
+                Some("awaiting_user_input"),
+                &outcome,
+                &artifacts,
+            ));
+        }
         let snapshot = db.get_agent_task_run(&run.id).unwrap();
         assert_eq!(snapshot.status, status);
         if matches!(status, "paused" | "awaiting_user_input") {

@@ -3093,6 +3093,29 @@ impl Database {
         Ok(())
     }
 
+    /// A fast answer, stop or retry can win while a suspended executor is
+    /// still assembling its trace. Only enrich the matching suspension. The
+    /// interaction transaction or event outbox owns every status transition.
+    pub fn save_suspended_run_artifacts(
+        &self,
+        run_id: &str,
+        expected_status: &str,
+        summary: &str,
+        artifacts: &serde_json::Value,
+    ) -> Result<bool, CoreError> {
+        self.write_snapshot(
+            crate::privacy::prepared_snapshot::Field::RunArtifacts,
+            Some(artifacts),
+            |conn, encoded| {
+                conn.execute(
+                    "UPDATE agent_task_runs SET summary=?3, artifacts_json=?4, updated_at=datetime('now')
+                     WHERE id=?1 AND status=?2 AND status IN ('paused','awaiting_user_input')",
+                    rusqlite::params![run_id, expected_status, summary, encoded],
+                ).map(|count| count != 0)
+            },
+        )
+    }
+
     /// Project RunEvent progress without regressing an authoritative terminal row.
     ///
     /// The outbox and turn finalizer run asynchronously. Keeping the terminal
@@ -3255,6 +3278,13 @@ impl Database {
 
     pub fn get_agent_task_run(&self, run_id: &str) -> Result<AgentTaskRun, CoreError> {
         Self::get_agent_task_run_on_connection(&self.conn(), run_id)
+    }
+
+    pub fn agent_task_run_status(&self, run_id: &str) -> Result<String, CoreError> {
+        Ok(self
+            .conn()
+            .prepare_cached("SELECT status FROM agent_task_runs WHERE id=?1")?
+            .query_row([run_id], |row| row.get(0))?)
     }
 
     /// Read the precomputed presentation without loading the full snapshot.

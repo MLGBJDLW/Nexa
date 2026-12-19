@@ -16,10 +16,7 @@ pub async fn finalize_desktop_agent_turn(finalization: DesktopAgentTurnFinalizat
         outcome,
     } = finalization;
 
-    let status_before_publication = db
-        .get_agent_task_run(task_run_id)
-        .ok()
-        .map(|run| run.status);
+    let status_before_publication = db.agent_task_run_status(task_run_id).ok();
     let resumably_suspended = matches!(
         status_before_publication.as_deref(),
         Some("awaiting_user_input" | "paused")
@@ -80,7 +77,6 @@ pub async fn finalize_desktop_agent_turn(finalization: DesktopAgentTurnFinalizat
             Err(error) => {
                 warn!("Terminal RunEvent candidate was rejected for {task_run_id}: {error}");
                 emit_agent_task_run_update(db, app_handle, conversation_id, task_run_id);
-                repair_orphaned_tool_calls(db, conversation_id);
                 return;
             }
         }
@@ -96,17 +92,19 @@ pub async fn finalize_desktop_agent_turn(finalization: DesktopAgentTurnFinalizat
             &error,
         );
         emit_agent_task_run_update(db, app_handle, conversation_id, task_run_id);
-        repair_orphaned_tool_calls(db, conversation_id);
         return;
     }
 
-    let turn_snapshot = db.get_conversation_turn(turn_id).ok();
-    let trace_artifacts = serde_json::json!({
+    let mut turn_snapshot = db.get_conversation_turn(turn_id).ok();
+    let mut trace_artifacts = serde_json::json!({
         "turnId": turn_id,
-        "turnStatus": turn_snapshot.as_ref().map(|turn| turn.status.clone()),
-        "routeKind": turn_snapshot.as_ref().and_then(|turn| turn.route_kind.clone()),
-        "trace": turn_snapshot.as_ref().and_then(|turn| turn.trace.clone()),
+        "turnStatus": turn_snapshot.as_ref().map(|turn| &turn.status),
+        "routeKind": turn_snapshot.as_ref().and_then(|turn| turn.route_kind.as_ref()),
     });
+    trace_artifacts["trace"] = turn_snapshot
+        .as_mut()
+        .and_then(|turn| turn.trace.take())
+        .unwrap_or_default();
     let previous_task_artifacts = db
         .get_agent_task_run(task_run_id)
         .ok()
@@ -123,10 +121,7 @@ pub async fn finalize_desktop_agent_turn(finalization: DesktopAgentTurnFinalizat
         .get("verification")
         .and_then(|verification| verification.get("overallStatus"))
         .and_then(|status| status.as_str());
-    let current_task_status = db
-        .get_agent_task_run(task_run_id)
-        .ok()
-        .map(|run| run.status);
+    let current_task_status = db.agent_task_run_status(task_run_id).ok();
     if finalize_suspended_task_artifacts(
         db,
         task_run_id,
@@ -152,7 +147,7 @@ pub async fn finalize_desktop_agent_turn(finalization: DesktopAgentTurnFinalizat
                     .result
                     .as_ref()
                     .and_then(|result| result.as_ref().err())
-                    .map(ToString::to_string),
+                    .map(execution_failure_message),
             ),
             Some("completed") => {
                 if verification_status.is_some_and(|status| status != "passed") {
@@ -172,7 +167,11 @@ pub async fn finalize_desktop_agent_turn(finalization: DesktopAgentTurnFinalizat
                     "Agent execution cancelled",
                     Some(message.clone()),
                 ),
-                Some(Err(err)) => ("failed", "Agent execution failed", Some(err.to_string())),
+                Some(Err(err)) => (
+                    "failed",
+                    "Agent execution failed",
+                    Some(execution_failure_message(err)),
+                ),
                 _ => match turn_snapshot.as_ref().map(|turn| turn.status.as_str()) {
                     Some("cancelled") => ("cancelled", "Stopped by user", None),
                     Some("error") => ("failed", "Agent execution failed", None),
@@ -218,9 +217,8 @@ pub async fn finalize_desktop_agent_turn(finalization: DesktopAgentTurnFinalizat
     // here would make a non-terminal event follow the terminal event.
     emit_agent_task_run_update(db, app_handle, conversation_id, task_run_id);
 
-    if !matches!(&outcome.result, Some(Ok(_))) {
-        repair_orphaned_tool_calls(db, conversation_id);
-    }
+    // Unfinished tool rounds are quarantined by the shared replay validator.
+    // A failed turn must never backfill synthetic results into older turns.
 }
 
 pub(crate) fn finalize_suspended_task_artifacts(
@@ -230,9 +228,9 @@ pub(crate) fn finalize_suspended_task_artifacts(
     result: &Option<Result<Message, CoreError>>,
     task_artifacts: &serde_json::Value,
 ) -> bool {
-    let summary = match current_task_status {
-        Some("awaiting_user_input") => "Waiting for user input",
-        Some("paused") => "Paused with a resumable checkpoint",
+    let (status, summary) = match current_task_status {
+        Some("awaiting_user_input") => ("awaiting_user_input", "Waiting for user input"),
+        Some("paused") => ("paused", "Paused with a resumable checkpoint"),
         _ => {
             // A fast response can re-queue this durable run before the
             // suspended executor reaches finalization. Keep the newer state.
@@ -244,15 +242,11 @@ pub(crate) fn finalize_suspended_task_artifacts(
             );
         }
     };
-    let _ = db.update_agent_task_run_progress(
-        task_run_id,
-        current_task_status,
-        current_task_status,
-        None,
-        Some(summary),
-        None,
-        Some(task_artifacts),
-    );
+    if let Err(error) =
+        db.save_suspended_run_artifacts(task_run_id, status, summary, task_artifacts)
+    {
+        warn!("Failed to store suspended task artifacts for {task_run_id}: {error}");
+    }
     true
 }
 
@@ -296,10 +290,7 @@ pub async fn finalize_desktop_agent_stop(finalization: DesktopAgentStopFinalizat
         emit_agent_task_run_update(db, app_handle, conversation_id, task_run_id);
         return;
     }
-    let terminal_status = db
-        .get_agent_task_run(task_run_id)
-        .ok()
-        .map(|run| run.status);
+    let terminal_status = db.agent_task_run_status(task_run_id).ok();
     if terminal_status.as_deref() == Some("cancelled") {
         let _ = db.finalize_conversation_turn(
             turn_id,
@@ -415,66 +406,4 @@ pub(crate) fn build_final_task_artifacts(
         serde_json::to_value(subtask_runs).unwrap_or_else(|_| serde_json::Value::Array(vec![])),
     );
     serde_json::Value::Object(merged)
-}
-
-pub(crate) fn repair_orphaned_tool_calls(db: &Database, conversation_id: &str) {
-    let msgs = match db.get_messages(conversation_id) {
-        Ok(m) => m,
-        Err(e) => {
-            warn!("Failed to load messages for orphan repair: {e}");
-            return;
-        }
-    };
-
-    let mut i = 0;
-    while i < msgs.len() {
-        if msgs[i].role == Role::Assistant && !msgs[i].tool_calls.is_empty() {
-            let mut found_ids = std::collections::HashSet::new();
-            let mut j = i + 1;
-            while j < msgs.len() && msgs[j].role == Role::Tool {
-                if let Some(ref tc_id) = msgs[j].tool_call_id {
-                    found_ids.insert(tc_id.as_str());
-                }
-                j += 1;
-            }
-
-            let base_sort = if j > i + 1 {
-                msgs[j - 1].sort_order
-            } else {
-                msgs[i].sort_order
-            };
-
-            let mut extra_sort = 1;
-            for tc in &msgs[i].tool_calls {
-                if !found_ids.contains(tc.id.as_str()) {
-                    warn!(
-                        "Inserting synthetic error response for orphaned tool_call {}",
-                        tc.id
-                    );
-                    let synthetic = ConversationMessage {
-                        id: Uuid::new_v4().to_string(),
-                        conversation_id: conversation_id.to_string(),
-                        role: Role::Tool,
-                        content: format!(
-                            "Error: tool '{}' was interrupted before completing (agent timeout or cancellation).",
-                            tc.name
-                        ),
-                        tool_call_id: Some(tc.id.clone()),
-                        tool_calls: vec![],
-                        artifacts: None,
-                        token_count: 20,
-                        created_at: String::new(),
-                        sort_order: base_sort + extra_sort,
-                        thinking: None,
-                        image_attachments: None,
-                    };
-                    if let Err(e) = db.add_message(&synthetic) {
-                        warn!("Failed to insert synthetic tool response: {e}");
-                    }
-                    extra_sort += 1;
-                }
-            }
-        }
-        i += 1;
-    }
 }
