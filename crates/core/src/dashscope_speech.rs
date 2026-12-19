@@ -57,11 +57,8 @@ pub fn is_streaming_asr_model(model: &str) -> bool {
     )
 }
 
-pub(crate) fn streaming_model_available(base: &str, model: &str) -> bool {
-    if base.trim().is_empty() {
-        return false;
-    }
-    let region = Url::parse(base.trim())
+fn deployment_region(base: &str) -> Option<&'static str> {
+    Url::parse(base.trim())
         .and_then(|url| url.join("/compatible-mode/v1"))
         .ok()
         .and_then(|mut url| {
@@ -69,9 +66,22 @@ pub(crate) fn streaming_model_available(base: &str, model: &str) -> bool {
                 url.set_scheme("https").ok()?;
             }
             crate::provider_catalog::alibaba_model_catalog_region(url.as_str())
-        });
+        })
+}
+
+pub(crate) fn retired_asr_model(base: &str, style: &str, model: &str) -> bool {
+    crate::speech_credentials::speech_input_presets()
+        .iter()
+        .any(|route| route.api_style == style && route.retired_model(model))
+        && deployment_region(base).is_some()
+}
+
+pub(crate) fn streaming_model_available(base: &str, model: &str) -> bool {
+    if base.trim().is_empty() {
+        return false;
+    }
     // Custom gateways don't imply an official deployment region.
-    region.is_none_or(|region| {
+    deployment_region(base).is_none_or(|region| {
         crate::speech_credentials::speech_input_presets()
             .iter()
             .find(|route| route.api_style == "dashscope_streaming_asr")

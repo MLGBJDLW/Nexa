@@ -14,6 +14,7 @@ import {
   defaultSttItem,
   validTencentAsrCredentials,
   findSttProviderPreset,
+  retiredDashScopeAsr,
   STT_PROVIDER_PRESETS,
   sttHasNativeDiarization,
   sttModelsForEndpoint,
@@ -96,7 +97,8 @@ export function SpeechToTextSettingsPanel({
   const scopeActive = Boolean(matchedPreset && scopedPresets.some((preset) => preset.id === matchedPreset.id));
   const activePreset = scopeActive ? matchedPreset! : scopedPresets[0];
   const availableModels = useMemo(() => sttModelsForEndpoint(activePreset, config.baseUrl), [activePreset, config.baseUrl]);
-  const selectedModel = availableModels.find(model => model.id === config.model || model.descriptor.aliases.includes(config.model));
+  const modelId = config.model.trim();
+  const selectedModel = availableModels.find(model => model.id === modelId || model.descriptor.aliases.includes(modelId));
   const selectedModelDescriptor = selectedModel?.descriptor;
   const deliversLiveInterim = sttRuntimeCapabilities(config).transcriptDelivery === 'interimAndFinal';
   const isWhisper = config.apiStyle === 'local_whisper';
@@ -108,8 +110,8 @@ export function SpeechToTextSettingsPanel({
     ? featureCredential(agentConfigs, 'stt', STT_PROVIDER_PRESETS.filter(p => p.provider === config.provider && p.apiStyle === config.apiStyle), config.provider, config.baseUrl, config.connectionId)
     : null;
   const resolvedApiKey = config.apiKey.trim() || sharedKeySource?.apiKey.trim() || '';
-  const validModel = activePreset.transcription.audioInput !== 'chunkStream'
-    || (selectedModel && selectedModel.descriptor.lifecycle !== 'removed');
+  const retiredModel = retiredDashScopeAsr(config);
+  const validModel = !retiredModel && (activePreset.transcription.audioInput !== 'chunkStream' || !!selectedModel);
   const configured = scopeActive && validModel
     && (!isTencent || validTencentAsrCredentials(resolvedApiKey)) && (isWhisper || (isSherpa
     ? Boolean(
@@ -156,6 +158,7 @@ export function SpeechToTextSettingsPanel({
             ? t('settings.speechProviderNotActive')
             : configured
               ? t('settings.configured')
+              : !validModel ? t('settings.selectModel')
               : (isSherpa ? t('settings.sttNeedsLocalFiles') : t('settings.needsApiKey'))}
         </Badge>
         <Badge variant="default" className="gap-1 text-[10px]">
@@ -277,6 +280,7 @@ export function SpeechToTextSettingsPanel({
                   />
                 )}
                 <ModelDescriptorBadges descriptor={selectedModelDescriptor} surface="speech_to_text" />
+                {retiredModel && <p role="status" className="text-xs text-warning">{t('settings.retiredModelSelection', { model: modelId })}</p>}
                 {scopeActive && deliversLiveInterim && validModel && <p className="text-xs text-text-secondary">
                   {t(sttHasNativeDiarization(config) ? 'live.nativeDiarization' : 'live.localDiarization')}
                 </p>}

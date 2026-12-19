@@ -89,25 +89,39 @@ export function validTencentAsrCredentials(value: string) {
   return /^\d+:[a-zA-Z0-9]+:[^:\s]+$/.test(value.trim());
 }
 
-/** Match the official desktop / phone meeting routes, leaving custom gateways alone. */
-export function sttModelsForEndpoint(preset: SttProviderPreset, baseUrl?: string | null): SttCatalogItem[] {
-  if (!baseUrl || preset.apiStyle !== 'dashscope_streaming_asr') return preset.models;
+function dashScopeRegion(baseUrl: string): string | null {
   try {
     const url = new URL(baseUrl);
     if (url.protocol === 'wss:') url.protocol = 'https:';
     const base = new URL('/compatible-mode/v1', url);
-    const region = alibabaWorkspaceRegion(base.href)
+    return alibabaWorkspaceRegion(base.href)
       ?? (base.origin === 'https://dashscope.aliyuncs.com' ? 'cn-beijing'
         : base.origin === 'https://dashscope-intl.aliyuncs.com' ? 'ap-southeast-1'
           : base.origin === 'https://dashscope-us.aliyuncs.com' ? 'us-east-1' : null);
-    if (!region) return preset.models;
-    const available = preset.models.filter(item => item.descriptor.regions.includes(region));
-    // Frankfurt has one compatible streaming model. Bind its own default on
-    // explicit selection without changing the shared Beijing preset.
-    return available.length === 1 ? [{ ...available[0], recommended: true }] : available;
   } catch {
-    return preset.models;
+    return null;
   }
+}
+
+/** Match the official desktop / phone meeting routes, leaving custom gateways alone. */
+export function sttModelsForEndpoint(preset: SttProviderPreset, baseUrl?: string | null): SttCatalogItem[] {
+  if (!baseUrl || preset.apiStyle !== 'dashscope_streaming_asr') return preset.models;
+  const region = dashScopeRegion(baseUrl);
+  if (!region) return preset.models;
+  const available = preset.models.filter(item => item.descriptor.regions.includes(region));
+  // Frankfurt has one compatible streaming model. Bind its own default on
+  // explicit selection without changing the shared Beijing preset.
+  return available.length === 1 ? [{ ...available[0], recommended: true }] : available;
+}
+
+/** A dated deployment can still be served by a user's private gateway. */
+export function retiredDashScopeAsr(config: { apiStyle: string; model?: string; baseUrl?: string | null }): boolean {
+  if (config.apiStyle !== 'dashscope_asr' && config.apiStyle !== 'dashscope_realtime_asr') return false;
+  const id = config.model?.trim();
+  const preset = STT_PROVIDER_PRESETS.find(item => item.apiStyle === config.apiStyle);
+  return Boolean(id && preset?.models.some(model => model.descriptor.lifecycle === 'removed'
+    && (model.id === id || model.descriptor.aliases.includes(id)))
+    && (!config.baseUrl || dashScopeRegion(config.baseUrl)));
 }
 
 export function sttHasNativeDiarization(config: {
@@ -158,14 +172,15 @@ export function sttRuntimeCapabilities(config: {
   provider: string;
   apiStyle: string;
   model?: string;
+  baseUrl?: string | null;
   sherpaModelFamily?: string | null;
 } | null | undefined): SttRuntimeCapabilities {
   const preset = findSttProviderPreset(config);
-  if (!preset) return FINAL_ONLY_STT_CAPABILITIES;
-  const modelId = config?.model?.trim() ?? '';
+  if (!preset || !config || retiredDashScopeAsr(config)) return FINAL_ONLY_STT_CAPABILITIES;
+  const modelId = config.model?.trim() ?? '';
   if (
     preset.transcription.transcriptDelivery === 'interimAndFinal'
-    && !preset.models.some((model) => model.id === modelId || model.descriptor.aliases.includes(modelId))
+    && !sttModelsForEndpoint(preset, config.baseUrl).some((model) => model.id === modelId || model.descriptor.aliases.includes(modelId))
   ) {
     return FINAL_ONLY_STT_CAPABILITIES;
   }

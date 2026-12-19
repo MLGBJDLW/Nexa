@@ -33,6 +33,13 @@ pub struct RouteModel {
     pub(crate) language_options: Option<Vec<String>>,
 }
 
+impl RouteModel {
+    fn matches_id(&self, selection: &str) -> bool {
+        let id = selection.trim();
+        id == self.id || self.aliases.iter().any(|alias| alias == id)
+    }
+}
+
 impl RoutePreset {
     pub fn models(&self) -> impl Iterator<Item = &RouteModel> {
         self.models
@@ -43,12 +50,14 @@ impl RoutePreset {
     /// Only legacy records without a model inherit the recommended choice.
     /// A deleted or unrecognized explicit selection must never be substituted.
     pub fn resolve_model(&self, selection: Option<&str>) -> Option<&RouteModel> {
-        self.models().find(|model| {
-            selection.map_or(model.recommended, |id| {
-                let id = id.trim();
-                id == model.id || model.aliases.iter().any(|alias| alias == id)
-            })
-        })
+        self.models()
+            .find(|model| selection.map_or(model.recommended, |id| model.matches_id(id)))
+    }
+
+    pub(crate) fn retired_model(&self, selection: &str) -> bool {
+        self.models
+            .iter()
+            .any(|model| model.status.as_deref() == Some("removed") && model.matches_id(selection))
     }
 }
 
