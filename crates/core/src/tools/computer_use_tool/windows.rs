@@ -2268,7 +2268,7 @@ fn move_cursor_frame(
         )));
     }
     let actual = cursor_position()?;
-    if actual.0.abs_diff(point.0) > 1 || actual.1.abs_diff(point.1) > 1 {
+    if actual != point {
         return Err(invalid(format!(
             "Windows moved the cursor to ({}, {}) instead of ({}, {}); refusing uncertain multi-display input.",
             actual.0, actual.1, point.0, point.1
@@ -2334,7 +2334,7 @@ fn approach_pointer(
 
 fn ensure_cursor_at(point: (i32, i32), context: &str) -> Result<(), CoreError> {
     let actual = cursor_position()?;
-    if actual.0.abs_diff(point.0) > 2 || actual.1.abs_diff(point.1) > 2 {
+    if actual != point {
         return Err(invalid(format!(
             "Cursor moved during {context}, indicating user takeover; no further input was sent."
         )));
@@ -2408,6 +2408,22 @@ fn image_point(
         ));
     }
     let (image_x, image_y) = match coordinate_space {
+        CoordinateSpace::DetailPixels => {
+            let region = observed
+                .detail_region
+                .ok_or_else(|| invalid("This observation has no detail image."))?;
+            if !(0.0..f64::from(region.width)).contains(&x)
+                || !(0.0..f64::from(region.height)).contains(&y)
+            {
+                return Err(invalid("Point is outside the observed detail image."));
+            }
+            let dx = region.x.saturating_add(x.floor() as u32);
+            let dy = region.y.saturating_add(y.floor() as u32);
+            if dx >= current.width || dy >= current.height {
+                return Err(invalid("Detail point is outside the verified window."));
+            }
+            return Ok((current.x + dx as i32, current.y + dy as i32));
+        }
         CoordinateSpace::CapturedImagePixels => {
             if !x.is_finite()
                 || !y.is_finite()
@@ -2439,17 +2455,23 @@ fn image_point(
             )
         }
     };
-    let native_x = if image_width <= 1 || native_image_width <= 1 {
-        0.0
-    } else {
-        image_x * native_image_width.saturating_sub(1) as f64 / image_width.saturating_sub(1) as f64
+    // The overview is resized from pixels, not a line between endpoints.
+    // Map each interior sample to the centre of its source footprint. Keep
+    // the outermost pixels directly addressable and never apply DPI twice.
+    let map_axis = |pixel: f64, image: u32, native: u32| {
+        if image <= 1 || native <= 1 || pixel == 0.0 {
+            return 0.0;
+        }
+        if pixel >= f64::from(image - 1) {
+            return f64::from(native - 1);
+        }
+        if matches!(coordinate_space, CoordinateSpace::Normalized(_)) {
+            return pixel * f64::from(native - 1) / f64::from(image - 1);
+        }
+        (pixel + 0.5) * f64::from(native) / f64::from(image) - 0.5
     };
-    let native_y = if image_height <= 1 || native_image_height <= 1 {
-        0.0
-    } else {
-        image_y * native_image_height.saturating_sub(1) as f64
-            / image_height.saturating_sub(1) as f64
-    };
+    let native_x = map_axis(image_x, image_width, native_image_width);
+    let native_y = map_axis(image_y, image_height, native_image_height);
     let local_x = native_x
         .round()
         .clamp(0.0, current.width.saturating_sub(1) as f64) as i32;
@@ -4128,6 +4150,7 @@ $form.Add_Shown({
             image_height: Some(capture.image_height),
             native_image_width: Some(capture.native_image_width),
             native_image_height: Some(capture.native_image_height),
+            detail_region: None,
             screenshot_signature: screenshot_signature(&capture.png),
             screenshot_guard: screenshot_guard(&capture.png),
             elements: vec![],
@@ -4206,6 +4229,7 @@ $form.Add_Shown({
             image_height: Some(tree.image_height),
             native_image_width: Some(tree.native_image_width),
             native_image_height: Some(tree.native_image_height),
+            detail_region: None,
             screenshot_signature: screenshot_signature(&tree.png),
             screenshot_guard: screenshot_guard(&tree.png),
             elements: tree.elements.clone(),
@@ -4645,6 +4669,7 @@ $window.ShowDialog() | Out-Null
             image_height: Some(model_height),
             native_image_width: Some(current.width),
             native_image_height: Some(current.height),
+            detail_region: None,
             screenshot_signature: None,
             screenshot_guard: None,
             elements: Vec::new(),
@@ -4671,6 +4696,33 @@ $window.ShowDialog() | Out-Null
             mapped(0.23, 0.75, CoordinateSpace::Normalized(1)).unwrap()
         );
         assert!(mapped(1001.0, 500.0, CoordinateSpace::Normalized(1000)).is_err());
+        assert_eq!(
+            mapped(12., 7., CoordinateSpace::CapturedImagePixels).unwrap(),
+            (current.x + 25, current.y + 15)
+        );
+        assert!(mapped(12., 7., CoordinateSpace::DetailPixels).is_err());
+        let mut cropped = observed;
+        cropped.detail_region = Some(super::super::DetailRegion {
+            x: 1190,
+            y: 211,
+            width: 54,
+            height: 31,
+        });
+        let detail = |x, y| {
+            image_point(
+                Some(x),
+                Some(y),
+                CoordinateSpace::DetailPixels,
+                &cropped,
+                &current,
+                "drag",
+            )
+        };
+        assert_eq!(
+            detail(12., 7.).unwrap(),
+            (current.x + 1202, current.y + 218)
+        );
+        assert!(detail(54., 0.).is_err() && detail(0., 31.).is_err());
         assert_eq!(
             point,
             (

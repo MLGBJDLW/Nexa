@@ -303,9 +303,9 @@ fn route_call_impl(
             }));
         }
         "desktop" => {
-            if action != "observe" || !target.is_empty() {
+            if !matches!(action.as_str(), "observe" | "screenshot") || !target.is_empty() {
                 return Err(
-                    "A desktop target supports only observe and takes no identifiers.".into(),
+                    "A desktop target supports only a read-only screenshot (observe) and takes no identifiers.".into(),
                 );
             }
             // Archived receipts can be read on a different host. Only execution
@@ -518,7 +518,7 @@ fn public_parameter_help(name: &str) -> Option<&'static str> {
         "device_id" => "Exact list_devices ID; local denotes this phone.",
         "element_id" => "Observed UIA control; prefer it to pixels, including for menu items.",
         "to_element_id" => "Observed destination UIA element for drag.",
-        "coordinate_space" => "Window point units; default is pixels in the first screenshot.",
+        "coordinate_space" => "Window point units. Default: first screenshot. Use detail_pixels for local pixels in window-detail.png.",
         "point" => "Pointer position. Browser uses viewport CSS pixels; window uses coordinate_space. Choose a point or a ref.",
         "x" => "Horizontal position; supply x/y together.",
         "y" => "Vertical position; supply x/y together.",
@@ -624,9 +624,10 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
         {
             kinds.insert("desktop");
             actions.insert("observe".to_string());
+            actions.insert("screenshot".to_string());
             variants.push(json!({
                 "type": "object", "properties": {
-                    "action": {"const":"observe"},
+                    "action": {"enum":["observe","screenshot"]},
                     "target": {"type":"object", "properties":{"kind":{"const":"desktop"}}, "required":["kind"], "additionalProperties":false},
                     "approval_scope": {"const":"action"},
                     "wait_for_previous": {"type":"boolean"}
@@ -716,7 +717,7 @@ pub(crate) fn definition(backends: &[ToolDefinition]) -> Option<ToolDefinition> 
         description.push_str("Browser pages use target.kind=browser with session_id/tab_id and fresh DOM target_ref evidence. When point is available, use point={x,y} in observed viewport CSS pixels for pointer input and end_point={x,y} for a drag destination. Recover tabs with list_sessions/list_tabs. ");
     }
     if kinds.contains("desktop") {
-        description.push_str("Use target.kind=desktop with action=observe for one read-only screenshot of the display area described in the approval prompt. ");
+        description.push_str("Read the visible screen across apps, popups or uncapturable windows with target.kind=desktop action=observe (or screenshot). No focus change; separate approval, read-only. ");
     }
     if kinds.contains("phone") {
         description.push_str("For Android, list_devices with target.kind=phone. Select a connected, control-enabled paired device or local on the phone itself. Use its exact target.device_id and check status. Observe nodes or request a screenshot for pixel taps. Targeted input requires target.package_name and the latest observation_id. Use node_id for click or set_text. A focused editor advertising nativeTextInput accepts set_text without node_id. ");
@@ -760,6 +761,8 @@ mod tests {
             let routed = route_call(TOOL_NAME, &request).unwrap().unwrap();
             assert_eq!(routed.tool_name, "computer_observe");
             assert_eq!(routed.arguments, json!({"action":"capture_desktop"}));
+            let screenshot = json!({"action":"screenshot","target":{"kind":"desktop"}});
+            assert_eq!(route_call(TOOL_NAME, &screenshot).unwrap().unwrap(), routed);
             assert_eq!(
                 route_receipt_str(TOOL_NAME, Some(&request.to_string())).unwrap(),
                 routed

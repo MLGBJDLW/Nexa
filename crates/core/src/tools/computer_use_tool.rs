@@ -443,6 +443,7 @@ struct ObservedWindow {
     image_height: Option<u32>,
     native_image_width: Option<u32>,
     native_image_height: Option<u32>,
+    detail_region: Option<DetailRegion>,
     screenshot_signature: Option<Vec<u8>>,
     screenshot_guard: Option<ScreenshotGuard>,
     elements: Vec<UiElementSnapshot>,
@@ -456,6 +457,7 @@ impl ObservedWindow {
             image_height: None,
             native_image_width: None,
             native_image_height: None,
+            detail_region: None,
             screenshot_signature: None,
             screenshot_guard: None,
             elements: Vec::new(),
@@ -469,6 +471,7 @@ impl ObservedWindow {
             image_height: Some(capture.image_height),
             native_image_width: Some(capture.native_image_width),
             native_image_height: Some(capture.native_image_height),
+            detail_region: capture.detail.as_ref().map(|(region, _)| *region),
             screenshot_signature: Some(capture.signature.clone()),
             screenshot_guard: Some(capture.guard.clone()),
             elements: capture
@@ -967,6 +970,7 @@ impl ObservationRecord {
                     image_height: window.image_height,
                     native_image_width: window.native_image_width,
                     native_image_height: window.native_image_height,
+                    detail_region: None,
                     screenshot_signature: window.screenshot_signature.clone(),
                     screenshot_guard: None,
                     elements: Vec::new(),
@@ -2596,13 +2600,19 @@ fn desktop_frame_output(frame: monitors::DesktopFrame) -> ToolOutput {
         "Captured the Windows desktop across {} active monitor(s) in one {} x {} image.",
         frame.monitors, frame.width, frame.height
     );
-    desktop_screenshot_output(
+    let mut output = desktop_screenshot_output(
         display_content,
         frame.width as u32,
         frame.height as u32,
         frame.jpeg,
         Some(frame.monitors as u32),
-    )
+    );
+    let bounds = serde_json::json!(frame.bounds);
+    output.llm_content.push_str(&format!(" Physical screen bounds: {bounds}. This overview is read-only. Obtain a fresh target window observation for input; do not reuse desktop image coordinates."));
+    if let Some(data) = output.data.as_mut() {
+        data["screenBoundsPhysical"] = bounds;
+    }
+    output
 }
 
 #[cfg(all(
@@ -2759,7 +2769,7 @@ fn detail_image(capture: &CapturedWindow) -> Option<serde_json::Value> {
         "attachment":"window-detail.png",
         "nativePixelRegion":region,
         "nativeFrameSize":{"width":capture.native_image_width,"height":capture.native_image_height},
-        "coordinateSpace":"native_window_pixels"
+        "coordinateSpace":"detail_pixels", "width":region.width, "height":region.height
     }))
 }
 
@@ -2864,7 +2874,7 @@ fn capture_failure_result(call_id: &str, window_id: u64, error: CoreError) -> To
         } else {
             "computer_capture_unavailable"
         },
-        format!("Could not observe window {window_id}: {error}"),
+        format!("Could not observe window {window_id}: {error}. For visible screen context across apps, request a separately approved computer_use observe with target.kind=desktop. This read cannot verify input or authorize clicks."),
         serde_json::json!({
             "windowId": window_id,
             "recovery": "Refresh computer_use action=list_windows for the intended app. If its exact window still exists, ensure it is visible and restored, then observe with the fresh inventory token. Do not repeat an input action, switch to another window, or claim verification from this failed capture."
@@ -2890,7 +2900,10 @@ fn semantic_observation_for_llm(observation_id: &str, capture: &CapturedWindow) 
             "width": capture.image_width,
             "height": capture.image_height
         },
-        "coordinateSpaces": [CAPTURED_IMAGE_COORDINATE_SPACE, "normalized_0_1", "normalized_0_1000"],
+        "coordinateSpaces": if capture.detail.is_some() {
+            vec![CAPTURED_IMAGE_COORDINATE_SPACE, "detail_pixels", "normalized_0_1", "normalized_0_1000"]
+        } else { vec![CAPTURED_IMAGE_COORDINATE_SPACE, "normalized_0_1", "normalized_0_1000"] },
+        "screenBoundsPhysical":{"x":capture.snapshot.x,"y":capture.snapshot.y,"width":capture.snapshot.width,"height":capture.snapshot.height},
         "detailImage": detail_image(capture),
         "menuImages": menu_images(capture),
         "elements": capture.elements,
@@ -2912,6 +2925,7 @@ fn semantic_observation_for_llm(observation_id: &str, capture: &CapturedWindow) 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CoordinateSpace {
     CapturedImagePixels,
+    DetailPixels,
     Normalized(u16),
 }
 
@@ -2924,6 +2938,7 @@ impl CoordinateSpace {
             .as_str()
         {
             CAPTURED_IMAGE_COORDINATE_SPACE => Ok(Self::CapturedImagePixels),
+            "detail_pixels" => Ok(Self::DetailPixels),
             "normalized_0_1" => Ok(Self::Normalized(1)),
             "normalized_0_1000" => Ok(Self::Normalized(1000)),
             other => Err(CoreError::InvalidInput(format!(
@@ -3526,7 +3541,17 @@ fn validate_observed_coordinates(
                             "Coordinates require a captured-window observation".into(),
                         )
                     })?;
-            if space == CoordinateSpace::CapturedImagePixels
+            let (width, height) = if space == CoordinateSpace::DetailPixels {
+                let region = observed.detail_region.ok_or_else(|| {
+                    CoreError::InvalidInput(
+                        "detail_pixels requires the detail image from this observation.".into(),
+                    )
+                })?;
+                (region.width, region.height)
+            } else {
+                (width, height)
+            };
+            if !matches!(space, CoordinateSpace::Normalized(_))
                 && (x >= f64::from(width) || y >= f64::from(height))
             {
                 return Err(CoreError::InvalidInput(

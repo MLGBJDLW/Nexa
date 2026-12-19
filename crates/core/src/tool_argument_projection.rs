@@ -340,6 +340,7 @@ fn audit_safe_computer_control_arguments(arguments: &Value) -> Value {
             "coordinate_space",
             &[
                 "captured_image_pixels",
+                "detail_pixels",
                 "normalized_0_1",
                 "normalized_0_1000",
             ][..],

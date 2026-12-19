@@ -3,8 +3,8 @@
 
 use super::UserShareMonitor;
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-struct Area {
+#[derive(Debug, PartialEq, Eq, Clone, Copy, serde::Serialize)]
+pub(super) struct Area {
     x: i32,
     y: i32,
     width: i32,
@@ -39,6 +39,7 @@ struct Layout {
 }
 
 pub(super) struct DesktopFrame {
+    pub(super) bounds: Area,
     pub(super) width: i32,
     pub(super) height: i32,
     pub(super) monitors: i32,
@@ -60,6 +61,7 @@ fn capture_virtual_screen(
         );
     }
     Ok(DesktopFrame {
+        bounds: before.area,
         monitors: before.monitors,
         width: frame.width,
         height: frame.height,
@@ -262,21 +264,24 @@ mod native {
             }
             SetStretchBltMode(resources.memory, HALFTONE);
             let _ = SetBrushOrgEx(resources.memory, 0, 0, None);
-            if !StretchBlt(
-                resources.memory,
-                0,
-                0,
-                width,
-                height,
-                Some(resources.screen),
-                area.x,
-                area.y,
-                area.width,
-                area.height,
-                SRCCOPY | CAPTUREBLT,
-            )
-            .as_bool()
-            {
+            let copy = |operation| {
+                StretchBlt(
+                    resources.memory,
+                    0,
+                    0,
+                    width,
+                    height,
+                    Some(resources.screen),
+                    area.x,
+                    area.y,
+                    area.width,
+                    area.height,
+                    operation,
+                )
+                .as_bool()
+            };
+            // Remote and older display drivers may reject the layered-window flag.
+            if !copy(SRCCOPY | CAPTUREBLT) && !copy(SRCCOPY) {
                 return Err("Unable to capture the requested display area".into());
             }
             SelectObject(resources.memory, resources.previous);
@@ -386,6 +391,9 @@ mod tests {
         let data = output.data.unwrap();
         assert_eq!(data["target"]["kind"], "desktop");
         assert_eq!(data["monitorCount"], 2);
+        assert_eq!(data["screenBoundsPhysical"]["x"], -1280);
+        assert_eq!(data["screenBoundsPhysical"]["height"], 1320);
+        assert!(output.llm_content.contains("-1280"));
         assert_eq!(data["observationOnly"], true);
         assert!(data.get("observationId").is_none() && data.get("windowId").is_none());
     }

@@ -44,10 +44,11 @@
         "type": "string",
         "enum": [
           "captured_image_pixels",
+          "detail_pixels",
           "normalized_0_1",
           "normalized_0_1000"
         ],
-        "description": "Units for point, x/y and drag destinations. Default is the first window attachment in captured_image_pixels. For a model reporting positions on a 0..1000 grid, select normalized_0_1000."
+        "description": "Units for point, x/y and drag destinations. Default is the first window attachment in captured_image_pixels. For window-detail.png use detail_pixels relative to its top left. For a model reporting positions on a 0..1000 grid, select normalized_0_1000."
       },
       "point": {
         "description": "Pointer location in the first window screenshot, as {x,y} or [x,y]. Uses coordinate_space. Supply point, x/y, or element_id. Click popup menu items by their element_id.",

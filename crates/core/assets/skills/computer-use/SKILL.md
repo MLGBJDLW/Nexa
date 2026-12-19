@@ -25,7 +25,7 @@ Use one grounded action, then inspect its receipt. A successful Windows control 
 
 When asked to inspect selected text or read a visible document, use Windows `observe` with `text_context=selection` or `visible`. Inspect the element’s `state.textRanges`. An empty range list means no text in the requested ranges. A missing field means the provider could not supply that evidence. Use the most recent capture of that window for input.
 
-For small text or dense cells on Windows, request a window observation with a native-pixel `detail_region` (`x`, `y`, `width`, `height`). Read the detail image and use an element ID or the overview coordinate space for input.
+For small text or dense cells on Windows, request a window observation with a native-pixel `detail_region` (`x`, `y`, `width`, `height`). For exact input within that crop, set `coordinate_space: "detail_pixels"` and use its local pixels. The host applies its native offset once. A drag must use the same image for both endpoints.
 
 When supported, add `include_visual_text: true` to ground text in a custom-drawn control. OCR uses the installed local models and returns overview coordinates, including when it reads a detail crop. Check the label and surrounding pixels before acting.
 
