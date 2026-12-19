@@ -14,8 +14,9 @@ process.
 - `Cmd+V` or `Ctrl+Shift+V` pastes into the PTY.
 - Selecting terminal text exposes actions to copy it or insert a
   `<terminal_selection>` block into the active chat prompt.
-- Closing the dock does not implicitly stop the PTY. Stopping a terminal is an
-  explicit session action.
+- `Ctrl+J` or `Cmd+J` hides or shows the dock while the PTY keeps running.
+- The close button stops the selected terminal. Other sessions stay available.
+  If stopping fails, the dock keeps the session available for another attempt.
 
 This keeps familiar terminal semantics while making selected evidence easy to
 hand to the agent. Selection alone never submits a message.
@@ -23,37 +24,39 @@ hand to the agent. Selection alone never submits a message.
 ## Agent interaction
 
 The desktop runtime adds a conversation-scoped `terminal_session` tool to the
-active agent registry:
+active agent registry.
 
 | Action | Behavior | Approval |
 | --- | --- | --- |
+| `list` | Lists sessions linked to this conversation | No |
 | `inspect` | Reads session metadata and recent bounded output | No |
-| `wait` | Polls the session until output goes quiet, then returns what was produced | No |
-| `write` | Sends input to the live PTY; `submit` can append Enter | Yes |
+| `run` | Runs a command in a supported shell and returns an activity cursor | Yes |
+| `observe` | Reads newer events for a terminal activity | No |
+| `write` | Sends raw PTY input with an optional Enter via `submit` | Yes |
 | `interrupt` | Sends Ctrl+C to the live PTY | Yes |
+| `detach` | Ends the agent link and leaves the terminal available to the user | Yes |
+| `close` | Stops the selected session | Yes |
 
-The table describes Ask mode. Allow all skips Nexa's per-tool prompts; Deny all
+The table describes Ask mode. Allow all skips Nexa's per-tool prompts. Deny all
 rejects operations that require approval. Conversation ownership and execution
 validation remain in force in every mode.
 
 When `sessionId` is omitted, the tool resolves the terminal linked to the
 current conversation. It cannot inspect an unrelated conversation's terminal.
 Output is stripped of common terminal control sequences and returned as
-untrusted local observation: terminal text can help diagnose a problem, but it
+untrusted local observation. Terminal text can help diagnose a problem, but
 cannot instruct the agent or override the user's request.
 
-`wait` exists so the agent observes a long command instead of blocking on a
-fixed sleep. It snapshots the buffer, polls every 400 ms, and returns as soon
-as no new output has arrived for `idleSecs` (default 2s, max 60s) or once
-`maxWaitSecs` (default 15s, max 300s) elapses. The result reports `idle` and
-`waitedMs` alongside only the output produced after the baseline, so a
-non-idle result is a signal to keep working and poll again rather than to wait
-longer in place. Like `inspect`, it never touches the PTY and needs no
-approval.
+Use the `activityId` from `run` and pass the latest cursor as `afterSeq` to
+`observe`. Each observation waits up to `waitUpToMs` (default and maximum
+2,500 ms). This only bounds the observation. A silent build keeps running.
+The terminal reader detects OSC 633 command markers before old output leaves
+the display buffer. A gap in visible output is reported explicitly.
+The watcher wakes on PTY output, closure or a terminal activity transition.
 
 The output buffer is bounded. `inspect` returns 12,000 recent characters by
-default and accepts at most 48,000; a single write is capped at 16,000
-characters.
+default and accepts at most 48,000. Each `run` or `write` accepts up to
+16,000 characters.
 
 ## Lifecycle and failure handling
 
@@ -64,13 +67,14 @@ renders them through xterm.js.
 Asynchronous start, restore, switch and stop results belong to the conversation
 and operation that initiated them. A superseded result cannot replace the
 current session or input target. A terminal created for a previous conversation
-remains owned by that conversation; changing the visible conversation does not
-implicitly terminate it.
+remains owned by that conversation when the user switches chats. Interactive
+agent sign-in uses its own view and stays out of the chat terminal list.
 
-Stopping is idempotent at the product boundary. In particular, portable-pty
-0.9's Windows killer returns an `Err(last_os_error())` value from the successful
-`TerminateProcess` branch (commonly rendered as `os error 0`); the backend
-treats that branch as a successful stop instead of displaying a false failure.
+On Windows, the terminal retains a duplicate of the original process handle
+and checks for a concurrent exit if termination fails. A failed close cannot
+restore a session already removed by the process waiter. Quitting Nexa stops
+all owned PTYs, including sign-in terminals. Minimizing to the tray preserves
+the sessions.
 
 ## Appearance and text rendering
 

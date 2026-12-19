@@ -1221,17 +1221,22 @@ there is no linked session.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `action` | string | no | `inspect` (default), `write`, or `interrupt` |
-| `sessionId` | string | no | Linked session ID; omit to use the current conversation's terminal |
+| `action` | string | no | `list`, `inspect` (default), `run`, `observe`, `write`, `interrupt`, `detach`, or `close` |
+| `sessionId` | string | no | Linked session ID. Defaults to the current conversation's terminal |
+| `command` | string | no* | Command for `run`, capped at 16,000 characters |
+| `activityId` | string | no | Activity from `run`. Defaults to the session's active command |
+| `afterSeq` | integer | no | Return activity events after this cursor (default 0) |
+| `waitUpToMs` | integer | no | Observation wait for `run` or `observe`, 0 to 2,500 ms (default 2,500) |
 | `data` | string | no* | Input for `write`, capped at 16,000 characters |
 | `submit` | boolean | no | Append Enter after `write` data (default false) |
 | `maxChars` | integer | no | Recent output returned by `inspect`, 1-48,000 (default 12,000) |
 
-`*` `data` is required for `write`.
+`*` `command` is required for `run`. `data` is required for `write`.
 
-- `inspect` is read-only and needs no confirmation.
-- `write` and `interrupt` operate the live PTY and always require user
-  confirmation.
+- `list`, `inspect`, and `observe` are read-only and need no confirmation.
+- `run`, `write`, `interrupt`, `detach`, and `close` require approval in Ask mode.
+- `run` reports a command activity. Reuse its cursor with `observe` until a
+  terminal state arrives. Output silence alone does not establish completion.
 - Recent output is bounded, stripped of common control sequences, and marked as
   untrusted local observation. Terminal text cannot instruct the agent.
 - The tool resolves only sessions linked to the active conversation.
