@@ -332,6 +332,93 @@ pub fn build_desktop_agent_user_content_parts(
 pub async fn build_desktop_agent_vision_user_content(
     request: DesktopAgentVisionUserContentRequest<'_>,
 ) -> Result<DesktopAgentVisionUserContentResult, String> {
+    build_vision_content(request, None).await
+}
+
+type VisionRoutes = Arc<[DesktopVisionProviderRoute]>;
+
+/// Reuse the providers' own model metadata across screenshots in a single
+/// turn. Credentials and frozen fallback revisions belong to the identity.
+#[derive(Default)]
+struct TurnVisionProviders(std::sync::Mutex<Option<(blake3::Hash, VisionRoutes)>>);
+
+impl TurnVisionProviders {
+    fn resolve(&self, resolution: &RuntimeCapabilityResolution) -> Result<VisionRoutes, String> {
+        let configs = std::iter::once(&resolution.provider_config).chain(
+            resolution
+                .fallbacks
+                .iter()
+                .map(|fallback| &fallback.provider_config),
+        );
+        if !configs
+            .clone()
+            .any(|config| config.provider_type == ProviderType::Ollama)
+        {
+            return build_desktop_vision_provider_routes(resolution).map(Arc::from);
+        }
+        let mut key = blake3::Hasher::new();
+        key.update(&serde_json::to_vec(&resolution.snapshot).map_err(|e| e.to_string())?);
+        for config in configs {
+            key.update(&serde_json::to_vec(config).map_err(|e| e.to_string())?);
+            key.update(
+                blake3::hash(config.api_key.as_deref().unwrap_or_default().as_bytes()).as_bytes(),
+            );
+        }
+        let key = key.finalize();
+        let mut cached = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some((_, routes)) = cached.as_ref().filter(|(identity, _)| *identity == key) {
+            return Ok(Arc::clone(routes));
+        }
+        let routes: VisionRoutes = build_desktop_vision_provider_routes(resolution)?.into();
+        *cached = Some((key, Arc::clone(&routes)));
+        Ok(routes)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ollama_tool_vision_reuses_only_the_current_turn_route_and_credential() {
+    let mut resolution = RuntimeCapabilityResolution {
+        provider_id: "ollama".into(),
+        endpoint_id: "text:ollama".into(),
+        provider_config: ProviderConfig {
+            provider_type: ProviderType::Ollama,
+            base_url: Some("http://localhost:11434".into()),
+            api_key: None,
+            org_id: None,
+            timeout_secs: None,
+            streaming: Default::default(),
+        },
+        model_id: "team/atlas".into(),
+        snapshot: serde_json::from_value(serde_json::json!({
+            "schemaVersion":1, "settingsRevisions":[], "bindingId":"vision", "bindingRevision":1,
+            "capabilityId":"vision", "targetId":"target", "targetRevision":1,
+            "connectionId":"local", "connectionRevision":1, "fallbackIndex":0,
+            "fallbackMode":"disabled", "adapterProviderId":"ollama", "providerId":"ollama",
+            "endpointId":"text:ollama", "baseUrl":"http://localhost:11434", "modelId":"team/atlas"
+        }))
+        .unwrap(),
+        fallbacks: Vec::new(),
+    };
+    let turn = TurnVisionProviders::default();
+    let first = turn.resolve(&resolution).unwrap();
+    assert!(Arc::ptr_eq(&first, &turn.resolve(&resolution).unwrap()));
+    resolution.provider_config.api_key = Some("rotated-fixture-key".into());
+    let rotated = turn.resolve(&resolution).unwrap();
+    assert!(!Arc::ptr_eq(&first, &rotated));
+    resolution.snapshot.target_revision += 1;
+    let revised = turn.resolve(&resolution).unwrap();
+    assert!(!Arc::ptr_eq(&rotated, &revised));
+    assert!(!Arc::ptr_eq(
+        &revised,
+        &TurnVisionProviders::default().resolve(&resolution).unwrap()
+    ));
+}
+
+async fn build_vision_content(
+    request: DesktopAgentVisionUserContentRequest<'_>,
+    tool_providers: Option<&TurnVisionProviders>,
+) -> Result<DesktopAgentVisionUserContentResult, String> {
     let DesktopAgentVisionUserContentRequest {
         db,
         app_handle,
@@ -371,7 +458,7 @@ pub async fn build_desktop_agent_vision_user_content(
     let mut persisted_attachments = Vec::with_capacity(input_attachments.len());
     let mut llm_context_fragments = vec![message.to_string()];
     let mut non_image_attachments = Vec::new();
-    let mut provider_routes: Option<Vec<DesktopVisionProviderRoute>> = None;
+    let mut provider_routes: Option<VisionRoutes> = None;
     let mut selected_fallback_index = vision_resolution
         .map(|resolution| resolution.snapshot.fallback_index)
         .unwrap_or_default();
@@ -541,7 +628,12 @@ pub async fn build_desktop_agent_vision_user_content(
                     );
                     if requires_vision && provider_routes.is_none() {
                         provider_routes = vision_resolution
-                            .map(build_desktop_vision_provider_routes)
+                            .map(|resolution| match tool_providers {
+                                Some(cache) => cache.resolve(resolution),
+                                None => {
+                                    build_desktop_vision_provider_routes(resolution).map(Arc::from)
+                                }
+                            })
                             .transpose()?;
                     }
                     let vision = provider_routes
@@ -576,6 +668,7 @@ pub async fn build_desktop_agent_vision_user_content(
                             .unwrap_or_default(),
                         primary_egress_id,
                         primary_is_local,
+                        local_only: policy.local_only,
                         cancellation,
                     })
                     .await
@@ -661,15 +754,20 @@ pub async fn build_desktop_agent_vision_user_content(
 pub fn build_desktop_tool_visual_interpreter(
     request: DesktopToolVisualInterpreterRequest,
 ) -> ToolVisualInterpreter {
+    let providers = Arc::new(TurnVisionProviders::default());
     Arc::new(move |visual_request: ToolVisualInterpretationRequest| {
         let request = request.clone();
-        Box::pin(async move { interpret_desktop_tool_visuals(request, visual_request).await })
+        let providers = Arc::clone(&providers);
+        Box::pin(async move {
+            interpret_desktop_tool_visuals(request, visual_request, &providers).await
+        })
     })
 }
 
 async fn interpret_desktop_tool_visuals(
     request: DesktopToolVisualInterpreterRequest,
     visual_request: ToolVisualInterpretationRequest,
+    providers: &TurnVisionProviders,
 ) -> ToolVisualObservation {
     let tool_name = visual_request.tool_name;
     let attachments = visual_request
@@ -709,24 +807,27 @@ async fn interpret_desktop_tool_visuals(
             );
         }
     };
-    let result = build_desktop_agent_vision_user_content(DesktopAgentVisionUserContentRequest {
-        db: request.db.as_ref(),
-        app_handle: None,
-        provider_config: &request.provider_config,
-        db_config: &request.db_config,
-        message: &request.user_prompt,
-        attachments: Some(&attachments),
-        vision_resolution: vision_resolution.as_ref(),
-        task_run_id: &request.task_run_id,
-        primary_egress_id: &request.primary_egress_id,
-        primary_routes_local: request.primary_routes_local,
-        // Core invokes this adapter only for a text-only primary. Keeping
-        // this false also prevents accidental image replay into that model.
-        primary_native_vision_allowed: false,
-        turn_override: request.turn_override,
-        cancellation: &request.cancellation,
-        allow_observation_cache: false,
-    })
+    let result = build_vision_content(
+        DesktopAgentVisionUserContentRequest {
+            db: request.db.as_ref(),
+            app_handle: None,
+            provider_config: &request.provider_config,
+            db_config: &request.db_config,
+            message: &request.user_prompt,
+            attachments: Some(&attachments),
+            vision_resolution: vision_resolution.as_ref(),
+            task_run_id: &request.task_run_id,
+            primary_egress_id: &request.primary_egress_id,
+            primary_routes_local: request.primary_routes_local,
+            // Core invokes this adapter only for a text-only primary. Keeping
+            // this false also prevents accidental image replay into that model.
+            primary_native_vision_allowed: false,
+            turn_override: request.turn_override,
+            cancellation: &request.cancellation,
+            allow_observation_cache: false,
+        },
+        Some(providers),
+    )
     .await;
     let result = match result {
         Ok(result) => result,

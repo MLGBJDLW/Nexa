@@ -40,6 +40,7 @@ pub struct VisionExecutionInput<'a> {
     pub route_primary_fallback_index: usize,
     pub primary_egress_id: &'a str,
     pub primary_is_local: bool,
+    pub local_only: bool,
     pub cancellation: &'a CancellationToken,
 }
 
@@ -265,8 +266,29 @@ async fn run_vision(
     let mut attempted_routes_local = true;
     for (position, vision) in input.vision.iter().enumerate() {
         check_cancelled(input.cancellation)?;
+        // A local Ollama server can proxy cloud inference. Inspect only a
+        // route about to receive pixels, without loading its context window.
+        let local = if vision.local && vision.provider_type == ProviderType::Ollama {
+            tokio::select! {
+                biased;
+                _ = input.cancellation.cancelled() => return Err(CoreError::Cancelled("Vision attachment processing was cancelled".into())),
+                result = vision.provider.model_preflight(vision.model_id, false) =>
+                    result.is_ok_and(|info| info.native_images == Some(true) && !info.requires_remote_policy),
+            }
+        } else {
+            vision.local
+        };
+        if input.local_only && !local {
+            last_reason = "local_vision_unconfirmed".into();
+            trace.attempts.push(VisionRouteAttempt {
+                processor: format!("vision:{}", vision.target_id),
+                status: VisionAttemptStatus::Skipped,
+                reason_code: last_reason.clone(),
+            });
+            continue;
+        }
         attempted_egresses.insert(vision.egress_id.to_ascii_lowercase());
-        attempted_routes_local &= vision.local;
+        attempted_routes_local &= local;
         let request = CompletionRequest {
             model: vision.model_id.to_string(),
             messages: vec![Message::from(crate::llm::MessageData {
@@ -332,7 +354,7 @@ async fn run_vision(
                 target_id: Some(vision.target_id.to_string()),
                 target_revision: Some(vision.target_revision),
                 fallback_index: Some(vision.fallback_index),
-                local: vision.local,
+                local,
             },
             privacy_scope,
             trace.clone(),
@@ -698,6 +720,20 @@ mod tests {
             Ok(vec!["vision".to_string()])
         }
 
+        async fn model_preflight(
+            &self,
+            model: &str,
+            include_limits: bool,
+        ) -> Result<crate::llm::ModelPreflight, CoreError> {
+            assert_eq!(model, "forwarded");
+            assert!(!include_limits);
+            Ok(crate::llm::ModelPreflight {
+                native_images: Some(true),
+                requires_remote_policy: true,
+                limits: None,
+            })
+        }
+
         async fn complete(
             &self,
             _request: &CompletionRequest,
@@ -806,25 +842,29 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn invalid_primary_observation_advances_to_frozen_secondary() {
-        let primary = StaticVisionProvider {
-            response: Ok("not-json"),
-        };
+    async fn observe_with_fallback(
+        primary: &StaticVisionProvider,
+        forwarded: bool,
+        local_only: bool,
+    ) -> VisionObservationV1 {
         let secondary = StaticVisionProvider {
             response: Ok(r#"{"summary":"fallback worked"}"#),
         };
         let providers = [
             VisionProviderInput {
-                provider: &primary,
-                provider_type: ProviderType::Google,
-                provider_id: "google",
+                provider: primary,
+                provider_type: if forwarded {
+                    ProviderType::Ollama
+                } else {
+                    ProviderType::Google
+                },
+                provider_id: if forwarded { "ollama" } else { "google" },
                 egress_id: "registry:primary",
-                model_id: "primary",
+                model_id: if forwarded { "forwarded" } else { "primary" },
                 target_id: "target-primary",
                 target_revision: 1,
                 fallback_index: 0,
-                local: false,
+                local: forwarded,
             },
             VisionProviderInput {
                 provider: &secondary,
@@ -835,11 +875,11 @@ mod tests {
                 target_id: "target-secondary",
                 target_revision: 2,
                 fallback_index: 1,
-                local: false,
+                local: forwarded,
             },
         ];
         let cancellation = CancellationToken::new();
-        let observation = execute_vision_observation(VisionExecutionInput {
+        execute_vision_observation(VisionExecutionInput {
             attachment_id: "attachment",
             attachment_hash: &"a".repeat(64),
             profile_hash: &"b".repeat(64),
@@ -859,10 +899,37 @@ mod tests {
             route_primary_fallback_index: 0,
             primary_egress_id: "registry:text",
             primary_is_local: false,
+            local_only,
             cancellation: &cancellation,
         })
         .await
-        .unwrap();
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn ollama_loopback_forwarding_respects_local_only_and_retains_an_authorized_fallback() {
+        let primary = StaticVisionProvider {
+            response: Ok(r#"{"summary":"cloud"}"#),
+        };
+        let restricted = observe_with_fallback(&primary, true, true).await;
+        assert_eq!(restricted.summary.as_deref(), Some("fallback worked"));
+        assert!(restricted.sources[0].local);
+        assert_eq!(
+            restricted.route.attempts[0].status,
+            VisionAttemptStatus::Skipped
+        );
+        let permitted = observe_with_fallback(&primary, true, false).await;
+        assert_eq!(permitted.summary.as_deref(), Some("cloud"));
+        assert!(!permitted.sources[0].local);
+        assert!(!permitted.fallback_used);
+    }
+
+    #[tokio::test]
+    async fn invalid_primary_observation_advances_to_frozen_secondary() {
+        let primary = StaticVisionProvider {
+            response: Ok("not-json"),
+        };
+        let observation = observe_with_fallback(&primary, false, false).await;
 
         assert_eq!(observation.summary.as_deref(), Some("fallback worked"));
         assert!(observation.fallback_used);
@@ -907,6 +974,7 @@ mod tests {
             route_primary_fallback_index: 0,
             primary_egress_id: "registry:text",
             primary_is_local: false,
+            local_only: false,
             cancellation: &cancellation,
         })
         .await
