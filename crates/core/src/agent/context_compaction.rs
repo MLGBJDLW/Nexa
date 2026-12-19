@@ -71,39 +71,35 @@ impl AgentExecutor {
         provider: &dyn LlmProvider,
         model: &str,
         provider_type: Option<ProviderType>,
-        evicted: &[Message],
+        input: summarizer::SummaryInput,
         extractive_fallback: &str,
         actual_tokens_remaining: Option<u32>,
-    ) -> Result<(summarizer::SummarizationResult, u32), summarizer::SummarizationFailure> {
-        let per_attempt_reservation = summarizer::summarization_attempt_token_reservation(evicted);
+    ) -> Result<summarizer::SummarizationResult, summarizer::SummarizationFailure> {
+        let per_attempt_reservation = input.reservation;
         if per_attempt_reservation > 0
             && !summarization_fits_run_budget(per_attempt_reservation, actual_tokens_remaining)
         {
-            return Ok((
-                summarizer::SummarizationResult {
-                    summary: extractive_fallback.to_string(),
-                    usage: None,
-                    attempts: 0,
-                    control: summarizer::ControlledSummarization::ExtractiveFallback {
-                        reason: "cumulative_run_token_budget_insufficient".to_string(),
-                    },
+            return Ok(summarizer::SummarizationResult {
+                summary: extractive_fallback.to_string(),
+                usage: None,
+                attempts: 0,
+                control: summarizer::ControlledSummarization::ExtractiveFallback {
+                    reason: "cumulative_run_token_budget_insufficient".to_string(),
                 },
-                per_attempt_reservation,
-            ));
+            });
         }
 
-        let result = summarizer::summarize_evicted_messages_with_controls(
+        summarizer::summarize_prepared_with_controls(
             provider,
             model,
             provider_type,
-            evicted,
+            input,
             extractive_fallback,
             &self.cancel_token,
             std::time::Instant::now() + Duration::from_secs(75),
             summarizer::SummarizationControlPolicy::default(),
         )
-        .await?;
-        Ok((result, per_attempt_reservation))
+        .await
     }
 
     fn record_summarization_usage(
@@ -413,20 +409,28 @@ impl AgentExecutor {
         } else {
             self.config.provider_type
         };
+        let summary_window = if self.summarization_provider.is_none() && summ_model == model {
+            self.context_window_resolution()
+                .and_then(|r| r.capacity_tokens)
+                .or(self.config.context_window)
+        } else {
+            None
+        };
+        let input = summarizer::prepare_summary_input(summ_model, evicted, summary_window);
+        let per_attempt_reservation = input.reservation;
         let summarization = self
             .summarize_for_compaction(
                 summ_provider,
                 summ_model,
                 summ_provider_type,
-                evicted,
+                input,
                 &extractive_fallback,
                 actual_tokens_remaining,
             )
             .await;
-        let (result, per_attempt_reservation) = match summarization {
+        let result = match summarization {
             Ok(result) => result,
             Err(failure) => {
-                let reservation = summarizer::summarization_attempt_token_reservation(evicted);
                 self.record_unreported_summarization_failure(
                     SummarizationUsageContext {
                         db,
@@ -437,7 +441,7 @@ impl AgentExecutor {
                     },
                     evicted,
                     &failure,
-                    reservation,
+                    per_attempt_reservation,
                 );
                 return Err(failure.into());
             }

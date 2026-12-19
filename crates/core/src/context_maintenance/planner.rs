@@ -275,8 +275,7 @@ fn summary_message(message: &ConversationMessage) -> Message {
     };
     let mut content = bounded_reference(raw, cap);
     if message.role == Role::Assistant && !message.tool_calls.is_empty() {
-        let calls = message
-            .tool_calls
+        let calls = crate::tool_argument_projection::audit_safe_tool_calls(&message.tool_calls)
             .iter()
             .map(|call| format!("{}({})", call.name, call.arguments))
             .collect::<Vec<_>>()
@@ -284,15 +283,7 @@ fn summary_message(message: &ConversationMessage) -> Message {
         content.push_str("\nAssistant tool calls: ");
         content.push_str(&bounded_reference(&calls, TOOL_CALL_CAP));
     }
-    if message.role == Role::Assistant && content.trim().is_empty() {
-        if let Some(thinking) = crate::conversation::conversation_message_display_thinking(message)
-        {
-            content = format!(
-                "Assistant reasoning: {}",
-                bounded_reference(&thinking, TOOL_CALL_CAP)
-            );
-        }
-    }
+    // Hidden reasoning belongs to the original provider replay envelope.
     Message::text(message.role.clone(), content)
 }
 
@@ -300,14 +291,14 @@ fn bounded_reference(text: &str, cap: usize) -> String {
     if text.len() <= cap {
         return text.to_string();
     }
-    let mut end = cap;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
+    let excerpt = crate::conversation::summarizer::excerpt(text, cap);
+    if excerpt == text {
+        return excerpt;
     }
     let digest = blake3::hash(text.as_bytes()).to_hex();
     format!(
         "{}\n[content referenced: {} bytes, blake3:{}]",
-        &text[..end],
+        excerpt,
         text.len(),
         digest
     )

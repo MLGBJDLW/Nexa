@@ -12,7 +12,8 @@ use crate::activity::{
 use crate::context_history::{ContextHistoryArchive, ContextManagementMode};
 use crate::conversation::memory::estimate_tokens_for_model;
 use crate::conversation::summarizer::{
-    summarize_evicted_messages_with_controls, ControlledSummarization, SummarizationControlPolicy,
+    prepare_summary_input, summarize_prepared_with_controls, ControlledSummarization,
+    SummarizationControlPolicy,
 };
 use crate::db_executor::{DatabaseExecutionMetrics, DatabaseExecutor};
 use crate::error::CoreError;
@@ -442,11 +443,11 @@ impl ContextCompactionService {
             let mut summary_messages = plan.summary_messages.clone();
             privacy.redact_context_messages(&mut summary_messages);
             let extractive_fallback = privacy.redact_text(&plan.extractive_fallback);
-            let summary = summarize_evicted_messages_with_controls(
+            let summary = summarize_prepared_with_controls(
                 summarizer.as_ref(),
                 &job.model,
                 job.provider_type,
-                &summary_messages,
+                prepare_summary_input(&job.model, &summary_messages, job.context_window),
                 &extractive_fallback,
                 &cancellation,
                 deadline,
