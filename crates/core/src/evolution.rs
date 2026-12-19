@@ -25,6 +25,15 @@ const MEMORY_CONTENT_MAX_CHARS: usize = 1_200;
 const MEMORY_TAG_MAX_CHARS: usize = 40;
 const MEMORY_MAX_TAGS: usize = 8;
 const SUMMARY_MEMORY_MAX_ITEMS: usize = 5;
+
+// Management views can review every note. New tool-authored procedures are
+// tied to their original message and visible to agents in that project only.
+const PROCEDURE_SCOPE: &str = "(:chat IS NULL OR p.origin_message_id IS NULL OR EXISTS (
+    SELECT 1 FROM messages m JOIN conversations source ON source.id=m.conversation_id
+    JOIN conversations active ON active.id=:chat
+    WHERE m.id=p.origin_message_id AND source.project_id IS active.project_id
+      AND source.archived_at IS NULL AND active.archived_at IS NULL
+))";
 const AUTO_SKILL_MIN_TOOL_CALLS: u32 = 8;
 const AUTO_SKILL_MIN_ITERATIONS: u32 = 5;
 
@@ -777,21 +786,7 @@ impl Database {
         &self,
         limit: usize,
     ) -> Result<Vec<AgentProceduralMemory>, CoreError> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT id, title, content, tags_json, source, confidence, created_at, updated_at
-             FROM agent_procedural_memories
-             ORDER BY updated_at DESC LIMIT ?1",
-        )?;
-        let rows = stmt.query_map(
-            rusqlite::params![limit.clamp(1, 100) as i64],
-            procedural_memory_from_row,
-        )?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        Ok(out)
+        self.search_agent_procedural_memories("", limit)
     }
 
     pub fn search_agent_procedural_memories(
@@ -799,12 +794,31 @@ impl Database {
         query: &str,
         limit: usize,
     ) -> Result<Vec<AgentProceduralMemory>, CoreError> {
+        self.find_procedures(query, limit, None)
+    }
+
+    pub(crate) fn find_procedures(
+        &self,
+        query: &str,
+        limit: usize,
+        conversation: Option<&str>,
+    ) -> Result<Vec<AgentProceduralMemory>, CoreError> {
         let trimmed = query.trim();
+        let conn = self.conn();
+        let limit = limit.clamp(1, 100) as i64;
         if trimmed.is_empty() {
-            return self.list_agent_procedural_memories(limit);
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT id,title,content,tags_json,source,confidence,created_at,updated_at
+                 FROM agent_procedural_memories p WHERE {PROCEDURE_SCOPE}
+                 ORDER BY updated_at DESC, rowid DESC LIMIT :limit"
+            ))?;
+            let rows = stmt.query_map(
+                rusqlite::named_params! {":limit":limit,":chat":conversation},
+                procedural_memory_from_row,
+            )?;
+            return Ok(rows.collect::<Result<_, _>>()?);
         }
 
-        let conn = self.conn();
         let fts_exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='fts_agent_procedural_memories')",
             [],
@@ -812,17 +826,17 @@ impl Database {
         )?;
 
         let indexed = |fts: &str| -> Result<Vec<AgentProceduralMemory>, CoreError> {
-            let mut stmt = conn.prepare_cached(
+            let mut stmt = conn.prepare_cached(&format!(
                 "SELECT p.id, p.title, p.content, p.tags_json, p.source, p.confidence,
                             p.created_at, p.updated_at
                      FROM fts_agent_procedural_memories f
                      JOIN agent_procedural_memories p ON p.id = f.memory_id
-                     WHERE fts_agent_procedural_memories MATCH ?1
+                     WHERE fts_agent_procedural_memories MATCH :fts AND {PROCEDURE_SCOPE}
                      ORDER BY bm25(fts_agent_procedural_memories), p.updated_at DESC, p.rowid DESC
-                     LIMIT ?2",
-            )?;
+                     LIMIT :limit",
+            ))?;
             let rows = stmt.query_map(
-                rusqlite::params![fts, limit.clamp(1, 100) as i64],
+                rusqlite::named_params! {":fts":fts,":limit":limit,":chat":conversation},
                 procedural_memory_from_row,
             )?;
             Ok(rows.collect::<Result<_, _>>()?)
@@ -850,16 +864,16 @@ impl Database {
                 .replace('%', "\\%")
                 .replace('_', "\\_")
         );
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT id, title, content, tags_json, source, confidence, created_at, updated_at
-             FROM agent_procedural_memories
-             WHERE title LIKE ?1 ESCAPE '\\'
-                OR content LIKE ?1 ESCAPE '\\'
-                OR tags_json LIKE ?1 ESCAPE '\\'
-             ORDER BY updated_at DESC LIMIT ?2",
-        )?;
+             FROM agent_procedural_memories p
+             WHERE {PROCEDURE_SCOPE} AND (title LIKE :pattern ESCAPE '\\'
+                OR content LIKE :pattern ESCAPE '\\'
+                OR tags_json LIKE :pattern ESCAPE '\\'
+             ) ORDER BY updated_at DESC LIMIT :limit",
+        ))?;
         let rows = stmt.query_map(
-            rusqlite::params![pattern, limit.clamp(1, 100) as i64],
+            rusqlite::named_params! {":pattern":pattern,":limit":limit,":chat":conversation},
             procedural_memory_from_row,
         )?;
         let mut out = Vec::new();
@@ -903,6 +917,23 @@ impl Database {
             }
         }
         Ok(out)
+    }
+
+    pub(crate) fn forget_visible_procedure(
+        &self,
+        id: &str,
+        conversation: &str,
+    ) -> Result<(), CoreError> {
+        let affected = self.conn().execute(
+            &format!(
+                "DELETE FROM agent_procedural_memories AS p WHERE id=:id AND {PROCEDURE_SCOPE}"
+            ),
+            rusqlite::named_params! {":id":id,":chat":conversation},
+        )?;
+        if affected == 0 {
+            return Err(CoreError::NotFound(format!("Agent procedural memory {id}")));
+        }
+        Ok(())
     }
 
     pub fn delete_agent_procedural_memory(&self, id: &str) -> Result<(), CoreError> {
@@ -1013,20 +1044,21 @@ pub fn build_agent_procedural_memory_summary_for_query(
     db: &Database,
     user_query: Option<&str>,
 ) -> Result<String, CoreError> {
-    let memories = procedural_memories_for_prompt(db, user_query)?;
+    let memories = procedural_memories_for_prompt(db, "", user_query)?;
     Ok(render_procedural_memory_summary(&memories))
 }
 
 /// Use the same ranked snapshot for the prompt and its injection receipts.
 pub fn procedural_memories_for_prompt(
     db: &Database,
+    conversation: &str,
     user_query: Option<&str>,
 ) -> Result<Vec<AgentProceduralMemory>, CoreError> {
     match user_query {
         Some(query) if !query.trim().is_empty() => {
-            db.search_agent_procedural_memories(query, SUMMARY_MEMORY_MAX_ITEMS)
+            db.find_procedures(query, SUMMARY_MEMORY_MAX_ITEMS, Some(conversation))
         }
-        _ => db.list_agent_procedural_memories(2),
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -1621,6 +1653,14 @@ mod tests {
             )
             .unwrap();
         let procedure = record().unwrap();
+        db.conn().execute("INSERT INTO conversations(id,provider,model,project_id) VALUES ('other','test','test','q')",[]).unwrap();
+        assert_eq!(db.find_procedures("test", 1, Some("a")).unwrap().len(), 1);
+        assert!(db
+            .find_procedures("test", 1, Some("other"))
+            .unwrap()
+            .is_empty());
+        assert!(db.find_procedures("", 1, Some("other")).unwrap().is_empty());
+        assert!(db.forget_visible_procedure(&procedure, "other").is_err());
         let selected = vec![procedure.clone()];
         db.record_delivered_procedures("a", &turn.id, &selected, &[])
             .unwrap();

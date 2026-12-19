@@ -172,17 +172,24 @@ impl Tool for AgentMemoryTool {
             }
             "search" => {
                 let query = args.query.ok_or_else(|| missing("query", action))?;
-                let memories =
-                    db.search_agent_procedural_memories(&query, args.limit.unwrap_or(5))?;
+                let memories = db.find_procedures(
+                    &query,
+                    args.limit.unwrap_or(5),
+                    Some(conversation_id.unwrap_or_default()),
+                )?;
                 Ok(memory_results(call_id, memories))
             }
             "list" => {
-                let memories = db.list_agent_procedural_memories(args.limit.unwrap_or(10))?;
+                let memories = db.find_procedures(
+                    "",
+                    args.limit.unwrap_or(10),
+                    Some(conversation_id.unwrap_or_default()),
+                )?;
                 Ok(memory_results(call_id, memories))
             }
             "delete" => {
                 let id = args.id.ok_or_else(|| missing("id", action))?;
-                db.delete_agent_procedural_memory(&id)?;
+                db.forget_visible_procedure(&id, conversation_id.unwrap_or_default())?;
                 Ok(ToolResult {
                     call_id: call_id.to_string(),
                     content: format!("Deleted agent procedural memory: {id}"),

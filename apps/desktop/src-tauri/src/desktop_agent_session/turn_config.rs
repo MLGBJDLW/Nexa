@@ -185,7 +185,8 @@ pub async fn build_desktop_agent_turn_config(
         .map(|plan| nexa_core::event_claim_graph::build_narrative_evidence_section(&plan))
         .unwrap_or_default();
     let procedural_memories =
-        nexa_core::evolution::procedural_memories_for_prompt(db, Some(message)).unwrap_or_default();
+        nexa_core::evolution::procedural_memories_for_prompt(db, &conversation.id, Some(message))
+            .unwrap_or_default();
     let agent_memory_section =
         nexa_core::evolution::render_procedural_memory_summary(&procedural_memories);
     let preference_section = if app_cfg.personal_memory_reads {
