@@ -858,15 +858,15 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
     let mut completion_repairs = super::CompletionRepairState::default();
     let mut steering_queue: VecDeque<AgentSteeringMessage> = VecDeque::new();
     let mut async_items = nexa_core::runtime_receipts::RuntimeReceipts::new()?;
+    turn.steering_readiness.mark_ready();
     let result = async {
         loop {
             if turn.cancellation.is_cancelled() { return Err(CoreError::Cancelled("Stopped by user".into())); }
             if pending.is_empty() {
                 projection.flush_async_messages(&turn).await?;
-                if let Some(message) = steering_queue.pop_front() {
-                    let images = message.parts.iter().filter_map(|part| match part { ContentPart::Image {media_type,data}=>Some((media_type.clone(),data.clone())),_=>None }).collect::<Vec<_>>();
-                    projection.persist_completed_answer(&turn).await?;
-                    turn.transcript.persist_steering(&message).await?;
+                if !steering_queue.is_empty() {
+                    let message = turn.persist_queued_steering(&mut steering_queue, Some(&mut projection)).await?;
+                    let images = message.parts.into_iter().filter_map(|part| match part { ContentPart::Image {media_type,data}=>Some((media_type,data)),_=>None }).collect::<Vec<_>>();
                     if turn.cancellation.is_cancelled() { return Err(CoreError::Cancelled("Stopped by user".into())); }
                     let id = wire.send("turn/steer",json!({"threadId":thread_id,"expectedTurnId":turn_id,"input":user_input(&redact_user_text(&message.content,&turn.privacy),&images)})).await?;
                     replies.insert(id,message.content);
@@ -952,14 +952,9 @@ pub(super) async fn run(request: AgentRuntimeTurnRequest) -> Result<Message, Cor
                         } else {
                             // Only unsent input can become a follow-up. Never
                             // replay a turn/steer whose receipt is uncertain.
-                            let Some(message) = turn.next_before_completion(&mut steering_queue, |_| native_vision).await? else {
+                            let Some(message) = turn.persist_next_follow_up(&mut steering_queue, &mut projection, |_| native_vision).await? else {
                                 return Ok(());
                             };
-                            if let Err(error) = projection.persist_completed_answer(&turn).await {
-                                steering_queue.push_front(message);
-                                return Err(error);
-                            }
-                            turn.transcript.persist_steering(&message).await?;
                             let images = message.parts.into_iter().filter_map(|part| match part {
                                 ContentPart::Image {media_type,data}=>Some((media_type,data)), _=>None
                             }).collect::<Vec<_>>();

@@ -663,6 +663,7 @@ async fn stop_fences_execution_and_resolves_approval_before_checkpoint() {
         cancel_token: CancellationToken::new(),
         task,
         steering_tx,
+        steering_readiness: Default::default(),
         event_outbox: Arc::clone(&outbox),
         orchestrator_run_id: None,
         frontend_paint_recorded: AtomicBool::new(false),

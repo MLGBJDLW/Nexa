@@ -228,6 +228,7 @@
   "userMessage": "User message",
   "steeringLabel": "Steering",
   "steeringMessage": "Steering message",
+  "steeringNotSent": "Сообщение осталось в черновике. Отправьте его снова, когда агент будет готов.",
   "assistantResponse": "Assistant response",
   "messageArea": "Chat messages",
   "edit": "Edit",

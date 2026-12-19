@@ -25,6 +25,7 @@ use nexa_core::approval::ApprovalCallback;
 use nexa_core::db::Database;
 use nexa_core::error::CoreError;
 use nexa_core::llm::{ContentPart, Message};
+use nexa_core::runtime::SteeringReadiness;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -71,6 +72,7 @@ pub(crate) struct AgentRuntimeTurnRequest {
     pub events: mpsc::Sender<AgentEvent>,
     pub cancellation: CancellationToken,
     pub steering: mpsc::UnboundedReceiver<AgentSteeringMessage>,
+    pub steering_readiness: SteeringReadiness,
     pub approval: ApprovalCallback,
     pub visual_interpreter: ToolVisualInterpreter,
 }
@@ -94,6 +96,7 @@ struct PreparedTurn {
     events: mpsc::Sender<AgentEvent>,
     cancellation: CancellationToken,
     steering: mpsc::UnboundedReceiver<AgentSteeringMessage>,
+    steering_readiness: SteeringReadiness,
     privacy: nexa_core::privacy::PrivacyConfig,
     privacy_lease: nexa_core::privacy::PrivacyLease,
     approval: ApprovalCallback,
@@ -128,19 +131,34 @@ impl PreparedTurn {
         Ok(true)
     }
 
+    /// Keep the input in the queue until both writes succeed. A failed write
+    /// or a suspended host tool can interrupt either await and trigger cleanup.
+    async fn persist_queued_steering(
+        &self,
+        queue: &mut std::collections::VecDeque<AgentSteeringMessage>,
+        completed: Option<&mut projection::Projection>,
+    ) -> Result<AgentSteeringMessage, CoreError> {
+        let message = queue
+            .front()
+            .ok_or_else(|| protocol_error("Missing queued input"))?;
+        if let Some(output) = completed {
+            output.persist_completed_answer(self).await?;
+        }
+        self.transcript.persist_steering(message).await?;
+        Ok(queue.pop_front().expect("the stored input is still queued"))
+    }
+
     /// The peer can finish while usage, tool receipts or command events are
     /// waiting for the UI. Take any input accepted in that interval first.
     /// Closing before the final receive seals the send/check race: later
     /// callers see a closed channel instead of a false delivery receipt.
-    async fn next_before_completion(
+    async fn persist_next_follow_up(
         &mut self,
         queue: &mut std::collections::VecDeque<AgentSteeringMessage>,
+        output: &mut projection::Projection,
         allow_images: impl Fn(&AgentSteeringMessage) -> bool,
     ) -> Result<Option<AgentSteeringMessage>, CoreError> {
-        if let Some(message) = queue.pop_front() {
-            return Ok(Some(message));
-        }
-        loop {
+        while queue.is_empty() {
             let message = match self.steering.try_recv() {
                 Ok(message) => message,
                 Err(_) => {
@@ -155,9 +173,12 @@ impl PreparedTurn {
                 .can_deliver_steering(&message, allow_images(&message))
                 .await?
             {
-                return Ok(Some(message));
+                queue.push_back(message);
             }
         }
+        self.persist_queued_steering(queue, Some(output))
+            .await
+            .map(Some)
     }
 
     async fn preserve_pending_steering(
@@ -389,6 +410,7 @@ impl AgentRuntimeTurnRequest {
             events: self.events,
             cancellation,
             steering: self.steering,
+            steering_readiness: self.steering_readiness,
             privacy,
             privacy_lease,
             approval: self.approval,

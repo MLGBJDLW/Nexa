@@ -693,6 +693,7 @@ async fn drive(
     let mut pending_services = FuturesUnordered::<ServiceResult>::new();
     let mut terminal_tick = tokio::time::interval(std::time::Duration::from_millis(250));
     terminal_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    turn.steering_readiness.mark_ready();
     loop {
         // Slash commands own a standalone prompt. Text can join an advertised
         // running turn; baseline ACP instead cancels at a safe boundary and
@@ -1008,8 +1009,7 @@ async fn drive(
             let result = wire.rpc_result(message, "_session/steering")?;
             match result["outcome"].as_str() {
                 Some("injected") => {
-                    let item = steering.pop_front().expect("steering request has input");
-                    turn.transcript.persist_steering(&item).await?;
+                    let item = turn.persist_queued_steering(steering, None).await?;
                     turn.events.send(AgentEvent::Steering { content: item.content }).await.map_err(error)?;
                 }
                 Some("promptRequired") => waiting_for_idle = true,
@@ -1120,7 +1120,7 @@ async fn drive(
         // Native slash commands consume one prompt. Keep subsequent steering
         // queued so it cannot be silently swallowed by a command handler.
         let Some(item) = turn
-            .next_before_completion(steering, |item| {
+            .persist_next_follow_up(steering, output, |item| {
                 session.images && native_command(&item.content, &session.commands).is_none()
             })
             .await?
@@ -1128,11 +1128,6 @@ async fn drive(
             output.completed_command = command.is_some();
             return Ok(context_delivered);
         };
-        if let Err(error) = output.persist_completed_answer(turn).await {
-            steering.push_front(item);
-            return Err(error);
-        }
-        turn.transcript.persist_steering(&item).await?;
         command = native_command(&item.content, &session.commands).map(str::to_owned);
         let mut text = super::redact_user_text(&item.content, &turn.privacy);
         turn.events

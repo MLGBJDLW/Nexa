@@ -349,6 +349,7 @@ pub struct DesktopAgentTurnRequest {
     pub executor_config: AgentConfig,
     pub cancel_token: CancellationToken,
     pub steering_rx: mpsc::UnboundedReceiver<AgentSteeringMessage>,
+    pub steering_readiness: nexa_core::runtime::SteeringReadiness,
     pub approval_runtime: DesktopAgentApprovalRuntime,
     pub summarization_provider: Option<Box<dyn LlmProvider>>,
     pub tool_visual_interpreter: ToolVisualInterpreter,

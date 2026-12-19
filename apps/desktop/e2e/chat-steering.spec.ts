@@ -556,6 +556,9 @@ test.beforeEach(async ({ page }) => {
           const conversationId = String(args.conversationId ?? '');
           const message = String(args.message ?? '');
           diagnostics.steerCalls.push({ conversationId, message });
+          if (localStorage.getItem('e2e-external-progress') === '1') {
+            throw 'steering_unavailable';
+          }
           if (staleRunningMode()) {
             throw new Error('No running agent for this conversation.');
           }
@@ -935,6 +938,17 @@ test('ACP external agent progress replaces one compact status and keeps cancella
     await expect(progress).toHaveCount(1);
     await expect(progress).toContainText(label);
     await expect(page.getByTestId('chat-stop')).toBeEnabled();
+    if (stage === 'connecting') {
+      const input = page.getByTestId('chat-input-textarea');
+      const correction = 'Inspect only the build folder';
+      await input.fill(correction);
+      await page.getByTestId('chat-send').click();
+      await expect(page.getByText('Your message is still in the draft. Send it again when the agent is ready.')).toBeVisible();
+      await expectDraft(input, correction);
+      await expect(page.getByRole('log', { name: 'Chat messages' }).getByText(correction)).toHaveCount(0);
+      expect(await page.evaluate(() => (window as any).__STEERING_E2E__.chatCalls)).toBe(1);
+      await input.fill('');
+    }
   }
   await page.setViewportSize({ width: 760, height: 700 });
   await expect.poll(async () => (await page.getByTestId('chat-history-sidebar').boundingBox())?.width ?? 0).toBe(0);

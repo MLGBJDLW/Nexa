@@ -228,6 +228,7 @@
   "userMessage": "User message",
   "steeringLabel": "Steering",
   "steeringMessage": "Steering message",
+  "steeringNotSent": "Votre message reste dans le brouillon. Renvoyez-le quand l’agent sera prêt.",
   "assistantResponse": "Assistant response",
   "messageArea": "Chat messages",
   "edit": "Edit",

@@ -1072,6 +1072,7 @@ pub(super) async fn execute_subagent_worker(
                         events: tx,
                         cancellation: execution_cancel,
                         steering,
+                        steering_readiness: Default::default(),
                         approval,
                         visual_interpreter,
                     })

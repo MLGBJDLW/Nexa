@@ -827,26 +827,25 @@ mod tests {
             super::super::tests::fixture(super::super::AgentRuntimeKind::Copilot, "test");
         let db = request.db.clone();
         let conversation = request.conversation_id.clone();
-        let turn = request.prepare(false).unwrap();
+        let mut turn = request.prepare(false).unwrap();
         let mut projection = Projection::default();
         projection
             .complete(&turn.events, "first", "first response")
             .await
             .unwrap();
-        assert!(projection
-            .persist_completed_answer(&turn)
+        let mut queue = VecDeque::from([nexa_core::agent::AgentSteeringMessage::text("follow up")]);
+        let message = turn
+            .persist_next_follow_up(&mut queue, &mut projection, |_| false)
             .await
             .unwrap()
-            .is_some());
+            .unwrap();
+        assert_eq!(message.content, "follow up");
+        assert!(queue.is_empty());
         assert!(projection
             .persist_completed_answer(&turn)
             .await
             .unwrap()
             .is_none());
-        turn.transcript
-            .persist_steering(&nexa_core::agent::AgentSteeringMessage::text("follow up"))
-            .await
-            .unwrap();
         projection
             .delta(
                 &turn.events,

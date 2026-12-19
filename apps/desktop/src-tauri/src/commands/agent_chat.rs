@@ -25,7 +25,7 @@ use nexa_core::quality_profile::{CustomOrchestrationOptions, OrchestrationProfil
 use nexa_core::run_event_outbox::AgentRunEventSubmitError;
 use nexa_core::runtime::{
     ActiveAgentTurn, AgentRunEventOutbox, AgentTurnHandle, AgentTurnState, RuntimeTerminalStatus,
-    StartTurnRequest, TurnLaunchStage, RUNTIME_PROTOCOL_VERSION,
+    StartTurnRequest, SteeringReadiness, TurnLaunchStage, RUNTIME_PROTOCOL_VERSION,
 };
 use nexa_core::vision_router::VisionTurnOverride;
 
@@ -1004,6 +1004,13 @@ pub(super) async fn launch_desktop_agent_chat_turn(
     let cancel_token = stream_event_seq.turn_cancellation_token();
     let cancel_token_clone = cancel_token.clone();
     let (steering_tx, steering_rx) = tokio::sync::mpsc::unbounded_channel::<AgentSteeringMessage>();
+    let runtime_kind = crate::agent_runtime::AgentRuntimeKind::from_provider(&db_config.provider);
+    let steering_readiness = if runtime_kind.is_some() {
+        SteeringReadiness::starting()
+    } else {
+        SteeringReadiness::default()
+    };
+    let driver_readiness = steering_readiness.clone();
     let db = state.db.clone();
     let media_generation = state.media_generation.clone();
     let db_executor = state.db_executor.clone();
@@ -1103,7 +1110,6 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             if nexa_core::external_agent::registry::is_retired(&db_config.provider) {
                 return Err("This external agent is no longer supported. Select another agent profile.".into());
             }
-            let runtime_kind = crate::agent_runtime::AgentRuntimeKind::from_provider(&db_config.provider);
             if matches!(runtime_kind, Some(crate::agent_runtime::AgentRuntimeKind::Acp(_)))
                 && (root_allowed_tools.is_some() || execution_mode.is_plan())
             {
@@ -1626,6 +1632,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             executor_config,
             cancel_token: cancel_token_clone,
             steering_rx,
+            steering_readiness: driver_readiness,
             approval_runtime,
             summarization_provider,
             tool_visual_interpreter,
@@ -1738,8 +1745,8 @@ pub(super) async fn launch_desktop_agent_chat_turn(
         initialize_turn,
     ));
 
-    // Register the background initializer before acknowledging the launch so
-    // cancellation and steering are available immediately.
+    // Cancellation is available immediately. External steering opens only
+    // once the driver can preserve accepted input on failure.
     let launch = DesktopAgentChatLaunch {
         conversation_id: conversation_id.clone(),
         task_run_id: task_run_id_for_command.clone(),
@@ -1758,6 +1765,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             cancel_token,
             task,
             steering_tx,
+            steering_readiness,
             event_outbox: Arc::clone(&stream_event_seq),
             orchestrator_run_id: task_orchestrator_run_id,
             frontend_paint_recorded: AtomicBool::new(false),
@@ -2549,7 +2557,10 @@ pub async fn agent_steer_cmd(
         .sessions
         .steer(&conversation_id, trimmed.to_string())
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| match error {
+            CoreError::Conflict(_) => "steering_unavailable".to_owned(),
+            error => error.to_string(),
+        })
 }
 
 #[tauri::command]

@@ -1485,6 +1485,7 @@ mod pause_tests {
                 cancel_token: cancellation,
                 task: producer,
                 steering_tx,
+                steering_readiness: Default::default(),
                 event_outbox: Arc::clone(&outbox),
                 orchestrator_run_id: None,
                 frontend_paint_recorded: AtomicBool::new(false),

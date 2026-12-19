@@ -1117,9 +1117,11 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
             setChatError(null);
             return send(content, attachments, personaOverrideId, options);
           }
-          const message = String(e);
-          setChatError({ conversationId: steeringConversationId, message });
-          toast.error(message);
+          // A rejected correction stays in the composer. The chat-level
+          // retry action would replay the original request instead.
+          const message = e instanceof Error ? e.message : String(e);
+          if (message === 'steering_unavailable') toast.info(t('chat.steeringNotSent'));
+          else toast.error(message);
           return false;
         }
       }

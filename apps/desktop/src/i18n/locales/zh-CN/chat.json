@@ -228,6 +228,7 @@
   "userMessage": "用户消息",
   "steeringLabel": "补充指令",
   "steeringMessage": "运行中补充消息",
+  "steeringNotSent": "消息已保留在输入框中。请等智能体准备好后重新发送。",
   "assistantResponse": "助手回复",
   "messageArea": "聊天消息",
   "edit": "编辑",

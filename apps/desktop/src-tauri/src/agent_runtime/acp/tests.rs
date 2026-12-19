@@ -1477,6 +1477,7 @@ async fn external_protocol_rejects_false_success_and_unconfirmed_model_changes()
             super::super::AgentRuntimeKind::Acp("opencode".into()),
             "vendor/模型",
         );
+        let readiness = request.steering_readiness.clone();
         let result = tokio::time::timeout(
             Duration::from_secs(10),
             run_connected("opencode", request, wire(mode), "C:/test"),
@@ -1484,6 +1485,9 @@ async fn external_protocol_rejects_false_success_and_unconfirmed_model_changes()
         .await
         .unwrap();
         let failure = result.unwrap_err().to_string();
+        if matches!(mode, "auth" | "bad_version" | "unconfirmed") {
+            assert!(!readiness.is_ready(), "{mode} must not admit corrections");
+        }
         assert!(!failure.contains("credential-secret"));
         assert_eq!(effects.load(Ordering::SeqCst), 0);
         while let Ok(event) = rx.try_recv() {
@@ -1506,6 +1510,7 @@ async fn steering_during_streaming_reaches_the_same_session_once() {
         request.steering = receiver;
         let db = request.db.clone();
         let conversation = request.conversation_id.clone();
+        let readiness = request.steering_readiness.clone();
         let events = tokio::spawn(async move {
             let mut sent = false;
             let mut acknowledged = 0;
@@ -1513,6 +1518,7 @@ async fn steering_during_streaming_reaches_the_same_session_once() {
             while let Some(event) = rx.recv().await {
                 match event {
                     AgentEvent::StreamBlockDelta { .. } if !sent => {
+                        assert!(readiness.is_ready());
                         sender
                             .send(AgentSteeringMessage::text("corrected"))
                             .unwrap();

@@ -228,6 +228,7 @@
   "userMessage": "User message",
   "steeringLabel": "補充指令",
   "steeringMessage": "執行中補充訊息",
+  "steeringNotSent": "訊息仍保留在輸入框中。請等代理程式準備好後再傳送。",
   "assistantResponse": "Assistant response",
   "messageArea": "Chat messages",
   "edit": "Edit",

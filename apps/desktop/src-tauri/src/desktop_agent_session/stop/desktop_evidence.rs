@@ -517,6 +517,7 @@ mod tests {
             cancel_token: CancellationToken::new(),
             task: tokio::spawn(std::future::pending::<()>()),
             steering_tx,
+            steering_readiness: Default::default(),
             event_outbox: Arc::clone(&outbox),
             orchestrator_run_id: None,
             frontend_paint_recorded: AtomicBool::new(false),

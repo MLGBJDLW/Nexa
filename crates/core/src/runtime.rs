@@ -24,6 +24,30 @@ use crate::quality_profile::{CustomOrchestrationOptions, OrchestrationProfile};
 pub use crate::run_event_outbox::{AgentRunEventOutbox, AgentRunEventSubmitError};
 
 pub const RUNTIME_PROTOCOL_VERSION: u16 = 1;
+
+/// A registered turn can be stopped before its external driver is ready to
+/// retain input. Ordinary executors accept steering from registration.
+#[derive(Clone, Default)]
+pub struct SteeringReadiness(Option<Arc<AtomicBool>>);
+
+impl SteeringReadiness {
+    pub fn starting() -> Self {
+        Self(Some(Arc::new(AtomicBool::new(false))))
+    }
+
+    pub fn mark_ready(&self) {
+        if let Some(ready) = &self.0 {
+            ready.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|ready| ready.load(Ordering::Acquire))
+    }
+}
+
 /// Runtime-owned control plane for one active turn.
 ///
 /// The host owns transport-only concerns; cancellation, steering, task
@@ -33,6 +57,7 @@ pub struct ActiveAgentTurn {
     pub cancel_token: CancellationToken,
     pub task: tokio::task::JoinHandle<()>,
     pub steering_tx: tokio::sync::mpsc::UnboundedSender<AgentSteeringMessage>,
+    pub steering_readiness: SteeringReadiness,
     pub event_outbox: Arc<AgentRunEventOutbox>,
     pub orchestrator_run_id: Option<String>,
     pub frontend_paint_recorded: AtomicBool,
@@ -47,6 +72,13 @@ impl ActiveAgentTurn {
         if self.is_finished() {
             return Err(CoreError::InvalidInput(
                 "Agent turn is no longer running.".to_string(),
+            ));
+        }
+        if !self.steering_readiness.is_ready() {
+            // A startup conflict must keep the draft. A closed-turn error
+            // would instruct the desktop client to launch a second turn.
+            return Err(CoreError::Conflict(
+                "The agent is still starting. Send your correction again once it is ready.".into(),
             ));
         }
         self.steering_tx
@@ -1063,6 +1095,7 @@ mod tests {
                 cancel_token: first_cancel,
                 task: tokio::spawn(std::future::pending::<()>()),
                 steering_tx: first_tx,
+                steering_readiness: SteeringReadiness::default(),
                 event_outbox: test_outbox("run-1").await,
                 orchestrator_run_id: None,
                 frontend_paint_recorded: AtomicBool::new(false),
@@ -1071,12 +1104,14 @@ mod tests {
 
         let second_cancel = CancellationToken::new();
         let (second_tx, mut second_rx) = tokio::sync::mpsc::unbounded_channel();
+        let readiness = SteeringReadiness::starting();
         manager
             .register(ActiveAgentTurn {
                 handle: AgentTurnHandle::running("session-1", "run-2", "turn-2"),
                 cancel_token: second_cancel,
                 task: tokio::spawn(std::future::pending::<()>()),
                 steering_tx: second_tx,
+                steering_readiness: readiness.clone(),
                 event_outbox: test_outbox("run-2").await,
                 orchestrator_run_id: None,
                 frontend_paint_recorded: AtomicBool::new(false),
@@ -1084,6 +1119,12 @@ mod tests {
             .await;
 
         assert!(first_cancel_observer.is_cancelled());
+        assert!(matches!(
+            manager.steer("session-1", "keep going").await,
+            Err(CoreError::Conflict(_))
+        ));
+        assert!(second_rx.is_empty());
+        readiness.mark_ready();
         assert!(manager
             .take_for_run("session-1", "run-other")
             .await
@@ -1133,6 +1174,7 @@ mod tests {
                 cancel_token: CancellationToken::new(),
                 task: tokio::spawn(async {}),
                 steering_tx,
+                steering_readiness: SteeringReadiness::default(),
                 event_outbox: Arc::clone(&outbox),
                 orchestrator_run_id: None,
                 frontend_paint_recorded: AtomicBool::new(false),
