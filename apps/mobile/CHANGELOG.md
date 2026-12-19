@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.18](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.17...nexa-mobile-v0.6.18) (2026-12-19)
+
+### Highlights
+
+- Tap a choice, enter your own answer or explicitly skip an ordinary question. The card keeps your input if submission fails and prevents duplicate taps while it is sending.
+- Continue the original task on the phone or on a paired desktop. A retry after a lost response checks the saved answer before starting any more work.
+- Use the new Deepgram Flux streaming models on supported accounts. Meeting transcription keeps the latest turn when recording stops.
+- Follow shared file, web and evidence references more easily on small screens.
+
+### Features
+
+* **agent:** improve screen control, mobile answers and memory reliability ([#686](https://github.com/MLGBJDLW/Nexa/issues/686)) ([747789a](https://github.com/MLGBJDLW/Nexa/commit/747789a102b09b517c27102367432616684e615d))
+* **catalog:** update provider models, real-time audio, video and ACP support ([#684](https://github.com/MLGBJDLW/Nexa/issues/684)) ([fc56434](https://github.com/MLGBJDLW/Nexa/commit/fc564342893ef6d893158bc317c672c24cb11114))
+
 ## [0.6.17](https://github.com/MLGBJDLW/Nexa/compare/nexa-mobile-v0.6.16...nexa-mobile-v0.6.17) (2026-12-14)
 
 ### Highlights
