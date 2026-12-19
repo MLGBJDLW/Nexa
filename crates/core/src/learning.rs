@@ -468,9 +468,12 @@ impl Database {
         let Some((conversation_id, connection_id, project_id, root_id, query, response)) = tx.query_row(
             &format!(
                 "WITH roots AS NOT MATERIALIZED (SELECT id,conversation_id,content FROM messages WHERE {})
-                 SELECT c.id, c.agent_config_id, c.project_id, u.id, u.content, a.content
+                 SELECT c.id, CASE WHEN r.provider=c.provider AND r.model=c.model AND json_valid(r.artifacts_json)
+                     AND json_extract(r.artifacts_json,'$.runtimeSession.config.metadata.agentConfigId')=c.agent_config_id
+                     THEN c.agent_config_id END, c.project_id, u.id, u.content, a.content
                  FROM conversation_turns t
                  JOIN conversations c ON c.id=t.conversation_id
+                 LEFT JOIN agent_task_runs r ON r.turn_id=t.id AND r.conversation_id=c.id AND r.user_message_id=t.user_message_id
                  JOIN roots u ON u.id=t.user_message_id AND u.conversation_id=c.id
                  JOIN messages a ON a.id=t.assistant_message_id AND a.conversation_id=c.id
                  JOIN message_feedback f ON f.message_id=a.id AND f.conversation_id=c.id
@@ -604,7 +607,7 @@ type RankedSuccesses = Vec<(LearnedSuccess, f32)>;
 /// A cold runtime or slow API must never hold up an agent turn indefinitely.
 /// The permit stays with the worker after a timeout, bounding outstanding work
 /// even if a synchronous embedding backend cannot cancel its current request.
-pub fn retrieve_similar_successes(
+pub async fn retrieve_similar_successes(
     db: &Database,
     project_id: Option<&str>,
     query: &str,
@@ -622,30 +625,18 @@ pub fn retrieve_similar_successes(
     let Ok(permit) = WORKERS.try_acquire() else {
         return Ok(Vec::new());
     };
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let db = db.clone();
     let project = project_id.map(str::to_owned);
     let query = query.to_owned();
     let deadline = std::time::Instant::now() + BUDGET;
-    let work = move || {
+    let work = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let _ = tx.send(retrieve_feedback(
-            &db,
-            project.as_deref(),
-            &query,
-            top_k,
-            deadline,
-        ));
-    };
-    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-        runtime.spawn_blocking(work);
-    } else {
-        std::thread::Builder::new()
-            .name("feedback-search".into())
-            .spawn(work)?;
+        retrieve_feedback(&db, project.as_deref(), &query, top_k, deadline)
+    });
+    match tokio::time::timeout(BUDGET, work).await {
+        Ok(Ok(result)) => result,
+        _ => Ok(Vec::new()),
     }
-    rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-        .unwrap_or_else(|_| Ok(Vec::new()))
 }
 
 fn retrieve_feedback(
@@ -1185,6 +1176,43 @@ mod tests {
         let out = distill_text_llm(&provider, "mock-model", None, "already short", 500).await;
         assert_eq!(out, "already short");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn feedback_does_not_switch_summary_accounts_after_a_model_change() {
+        let (db, c, u, a) = open_db_with_conv_and_msgs();
+        db.conn()
+            .execute(
+                "UPDATE conversations SET agent_config_id='new' WHERE id=?1",
+                [&c],
+            )
+            .unwrap();
+        db.conn().execute("INSERT INTO agent_task_runs(id,conversation_id,turn_id,user_message_id,provider,model,artifacts_json)
+            SELECT 'r',conversation_id,id,user_message_id,'openai','gpt-4o-mini',json_object('runtimeSession',json_object('config',json_object('metadata',json_object('agentConfigId','old'))))
+            FROM conversation_turns WHERE user_message_id=?1",[&u]).unwrap();
+        db.set_message_feedback(&a, &c, 1, None).unwrap();
+        assert!(db
+            .begin_feedback_capture(&a)
+            .unwrap()
+            .unwrap()
+            .connection_id
+            .is_none());
+        db.set_message_feedback(&a, &c, 0, None).unwrap();
+        db.conn()
+            .execute(
+                "UPDATE conversations SET agent_config_id='old' WHERE id=?1",
+                [&c],
+            )
+            .unwrap();
+        db.set_message_feedback(&a, &c, 1, None).unwrap();
+        assert_eq!(
+            db.begin_feedback_capture(&a)
+                .unwrap()
+                .unwrap()
+                .connection_id
+                .as_deref(),
+            Some("old")
+        );
     }
 
     #[tokio::test]

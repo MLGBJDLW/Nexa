@@ -1345,7 +1345,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
                     moa_preset,
                     orchestration_profile,
                     custom_orchestration: custom_orchestration.clone(),
-                });
+                }).await;
             apply_desktop_agent_turn_config_effects(&db, &desktop_turn_config.effects);
             record_turn_launch_metric(
                 &db,

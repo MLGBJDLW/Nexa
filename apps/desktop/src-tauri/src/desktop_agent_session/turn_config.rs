@@ -97,7 +97,7 @@ fn memory_context_section(
     )
 }
 
-pub fn build_desktop_agent_turn_config(
+pub async fn build_desktop_agent_turn_config(
     request: DesktopAgentTurnConfigRequest<'_>,
 ) -> DesktopAgentTurnConfig {
     let DesktopAgentTurnConfigRequest {
@@ -205,6 +205,7 @@ pub fn build_desktop_agent_turn_config(
             message,
             3,
         )
+        .await
         .map(|hits| nexa_core::learning::build_learned_successes_section(&hits))
         .unwrap_or_default()
     } else {

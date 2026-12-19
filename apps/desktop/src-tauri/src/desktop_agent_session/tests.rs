@@ -1096,8 +1096,8 @@ fn desktop_summarization_provider_config_requires_provider_override() {
     assert_eq!(model, "gpt-summary");
 }
 
-#[test]
-fn context_policy_reaches_the_executor_and_matches_the_ui_budget() {
+#[tokio::test]
+async fn context_policy_reaches_the_executor_and_matches_the_ui_budget() {
     use nexa_core::context_policy::{policy_snapshot, ModelContextPolicy};
     let db = Database::open_memory().unwrap();
     let mut config = test_agent_config();
@@ -1113,7 +1113,7 @@ fn context_policy_reaches_the_executor_and_matches_the_ui_budget() {
         })
         .unwrap();
     let app = AppConfig::default();
-    let build = || {
+    let build = || async {
         build_desktop_agent_turn_config(DesktopAgentTurnConfigRequest {
             live_limits: None,
             source_scope_override: None,
@@ -1131,8 +1131,9 @@ fn context_policy_reaches_the_executor_and_matches_the_ui_budget() {
             orchestration_profile: OrchestrationProfile::Balanced,
             custom_orchestration: None,
         })
+        .await
     };
-    let original = build();
+    let original = build().await;
     assert_eq!(
         original.context_window_resolution.capacity_tokens,
         Some(128_000)
@@ -1150,7 +1151,7 @@ fn context_policy_reaches_the_executor_and_matches_the_ui_budget() {
     )
     .unwrap();
     let preview = policy_snapshot(&db, &config).unwrap();
-    let updated = build();
+    let updated = build().await;
     assert_eq!(
         updated.context_window_resolution.capacity_tokens,
         Some(64_000)
@@ -1174,7 +1175,7 @@ fn context_policy_reaches_the_executor_and_matches_the_ui_budget() {
     )
     .unwrap();
     assert_eq!(
-        build().context_window_resolution.capacity_tokens,
+        build().await.context_window_resolution.capacity_tokens,
         Some(1_050_000)
     );
     // An already prepared turn keeps its immutable policy.
@@ -1213,6 +1214,11 @@ fn desktop_summarization_provider_config_rejects_cross_provider_credential_reuse
     assert_eq!(model, "summary-b");
     assert_eq!(route.api_key.as_deref(), Some("summary-b"));
     assert_eq!(route.base_url.as_deref(), Some("http://127.0.0.1:48302/v1"));
+    let mut gateway = db_config.clone();
+    gateway.provider = "open_ai".into();
+    gateway.base_url = Some("https://ai-gateway.vercel.sh/v1".into());
+    gateway.summarization_provider = Some("open_ai".into());
+    assert!(resolve_desktop_summarization_provider_config(&db, &gateway).is_err());
     db_config.summarization_provider = Some("xai".into());
     assert!(resolve_desktop_summarization_provider_config(&db, &db_config).is_err());
     db_config.provider = "custom".into();
@@ -1243,8 +1249,8 @@ fn desktop_memory_extraction_provider_config_uses_summary_overrides() {
     assert_eq!(sniffed_config.provider_type, ProviderType::DeepSeek);
 }
 
-#[test]
-fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
+#[tokio::test]
+async fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
     let db = Database::open_memory().expect("open memory db");
     let project = db
         .create_project(&CreateProjectInput {
@@ -1316,6 +1322,7 @@ fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
     }
     let initial =
         build_desktop_agent_turn_config(request(&db, &conversation, &db_config, &app_cfg))
+            .await
             .executor_config;
     assert!(initial
         .system_prompt
@@ -1350,6 +1357,7 @@ fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
         &db_config,
         &app_cfg,
     ))
+    .await
     .executor_config;
     assert!(refreshed
         .system_prompt
@@ -1370,6 +1378,7 @@ fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
         &db_config,
         &app_cfg,
     ))
+    .await
     .executor_config;
     assert!(migrated
         .system_prompt
@@ -1385,6 +1394,7 @@ fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
         .expect("reload explicit prompt");
     let explicit_config =
         build_desktop_agent_turn_config(request(&db, &explicit, &db_config, &app_cfg))
+            .await
             .executor_config;
     assert!(explicit_config
         .system_prompt
@@ -1394,8 +1404,8 @@ fn project_workspace_instructions_are_live_and_episodes_are_evidence() {
         .contains("Follow workspace instruction v2"));
 }
 
-#[test]
-fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
+#[tokio::test]
+async fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
     let db = Database::open_memory().expect("open memory db");
     let root = std::env::temp_dir().join(format!("nexa-turn-config-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&root).expect("create source root");
@@ -1455,7 +1465,8 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
         moa_preset: MoaPresetId::FastReview,
         orchestration_profile: OrchestrationProfile::Balanced,
         custom_orchestration: None,
-    });
+    })
+    .await;
 
     assert_eq!(turn_config.source_scope_ids, vec![source.id.clone()]);
     assert!(turn_config
@@ -1544,6 +1555,7 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
         orchestration_profile: OrchestrationProfile::Balanced,
         custom_orchestration: None,
     })
+    .await
     .executor_config;
     assert_eq!(nexus.max_iterations, 7);
     assert_eq!(nexus.reasoning_effort, Some(ReasoningEffort::Max));
@@ -1589,6 +1601,7 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
         orchestration_profile: OrchestrationProfile::Deep,
         custom_orchestration: None,
     })
+    .await
     .executor_config;
     assert_eq!(nexus_auto.subagent_max_calls_per_turn, None);
     assert_eq!(nexus_auto.subagent_token_budget, None);
@@ -1634,6 +1647,7 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
             ..Default::default()
         }),
     })
+    .await
     .executor_config;
     assert_eq!(custom.max_iterations, 48);
     assert_eq!(custom.subagent_max_parallel, Some(7));
@@ -1650,8 +1664,8 @@ fn desktop_agent_turn_config_projects_prompt_and_executor_fields() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-#[test]
-fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
+#[tokio::test]
+async fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
     use nexa_core::embed::{create_embedder, EmbedderConfig};
     use std::io::{BufRead, Read, Write};
     use std::sync::atomic::AtomicUsize;
@@ -1762,7 +1776,8 @@ fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
         moa_preset: MoaPresetId::FastReview,
         orchestration_profile: OrchestrationProfile::Balanced,
         custom_orchestration: None,
-    });
+    })
+    .await;
     let elapsed = started.elapsed();
     let empty_calls = calls.load(Ordering::SeqCst);
     let mut message = nexa_core::conversation::ConversationMessage {
@@ -1794,7 +1809,9 @@ fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
         .unwrap();
     db.begin_feedback_capture(&message.id).unwrap().unwrap();
     let unindexed =
-        nexa_core::learning::retrieve_similar_successes(&db, None, "Synthetic query", 3).unwrap();
+        nexa_core::learning::retrieve_similar_successes(&db, None, "Synthetic query", 3)
+            .await
+            .unwrap();
     let unindexed_calls = calls.load(Ordering::SeqCst);
     assert!(db.index_feedback_example(None).unwrap());
     assert_eq!(calls.swap(0, Ordering::SeqCst), 1);
@@ -1804,6 +1821,7 @@ fn empty_learned_memory_does_not_call_embedding_before_the_model_request() {
         "Synthetic query private@example.org",
         3,
     )
+    .await
     .unwrap();
     finished.store(true, Ordering::SeqCst);
     server.join().unwrap();

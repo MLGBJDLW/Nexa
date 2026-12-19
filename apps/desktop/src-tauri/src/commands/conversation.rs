@@ -1437,94 +1437,61 @@ pub async fn generate_title_cmd(
     };
 
     // 1. Load a bounded excerpt containing both the opening and latest turns.
-    let title_context =
+    let mut title_context =
         title_context.ok_or_else(|| "No user message found for title generation.".to_string())?;
     let fallback_title = nexa_core::conversation::fallback_title(&title_context.fallback_message);
 
-    // 2. Prefer the config that actually owns this conversation. A global
-    //    default may point at another provider after the user switches models.
-    let db_config = configs
-        .iter()
-        .find(|config| {
+    // Bind the title to its owner. Legacy chats need one unambiguous match.
+    let db_config = if let Some(owner) = conversation.agent_config_id.as_deref() {
+        configs
+            .iter()
+            .find(|config| config.id == owner && config.provider == conversation.provider)
+    } else {
+        let mut matches = configs.iter().filter(|config| {
             config.provider.eq_ignore_ascii_case(&conversation.provider)
                 && config.model == conversation.model
-        })
-        .or_else(|| {
-            configs
-                .iter()
-                .find(|config| config.provider.eq_ignore_ascii_case(&conversation.provider))
-        })
-        .or_else(|| configs.iter().find(|config| config.is_default))
-        .cloned();
-
-    // 3. Build the provider + model pair. Provider/configuration failures are
-    //    not fatal to auto-title: persist the deterministic fallback instead.
+        });
+        matches.next().filter(|_| matches.next().is_none())
+    };
     let title = if let Some(db_config) = db_config {
-        let fallback_model = db_config.model.clone();
-        let provider_bundle = if let Some(summ_provider_name) =
-            db_config.summarization_provider.as_deref()
-        {
-            let summ_provider_type =
-                provider_type_for_parts(summ_provider_name, db_config.base_url.as_deref());
-            let summ_config = ProviderConfig {
-                provider_type: summ_provider_type,
-                api_key: Some(db_config.api_key.clone()),
-                base_url: db_config.base_url.clone(),
-                org_id: None,
-                timeout_secs: None,
-                streaming: db_config.provider_streaming,
-            };
-            match create_provider(summ_config) {
-                Ok(provider) => Ok((
-                    provider,
-                    db_config
-                        .summarization_model
-                        .clone()
-                        .unwrap_or_else(|| fallback_model.clone()),
-                    summ_provider_type,
-                )),
-                Err(error) => {
-                    warn!(
-                        "summarization provider '{summ_provider_name}' unavailable ({error}); falling back to the conversation provider"
-                    );
-                    let provider_type = provider_type_for_config(&db_config);
-                    create_provider(db_config_to_provider_config(&db_config, None)).map(
-                        |provider| {
-                            (
-                                provider,
-                                db_config
-                                    .summarization_model
-                                    .clone()
-                                    .unwrap_or_else(|| fallback_model.clone()),
-                                provider_type,
-                            )
-                        },
-                    )
-                }
-            }
-        } else {
-            let provider_type = provider_type_for_config(&db_config);
-            create_provider(db_config_to_provider_config(&db_config, None)).map(|provider| {
-                (
-                    provider,
-                    db_config
-                        .summarization_model
-                        .clone()
-                        .unwrap_or(fallback_model),
-                    provider_type,
-                )
-            })
-        };
+        let provider_bundle =
+            crate::desktop_agent_session::resolve_desktop_summarization_provider_config(
+                &state.db, db_config,
+            )
+            .and_then(|route| {
+                let (config, model) = match route {
+                    Some((config, _, model)) => (config, model),
+                    None => (
+                        db_config_to_provider_config(db_config, None),
+                        db_config
+                            .summarization_model
+                            .clone()
+                            .unwrap_or_else(|| conversation.model.clone()),
+                    ),
+                };
+                let provider_type = config.provider_type;
+                create_provider(config)
+                    .map(|provider| (provider, model, provider_type))
+                    .map_err(|error| error.to_string())
+            });
 
         match provider_bundle {
             Ok((provider, title_model, title_provider_type)) => {
-                let generated = nexa_core::conversation::generate_title_with_usage(
-                    provider.as_ref(),
-                    &title_model,
-                    Some(title_provider_type),
-                    &title_context,
-                )
-                .await;
+                let lease = state
+                    .db
+                    .privacy_lease(&nexa_core::agent::CancellationToken::new())
+                    .map_err(|e| e.to_string())?;
+                title_context.excerpt = lease.policy.redact_text(&title_context.excerpt);
+                title_context.fallback_message =
+                    lease.policy.redact_text(&title_context.fallback_message);
+                let generated = tokio::select! {
+                    biased;
+                    _ = lease.cancelled() => return Ok(fallback_title),
+                    generated = lease.scope(nexa_core::conversation::generate_title_with_usage(
+                        provider.as_ref(), &title_model, Some(title_provider_type), &title_context,
+                    )) => generated,
+                };
+                lease.ensure_current().map_err(|e| e.to_string())?;
                 if let Some(usage) = generated.usage.as_ref() {
                     let provider_id =
                         nexa_core::usage_analytics::provider_type_id(Some(title_provider_type));

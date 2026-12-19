@@ -27,12 +27,25 @@ pub fn resolve_desktop_summarization_provider_config(
             return same_name;
         }
         if requested_type == ProviderType::OpenAi {
-            let xai = candidate.provider.eq_ignore_ascii_case("xai")
-                || nexa_core::provider_catalog::display_preset_id(
-                    &candidate.provider,
-                    candidate.base_url.as_deref(),
-                ) == Some("xai");
-            return provider_name.eq_ignore_ascii_case("xai") == xai;
+            let requested = if matches!(
+                provider_name.to_ascii_lowercase().as_str(),
+                "openai" | "open_ai"
+            ) {
+                "openai"
+            } else {
+                provider_name
+            };
+            let key = if candidate.provider.eq_ignore_ascii_case("openai") {
+                "open_ai"
+            } else {
+                &candidate.provider
+            };
+            if let Some(preset) =
+                nexa_core::provider_catalog::display_preset_id(key, candidate.base_url.as_deref())
+            {
+                return preset.eq_ignore_ascii_case(requested);
+            }
+            return same_name || (requested == "openai" && key == "open_ai");
         }
         true
     };
