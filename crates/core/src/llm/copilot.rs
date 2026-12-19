@@ -407,11 +407,7 @@ impl CopilotProvider {
             let message = format!("GitHub Copilot model discovery failed (HTTP {status})");
             return Err(if status.as_u16() == 429 {
                 CoreError::RateLimited {
-                    retry_after_secs: response
-                        .headers()
-                        .get("retry-after")
-                        .and_then(|h| h.to_str().ok())
-                        .and_then(|s| s.parse().ok())
+                    retry_after_secs: crate::error::retry_after_secs(response.headers())
                         .unwrap_or(60),
                 }
             } else if status.is_server_error() {

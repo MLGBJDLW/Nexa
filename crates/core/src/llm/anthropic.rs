@@ -232,16 +232,6 @@ struct AnthropicUsage {
     cache_creation_input_tokens: Option<u32>,
 }
 
-#[derive(Deserialize)]
-struct AnthropicErrorResponse {
-    error: AnthropicErrorBody,
-}
-
-#[derive(Deserialize)]
-struct AnthropicErrorBody {
-    message: String,
-}
-
 // ---------------------------------------------------------------------------
 // Streaming wire types
 // ---------------------------------------------------------------------------
@@ -1743,36 +1733,7 @@ impl AnthropicProvider {
         &self,
         response: reqwest::Response,
     ) -> Result<reqwest::Response, CoreError> {
-        let status = response.status();
-        if status.is_success() {
-            return Ok(response);
-        }
-
-        if status.as_u16() == 429 {
-            let retry_after = response
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(60);
-            return Err(CoreError::RateLimited {
-                retry_after_secs: retry_after,
-            });
-        }
-
-        let body = response.text().await.unwrap_or_default();
-        let message = serde_json::from_str::<AnthropicErrorResponse>(&body)
-            .map(|e| e.error.message)
-            .unwrap_or_else(|_| format!("HTTP {status}: {body}"));
-
-        if status.is_server_error() {
-            Err(CoreError::ProviderUnavailable {
-                status: status.as_u16(),
-                message,
-            })
-        } else {
-            Err(CoreError::Llm(message))
-        }
+        super::transport::check_chat_response(response, self.config.api_key.as_deref()).await
     }
 }
 

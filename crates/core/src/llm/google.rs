@@ -283,16 +283,6 @@ struct GeminiUsageMetadata {
 }
 
 #[derive(Deserialize)]
-struct GeminiErrorResponse {
-    error: GeminiErrorBody,
-}
-
-#[derive(Deserialize)]
-struct GeminiErrorBody {
-    message: String,
-}
-
-#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GeminiListModelsResponse {
     models: Option<Vec<GeminiModel>>,
@@ -1831,42 +1821,16 @@ impl GeminiProvider {
         &self,
         response: reqwest::Response,
     ) -> Result<reqwest::Response, CoreError> {
-        let status = response.status();
-        if status.is_success() {
-            return Ok(response);
+        let result =
+            super::transport::check_chat_response(response, self.config.api_key.as_deref()).await;
+        if let Err(CoreError::Llm(message) | CoreError::ProviderUnavailable { message, .. }) =
+            &result
+        {
+            if let Some(error) = gemini_location_error(message) {
+                return Err(error);
+            }
         }
-
-        if status.as_u16() == 429 {
-            let retry_after = response
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(60);
-            return Err(CoreError::RateLimited {
-                retry_after_secs: retry_after,
-            });
-        }
-
-        let body = response.text().await.unwrap_or_default();
-        let mut message = serde_json::from_str::<GeminiErrorResponse>(&body)
-            .map(|e| e.error.message)
-            .unwrap_or_else(|_| format!("HTTP {status}: {body}"));
-        message =
-            crate::sensitive_data::sanitize_diagnostic(&message, self.config.api_key.as_deref());
-
-        if let Some(error) = gemini_location_error(&message) {
-            return Err(error);
-        }
-
-        if status.is_server_error() {
-            Err(CoreError::ProviderUnavailable {
-                status: status.as_u16(),
-                message,
-            })
-        } else {
-            Err(CoreError::Llm(message))
-        }
+        result
     }
 }
 

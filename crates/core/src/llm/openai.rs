@@ -470,16 +470,6 @@ fn usage_from_oai_usage_with_route(
     }
 }
 
-#[derive(Deserialize)]
-struct OaiErrorResponse {
-    error: OaiErrorBody,
-}
-
-#[derive(Deserialize)]
-struct OaiErrorBody {
-    message: String,
-}
-
 // ---------------------------------------------------------------------------
 // Model detection helpers
 // ---------------------------------------------------------------------------
@@ -3502,46 +3492,17 @@ impl OpenAiProvider {
         &self,
         response: reqwest::Response,
     ) -> Result<reqwest::Response, CoreError> {
-        let status = response.status();
-        if status.is_success() {
-            return Ok(response);
-        }
-
-        // 429 → rate-limited with optional Retry-After header.
-        if status.as_u16() == 429 {
-            let retry_after = response
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(60);
-            return Err(CoreError::RateLimited {
-                retry_after_secs: retry_after,
-            });
-        }
-
-        // Try to extract the structured error message.
-        let body = response.text().await.unwrap_or_default();
-        let message = serde_json::from_str::<OaiErrorResponse>(&body)
-            .map(|e| e.error.message)
-            .unwrap_or_else(|_| format!("HTTP {status}: {body}"));
-
-        if status == reqwest::StatusCode::UNAUTHORIZED && is_openrouter_config(&self.config) {
-            return Err(CoreError::Llm(format!(
+        let router_auth = response.status() == reqwest::StatusCode::UNAUTHORIZED
+            && is_openrouter_config(&self.config);
+        match super::transport::check_chat_response(response, self.config.api_key.as_deref()).await
+        {
+            Err(CoreError::Llm(message)) if router_auth => Err(CoreError::Llm(format!(
                 "OpenRouter authentication rejected (HTTP 401): {message} \
                  Check the API key in Settings > Providers. Use an active inference API key \
                  from https://openrouter.ai/settings/keys; management/provisioning keys cannot \
                  call models. If the inference key is valid, check OpenRouter service status."
-            )));
-        }
-
-        if status.is_server_error() {
-            Err(CoreError::ProviderUnavailable {
-                status: status.as_u16(),
-                message,
-            })
-        } else {
-            Err(CoreError::Llm(message))
+            ))),
+            result => result,
         }
     }
 
@@ -6920,7 +6881,7 @@ data: [DONE]
                 let server = tokio::spawn(async move {
                     let (mut socket, _) = listener.accept().await.unwrap();
                     read_json_request(&mut socket).await.unwrap();
-                    let body = r#"{"error":{"code":401,"message":"User not found."}}"#;
+                    let body = r#"{"error":{"code":401,"message":"User not found. test-secret https://example.test?token=signed-query"},"request":"private prompt"}"#;
                     socket.write_all(format!(
                         "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
@@ -6960,6 +6921,8 @@ data: [DONE]
                 assert!(matches!(error, CoreError::Llm(_)));
                 assert!(message.contains("User not found."));
                 assert!(!message.contains("test-secret"));
+                assert!(!message.contains("signed-query"));
+                assert!(!message.contains("private prompt"));
                 assert_eq!(
                     message.contains("management/provisioning"),
                     provider_type == ProviderType::OpenRouter
@@ -8150,7 +8113,7 @@ data: [DONE]
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.in_progress\"}\n\n",
                 "",
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\nConnection: close\r\n\r\n{",
-                "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
             ] {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -8177,7 +8140,9 @@ data: [DONE]
         ));
         assert!(matches!(
             provider.stream_events(&request).await,
-            Err(CoreError::RateLimited { .. })
+            Err(CoreError::RateLimited {
+                retry_after_secs: 0
+            })
         ));
         request.reasoning_effort = None;
         let mut events = provider.stream_events(&request).await.unwrap();

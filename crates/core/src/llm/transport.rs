@@ -451,6 +451,74 @@ pub(crate) fn describe_http_error(error: &reqwest::Error) -> String {
     crate::sensitive_data::sanitize_diagnostic(&scrubbed, None)
 }
 
+/// Read diagnostics only from unsuccessful responses. A proxy can send a
+/// whole request dump, a large HTML page or an endless error stream instead
+/// of a provider error. Never display a partial or unrecognized JSON body.
+pub(super) async fn provider_error_message(
+    mut response: reqwest::Response,
+    credential: Option<&str>,
+) -> String {
+    const MAX_ERROR_BYTES: usize = 64 * 1024;
+    let status = response.status();
+    let detail = tokio::time::timeout(Duration::from_secs(5), async {
+        if response
+            .content_length()
+            .is_some_and(|len| len > MAX_ERROR_BYTES as u64)
+        {
+            return None;
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.ok()? {
+            if chunk.len() > MAX_ERROR_BYTES - body.len() {
+                return None;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let text = std::str::from_utf8(&body).ok()?.trim();
+        let scrub = |message: &str| crate::sensitive_data::sanitize_diagnostic(message, credential);
+        match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(value) => ["/error/message", "/error", "/message", "/detail"]
+                .iter()
+                .filter_map(|path| value.pointer(path)?.as_str())
+                .find(|message| !message.trim().is_empty())
+                .map(scrub),
+            Err(_) if !text.is_empty() && !text.starts_with(['{', '[', '<']) => {
+                Some(format!("HTTP {status}: {}", scrub(text)))
+            }
+            Err(_) => None,
+        }
+    })
+    .await;
+    detail
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| format!("HTTP {status}"))
+}
+
+pub(super) async fn check_chat_response(
+    response: reqwest::Response,
+    credential: Option<&str>,
+) -> Result<reqwest::Response, CoreError> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(CoreError::RateLimited {
+            retry_after_secs: crate::error::retry_after_secs(response.headers()).unwrap_or(60),
+        });
+    }
+    let message = provider_error_message(response, credential).await;
+    if status.is_server_error() {
+        Err(CoreError::ProviderUnavailable {
+            status: status.as_u16(),
+            message,
+        })
+    } else {
+        Err(CoreError::Llm(message))
+    }
+}
+
 /// Share the same retry classification across native and compatible adapters.
 /// Header/HTTP2 resets are often wrapped as request errors, not `is_connect`.
 pub(crate) fn classify_http_error(error: &reqwest::Error, context: &str) -> CoreError {
