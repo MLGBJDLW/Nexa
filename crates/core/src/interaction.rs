@@ -3167,10 +3167,18 @@ mod tests {
         });
         assert!(fixture.db.resolve_phone_answer(retry.clone()).is_err());
         let desktop_key = format!("interaction-response:{}", input.interaction_id);
+        let stop_target = || {
+            fixture
+                .db
+                .desktop_run_for_launch(&fixture.conversation_id, &desktop_key)
+                .unwrap()
+        };
+        assert_eq!(stop_target(), None);
         let first_launch = fixture
             .db
             .resume_agent_turn_with_interaction_response(&message, None, None, &desktop_key, &input)
             .unwrap();
+        assert_eq!(stop_target(), Some(first_launch.run_id.clone()));
         assert_eq!(first_launch.status, "queued");
         assert!(!first_launch.reused);
         let message_count = fixture

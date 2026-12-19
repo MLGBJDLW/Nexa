@@ -2982,6 +2982,41 @@ impl Database {
         .map_err(CoreError::Database)
     }
 
+    /// Resolve an unacknowledged desktop launch only after its transaction
+    /// committed. Continuations reuse the run and keep the new key on the
+    /// checkpoint or answer, never on the original task row.
+    pub fn desktop_run_for_launch(
+        &self,
+        conversation_id: &str,
+        key: &str,
+    ) -> Result<Option<String>, CoreError> {
+        let (sql, id) = if let Some(id) = key.strip_prefix("task-resume:") {
+            (
+                "SELECT r.id FROM task_resume_checkpoints c
+                 JOIN agent_task_runs r ON r.id = c.run_id
+                 WHERE r.conversation_id = ?1 AND c.launch_idempotency_key = ?2
+                   AND c.id = ?3 AND c.response_message_id IS NOT NULL",
+                id,
+            )
+        } else if let Some(id) = key.strip_prefix("interaction-response:") {
+            (
+                "SELECT i.run_id FROM interaction_responses a
+                 JOIN interaction_requests i ON i.id = a.interaction_id
+                 WHERE i.conversation_id = ?1 AND a.launch_idempotency_key = ?2
+                   AND i.id = ?3 AND a.response_message_id IS NOT NULL",
+                id,
+            )
+        } else {
+            return Ok(self
+                .find_agent_turn_by_idempotency_key(conversation_id, key)?
+                .map(|launch| launch.run_id));
+        };
+        self.conn()
+            .query_row(sql, [conversation_id, key, id], |row| row.get(0))
+            .optional()
+            .map_err(CoreError::Database)
+    }
+
     /// Create a durable task run for a conversation turn.
     pub fn create_agent_task_run(
         &self,

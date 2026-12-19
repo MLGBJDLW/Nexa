@@ -2044,8 +2044,9 @@ export const removeConversationFromProject = (conversationId: string) =>
 
 // ── Agent Chat ──────────────────────────────────────────────────────────
 
-export const agentChat = (input: AgentChatRequestInput) => {
+export const agentChat = (input: AgentChatRequestInput, onLaunch?: (idempotencyKey: string) => void) => {
   const request = buildAgentChatRequest(input);
+  onLaunch?.(request.idempotencyKey);
   return invoke<AgentTurnHandle>('agent_chat_cmd', { request });
 };
 
@@ -2055,7 +2056,9 @@ export const agentSteer = (conversationId: string, message: string) =>
 export const agentLowerReasoningAndRetry = (conversationId: string) =>
   invoke<void>('agent_lower_reasoning_and_retry_cmd', { conversationId });
 
-export const agentStop = (conversationId: string, target?: { runId: string } | { interactionId: string }) =>
+export type AgentStopTarget = { runId: string } | { interactionId: string } | { idempotencyKey: string };
+
+export const agentStop = (conversationId: string, target: AgentStopTarget) =>
   invoke<void>('agent_stop_cmd', { conversationId, target });
 
 export type ContextWindowAuthority =

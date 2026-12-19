@@ -2291,6 +2291,84 @@ mod initialization_error_tests {
             interaction_run_stop_path("running"),
             InteractionRunStopPath::PauseRunning,
         );
+        for status in ["completed", "cancelled", "failed", "timed_out", "unknown"] {
+            assert_eq!(
+                interaction_run_stop_path(status),
+                InteractionRunStopPath::Inactive
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_stop_never_falls_back_to_the_conversation_before_launch() {
+        use super::{stop_run_id, AgentStopTarget};
+        let db = Database::open_memory().unwrap();
+        let reader = nexa_core::db_executor::DatabaseExecutor::new(db.clone(), 1).unwrap();
+        let conversation = db
+            .create_conversation(&CreateConversationInput {
+                provider: "openai".into(),
+                model: "test".into(),
+                system_prompt: None,
+                collection_context: None,
+                project_id: None,
+                persona_id: None,
+            })
+            .unwrap();
+        let id = &conversation.id;
+        let target = |key: &str| Some(AgentStopTarget::IdempotencyKey(key.into()));
+        assert_eq!(stop_run_id(&reader, id, None).await.unwrap(), None);
+        assert!(stop_run_id(&reader, id, target("pending")).await.is_err());
+        let message = ConversationMessage {
+            id: "stop-user".into(),
+            conversation_id: id.clone(),
+            role: Role::User,
+            content: "Start".into(),
+            tool_call_id: None,
+            tool_calls: vec![],
+            artifacts: None,
+            token_count: 1,
+            created_at: String::new(),
+            sort_order: 0,
+            thinking: None,
+            image_attachments: None,
+        };
+        let launch = db
+            .create_agent_turn_and_run(&message, "Start", None, None, "pending")
+            .unwrap();
+        assert_eq!(
+            stop_run_id(&reader, id, target("pending")).await.unwrap(),
+            Some(launch.run_id.clone())
+        );
+        assert!(stop_run_id(&reader, "other", target("pending"))
+            .await
+            .is_err());
+        let checkpoint = db
+            .create_task_resume_checkpoint(&launch.run_id, "user_stop")
+            .unwrap();
+        db.update_agent_task_run_progress(
+            &launch.run_id,
+            Some("paused"),
+            Some("paused"),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let key = format!("task-resume:{}", checkpoint.id);
+        assert!(stop_run_id(&reader, id, target(&key)).await.is_err());
+        let response = ConversationMessage {
+            id: "resume-user".into(),
+            content: checkpoint.resume_prompt,
+            ..message
+        };
+        db.resume_agent_turn_from_checkpoint(&response, None, None, &key, &checkpoint.id)
+            .unwrap();
+        assert_eq!(
+            stop_run_id(&reader, id, target(&key)).await.unwrap(),
+            Some(launch.run_id)
+        );
+        assert!(stop_run_id(&reader, "other", target(&key)).await.is_err());
     }
 }
 
@@ -2585,13 +2663,17 @@ enum InteractionRunStopPath {
     AlreadyPaused,
     PauseRunning,
     FinalizeCancellation,
+    Inactive,
 }
 
 fn interaction_run_stop_path(status: &str) -> InteractionRunStopPath {
     match status {
         "paused" => InteractionRunStopPath::AlreadyPaused,
         "awaiting_user_input" | "cancelling" => InteractionRunStopPath::FinalizeCancellation,
-        _ => InteractionRunStopPath::PauseRunning,
+        "queued" | "running" | "waiting_approval" | "recovering" => {
+            InteractionRunStopPath::PauseRunning
+        }
+        _ => InteractionRunStopPath::Inactive,
     }
 }
 
@@ -2600,6 +2682,38 @@ fn interaction_run_stop_path(status: &str) -> InteractionRunStopPath {
 pub enum AgentStopTarget {
     RunId(String),
     InteractionId(String),
+    IdempotencyKey(String),
+}
+
+const TASK_CHANGED: &str = "The active task has changed. Refresh before stopping it.";
+
+async fn stop_run_id(
+    db: &DatabaseExecutor,
+    conversation_id: &str,
+    target: Option<AgentStopTarget>,
+) -> Result<Option<String>, String> {
+    let conversation_id = conversation_id.to_owned();
+    match target {
+        Some(AgentStopTarget::RunId(id)) => Ok(Some(id)),
+        Some(AgentStopTarget::InteractionId(id)) => db
+            .read_control(move |db| db.get_interaction_request_run_id(&id))
+            .await
+            .map(|result| Some(result.value))
+            .map_err(|error| error.to_string()),
+        Some(AgentStopTarget::IdempotencyKey(key)) => db
+            .read_control(move |db| db.desktop_run_for_launch(&conversation_id, &key))
+            .await
+            .map_err(|error| error.to_string())?
+            .value
+            .map(Some)
+            .ok_or_else(|| "The task is still starting. Stop will retry after launch.".into()),
+        // Only older paired phones send an explicitly unscoped command.
+        None => db
+            .read_control(move |db| db.stoppable_interaction_run_for_conversation(&conversation_id))
+            .await
+            .map(|result| result.value)
+            .map_err(|error| error.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -2611,27 +2725,9 @@ pub async fn agent_stop_cmd(
     conversation_id: String,
     target: Option<AgentStopTarget>,
 ) -> Result<(), String> {
-    const TASK_CHANGED: &str = "The active task has changed. Refresh before stopping it.";
-    let lookup_conversation = conversation_id.clone();
-    let (waiting_run, expected_run) = state
-        .db_executor
-        .read_control(move |db| {
-            let expected = match target {
-                Some(AgentStopTarget::InteractionId(id)) => {
-                    Some(db.get_interaction_request_run_id(&id)?)
-                }
-                Some(AgentStopTarget::RunId(id)) => Some(id),
-                None => None,
-            };
-            let waiting = db
-                .stoppable_interaction_run_for_conversation(&lookup_conversation)?
-                .filter(|id| expected.as_ref().is_none_or(|target| target == id));
-            Ok((waiting, expected))
-        })
-        .await
-        .map_err(|error| error.to_string())?
-        .value;
-    if let Some(run_id) = waiting_run {
+    if let Some(run_id) = stop_run_id(&state.db_executor, &conversation_id, target).await? {
+        // A queued task is visible before registration. Read the status after
+        // the launcher's lifecycle guard releases, including for ordinary runs.
         let _run_lifecycle_guard = agent_state.sessions.acquire_run_lifecycle(&run_id).await;
         let lookup_run = run_id.clone();
         let run = state
@@ -2641,6 +2737,9 @@ pub async fn agent_stop_cmd(
             .map_err(|error| error.to_string())?
             .value;
         let stop = interaction_run_stop_path(&run.status);
+        if run.conversation_id != conversation_id || stop == InteractionRunStopPath::Inactive {
+            return Err(TASK_CHANGED.into());
+        }
         if stop == InteractionRunStopPath::AlreadyPaused {
             return Ok(());
         }
@@ -2652,20 +2751,19 @@ pub async fn agent_stop_cmd(
             .await
             .map_err(|_| TASK_CHANGED)?;
         if stop == InteractionRunStopPath::PauseRunning {
-            if let Some(turn) = turn {
-                request_desktop_running_agent_stop(
-                    turn,
-                    DesktopRunningAgentStopRequest {
-                        db: state.db.clone(),
-                        app_handle,
-                        conversation_id,
-                        pending_approvals: approval_state.pending.clone(),
-                    },
-                )
-                .await
-                .map_err(|error| error.message)?;
-            }
-            return Ok(());
+            // No executor is not proof of a completed pause. The command may
+            // have won the short race between the DB commit and launch guard.
+            return request_desktop_running_agent_stop(
+                turn.ok_or(TASK_CHANGED)?,
+                DesktopRunningAgentStopRequest {
+                    db: state.db.clone(),
+                    app_handle,
+                    conversation_id,
+                    pending_approvals: approval_state.pending.clone(),
+                },
+            )
+            .await
+            .map_err(|error| error.message);
         }
         let mut event_outbox = None;
         let mut task_orchestrator_run_id = None;
@@ -2731,15 +2829,7 @@ pub async fn agent_stop_cmd(
         return Ok(());
     }
 
-    let turn = match expected_run {
-        Some(id) => agent_state
-            .sessions
-            .take_for_run(&conversation_id, &id)
-            .await
-            .map_err(|_| TASK_CHANGED)?,
-        None => agent_state.sessions.take(&conversation_id).await,
-    };
-    if let Some(turn) = turn {
+    if let Some(turn) = agent_state.sessions.take(&conversation_id).await {
         if let Err(error) = request_desktop_running_agent_stop(
             turn,
             DesktopRunningAgentStopRequest {

@@ -15,6 +15,44 @@ const EMPTY_TRACE_EVENTS: TraceEvent[] = [];
 const EMPTY_APPROVALS: ApprovalRequest[] = [];
 const EMPTY_TASK_EVENTS: StreamState['taskEvents'] = [];
 
+// Streams survive navigation and can be observed by several mounted views.
+// A late task snapshot alone does not identify a pending local launch.
+interface PendingLaunch {
+  key: string;
+  stopTimer?: number;
+  stopByKey?: Promise<boolean>;
+}
+const pendingLaunches = new WeakMap<StreamState, PendingLaunch>();
+const stopping = new WeakSet<StreamState>();
+const streamOwner = (id: string) => streamStore.selectStream(id, state => state);
+
+async function stopRun(conversationId: string, owner: StreamState, target: api.AgentStopTarget) {
+  if (stopping.has(owner)) return false;
+  stopping.add(owner);
+  const stillCurrent = () => streamOwner(conversationId) === owner
+    && (!('runId' in target) || streamStore.getRunId(conversationId) === target.runId);
+  try {
+    await api.agentStop(conversationId, target);
+    if (stillCurrent() && owner.isStreaming) streamStore.markResumableSuspension(conversationId);
+    return true;
+  } catch (error) {
+    // Persistence failure can already have terminalized the backend run.
+    if ('runId' in target && stillCurrent()) {
+      try {
+        const runs = await api.getAgentTaskRuns(conversationId);
+        const run = runs.find(candidate => candidate.id === target.runId);
+        if (run && stillCurrent()) {
+          streamStore.applyTaskSnapshot({ conversationId, type: 'taskRunUpdated', taskRun: run });
+        }
+      } catch { /* Retain live state if the backend cannot be reached. */ }
+    }
+    if (stillCurrent()) toast.error(String(error));
+    return false;
+  } finally {
+    stopping.delete(owner);
+  }
+}
+
 function transcript(state: StreamState | undefined) {
   return {
     streamText: state?.streamText ?? '',
@@ -28,6 +66,7 @@ function transcript(state: StreamState | undefined) {
 function session(state: StreamState | undefined) {
   const lastUsage: UsageTotal | null = state?.lastUsage ?? null;
   return {
+    owner: state,
     hasTraceOrRounds: Boolean(state?.traceEvents.length || state?.streamRounds.length),
     hasAnswer: Boolean(state?.streamText),
     toolCalls: state?.toolCalls ?? EMPTY_TOOLS,
@@ -74,7 +113,8 @@ export function useSessionAgentStream(watchConversationId?: string | null) {
   const [sentId, setSentId] = useState<string | null>(null);
   const activeConversation = watchConversationId === undefined ? sentId : watchConversationId;
   useLayoutEffect(() => activeConversation ? streamStore.retainView(activeConversation) : undefined, [activeConversation]);
-  const state = useProjection(activeConversation, session);
+  const { owner, ...state } = useProjection(activeConversation, session);
+  const displayedRunId = activeConversation ? streamStore.getRunId(activeConversation) : undefined;
   const activeConversationRef = useRef(activeConversation);
   activeConversationRef.current = activeConversation;
 
@@ -86,44 +126,55 @@ export function useSessionAgentStream(watchConversationId?: string | null) {
     activeConversationRef.current = conversationId;
     setSentId(conversationId);
     streamStore.startStream(conversationId);
+    const launched = streamOwner(conversationId)!;
+    const launch: PendingLaunch = { key: '' };
+    pendingLaunches.set(launched, launch);
 
     try {
-      const handle = await api.agentChat(input);
-      streamStore.bindTurnHandle(conversationId, handle);
-      if (handle && agentTurnStateSuspendsStream(handle.state)) {
+      const handle = await api.agentChat(input, key => { launch.key = key; });
+      const ownsView = streamOwner(conversationId) === launched;
+      if (ownsView) streamStore.bindTurnHandle(conversationId, handle);
+      if ((launch.stopTimer !== undefined || launch.stopByKey) && handle?.runId) {
+        // Binding may replace a projection claimed by a stale early event.
+        // A superseded launch can still honor its own Stop without rebinding.
+        const bound = ownsView ? streamOwner(conversationId)! : launched;
+        void Promise.resolve(launch.stopByKey).then(stopped => {
+          if (!stopped) void stopRun(conversationId, bound, { runId: handle.runId });
+          else if (bound !== launched && streamOwner(conversationId) === bound && bound.isStreaming) {
+            streamStore.markResumableSuspension(conversationId);
+          }
+        });
+      }
+      if (ownsView && handle && agentTurnStateSuspendsStream(handle.state)) {
         streamStore.markResumableSuspension(conversationId);
       }
       return handle;
     } catch (err) {
-      streamStore.sendError(conversationId, String(err));
+      if (streamOwner(conversationId) === launched) streamStore.sendError(conversationId, String(err));
       if (options.propagateErrors) throw err;
+    } finally {
+      window.clearTimeout(launch.stopTimer);
+      pendingLaunches.delete(launched);
     }
   }, []);
 
-  const stop = useCallback(async (conversationId: string) => {
-    const before = streamStore.getStream(conversationId);
-    const runId = before?.turnHandle?.runId ?? before?.taskRun?.id;
-    const stillCurrent = () => {
-      const current = streamStore.getStream(conversationId);
-      return (current?.turnHandle?.runId ?? current?.taskRun?.id) === runId
-        && current?.turnTiming?.startedAtEpochMs === before?.turnTiming?.startedAtEpochMs;
-    };
-    try {
-      await api.agentStop(conversationId, runId ? { runId } : undefined);
-      if (stillCurrent()) streamStore.markResumableSuspension(conversationId);
-    } catch (error) {
-      // Persistence failure can already have terminalized the backend run.
-      // Reconcile that exact run instead of leaving the spinner until timeout.
-      try {
-        const runs = await api.getAgentTaskRuns(conversationId);
-        const run = runs.find(candidate => candidate.id === runId);
-        if (run && stillCurrent()) {
-          streamStore.applyTaskSnapshot({ conversationId, type: 'taskRunUpdated', taskRun: run });
-        }
-      } catch { /* Retain live state if the backend cannot be reached. */ }
-      if (stillCurrent()) toast.error(String(error));
+  const stop = useCallback((conversationId: string) => {
+    if (!owner?.isStreaming || conversationId !== activeConversation || streamOwner(conversationId) !== owner) return;
+    const launch = pendingLaunches.get(owner);
+    if (launch) {
+      // Prefer the acknowledgement. A slow or lost reply can still be
+      // stopped via the exact key committed by this launch transaction.
+      launch.stopTimer ??= window.setTimeout(() => {
+        launch.stopByKey = stopRun(conversationId, owner, { idempotencyKey: launch.key });
+        // A failed lookup leaves Stop available even if the acknowledgement
+        // never arrives. The original intent also survives a late reply.
+        void launch.stopByKey.then(stopped => { if (!stopped) launch.stopTimer = undefined; });
+      }, 1_000);
+      return;
     }
-  }, []);
+    const runId = owner.turnHandle?.runId ?? displayedRunId;
+    if (runId) void stopRun(conversationId, owner, { runId });
+  }, [activeConversation, displayedRunId, owner]);
 
   const clearPreview = useCallback(() => {
     const convId = activeConversationRef.current;
