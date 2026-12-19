@@ -433,8 +433,8 @@ impl SubagentLifecycleRuntime {
             ));
         }
         worker
-            .steering_tx
-            .send(AgentSteeringMessage::text(input))
+            .steering_readiness
+            .enqueue(&worker.steering_tx, AgentSteeringMessage::text(input))
             .map_err(|_| CoreError::Agent(format!("Subagent '{agent_id}' input channel closed")))?;
         Ok(worker.bridge())
     }
@@ -595,6 +595,10 @@ pub struct SubagentEventBridge {
 }
 
 impl SubagentEventBridge {
+    pub(crate) fn steering_readiness(&self) -> SteeringReadiness {
+        self.steering_readiness.clone()
+    }
+
     pub fn agent_id(&self) -> &str {
         &self.agent_id
     }

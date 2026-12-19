@@ -950,6 +950,10 @@ pub(super) async fn execute_subagent_worker(
     } else {
         tools
     };
+    let steering_readiness = lifecycle_events
+        .as_ref()
+        .map(SubagentEventBridge::steering_readiness)
+        .unwrap_or_default();
     let activity_runtime = match lifecycle_events.as_ref() {
         Some(events) => events.activity_runtime(),
         None => nexa_core::activity::ActivityRuntime::with_database(db.clone())?,
@@ -1083,7 +1087,7 @@ pub(super) async fn execute_subagent_worker(
                         events: tx,
                         cancellation: execution_cancel,
                         steering,
-                        steering_readiness: Default::default(),
+                        steering_readiness,
                         approval,
                         visual_interpreter,
                     })

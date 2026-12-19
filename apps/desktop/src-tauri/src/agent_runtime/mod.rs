@@ -150,8 +150,7 @@ impl PreparedTurn {
 
     /// The peer can finish while usage, tool receipts or command events are
     /// waiting for the UI. Take any input accepted in that interval first.
-    /// Closing before the final receive seals the send/check race: later
-    /// callers see a closed channel instead of a false delivery receipt.
+    /// The final receive and close share admission with all external senders.
     async fn persist_next_follow_up(
         &mut self,
         queue: &mut std::collections::VecDeque<AgentSteeringMessage>,
@@ -159,15 +158,8 @@ impl PreparedTurn {
         allow_images: impl Fn(&AgentSteeringMessage) -> bool,
     ) -> Result<Option<AgentSteeringMessage>, CoreError> {
         while queue.is_empty() {
-            let message = match self.steering.try_recv() {
-                Ok(message) => message,
-                Err(_) => {
-                    self.steering.close();
-                    let Some(message) = self.steering.recv().await else {
-                        return Ok(None);
-                    };
-                    message
-                }
+            let Some(message) = self.steering_readiness.next_or_close(&mut self.steering) else {
+                return Ok(None);
             };
             if self
                 .can_deliver_steering(&message, allow_images(&message))

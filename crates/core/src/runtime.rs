@@ -35,6 +35,9 @@ pub struct SteeringReadiness(Option<Arc<SteeringInbox>>);
 #[derive(Default)]
 struct SteeringInbox {
     ready: AtomicBool,
+    // Only the last empty check competes with producers. Never hold this
+    // across an await, a database write or a provider request.
+    admission: Mutex<()>,
     // The driver and its receiver are destroyed at a hard stop. Keep only
     // accepted text that has not yet reached the ordered transcript.
     pending: Mutex<VecDeque<(Uuid, String)>>,
@@ -73,6 +76,44 @@ impl SteeringReadiness {
         self.0
             .as_ref()
             .is_none_or(|inbox| inbox.ready.load(Ordering::Acquire))
+    }
+
+    fn admission(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        self.0
+            .as_ref()
+            .map(|inbox| inbox.admission.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub fn enqueue(
+        &self,
+        sender: &tokio::sync::mpsc::UnboundedSender<AgentSteeringMessage>,
+        message: AgentSteeringMessage,
+    ) -> Result<(), CoreError> {
+        let _admission = self.admission();
+        sender.send(message).map_err(|error| {
+            if let Some(receipt) = error.0.receipt {
+                receipt.release();
+            }
+            CoreError::InvalidInput(
+                "Agent turn is no longer accepting steering messages.".to_string(),
+            )
+        })
+    }
+
+    /// An accepted correction keeps the receiver open for its continuation.
+    /// Otherwise close it before admitting the next sender.
+    pub fn next_or_close(
+        &self,
+        receiver: &mut tokio::sync::mpsc::UnboundedReceiver<AgentSteeringMessage>,
+    ) -> Option<AgentSteeringMessage> {
+        let _admission = self.admission();
+        match receiver.try_recv() {
+            Ok(message) => Some(message),
+            Err(_) => {
+                receiver.close();
+                None
+            }
+        }
     }
 
     /// An in-flight host callback may still own the transcript when the driver
@@ -151,14 +192,7 @@ impl ActiveAgentTurn {
         }
         let mut message = AgentSteeringMessage::text(message);
         self.steering_readiness.track(&mut message);
-        self.steering_tx.send(message).map_err(|error| {
-            if let Some(receipt) = error.0.receipt {
-                receipt.release();
-            }
-            CoreError::InvalidInput(
-                "Agent turn is no longer accepting steering messages.".to_string(),
-            )
-        })
+        self.steering_readiness.enqueue(&self.steering_tx, message)
     }
 
     pub fn recover(&self, control: AgentRecoveryControl) -> Result<(), CoreError> {
@@ -167,8 +201,8 @@ impl ActiveAgentTurn {
                 "Agent turn is no longer running.".to_string(),
             ));
         }
-        self.steering_tx
-            .send(AgentSteeringMessage::recovery(control))
+        self.steering_readiness
+            .enqueue(&self.steering_tx, AgentSteeringMessage::recovery(control))
             .map_err(|_| {
                 CoreError::InvalidInput(
                     "Agent turn is no longer accepting recovery controls.".to_string(),
@@ -358,7 +392,9 @@ impl AgentSessionManager {
         let active = self.active.lock().await;
         active
             .get(session_id)
-            .filter(|turn| !turn.is_finished())
+            // External drivers own their context and must never expose a
+            // sender that could bypass the coordinated follow-up boundary.
+            .filter(|turn| !turn.is_finished() && turn.steering_readiness.0.is_none())
             .map(|turn| turn.steering_tx.clone())
     }
 
@@ -1204,14 +1240,28 @@ mod tests {
             .steer_active_run("session-1", Some("run-1"), "stale")
             .await
             .is_err());
+        assert!(manager.context_fork_target("session-1").await.is_none());
+        assert!(matches!(
+            second_rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
         manager
             .steer_active_run("session-1", Some("run-2"), "keep going")
             .await
             .expect("active turn should accept steering");
         assert_eq!(
-            second_rx.recv().await.expect("steering message").content,
+            readiness.next_or_close(&mut second_rx).unwrap().content,
             "keep going"
         );
+        assert!(!second_rx.is_closed());
+        manager.steer("session-1", "one more change").await.unwrap();
+        assert_eq!(
+            readiness.next_or_close(&mut second_rx).unwrap().content,
+            "one more change"
+        );
+        assert!(readiness.next_or_close(&mut second_rx).is_none());
+        assert!(second_rx.is_closed());
+        assert!(manager.steer("session-1", "too late").await.is_err());
         assert!(
             !manager
                 .claim_frontend_paint_metric("session-1", "run-1", "turn-1")
