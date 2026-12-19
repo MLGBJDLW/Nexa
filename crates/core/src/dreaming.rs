@@ -104,6 +104,7 @@ struct NewDreamArtifact {
 
 #[derive(Debug, Clone, Default)]
 struct DreamScope {
+    conversation_id: Option<String>,
     source_ids: Vec<String>,
     project_ids: Vec<String>,
     source_scope_present: bool,
@@ -113,6 +114,9 @@ struct DreamScope {
 impl DreamScope {
     fn from_json(value: &Value) -> Self {
         Self {
+            conversation_id: value
+                .get("conversationId")
+                .map(|id| id.as_str().unwrap_or("").trim().to_owned()),
             source_ids: collect_scope_ids(value, "sourceIds", "sourceId"),
             project_ids: collect_scope_ids(value, "projectIds", "projectId"),
             source_scope_present: value.get("sourceIds").is_some()
@@ -180,6 +184,11 @@ impl Database {
         let mut remaining_artifacts = input.max_artifacts.unwrap_or(24).clamp(1, 100);
         let project_memory_artifacts =
             self.create_project_memory_dream_artifacts(&run_id, &scope, &mut remaining_artifacts)?;
+        // Conversation-triggered consolidation must never fan out into a
+        // workspace-wide graph, health or query-log scan.
+        if scope.conversation_id.is_some() {
+            remaining_artifacts = 0;
+        }
         let graph_relation_artifacts =
             self.create_graph_relation_dream_artifacts(&run_id, &scope, &mut remaining_artifacts)?;
         let entity_merge_artifacts =
@@ -346,7 +355,10 @@ impl Database {
         self.review_dream_artifact(id, |conn, artifact| {
             ensure_pending(artifact)?;
             ensure_current_dream_source(conn, artifact)?;
-            let application_json = Self::apply_dream_artifact_payload(conn, artifact)?;
+            let mut application_json = Self::apply_dream_artifact_payload(conn, artifact)?;
+            if let Some(fingerprint) = memory_target_revision(conn, &application_json)? {
+                application_json["targetRevision"] = json!(fingerprint);
+            }
 
             conn.execute(
                 "UPDATE dream_artifacts
@@ -455,7 +467,8 @@ impl Database {
             conn.execute(
                 "UPDATE dream_artifacts
                  SET status = 'rejected',
-                     rejected_at = datetime('now')
+                     rejected_at = datetime('now'), pinned_origin_key=origin_key,
+                     title=kind,summary='',payload_json='{}',evidence_json='[]'
                  WHERE id = ?1",
                 params![id],
             )?;
@@ -465,7 +478,7 @@ impl Database {
                 &artifact.run_id,
                 "artifact",
                 Some("rejected"),
-                Some(&format!("Ignored suggestion: {}", artifact.title)),
+                Some("Ignored suggestion"),
                 json!({ "artifactId": id, "kind": artifact.kind }),
             )
         })
@@ -615,7 +628,9 @@ impl Database {
                      FROM messages m
                      JOIN conversations c ON c.id = m.conversation_id
                      WHERE c.project_id IS NOT NULL
-                       AND c.parent_conversation_id IS NULL
+                       AND c.parent_conversation_id IS NULL AND c.archived_at IS NULL
+                       AND (?5 IS NULL OR c.id=?5)
+                       AND COALESCE(m.display_artifact_kind,'') NOT IN ('questionResponse','checkpointContinuation','replayableRuntimeContext','interactionSupplement')
                        AND (?1 IS NULL OR c.project_id IN (SELECT value FROM json_each(?1)))
                        AND m.role = 'user'
                        AND (m.dream_memory_kind IS NULL OR m.dream_memory_kind <> '')
@@ -633,7 +648,8 @@ impl Database {
                     filter,
                     cursor.as_ref().map(|c| &c.0),
                     cursor.as_ref().map(|c| &c.1),
-                    DREAM_MESSAGE_BATCH_SIZE
+                    DREAM_MESSAGE_BATCH_SIZE,
+                    scope.conversation_id
                 ])?;
                 while let Some(row) = rows.next()? {
                     scanned += 1;
@@ -952,6 +968,8 @@ impl Database {
                  WHERE m.id = ?6 ->> 'messageId' AND m.role = 'user'
                    AND m.dream_content_revision = ?6 ->> 'messageRevision'
                    AND c.project_id = ?6 ->> 'projectId' AND c.parent_conversation_id IS NULL
+                   AND c.archived_at IS NULL AND c.id = ?6 ->> 'conversationId'
+                   AND COALESCE(m.display_artifact_kind,'') NOT IN ('questionResponse','checkpointContinuation','replayableRuntimeContext','interactionSupplement')
              )
              ON CONFLICT(kind, origin_key) DO NOTHING",
             params![
@@ -1203,6 +1221,11 @@ impl Database {
         artifact: &DreamArtifact,
     ) -> Result<(), CoreError> {
         let target = required_string(&artifact.application_json, "target")?;
+        if let Some(current) = memory_target_revision(conn, &artifact.application_json)? {
+            if artifact.application_json["targetRevision"].as_str() != Some(current.as_str()) {
+                return Err(CoreError::InvalidInput("The saved memory changed or predates revision tracking. Review it in Memory before deleting it.".into()));
+            }
+        }
         match target.as_str() {
             "project_memory" => Self::delete_project_memory_on(
                 conn,
@@ -1445,6 +1468,15 @@ fn knowledge_gap_to_artifact(gap: KnowledgeGap) -> NewDreamArtifact {
 }
 
 fn classify_project_memory_candidate(content: &str) -> Option<&'static str> {
+    let text = content.trim_start();
+    if crate::learning::excludes_memory(content)
+        || text.starts_with(['>', '"', '“', '「', '\u{0060}'])
+        || ["example:", "e.g.", "例如", "示例", "举例", "for example"]
+            .iter()
+            .any(|prefix| text.to_ascii_lowercase().starts_with(prefix))
+    {
+        return None;
+    }
     // A migration must clear cached classifications when these markers change.
     const RULES: &[(&str, &[&str])] = &[
         (
@@ -1564,6 +1596,19 @@ fn normalize_optional_filter(value: Option<&str>) -> Option<String> {
         .map(|value| value.to_ascii_lowercase())
 }
 
+fn memory_target_revision(conn: &Connection, receipt: &Value) -> Result<Option<String>, CoreError> {
+    let sql = match receipt["target"].as_str() {
+        Some("project_memory") => "SELECT json_array(project_id,kind,title,content,source,pinned,archived,confidence,expires_at,conflict_status,updated_at) FROM project_memories WHERE id=?1",
+        Some("user_memory") => "SELECT json_array(content,source,updated_at,fact_key,valid_until,superseded_by) FROM user_memories WHERE id=?1",
+        Some("agent_procedural_memory") => "SELECT json_array(title,content,tags_json,source,confidence,updated_at) FROM agent_procedural_memories WHERE id=?1",
+        Some("skill_change_proposal") => "SELECT json_array(name,description,content,resource_bundle_json,status,updated_at) FROM skill_change_proposals WHERE id=?1",
+        _ => return Ok(None),
+    };
+    let payload: String =
+        conn.query_row(sql, [required_string(receipt, "id")?], |row| row.get(0))?;
+    Ok(Some(blake3::hash(payload.as_bytes()).to_hex().to_string()))
+}
+
 fn ensure_current_dream_source(
     conn: &Connection,
     artifact: &DreamArtifact,
@@ -1576,7 +1621,8 @@ fn ensure_current_dream_source(
              SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
              WHERE c.project_id = a.origin_key ->> '$[1]' AND m.id = a.origin_key ->> '$[2]'
                AND m.dream_content_revision = a.origin_key ->> '$[3]'
-               AND m.role = 'user' AND c.parent_conversation_id IS NULL
+               AND m.role = 'user' AND c.parent_conversation_id IS NULL AND c.archived_at IS NULL
+               AND COALESCE(m.display_artifact_kind,'') NOT IN ('questionResponse','checkpointContinuation','replayableRuntimeContext','interactionSupplement')
          ) FROM dream_artifacts a WHERE a.id = ?1",
         [&artifact.id],
         |row| row.get(0),
@@ -2587,6 +2633,46 @@ mod tests {
                 .expect("find link after undo")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn edited_dream_memory_and_negative_retention_instructions_are_protected() {
+        for text in [
+            "不要记住这件事",
+            "Example: we decided to migrate",
+            "“记住这个决定”",
+        ] {
+            assert!(classify_project_memory_candidate(text).is_none(), "{text}");
+        }
+        let db = Database::open_memory().unwrap();
+        db.conn().execute_batch("INSERT INTO projects(id,name) VALUES ('p','Test');
+            INSERT INTO conversations(id,provider,model,project_id) VALUES ('a','local','test','p'),('b','local','test','p');
+            INSERT INTO messages(id,conversation_id,role,content) VALUES ('a1','a','user','Decision: keep A'),('b1','b','user','Decision: keep B');").unwrap();
+        let run = db
+            .start_dream_run(StartDreamInput {
+                scope_json: Some(json!({"conversationId":"a"})),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(run.stats_json["artifactsCreated"], 1);
+        let item = db
+            .list_dream_artifacts(Some("pending"), None, 10)
+            .unwrap()
+            .remove(0);
+        assert_eq!(item.payload_json["messageId"], "a1");
+        db.apply_dream_artifact(&item.id).unwrap();
+        db.conn()
+            .execute("UPDATE project_memories SET content='manual revision'", [])
+            .unwrap();
+        assert!(db.undo_dream_artifact(&item.id).is_err());
+        assert_eq!(
+            db.list_project_memories("p").unwrap()[0].content,
+            "manual revision"
+        );
+        db.conn()
+            .execute("DELETE FROM conversations WHERE id='a'", [])
+            .unwrap();
+        assert!(db.get_dream_artifact(&item.id).is_err());
     }
 
     #[test]
