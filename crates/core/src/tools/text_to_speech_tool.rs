@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::app_settings::TextToSpeechConfig;
 use crate::error::CoreError;
+use crate::speech_http;
 use crate::tts_provider_catalog::tts_api_base_url as base_url;
 
 use super::{Tool, ToolCategory, ToolDef, ToolInputStreamingMode, ToolResult};
@@ -290,15 +291,9 @@ async fn synthesize_openai(
         body["speed"] = json!(speed);
     }
     let provider = preset.map_or("Speech API", |p| p.name.as_str());
-    let response = request
-        .bearer_auth(config.api_key.trim())
-        .json(&body)
-        .send()
-        .await
-        .map_err(|error| {
-            CoreError::TransientLlm(format!("{provider} speech request failed: {error}"))
-        })?;
-    if router.is_none() || !response.status().is_success() {
+    let request = request.bearer_auth(config.api_key.trim()).json(&body);
+    let response = speech_http::send(request, provider, &config.api_key).await?;
+    if router.is_none() {
         return binary_response(response, provider, media_type_for_format(format)).await;
     }
     openrouter_playable_audio(response, wire_format, pcm_rate).await
@@ -375,16 +370,12 @@ async fn synthesize_mistral(
     voice: &str,
 ) -> Result<GeneratedSpeech, CoreError> {
     let format = normalize_format(&config.output_format);
-    let response = client.post(format!("{}/audio/speech", base_url(config).trim_end_matches('/')))
+    let request = client.post(format!("{}/audio/speech", base_url(config).trim_end_matches('/')))
         .bearer_auth(config.api_key.trim())
-        .json(&json!({"model": model, "input": text, "voice_id": voice, "response_format": format, "stream": false}))
-        .send().await.map_err(|error| CoreError::TransientLlm(format!("Mistral speech request failed: {error}")))?;
-    let status = response.status();
+        .json(&json!({"model": model, "input": text, "voice_id": voice, "response_format": format, "stream": false}));
+    let response = speech_http::send(request, "Mistral Speech", &config.api_key).await?;
     let bytes =
         read_bounded_response(response, "Mistral Speech", MAX_MINIMAX_RESPONSE_BYTES).await?;
-    if !status.is_success() {
-        return Err(provider_error("Mistral Speech", status, &bytes));
-    }
     let payload: Value = serde_json::from_slice(&bytes)
         .map_err(|error| CoreError::Llm(format!("Invalid Mistral speech response: {error}")))?;
     let encoded = payload
@@ -426,7 +417,7 @@ async fn synthesize_elevenlabs(
     endpoint
         .query_pairs_mut()
         .append_pair("output_format", "mp3_44100_128");
-    let response = client
+    let request = client
         .post(endpoint)
         .header("xi-api-key", config.api_key.trim())
         .header(ACCEPT, "audio/mpeg")
@@ -434,12 +425,8 @@ async fn synthesize_elevenlabs(
             json!({"model_id": model, "inputs": [{"text": text, "voice_id": voice}], "settings": {"speed": speed}})
         } else {
             json!({"text": text, "model_id": model, "voice_settings": { "speed": speed }})
-        })
-        .send()
-        .await
-        .map_err(|error| {
-            CoreError::TransientLlm(format!("ElevenLabs speech request failed: {error}"))
-        })?;
+        });
+    let response = speech_http::send(request, "ElevenLabs", &config.api_key).await?;
     binary_response(response, "ElevenLabs", "audio/mpeg").await
 }
 
@@ -453,7 +440,7 @@ async fn synthesize_minimax(
 ) -> Result<GeneratedSpeech, CoreError> {
     let endpoint = format!("{}/t2a_v2", base_url(config).trim_end_matches('/'));
     let format = normalize_format(&config.output_format);
-    let response = client
+    let request = client
         .post(endpoint)
         .bearer_auth(config.api_key.trim())
         .json(&json!({
@@ -468,18 +455,10 @@ async fn synthesize_minimax(
                 "bitrate": 128000,
                 "channel": 1
             }
-        }))
-        .send()
-        .await
-        .map_err(|error| {
-            CoreError::TransientLlm(format!("MiniMax speech request failed: {error}"))
-        })?;
-    let status = response.status();
+        }));
+    let response = speech_http::send(request, "MiniMax Speech", &config.api_key).await?;
     let bytes =
         read_bounded_response(response, "MiniMax Speech", MAX_MINIMAX_RESPONSE_BYTES).await?;
-    if !status.is_success() {
-        return Err(provider_error("MiniMax Speech", status, &bytes));
-    }
     let value: Value = serde_json::from_slice(&bytes)
         .map_err(|error| CoreError::Llm(format!("MiniMax returned invalid JSON: {error}")))?;
     if value
@@ -489,9 +468,8 @@ async fn synthesize_minimax(
     {
         return Err(CoreError::Llm(format!(
             "MiniMax speech failed: {}",
-            value
-                .pointer("/base_resp/status_msg")
-                .and_then(Value::as_str)
+            speech_http::error_detail(&value, &["/base_resp/status_msg"], &config.api_key)
+                .as_deref()
                 .unwrap_or("provider rejected the request")
         )));
     }
@@ -533,18 +511,14 @@ async fn synthesize_azure(
         rate,
         xml_escape(text),
     );
-    let response = client
+    let request = client
         .post(base_url(config))
         .header("Ocp-Apim-Subscription-Key", config.api_key.trim())
         .header(CONTENT_TYPE, "application/ssml+xml")
         .header("X-Microsoft-OutputFormat", output_format)
         .header("User-Agent", crate::USER_AGENT)
-        .body(ssml)
-        .send()
-        .await
-        .map_err(|error| {
-            CoreError::TransientLlm(format!("Azure Speech request failed: {error}"))
-        })?;
+        .body(ssml);
+    let response = speech_http::send(request, "Azure Speech", &config.api_key).await?;
     binary_response(response, "Azure Speech", fallback_media_type).await
 }
 
@@ -606,7 +580,12 @@ async fn synthesize_dashscope_stream(
                             if !started || audio.is_empty() { return Err(CoreError::Llm("DashScope finished without audio".into())); }
                             return Ok(GeneratedSpeech {bytes:audio, media_type:media_type_for_format(format).to_string()});
                         }
-                        Some("task-failed" | "error") => return Err(CoreError::Llm(task_error(&event))),
+                        Some("task-failed" | "error") => {
+                            return Err(CoreError::Llm(crate::sensitive_data::sanitize_diagnostic(
+                                &task_error(&event),
+                                Some(config.api_key.trim()),
+                            )));
+                        }
                         _ => {}
                     }
                 }
@@ -661,19 +640,13 @@ async fn synthesize_dashscope_audio_generation(
     } else {
         format!("{}/SpeechSynthesizer", base.trim_end_matches('/'))
     };
-    let response = client
+    let request = client
         .post(endpoint)
         .bearer_auth(config.api_key.trim())
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| CoreError::TransientLlm(format!("DashScope audio generation failed: {e}")))?;
-    let status = response.status();
+        .json(&body);
+    let response = speech_http::send(request, "DashScope Speech", &config.api_key).await?;
     let bytes =
         read_bounded_response(response, "DashScope Speech", MAX_MINIMAX_RESPONSE_BYTES).await?;
-    if !status.is_success() {
-        return Err(provider_error("DashScope Speech", status, &bytes));
-    }
     let value: Value = serde_json::from_slice(&bytes)
         .map_err(|error| CoreError::Llm(format!("DashScope returned invalid JSON: {error}")))?;
     if let Some(encoded) = value
@@ -703,9 +676,12 @@ async fn synthesize_dashscope_audio_generation(
             "DashScope returned an audio URL outside the aliyuncs.com service boundary.".into(),
         ));
     }
-    let response = client.get(parsed).send().await.map_err(|error| {
-        CoreError::TransientLlm(format!("DashScope audio download failed: {error}"))
-    })?;
+    let response = speech_http::send(
+        client.get(parsed),
+        "DashScope Speech audio",
+        &config.api_key,
+    )
+    .await?;
     binary_response(
         response,
         "DashScope Speech audio",
@@ -890,7 +866,6 @@ async fn binary_response(
     provider: &str,
     fallback_media_type: &str,
 ) -> Result<GeneratedSpeech, CoreError> {
-    let status = response.status();
     let media_type = response
         .headers()
         .get(CONTENT_TYPE)
@@ -900,9 +875,6 @@ async fn binary_response(
         .unwrap_or(fallback_media_type)
         .to_string();
     let bytes = read_bounded_response(response, provider, MAX_GENERATED_AUDIO_BYTES).await?;
-    if !status.is_success() {
-        return Err(provider_error(provider, status, &bytes));
-    }
     if bytes.is_empty() {
         return Err(CoreError::Llm(format!("{provider} returned empty audio.")));
     }
@@ -923,11 +895,12 @@ async fn read_bounded_response(
         )));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| CoreError::Llm(format!("Failed to read {provider} response: {error}")))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        CoreError::Llm(format!(
+            "Failed to read {provider} response: {}",
+            error.without_url()
+        ))
+    })? {
         if bytes.len().saturating_add(chunk.len()) > limit {
             return Err(CoreError::Llm(format!(
                 "{provider} response exceeds the {limit}-byte safety limit."
@@ -936,20 +909,6 @@ async fn read_bounded_response(
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
-}
-
-fn provider_error(provider: &str, status: reqwest::StatusCode, bytes: &[u8]) -> CoreError {
-    let message = serde_json::from_slice::<Value>(bytes)
-        .ok()
-        .and_then(|value| {
-            value
-                .pointer("/error/message")
-                .or_else(|| value.get("message"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| String::from_utf8_lossy(bytes).chars().take(300).collect());
-    CoreError::Llm(format!("{provider} returned HTTP {status}: {message}"))
 }
 
 fn decode_hex(value: &str) -> Result<Vec<u8>, CoreError> {

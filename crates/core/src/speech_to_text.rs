@@ -13,6 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use crate::app_settings::SpeechToTextConfig;
 use crate::error::CoreError;
+use crate::speech_http;
 #[path = "speech_to_text_native_audio.rs"]
 mod native_audio;
 
@@ -405,6 +406,25 @@ async fn transcribe_openai_compatible_wav(
     transcribe_openai_compatible_wav_at_endpoint(audio_data, config, &endpoint).await
 }
 
+fn transcription_error(context: &str) -> impl FnOnce(reqwest::Error) -> CoreError + '_ {
+    move |error| CoreError::Llm(format!("{context} failed: {}", error.without_url()))
+}
+
+fn invalid_transcript(provider: &str, error: serde_json::Error) -> CoreError {
+    // Typed deserialization errors can quote an unexpected field's contents.
+    CoreError::Parse(format!(
+        "Invalid {provider} response at line {}, column {}",
+        error.line(),
+        error.column()
+    ))
+}
+
+fn parse_cloud_transcript(body: &str) -> Result<String, CoreError> {
+    let transcript: CloudTranscript =
+        serde_json::from_str(body).map_err(|error| invalid_transcript("transcription", error))?;
+    Ok(transcript.text.trim().to_string())
+}
+
 async fn transcribe_openai_compatible_wav_at_endpoint(
     audio_data: Vec<u8>,
     config: &SpeechToTextConfig,
@@ -425,20 +445,14 @@ async fn transcribe_openai_compatible_wav_at_endpoint(
         .multipart(form)
         .send()
         .await
-        .map_err(|error| CoreError::Llm(format!("Speech transcription request failed: {error}")))?;
-    let status = response.status();
-    let body = response.text().await.map_err(|error| {
-        CoreError::Llm(format!("Speech transcription response failed: {error}"))
-    })?;
-    if !status.is_success() {
-        return Err(CoreError::Llm(format!(
-            "Speech transcription provider returned {status}: {}",
-            body.chars().take(500).collect::<String>()
-        )));
-    }
-    let transcript: CloudTranscript = serde_json::from_str(&body)
-        .map_err(|error| CoreError::Parse(format!("Invalid transcription response: {error}")))?;
-    Ok(transcript.text.trim().to_string())
+        .map_err(transcription_error("Speech transcription request"))?;
+    let body =
+        speech_http::check_response(response, "Speech transcription provider", &config.api_key)
+            .await?
+            .text()
+            .await
+            .map_err(transcription_error("Speech transcription response"))?;
+    parse_cloud_transcript(&body)
 }
 
 fn chat_completions_endpoint(base_url: &str) -> String {
@@ -533,7 +547,7 @@ fn parse_dashscope_transcript(
 ) -> Result<String, CoreError> {
     if config.api_style == "dashscope_audio_asr" {
         let value: serde_json::Value = serde_json::from_str(body)
-            .map_err(|e| CoreError::Parse(format!("Invalid Qwen Audio ASR response: {e}")))?;
+            .map_err(|error| invalid_transcript("Qwen Audio ASR", error))?;
         if config.model.trim() == QWEN_AUDIO_UNDERSTANDING {
             let choice = &value["output"]["choices"][0];
             if choice["finish_reason"] != "stop" {
@@ -563,8 +577,8 @@ fn parse_dashscope_transcript(
             .map(|text| text.trim().to_string())
             .ok_or_else(|| CoreError::Parse("Qwen Audio ASR returned no transcript text".into()));
     }
-    let transcript: DashScopeTranscript = serde_json::from_str(body)
-        .map_err(|e| CoreError::Parse(format!("Invalid Qwen ASR response: {e}")))?;
+    let transcript: DashScopeTranscript =
+        serde_json::from_str(body).map_err(|error| invalid_transcript("Qwen ASR", error))?;
     transcript
         .choices
         .first()
@@ -584,18 +598,12 @@ async fn transcribe_dashscope_wav(
         .json(&body)
         .send()
         .await
-        .map_err(|error| CoreError::Llm(format!("Qwen ASR request failed: {error}")))?;
-    let status = response.status();
-    let response_body = response
+        .map_err(transcription_error("Qwen ASR request"))?;
+    let response_body = speech_http::check_response(response, "Qwen ASR", &config.api_key)
+        .await?
         .text()
         .await
-        .map_err(|error| CoreError::Llm(format!("Qwen ASR response failed: {error}")))?;
-    if !status.is_success() {
-        return Err(CoreError::Llm(format!(
-            "Qwen ASR returned {status}: {}",
-            response_body.chars().take(500).collect::<String>()
-        )));
-    }
+        .map_err(transcription_error("Qwen ASR response"))?;
     parse_dashscope_transcript(&response_body, config)
 }
 
@@ -666,20 +674,15 @@ fn transcribe_openai_compatible_wav_blocking_at_endpoint(
         .bearer_auth(config.api_key.trim())
         .multipart(form)
         .send()
-        .map_err(|error| CoreError::Llm(format!("Speech transcription request failed: {error}")))?;
-    let status = response.status();
-    let body = response.text().map_err(|error| {
-        CoreError::Llm(format!("Speech transcription response failed: {error}"))
-    })?;
-    if !status.is_success() {
-        return Err(CoreError::Llm(format!(
-            "Speech transcription provider returned {status}: {}",
-            body.chars().take(500).collect::<String>()
-        )));
-    }
-    let transcript: CloudTranscript = serde_json::from_str(&body)
-        .map_err(|error| CoreError::Parse(format!("Invalid transcription response: {error}")))?;
-    Ok(transcript.text.trim().to_string())
+        .map_err(transcription_error("Speech transcription request"))?;
+    let body = speech_http::check_blocking_response(
+        response,
+        "Speech transcription provider",
+        &config.api_key,
+    )?
+    .text()
+    .map_err(transcription_error("Speech transcription response"))?;
+    parse_cloud_transcript(&body)
 }
 
 fn transcribe_dashscope_wav_blocking(
@@ -692,17 +695,11 @@ fn transcribe_dashscope_wav_blocking(
         .bearer_auth(config.api_key.trim())
         .json(&body)
         .send()
-        .map_err(|error| CoreError::Llm(format!("Qwen ASR request failed: {error}")))?;
-    let status = response.status();
-    let response_body = response
-        .text()
-        .map_err(|error| CoreError::Llm(format!("Qwen ASR response failed: {error}")))?;
-    if !status.is_success() {
-        return Err(CoreError::Llm(format!(
-            "Qwen ASR returned {status}: {}",
-            response_body.chars().take(500).collect::<String>()
-        )));
-    }
+        .map_err(transcription_error("Qwen ASR request"))?;
+    let response_body =
+        speech_http::check_blocking_response(response, "Qwen ASR", &config.api_key)?
+            .text()
+            .map_err(transcription_error("Qwen ASR response"))?;
     parse_dashscope_transcript(&response_body, config)
 }
 

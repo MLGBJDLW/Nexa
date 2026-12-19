@@ -442,14 +442,12 @@ pub async fn discover_tts_voices(
 
     if openrouter {
         // This public directory is sufficient. Keep the account key off this request.
-        let response = client
-            .get("https://openrouter.ai/api/v1/audio/speech/models")
-            .send()
-            .await
-            .map_err(|error| {
-                CoreError::TransientLlm(format!("OpenRouter voice discovery failed: {error}"))
-            })?;
-        let catalog = read_json_response(response, "OpenRouter").await?;
+        let catalog = read_json_response(
+            client.get("https://openrouter.ai/api/v1/audio/speech/models"),
+            "OpenRouter",
+            "",
+        )
+        .await?;
         return openrouter_catalog_voices(&catalog, config);
     }
     match config.api_style.trim() {
@@ -543,13 +541,9 @@ async fn discover_elevenlabs_voices(
         client
             .get(endpoint)
             .header("xi-api-key", config.api_key.trim())
-            .header(ACCEPT, "application/json")
-            .send()
-            .await
-            .map_err(|error| {
-                CoreError::TransientLlm(format!("ElevenLabs voice discovery failed: {error}"))
-            })?,
+            .header(ACCEPT, "application/json"),
         "ElevenLabs",
+        &config.api_key,
     )
     .await?;
 
@@ -634,13 +628,9 @@ async fn discover_azure_voices(
         client
             .get(endpoint)
             .header("Ocp-Apim-Subscription-Key", config.api_key.trim())
-            .header(ACCEPT, "application/json")
-            .send()
-            .await
-            .map_err(|error| {
-                CoreError::TransientLlm(format!("Azure voice discovery failed: {error}"))
-            })?,
+            .header(ACCEPT, "application/json"),
         "Azure Speech",
+        &config.api_key,
     )
     .await?;
 
@@ -697,13 +687,9 @@ async fn discover_minimax_voices(
             .post(endpoint)
             .bearer_auth(config.api_key.trim())
             .header(CONTENT_TYPE, "application/json")
-            .json(&json!({ "voice_type": "all" }))
-            .send()
-            .await
-            .map_err(|error| {
-                CoreError::TransientLlm(format!("MiniMax voice discovery failed: {error}"))
-            })?,
+            .json(&json!({ "voice_type": "all" })),
         "MiniMax",
+        &config.api_key,
     )
     .await?;
 
@@ -793,13 +779,9 @@ async fn discover_dashscope_voices(
             .json(&json!({
                 "model": model,
                 "input": { "action": action, "page_size": 100, "page_index": 0 }
-            }))
-            .send()
-            .await
-            .map_err(|error| {
-                CoreError::TransientLlm(format!("DashScope voice discovery failed: {error}"))
-            })?,
+            })),
         "DashScope",
+        &config.api_key,
     )
     .await?;
 
@@ -855,14 +837,20 @@ async fn discover_dashscope_voices(
 }
 
 async fn read_json_response(
-    mut response: reqwest::Response,
+    request: reqwest::RequestBuilder,
     provider: &str,
+    credential: &str,
 ) -> Result<Value, CoreError> {
     const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
-    let status = response.status();
+    let mut response =
+        crate::speech_http::send(request, &format!("{provider} voice discovery"), credential)
+            .await?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| {
-        CoreError::Llm(format!("Failed to read {provider} voice catalog: {error}"))
+        CoreError::Llm(format!(
+            "Failed to read {provider} voice catalog: {}",
+            error.without_url()
+        ))
     })? {
         if bytes.len().saturating_add(chunk.len()) > MAX_CATALOG_BYTES {
             return Err(CoreError::Llm(format!(
@@ -870,21 +858,6 @@ async fn read_json_response(
             )));
         }
         bytes.extend_from_slice(&chunk);
-    }
-    if !status.is_success() {
-        let message = serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .and_then(|value| {
-                value
-                    .pointer("/error/message")
-                    .or_else(|| value.get("message"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| String::from_utf8_lossy(&bytes).chars().take(300).collect());
-        return Err(CoreError::Llm(format!(
-            "{provider} voice discovery returned HTTP {status}: {message}"
-        )));
     }
     serde_json::from_slice(&bytes).map_err(|error| {
         CoreError::Llm(format!(
