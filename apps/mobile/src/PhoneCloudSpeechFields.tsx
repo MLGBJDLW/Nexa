@@ -2,8 +2,8 @@ import { ProviderIcon } from '../../desktop/src/lib/providerIcons';
 import { useId, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from '../../desktop/src/i18n';
-import { STT_PROVIDER_PRESETS, defaultSttItem, type SttProviderPreset } from '../../desktop/src/lib/sttProviderPresets';
-import { TTS_PROVIDER_PRESETS, defaultTtsItem, ttsOutputFormatForModel, ttsPresetEndpointMatches, ttsSpeedRange, ttsVoiceSupportsModel, ttsVoiceForModel, type TtsProviderPreset } from '../../desktop/src/lib/ttsProviderPresets';
+import { STT_PROVIDER_PRESETS, defaultSttItem, retiredDashScopeAsr, type SttProviderPreset } from '../../desktop/src/lib/sttProviderPresets';
+import { TTS_PROVIDER_PRESETS, defaultTtsItem, removedTtsVoiceIds, ttsOutputFormatForModel, ttsPresetEndpointMatches, ttsSpeedRange, ttsVoiceSupportsModel, ttsVoiceForModel, type TtsProviderPreset } from '../../desktop/src/lib/ttsProviderPresets';
 import { loadTtsVoiceCatalog, saveTtsVoiceCatalog, type TtsVoiceCatalogSnapshot } from '../../desktop/src/lib/ttsVoiceCatalog';
 import type { SpeechToTextConfig, TextToSpeechConfig } from '../../desktop/src/types/conversation';
 
@@ -63,6 +63,8 @@ export function PhoneCloudSpeechFields({ output = false, config, connections, di
   const available = !config.connectionId || routes?.some(route => route.presetId === preset?.id && route.baseUrl === config.baseUrl);
   const patch = (value: Partial<SpeechToTextConfig & TextToSpeechConfig>) => onChange({ ...config, ...value });
   const outputPreset = output ? phoneOutputPresets.find(item => item.id === preset?.id) : undefined;
+  const models = preset?.models.filter(item => item.descriptor?.lifecycle !== 'removed'
+    || !retiredDashScopeAsr({ apiStyle: config.apiStyle, baseUrl: config.baseUrl, model: item.id }));
   return <fieldset disabled={disabled} className="mobile-settings-form" data-testid={output ? 'phone-cloud-output' : 'phone-cloud-input'}>
     {(accounts.length > 0 || config.connectionId) && <label>{t('remote.model')}<select aria-label={t('remote.model')} value={config.connectionId ?? ''} onChange={event => {
       const account = accounts.find(item => item.id === event.target.value);
@@ -85,7 +87,10 @@ export function PhoneCloudSpeechFields({ output = false, config, connections, di
           speed: Math.min(max, Math.max(min, config.speed)) });
       } else patch({ model });
     }}/></label>
-    <datalist id={`${id}-models`}>{preset?.models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</datalist>
+    <datalist id={`${id}-models`}>{models?.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</datalist>
+    {!output && retiredDashScopeAsr(config) && <p className="mobile-section-hint" role="status">
+      {t('settings.retiredModelSelection', { model: config.model.trim() })}
+    </p>}
     {!config.connectionId && <>
       <label>{t('settings.apiKey')}<input type="password" value={config.apiKey} autoComplete="off" onChange={event => patch({ apiKey: event.target.value })}/></label>
       <label>{t('settings.baseUrl')}<input type="url" value={config.baseUrl ?? ''} autoCapitalize="none" spellCheck={false} onChange={event => patch({ baseUrl: event.target.value })}/></label>
@@ -105,7 +110,8 @@ function PhoneOutputVoice({ config, preset, onChange }: {
   const [catalog, setCatalog] = useState(() => publicCatalog ? loadTtsVoiceCatalog(publicConfig) : null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const voices = catalog?.voices ?? preset?.voices.filter(voice => ttsVoiceSupportsModel(voice, config.model));
+  const removedVoices = removedTtsVoiceIds(config);
+  const voices = (catalog?.voices ?? preset?.voices)?.filter(voice => ttsVoiceSupportsModel(voice, config.model, removedVoices));
   async function refresh() {
     setLoading(true);
     setError('');
@@ -123,6 +129,9 @@ function PhoneOutputVoice({ config, preset, onChange }: {
     <label>{t('settings.ttsVoice')}<input list={listId} value={config.voice} onChange={event => onChange(event.target.value)}/>
       <datalist id={listId}>{voices?.map(voice => <option key={voice.id} value={voice.id}>{voice.name}</option>)}</datalist>
     </label>
+    {removedVoices?.includes(config.voice.trim()) && <p className="mobile-section-hint" role="status">
+      {t('settings.retiredVoiceSelection', { voice: config.voice.trim() })}
+    </p>}
     {publicCatalog && <button type="button" disabled={loading} onClick={() => void refresh()}>{t('settings.ttsRefreshVoices')}</button>}
     {error && <p role="alert">{error}</p>}
   </>;

@@ -451,6 +451,7 @@
   "textToSpeech": "文字轉語音",
   "textToSpeechDesc": "設定雲端語音合成，用於快速音訊草稿、旁白與無障礙朗讀。",
   "ttsVoice": "聲音",
+  "retiredVoiceSelection": "此模型已不再提供聲音 {voice}。請選擇其他聲音。",
   "ttsSpeed": "語速",
   "ttsNeedsLocalFiles": "需要本機模型檔案",
   "ttsSpeakerId": "說話者 ID",

@@ -830,6 +830,13 @@ OpenAI `tts-1-hd` retains availability until its documented January 6, 2027
 shutdown. The audit found no additional confirmed immediate retirements beyond
 the existing endpoint-scoped tombstones.
 
+If you saved the `zoe` voice for OpenRouter's Orpheus 3B, choose another
+voice in Speech settings before using read-aloud. [Together retired its
+Orpheus deployment](https://docs.together.ai/docs/deprecations.md), and the
+[OpenRouter speech catalog](https://openrouter.ai/api/v1/audio/speech/models)
+no longer lists that voice. Desktop and phone keep the saved ID visible.
+Private speech gateways retain their own voice and transcription model IDs.
+
 - [Model choices](../../apps/desktop/src/features/models/modelChoices.ts) and
   [desktop model resolution](../../apps/desktop/src-tauri/src/commands/model_choices.rs).
 - [External agent execution](../../apps/desktop/src-tauri/src/agent_runtime): official

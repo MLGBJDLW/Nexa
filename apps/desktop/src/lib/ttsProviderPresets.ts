@@ -1,4 +1,5 @@
 import ttsProviderPresets from "../../../../shared/tts-provider-presets.json";
+import type { TextToSpeechConfig } from '../types/conversation';
 import {
   projectModelDescriptor,
   canonicalModelProviderId,
@@ -23,6 +24,7 @@ export interface TtsCatalogItem {
   speedRange?: [number, number];
   outputFormats?: string[];
   voiceOptional?: boolean;
+  removedVoiceIds?: string[];
   descriptor?: ModelDescriptor;
 }
 
@@ -83,8 +85,15 @@ export function defaultTtsItem(items: TtsCatalogItem[]): TtsCatalogItem | null {
   return items.find((item) => item.recommended) ?? items[0] ?? null;
 }
 
-export function ttsVoiceSupportsModel(voice: TtsCatalogItem, model: string): boolean {
-  return !voice.modelIds?.length || voice.modelIds.includes(model.trim());
+/** A removed system voice is scoped to one exact service and model. */
+export function removedTtsVoiceIds(config: Pick<TextToSpeechConfig, 'provider' | 'apiStyle' | 'baseUrl' | 'model'>) {
+  const preset = findTtsProviderPreset(config);
+  const removed = preset?.models.find(model => model.id === config.model.trim())?.removedVoiceIds;
+  return preset && removed && ttsPresetEndpointMatches(preset, config.baseUrl) ? removed : undefined;
+}
+
+export function ttsVoiceSupportsModel(voice: TtsCatalogItem, model: string, removed?: readonly string[]): boolean {
+  return !removed?.includes(voice.id.trim()) && (!voice.modelIds?.length || voice.modelIds.includes(model.trim()));
 }
 
 /** Change a known incompatible preset voice with the model, but retain private

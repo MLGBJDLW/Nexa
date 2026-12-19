@@ -77,6 +77,14 @@ pub struct TtsCatalogItem {
     pub voice_optional: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pcm_sample_rate_hz: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_voice_ids: Vec<String>,
+}
+
+impl TtsCatalogItem {
+    pub(crate) fn voice_removed(&self, voice: &str) -> bool {
+        self.removed_voice_ids.iter().any(|id| id == voice.trim())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -253,6 +261,11 @@ pub fn validate_tts_selection(
     let Some(selected_model) = preset.models.iter().find(|item| item.id == model.trim()) else {
         return Ok(());
     };
+    if selected_model.voice_removed(voice) {
+        return Err(CoreError::InvalidInput(
+            "This voice is no longer available for the selected speech model. Choose another voice in Settings.".into(),
+        ));
+    }
     if preset.id == "openrouter" && !selected_model.voice_optional && voice.trim().is_empty() {
         return Err(CoreError::InvalidInput(format!(
             "Select a voice for {model} in Speech settings."
@@ -354,11 +367,16 @@ pub fn build_tts_voice_catalog(
     .unwrap_or_default();
     let mut emitted = HashSet::new();
     let mut voices = Vec::new();
+    let selected_model = tts_catalog_model(config, &config.model);
+    let withdrawn = |id: &str| selected_model.is_some_and(|model| model.voice_removed(id));
 
     if let Some(live_voices) = discovered.as_ref() {
         for voice in live_voices {
             let normalized = normalize_voice_id(&voice.id);
-            if normalized.is_empty() || !voice_matches_model(voice, &config.model) {
+            if normalized.is_empty()
+                || withdrawn(&voice.id)
+                || !voice_matches_model(voice, &config.model)
+            {
                 continue;
             }
             if emitted.insert(normalized) {
@@ -370,6 +388,7 @@ pub fn build_tts_voice_catalog(
     for voice in curated {
         let normalized = normalize_voice_id(&voice.id);
         if normalized.is_empty()
+            || withdrawn(&voice.id)
             || !catalog_item_matches_model(voice, &config.model)
             || !emitted.insert(normalized)
         {
@@ -1013,6 +1032,38 @@ mod tests {
                 .voices
                 .is_empty());
         }
+    }
+
+    #[test]
+    fn withdrawn_openrouter_voice_is_scoped_to_its_model_and_endpoint() {
+        let mut config = TextToSpeechConfig {
+            provider: "openrouter".into(),
+            api_style: "openai_speech".into(),
+            model: "canopylabs/orpheus-3b-0.1-ft".into(),
+            voice: "zoe".into(),
+            api_key: "fixture-key".into(),
+            output_format: "mp3".into(),
+            base_url: Some("https://openrouter.ai/api/v1/".into()),
+            ..Default::default()
+        };
+        assert!(!config.is_configured());
+        assert_eq!(config.voice, "zoe");
+        let mut voices = build_tts_voice_catalog(&config, None, "now").voices;
+        let mut stale = voices.first().unwrap().clone();
+        stale.id = "zoe".into();
+        voices.push(stale);
+        let catalog = build_tts_voice_catalog(&config, Some(voices), "now");
+        assert!(catalog.voices.iter().any(|voice| voice.id == "tara"));
+        assert!(!catalog.voices.iter().any(|voice| voice.id == "zoe"));
+        config.voice = "tara".into();
+        assert!(config.is_configured());
+        assert!(validate_tts_selection(&config, &config.model, " zoe ", "hello").is_err());
+        validate_tts_selection(&config, &config.model, "new-account-voice", "hello").unwrap();
+        validate_tts_selection(&config, "private/model", "zoe", "hello").unwrap();
+        config.voice = "zoe".into();
+        config.base_url = Some("https://private.example/v1".into());
+        assert!(config.is_configured());
+        validate_tts_selection(&config, &config.model, &config.voice, "hello").unwrap();
     }
 
     #[test]

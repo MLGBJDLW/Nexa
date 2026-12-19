@@ -181,6 +181,71 @@ test('phone TTS model changes replace incompatible preset voices and retain priv
   await expect(output.getByRole('button', { name: 'Refresh voices' })).toHaveCount(0);
 });
 
+test('phone keeps a withdrawn Orpheus voice visible until explicitly changed', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=speech');
+  const section = page.getByTestId('phone-speech-settings');
+  await section.getByLabel('Read-aloud service', { exact: true }).selectOption('cloud');
+  const output = section.getByTestId('phone-cloud-output');
+  await output.locator('select').selectOption('openrouter');
+  await output.locator('input[list$="-models"]').fill('canopylabs/orpheus-3b-0.1-ft');
+  await output.locator('input[type=password]').fill('fixture-speech-key');
+  const voice = output.locator('input[list$="-voices"]');
+  await voice.fill('zoe');
+  await expect(voice).toHaveValue('zoe');
+  await expect(output.getByText(/Voice zoe is no longer available/)).toBeVisible();
+  const save = section.getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeDisabled();
+  await expect(section.getByRole('button', { name: 'Read aloud', exact: true })).toBeDisabled();
+  await section.locator('select').first().selectOption('cloud');
+  await section.getByTestId('phone-cloud-input').locator('input[type=password]').fill('fixture-input-key');
+  await section.getByRole('button', { name: 'Test microphone', exact: true }).click();
+  await section.getByRole('button', { name: 'Stop', exact: true }).click();
+  const micConfig = await page.evaluate(() => (window as any).__MOBILE_SETTINGS__.findLast((call: any) => call.args.action === 'configure').args);
+  expect(micConfig).not.toHaveProperty('textToSpeech');
+  expect(micConfig).not.toHaveProperty('outputMode');
+  await expect(voice).toHaveValue('zoe');
+  await output.locator('input[type=url]').fill('https://private.example/v1');
+  await expect(voice).toHaveValue('zoe');
+  await expect(save).toBeEnabled();
+  await output.locator('input[type=url]').fill('https://openrouter.ai/api/v1');
+  await expect(save).toBeDisabled();
+  await voice.fill('tara');
+  await expect(save).toBeEnabled();
+  await expect(output.getByText(/Voice zoe is no longer available/)).toHaveCount(0);
+});
+
+test('phone excludes a retired official ASR snapshot while retaining private deployments', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto('/e2e/fixtures/mobile-shell.html?kind=speech');
+  const section = page.getByTestId('phone-speech-settings');
+  await section.locator('select').first().selectOption('cloud');
+  const input = section.getByTestId('phone-cloud-input');
+  await input.locator('select').selectOption('alibaba-qwen-asr');
+  const retired = 'qwen3-asr-flash-2026-02-10';
+  const option = input.locator(`datalist option[value="${retired}"]`);
+  await expect(option).toHaveCount(0);
+  const model = input.locator('input[list$="-models"]');
+  await model.fill(retired);
+  await expect(input.getByText(/has been retired on this provider/)).toBeVisible();
+  const save = section.getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeDisabled();
+  await expect(section.getByRole('button', { name: 'Test microphone', exact: true })).toBeDisabled();
+  await section.getByRole('button', { name: 'Read aloud', exact: true }).click();
+  const playback = await page.evaluate(() => (window as any).__MOBILE_SETTINGS__.findLast((call: any) => call.args.action === 'configure').args);
+  expect(playback).not.toHaveProperty('speechToText');
+  expect(playback).not.toHaveProperty('mode');
+  await expect(model).toHaveValue(retired);
+  await input.locator('input[type=url]').fill('https://private.example/compatible-mode/v1');
+  await expect(model).toHaveValue(retired);
+  await expect(option).toHaveCount(1);
+  await expect(save).toBeEnabled();
+  await input.locator('input[type=url]').fill('https://workspace.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1');
+  await expect(save).toBeDisabled();
+  await model.fill('qwen3-asr-flash');
+  await expect(save).toBeEnabled();
+});
+
 test('left swipe offers archive without dismissing the history drawer',async({page})=>{
   await page.setViewportSize({width:360,height:780});await page.goto('/e2e/fixtures/mobile-shell.html?kind=chat&failed-chat');
   await expect(page.getByRole('alert')).toContainText('Previous question failed');

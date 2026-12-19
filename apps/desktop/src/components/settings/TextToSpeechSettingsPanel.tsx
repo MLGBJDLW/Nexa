@@ -13,7 +13,7 @@ import {
   featureCredential,
   providerCredentialScope,
 } from '../../lib/providerCredentials';
-import { defaultTtsItem, findTtsProviderPreset, TTS_PROVIDER_PRESETS, ttsOutputFormatForModel, ttsOutputFormats, ttsPresetEndpointMatches, ttsSpeedRange, ttsVoiceForModel, ttsVoiceSupportsModel } from '../../lib/ttsProviderPresets';
+import { defaultTtsItem, findTtsProviderPreset, removedTtsVoiceIds, TTS_PROVIDER_PRESETS, ttsOutputFormatForModel, ttsOutputFormats, ttsPresetEndpointMatches, ttsSpeedRange, ttsVoiceForModel, ttsVoiceSupportsModel } from '../../lib/ttsProviderPresets';
 import {
   bindTtsVoiceCatalogCredential,
   isTtsVoiceCatalogStale,
@@ -123,16 +123,18 @@ export function TextToSpeechSettingsPanel({
     ? voiceCatalog
     : null;
   const catalogVoices = matchingVoiceCatalog?.voices ?? activePreset.voices;
+  const removedVoices = removedTtsVoiceIds(config);
+  const voiceRemoved = removedVoices?.includes(config.voice.trim());
   const filteredVoices = useMemo(() => {
     const query = voiceSearch.trim().toLowerCase();
     return catalogVoices.filter((voice) => {
-      if (!ttsVoiceSupportsModel(voice, config.model)) return false;
+      if (!ttsVoiceSupportsModel(voice, config.model, removedVoices)) return false;
       if (!query) return true;
       return [voice.id, voice.name, voice.description, ...(voice.languages ?? [])]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(query));
     });
-  }, [catalogVoices, config.model, voiceSearch]);
+  }, [catalogVoices, config.model, removedVoices, voiceSearch]);
 
   useEffect(() => {
     setVoiceCatalog(expanded && !localProvider ? loadTtsVoiceCatalog(materializedConfig) : null);
@@ -244,10 +246,12 @@ export function TextToSpeechSettingsPanel({
           {!scopeActive
             ? t('settings.speechProviderNotActive')
             : configured
-            ? t('settings.configured')
-            : localProvider
-              ? t('settings.ttsNeedsLocalFiles')
-              : t('settings.needsApiKey')}
+              ? t('settings.configured')
+              : voiceRemoved
+                ? `${t('settings.ttsVoice')} · ${t('settings.modelLifecycleRemoved')}`
+                : localProvider
+                  ? t('settings.ttsNeedsLocalFiles')
+                  : t('settings.needsApiKey')}
         </Badge>
         <Badge variant="default" className="gap-1 text-[10px]">
           {localProvider ? <Laptop size={10} /> : <Cloud size={10} />}
@@ -415,6 +419,9 @@ export function TextToSpeechSettingsPanel({
                 value={config.voice}
                 onChange={(event) => update({ voice: event.target.value })}
               />
+              {voiceRemoved && <p role="status" className="text-xs text-warning">
+                {t('settings.retiredVoiceSelection', { voice: config.voice.trim() })}
+              </p>}
               {matchingVoiceCatalog && (
                 <p className="text-[11px] text-text-tertiary" data-testid="tts-voice-catalog-status">
                   {matchingVoiceCatalog.liveDiscoverySucceeded

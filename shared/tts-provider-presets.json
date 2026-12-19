@@ -47,7 +47,7 @@
       {"id": "bytedance-seed/seed-audio-1-0", "name": "ByteDance Seed: Seed Audio 1.0", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2], "voiceOptional": true},
       {"id": "bytedance-seed/seed-audio-1-5", "name": "ByteDance Seed: Seed Audio 1.5", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.5,2]},
       {"id": "bytedance-seed/seed-tts-3-0", "name": "ByteDance Seed: Seed-TTS 3.0", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3", "wav"], "speedRange": [0.5,2]},
-      {"id": "canopylabs/orpheus-3b-0.1-ft", "name": "Canopy Labs: Orpheus 3B", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-19", "outputFormats": ["mp3"], "speedRange": [0.25,4]},
+      {"id": "canopylabs/orpheus-3b-0.1-ft", "name": "Canopy Labs: Orpheus 3B", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-19", "outputFormats": ["mp3"], "speedRange": [0.25,4], "removedVoiceIds": ["zoe"]},
       {"id": "deepgram/aura-2", "name": "Deepgram: Aura-2", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.7,1.5]},
       {"id": "deepgram/flux-tts", "name": "Deepgram: Flux TTS", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-19", "outputFormats": ["mp3"], "speedRange": [0.5,1.5]},
       {"id": "elevenlabs/eleven-flash-v2", "name": "ElevenLabs: Eleven Flash v2", "source": "official", "productReadiness": "known", "lastVerifiedAt": "2026-12-04", "outputFormats": ["mp3"], "speedRange": [0.7,1.2]},

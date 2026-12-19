@@ -5,6 +5,8 @@ import { listen } from '@tauri-apps/api/event';
 import { ChevronRight, Mic, Square, Volume2 } from 'lucide-react';
 import { PhoneMeetingSpeech } from './PhoneMeetingSpeech';
 import { useTranslation } from '../../desktop/src/i18n';
+import { retiredDashScopeAsr } from '../../desktop/src/lib/sttProviderPresets';
+import { removedTtsVoiceIds } from '../../desktop/src/lib/ttsProviderPresets';
 import { PhoneCloudSpeechFields, bindSpeechConnection, inputDefaults, outputDefaults, phoneInputPresets, phoneOutputPresets,
   type PhoneSpeechConnection, type PhoneSpeechInput, type PhoneSpeechOutput } from './PhoneCloudSpeechFields';
 
@@ -71,13 +73,27 @@ export function PhoneSpeechSettings({ open }: { open: boolean }) {
     return () => { active = false; generation.current++; stop?.(); window.removeEventListener('focus', focus); void invoke('mobile_speech', { action: 'cancel' }).catch(() => {}); void invoke('mobile_speech', { action: 'stop' }).catch(() => {}); };
   }, [open]);
   const change = (patch: Partial<SpeechState>) => { dirty.current = true; setState(current => current ? { ...current, ...patch } : current); };
-  const save = async () => {
-    if (!state || saving) return false;
+  const inputRemoved = state?.mode === 'cloud' && retiredDashScopeAsr(state.speechToText);
+  const voiceRemoved = state?.outputMode === 'cloud'
+    && Boolean(removedTtsVoiceIds(state.textToSpeech)?.includes(state.textToSpeech.voice.trim()));
+  const save = async (testing?: 'input' | 'output') => {
+    if (!state || saving || (inputRemoved && testing !== 'output') || (voiceRemoved && testing !== 'input')) return false;
     setSaving(true); setError('');
     try {
-      const saved = await invoke<SpeechState>('mobile_speech', { action: 'configure', mode: state.mode, outputMode: state.outputMode, language: state.language,
-        speechToText: state.mode === 'cloud' ? state.speechToText : undefined, textToSpeech: state.outputMode === 'cloud' ? state.textToSpeech : undefined });
-      dirty.current = false; setState(editable(saved)); return true;
+      // Keep the other direction's unavailable selection in the form. The host
+      // preserves omitted directions when testing a working speech service.
+      const saved = await invoke<SpeechState>('mobile_speech', {
+        action: 'configure', language: state.language,
+        ...(!inputRemoved && { mode: state.mode, speechToText: state.mode === 'cloud' ? state.speechToText : undefined }),
+        ...(!voiceRemoved && { outputMode: state.outputMode, textToSpeech: state.outputMode === 'cloud' ? state.textToSpeech : undefined }),
+      });
+      dirty.current = inputRemoved || voiceRemoved;
+      setState({
+        ...editable(saved),
+        ...(inputRemoved && { mode: state.mode, speechToText: state.speechToText }),
+        ...(voiceRemoved && { outputMode: state.outputMode, textToSpeech: state.textToSpeech }),
+      });
+      return true;
     } catch (error) { setError(nativeErrorDetail(error)); return false; } finally { setSaving(false); }
   };
   const test = async () => {
@@ -86,7 +102,7 @@ export function PhoneSpeechSettings({ open }: { open: boolean }) {
       else { generation.current++; setListening(false); await invoke('mobile_speech', { action: 'cancel' }).catch(() => {}); }
       return;
     }
-    if (!(await save())) return;
+    if (!(await save('input'))) return;
     const request = ++generation.current;
     setError(''); setSample(''); setListening(true); setFinishing(false);
     try { const result = await invoke<{ text: string }>('mobile_speech', { action: 'listen', language: state?.language }); if (!result.text.trim()) throw new Error('speech_no_match'); if (generation.current === request) setSample(result.text); }
@@ -95,7 +111,7 @@ export function PhoneSpeechSettings({ open }: { open: boolean }) {
   };
   const readSample = async () => {
     if (speaking) { generation.current++; setSpeaking(false); await invoke('mobile_speech', { action: 'stop' }).catch(() => {}); return; }
-    if (!(await save())) return;
+    if (!(await save('output'))) return;
     const request = ++generation.current; setSpeaking(true);
     try { await invoke('mobile_speech', { action: 'speak', text: sample || t('remote.mobileSpeechSample'), language: state?.language }); }
     catch (error) { if (generation.current === request) setError(nativeErrorDetail(error)); }
@@ -119,10 +135,10 @@ export function PhoneSpeechSettings({ open }: { open: boolean }) {
       <label>{t('remote.language')}<select aria-label={t('remote.mobileSpeechLanguage')} disabled={busy} value={state.language} onChange={event => change({ language: event.target.value })}>
         <option value="">{t('settings.isDefault')}</option>{availableLocales.map(locale => <option key={locale.code} value={locale.code}>{locale.name}</option>)}
       </select></label>
-      <button type="button" disabled={busy} onClick={() => void save()}>{t('common.save')}</button>
+      <button type="button" disabled={busy || inputRemoved || voiceRemoved} onClick={() => void save()}>{t('common.save')}</button>
       {!available && <p role="status" className="mobile-section-hint">{t(state.mode === 'on_device' ? 'remote.speechOnDeviceUnavailable' : 'remote.speechUnavailable')}</p>}
-      <button type="button" disabled={!available || saving || speaking} onClick={() => void test()}>{listening ? <Square size={16}/> : <Mic size={16}/>}{t(listening ? finishing ? 'common.cancel' : 'remote.stop' : 'remote.mobileSpeechTest')}</button>
-      <button type="button" disabled={saving || listening} onClick={() => void readSample()}>{speaking ? <Square size={16}/> : <Volume2 size={16}/>}{t(speaking ? 'remote.stopReading' : 'remote.readAloud')}</button>
+      <button type="button" disabled={!available || saving || speaking || (!listening && inputRemoved)} onClick={() => void test()}>{listening ? <Square size={16}/> : <Mic size={16}/>}{t(listening ? finishing ? 'common.cancel' : 'remote.stop' : 'remote.mobileSpeechTest')}</button>
+      <button type="button" disabled={saving || listening || (!speaking && voiceRemoved)} onClick={() => void readSample()}>{speaking ? <Square size={16}/> : <Volume2 size={16}/>}{t(speaking ? 'remote.stopReading' : 'remote.readAloud')}</button>
       {sample && <p role="status" className="mobile-section-hint">{sample}</p>}
     </div>}
     <button onClick={() => settings('system')}>{t('remote.mobileSpeechSystemSettings')}<ChevronRight size={17}/></button>

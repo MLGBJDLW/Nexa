@@ -467,6 +467,7 @@
   "textToSpeech": "Text to Speech",
   "textToSpeechDesc": "Cloud speech synthesis for fast audio drafts, narration, and accessible read-aloud output.",
   "ttsVoice": "Voice",
+  "retiredVoiceSelection": "Voice {voice} is no longer available for this model. Choose another voice.",
   "ttsSpeed": "Speaking speed",
   "ttsNeedsLocalFiles": "Needs local model files",
   "ttsSpeakerId": "Speaker ID",

@@ -451,6 +451,7 @@
   "textToSpeech": "Texto para fala",
   "textToSpeechDesc": "Síntese de fala na nuvem para rascunhos de áudio, narração e leitura acessível.",
   "ttsVoice": "Voz",
+  "retiredVoiceSelection": "A voz {voice} não está mais disponível para este modelo. Escolha outra voz.",
   "ttsSpeed": "Velocidade da fala",
   "ttsNeedsLocalFiles": "Requer arquivos de modelo locais",
   "ttsSpeakerId": "ID do locutor",

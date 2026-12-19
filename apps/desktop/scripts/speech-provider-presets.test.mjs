@@ -94,6 +94,14 @@ test('TTS model changes replace incompatible system voices and preserve private 
   assert.ok(!voicesFor('assemblyai/assemblyai-tts-1').includes('aai-hongbin'));
   assert.ok(voicesFor('deepgram/flux-tts').includes('flux-jiayi-en'));
   assert.ok(!voicesFor('canopylabs/orpheus-3b-0.1-ft').includes('zoe'));
+  const withdrawn = { provider: 'openrouter', apiStyle: router.apiStyle, baseUrl: router.baseUrl,
+    apiKey: 'test', model: 'canopylabs/orpheus-3b-0.1-ft', voice: 'zoe' };
+  assert.equal(tts.ttsVoiceForModel(router, withdrawn.model, withdrawn.voice), 'zoe');
+  assert.equal(isTextToSpeechConfigured(withdrawn), false);
+  assert.equal(isTextToSpeechConfigured({ ...withdrawn, voice: 'tara' }), true);
+  assert.equal(isTextToSpeechConfigured({ ...withdrawn, voice: 'private-voice' }), true);
+  assert.equal(isTextToSpeechConfigured({ ...withdrawn, model: 'private/model' }), true);
+  assert.equal(isTextToSpeechConfigured({ ...withdrawn, baseUrl: 'https://private.example/v1' }), true);
   const heygen = 'heygen/heygen-voice-1-turbo:free';
   assert.equal(router.voices.filter(v => tts.ttsVoiceSupportsModel(v, heygen)).length, 10);
   assert.deepEqual(tts.ttsOutputFormats(router, heygen), ['wav']);

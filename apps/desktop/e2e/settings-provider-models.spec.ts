@@ -3,6 +3,7 @@ import { expect, type Locator, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { bindProviderModelCatalogCredential, providerModelCatalogCacheKey } from '../src/lib/providerModelCatalog';
 import { attachModelDescriptors } from '../src/lib/modelCatalog';
+import { bindTtsVoiceCatalogCredential, ttsVoiceCatalogCacheKey } from '../src/lib/ttsVoiceCatalog';
 
 const imageProviderPresets = JSON.parse(
   readFileSync(new URL("../../../shared/image-provider-presets.json", import.meta.url), "utf8"),
@@ -2542,6 +2543,48 @@ test("speech preset defaults and model changes retain valid voice choices", asyn
   await selectControl(stt.getByTestId('stt-provider-select'), 'openai');
   await expectNexaValue(stt.locator('[data-nexa-select-trigger]:not(#image-generation-source)').nth(1), 'gpt-transcribe');
   await expect(stt.getByText('After recording', { exact: true })).toBeVisible();
+});
+
+test('a withdrawn Orpheus voice stays editable without returning from a previous catalog', async ({ page }) => {
+  const speech = {
+    provider: 'openrouter', apiStyle: 'openai_speech', baseUrl: 'https://openrouter.ai/api/v1',
+    apiKey: 'fixture-speech-key', model: 'canopylabs/orpheus-3b-0.1-ft', voice: 'zoe', outputFormat: 'mp3', speed: 1,
+  };
+  const snapshot = bindTtsVoiceCatalogCredential({
+    provider: speech.provider, apiStyle: speech.apiStyle, baseUrl: speech.baseUrl, model: speech.model,
+    refreshedAt: new Date().toISOString(), liveDiscoverySucceeded: true,
+    voices: ['zoe', 'tara'].map(id => ({
+      id, name: id, source: 'discovered' as const, modelIds: [speech.model], recommended: false,
+      gender: null, languages: [], description: null, previewUrl: null,
+    })),
+  }, speech);
+  await page.goto('/');
+  await page.evaluate(({ speech, key, snapshot }) => {
+    localStorage.setItem('nexa-e2e-saved-app-config', JSON.stringify({ textToSpeech: speech }));
+    localStorage.setItem(key, JSON.stringify({ version: 2, snapshot }));
+  }, { speech, key: ttsVoiceCatalogCacheKey(speech), snapshot });
+  await page.goto('/settings');
+  await page.getByRole('tab', { name: 'AI Providers' }).click();
+  const panel = page.getByTestId('text-to-speech-settings-panel');
+  await panel.locator('button').first().click();
+  const selected = panel.getByTestId('tts-voice-input');
+  await expect(selected).toHaveValue('zoe');
+  const choices = panel.getByTestId('tts-voice-catalog');
+  await expect(choices).toContainText('tara');
+  await expect(choices).not.toContainText('zoe');
+  await expect(panel.getByText(/Voice zoe is no longer available/)).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Preview voice' })).toBeDisabled();
+  const save = panel.getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeDisabled();
+  await panel.getByRole('button', { name: 'Refresh voices' }).click();
+  await expect(choices).toContainText('Account Designed Voice');
+  await expect(selected).toHaveValue('zoe');
+  await expect(save).toBeDisabled();
+  await choices.getByRole('button', { name: /Account Designed Voice/ }).click();
+  await expect(panel.getByRole('button', { name: 'Preview voice' })).toBeEnabled();
+  await save.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__savedAppConfig?.textToSpeech))
+    .toMatchObject({ ...speech, voice: 'account-designed-voice' });
 });
 
 test("settings discards a stale voice preview after synthesis settings change", async ({ page }) => {

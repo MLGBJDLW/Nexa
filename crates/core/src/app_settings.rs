@@ -176,9 +176,12 @@ impl TextToSpeechConfig {
                     .as_deref()
                     .is_some_and(|value| !value.trim().is_empty())
             } else {
-                !self.voice.trim().is_empty()
-                    || crate::tts_provider_catalog::tts_catalog_model(self, &self.model)
-                        .is_some_and(|model| model.voice_optional)
+                let model = crate::tts_provider_catalog::tts_catalog_model(self, &self.model);
+                if self.voice.trim().is_empty() {
+                    model.is_some_and(|model| model.voice_optional)
+                } else {
+                    model.is_none_or(|model| !model.voice_removed(&self.voice))
+                }
             }
     }
 }
