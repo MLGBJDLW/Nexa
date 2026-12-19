@@ -120,7 +120,7 @@ import type {
   ConversationStats,
   ConversationSearchResult,
   ImageAttachment,
-  Checkpoint,
+  CheckpointHistory,
   CheckpointBranch,
   FileCheckpoint,
   FileCheckpointRestore,
@@ -2256,7 +2256,7 @@ export const searchConversations = (query: string, limit?: number) =>
 // ── Checkpoints ─────────────────────────────────────────────────────
 
 export const listCheckpoints = (conversationId: string) =>
-  invoke<Checkpoint[]>('list_checkpoints_cmd', { conversationId });
+  invoke<CheckpointHistory>('list_checkpoints_cmd', { conversationId });
 
 export const restoreCheckpoint = (checkpointId: string) =>
   invoke<ConversationMessage[]>('restore_checkpoint_cmd', { checkpointId });

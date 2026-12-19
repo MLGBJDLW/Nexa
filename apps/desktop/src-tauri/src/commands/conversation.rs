@@ -1907,10 +1907,10 @@ pub async fn search_chat_history_cmd(
 pub async fn list_checkpoints_cmd(
     state: tauri::State<'_, AppState>,
     conversation_id: String,
-) -> Result<Vec<nexa_core::conversation::Checkpoint>, String> {
+) -> Result<nexa_core::context_maintenance::CheckpointHistory, String> {
     state
         .db_executor
-        .read(move |db| db.list_checkpoints(&conversation_id))
+        .read(move |db| db.checkpoint_history(&conversation_id))
         .await
         .map(|execution| execution.value)
         .map_err(|error| error.to_string())

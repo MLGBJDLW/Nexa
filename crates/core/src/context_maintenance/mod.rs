@@ -17,7 +17,9 @@ pub use model::{
 };
 pub use service::ContextCompactionService;
 pub(crate) use store::validated_checkpoint;
-pub use store::{load_context_handoff_projection, load_context_projection};
+pub use store::{
+    load_context_handoff_projection, load_context_projection, CheckpointHistory, CompactionRecord,
+};
 
 /// Automatic handoffs and manual maintenance publish the same durable context
 /// projection. Archiving alone would reintroduce the old trajectory next turn.

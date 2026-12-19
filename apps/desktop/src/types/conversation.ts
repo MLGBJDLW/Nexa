@@ -1255,6 +1255,18 @@ export interface Checkpoint {
   messageCount: number;
   estimatedTokens: number;
   createdAt: string;
+  restoredAt: string | null;
+}
+
+export interface CheckpointHistory {
+  archives: Checkpoint[];
+  compactions: {
+    generation: number;
+    model: string;
+    tokensBefore: number;
+    tokensAfter: number;
+    createdAt: string;
+  }[];
 }
 
 export interface CheckpointBranch {

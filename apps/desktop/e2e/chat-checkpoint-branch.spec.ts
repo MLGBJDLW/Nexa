@@ -24,6 +24,7 @@ test.beforeEach(async ({ page }) => {
       title: 'Branch: Checkpoint Source',
     };
     let branchCreated = false;
+    let failOnce = true;
 
     const checkpoint = {
       id: 'checkpoint-1',
@@ -99,7 +100,14 @@ test.beforeEach(async ({ page }) => {
         case 'list_personas_cmd':
           return [];
         case 'list_checkpoints_cmd':
-          return [clone(checkpoint)];
+          if (failOnce) {
+            failOnce = false;
+            throw new Error('fixture read unavailable');
+          }
+          return {
+            archives: [clone(checkpoint)],
+            compactions: [{ generation: 1, model: 'gpt-4.1', tokensBefore: 800, tokensAfter: 320, createdAt: nowIso }],
+          };
         case 'branch_checkpoint_cmd':
           branchCreated = true;
           return {
@@ -164,7 +172,12 @@ test('checkpoint menu can open a saved point as a new branch', async ({ page }) 
   const menu = page.getByTestId('checkpoint-menu-panel');
 
   await expect(menu).toBeVisible();
+  await expect(menu.getByRole('alert')).toContainText('Could not load checkpoints');
+  await menu.getByRole('button', { name: 'Retry' }).click();
   await expect(menu).toContainText('manual');
+  const compactions = menu.getByTestId('checkpoint-compactions');
+  await expect(compactions).toContainText('800 → 320 tokens');
+  await expect(compactions.getByRole('button')).toHaveCount(0);
   await expect.poll(() => menu.evaluate((panel) => getComputedStyle(panel).overflowY)).toBe('auto');
 
   await menu.getByRole('button', { name: /try as branch/i }).click();

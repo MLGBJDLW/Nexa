@@ -30,6 +30,54 @@ pub(crate) struct CompactionSnapshot {
     pub fresh_handoff_is_current: bool,
 }
 
+/// Menu metadata only. Do not copy summary text or retired history back to
+/// the UI when a source has been edited or removed.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointHistory {
+    pub archives: Vec<crate::conversation::Checkpoint>,
+    pub compactions: Vec<CompactionRecord>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionRecord {
+    pub generation: u64,
+    pub model: String,
+    pub tokens_before: u32,
+    pub tokens_after: u32,
+    pub created_at: String,
+}
+
+impl Database {
+    pub fn checkpoint_history(
+        &self,
+        conversation_id: &str,
+    ) -> Result<CheckpointHistory, CoreError> {
+        let archives = self.list_checkpoints(conversation_id)?;
+        let conn = self.conn();
+        let mut statement = conn.prepare(
+            "SELECT checkpoint_generation, model, tokens_before, tokens_after, created_at
+             FROM context_compactions WHERE conversation_id=?1 ORDER BY checkpoint_generation DESC",
+        )?;
+        let compactions = statement
+            .query_map([conversation_id], |row| {
+                Ok(CompactionRecord {
+                    generation: row.get(0)?,
+                    model: row.get(1)?,
+                    tokens_before: row.get(2)?,
+                    tokens_after: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(CheckpointHistory {
+            archives,
+            compactions,
+        })
+    }
+}
+
 fn checkpoint_generations(
     conn: &rusqlite::Connection,
     conversation_id: &str,
@@ -1416,6 +1464,10 @@ mod tests {
     #[test]
     fn checkpoint_survives_new_turn_context_preparation_and_unchanged_source() {
         let (database, conversation) = checkpoint_with_retained_request();
+        let history = database.checkpoint_history(&conversation).unwrap();
+        assert!(history.archives.is_empty());
+        assert_eq!(history.compactions.len(), 1);
+        assert_eq!(history.compactions[0].generation, 1);
         add_message(&database, &conversation, 3, Role::User);
         // Desktop startup performs this even for text-only new messages.
         database
