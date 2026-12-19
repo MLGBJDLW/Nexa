@@ -519,7 +519,7 @@ async function fixture(page: Page, publicProbeDelayMs = 0, audioAckDelayMs = 0, 
     enableTickets: () => { manifest.capabilities.push('socket-ticket-v1'); return ticketOrigins; },
     audioDelay: (delay: number) => { audioAckDelayMs = delay; },
     skipEphemeral: () => { eventSequence++; },
-    finishRun: (text: string, deliver = false) => {
+    finishRun: (text: string | null, deliver = false) => {
       finalAnswer = text; runStatus = 'completed'; emit('done', { status: 'completed' }, deliver);
     },
     cancelRun: () => {
@@ -746,6 +746,7 @@ test('phone restores generation TPS after the resumed run precedes its connectio
 
 test('phone retains generation TPS through missing timing, idle and a new run', async ({ page }) => {
   const app = await fixture(page);
+  await page.clock.install();
   await page.goto('/phone.html#pair=123456&server=desktop-1');
   await selectControl(page.getByLabel('Conversation', { exact: true }), 'chat-1');
   const speed = page.getByTestId('chat-generation-tps-summary');
@@ -753,9 +754,15 @@ test('phone retains generation TPS through missing timing, idle and a new run', 
   await expect(speed).toContainText('70.0 tok/s');
   app.emit('usageUpdated', { usageTotal: { completionTokens: 140 } });
   await expect(speed).toContainText('70.0 tok/s');
-  app.finishRun('Completed response', true);
+  // A completed native command may legitimately have no final message.
+  app.finishRun(null, true);
   await expect(page.getByTestId('remote-run-status')).toContainText('Completed');
   await expect(speed).toContainText('70.0 tok/s');
+  await expect(page.locator('.remote-transcript[aria-busy]')).toHaveAttribute('aria-busy', 'false');
+  const settledCalls = app.counts().resumeCalls;
+  await page.clock.fastForward(9_000);
+  await page.clock.runFor(150);
+  expect(app.counts().resumeCalls).toBe(settledCalls);
   app.nextRun();
   app.emit('usageUpdated', { usageTotal: { completionTokens: 0 } });
   await expect(page.getByTestId('remote-run-status')).not.toContainText('Completed');

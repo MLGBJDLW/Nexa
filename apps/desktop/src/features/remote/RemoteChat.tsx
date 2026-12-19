@@ -620,7 +620,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     const encoder = new TextEncoder();
     let paint: ReturnType<typeof setTimeout> | null = null;
     const retired = new Set<string>();
-    const terminal = new Set<string>();
+    let terminal = false;
+    refreshRef.current = () => {};
     setGeneration(undefined); setTimeline([]); setTimelineRunId(null); setRunUserId(null); setRunFinalId(null); setRunStatus('');
     setProgress(''); setRunning(false); setMessages([]); setPendingSteers([]); setDismissedFollowup('');
     setApprovals([]); setInteractions([]); setBeforeOrder(null);
@@ -637,19 +638,26 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
     const changeRun = (id: string) => {
       if (runId === id) return;
       if (runId) retired.add(runId);
-      runId = id; finalId = null; status = ''; textReplayAttempts = 0;
+      runId = id; finalId = null; status = ''; textReplayAttempts = 0; terminal = false;
+      setApprovals([]); setInteractions([]);
       runGenerationScope = generationRouteReadyRef.current ? generationScopeRef.current : null;
       ordering._orderedRunId = id; ordering._lastEventSeq = 0; ordering._pendingRunEvents.clear();
       blocks.clear(); items.clear(); readNeeded = true;
       setTimeline([]); setTimelineRunId(id); setRunUserId(null); setRunFinalId(null); setProgress('');
     };
     const updateStatus = (next: string, phase?: string) => {
-      if (runId && terminal.has(runId) && !['completed', 'cancelled', 'failed', 'timed_out'].includes(next)) return;
-      const effective = phase === 'paused' || phase === 'awaiting_user_input' ? phase : next;
+      const ended = ['completed', 'cancelled', 'failed', 'timed_out'].includes(next);
+      if (terminal && !ended) return;
+      // A stale phase on a failed legacy run cannot make it wait for a
+      // question that is no longer answerable.
+      const effective = !ended && (phase === 'paused' || phase === 'awaiting_user_input') ? phase : next;
       if (status !== effective) readNeeded = true;
       status = effective; setRunStatus(effective);
       setRunning(['queued', 'running', 'waiting_approval', 'cancelling'].includes(effective));
-      if (runId && ['completed', 'cancelled', 'failed', 'timed_out'].includes(effective)) terminal.add(runId);
+      if (ended && !terminal) {
+        terminal = true;
+        setApprovals([]); setInteractions([]);
+      }
     };
     const anchorOrder = searchAnchor?.id === conversationId ? searchAnchor.messageOrder : null;
     const read = async () => {
@@ -668,7 +676,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       }
       // Only the canonical message retires this run's live answer. Retry a missing
       // final on the live tail. A search page can end before that message.
-      if (status === 'completed' && anchorOrder == null && !result.messages.some(message => message.id === finalId)) readNeeded = true;
+      if (status === 'completed' && finalId && anchorOrder == null &&
+          !result.messages.some(message => message.id === finalId)) readNeeded = true;
     };
     if (archivePreview) {
       const readArchived = () => {
@@ -678,23 +687,24 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       };
       refreshRef.current = readArchived;
       readArchived();
-      return () => { stopped = true; };
+      return () => { stopped = true; refreshRef.current = () => {}; };
     }
     let questionRevision = 0;
     const questions = async () => {
+      if (!runId || terminal) return;
       const expectedRun = runId;
       const revision = ++questionRevision;
       const [nextApprovals, nextInteractions] = await Promise.allSettled([
         client.approvalsFor?.<Approval[]>(conversationId) ?? client.rpc<Approval[]>('approvals.list'),
         client.rpc<Interaction[]>('interactions.list', { conversationId }),
       ]);
-      if (valid() && revision === questionRevision && runId === expectedRun) {
+      if (valid() && !terminal && revision === questionRevision && runId === expectedRun) {
         if (nextApprovals.status === 'fulfilled') setApprovals(nextApprovals.value.filter(item => item.runId === runId));
         if (nextInteractions.status === 'fulfilled') setInteractions(nextInteractions.value);
         if (nextApprovals.status === 'rejected' && nextInteractions.status === 'rejected') throw nextInteractions.reason;
       }
     };
-    const apply = (event: RunEvent) => {
+    const apply = (event: RunEvent, replaying = false) => {
       if (event.displayKind === 'steering') {
         // The accepted event can race the RPC reply. History owns the full
         // text and its position; the event label can be truncated to 280 chars.
@@ -777,7 +787,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       } else if (event.phase === 'paused' || event.phase === 'awaiting_user_input' || event.phase === 'approval') {
         updateStatus(event.phase === 'approval' ? 'waiting_approval' : event.phase);
       } else if (event.kind === 'status' && ['queued', 'running', 'recovering'].includes(event.status ?? '')) updateStatus('running');
-      if (['approvalRequested', 'approvalResolved', 'interactionRequested'].includes(event.kind)) void questions().catch(() => {});
+      // A replay already reads the current queue once after its final page.
+      if (!replaying && ['approvalRequested', 'approvalResolved', 'interactionRequested'].includes(event.kind)) void questions().catch(() => {});
       // Bound presentation independently of the durable history cursor.
       while (items.size > 128) {
         const oldest = items.keys().next().value!;
@@ -804,7 +815,8 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       if (!valid()) return;
       if (syncing) { syncAgain = true; return; }
       syncing = true;
-      setSyncingHistory(true);
+      const displaySync = !historyLoaded || readNeeded;
+      if (displaySync) setSyncingHistory(true);
       try {
         let cursor = ordering._lastEventSeq;
         let highWater: number | undefined;
@@ -820,8 +832,9 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
           if (requestedRun !== page.run.id) { cursor = 0; highWater = undefined; }
           highWater ??= page.durableHighWater;
           setRunUserId(page.run.userMessageId ?? null);
-          if (page.run.finalMessageId) {
+          if (page.run.finalMessageId && finalId !== page.run.finalMessageId) {
             finalId = page.run.finalMessageId;
+            readNeeded = true;
             setRunFinalId(finalId);
           }
           updateStatus(page.run.status, page.run.phase);
@@ -833,7 +846,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
             : highWater ?? page.nextSequence ?? Math.max(cursor, ...page.events.map(event => event.eventSeq));
           for (const event of takeAuthoritativeRunEventSuffix(ordering, page.run.id, page.events, {
             includeLivePending: true, authoritativeThroughEventSeq: through,
-          })) apply(event);
+          })) apply(event, true);
           if (!page.hasMore) break;
           const nextCursor = page.nextSequence;
           if (nextCursor == null || nextCursor <= cursor) throw new Error('Remote history did not advance its cursor');
@@ -847,7 +860,7 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
         if (valid() && client.state.phase === 'connected') errorText(error);
       } finally {
         syncing = false;
-        if (valid()) setSyncingHistory(false);
+        if (displaySync && valid()) setSyncingHistory(false);
         if (syncAgain && valid()) { syncAgain = false; void sync(); }
       }
     };
@@ -872,13 +885,13 @@ function RemoteChatSession({ client, inactive, liveTransport, onObserve, onConfi
       if (syncing || client.state.phase !== 'connected' || document.visibilityState === 'hidden') return;
       // The initial history read and live events can change the run after the
       // timer was installed. Decide from the current run at each heartbeat.
-      const settled = !readNeeded && (!runId || terminal.has(runId));
+      const settled = !readNeeded && (!runId || terminal || status === 'paused' || status === 'awaiting_user_input');
       if (settled && performance.now() < nextIdleCheck) return;
       nextIdleCheck = performance.now() + 30_000;
       void sync();
     }, 3000);
     return () => {
-      stopped = true; off(); clearInterval(timer);
+      stopped = true; refreshRef.current = () => {}; off(); clearInterval(timer);
       document.removeEventListener('visibilitychange', foreground);
       window.removeEventListener('pageshow', foreground);
       if (paint) clearTimeout(paint);
