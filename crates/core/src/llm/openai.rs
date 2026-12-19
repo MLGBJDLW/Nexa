@@ -10101,6 +10101,7 @@ data: [DONE]
                 "/reasoning_effort",
             ),
             ("meta/muse-ember-1.1", "max_completion_tokens", ""),
+            ("google/gemini-helium", "max_completion_tokens", ""),
         ] {
             let mut chat = request.clone();
             chat.model = model.into();

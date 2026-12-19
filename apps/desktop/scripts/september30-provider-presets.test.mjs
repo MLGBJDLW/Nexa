@@ -29,7 +29,7 @@ test('native models project current limits and preserve gated preview identity i
   for (const [provider, baseUrl, model, output, structured] of [
     ['open_ai', 'https://api.minimax.io/v1', 'MiniMax-M4', 262_144, undefined],
     ['open_ai', 'https://api.minimax.io/v1', 'MiniMax-M4-Highspeed', 262_144, undefined],
-    ['openrouter', 'https://openrouter.ai/api/v1', 'minimax/minimax-m4', 524_288, false],
+    ['openrouter', 'https://openrouter.ai/api/v1', 'minimax/minimax-m4', 524_288, true],
     ['open_ai', 'https://ai-gateway.vercel.sh/v1', 'minimax/minimax-m4', 262_144, true],
     ['open_ai', 'https://tokenhub.tencentmaas.com/v1', 'minimax-m4', 262_144, false],
     ['open_ai', 'https://tokenhub-intl.tencentmaas.com/v1', 'minimax-m4', 262_144, false],
@@ -54,6 +54,18 @@ test('gateway reasoning controls and regional hosted models do not leak into dir
   }
   assert.equal(find({ ...economy, baseUrl: 'https://tokenhub-intl.tencentcloudmaas.com/v1' }), null);
   const router = { provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1' };
+  for (const model of ['prime-intellect/intellect-4', 'prime-intellect/intellect-4:free']) {
+    const intellect = find({ ...router, model });
+    assert.equal(intellect.id, model);
+    assert.equal(intellect.recommended, false);
+    assert.deepEqual(intellect.capabilities.reasoning.effortLevels, ['low', 'high', 'max']);
+  }
+  const glimmer = find({ ...router, model: 'meta/muse-glimmer-1.5' });
+  assert.deepEqual(glimmer.descriptor.inputModalities, ['text', 'image', 'video']);
+  assert.equal(find({ provider: 'open_ai', baseUrl: 'https://api.meta.ai/v1', model: glimmer.id }), null);
+  const helium = find({ provider: 'open_ai', baseUrl: 'https://zenmux.ai/api/v1', model: 'google/gemini-helium' });
+  assert.equal(helium.descriptor.limits.maxOutputTokens, 65_536);
+  assert.deepEqual(helium.capabilities.reasoning.effortLevels, []);
   const glm = find({ ...router, model: 'z-ai/glm-5.3-prime' });
   assert.deepEqual(glm.capabilities.reasoning.effortLevels, ['low', 'high', 'max']);
   const qwen = find({ ...router, model: 'qwen/qwen3.8-max-prime' });
