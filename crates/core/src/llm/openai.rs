@@ -4220,7 +4220,7 @@ impl LlmProvider for OpenAiProvider {
             };
             payload.is_present().then_some(payload)
         });
-        let (content, tagged_thinking) = super::streaming::partition_complete_think_tags(&content);
+        let (content, tagged_thinking) = super::streaming::OPENAI_THINK_TAGS.complete(&content);
         let thinking = choice
             .message
             .reasoning_content

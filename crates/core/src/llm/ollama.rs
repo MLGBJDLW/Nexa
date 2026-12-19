@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 
 use super::provider_turn::{ProviderReplayPayload, RouteSnapshot};
 use super::reasoning_profile::ReasoningReplayPolicy;
+use super::streaming::{merge_thinking_delta, OLLAMA_THINK_TAGS};
 use super::transport::{shared_http_transport, HttpTransport};
 use super::{
     configured_request_timeout, next_stream_item_with_idle_timeout, send_stream_start_request,
@@ -464,33 +465,6 @@ fn build_request_body(
     }
 }
 
-/// Extracts `<think>...</think>` blocks from content.
-/// Returns `(thinking_text, remaining_content)`.
-fn extract_think_blocks(content: &str) -> (Option<String>, String) {
-    let mut thinking_parts = Vec::new();
-    let mut remaining = content.to_string();
-
-    while let Some(start) = remaining.find("<think>") {
-        if let Some(end) = remaining.find("</think>") {
-            let think_content = remaining[start + 7..end].trim().to_string();
-            if !think_content.is_empty() {
-                thinking_parts.push(think_content);
-            }
-            remaining = format!("{}{}", &remaining[..start], &remaining[end + 8..]);
-        } else {
-            break; // Unclosed tag — leave as-is
-        }
-    }
-
-    let thinking = if thinking_parts.is_empty() {
-        None
-    } else {
-        Some(thinking_parts.join("\n\n"))
-    };
-
-    (thinking, remaining.trim().to_string())
-}
-
 fn parse_finish_reason(resp: &OllamaResponse, has_calls: bool) -> FinishReason {
     if !resp.done {
         return FinishReason::ProtocolIncomplete;
@@ -526,6 +500,9 @@ async fn parse_ollama_ndjson_stream(
     let mut call_ids = std::collections::HashSet::new();
 
     loop {
+        // The retained prefix was already scanned for a newline. A large tool
+        // argument can span many HTTP chunks.
+        let mut scan_from = buffer.len();
         match next_stream_item_with_idle_timeout(
             &mut byte_stream,
             stream_idle_timeout,
@@ -545,8 +522,9 @@ async fn parse_ollama_ndjson_stream(
         }
         // A proxy can split a UTF-8 codepoint across HTTP chunks. Decode
         // complete NDJSON records, including the final record without a LF.
-        while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
-            let line = buffer.split_to(end + 1);
+        while let Some(end) = buffer[scan_from..].iter().position(|byte| *byte == b'\n') {
+            let line = buffer.split_to(scan_from + end + 1);
+            scan_from = 0;
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
@@ -557,56 +535,14 @@ async fn parse_ollama_ndjson_stream(
             let raw_delta = resp
                 .message
                 .as_ref()
-                .and_then(|m| m.content.clone())
+                .and_then(|m| m.content.as_deref())
                 .unwrap_or_default();
-
-            // ── Think-block state machine ──────────────────────────
-            // Accumulate into tag_buffer so we can detect tags split
-            // across NDJSON lines.
-            let mut delta = String::new();
-            let mut thinking_delta = resp
-                .message
-                .as_ref()
-                .and_then(|m| m.thinking.clone())
-                .filter(|s| !s.is_empty());
-
-            tag_buffer.push_str(&raw_delta);
-
-            loop {
-                let marker = if in_think_block {
-                    "</think>"
-                } else {
-                    "<think>"
-                };
-                let found = tag_buffer.find(marker);
-                let end = found.unwrap_or_else(|| {
-                    let keep = if resp.done {
-                        0
-                    } else {
-                        (1..marker.len())
-                            .rev()
-                            .find(|n| tag_buffer.ends_with(&marker[..*n]))
-                            .unwrap_or(0)
-                    };
-                    tag_buffer.len() - keep
-                });
-                if end > 0 {
-                    let text = &tag_buffer[..end];
-                    if in_think_block {
-                        thinking_delta
-                            .get_or_insert_with(String::new)
-                            .push_str(text);
-                    } else {
-                        delta.push_str(text);
-                    }
-                }
-                if found.is_none() {
-                    tag_buffer.drain(..end);
-                    break;
-                }
-                tag_buffer.drain(..end + marker.len());
-                in_think_block = !in_think_block;
-            }
+            let (delta, tagged) =
+                OLLAMA_THINK_TAGS.split(raw_delta, &mut in_think_block, &mut tag_buffer, resp.done);
+            let thinking_delta = merge_thinking_delta(
+                resp.message.as_mut().and_then(|m| m.thinking.take()),
+                tagged,
+            );
 
             if !delta.is_empty() || thinking_delta.is_some() {
                 let chunk = StreamChunk {
@@ -1166,14 +1102,13 @@ impl LlmProvider for OllamaProvider {
         let raw_content = resp
             .message
             .as_ref()
-            .and_then(|m| m.content.clone())
+            .and_then(|m| m.content.as_deref())
             .unwrap_or_default();
-
-        let (tagged_thinking, content) = extract_think_blocks(&raw_content);
+        let (content, tagged_thinking) = OLLAMA_THINK_TAGS.complete(raw_content);
         let thinking = resp
             .message
-            .as_ref()
-            .and_then(|m| m.thinking.clone())
+            .as_mut()
+            .and_then(|m| m.thinking.take())
             .filter(|s| !s.is_empty())
             .or(tagged_thinking);
 
@@ -1627,7 +1562,7 @@ async fn ollama_selected_model_uses_declared_typed_thinking_on_the_wire() {
                         let records = [
                             json!({"message":{"content":"<thi"},"done":false}),
                             json!({"message":{"content":"nk>思考</th"},"done":false}),
-                            json!({"message":{"content":"ink>回答"},"done":true,"prompt_eval_count":801,"eval_count":7}),
+                            json!({"message":{"content":"ink>回答<thi"},"done":true,"prompt_eval_count":801,"eval_count":7}),
                         ];
                         let body = records
                             .iter()
@@ -1648,9 +1583,11 @@ async fn ollama_selected_model_uses_declared_typed_thinking_on_the_wire() {
                             "get_weather"
                         );
                         assert_eq!(request["messages"][2]["tool_name"], "get_weather");
+                        json!({"message":{"role":"assistant","content":"</think>前<think>秘密</think>后<"},"done":true})
+                    } else {
+                        json!({"message":{"role":"assistant","content":"answer","thinking":"thought"},"done":true,
+                               "prompt_eval_count":800, "prompt_eval_cached_count":300, "eval_count":70})
                     }
-                    json!({"message":{"role":"assistant","content":"answer","thinking":"thought"},"done":true,
-                           "prompt_eval_count":800, "prompt_eval_cached_count":300, "eval_count":70})
                 }
                 _ => panic!("unexpected path {path}"),
             };
@@ -1757,7 +1694,7 @@ async fn ollama_selected_model_uses_declared_typed_thinking_on_the_wire() {
             other => panic!("Unexpected stream event {other:?}"),
         }
     }
-    assert_eq!((answer.as_str(), thinking.as_str()), ("回答", "思考"));
+    assert_eq!((answer.as_str(), thinking.as_str()), ("回答<thi", "思考"));
     assert_eq!(usage.unwrap().total_tokens, 808);
     let mut follow_up = request(None);
     let route = provider.route_snapshot(&follow_up);
@@ -1802,7 +1739,9 @@ async fn ollama_selected_model_uses_declared_typed_thinking_on_the_wire() {
         .messages
         .iter()
         .all(|message| message.reasoning_content.is_none()));
-    provider.complete(&follow_up).await.unwrap();
+    let reply = provider.complete(&follow_up).await.unwrap();
+    assert_eq!(reply.content, "</think>前后<");
+    assert_eq!(reply.thinking.as_deref(), Some("秘密"));
     server.await.unwrap();
     let verified = crate::model_choices::catalog_after_connection_probe(
         &provider,
