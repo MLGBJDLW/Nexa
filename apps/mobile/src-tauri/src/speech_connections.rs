@@ -25,6 +25,7 @@ pub(crate) fn meeting_input(
                 && matches!(
                     p.api_style.as_str(),
                     "deepgram_realtime_asr"
+                        | "deepgram_flux_realtime_asr"
                         | "tencent_realtime_asr"
                         | "gemini_realtime_asr"
                         | "mistral_realtime_asr"

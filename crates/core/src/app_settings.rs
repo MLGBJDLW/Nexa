@@ -259,7 +259,7 @@ impl SpeechToTextConfig {
     pub(crate) fn deepgram_language(&self) -> Option<&str> {
         let model = crate::speech_credentials::speech_input_presets()
             .iter()
-            .find(|preset| preset.api_style == "deepgram_realtime_asr")?
+            .find(|preset| preset.api_style == self.api_style)?
             .resolve_model(Some(&self.model))?;
         let language = self
             .language
@@ -368,6 +368,12 @@ impl SpeechToTextConfig {
                         .next()
                         .is_some_and(|key| !key.is_empty() && !key.contains(char::is_whitespace))
                     && parts.next().is_none()
+            }
+            "deepgram_flux_realtime_asr" => {
+                self.provider == "deepgram"
+                    && !self.api_key.trim().is_empty()
+                    && self.base_url.as_deref() == Some("wss://api.deepgram.com/v2/listen")
+                    && self.deepgram_language().is_some()
             }
             "deepgram_realtime_asr" => {
                 !self.api_key.trim().is_empty()

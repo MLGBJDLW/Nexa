@@ -83,6 +83,7 @@ enum RealtimeDialect {
     Gemini,
     Mistral,
     Deepgram,
+    DeepgramFlux,
     Tencent,
     DashScope,
     DashScopeTask,
@@ -96,6 +97,7 @@ impl RealtimeDialect {
         match config.api_style.as_str() {
             "openai_realtime_transcription" => Ok(Self::OpenAi),
             "deepgram_realtime_asr" => Ok(Self::Deepgram),
+            "deepgram_flux_realtime_asr" => Ok(Self::DeepgramFlux),
             "tencent_realtime_asr" => Ok(Self::Tencent),
             "mistral_realtime_asr" => Ok(Self::Mistral),
             "gemini_realtime_asr" => Ok(Self::Gemini),
@@ -126,10 +128,15 @@ impl RealtimeDialect {
             Self::Gemini
             | Self::Mistral
             | Self::Deepgram
+            | Self::DeepgramFlux
             | Self::Tencent
             | Self::DashScope
             | Self::DashScopeTask => 16_000,
         }
+    }
+
+    fn is_deepgram(self) -> bool {
+        matches!(self, Self::Deepgram | Self::DeepgramFlux)
     }
 
     fn waits_for_session_finished(self) -> bool {
@@ -246,7 +253,9 @@ fn build_session_update(
     task_id: &str,
 ) -> Value {
     match dialect {
-        RealtimeDialect::Deepgram | RealtimeDialect::Tencent => Value::Null,
+        RealtimeDialect::Deepgram | RealtimeDialect::DeepgramFlux | RealtimeDialect::Tencent => {
+            Value::Null
+        }
         RealtimeDialect::Mistral => {
             let mut session = serde_json::json!({
                 "audio_format": {"encoding": "pcm_s16le", "sample_rate": 16000},
@@ -545,7 +554,7 @@ fn finish_messages(dialect: RealtimeDialect, task_id: &str) -> Vec<Value> {
     if dialect == RealtimeDialect::Tencent {
         return vec![serde_json::json!({"type":"end"})];
     }
-    if dialect == RealtimeDialect::Deepgram {
+    if dialect.is_deepgram() {
         return vec![serde_json::json!({"type":"CloseStream"})];
     }
     if dialect == RealtimeDialect::Mistral {
@@ -578,7 +587,10 @@ fn audio_message(dialect: RealtimeDialect, audio_data: &[u8]) -> Message {
         )
     } else if matches!(
         dialect,
-        RealtimeDialect::DashScopeTask | RealtimeDialect::Deepgram | RealtimeDialect::Tencent
+        RealtimeDialect::DashScopeTask
+            | RealtimeDialect::Deepgram
+            | RealtimeDialect::DeepgramFlux
+            | RealtimeDialect::Tencent
     ) {
         Message::Binary(audio_data.to_vec().into())
     } else {
@@ -643,6 +655,13 @@ where
             match incoming.map_err(|error| format!("Realtime configuration connection failed: {error}"))? {
                 Message::Text(text) => {
                     let Ok(event) = serde_json::from_str::<Value>(&text) else { continue; };
+                    if dialect == RealtimeDialect::DeepgramFlux {
+                        match event["type"].as_str() {
+                            Some("Connected") => return Ok(()),
+                            Some("Error") => return Err("Deepgram Flux rejected the stream configuration".into()),
+                            _ => continue,
+                        }
+                    }
                     if dialect == RealtimeDialect::Gemini && event.get("setupComplete").is_some() { return Ok(()); }
                     if dialect == RealtimeDialect::DashScopeTask {
                         if event.pointer("/header/task_id").and_then(Value::as_str) != Some(task_id) { continue; }

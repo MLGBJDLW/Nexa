@@ -401,6 +401,7 @@ pub async fn transcribe_voice_audio_spool_cmd(
         "openai_realtime_transcription"
         | "tencent_realtime_asr"
         | "deepgram_realtime_asr"
+        | "deepgram_flux_realtime_asr"
         | "mistral_realtime_asr"
         | "dashscope_realtime_asr"
         | "dashscope_streaming_asr"
