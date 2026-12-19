@@ -106,7 +106,8 @@ export function ExternalAgentConfigForm({ preset: initialPreset, config, onSave,
   const applyCatalog = (found: ExternalAgentCatalog, selected: string, requestedLaunch: ExternalAgentLaunch) => {
     setModels(found.models); setNativeOptions(found.configOptions); setNativeCommands(found.commands);
     setRequiresAuthentication(found.requiresAuthentication === true); setAuthMethods(found.authMethods ?? []);
-    setSetupError(found.setupError ?? null); setError(found.setupError ?? null);
+    setSetupError(found.setupError ?? null);
+    setError(found.setupError ?? (!found.requiresAuthentication && !found.models.length ? t('settings.modelCatalogEmpty') : null));
     setVerified(!found.requiresAuthentication && !found.setupError && found.models.length > 0);
     if (found.requiresAuthentication || found.setupError) return;
     setLaunch({ ...requestedLaunch, configOptions: Object.fromEntries(found.configOptions

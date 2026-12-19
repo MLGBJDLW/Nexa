@@ -18,6 +18,23 @@ pub(crate) struct Model {
     pub reasoning_efforts: Vec<String>,
 }
 
+fn model_catalog(mut models: Vec<Model>, current: Option<&str>, advertised: bool) -> Vec<Model> {
+    // Hermes can identify the current model while withholding every account-
+    // gated choice. An explicit empty catalog must stay empty in that case.
+    // Agents with no selector or model identity still own an implicit default.
+    if models.is_empty() && (!advertised || current.is_none_or(str::is_empty)) {
+        models.push(Model {
+            id: DEFAULT_MODEL.into(),
+            name: "Agent default".into(),
+            reasoning_efforts: vec![],
+        });
+    }
+    if let Some(index) = current.and_then(|id| models.iter().position(|item| item.id == id)) {
+        models[..=index].rotate_right(1);
+    }
+    models
+}
+
 #[derive(Clone)]
 pub(super) struct Initialization {
     pub auth_methods: Vec<super::auth::AuthMethod>,
@@ -90,17 +107,11 @@ impl Session {
                         .map(str::to_owned),
                 )
             };
-        if models.is_empty() {
-            // No invented cloud catalog: allow only the runtime's own default.
-            models.push(Model {
-                id: DEFAULT_MODEL.into(),
-                name: "Agent default".into(),
-                reasoning_efforts: vec![],
-            });
-        }
-        if let Some(current) = current_model.as_ref() {
-            models.sort_by_key(|model| model.id != *current);
-        }
+        let advertised = model_option.is_some()
+            || value
+                .pointer("/models/availableModels")
+                .is_some_and(Value::is_array);
+        let models = model_catalog(models, current_model.as_deref(), advertised);
         Ok(Self {
             usage: Default::default(),
             id,
@@ -320,18 +331,13 @@ impl Session {
 
     fn replace_options(&mut self, value: &Value) -> Result<()> {
         let options = config::parse(value)?;
-        if let Some((id, current, mut models)) = config::models(&options) {
-            models.sort_by_key(|model| model.id != current);
+        if let Some((id, current, models)) = config::models(&options) {
+            self.models = model_catalog(models, Some(&current), true);
             self.model_option = Some(id);
             self.current_model = Some(current);
-            self.models = models;
         } else if self.model_option.take().is_some() {
             self.current_model = None;
-            self.models = vec![Model {
-                id: DEFAULT_MODEL.into(),
-                name: "Agent default".into(),
-                reasoning_efforts: vec![],
-            }];
+            self.models = model_catalog(Vec::new(), None, false);
         }
         self.config_options = options;
         Ok(())
@@ -476,4 +482,29 @@ impl Session {
         }
         Ok(())
     }
+}
+
+#[test]
+fn an_empty_explicit_account_catalog_does_not_expose_an_implicit_model() {
+    let mut session = Session::parse(
+        &json!({"sessionId":"a","models":{"currentModelId":"openai-codex:gated","availableModels":[]}}),
+        false,
+    )
+    .unwrap();
+    assert!(session.models.is_empty());
+    session
+        .replace_options(&json!({"configOptions":[{"id":"model","type":"select",
+            "currentValue":"gated","options":[]}]}))
+        .unwrap();
+    assert!(session.models.is_empty());
+    session
+        .replace_options(&json!({"configOptions":[]}))
+        .unwrap();
+    assert_eq!(session.models[0].id, DEFAULT_MODEL);
+    let implicit = Session::parse(
+        &json!({"sessionId":"b","models":{"availableModels":[]}}),
+        false,
+    )
+    .unwrap();
+    assert_eq!(implicit.models[0].id, DEFAULT_MODEL);
 }
