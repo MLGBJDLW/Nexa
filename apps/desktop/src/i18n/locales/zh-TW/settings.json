@@ -1,4 +1,11 @@
 {
+  "skillCompare": "比較近期任務",
+  "skillCompareHint": "依相同的專案、模型和任務類型比較。平均值反映歷史結果，無法證明因果。",
+  "skillCompareEmpty": "需要兩組記錄，分別是只載入目前版本及未載入技能的任務。",
+  "skillWith": "使用此技能",
+  "skillWithout": "未使用技能",
+  "skillOutcomes": "完成 {successes}/{runs} · {tools} 次呼叫 · {tokens} 詞元 · {seconds} 秒",
+  "skillRestoreDraft": "將已核准的內容載入草稿",
   "videoGeneration": "影片生成",
   "videoAccount": "影片服務帳戶",
   "videoIndependentKey": "專用金鑰或自動比對連線",

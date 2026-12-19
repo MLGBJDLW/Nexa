@@ -1,4 +1,11 @@
 {
+  "skillCompare": "Сравнить недавние задачи",
+  "skillCompareHint": "Один проект, модель и маршрут. Средние показатели не доказывают причинную связь.",
+  "skillCompareEmpty": "Нужны записи задач только с этой версией навыка и задач без навыков.",
+  "skillWith": "С навыком",
+  "skillWithout": "Без навыков",
+  "skillOutcomes": "Выполнено {successes}/{runs} · вызовы {tools} · токены {tokens} · {seconds} с",
+  "skillRestoreDraft": "Загрузить одобренный текст в черновик",
   "videoGeneration": "Генерация видео",
   "videoAccount": "Аккаунт для видео",
   "videoIndependentKey": "Отдельный ключ или автоматическое подключение",

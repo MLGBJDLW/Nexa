@@ -1,4 +1,11 @@
 {
+  "skillCompare": "Letzte Aufgaben vergleichen",
+  "skillCompareHint": "Gleiches Projekt, Modell und gleicher Ablauf. Mittelwerte belegen keine Kausalität.",
+  "skillCompareEmpty": "Erforderlich sind Aufgaben nur mit dieser Version und solche ganz ohne Skills.",
+  "skillWith": "Mit Skill",
+  "skillWithout": "Ohne Skills",
+  "skillOutcomes": "{successes}/{runs} abgeschlossen · {tools} Aufrufe · {tokens} Tokens · {seconds} s",
+  "skillRestoreDraft": "Genehmigten Text als Entwurf laden",
   "videoGeneration": "Videogenerierung",
   "videoAccount": "Videokonto",
   "videoIndependentKey": "Eigener Schlüssel oder automatische Verbindung",

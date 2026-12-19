@@ -1234,6 +1234,12 @@ impl AgentExecutor {
         if let Some(ref mut t) = trace {
             t.tools_offered = tool_defs.len() as u32;
             t.route_kind = Some(route_plan.kind.as_str().to_string());
+            t.loaded_skill_revisions = Some(
+                auto_loaded_skills
+                    .iter()
+                    .map(|skill| crate::evolution::skill_revision(&skill.id, &skill.content))
+                    .collect(),
+            );
             t.task_plan = Some(task_plan_value.clone());
             t.workflow_ir = workflow_ir_value;
             t.orchestration_profile = Some(self.config.orchestration_profile.as_str().to_string());

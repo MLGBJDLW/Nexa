@@ -367,6 +367,31 @@ where applicable. See the [external runtime](../../apps/desktop/src-tauri/src/ag
 and [standalone phone runtime](../../apps/mobile/src-tauri/src/local.rs) for the
 individual capability boundaries.
 
+In API chats, **Skip personal memory this turn** keeps the user's notes and
+feedback examples out of the next task. The root message carries the choice
+across a question or checkpoint continuation. The personal note tool and
+background extraction are disabled for that task. Project information, chat
+history, skills and the original messages remain available. This control does
+not erase the conversation.
+
+**Dreaming** shows counts from the latest planning pass by suggestion type.
+Candidates are the in-scope items considered within its budget. Suggestions
+count new review records. Applied and undone counts reflect retained review
+records, and a reversal can appear in both. The planner discovers project
+notes, entity merges, graph relations, health findings and knowledge gaps.
+User notes, procedures and skill edits can be reviewed when supplied through
+other supported paths. A conversation-triggered pass stays in that conversation.
+
+**Compare recent tasks** in a saved skill's editor reads the latest 256
+eligible traces after the skill was created. It compares tasks where the saved
+text was the sole skill selected for loading with tasks where no skill was
+selected. Groups require both conditions in the same project, model and route.
+The report shows completion counts, average tool calls, elapsed seconds and
+token use. Selection cannot prove the model followed the instructions. These
+observations cannot measure causal impact, billing or incorrect actions.
+No extra model call is made. A previous approved automatic proposal can
+supply draft text for review. Saving the draft is a separate user action.
+
 ### Compaction and recovery
 
 The checkpoint menu shows saved archives and a read-only record of model

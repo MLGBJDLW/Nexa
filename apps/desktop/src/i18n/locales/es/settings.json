@@ -1,4 +1,11 @@
 {
+  "skillCompare": "Comparar tareas recientes",
+  "skillCompareHint": "Mismo proyecto, modelo y ruta. Los promedios no prueban causalidad.",
+  "skillCompareEmpty": "Se necesitan tareas con esta versión como única habilidad y otras sin habilidades.",
+  "skillWith": "Con habilidad",
+  "skillWithout": "Sin habilidades",
+  "skillOutcomes": "{successes}/{runs} completadas · {tools} llamadas · {tokens} tokens · {seconds} s",
+  "skillRestoreDraft": "Cargar texto aprobado como borrador",
   "videoGeneration": "Generación de vídeo",
   "videoAccount": "Cuenta de vídeo",
   "videoIndependentKey": "Clave propia o conexión automática",

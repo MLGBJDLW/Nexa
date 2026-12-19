@@ -1,4 +1,11 @@
 {
+  "skillCompare": "Compare recent tasks",
+  "skillCompareHint": "Same project, model and route. Averages describe recorded runs and cannot prove the skill caused a change.",
+  "skillCompareEmpty": "A comparison needs recorded tasks with this saved version alone and with no skill.",
+  "skillWith": "With skill",
+  "skillWithout": "Without skills",
+  "skillOutcomes": "{successes}/{runs} completed · {tools} calls · {tokens} tokens · {seconds} s",
+  "skillRestoreDraft": "Load approved text as a draft",
   "videoGeneration": "Video generation",
   "videoAccount": "Video account",
   "videoIndependentKey": "Provider key or automatic connection",

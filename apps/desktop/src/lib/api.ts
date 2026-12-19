@@ -2599,6 +2599,14 @@ export const cancelRealtimeTranscription = (sessionId: string) =>
 
 // ── Skills ──────────────────────────────────────────────────────────────
 
+export interface SkillRunComparison {
+  rows: Array<{ withSkill: boolean; sessions: number; completed: number; meanTools: number; meanTokens: number; meanSeconds: number }>;
+  approvedText?: string | null;
+}
+
+export const compareSkillRuns = (id: string) =>
+  invoke<SkillRunComparison>('compare_skill_runs_cmd', { id });
+
 export const listSkills = () =>
   invoke<Skill[]>('list_skills_cmd');
 

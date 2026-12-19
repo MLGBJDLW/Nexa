@@ -1,4 +1,11 @@
 {
+  "skillCompare": "Comparer les tâches récentes",
+  "skillCompareHint": "Même projet, modèle et parcours. Ces moyennes ne prouvent aucun lien de causalité.",
+  "skillCompareEmpty": "Il faut des tâches avec cette seule version et des tâches sans compétence.",
+  "skillWith": "Avec compétence",
+  "skillWithout": "Sans compétence",
+  "skillOutcomes": "{successes}/{runs} terminées · {tools} appels · {tokens} jetons · {seconds} s",
+  "skillRestoreDraft": "Charger le texte approuvé en brouillon",
   "videoGeneration": "Génération vidéo",
   "videoAccount": "Compte vidéo",
   "videoIndependentKey": "Clé dédiée ou connexion automatique",

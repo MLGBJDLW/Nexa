@@ -1,4 +1,11 @@
 {
+  "skillCompare": "最近のタスクを比較",
+  "skillCompareHint": "同じプロジェクト、モデル、経路の平均です。因果関係は示しません。",
+  "skillCompareEmpty": "保存したバージョンだけを使ったタスクと、スキルなしのタスクの記録が必要です。",
+  "skillWith": "スキルあり",
+  "skillWithout": "スキルなし",
+  "skillOutcomes": "完了 {successes}/{runs} · {tools} 回 · {tokens} トークン · {seconds} 秒",
+  "skillRestoreDraft": "承認済みの本文を下書きに読み込む",
   "videoGeneration": "動画生成",
   "videoAccount": "動画サービスのアカウント",
   "videoIndependentKey": "専用キーまたは自動接続",

@@ -1,4 +1,11 @@
 {
+  "skillCompare": "对比近期任务",
+  "skillCompareHint": "按相同的项目、模型和任务类型对比。均值反映历史结果，无法证明因果。",
+  "skillCompareEmpty": "需要两组记录，分别为仅加载当前版本和未加载技能的任务。",
+  "skillWith": "使用此技能",
+  "skillWithout": "未使用技能",
+  "skillOutcomes": "完成 {successes}/{runs} · {tools} 次调用 · {tokens} 词元 · {seconds} 秒",
+  "skillRestoreDraft": "将已批准的内容载入草稿",
   "videoGeneration": "视频生成",
   "videoAccount": "视频服务账户",
   "videoIndependentKey": "专用密钥或自动匹配连接",

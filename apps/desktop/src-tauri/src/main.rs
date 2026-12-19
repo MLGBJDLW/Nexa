@@ -1408,6 +1408,7 @@ fn main() {
             async commands::get_video_metadata_cmd(state, file_path),
             // Skills
             commands::list_skills_cmd,
+            async commands::compare_skill_runs_cmd(state, id),
             commands::get_user_extension_layout_cmd,
             commands::reload_user_skill_files_cmd,
             commands::save_skill_cmd,

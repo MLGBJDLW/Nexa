@@ -5,6 +5,10 @@
 //! - skill change proposals are reviewed before they mutate active skills
 //! - evolution events turn traces into an auditable optimization backlog
 
+mod comparison;
+pub(crate) use comparison::skill_revision;
+pub use comparison::SkillComparison;
+
 use std::collections::HashSet;
 use std::fmt;
 
@@ -665,9 +669,9 @@ impl Database {
         let conn = self.conn();
         conn.execute(
             "UPDATE skill_change_proposals
-             SET status = 'applied', applied_at = datetime('now'), updated_at = datetime('now')
+             SET status = 'applied', skill_id=?2, applied_at = datetime('now'), updated_at = datetime('now')
              WHERE id = ?1",
-            rusqlite::params![id],
+            rusqlite::params![id,skill.id],
         )?;
         drop(conn);
 

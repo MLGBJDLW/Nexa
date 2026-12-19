@@ -1,4 +1,11 @@
 {
+  "skillCompare": "최근 작업 비교",
+  "skillCompareHint": "같은 프로젝트, 모델, 경로의 평균입니다. 인과 관계를 의미하지 않습니다.",
+  "skillCompareEmpty": "저장한 버전만 사용한 작업과 스킬을 사용하지 않은 작업의 기록이 필요합니다.",
+  "skillWith": "스킬 사용",
+  "skillWithout": "스킬 미사용",
+  "skillOutcomes": "완료 {successes}/{runs} · 호출 {tools}회 · {tokens} 토큰 · {seconds}초",
+  "skillRestoreDraft": "승인된 내용을 초안으로 불러오기",
   "videoGeneration": "동영상 생성",
   "videoAccount": "동영상 서비스 계정",
   "videoIndependentKey": "전용 키 또는 자동 연결",
