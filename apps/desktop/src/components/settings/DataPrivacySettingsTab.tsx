@@ -25,6 +25,8 @@ interface DataPrivacySettingsTabProps {
   newRule: RedactRule;
   userMemories: UserMemory[];
   agentMemories: AgentProceduralMemory[];
+  agentMemoryQuery: string;
+  onAgentMemoryQueryChange: (value: string) => void;
   editingMemoryId: string | null;
   editingMemoryDraft: string;
   memoryLoading: boolean;
@@ -105,6 +107,8 @@ export function DataPrivacySettingsTab({
   newRule,
   userMemories,
   agentMemories,
+  agentMemoryQuery,
+  onAgentMemoryQueryChange,
   editingMemoryId,
   editingMemoryDraft,
   memoryLoading,
@@ -450,8 +454,14 @@ export function DataPrivacySettingsTab({
             <div>
               <h3 className="mb-2 text-sm font-medium text-text-primary">{t('settings.agentMemorySection')}</h3>
               <p className="mb-3 text-xs text-text-tertiary">{t('settings.agentMemoryDescription')}</p>
-
-              <div className="space-y-2">
+              <Input
+                type="search"
+                aria-label={t('settings.agentMemorySection')}
+                placeholder={t('nav.search')}
+                value={agentMemoryQuery}
+                onChange={event => onAgentMemoryQueryChange(event.target.value)}
+              />
+              <div className="mt-3 max-h-96 space-y-2 overflow-y-auto">
                 {agentMemories.length === 0 && (
                   <div className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-text-tertiary">
                     {t('settings.agentMemoryEmpty')}

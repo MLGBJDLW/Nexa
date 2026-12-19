@@ -2296,8 +2296,8 @@ export const updateUserMemory = (id: string, content: string) =>
 export const deleteUserMemory = (id: string) =>
   invoke<void>('delete_user_memory_cmd', { id });
 
-export const listAgentProceduralMemories = (limit = 20) =>
-  invoke<AgentProceduralMemory[]>('list_agent_procedural_memories_cmd', { limit });
+export const listAgentProceduralMemories = (limit = 20, query = '') =>
+  invoke<AgentProceduralMemory[]>('list_agent_procedural_memories_cmd', { limit, query });
 
 export const deleteAgentProceduralMemory = (id: string) =>
   invoke<void>('delete_agent_procedural_memory_cmd', { id });

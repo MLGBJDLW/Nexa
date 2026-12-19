@@ -2096,10 +2096,16 @@ pub async fn delete_user_memory_cmd(
 pub async fn list_agent_procedural_memories_cmd(
     state: tauri::State<'_, AppState>,
     limit: Option<u32>,
+    query: Option<String>,
 ) -> Result<Vec<AgentProceduralMemory>, String> {
     state
         .db_executor
-        .read(move |db| db.list_agent_procedural_memories(limit.unwrap_or(20).min(100) as usize))
+        .read(move |db| {
+            db.search_agent_procedural_memories(
+                query.as_deref().unwrap_or_default(),
+                limit.unwrap_or(20).min(100) as usize,
+            )
+        })
         .await
         .map(|execution| execution.value)
         .map_err(|error| error.to_string())
