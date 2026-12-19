@@ -284,6 +284,7 @@ impl AgentRuntimeTurnRequest {
             Some(tools) => tools,
             None => self.host_tools(native_vision, cancellation.clone())?,
         };
+        self.steering_readiness.bind_external_tools(&tools);
 
         let privacy_lease = self.db.privacy_lease(&self.cancellation)?;
         let usage_accounting = Arc::new(std::sync::Mutex::new(

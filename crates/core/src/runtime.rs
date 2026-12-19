@@ -5,13 +5,15 @@
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use uuid::Uuid;
 
 use crate::agent::power_mode::AgentPowerMode;
 use crate::agent::{
     AgentExecutionMode, AgentRecoveryControl, AgentSteeringMessage, CancellationToken,
+    ExternalToolSession,
 };
 use crate::agent_run::{AgentRunEvent, AGENT_RUN_EVENT_VERSION};
 use crate::app_settings::ShellAccessMode;
@@ -28,23 +30,89 @@ pub const RUNTIME_PROTOCOL_VERSION: u16 = 1;
 /// A registered turn can be stopped before its external driver is ready to
 /// retain input. Ordinary executors accept steering from registration.
 #[derive(Clone, Default)]
-pub struct SteeringReadiness(Option<Arc<AtomicBool>>);
+pub struct SteeringReadiness(Option<Arc<SteeringInbox>>);
+
+#[derive(Default)]
+struct SteeringInbox {
+    ready: AtomicBool,
+    // The driver and its receiver are destroyed at a hard stop. Keep only
+    // accepted text that has not yet reached the ordered transcript.
+    pending: Mutex<VecDeque<(Uuid, String)>>,
+    tools: OnceLock<Weak<ExternalToolSession>>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SteeringReceipt {
+    pub(crate) id: Uuid,
+    inbox: Weak<SteeringInbox>,
+}
+
+impl SteeringReceipt {
+    pub(crate) fn release(&self) {
+        if let Some(inbox) = self.inbox.upgrade() {
+            let mut pending = inbox.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(index) = pending.iter().position(|(id, _)| *id == self.id) {
+                pending.remove(index);
+            }
+        }
+    }
+}
 
 impl SteeringReadiness {
     pub fn starting() -> Self {
-        Self(Some(Arc::new(AtomicBool::new(false))))
+        Self(Some(Arc::default()))
     }
 
     pub fn mark_ready(&self) {
-        if let Some(ready) = &self.0 {
-            ready.store(true, Ordering::Release);
+        if let Some(inbox) = &self.0 {
+            inbox.ready.store(true, Ordering::Release);
         }
     }
 
     pub fn is_ready(&self) -> bool {
         self.0
             .as_ref()
-            .is_none_or(|ready| ready.load(Ordering::Acquire))
+            .is_none_or(|inbox| inbox.ready.load(Ordering::Acquire))
+    }
+
+    /// An in-flight host callback may still own the transcript when the driver
+    /// is aborted. Never keep its event sender alive past normal completion.
+    pub fn bind_external_tools(&self, tools: &Arc<ExternalToolSession>) {
+        if let Some(inbox) = &self.0 {
+            let _ = inbox.tools.set(Arc::downgrade(tools));
+        }
+    }
+
+    pub(crate) fn track(&self, message: &mut AgentSteeringMessage) {
+        if let Some(inbox) = &self.0 {
+            let id = Uuid::new_v4();
+            inbox
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back((id, message.content.clone()));
+            message.receipt = Some(SteeringReceipt {
+                id,
+                inbox: Arc::downgrade(inbox),
+            });
+        }
+    }
+
+    /// Called only after removing the turn from admission and joining its driver.
+    pub async fn persist_after_stop(
+        &self,
+        db: &crate::db::Database,
+        handle: &AgentTurnHandle,
+    ) -> Result<(), CoreError> {
+        let Some(inbox) = &self.0 else {
+            return Ok(());
+        };
+        let pending = std::mem::take(&mut *inbox.pending.lock().unwrap_or_else(|e| e.into_inner()));
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let tools = inbox.tools.get().and_then(Weak::upgrade);
+        ExternalToolSession::persist_stopped_steering(db, handle, tools, pending).await
     }
 }
 
@@ -81,13 +149,16 @@ impl ActiveAgentTurn {
                 "The agent is still starting. Send your correction again once it is ready.".into(),
             ));
         }
-        self.steering_tx
-            .send(AgentSteeringMessage::text(message.into()))
-            .map_err(|_| {
-                CoreError::InvalidInput(
-                    "Agent turn is no longer accepting steering messages.".to_string(),
-                )
-            })
+        let mut message = AgentSteeringMessage::text(message);
+        self.steering_readiness.track(&mut message);
+        self.steering_tx.send(message).map_err(|error| {
+            if let Some(receipt) = error.0.receipt {
+                receipt.release();
+            }
+            CoreError::InvalidInput(
+                "Agent turn is no longer accepting steering messages.".to_string(),
+            )
+        })
     }
 
     pub fn recover(&self, control: AgentRecoveryControl) -> Result<(), CoreError> {

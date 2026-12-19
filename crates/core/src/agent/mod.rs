@@ -230,6 +230,7 @@ pub struct AgentSteeringMessage {
     pub image_attachments: Option<Vec<ImageAttachment>>,
     pub recovery_control: Option<AgentRecoveryControl>,
     pub context_fork: Option<crate::context_maintenance::ContextForkRequest>,
+    pub(crate) receipt: Option<crate::runtime::SteeringReceipt>,
 }
 
 /// Request-side recovery selected by the user for an active model sample.
@@ -252,6 +253,7 @@ impl AgentSteeringMessage {
             image_attachments: None,
             recovery_control: None,
             context_fork: None,
+            receipt: None,
         }
     }
 
@@ -262,6 +264,7 @@ impl AgentSteeringMessage {
             image_attachments: None,
             recovery_control: Some(control),
             context_fork: None,
+            receipt: None,
         }
     }
 
@@ -272,6 +275,7 @@ impl AgentSteeringMessage {
             image_attachments: None,
             recovery_control: None,
             context_fork: Some(request),
+            receipt: None,
         }
     }
 }

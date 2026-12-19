@@ -1597,13 +1597,33 @@ return count"#;
     #[tokio::test]
     async fn steering_is_durable_between_tool_results_and_the_next_answer() {
         let (session, _, _rx) = session(4);
+        let session = Arc::new(session);
+        let inbox = crate::runtime::SteeringReadiness::starting();
+        inbox.bind_external_tools(&session);
+        inbox.mark_ready();
+        let mut first = AgentSteeringMessage::text("Use the corrected scope");
+        let mut repeated = AgentSteeringMessage::text(&first.content);
+        inbox.track(&mut first);
+        inbox.track(&mut repeated);
         session.execute(call("first", 1)).await.unwrap();
-        session
-            .persist_steering(&AgentSteeringMessage::text("Use the corrected scope"))
-            .await
-            .unwrap();
+        session.persist_steering(&first).await.unwrap();
         session
             .persist_answer("Applied the corrected scope")
+            .await
+            .unwrap();
+        // A hard stop sees only the second input, even when the text is
+        // identical to an already persisted correction.
+        let handle = crate::runtime::AgentTurnHandle::running(
+            &session.input.conversation_id,
+            session.parent_run_id.as_deref().unwrap(),
+            &session.input.turn_id,
+        );
+        inbox
+            .persist_after_stop(&session.input.db, &handle)
+            .await
+            .unwrap();
+        inbox
+            .persist_after_stop(&session.input.db, &handle)
             .await
             .unwrap();
         let history = session
@@ -1619,7 +1639,15 @@ return count"#;
             .iter()
             .position(|message| message.content == "Use the corrected scope")
             .unwrap();
-        assert!(result < steering && steering < history.len() - 1);
+        assert!(result < steering);
+        assert_eq!(history.len(), steering + 3);
+        assert_eq!(history[steering].id, first.receipt.unwrap().id.to_string());
+        assert_eq!(history[steering + 1].content, "Applied the corrected scope");
+        assert_eq!(
+            history[steering + 2].id,
+            repeated.receipt.unwrap().id.to_string()
+        );
+        assert_eq!(history[steering + 2].content, history[steering].content);
         assert_eq!(
             history[steering].artifacts.as_ref().unwrap()["kind"],
             "steering"
@@ -2296,15 +2324,83 @@ impl ExternalToolSession {
         // The tool-state lock keeps accepted user input outside a pending
         // assistant-call/result pair and gives all messages one sort owner.
         let mut state = self.state.lock().await;
-        self.input.db.add_message(&ConversationMessage {
-            id: Uuid::new_v4().to_string(), conversation_id:self.input.conversation_id.clone(), role:Role::User,
-            content:steering.content.clone(),tool_call_id:None,tool_calls:vec![],
-            artifacts:Some(serde_json::json!({"kind":"steering","turnId":self.input.turn_id,"runtime":"subscription"})),
-            token_count:estimate_tokens_for_model(self.input.config.model.as_deref().unwrap_or("subscription"),&steering.content),
-            created_at:String::new(),sort_order:state.next_sort_order,thinking:None,image_attachments:steering.image_attachments.clone(),
-        })?;
+        self.input.db.add_message(&Self::steering_message(
+            &self.input.conversation_id,
+            &self.input.turn_id,
+            self.input.config.model.as_deref(),
+            state.next_sort_order,
+            steering
+                .receipt
+                .as_ref()
+                .map_or_else(Uuid::new_v4, |r| r.id),
+            steering.content.clone(),
+            steering.image_attachments.clone(),
+        ))?;
+        // No suspension point between the commit and the receipt. A hard
+        // stop joins the driver before recovering any remaining messages.
+        if let Some(receipt) = &steering.receipt {
+            receipt.release();
+        }
         state.next_sort_order += 1;
         Ok(())
+    }
+
+    pub(crate) async fn persist_stopped_steering(
+        db: &Database,
+        handle: &crate::runtime::AgentTurnHandle,
+        tools: Option<Arc<Self>>,
+        pending: std::collections::VecDeque<(Uuid, String)>,
+    ) -> Result<(), CoreError> {
+        if let Some(tools) = tools {
+            // An out-of-band MCP callback can briefly outlive the driver.
+            // Fence it before taking over the transcript append position.
+            tools.cancel_tools();
+            drop(tools.state.lock().await);
+        }
+        let run = db.get_agent_task_run_presentation(&handle.run_id)?;
+        if run.conversation_id != handle.session_id || run.turn_id != handle.turn_id {
+            return Err(CoreError::Conflict("The stopped turn has changed.".into()));
+        }
+        let next = db.next_message_sort_order(&run.conversation_id)?;
+        for (order, (id, content)) in (next..).zip(pending) {
+            db.add_message(&Self::steering_message(
+                &run.conversation_id,
+                &run.turn_id,
+                run.model.as_deref(),
+                order,
+                id,
+                content,
+                None,
+            ))?;
+        }
+        Ok(())
+    }
+
+    fn steering_message(
+        conversation_id: &str,
+        turn_id: &str,
+        model: Option<&str>,
+        sort_order: i64,
+        id: Uuid,
+        content: String,
+        image_attachments: Option<Vec<ImageAttachment>>,
+    ) -> ConversationMessage {
+        ConversationMessage {
+            id: id.to_string(),
+            conversation_id: conversation_id.to_owned(),
+            role: Role::User,
+            token_count: estimate_tokens_for_model(model.unwrap_or("subscription"), &content),
+            content,
+            tool_call_id: None,
+            tool_calls: vec![],
+            artifacts: Some(
+                serde_json::json!({"kind":"steering","turnId":turn_id,"runtime":"subscription"}),
+            ),
+            created_at: String::new(),
+            sort_order,
+            thinking: None,
+            image_attachments,
+        }
     }
 
     pub async fn persist_answer(&self, text: &str) -> Result<PersistedAssistantMessage, CoreError> {

@@ -657,18 +657,27 @@ async fn stop_fences_execution_and_resolves_approval_before_checkpoint() {
         tokio::time::sleep(Duration::from_millis(25)).await;
         late_side_effect_for_task.store(true, Ordering::SeqCst);
     });
-    let (steering_tx, _steering_rx) = mpsc::unbounded_channel();
+    let (steering_tx, mut steering_rx) = mpsc::unbounded_channel();
     let active_turn = ActiveAgentTurn {
         handle: AgentTurnHandle::running(&conversation.id, &run.id, &turn.id),
         cancel_token: CancellationToken::new(),
         task,
         steering_tx,
-        steering_readiness: Default::default(),
+        steering_readiness: nexa_core::runtime::SteeringReadiness::starting(),
         event_outbox: Arc::clone(&outbox),
         orchestrator_run_id: None,
         frontend_paint_recorded: AtomicBool::new(false),
     };
 
+    assert!(active_turn.steer("Not ready").is_err());
+    active_turn.steering_readiness.mark_ready();
+    active_turn.steer("First correction").unwrap();
+    // One instruction is already in the provider's queue, the other is
+    // still in the channel when the executor is dropped.
+    drop(steering_rx.try_recv().unwrap());
+    active_turn.steer("Second correction").unwrap();
+    drop(steering_rx);
+    assert!(active_turn.steer("Already closed").is_err());
     fence_and_checkpoint_desktop_agent_turn(active_turn, &db, &pending_approvals)
         .await
         .expect("create resumable stop");
@@ -678,6 +687,19 @@ async fn stop_fences_execution_and_resolves_approval_before_checkpoint() {
         "executor must be fenced before checkpoint persistence can block"
     );
     assert!(pending_approvals.lock().await.is_empty());
+    let messages = db.get_messages(&conversation.id).unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1].content, "First correction");
+    assert_eq!(messages[2].content, "Second correction");
+    for correction in &messages[1..] {
+        assert_eq!(correction.role, Role::User);
+        let artifact = correction.artifacts.as_ref().unwrap();
+        assert_eq!(artifact["kind"], "steering");
+        assert_eq!(artifact["turnId"], turn.id);
+    }
+    assert!(messages
+        .windows(2)
+        .all(|rows| rows[0].sort_order < rows[1].sort_order));
     let events = db.list_agent_run_events(&run.id).expect("run event ledger");
     let resolved_index = events
         .iter()

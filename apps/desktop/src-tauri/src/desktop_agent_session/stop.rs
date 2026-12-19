@@ -118,14 +118,24 @@ pub(crate) async fn fence_and_checkpoint_desktop_agent_turn(
     task_state.task.abort();
     let _ = task_state.task.await;
 
-    resolve_desktop_pending_approvals_for_stopped_run(
+    let approvals = resolve_desktop_pending_approvals_for_stopped_run(
         db,
         event_outbox.as_ref(),
         &task_run_id,
         &turn_id,
         pending_approvals,
     )
-    .await?;
+    .await;
+    // Preserve accepted corrections even if the approval outbox failed.
+    // The next executor must see these rows before it appends a resume prompt.
+    task_state
+        .steering_readiness
+        .persist_after_stop(db, &task_state.handle)
+        .await
+        .map_err(|error| AgentRunEventOutboxFailure::Persistence {
+            message: error.to_string(),
+        })?;
+    approvals?;
 
     // run_driver and its sole Run Event forwarder are joined inside the task
     // that was aborted above. Drain its queued PlanUpdated events, including
