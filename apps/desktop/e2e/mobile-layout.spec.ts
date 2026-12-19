@@ -406,7 +406,17 @@ test('phone model defaults skip gated models and preserve saved selections', asy
   const ink = await gateway.evaluate(node => getComputedStyle(node).backgroundColor);
   await page.emulateMedia({colorScheme:'dark'});
   await expect.poll(() => gateway.evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe(ink);
-  await page.locator('[role="option"][data-value="openrouter"]').click();
+  const providerSearch = page.getByRole('combobox', {name:'Provider', exact:true});
+  await providerSearch.fill('custom');
+  await providerSearch.press('ControlOrMeta+a');
+  await providerSearch.pressSequentially('ollama');
+  const ollama = page.locator('[role="option"][data-value="ollama"]');
+  await expect(ollama).toHaveAttribute('aria-selected','true');
+  await expect(ollama).toBeInViewport({ratio:0.95});
+  await expect(providerSearch).toHaveAttribute('aria-activedescendant', (await ollama.getAttribute('id'))!);
+  await providerSearch.fill('openrouter');
+  await providerSearch.press('Enter');
+  await expect(page.getByRole('button', {name:'Provider', exact:true})).toHaveAttribute('data-value','openrouter');
   await expect(page.locator('.nexa-combobox-content')).toHaveCount(0);
   await model.click();
   await page.locator('.nexa-combobox-content[data-state="open"] [cmdk-input]').fill('Solar Pro 4 Contributor');

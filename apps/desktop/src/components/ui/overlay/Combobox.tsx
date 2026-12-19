@@ -1,5 +1,5 @@
-import { useMemo, useState, type ReactNode } from 'react';
-import { Command, defaultFilter } from 'cmdk';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Command, defaultFilter, useCommandState } from 'cmdk';
 import { compactModelSearch } from '../../../lib/modelSearch';
 import { Check, ChevronDown } from 'lucide-react';
 import {
@@ -18,10 +18,56 @@ export interface NexaComboboxOption {
   badge?: ReactNode;
 }
 
-function filterOption(value: string, search: string, keywords: string[] = []): number {
+// Rank the whole catalog before rendering. When replacing a search, cmdk's DOM
+// sort only sees the previous results and can miss a newly matching exact ID.
+function SearchResults({ options, children }: {
+  options: NexaComboboxOption[];
+  children: (option: NexaComboboxOption) => ReactNode;
+}) {
+  const search = useCommandState(state => state.search);
+  if (!search) return options.map(children);
   const query = compactModelSearch(search);
-  if (query && compactModelSearch(value) === query) return 1;
-  return defaultFilter(value, search.normalize('NFKC'), keywords);
+  const normalized = search.normalize('NFKC');
+  return options
+    .map(option => ({
+      option,
+      score: query && compactModelSearch(option.value) === query
+        ? 1
+        : defaultFilter(option.value, normalized, [option.label, option.description ?? '', ...(option.keywords ?? [])]),
+    }))
+    .filter(entry => entry.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map(entry => children(entry.option));
+}
+
+function SearchInput({ list, placeholder }: {
+  list: RefObject<HTMLDivElement | null>;
+  placeholder: string;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const highlight = useCommandState(state => state.value);
+
+  // cmdk can announce the previous option while the new results are mounting.
+  useEffect(() => {
+    if (!list.current || !input.current) return;
+    const announced = input.current.getAttribute('aria-activedescendant');
+    if (highlight && announced && document.getElementById(announced)?.dataset.value === highlight) return;
+    const active = list.current.querySelector('[aria-selected="true"]');
+    for (const element of [input.current, list.current]) {
+      if (active) element.setAttribute('aria-activedescendant', active.id);
+      else element.removeAttribute('aria-activedescendant');
+    }
+  }, [highlight, list]);
+
+  return (
+    <Command.Input
+      ref={input}
+      className="nexa-combobox-input"
+      placeholder={placeholder}
+      // Reset after cmdk scrolls the old highlight, only on search edits.
+      onValueChange={() => queueMicrotask(() => list.current?.scrollTo({ top: 0 }))}
+    />
+  );
 }
 
 export function NexaCombobox({
@@ -48,6 +94,7 @@ export function NexaCombobox({
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const list = useRef<HTMLDivElement>(null);
   const selected = useMemo(() => options.find(option => option.value === value), [options, value]);
 
   return (
@@ -69,15 +116,14 @@ export function NexaCombobox({
         </button>
       </NexaPopoverTrigger>
       <NexaPopoverContent className="nexa-combobox-content min-w-[var(--radix-popover-trigger-width)] p-1">
-        <Command loop filter={filterOption}>
-          <Command.Input className="nexa-combobox-input" placeholder={searchPlaceholder} />
-          <Command.List className="nexa-combobox-list p-1">
+        <Command loop label={ariaLabel} shouldFilter={false}>
+          <SearchInput list={list} placeholder={searchPlaceholder} />
+          <Command.List ref={list} className="nexa-combobox-list p-1">
             <Command.Empty className="px-2 py-6 text-center text-xs text-text-tertiary">{emptyLabel}</Command.Empty>
-            {options.map(option => (
+            <SearchResults options={options}>{option => (
               <Command.Item
                 key={option.value}
                 value={option.value}
-                keywords={[option.label, option.description ?? '', ...(option.keywords ?? [])]}
                 disabled={option.disabled}
                 onSelect={() => {
                   onValueChange(option.value);
@@ -96,7 +142,7 @@ export function NexaCombobox({
                 </span>
                 {option.badge}
               </Command.Item>
-            ))}
+            )}</SearchResults>
           </Command.List>
         </Command>
       </NexaPopoverContent>
