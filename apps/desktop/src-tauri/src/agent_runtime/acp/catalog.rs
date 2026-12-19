@@ -130,6 +130,7 @@ impl Session {
         })
     }
 
+    #[cfg(test)]
     pub(super) async fn connect(wire: &mut Wire, cwd: &str) -> Result<Self> {
         Self::connect_with_mcp(wire, cwd, &[], None).await
     }

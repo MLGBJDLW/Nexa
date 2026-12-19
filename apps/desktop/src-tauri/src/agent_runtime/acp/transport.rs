@@ -258,6 +258,7 @@ impl Wire {
         matches!(self.child.try_wait(), Ok(None)) && !self.messages.is_closed()
     }
 
+    #[cfg(test)]
     pub(super) fn start(
         preset: &ExternalAgentPreset,
         launch: &ExternalAgentLaunch,
