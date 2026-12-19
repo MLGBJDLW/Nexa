@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use crate::error::CoreError;
+use crate::llm::catalog_response::{self, CatalogBudget};
 use crate::model_catalog::{
     ModelLifecycle, ModelModality, ReasoningCapability, ThinkingBudgetCapability,
 };
@@ -310,9 +311,11 @@ impl Reasoning {
     }
 }
 
+type ModelsResponse<T = ModelEntry> = CatalogPage<Vec<T>>;
+
 #[derive(Deserialize)]
-struct ModelsResponse<T = ModelEntry> {
-    data: Vec<T>,
+struct CatalogPage<T> {
+    data: T,
     #[serde(default)]
     links: Links,
     total_count: Option<usize>,
@@ -321,6 +324,35 @@ struct ModelsResponse<T = ModelEntry> {
 #[derive(Default, Deserialize)]
 struct Links {
     next: Option<String>,
+}
+
+async fn local_catalog_page(
+    response: reqwest::Response,
+    budget: &mut CatalogBudget,
+    received: usize,
+) -> Result<ModelsResponse<RawModelEntry>, CoreError> {
+    #[derive(Deserialize)]
+    struct Rows(#[serde(deserialize_with = "catalog_response::model_rows")] Vec<RawModelEntry>);
+    let CatalogPage {
+        data: Rows(data),
+        links,
+        total_count,
+    } = budget.json(response).await?;
+    if data.len() + received > catalog_response::MAX_MODELS {
+        return Err(CoreError::Llm(
+            "Model descriptors exceed the discovery memory budget. Narrow the endpoint's model list.".into()
+        ));
+    }
+    if data.is_empty() && links.next.as_ref().is_some_and(|s| !s.is_empty()) {
+        return Err(CoreError::Llm(
+            "Empty model catalog page with a continuation link".into(),
+        ));
+    }
+    Ok(CatalogPage {
+        data,
+        links,
+        total_count,
+    })
 }
 
 #[derive(Default)]
@@ -754,7 +786,10 @@ impl OpenAiProvider {
             let mut total = None;
             let preset_id = self.catalog_preset_id();
             let mut received = 0;
+            let mut budget = CatalogBudget::default();
+            let local = self.config.provider_type.is_local_runtime() || self.uses_custom_efforts();
             loop {
+                url.set_fragment(None);
                 if url.origin() != initial.origin()
                     || !url.username().is_empty()
                     || url.password().is_some()
@@ -763,8 +798,12 @@ impl OpenAiProvider {
                     return Err(CoreError::Llm("Invalid model catalog pagination".into()));
                 }
                 let response = self.fetch_catalog_response(&client, &url).await?;
-                let page: ModelsResponse<RawModelEntry> =
-                    self.decode_catalog_page(response).await?;
+                let page: ModelsResponse<RawModelEntry> = if local {
+                    local_catalog_page(self.check_response(response).await?, &mut budget, received)
+                        .await?
+                } else {
+                    self.decode_catalog_page(response).await?
+                };
                 received += page.data.len();
                 rows.extend(
                     page.data
@@ -1291,6 +1330,37 @@ mod tests {
         assert_eq!(limits("research/Llama").max_output_tokens, Some(2048));
         assert_eq!(limits("team/Mistral").context_tokens, Some(4096));
         assert_eq!(limits("team/Gemma").context_tokens, None);
+    }
+
+    #[tokio::test]
+    async fn local_model_catalog_rejects_cyclic_or_empty_continuations() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = OpenAiProvider::new(ProviderConfig {
+            provider_type: ProviderType::Custom,
+            base_url: Some(format!("http://{}/v1", listener.local_addr().unwrap())),
+            api_key: None,
+            org_id: None,
+            timeout_secs: None,
+            streaming: Default::default(),
+        })
+        .unwrap();
+        let server = tokio::spawn(async move {
+            for body in [
+                r##"{"data":[{"id":"first"}],"links":{"next":"#fragment"}}"##,
+                r#"{"data":[],"links":{"next":"?offset=2"}}"#,
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                crate::llm::test_http::read_body(&mut socket).await.unwrap();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            }
+        });
+        for expected in ["pagination", "Empty model catalog page"] {
+            assert!(
+                matches!(local.discover_model_entries().await, Err(CoreError::Llm(message)) if message.contains(expected))
+            );
+        }
+        server.await.unwrap();
     }
 
     #[test]

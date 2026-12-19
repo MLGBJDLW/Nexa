@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+use super::catalog_response::{self, CatalogBudget};
 use super::provider_turn::{ProviderReplayPayload, RouteSnapshot};
 use super::reasoning_profile::ReasoningReplayPolicy;
 use super::streaming::{merge_thinking_delta, OLLAMA_THINK_TAGS};
@@ -26,6 +27,7 @@ use std::sync::Arc;
 
 const DEFAULT_BASE_URL: &str = "http://localhost:11434";
 const DEFAULT_TIMEOUT_SECS: u64 = 300; // Local models can be slow on first load.
+const METADATA_TIMEOUT: Duration = Duration::from_secs(3);
 
 // ---------------------------------------------------------------------------
 // Ollama API wire types — request
@@ -182,7 +184,8 @@ impl OllamaToolCallIn {
 
 #[derive(Deserialize)]
 struct OllamaTagsResponse {
-    models: Option<Vec<OllamaModelEntry>>,
+    #[serde(deserialize_with = "catalog_response::model_rows")]
+    models: Vec<OllamaModelEntry>,
 }
 
 #[derive(Deserialize)]
@@ -655,32 +658,49 @@ impl OllamaProvider {
         }
     }
 
+    async fn metadata<T: serde::de::DeserializeOwned>(
+        &self,
+        resource: &str,
+        model: Option<&str>,
+    ) -> Result<T, CoreError> {
+        let client = self.transport.for_request()?.client();
+        let url = reqwest::Url::parse(&format!("{}/api/{resource}", self.base_url()))
+            .map_err(|_| CoreError::Llm("Invalid Ollama metadata URL".into()))?;
+        let request = match model {
+            Some(model) => client
+                .post(url.clone())
+                .json(&serde_json::json!({"model": model})),
+            None => client.get(url.clone()),
+        };
+        let response = self
+            .authenticated(request)
+            .timeout(
+                self.request_timeout
+                    .unwrap_or(METADATA_TIMEOUT)
+                    .min(METADATA_TIMEOUT),
+            )
+            .send()
+            .await
+            .map_err(|e| super::transport::classify_http_error(&e, "Ollama discovery failed"))?;
+        if response.url() != &url {
+            return Err(CoreError::Llm(
+                "Ollama metadata redirected to another endpoint".into(),
+            ));
+        }
+        CatalogBudget::default()
+            .json(self.check_response(response).await?)
+            .await
+    }
+
     async fn chat_tags(&self) -> Result<Vec<OllamaModelEntry>, CoreError> {
-        let transport = self.transport.for_request()?;
-        let url = format!("{}/api/tags", self.base_url());
-        let response = with_request_timeout(
-            self.authenticated(transport.client().get(&url)),
-            self.request_timeout,
-        )
-        .send()
-        .await
-        .map_err(|e| {
-            CoreError::Llm(format!(
-                "Request failed: {}",
-                super::transport::describe_http_error(&e)
-            ))
-        })?;
-        let response = self.check_response(response).await?;
-        let resp: OllamaTagsResponse = response.json().await.map_err(|e| {
-            CoreError::Llm(format!(
-                "Failed to parse tags response: {}",
-                super::transport::describe_http_error(&e)
-            ))
-        })?;
-        let mut tags = resp.models.unwrap_or_default();
+        let mut tags = self
+            .metadata::<OllamaTagsResponse>("tags", None)
+            .await?
+            .models;
         // Older servers omit capabilities. Keep their chat models discoverable.
         tags.retain(|tag| {
-            !crate::provider_catalog::is_dedicated_model_id(&tag.name)
+            !tag.name.trim().is_empty()
+                && !crate::provider_catalog::is_dedicated_model_id(&tag.name)
                 && tag
                     .capabilities
                     .as_ref()
@@ -708,25 +728,7 @@ impl OllamaProvider {
             capabilities: Option<OllamaCapabilities>,
             serving_context_length: Option<u32>,
         }
-        let response = self
-            .authenticated(
-                self.transport
-                    .for_request()
-                    .ok()?
-                    .client()
-                    .post(format!("{}/api/show", self.base_url())),
-            )
-            .timeout(Duration::from_secs(3))
-            .json(&serde_json::json!({"model": model}))
-            .send()
-            .await
-            .ok()?;
-        let show = response
-            .error_for_status()
-            .ok()?
-            .json::<Show>()
-            .await
-            .ok()?;
+        let show = self.metadata::<Show>("show", Some(model)).await.ok()?;
         let info = OllamaModelInfo {
             capabilities: show.capabilities.filter(OllamaCapabilities::is_known),
             serving_context: show.serving_context_length.filter(|n| *n > 0),
@@ -755,25 +757,13 @@ impl OllamaProvider {
     async fn running_models(&self) -> Option<Vec<RunningModel>> {
         #[derive(Deserialize)]
         struct Running {
+            #[serde(deserialize_with = "catalog_response::model_rows")]
             models: Vec<RunningModel>,
         }
-        self.authenticated(
-            self.transport
-                .for_request()
-                .ok()?
-                .client()
-                .get(format!("{}/api/ps", self.base_url())),
-        )
-        .timeout(Duration::from_secs(3))
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .json::<Running>()
-        .await
-        .ok()
-        .map(|list| list.models)
+        self.metadata::<Running>("ps", None)
+            .await
+            .ok()
+            .map(|list| list.models)
     }
 
     async fn context_capacity(
@@ -1159,6 +1149,22 @@ impl LlmProvider for OllamaProvider {
         self.list_models().await?;
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn ollama_tags_reject_error_envelopes_and_excess_rows() {
+    let parse = serde_json::from_str::<OllamaTagsResponse>;
+    assert!(parse(r#"{"error":"unavailable"}"#).is_err());
+    assert!(parse(r#"{"models":[]}"#).unwrap().models.is_empty());
+    let listing = |count| {
+        let rows = r#"{"name":"x"},"#.repeat(count);
+        serde_json::from_str::<OllamaTagsResponse>(&format!(
+            r#"{{"models":[{rows}{{"name":"last"}}]}}"#
+        ))
+    };
+    assert_eq!(listing(5_000).unwrap().models.len(), 5_001);
+    assert!(listing(catalog_response::MAX_MODELS).is_err());
 }
 
 #[cfg(test)]

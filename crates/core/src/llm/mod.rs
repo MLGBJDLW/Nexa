@@ -12,6 +12,7 @@ use crate::provider_registry::{provider_adapter_for_type, ProviderAdapterKind};
 
 pub mod anthropic;
 pub mod bedrock;
+mod catalog_response;
 pub mod copilot;
 pub mod document;
 pub mod fallback;
