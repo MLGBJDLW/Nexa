@@ -1,5 +1,6 @@
 //! SSE (Server-Sent Events) stream parser for OpenAI-compatible APIs.
 
+use std::borrow::Cow;
 use tokio::sync::mpsc;
 use tracing::{debug, error, warn};
 
@@ -749,54 +750,92 @@ pub(super) fn merge_thinking_delta(
     }
 }
 
-fn decode_sse_line(line_bytes: &[u8]) -> String {
+fn decode_sse_line(line_bytes: &[u8]) -> Cow<'_, str> {
     match std::str::from_utf8(line_bytes) {
-        Ok(line) => line.to_string(),
+        Ok(line) => Cow::Borrowed(line),
         Err(e) => {
             warn!(
                 "Invalid UTF-8 in complete SSE line ({} bytes): {e} — decoding lossy",
                 line_bytes.len()
             );
-            String::from_utf8_lossy(line_bytes).into_owned()
+            String::from_utf8_lossy(line_bytes)
         }
     }
 }
 
-/// Decode complete LF/CRLF lines and leave the unfinished line in raw bytes.
-pub(super) fn push_sse_chunk(pending: &mut Vec<u8>, chunk: &[u8]) -> Vec<String> {
-    frame_sse_lines(pending, chunk, decode_sse_line)
+// Bound one unfinished event, never the total number of events or output tokens.
+// Leave room for a 50 MiB generated image encoded as base64 and its JSON envelope.
+const MAX_SSE_EVENT_BYTES: usize = 96 * 1024 * 1024;
+
+fn check_sse_size(current: usize, extra: usize) -> Result<(), CoreError> {
+    if current.saturating_add(extra) > MAX_SSE_EVENT_BYTES {
+        return Err(CoreError::Llm(format!(
+            "A single SSE event exceeded {MAX_SSE_EVENT_BYTES} bytes"
+        )));
+    }
+    Ok(())
 }
 
-pub(super) fn strict_sse_lines(
-    pending: &mut Vec<u8>,
-    chunk: &[u8],
-) -> Vec<Result<String, CoreError>> {
+/// Keep a single contiguous payload. Even empty data fields consume a newline.
+/// This also avoids a separate allocation for every field and a final join.
+pub(super) fn append_sse_data(event: &mut Option<String>, field: &str) -> Result<(), CoreError> {
+    if let Some(body) = event {
+        check_sse_size(body.len(), field.len().saturating_add(1))?;
+        body.push('\n');
+        body.push_str(field);
+    } else {
+        check_sse_size(0, field.len())?;
+        *event = Some(field.to_owned());
+    }
+    Ok(())
+}
+
+pub(super) fn push_sse_chunk<'a>(
+    pending: &'a mut Vec<u8>,
+    chunk: &'a [u8],
+) -> impl Iterator<Item = Result<Cow<'a, str>, CoreError>> + 'a {
+    frame_sse_lines(pending, chunk, |line| Ok(decode_sse_line(line)))
+}
+
+pub(super) fn strict_sse_lines<'a>(
+    pending: &'a mut Vec<u8>,
+    chunk: &'a [u8],
+) -> impl Iterator<Item = Result<Cow<'a, str>, CoreError>> + 'a {
     frame_sse_lines(pending, chunk, |line| {
         std::str::from_utf8(line)
-            .map(str::to_owned)
+            .map(Cow::Borrowed)
             .map_err(|e| CoreError::Llm(format!("Invalid UTF-8 in stream: {e}")))
     })
 }
 
-fn frame_sse_lines<T>(pending: &mut Vec<u8>, chunk: &[u8], decode: impl Fn(&[u8]) -> T) -> Vec<T> {
-    let mut lines = Vec::new();
-    // Split only the new bytes. A large JSON event can span thousands of small
-    // chunks, and rescanning the accumulated prefix on each read is quadratic.
-    for part in chunk.split_inclusive(|&byte| byte == b'\n') {
-        let Some(line) = part.strip_suffix(b"\n") else {
-            pending.extend_from_slice(part);
-            break;
-        };
-        let bytes = if pending.is_empty() {
-            line
-        } else {
-            pending.extend_from_slice(line);
-            pending.as_slice()
-        };
-        lines.push(decode(bytes.strip_suffix(b"\r").unwrap_or(bytes)));
-        pending.clear();
-    }
-    lines
+fn frame_sse_lines<'a>(
+    pending: &'a mut Vec<u8>,
+    chunk: &'a [u8],
+    decode: impl Fn(&[u8]) -> Result<Cow<'_, str>, CoreError> + 'a,
+) -> impl Iterator<Item = Result<Cow<'a, str>, CoreError>> + 'a {
+    // Visit each new byte once. Dispatch lazily so a terminal event can stop
+    // parsing before a damaged tail, even within the same transport chunk.
+    chunk
+        .split_inclusive(|&byte| byte == b'\n')
+        .filter_map(move |part| {
+            let line = part.strip_suffix(b"\n");
+            let bytes = line.unwrap_or(part);
+            if let Err(error) = check_sse_size(pending.len(), bytes.len()) {
+                return Some(Err(error));
+            }
+            if line.is_none() {
+                pending.extend_from_slice(bytes);
+                return None;
+            }
+            if pending.is_empty() {
+                return Some(decode(bytes.strip_suffix(b"\r").unwrap_or(bytes)));
+            }
+            pending.extend_from_slice(bytes);
+            let result = decode(pending.strip_suffix(b"\r").unwrap_or(pending))
+                .map(|text| Cow::Owned(text.into_owned()));
+            pending.clear();
+            Some(result)
+        })
 }
 
 async fn flush_pending_tag(tx: &mut SseOutput, inside: bool, pending: &mut String) {
@@ -820,25 +859,13 @@ async fn flush_pending_tag(tx: &mut SseOutput, inside: bool, pending: &mut Strin
         .await;
 }
 
-async fn process_sse_line_with_output(
-    line: String,
+async fn process_sse_payload(
+    data: &str,
     tx: &mut SseOutput,
     in_think_block: &mut bool,
     think_tag_buffer: &mut String,
     terminal_finish_seen: &mut bool,
 ) -> Result<bool, CoreError> {
-    if line.is_empty() {
-        return Ok(false);
-    }
-
-    // Only process `data:` lines; ignore `event:`, `id:`, `retry:`, etc.
-    let Some(data) = line
-        .strip_prefix("data: ")
-        .or_else(|| line.strip_prefix("data:"))
-    else {
-        return Ok(false);
-    };
-
     let data = data.trim();
 
     // Stream termination signal.
@@ -992,20 +1019,17 @@ async fn process_sse_line_with_output(
 }
 
 async fn process_sse_event_data_lines(
-    event_data_lines: &mut Vec<String>,
+    event_data_lines: &mut Option<String>,
     tx: &mut SseOutput,
     in_think_block: &mut bool,
     think_tag_buffer: &mut String,
     terminal_finish_seen: &mut bool,
 ) -> Result<bool, CoreError> {
-    if event_data_lines.is_empty() {
+    let Some(data) = event_data_lines.take() else {
         return Ok(false);
-    }
-
-    let data = event_data_lines.join("\n");
-    event_data_lines.clear();
-    process_sse_line_with_output(
-        format!("data: {data}"),
+    };
+    process_sse_payload(
+        &data,
         tx,
         in_think_block,
         think_tag_buffer,
@@ -1014,9 +1038,18 @@ async fn process_sse_event_data_lines(
     .await
 }
 
+// Some compatible servers omit blank separators between JSON events. A
+// nested object after an array opener, colon or comma is still the same event.
+fn starts_sse_event(pending: &Option<String>, field: &str) -> bool {
+    let field = field.trim_start();
+    pending.as_deref().is_some_and(|body| {
+        field == "[DONE]" || (field.starts_with('{') && body.trim_end().ends_with('}'))
+    })
+}
+
 async fn collect_or_dispatch_sse_line(
-    line: String,
-    event_data_lines: &mut Vec<String>,
+    line: &str,
+    event_data_lines: &mut Option<String>,
     tx: &mut SseOutput,
     in_think_block: &mut bool,
     think_tag_buffer: &mut String,
@@ -1040,9 +1073,7 @@ async fn collect_or_dispatch_sse_line(
         return Ok(false);
     };
 
-    let trimmed = data.trim_start();
-    if !event_data_lines.is_empty()
-        && (trimmed.starts_with('{') || trimmed == "[DONE]")
+    if starts_sse_event(event_data_lines, data)
         && process_sse_event_data_lines(
             event_data_lines,
             tx,
@@ -1055,20 +1086,28 @@ async fn collect_or_dispatch_sse_line(
         return Ok(true);
     }
 
-    event_data_lines.push(data.to_string());
+    if let Err(error) = append_sse_data(event_data_lines, data) {
+        if *terminal_finish_seen {
+            flush_pending_tag(tx, *in_think_block, think_tag_buffer).await;
+            return Ok(true);
+        }
+        return Err(error);
+    }
     Ok(false)
 }
 
 async fn process_complete_sse_tail(
-    event_data_lines: &mut Vec<String>,
+    event_data_lines: &mut Option<String>,
     tx: &mut SseOutput,
     in_think_block: &mut bool,
     think_tag_buffer: &mut String,
     terminal_finish_seen: &mut bool,
 ) -> Result<bool, CoreError> {
-    let pending = event_data_lines.join("\n");
-    if pending.trim() != "[DONE]" && serde_json::from_str::<SseChunk>(&pending).is_err() {
-        event_data_lines.clear();
+    let Some(pending) = event_data_lines.as_deref() else {
+        return Ok(false);
+    };
+    if pending.trim() != "[DONE]" && serde_json::from_str::<SseChunk>(pending).is_err() {
+        *event_data_lines = None;
         return Ok(false);
     }
     process_sse_event_data_lines(
@@ -1135,8 +1174,11 @@ async fn process_sse_line(
         channel: SseChannel::Chunks(tx.clone()),
         replay: SseReplayCapture::None,
     };
-    process_sse_line_with_output(
-        line,
+    let Some(data) = line.strip_prefix("data:") else {
+        return Ok(false);
+    };
+    process_sse_payload(
+        data,
         &mut output,
         in_think_block,
         think_tag_buffer,
@@ -1154,13 +1196,13 @@ async fn parse_sse_with_output(
     let mut buffer: Vec<u8> = Vec::new();
     let mut in_think_block = false;
     let mut think_tag_buffer = String::new();
-    let mut event_data_lines: Vec<String> = Vec::new();
+    let mut event_data_lines = None;
     let mut first_chunk = true;
     let mut terminal_finish_seen = false;
     let mut terminal_deadline = None;
     let mut clean_eof = false;
 
-    loop {
+    'stream: loop {
         let idle_timeout = if terminal_finish_seen {
             let deadline = terminal_deadline.get_or_insert_with(|| {
                 tokio::time::Instant::now() + super::TERMINAL_STREAM_TAIL_GRACE
@@ -1199,8 +1241,8 @@ async fn parse_sse_with_output(
         let chunk = match chunk_result {
             Ok(chunk) => chunk,
             Err(error) => {
-                error!("Stream read error: {error}");
                 let detail = super::transport::describe_http_error(&error);
+                error!("Stream read error: {detail}");
                 let message = detail.to_ascii_lowercase();
                 let error = if message.contains("decoding response body")
                     || message.contains("connection")
@@ -1227,8 +1269,11 @@ async fn parse_sse_with_output(
         }
 
         for line in push_sse_chunk(&mut buffer, &chunk) {
+            if terminal_finish_seen && line.is_err() {
+                break 'stream;
+            }
             if collect_or_dispatch_sse_line(
-                line,
+                line?.as_ref(),
                 &mut event_data_lines,
                 tx,
                 &mut in_think_block,
@@ -1255,8 +1300,7 @@ async fn parse_sse_with_output(
                 .and_then(|line| line.strip_prefix("data:"))
                 .map(str::trim_start)
             {
-                if !event_data_lines.is_empty()
-                    && (data.starts_with('{') || data == "[DONE]")
+                if starts_sse_event(&event_data_lines, data)
                     && process_complete_sse_tail(
                         &mut event_data_lines,
                         tx,
@@ -1268,7 +1312,9 @@ async fn parse_sse_with_output(
                 {
                     return Ok(());
                 }
-                event_data_lines.push(data.to_string());
+                if append_sse_data(&mut event_data_lines, data).is_err() {
+                    event_data_lines = None;
+                }
             }
             if process_complete_sse_tail(
                 &mut event_data_lines,
@@ -1283,13 +1329,13 @@ async fn parse_sse_with_output(
             }
         }
         buffer.clear();
-        event_data_lines.clear();
+        event_data_lines = None;
     }
 
     if !buffer.is_empty() {
         let line = decode_sse_line(&buffer);
         if collect_or_dispatch_sse_line(
-            line,
+            &line,
             &mut event_data_lines,
             tx,
             &mut in_think_block,
@@ -1972,7 +2018,9 @@ mod tests {
             let mut pending = Vec::new();
             let mut lines = Vec::new();
             for chunk in text.as_bytes().chunks(chunk_size) {
-                lines.extend(push_sse_chunk(&mut pending, chunk));
+                lines.extend(
+                    push_sse_chunk(&mut pending, chunk).map(|line| line.unwrap().into_owned()),
+                );
             }
             assert_eq!(lines, ["data: 中文", ""]);
             assert_eq!(pending, b"data: trailing");
@@ -1982,19 +2030,20 @@ mod tests {
     #[tokio::test]
     async fn multiline_sse_data_event_is_parsed_as_one_json_payload() {
         let (tx, mut rx) = mpsc::channel(4);
-        let mut event_data_lines = Vec::new();
+        let mut event_data_lines = None;
         let mut in_think_block = false;
         let mut think_tag_buffer = String::new();
         let mut terminal_finish_seen = false;
 
         for line in [
             "data: {",
-            "data: \"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]",
+            "data: \"choices\":[",
+            "data: {\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]",
             "data: }",
             "",
         ] {
             let done = collect_or_dispatch_sse_line(
-                line.to_string(),
+                line,
                 &mut event_data_lines,
                 &mut SseOutput {
                     channel: SseChannel::Chunks(tx.clone()),

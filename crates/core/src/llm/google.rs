@@ -1633,7 +1633,7 @@ async fn parse_gemini_hop(
 ) -> Result<Option<String>, CoreError> {
     let mut byte_stream = response.bytes_stream();
     let mut buffer = Vec::new();
-    let mut event_data_lines: Vec<String> = Vec::new();
+    let mut event_data_lines: Option<String> = None;
     tool_call_state.continuation_token = None;
     let mut saw_finish_reason = false;
     let mut terminal_deadline = None;
@@ -1671,15 +1671,15 @@ async fn parse_gemini_hop(
             Err(error) => return Err(error),
         };
         for line in super::streaming::strict_sse_lines(&mut buffer, &chunk) {
+            if saw_finish_reason && line.is_err() {
+                break 'stream;
+            }
             let line = line?;
             // Empty line marks the end of an SSE event; process buffered `data:` lines.
             if line.is_empty() {
-                if event_data_lines.is_empty() {
+                let Some(data) = event_data_lines.take() else {
                     continue;
-                }
-
-                let data = event_data_lines.join("\n");
-                event_data_lines.clear();
+                };
                 if !process_gemini_sse_event(&data, &tx, tool_call_state, &mut saw_finish_reason)
                     .await?
                 {
@@ -1693,7 +1693,12 @@ async fn parse_gemini_hop(
                 .strip_prefix("data: ")
                 .or_else(|| line.strip_prefix("data:"))
             {
-                event_data_lines.push(data.to_string());
+                if let Err(error) = super::streaming::append_sse_data(&mut event_data_lines, data) {
+                    if saw_finish_reason {
+                        break 'stream;
+                    }
+                    return Err(error);
+                }
             }
         }
     }
@@ -1709,9 +1714,9 @@ async fn parse_gemini_hop(
             // Compatible servers may omit the separator before the final
             // usage event or sentinel, as well as its last newline.
             if saw_finish_reason {
-                if let Ok(response) =
-                    serde_json::from_str::<GeminiResponse>(&event_data_lines.join("\n"))
-                {
+                if let Ok(response) = serde_json::from_str::<GeminiResponse>(
+                    event_data_lines.as_deref().unwrap_or_default(),
+                ) {
                     emit_gemini_response_chunk(
                         response,
                         &tx,
@@ -1719,10 +1724,17 @@ async fn parse_gemini_hop(
                         &mut saw_finish_reason,
                     )
                     .await?;
-                    event_data_lines.clear();
+                    event_data_lines = None;
                 }
             }
-            event_data_lines.push(data.trim_start().to_string());
+            if let Err(error) =
+                super::streaming::append_sse_data(&mut event_data_lines, data.trim_start())
+            {
+                if !saw_finish_reason {
+                    return Err(error);
+                }
+                event_data_lines = None;
+            }
         }
     }
     if saw_finish_reason {
@@ -1730,14 +1742,14 @@ async fn parse_gemini_hop(
         // SSE separator. Broken JSON/UTF-8 and interrupted transport tails
         // cannot invalidate the committed response/hop.
         if clean_eof {
-            if let Ok(response) =
-                serde_json::from_str::<GeminiResponse>(&event_data_lines.join("\n"))
-            {
+            if let Ok(response) = serde_json::from_str::<GeminiResponse>(
+                event_data_lines.as_deref().unwrap_or_default(),
+            ) {
                 emit_gemini_response_chunk(response, &tx, tool_call_state, &mut saw_finish_reason)
                     .await?;
             }
         }
-        event_data_lines.clear();
+        event_data_lines = None;
     }
 
     if !saw_finish_reason && tail.is_err() {
@@ -1747,8 +1759,7 @@ async fn parse_gemini_hop(
     }
 
     // Flush a trailing event if the stream ended without a blank line.
-    if !event_data_lines.is_empty() {
-        let data = event_data_lines.join("\n");
+    if let Some(data) = event_data_lines {
         let _ =
             process_gemini_sse_event(&data, &tx, tool_call_state, &mut saw_finish_reason).await?;
     }
@@ -4267,16 +4278,14 @@ mod tests {
 
         for split in 1..bytes.len() {
             let mut pending = Vec::new();
-            let mut lines =
-                super::super::streaming::strict_sse_lines(&mut pending, &bytes[..split]);
-            lines.extend(super::super::streaming::strict_sse_lines(
-                &mut pending,
-                &bytes[split..],
-            ));
-            assert_eq!(
-                lines.into_iter().collect::<Result<Vec<_>, _>>().unwrap(),
-                [text.trim_end(), ""]
-            );
+            let mut lines = Vec::new();
+            for chunk in [&bytes[..split], &bytes[split..]] {
+                lines.extend(
+                    super::super::streaming::strict_sse_lines(&mut pending, chunk)
+                        .map(|line| line.unwrap().into_owned()),
+                );
+            }
+            assert_eq!(lines, [text.trim_end(), ""]);
             assert!(pending.is_empty());
         }
     }
@@ -4285,7 +4294,7 @@ mod tests {
     fn test_push_utf8_stream_chunk_rejects_invalid_utf8() {
         let mut pending = Vec::new();
         let err = super::super::streaming::strict_sse_lines(&mut pending, &[0xff, b'\n'])
-            .pop()
+            .next()
             .unwrap()
             .expect_err("invalid byte should be rejected");
         assert!(err.to_string().contains("Invalid UTF-8 in stream"));
