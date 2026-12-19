@@ -108,6 +108,7 @@ pub async fn run_desktop_agent_post_success_learning(
     let DesktopAgentPostSuccessLearningRequest {
         db,
         conversation_id,
+        turn_id,
         db_config,
     } = request;
 
@@ -140,21 +141,19 @@ pub async fn run_desktop_agent_post_success_learning(
                     match nexa_core::personalization::auto_extract_and_save(
                         &db,
                         &conversation_id,
+                        &turn_id,
+                        &db_config.id,
                         extract_llm.as_ref(),
                         &extract_model,
                         Some(extract_provider_type),
                     )
                     .await
                     {
-                        Ok(n) if n > 0 => {
-                            info!(
-                                "Auto-extracted {n} memories from conversation {conversation_id}"
-                            );
-                        }
-                        Err(error) => {
-                            warn!("Auto memory extraction failed for {conversation_id}: {error}");
-                        }
-                        _ => {}
+                        Ok(report) => info!(
+                            "Automatic user memory extraction {} (saved {}, rejected {})",
+                            report.status, report.saved, report.rejected
+                        ),
+                        Err(_) => warn!("Automatic user memory extraction failed during storage"),
                     }
                 }
                 Err(error) => {

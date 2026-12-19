@@ -152,8 +152,12 @@ pub fn build_desktop_agent_turn_config(
             conversation.collection_context.as_ref(),
         );
     let memory_section = if app_cfg.personal_memory_reads {
-        nexa_core::personalization::build_memory_summary_for_query(db, Some(message))
-            .unwrap_or_default()
+        nexa_core::personalization::build_memory_summary_for_project(
+            db,
+            conversation.project_id.as_deref(),
+            message,
+        )
+        .unwrap_or_default()
     } else {
         String::new()
     };

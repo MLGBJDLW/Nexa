@@ -3,10 +3,11 @@
 use crate::conversation::memory::estimate_tokens;
 use crate::db::Database;
 use crate::error::CoreError;
-use crate::llm::{CompletionRequest, LlmProvider, Message, ProviderType, Role};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use tracing::warn;
+mod extraction;
+pub use extraction::{auto_extract_and_save, ExtractionReport};
 use uuid::Uuid;
 
 /// How a memory was created.
@@ -15,6 +16,7 @@ use uuid::Uuid;
 pub enum MemorySource {
     Manual,
     AutoExtracted,
+    AgentTool,
     Dream,
     Imported,
 }
@@ -23,6 +25,7 @@ impl std::fmt::Display for MemorySource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MemorySource::Manual => write!(f, "manual"),
+            MemorySource::AgentTool => write!(f, "agent_tool"),
             MemorySource::AutoExtracted => write!(f, "auto_extracted"),
             MemorySource::Dream => write!(f, "dream"),
             MemorySource::Imported => write!(f, "imported"),
@@ -32,6 +35,7 @@ impl std::fmt::Display for MemorySource {
 
 fn parse_memory_source(s: &str) -> MemorySource {
     match s {
+        "agent_tool" => MemorySource::AgentTool,
         "auto_extracted" => MemorySource::AutoExtracted,
         "dream" => MemorySource::Dream,
         "imported" => MemorySource::Imported,
@@ -48,13 +52,16 @@ pub struct UserMemory {
     pub source: MemorySource,
     pub created_at: String,
     pub updated_at: String,
+    pub valid_until: Option<String>,
+    pub origin_message_id: Option<String>,
+    pub origin_conversation_id: Option<String>,
+    pub source_project_id: Option<String>,
 }
 
 const USER_MEMORY_MAX_CHARS: usize = 240;
 const USER_MEMORY_MAX_ITEMS: usize = 200;
 
 const MEMORY_PROMPT_MAX_ITEMS: usize = 6;
-const MEMORY_PROMPT_FALLBACK_ITEMS: usize = 2;
 const MEMORY_PROMPT_TOKEN_BUDGET: u32 = 200;
 const MEMORY_PROMPT_ITEM_MAX_CHARS: usize = 140;
 
@@ -115,53 +122,32 @@ pub fn build_preference_summary_for_query(
     })
 }
 
-/// Build a concise summary of user-authored long-term memories.
-pub fn build_memory_summary(db: &Database) -> Result<String, CoreError> {
-    build_memory_summary_for_query(db, None)
-}
-
-/// Query-aware variant of `build_memory_summary`.
-/// Selects only a compact relevant subset under a token budget.
-pub fn build_memory_summary_for_query(
+/// Zero overlap never authorizes disclosure, even for very short queries.
+pub fn build_memory_summary_for_project(
     db: &Database,
-    user_query: Option<&str>,
+    project_id: Option<&str>,
+    query: &str,
 ) -> Result<String, CoreError> {
-    let memories = db.list_user_memories()?;
-    if memories.is_empty() {
+    let query_terms = extract_query_terms(query);
+    if query_terms.is_empty() {
         return Ok(String::new());
     }
-
-    let query_terms = extract_query_terms(user_query.unwrap_or(""));
-    let mut selected_indices: Vec<usize> = Vec::new();
-
-    if query_terms.is_empty() {
-        selected_indices.extend((0..memories.len()).take(MEMORY_PROMPT_FALLBACK_ITEMS));
-    } else {
-        let mut ranked: Vec<(i32, usize)> = memories
-            .iter()
-            .enumerate()
-            .map(|(idx, memory)| (text_relevance_score(&memory.content, &query_terms), idx))
-            .collect();
-
-        ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-
-        for (score, idx) in ranked {
-            if score <= 0 {
-                continue;
-            }
-            selected_indices.push(idx);
-            if selected_indices.len() >= MEMORY_PROMPT_MAX_ITEMS {
-                break;
-            }
-        }
-
-        if selected_indices.is_empty() {
-            selected_indices.push(0);
-        }
-    }
+    let memories = db.personal_memories_for_agent(project_id, false)?;
+    let mut ranked = memories
+        .iter()
+        .enumerate()
+        .filter_map(|(index, memory)| {
+            let score = text_relevance_score(&memory.content, &query_terms);
+            (score > 0).then_some((score, index))
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by_key(|&(score, _)| std::cmp::Reverse(score));
+    let selected_indices = ranked
+        .into_iter()
+        .take(MEMORY_PROMPT_MAX_ITEMS)
+        .map(|(_, idx)| idx);
 
     let selected_items: Vec<String> = selected_indices
-        .into_iter()
         .map(|idx| {
             let content = &memories[idx].content;
             let compact = compact_text(content, MEMORY_PROMPT_ITEM_MAX_CHARS);
@@ -217,31 +203,149 @@ pub(crate) fn preferred_source_ids(
     Ok(ids)
 }
 
+const MEMORY_FIELDS:&str="m.id, m.content, m.source, m.created_at, m.updated_at, m.valid_until,
+    m.origin_message_id,(SELECT conversation_id FROM messages WHERE id=m.origin_message_id),m.source_project_id";
+fn memory_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserMemory> {
+    Ok(UserMemory {
+        id: row.get(0)?,
+        content: row.get(1)?,
+        source: parse_memory_source(&row.get::<_, String>(2)?),
+        created_at: row.get(3)?,
+        updated_at: row.get(4)?,
+        valid_until: row.get(5)?,
+        origin_message_id: row.get(6)?,
+        origin_conversation_id: row.get(7)?,
+        source_project_id: row.get(8)?,
+    })
+}
+fn memory_on(conn: &Connection, id: &str) -> Result<UserMemory, CoreError> {
+    conn.query_row(
+        &format!("SELECT {MEMORY_FIELDS} FROM user_memories m WHERE m.id=?1"),
+        [id],
+        memory_from_row,
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound(format!("UserMemory {id}")),
+        other => CoreError::Database(other),
+    })
+}
+
 impl Database {
-    /// List user memory notes, newest first.
+    /// The owner's settings view includes historical notes for inspection and deletion.
     pub fn list_user_memories(&self) -> Result<Vec<UserMemory>, CoreError> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT id, content, COALESCE(source, 'manual'), created_at, updated_at
-             FROM user_memories
-             ORDER BY updated_at DESC, created_at DESC, rowid DESC",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            let source_str: String = row.get(2)?;
-            Ok(UserMemory {
-                id: row.get(0)?,
-                content: row.get(1)?,
-                source: parse_memory_source(&source_str),
-                created_at: row.get(3)?,
-                updated_at: row.get(4)?,
-            })
-        })?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {MEMORY_FIELDS} FROM user_memories m
+             ORDER BY m.valid_until IS NOT NULL, m.updated_at DESC,m.rowid DESC"
+        ))?;
+        let rows = stmt.query_map([], memory_from_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
 
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
+    pub(crate) fn personal_memories_for_agent(
+        &self,
+        project_id: Option<&str>,
+        history: bool,
+    ) -> Result<Vec<UserMemory>, CoreError> {
+        let conn = self.conn();
+        if !crate::learning::permissions(&conn)?.personal_memory_reads {
+            return Err(CoreError::InvalidInput(
+                "Reading personal memories is disabled in Settings".into(),
+            ));
         }
-        Ok(out)
+        let privacy = crate::privacy::ChatPrivacyPolicy::load(&conn)?;
+        let mut stmt=conn.prepare(&format!(
+            "SELECT {MEMORY_FIELDS} FROM user_memories m
+             WHERE (m.source_project_id IS ?1 OR (m.source_project_id IS NULL AND m.source<>'auto_extracted'))
+             AND (m.valid_until IS NULL OR ?2)
+             ORDER BY m.updated_at DESC,m.rowid DESC"
+        ))?;
+        let mut notes = Vec::new();
+        for row in stmt.query_map(params![project_id, history], memory_from_row)? {
+            let mut note = row?;
+            // Authored notes stay intact on disk. Protect the agent copy.
+            if note.source == MemorySource::Manual {
+                note.content = privacy.redact_text(&note.content);
+            }
+            notes.push(note);
+        }
+        Ok(notes)
+    }
+
+    pub(crate) fn agent_memory_change(
+        &self,
+        conversation_id: Option<&str>,
+        turn_id: Option<&str>,
+        id: Option<&str>,
+        content: Option<&str>,
+    ) -> Result<Option<UserMemory>, CoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if !crate::learning::permissions(&tx)?.personal_memory_writes {
+            return Err(CoreError::InvalidInput(
+                "Agent changes to personal memories are disabled in Settings".into(),
+            ));
+        }
+        let project = conversation_id
+            .map(|conversation| {
+                tx.query_row(
+                    "SELECT project_id FROM conversations WHERE id=?1 AND archived_at IS NULL",
+                    [conversation],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+            })
+            .transpose()?
+            .flatten();
+        if let Some(id) = id {
+            let visible:bool=tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM user_memories WHERE id=?1
+                    AND (source_project_id IS ?2 OR (source_project_id IS NULL AND source<>'auto_extracted')))",
+                params![id,project],|r|r.get(0))?;
+            if !visible {
+                return Err(CoreError::NotFound(format!("UserMemory {id}")));
+            }
+        }
+        let Some(content) = content else {
+            Self::delete_user_memory_on(
+                &tx,
+                id.ok_or_else(|| CoreError::InvalidInput("Missing memory ID".into()))?,
+            )?;
+            tx.commit()?;
+            return Ok(None);
+        };
+        let origin = if let (Some(conversation), Some(turn)) = (conversation_id, turn_id) {
+            let (id,root)=tx.query_row(
+                "SELECT m.id,m.content FROM conversation_turns t JOIN messages m ON m.id=t.user_message_id
+                 WHERE t.id=?1 AND t.conversation_id=?2 AND m.conversation_id=?2 AND t.launch_project_id IS ?3",
+                params![turn,conversation,project],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?;
+            if crate::learning::excludes_memory(&root) {
+                return Err(CoreError::InvalidInput(
+                    "This request excludes memory storage".into(),
+                ));
+            }
+            Some(id)
+        } else {
+            None
+        };
+        let id = if let Some(id) = id {
+            let normalized = validate_user_memory_content(content)?;
+            tx.execute(
+                "UPDATE user_memories SET source='agent_tool',content=?2,origin_message_id=?3,
+                updated_at=datetime('now'),fact_key=NULL WHERE id=?1",
+                params![id, normalized, origin],
+            )?;
+            id.to_owned()
+        } else {
+            let id = Self::insert_user_memory(&tx, content, MemorySource::AgentTool)?;
+            tx.execute(
+                "UPDATE user_memories SET origin_message_id=?2,source_project_id=?3 WHERE id=?1",
+                params![id, origin, project],
+            )?;
+            id
+        };
+        let memory = memory_on(&tx, &id)?;
+        tx.commit()?;
+        Ok(Some(memory))
     }
 
     /// Create a new user memory note (manual source).
@@ -255,8 +359,9 @@ impl Database {
         content: &str,
         source: MemorySource,
     ) -> Result<UserMemory, CoreError> {
-        let id = Self::insert_user_memory(&self.conn(), content, source)?;
-        self.get_user_memory(&id)
+        let conn = self.conn();
+        let id = Self::insert_user_memory(&conn, content, source)?;
+        memory_on(&conn, &id)
     }
 
     pub(crate) fn insert_user_memory(
@@ -268,8 +373,11 @@ impl Database {
 
         let id = Uuid::new_v4().to_string();
 
-        let count: i64 =
-            conn.query_row("SELECT COUNT(*) FROM user_memories", [], |row| row.get(0))?;
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM user_memories WHERE valid_until IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
         if count >= USER_MEMORY_MAX_ITEMS as i64 {
             return Err(CoreError::InvalidInput(format!(
                 "Memory limit reached (max {USER_MEMORY_MAX_ITEMS} entries)"
@@ -291,15 +399,15 @@ impl Database {
         let conn = self.conn();
         let affected = conn.execute(
             "UPDATE user_memories
-             SET content = ?2, updated_at = datetime('now')
+             SET content = ?2, updated_at = datetime('now'),source='manual',
+                 origin_message_id=NULL,fact_key=NULL
              WHERE id = ?1",
             rusqlite::params![id, &normalized],
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("UserMemory {id}")));
         }
-        drop(conn);
-        self.get_user_memory(id)
+        memory_on(&conn, id)
     }
 
     /// Delete a user memory note.
@@ -319,30 +427,6 @@ impl Database {
             return Err(CoreError::NotFound(format!("UserMemory {id}")));
         }
         Ok(())
-    }
-
-    fn get_user_memory(&self, id: &str) -> Result<UserMemory, CoreError> {
-        let conn = self.conn();
-        conn.query_row(
-            "SELECT id, content, COALESCE(source, 'manual'), created_at, updated_at
-             FROM user_memories
-             WHERE id = ?1",
-            rusqlite::params![id],
-            |row| {
-                let source_str: String = row.get(2)?;
-                Ok(UserMemory {
-                    id: row.get(0)?,
-                    content: row.get(1)?,
-                    source: parse_memory_source(&source_str),
-                    created_at: row.get(3)?,
-                    updated_at: row.get(4)?,
-                })
-            },
-        )
-        .map_err(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound(format!("UserMemory {id}")),
-            other => CoreError::Database(other),
-        })
     }
 }
 
@@ -465,6 +549,40 @@ pub(crate) fn memory_search_terms(lower: &str) -> Vec<String> {
 
 fn extract_query_terms(text: &str) -> Vec<String> {
     memory_search_terms(&text.to_lowercase())
+        .into_iter()
+        .filter(|term| {
+            !matches!(
+                term.as_str(),
+                "the"
+                    | "of"
+                    | "to"
+                    | "is"
+                    | "for"
+                    | "my"
+                    | "me"
+                    | "it"
+                    | "you"
+                    | "in"
+                    | "on"
+                    | "an"
+                    | "and"
+                    | "or"
+                    | "are"
+                    | "please"
+                    | "this"
+                    | "that"
+                    | "how"
+                    | "what"
+                    | "can"
+                    | "我的"
+                    | "请问"
+                    | "帮我"
+                    | "如何"
+                    | "一下"
+                    | "什么"
+            )
+        })
+        .collect()
 }
 
 fn push_unique_term(terms: &mut Vec<String>, seen: &mut HashSet<String>, term: String) {
@@ -484,7 +602,14 @@ fn text_relevance_score(text: &str, query_terms: &[String]) -> i32 {
     let mut longest = 0usize;
 
     for term in query_terms {
-        if haystack.contains(term) {
+        let matches_term = if term.starts_with(crate::lexical::is_unsegmented_script) {
+            term.chars().count() > 1 && haystack.contains(term)
+        } else {
+            haystack
+                .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+                .any(|token| token == term)
+        };
+        if matches_term {
             matches += 1;
             longest = longest.max(term.chars().count());
         }
@@ -496,245 +621,6 @@ fn text_relevance_score(text: &str, query_terms: &[String]) -> i32 {
 
     let long_match_bonus = if longest >= 4 { 2 } else { 0 };
     matches * 2 + long_match_bonus
-}
-
-// ---------------------------------------------------------------------------
-// Auto memory extraction
-// ---------------------------------------------------------------------------
-
-/// Maximum characters per individual message included in the extraction input.
-const EXTRACT_MSG_CAP: usize = 500;
-
-/// Minimum number of user+assistant messages before extraction is worthwhile.
-const EXTRACT_MIN_MESSAGES: usize = 5;
-
-/// Read at most five recent turns per extraction, including their replies.
-const EXTRACT_MIN_TURN_INTERVAL: usize = 5;
-
-fn memory_transcript<'a>(
-    newest_first: impl Iterator<Item = (&'a Role, &'a str)>,
-) -> Option<String> {
-    let mut lines = Vec::new();
-    let mut user_bytes = 0;
-    for (role, content) in newest_first {
-        let content = content.trim();
-        if content.is_empty() {
-            continue;
-        }
-        let label = match role {
-            Role::User => "User",
-            Role::Assistant => "Assistant",
-            _ => continue,
-        };
-        let excerpt = content.chars().take(EXTRACT_MSG_CAP).collect::<String>();
-        if role == &Role::User {
-            user_bytes += excerpt.len();
-        }
-        lines.push(format!("{label}: {excerpt}"));
-        if lines.len() == 2 * EXTRACT_MIN_TURN_INTERVAL {
-            break;
-        }
-    }
-    if lines.len() < EXTRACT_MIN_MESSAGES || user_bytes < 100 {
-        return None;
-    }
-    lines.reverse();
-    Some(lines.join("\n"))
-}
-
-fn recent_memory_transcript(
-    db: &Database,
-    conversation_id: &str,
-) -> Result<Option<String>, CoreError> {
-    // Count indexed turn roots first. Never hydrate old images, tool calls,
-    // reasoning or artifacts for a text-only background extraction.
-    let conn = db.conn();
-    let mut stmt = conn.prepare_cached(&format!(
-        "WITH turns AS NOT MATERIALIZED (
-             SELECT id, sort_order FROM messages WHERE conversation_id = ?1 AND {}
-         ), recent AS (
-             SELECT id, sort_order FROM turns
-             WHERE (SELECT COUNT(*) FROM turns) % ?2 = 0
-             ORDER BY sort_order DESC, id DESC LIMIT ?2
-         ), replies AS (
-             SELECT id FROM messages WHERE conversation_id = ?1 AND role = 'assistant'
-             AND sort_order >= (SELECT MIN(sort_order) FROM recent)
-             AND COALESCE(display_artifact_kind, '') <> 'replayableRuntimeContext'
-             AND content <> '' AND COALESCE(tool_calls_json, '[]') = '[]'
-             ORDER BY sort_order DESC, id DESC LIMIT ?2
-         )
-         SELECT role = 'user', substr(content, 1, ?3) FROM messages
-         WHERE id IN (SELECT id FROM recent UNION ALL SELECT id FROM replies)
-        ORDER BY sort_order DESC, id DESC",
-        crate::conversation::ROOT_PREDICATE
-    ))?;
-    let rows = stmt
-        .query_map(
-            rusqlite::params![conversation_id, EXTRACT_MIN_TURN_INTERVAL, EXTRACT_MSG_CAP],
-            |row| {
-                let role = if row.get::<_, bool>(0)? {
-                    Role::User
-                } else {
-                    Role::Assistant
-                };
-                Ok((role, row.get::<_, String>(1)?))
-            },
-        )?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(memory_transcript(
-        rows.iter().map(|(role, text)| (role, text.as_str())),
-    ))
-}
-
-const EXTRACT_SYSTEM_PROMPT: &str = r#"You are a memory extraction assistant. Analyze the conversation and extract key personal facts, preferences, or decisions the user has shared that would be useful to remember in future conversations.
-
-Rules:
-- Only extract information explicitly stated by the user, not inferred.
-- Each memory should be a single concise sentence (max 200 chars).
-- Do NOT duplicate any existing memories listed below.
-- Be highly selective — only truly important, reusable facts.
-- Return a JSON array of strings. Return [] if nothing worth remembering.
-- Output ONLY the JSON array, no other text."#;
-
-/// Extract potential memories from conversation messages using an LLM.
-///
-/// Returns a list of memory strings ready to be saved. An empty list means
-/// nothing worth remembering was found (or the conversation is too short).
-pub async fn extract_memories_from_conversation(
-    messages: &[crate::conversation::ConversationMessage],
-    existing_memories: &[UserMemory],
-    llm: &dyn LlmProvider,
-    model: &str,
-    provider_type: Option<ProviderType>,
-) -> Result<Vec<String>, CoreError> {
-    let Some(transcript) = memory_transcript(
-        messages
-            .iter()
-            .rev()
-            .filter(|message| message.tool_calls.is_empty() && !message.is_turn_control())
-            .map(|message| (&message.role, message.content.as_str())),
-    ) else {
-        return Ok(vec![]);
-    };
-    extract_from_transcript(&transcript, existing_memories, llm, model, provider_type).await
-}
-
-async fn extract_from_transcript(
-    transcript: &str,
-    existing_memories: &[UserMemory],
-    llm: &dyn LlmProvider,
-    model: &str,
-    provider_type: Option<ProviderType>,
-) -> Result<Vec<String>, CoreError> {
-    // Build existing-memories block.
-    let existing_block = if existing_memories.is_empty() {
-        "(none)".to_string()
-    } else {
-        existing_memories
-            .iter()
-            .map(|m| format!("- {}", m.content))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-
-    let user_prompt = format!(
-        "Existing memories (do not duplicate):\n{existing_block}\n\nConversation:\n{transcript}"
-    );
-
-    let request = CompletionRequest {
-        model: model.to_string(),
-        messages: vec![
-            Message::text(Role::System, EXTRACT_SYSTEM_PROMPT),
-            Message::text(Role::User, user_prompt),
-        ],
-        max_tokens: None,
-        temperature: Some(0.2),
-        tools: None,
-        stop: None,
-        thinking_budget: None,
-        reasoning_enabled: None,
-        reasoning_effort: None,
-        provider_type,
-        service_tier: None,
-        routing_session_id: None,
-        parallel_tool_calls: true,
-    };
-
-    let response = llm.complete(&request).await?;
-    let text = response.content.trim();
-
-    parse_memory_json(text)
-}
-
-/// Parse the LLM response as a JSON array of strings.
-fn parse_memory_json(text: &str) -> Result<Vec<String>, CoreError> {
-    // Try to find a JSON array in the response (the LLM may wrap it in markdown).
-    let json_text = if let Some(start) = text.find('[') {
-        if let Some(end) = text.rfind(']') {
-            text.get(start..=end).unwrap_or(text)
-        } else {
-            text
-        }
-    } else {
-        text
-    };
-
-    let parsed: Vec<String> = serde_json::from_str(json_text).unwrap_or_default();
-
-    let mut seen = HashSet::new();
-    Ok(parsed
-        .into_iter()
-        .filter_map(|text| validate_user_memory_content(&text).ok())
-        .filter(|text| seen.insert(text.to_lowercase()))
-        .collect())
-}
-
-/// Run auto memory extraction for a conversation, saving results to DB.
-///
-/// This is designed to be called from a background task after a successful
-/// agent turn. It checks rate-limiting internally.
-pub async fn auto_extract_and_save(
-    db: &Database,
-    conversation_id: &str,
-    llm: &dyn LlmProvider,
-    model: &str,
-    provider_type: Option<ProviderType>,
-) -> Result<usize, CoreError> {
-    let Some(transcript) = recent_memory_transcript(db, conversation_id)? else {
-        return Ok(0);
-    };
-
-    let existing = db.list_user_memories()?;
-    if existing.len() >= USER_MEMORY_MAX_ITEMS {
-        return Ok(0);
-    }
-    let extracted =
-        extract_from_transcript(&transcript, &existing, llm, model, provider_type).await?;
-
-    let mut saved = 0usize;
-    let mut known: Vec<_> = existing.iter().map(|m| m.content.to_lowercase()).collect();
-    for memory_text in extracted {
-        let lower = memory_text.to_lowercase();
-        if known
-            .iter()
-            .any(|text| text.contains(&lower) || lower.contains(text))
-        {
-            continue;
-        }
-
-        match db.create_user_memory_with_source(&memory_text, MemorySource::AutoExtracted) {
-            Ok(_) => {
-                known.push(lower);
-                saved += 1;
-            }
-            Err(e) => {
-                warn!("Failed to save auto-extracted memory: {e}");
-                break; // Likely hit the limit.
-            }
-        }
-    }
-
-    Ok(saved)
 }
 
 #[cfg(test)]
@@ -837,18 +723,24 @@ mod tests {
     }
 
     #[test]
-    fn test_build_memory_summary() {
-        let db = Database::open_memory().expect("open_memory");
-        assert!(build_memory_summary(&db).unwrap().is_empty());
-
+    fn personal_memory_requires_relevance_and_permission() {
+        let db = Database::open_memory().unwrap();
         db.create_user_memory("My name is Alex.").unwrap();
-        db.create_user_memory("Default language should be Chinese.")
-            .unwrap();
-
-        let summary = build_memory_summary(&db).unwrap();
-        assert!(summary.contains("User Long-Term Memory"));
-        assert!(summary.contains("My name is Alex."));
-        assert!(summary.contains("Default language should be Chinese."));
+        for q in ["", "?", "what is the weather?", "he", "请问天气如何"] {
+            assert!(build_memory_summary_for_project(&db, None, q)
+                .unwrap()
+                .is_empty());
+        }
+        assert!(build_memory_summary_for_project(&db, None, "my name")
+            .unwrap()
+            .contains("Alex"));
+        let config = crate::app_settings::AppConfig {
+            personal_memory_reads: false,
+            ..Default::default()
+        };
+        db.save_app_config(&config).unwrap();
+        assert!(build_memory_summary_for_project(&db, None, "my name").is_err());
+        assert_eq!(db.list_user_memories().unwrap().len(), 1);
     }
 
     #[test]
@@ -861,7 +753,7 @@ mod tests {
             .unwrap();
 
         let summary =
-            build_memory_summary_for_query(&db, Some("language preference for this answer"))
+            build_memory_summary_for_project(&db, None, "language preference for this answer")
                 .unwrap();
 
         assert!(summary.contains("Preferred language is Chinese."));
@@ -891,75 +783,6 @@ mod tests {
     }
 
     #[test]
-    fn extraction_projects_only_recent_turns_at_the_interval() {
-        let db = Database::open_memory().unwrap();
-        let conversation = db
-            .create_conversation(&crate::conversation::CreateConversationInput {
-                provider: "local".into(),
-                model: "test".into(),
-                system_prompt: None,
-                collection_context: None,
-                project_id: None,
-                persona_id: None,
-            })
-            .unwrap();
-        for turn in 1..=10 {
-            for (index, (role, text, kind)) in [
-                ("user", format!("request-{turn} {}", "记".repeat(600)), None),
-                ("tool", "irrelevant".into(), None),
-                ("user", "private control".into(), Some("questionResponse")),
-                (
-                    "user",
-                    "private checkpoint".into(),
-                    Some("checkpointContinuation"),
-                ),
-                ("assistant", format!("response-{turn}"), None),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                db.conn().execute(
-                    "INSERT INTO messages(id,conversation_id,sort_order,role,content,artifacts_json)
-                     VALUES (?1,?2,?3,?4,?5,?6)",
-                    params![format!("{turn}-{index}"), conversation.id, turn * 10 + index, role, text,
-                        kind.map(|kind| serde_json::json!({"kind":kind}).to_string())],
-                ).unwrap();
-            }
-            let transcript = recent_memory_transcript(&db, &conversation.id).unwrap();
-            if turn % EXTRACT_MIN_TURN_INTERVAL != 0 {
-                assert!(transcript.is_none());
-                continue;
-            }
-            let text = transcript.unwrap();
-            assert_eq!(text.lines().count(), 10);
-            assert!(text.starts_with(&format!("User: request-{} ", turn - 4)));
-            assert!(text.ends_with(&format!("Assistant: response-{turn}")));
-            assert_eq!(
-                text.lines().next().unwrap().chars().count(),
-                "User: ".len() + EXTRACT_MSG_CAP
-            );
-            assert!(!text.contains("private") && !text.contains("irrelevant"));
-        }
-    }
-
-    #[test]
-    fn extraction_validates_characters_and_deduplicates_normalized_results() {
-        let chinese = "偏好".repeat(100);
-        let data = serde_json::json!([
-            chinese,
-            " Keep  it short. ",
-            "keep it SHORT.",
-            " ",
-            "超".repeat(241)
-        ]);
-        assert_eq!(
-            parse_memory_json(&data.to_string()).unwrap(),
-            [chinese, "Keep it short.".to_string()]
-        );
-        assert!(parse_memory_json("bad ] response [").unwrap().is_empty());
-    }
-
-    #[test]
     fn long_term_memory_preserves_matches_near_the_end() {
         let db = Database::open_memory().unwrap();
         db.create_user_memory(&format!(
@@ -968,7 +791,7 @@ mod tests {
         ))
         .unwrap();
         db.create_user_memory("An unrelated fact.").unwrap();
-        let summary = build_memory_summary_for_query(&db, Some("Parquet")).unwrap();
+        let summary = build_memory_summary_for_project(&db, None, "Parquet").unwrap();
         assert!(summary.contains("Parquet"));
         assert!(!summary.contains("unrelated"));
     }

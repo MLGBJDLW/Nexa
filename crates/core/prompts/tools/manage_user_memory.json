@@ -21,6 +21,10 @@
         "type": "string",
         "description": "Search query for user memories."
       },
+      "includeHistory": {
+        "type": "boolean",
+        "description": "Include superseded facts for explicit historical questions only."
+      },
       "limit": {
         "type": "integer",
         "minimum": 1,

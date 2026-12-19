@@ -266,6 +266,7 @@ struct DesktopVisionProviderRoute {
 pub struct DesktopAgentPostSuccessLearningRequest {
     pub db: Arc<Database>,
     pub conversation_id: String,
+    pub turn_id: String,
     pub db_config: DbAgentConfig,
 }
 

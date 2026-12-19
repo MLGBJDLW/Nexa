@@ -1732,6 +1732,7 @@ pub(super) async fn launch_desktop_agent_chat_turn(
             run_desktop_agent_post_success_learning(DesktopAgentPostSuccessLearningRequest {
                 db: db.clone(),
                 conversation_id: conv_id.clone(),
+                turn_id: turn_id.clone(),
                 db_config: db_config_for_post_success,
             })
             .await;

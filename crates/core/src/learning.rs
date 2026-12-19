@@ -918,7 +918,9 @@ mod tests {
 
     /// Mock provider that either returns a fixed response string or an error
     /// for every `complete()` call. `stream()` is unused by the distiller.
+    type BeforeReply = Box<dyn Fn(&CompletionRequest) + Send + Sync>;
     struct MockDistillProvider {
+        before_reply: Option<BeforeReply>,
         response: Option<String>,
         error_factory: Option<Arc<dyn Fn() -> CoreError + Send + Sync>>,
         call_count: Arc<AtomicUsize>,
@@ -928,6 +930,7 @@ mod tests {
         fn ok(text: impl Into<String>) -> Self {
             Self {
                 response: Some(text.into()),
+                before_reply: None,
                 error_factory: None,
                 call_count: Arc::new(AtomicUsize::new(0)),
             }
@@ -939,6 +942,7 @@ mod tests {
         {
             Self {
                 response: None,
+                before_reply: None,
                 error_factory: Some(Arc::new(factory)),
                 call_count: Arc::new(AtomicUsize::new(0)),
             }
@@ -957,8 +961,11 @@ mod tests {
 
         async fn complete(
             &self,
-            _request: &CompletionRequest,
+            request: &CompletionRequest,
         ) -> Result<CompletionResponse, CoreError> {
+            if let Some(before_reply) = &self.before_reply {
+                before_reply(request);
+            }
             self.call_count.fetch_add(1, Ordering::SeqCst);
             if let Some(f) = &self.error_factory {
                 return Err(f());
@@ -983,6 +990,154 @@ mod tests {
 
         async fn health_check(&self) -> Result<(), CoreError> {
             Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn extraction_is_incremental_projected_and_revocable_at_model_return() {
+        use crate::personalization::auto_extract_and_save;
+        for action in ["keep", "delete", "edit", "disable", "invalid", "empty"] {
+            let db = Database::open_memory().unwrap();
+            db.conn().execute("INSERT INTO conversations(id,provider,model,agent_config_id) VALUES ('c','test','test','connection')",[]).unwrap();
+            db.create_user_memory("unrelated personal marker").unwrap();
+            let mut provider = MockDistillProvider::ok(match action {
+                "empty" => "[]",
+                "invalid" => "not json",
+                _ => {
+                    r#"[
+                    {"source":1,"key":"user.package_manager","content":"使用 pnpm"},
+                    {"source":2,"key":"user.docker","content":"使用 Docker"},
+                    {"source":3,"key":"user.docker","content":"不再使用 Docker"},
+                    {"source":4,"key":"user.package_manager","content":"改用 npm"},
+                    {"source":5,"key":"user.models","content":"只用本地模型，但图像例外"}
+                ]"#
+                }
+            });
+            let control = db.clone();
+            provider.before_reply = Some(Box::new(move |request| {
+                let text = request.messages[1].text_content();
+                assert!(
+                    !text.contains("private@example.org")
+                        && !text.contains("unrelated personal marker")
+                );
+                assert!(
+                    text.contains("[EMAIL]")
+                        && !text.contains("failed root")
+                        && !text.contains("assistant marker")
+                );
+                assert!(text.contains("改用 npm") && text.contains("例外"));
+                match action {
+                    "delete" => {
+                        control
+                            .conn()
+                            .execute("DELETE FROM conversations WHERE id='c'", [])
+                            .unwrap();
+                    }
+                    "edit" => {
+                        control
+                            .conn()
+                            .execute("UPDATE messages SET content='corrected' WHERE id='u0'", [])
+                            .unwrap();
+                    }
+                    "disable" => {
+                        let mut settings = control.load_app_config().unwrap();
+                        settings.auto_memory_extraction = false;
+                        control.save_app_config(&settings).unwrap();
+                        settings.auto_memory_extraction = true;
+                        control.save_app_config(&settings).unwrap();
+                    }
+                    _ => {}
+                }
+            }));
+            for (n, question) in [
+                "使用 pnpm private@example.org",
+                "使用 Docker",
+                "不再使用 Docker",
+                "failed root",
+                "改用 npm",
+                "不要记住这件事",
+                "只用本地模型，但图像例外",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let root = format!("u{n}");
+                let answer = format!("a{n}");
+                db.conn()
+                    .execute(
+                        "INSERT INTO messages(id,conversation_id,role,content,sort_order) VALUES
+                    (?1,'c','user',?2,?4),(?3,'c','assistant','assistant marker',?4+1)",
+                        params![root, question, answer, 2 * n],
+                    )
+                    .unwrap();
+                let turn = db.create_conversation_turn("c", &root, None).unwrap();
+                db.finalize_conversation_turn(
+                    &turn.id,
+                    if n == 3 { "error" } else { "success" },
+                    Some(&answer),
+                    None,
+                )
+                .unwrap();
+                let report = auto_extract_and_save(
+                    &db,
+                    "c",
+                    &turn.id,
+                    "connection",
+                    &provider,
+                    "test",
+                    None,
+                )
+                .await
+                .unwrap();
+                if n < 6 {
+                    assert_eq!(report.status, "waiting");
+                } else {
+                    assert_eq!(
+                        report.status,
+                        match action {
+                            "keep" => "saved",
+                            "invalid" => "invalid_json",
+                            "empty" => "empty",
+                            _ => "withdrawn",
+                        }
+                    );
+                    auto_extract_and_save(
+                        &db,
+                        "c",
+                        &turn.id,
+                        "connection",
+                        &provider,
+                        "test",
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
+            assert_eq!(
+                provider.call_count.load(Ordering::SeqCst),
+                if action == "invalid" { 2 } else { 1 }
+            );
+            let notes = db.personal_memories_for_agent(None, false).unwrap();
+            if action == "keep" {
+                assert_eq!(notes.len(), 4);
+                assert!(notes.iter().any(|n| n.content == "改用 npm"));
+                assert!(notes.iter().any(|n| n.content == "不再使用 Docker"));
+                assert!(!notes
+                    .iter()
+                    .any(|n| n.content == "使用 Docker" || n.content == "使用 pnpm"));
+                assert_eq!(db.personal_memories_for_agent(None, true).unwrap().len(), 6);
+                assert_eq!(
+                    db.personal_memories_for_agent(Some("other"), false)
+                        .unwrap()
+                        .len(),
+                    1
+                );
+                db.conn()
+                    .execute("DELETE FROM conversations WHERE id='c'", [])
+                    .unwrap();
+            }
+            assert_eq!(db.list_user_memories().unwrap().len(), 1);
         }
     }
 
