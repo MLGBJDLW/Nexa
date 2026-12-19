@@ -362,7 +362,14 @@ impl ApiEmbedder {
         (format!("{}{suffix}", self.base_url), body)
     }
 
-    fn decode(&self, value: Value, expected: usize) -> Result<Vec<Vec<f32>>, ApiFailure> {
+    fn decode(&self, bytes: &[u8], expected: usize) -> Result<Vec<Vec<f32>>, ApiFailure> {
+        // Deserialize straight into numeric buffers. Large embedding arrays
+        // otherwise occupy two complete JSON trees before conversion to f32.
+        #[derive(Deserialize)]
+        struct Embeddings<T> {
+            embeddings: T,
+        }
+
         let malformed = |message: &str| {
             ApiFailure::from(CoreError::Embedding(format!(
                 "Invalid embedding response: {message}"
@@ -372,19 +379,31 @@ impl ApiEmbedder {
             isolate_inputs: true,
             ..malformed(message)
         };
+        if bytes.trim_ascii_start().first() != Some(&b'{') {
+            return Err(malformed("expected a JSON object"));
+        }
         let vectors: Vec<Vec<f32>> = match self.style {
             EmbeddingApiStyle::Cohere => {
-                serde_json::from_value(value["embeddings"]["float"].clone())
-                    .map_err(|_| malformed("missing float embeddings"))?
+                #[derive(Deserialize)]
+                struct CohereVectors {
+                    float: Vec<Vec<f32>>,
+                }
+                serde_json::from_slice::<Embeddings<CohereVectors>>(bytes)
+                    .map_err(|_| malformed("missing or invalid float embeddings"))?
+                    .embeddings
+                    .float
             }
             EmbeddingApiStyle::Gemini => {
                 #[derive(Deserialize)]
                 struct GeminiVector {
                     values: Vec<f32>,
                 }
-                let data: Vec<GeminiVector> = serde_json::from_value(value["embeddings"].clone())
-                    .map_err(|_| malformed("missing embeddings"))?;
-                data.into_iter().map(|entry| entry.values).collect()
+                serde_json::from_slice::<Embeddings<Vec<GeminiVector>>>(bytes)
+                    .map_err(|_| malformed("missing or invalid embeddings"))?
+                    .embeddings
+                    .into_iter()
+                    .map(|entry| entry.values)
+                    .collect()
             }
             _ => {
                 #[derive(Deserialize)]
@@ -393,9 +412,14 @@ impl ApiEmbedder {
                     index: Option<usize>,
                     embedding: Vec<f32>,
                 }
-                let mut data: Vec<IndexedVector> = serde_json::from_value(value["data"].clone())
-                    .map_err(|_| malformed("missing indexed vectors"))?;
-                data.sort_by_key(|entry| entry.index);
+                #[derive(Deserialize)]
+                struct IndexedResponse {
+                    data: Vec<IndexedVector>,
+                }
+                let mut data = serde_json::from_slice::<IndexedResponse>(bytes)
+                    .map_err(|_| malformed("missing or invalid indexed vectors"))?
+                    .data;
+                data.sort_unstable_by_key(|entry| entry.index);
                 if data.iter().enumerate().any(|(index, entry)| {
                     entry.index != Some(index)
                         && !(expected == 1 && data.len() == 1 && entry.index.is_none())
@@ -448,9 +472,7 @@ impl ApiEmbedder {
                 error: CoreError::Embedding(format!("API returned HTTP {status}: {detail}")),
             });
         }
-        let value = serde_json::from_slice(&bytes)
-            .map_err(|error| CoreError::Embedding(format!("API response parse: {error}")))?;
-        self.decode(value, texts.len())
+        self.decode(&bytes, texts.len())
     }
 
     fn call_api_with_retry(
@@ -692,9 +714,10 @@ mod tests {
         assert_eq!(config.max_chunk_chars(), Some(1008));
         let perplexity = client(router, "perplexity/pplx-embed-v1-4b", 2560);
         let response = json!({"data":[{"index":0,"embedding":vec![127;2560]}]});
-        assert_eq!(perplexity.decode(response, 1).unwrap()[0].len(), 2560);
+        let bytes = serde_json::to_vec(&response).unwrap();
+        assert_eq!(perplexity.decode(&bytes, 1).unwrap()[0].len(), 2560);
         assert!(perplexity
-            .decode(json!({"data":[{"index":0,"embedding":"binary"}]}), 1)
+            .decode(br#"{"data":[{"index":0,"embedding":"binary"}]}"#, 1)
             .is_err());
     }
 
@@ -951,17 +974,25 @@ mod tests {
     fn malformed_vectors_never_enter_the_index() {
         let c = client("http://localhost:1234/v1", "custom", 2);
         for response in [
+            json!([[[0, [1, 2]]]]),
             json!({"data":[]}),
             json!({"data":[{"index":1,"embedding":[1,2]}]}),
             json!({"data":[{"index":0,"embedding":[1]}]}),
             json!({"data":[{"index":0,"embedding":[1e39,2]}]}),
             json!({"data":[{"index":0,"embedding":[1,2]},{"index":0,"embedding":[3,4]}]}),
         ] {
-            assert!(c.decode(response, 1).is_err());
+            assert!(c
+                .decode(&serde_json::to_vec(&response).unwrap(), 1)
+                .is_err());
         }
         assert_eq!(
+            c.decode(br#"{"data":[{"embedding":[1,2]}],"extra":null}"#, 1)
+                .unwrap(),
+            vec![vec![1., 2.]]
+        );
+        assert_eq!(
             c.decode(
-                json!({"data":[{"index":1,"embedding":[3,4]},{"index":0,"embedding":[1,2]}]}),
+                br#"{"data":[{"index":1,"embedding":[3,4]},{"index":0,"embedding":[1,2]}]}"#,
                 2
             )
             .unwrap(),
@@ -969,8 +1000,15 @@ mod tests {
         );
         let cohere = client("https://api.cohere.com/v2", "embed-v4.0", 256);
         assert!(cohere
-            .decode(json!({"embeddings":{"float":[[1,2]]}}), 1)
+            .decode(br#"{"embeddings":{"float":[[1,2]]}}"#, 1)
             .is_err());
+        let response = json!({"embeddings":{"float":[vec![0.125;256]]}, "meta":{"billed_units":{"input_tokens":10}}});
+        assert_eq!(
+            cohere
+                .decode(&serde_json::to_vec(&response).unwrap(), 1)
+                .unwrap(),
+            vec![vec![0.125; 256]]
+        );
     }
 
     fn server(responses: Vec<Value>) -> (String, std::thread::JoinHandle<Vec<(String, Value)>>) {
