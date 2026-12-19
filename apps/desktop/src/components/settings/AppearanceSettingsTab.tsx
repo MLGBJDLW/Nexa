@@ -265,7 +265,10 @@ export function AppearanceSettingsTab({
               ['dynamicToolVisibility', 'settings.dynamicTools', 'settings.dynamicToolsDesc', false],
               ['experimentalCodeMode', 'settings.codeMode', 'settings.codeModeDesc', false],
               ['traceEnabled', 'settings.traceEnabled', 'settings.traceEnabledDesc', true],
+              ['personalMemoryReads', 'settings.personalMemoryReads', 'settings.personalMemoryReadsDesc', true],
               ['autoMemoryExtraction', 'settings.autoMemoryExtraction', 'settings.autoMemoryExtractionDesc', true],
+              ['personalMemoryWrites', 'settings.personalMemoryWrites', 'settings.personalMemoryWritesDesc', true],
+              ['feedbackLearning', 'settings.feedbackLearning', 'settings.feedbackLearningDesc', true],
               ['autoSkillLearning', 'settings.autoSkillLearning', 'settings.autoSkillLearningDesc', true],
             ] as const).map(([key, label, description, fallback]) => <SettingsRow key={key} label={t(label)} description={t(description)} htmlFor={`settings-${key}`}>
               <SettingsToggle id={`settings-${key}`} label={t(label)} checked={appConfig[key] ?? fallback} onChange={checked => onAppConfigChange({ ...appConfig, [key]: checked })} />

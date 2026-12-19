@@ -650,6 +650,9 @@ export interface AppConfig {
   shellAccessMode?: 'restricted' | 'confirm_all' | 'open';
   toolApprovalMode?: 'ask' | 'allow_all' | 'deny_all';
   autoMemoryExtraction?: boolean;
+  personalMemoryReads?: boolean;
+  personalMemoryWrites?: boolean;
+  feedbackLearning?: boolean;
   autoSkillLearning?: boolean;
   hfMirrorBaseUrl?: string;
   ghproxyBaseUrl?: string;
@@ -1298,7 +1301,11 @@ export interface FileCheckpointRestore {
 export interface UserMemory {
   id: string;
   content: string;
-  source?: 'manual' | 'auto_extracted' | 'dream' | 'imported';
+  source?: 'manual' | 'auto_extracted' | 'dream' | 'imported' | 'agent_tool';
+  validUntil?: string | null;
+  originConversationId?: string | null;
+  originMessageId?: string | null;
+  sourceProjectId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
