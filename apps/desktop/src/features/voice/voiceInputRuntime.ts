@@ -103,6 +103,7 @@ export function isSpeechToTextConfigured(config?: SpeechToTextConfig | null): bo
   if (config.apiStyle === 'openai_realtime_transcription'
     || config.apiStyle === 'gemini_realtime_asr'
     || config.apiStyle === 'deepgram_realtime_asr'
+    || config.apiStyle === 'deepgram_flux_realtime_asr'
     || config.apiStyle === 'mistral_realtime_asr'
     || config.apiStyle === 'dashscope_realtime_asr'
     || config.apiStyle === 'dashscope_streaming_asr') {

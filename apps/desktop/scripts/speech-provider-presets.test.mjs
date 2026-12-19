@@ -145,6 +145,11 @@ test('new models are bound to implemented transports and unknown realtime models
   assert.equal(available('https://proxy.example/v1/inference').length, streaming.models.length);
   assert.equal(stt.sttRuntimeCapabilities(config).transcriptDelivery, 'interimAndFinal');
   assert.equal(stt.sttRuntimeCapabilities({ ...config, model: 'qwen3-asr-flash-realtime-2099-01-01' }).transcriptDelivery, 'finalOnly');
+  const flux = stt.STT_PROVIDER_PRESETS.find(p => p.id === 'deepgram-flux');
+  assert.equal(stt.sttRuntimeCapabilities({ ...flux, model: 'flux-general-en-v1.5' }).sampleRateHz, 16000);
+  assert.equal(stt.sttRuntimeCapabilities({ ...flux, model: 'nova-3' }).transcriptDelivery, 'finalOnly');
+  assert.equal(stt.sttLanguageForModel(stt.defaultSttItem(flux.models), 'zh-CN'), 'zh-CN');
+  assert.equal(stt.sttLanguageForModel(flux.models.find(m => m.id === 'flux-general-multi-v1.0'), 'zh-CN'), 'multi');
   const mistral = { provider: 'mistral', apiStyle: 'mistral_realtime_asr' };
   for (const model of ['voxtral-mini-realtime-latest', 'voxtral-mini-transcribe-realtime-latest', 'voxtral-mini-transcribe-realtime-3']) {
     assert.equal(stt.sttRuntimeCapabilities({ ...mistral, model }).transcriptDelivery, 'interimAndFinal', model);

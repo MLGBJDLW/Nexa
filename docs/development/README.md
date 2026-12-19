@@ -8,6 +8,8 @@
 | [Internationalization](I18N_GUIDELINES.md) | Namespace JSON, generated files, and locale review |
 | [Agent task evaluation](AGENT_TASK_EVALUATION.md) | Contract, replay, scripted and opt-in live task evidence |
 | [Model catalog audit](MODEL_CATALOG_AUDIT.md) | Provider coverage, verified model metadata and discovery limits |
+| [Initial Helium review, December 19](MODEL_CATALOG_EVIDENCE_2026_12_19.md) | Gemini Helium endpoints and OpenCode distributions |
+| [Provider cross-check, December 19](MODEL_CATALOG_CROSSCHECK_2026_12_19.md) | Helium and Live 1, regional models, video contracts, retirements and ACP distribution coverage |
 | [Model catalog review, December 15](MODEL_CATALOG_EVIDENCE_2026_12_15.md) | OpenRouter lifecycle dates, Decisions choices and ACP registry changes |
 | [Model catalog review, December 17](MODEL_CATALOG_EVIDENCE_2026_12_17.md) | OpenRouter Decisions v1, opt-in media routes, ACP pins and frontend dependency audit |
 | [Model catalog review, December 18](MODEL_CATALOG_EVIDENCE_2026_12_18.md) | Mistral 5 routes, Inkling lifecycle, and ACP launch constraints |

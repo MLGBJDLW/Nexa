@@ -37,9 +37,12 @@ pub fn parse_models(value: &Value) -> Vec<ImageModelPreset> {
             else { for resolution in &resolutions { sizes.push(json!({"value":format!("{ratio}|{resolution}"),"label":format!("{ratio} · {resolution}")})); } }
         }
         if ratios.is_empty() { for resolution in resolutions { sizes.push(json!({"value":resolution,"label":resolution})); } }
+        let requires_image = parameters.pointer("/input_references/min").and_then(Value::as_u64).unwrap_or(0) > 0;
+        let image_only = requires_image && model.pointer("/architecture/input_modalities").and_then(Value::as_array)
+            .is_some_and(|inputs| inputs.len() == 1 && inputs[0] == "image");
         let known = bundled.get(id);
         let mut metadata = json!({"source":"official", "productReadiness":"known", "sizeOptions":sizes,
-                "inputModalities":if parameters.pointer("/input_references/max").and_then(Value::as_u64).unwrap_or(0) > 0 { vec!["text", "image"] } else { vec!["text"] }, "outputModalities":["image"], "outputFormats":formats, "supportedParameters":parameters,
+                "inputModalities":if image_only { vec!["image"] } else if parameters.pointer("/input_references/max").and_then(Value::as_u64).unwrap_or(0) > 0 { vec!["text", "image"] } else { vec!["text"] }, "outputModalities":["image"], "outputFormats":formats, "supportedParameters":parameters,
                 "lastVerifiedAt":chrono::Utc::now().format("%Y-%m-%d").to_string()}).as_object().unwrap().clone();
         if let Some(known) = known {
             for key in ["status", "access", "productReadiness", "deprecationDate", "replacementModelId"] {
@@ -121,7 +124,15 @@ pub fn generation_body(
         )));
     }
     let parameters = &model.metadata["supportedParameters"];
-    let mut body = json!({"model":model.id,"prompt":prompt});
+    let mut body = json!({"model":model.id});
+    if !model
+        .metadata
+        .get("inputModalities")
+        .and_then(Value::as_array)
+        .is_some_and(|inputs| inputs.len() == 1 && inputs[0] == "image")
+    {
+        body["prompt"] = json!(prompt);
+    }
     let mut put = |name: &str, value: &str| -> Result<(), CoreError> {
         if value.is_empty() {
             return Ok(());
@@ -331,6 +342,14 @@ mod tests {
             body["input_references"],
             json!([{"type":"image_url","image_url":{"url":reference}}])
         );
-        assert!(set_reference_images(&mut body, &models[0], &vec![reference; 6]).is_err());
+        assert!(set_reference_images(&mut body, &models[0], &vec![reference.clone(); 6]).is_err());
+
+        source["architecture"]["input_modalities"] = json!(["image"]);
+        source["supported_parameters"] = json!({"input_references":{"min":1,"max":1}});
+        let model = &parse_models(&json!({"data":[source]}))[0];
+        let mut body = generation_body(model, "remove background", None, None, "png").unwrap();
+        assert!(body.get("prompt").is_none());
+        assert!(set_reference_images(&mut body, model, &[]).is_err());
+        set_reference_images(&mut body, model, &[reference]).unwrap();
     }
 }

@@ -820,7 +820,9 @@ impl ProviderStreamingConfig {
         // Argon's complex requests may legitimately be quiet for fifteen
         // minutes. An explicit user timeout remains authoritative, including
         // on compatible endpoints routing the same model family.
-        if self.stream_idle_timeout_ms.is_none() && model.to_ascii_lowercase().contains("gemini-4")
+        let name = model.to_ascii_lowercase();
+        if self.stream_idle_timeout_ms.is_none()
+            && (name.contains("gemini-4") || name.contains("gemini-helium"))
         {
             std::time::Duration::from_secs(900)
         } else {

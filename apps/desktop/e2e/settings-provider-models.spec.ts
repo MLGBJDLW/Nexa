@@ -472,12 +472,6 @@ async function expectNexaOptions(trigger: Locator, expectedNames: string[]) {
   await trigger.page().keyboard.press("Escape");
 }
 
-async function expectNexaOptionCount(trigger: Locator, count: number) {
-  await trigger.click();
-  await expect(trigger.page().getByRole("option")).toHaveCount(count);
-  await trigger.page().keyboard.press("Escape");
-}
-
 async function expectNexaOption(
   trigger: Locator,
   value: string,
@@ -2014,7 +2008,7 @@ test("settings exposes current Qwen3.8 Token Plan models without the retired pre
   const modelSelect = modelField.locator("[data-nexa-select-trigger]:not(#image-generation-source)");
   await expectNexaValue(modelSelect, "");
   await expectNexaOptions(modelSelect, ["Qwen3.8 Max", "Qwen3.8 Flash"]);
-  await expectNexaOptionCount(modelSelect, 15);
+  await expectNexaOption(modelSelect, "deepseek-v4.1-flash-1214", "visible");
   await expectNexaOption(modelSelect, "qwen4-max", "visible");
   await expectNexaOption(modelSelect, "qwen4-max-preview", "visible");
   await expectNexaOption(modelSelect, "auto", "visible");

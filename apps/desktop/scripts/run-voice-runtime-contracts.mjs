@@ -579,7 +579,7 @@ test('voice runtime no longer builds an unbounded Promise chain or JSON byte arr
   const realtimeNativeSource = fs.readFileSync(path.join(transcription, 'mod.rs'), 'utf8');
   const realtimeSessionSource = fs.readFileSync(path.join(transcription, 'session.rs'), 'utf8');
   assert.match(realtimeNativeSource, /session::replay\(wav_path, config\)/);
-  assert.match(realtimeSessionSource, /let cadence = Duration::from_millis\(if tencent_v2 \{ 200 \} else \{ 100 \}\)/);
+  assert.match(realtimeSessionSource.replace(/\s+/g, ' '), /let cadence = Duration::from_millis\(if tencent_v2 \{ 200 \} else if flux \{ 80 \} else \{ 100 \}\)/);
   assert.match(realtimeSessionSource, /interval\(cadence\)/);
   assert.match(realtimeSessionSource, /wait_for_session_ready\(&mut socket, dialect, task_id, true\)/);
   assert.match(realtimeSessionSource, /wait_for_session_ready\(&mut socket, dialect, task_id, false\)/);

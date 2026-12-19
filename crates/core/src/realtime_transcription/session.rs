@@ -64,7 +64,7 @@ pub(super) async fn connect(
     if dialect == RealtimeDialect::Tencent {
         return tencent::connect(config).await;
     }
-    let endpoint = if dialect == RealtimeDialect::Deepgram {
+    let endpoint = if dialect.is_deepgram() {
         deepgram::endpoint(config)?
     } else if dialect == RealtimeDialect::Gemini {
         gemini_endpoint(config)?
@@ -89,7 +89,7 @@ pub(super) async fn connect(
             "Authorization",
             format!(
                 "{} {}",
-                if dialect == RealtimeDialect::Deepgram {
+                if dialect.is_deepgram() {
                     "Token"
                 } else {
                     "Bearer"
@@ -118,7 +118,12 @@ pub(super) async fn connect(
             format!("Unable to connect to realtime transcription: {error}"),
         )
     })?;
-    if dialect == RealtimeDialect::Deepgram {
+    if dialect.is_deepgram() {
+        if dialect == RealtimeDialect::DeepgramFlux {
+            wait_for_session_ready(&mut socket, dialect, task_id, false)
+                .await
+                .map_err(|error| provider_diagnostic(config, error))?;
+        }
         return Ok(socket);
     }
     if dialect == RealtimeDialect::Mistral {
@@ -578,6 +583,7 @@ fn should_rotate(dialect: RealtimeDialect, elapsed: Duration) -> bool {
 fn recovery_interval(dialect: RealtimeDialect) -> Duration {
     Duration::from_millis(match dialect {
         RealtimeDialect::Deepgram => 85,
+        RealtimeDialect::DeepgramFlux => 80,
         RealtimeDialect::Tencent => 200,
         RealtimeDialect::DashScope | RealtimeDialect::DashScopeTask => 95,
         RealtimeDialect::OpenAi | RealtimeDialect::Gemini | RealtimeDialect::Mistral => 50,
@@ -737,6 +743,7 @@ async fn run_with_audio(
         .filter(|_| dialect == RealtimeDialect::Mistral && config.native_diarization())
         .map(|(_, callback)| voxtral::Stream::new(callback));
     let tencent_v2 = dialect == RealtimeDialect::Tencent;
+    let flux = dialect == RealtimeDialect::DeepgramFlux;
     let buffered = matches!(audio.storage, JournalStorage::Memory(..));
     let mut flushed_until = 0;
     let mut last_packet = Instant::now();
@@ -767,7 +774,13 @@ async fn run_with_audio(
     let mut retry_delay = Duration::from_millis(250);
     // Tencent requires 1:1 delivery, including reconnects. Never burst delayed
     // packets or send fake silence to hold the connection while the mic is muted.
-    let cadence = Duration::from_millis(if tencent_v2 { 200 } else { 100 });
+    let cadence = Duration::from_millis(if tencent_v2 {
+        200
+    } else if flux {
+        80
+    } else {
+        100
+    });
     let mut tick = tokio::time::interval(cadence);
     if tencent_v2 {
         tick.reset();
@@ -839,7 +852,7 @@ async fn run_with_audio(
                     // phone service. Leave half the replay budget for audio
                     // arriving while a terminal acknowledgment is outstanding.
                     let unconfirmed = audio.sent - audio.confirmed;
-                    if (buffered || voxtral.is_some()) && !reconnect && pending_commit.is_none() && unconfirmed >= 60 * 32_000 {
+                    if (buffered || voxtral.is_some() || flux) && !reconnect && pending_commit.is_none() && unconfirmed >= 60 * 32_000 {
                         pending_commit = Some(audio.sent);
                     }
                     if buffered && dialect == RealtimeDialect::Deepgram && !reconnect && pending_commit.is_none()
@@ -863,11 +876,11 @@ async fn run_with_audio(
                         }
                         pending_commit = Some(audio.sent);
                     }
-                    // Idle Tencent sockets are dropped at 6 s. Seal the last
+                    // Flux has no Nova KeepAlive. Idle Tencent sockets close at 6 s. Seal the last
                     // sentence early and defer opening a new stream until resume.
-                    if tencent_v2 && !reconnect && pending_commit.is_none() && audio.sent == audio.end
+                    if (tencent_v2 || flux) && !reconnect && pending_commit.is_none() && audio.sent == audio.end
                         && last_packet.elapsed() >= Duration::from_secs(4) {
-                        if input_started { pending_commit = Some(audio.sent); }
+                        if input_started || (flux && audio.sent > audio.confirmed) { pending_commit = Some(audio.sent); }
                         else { paused_stream = true; reconnect = true; }
                     }
                     if !reconnect && should_rotate(dialect, connected_at.elapsed()) && pending_commit.is_none() {
@@ -899,14 +912,14 @@ async fn run_with_audio(
                             && event["type"] == "input_audio_buffer.committed" {
                             expected_item = event["item_id"].as_str().map(str::to_owned).or(expected_item);
                         }
-                        if dialect == RealtimeDialect::Deepgram {
+                        if dialect.is_deepgram() {
                             match event["type"].as_str() {
-                                Some("Results") => {
-                                    deepgram.receive(&event, &mut audio, events, session_id, &mut sequence, &mut prefix).await?;
+                                Some(kind) if (kind == "Results" && !flux) || (kind == "TurnInfo" && flux) => {
+                                    deepgram.receive(Some(&event), &mut audio, events, session_id, &mut sequence, &mut prefix).await?;
                                     if pending_final.is_some() { final_progress_at = Some(Instant::now()); }
                                     continue;
                                 }
-                                Some("Metadata") => {
+                                Some("Metadata") if !flux => {
                                     // CloseStream returns metadata after all final results.
                                     // Confirm only the boundary sent on this socket.
                                     let Some(end) = pending_commit.take() else { continue };
@@ -992,6 +1005,21 @@ async fn run_with_audio(
                     }
                     Some(Ok(Message::Ping(payload))) => {
                         if !matches!(tokio::time::timeout(WRITE_TIMEOUT, socket.send(Message::Pong(payload))).await, Ok(Ok(()))) { reconnect = true; }
+                    }
+                    Some(Ok(Message::Close(frame))) if flux && expected_item.is_some()
+                        && frame.as_ref().is_none_or(|f| u16::from(f.code) == 1000) => {
+                        // Flux sends no Metadata or EndOfTurn for the final partial. Only
+                        // an acknowledged CloseStream can make that last snapshot durable.
+                        if let Some(end) = pending_commit.take() {
+                            deepgram.receive(None, &mut audio, events, session_id, &mut sequence, &mut prefix).await?;
+                            audio.confirm(end).await?;
+                            if pending_final.is_some() && audio.confirmed == audio.end {
+                                resolve_pending_final(&mut pending_final, Ok(std::mem::take(&mut prefix)));
+                                return Ok(());
+                            }
+                            paused_stream = true;
+                        }
+                        reconnect = true;
                     }
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => reconnect = true,
                     Some(Ok(_)) => {}

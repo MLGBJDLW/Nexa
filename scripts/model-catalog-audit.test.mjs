@@ -155,6 +155,7 @@ const liveRouter = [
   { id: 'google/image-only', architecture: { output_modalities: ['image'] } },
   // These models have text metadata but require a voice session or produce a tool call only.
   { id: 'models/gemini-3.8-live-extended-thinking' },
+  { id: 'models/gemini-live-1' },
   { id: 'qwen-audio-3.1-live' },
   { id: 'qwen-audio-4.0-realtime-preview' },
   { id: 'qwen-audio-3.0-realtime-flash' },
@@ -392,6 +393,28 @@ assert.equal(orText('tencent/hy4-preview').replacementModelId, undefined);
 assert.equal(orText('tencent/hy4-preview').recommended, false);
 assert.notEqual(orText('tencent/hy4').status, 'removed');
 
+// Helium is opt-in, provider IDs are exact, and catalog limits cover one request.
+for (const [provider, id, regions] of [
+  ['google', 'gemini-helium', undefined],
+  ['vertex', 'gemini-helium', ['global', 'us']],
+  ['openrouter', 'google/gemini-helium', undefined],
+  ['vercel-ai-gateway', 'google/gemini-helium', ['us']],
+]) {
+  const models = textPresets.find(entry => entry.id === provider).models;
+  const helium = models.find(model => model.id === id);
+  assert.equal(helium.recommended, false);
+  assert.equal(helium.contextTokens, 1_048_576);
+  assert.equal(helium.maxOutputTokens, 65_536);
+  assert.equal(helium.access, provider === 'vertex' ? 'account_enablement' : 'public');
+  assert.deepEqual(helium.regions, regions);
+  assert.equal(helium.capabilities.reasoning.thinkingBudget.enabled, false);
+  assert.deepEqual(helium.capabilities.reasoning.effortLevels, ['minimal', 'low', 'medium', 'high', 'xhigh']);
+  assert.equal(helium.capabilities.reasoning.defaultEffort, undefined);
+  assert.ok(!models.some(model => model.id === 'google/gemini-helium:batch'));
+  assert.equal(Boolean(models.find(model => model.id === '~google/gemini-helium-latest')), provider === 'openrouter');
+}
+assert.equal(orText('google/gemini-4-hydrogen').recommended, true);
+
 // The new FLUX route always returns a soundtrack, but does not accept an audio toggle.
 // Do not inherit FLUX 3's last-frame input or any native BFL-only request fields.
 const videoPresets = (await import('../shared/video-provider-presets.json', { with: { type: 'json' } })).default;
@@ -561,8 +584,10 @@ assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~pe
   assert.deepEqual([paid.status, paid.recommended, paid.maxOutputTokens], ['active', false, 524_288]);
   const vercel = textPresets.find(preset => preset.id === 'vercel-ai-gateway').models;
   assert.equal(vercel.find(model => model.recommended).id, 'zai/glm-5.4');
-  assert.deepEqual(vercel.slice(-3).map(row => [row.id, row.supportsTools, row.recommended]),
-    [['deepseek/deepseek-v4.1-flash-1214', true, false], ['meta/muse-ember-1.1', true, false], ['juice/juice-1', false, false]]);
+  for (const [id, tools] of [['deepseek/deepseek-v4.1-flash-1214', true], ['meta/muse-ember-1.1', true], ['juice/juice-1', false]]) {
+    const model = vercel.find(row => row.id === id);
+    assert.deepEqual([model?.supportsTools, model?.recommended], [tools, false]);
+  }
   assert.ok(!vercel.some(model => ['typesafe-ai/jev-1.16.0', 'langchain/raven-1'].includes(model.id)));
 }
 {
@@ -613,4 +638,21 @@ assert.equal(openRouterDecision.models.find(model => model.recommended).id, '~pe
     if (command === 'npx') assert.deepEqual(row.args, ['--yes', pin, '--acp']);
   }
   assert.ok(!acp.some(row => ['agoragentic-acp', 'kimi'].includes(row.registryId)));
+}
+
+// OpenCode's canonical and compatibility IDs keep the same verified ACP payload.
+{
+  const presets = (await import('../shared/external-agent-presets.json', { with: { type: 'json' } })).default;
+  const canonical = presets.find(entry => entry.id === 'opencode');
+  const compatibility = presets.find(entry => entry.id === 'acp-opencode-v2');
+  assert.equal(canonical.registryId, 'opencode');
+  assert.equal(compatibility.registryId, 'opencode-v2');
+  assert.deepEqual([canonical.registryVersion, compatibility.registryVersion], ['2.6.4', '2.6.4']);
+  assert.deepEqual(canonical.distribution.binary, compatibility.distribution.binary);
+  assert.equal(Object.keys(canonical.distribution.binary).length, 8);
+  for (const artifact of Object.values(canonical.distribution.binary)) {
+    assert.match(artifact.archive, /\/v2\.6\.4\//);
+    assert.match(artifact.sha256, /^[a-f0-9]{64}$/);
+    assert.deepEqual(artifact.args, ['acp']);
+  }
 }

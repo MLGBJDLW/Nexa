@@ -626,5 +626,38 @@
       "https://docs.mistral.ai/studio/audio/speech-to-text/transcribe-files",
       "https://docs.mistral.ai/api/endpoint/audio/transcriptions"
     ]
+  },
+  {
+    "id": "deepgram-flux",
+    "name": "Deepgram Flux · Live",
+    "provider": "deepgram",
+    "apiStyle": "deepgram_flux_realtime_asr",
+    "requiresApiKey": true,
+    "baseUrl": "wss://api.deepgram.com/v2/listen",
+    "description": "Global turn-based transcription. Multilingual 1.5 supports 55 languages. Choose multi for automatic detection.",
+    "transcription": {
+      "audioInput": "chunkStream",
+      "transcriptDelivery": "interimAndFinal",
+      "interimSemantics": "replaceSnapshot",
+      "finalization": "sessionFinish",
+      "transport": "websocket",
+      "sampleRateHz": 16000,
+      "engineStreamingCapable": true
+    },
+    "models": [
+      {"id":"flux-general-multi-v1.5","name":"Flux Multilingual 1.5","languageOptions":["multi","af","ar","be","bn","bs","bg","ca","zh-HK","zh-CN","hr","cs","da","nl","en","et","fi","nl-BE","fr","gl","de","el","gu","he","hi","hu","id","it","ja","kn","ko","lv","lt","mk","ms","mr","no","fa","pl","pt","ro","ru","sr","sk","sl","es","sv","tl","ta","te","th","tr","uk","vi","xh","zu"],"nativeDiarization":false,"recommended":true,"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-19"},
+      {"id":"flux-general-en-v1.5","name":"Flux English 1.5","languageOptions":["en"],"nativeDiarization":false,"recommended":false,"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-19"},
+      {"id":"flux-general-multi-v1.0","name":"Flux Multilingual 1.0","languageOptions":["multi","nl","en","fr","de","hi","it","ja","pt","ru","es"],"nativeDiarization":false,"recommended":false,"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-19"},
+      {"id":"flux-general-en-v1.0","name":"Flux English 1.0","languageOptions":["en"],"nativeDiarization":false,"recommended":false,"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-19"},
+      {"id":"flux-general-multi","name":"Flux Multilingual (rolling alias)","languageOptions":["multi","nl","en","fr","de","hi","it","ja","pt","ru","es"],"nativeDiarization":false,"recommended":false,"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-19"},
+      {"id":"flux-general-en","name":"Flux English (rolling alias)","languageOptions":["en"],"nativeDiarization":false,"recommended":false,"source":"official","status":"active","productReadiness":"known","lastVerifiedAt":"2026-12-19"}
+    ],
+    "lastVerifiedAt": "2026-12-19",
+    "documentationUrls": [
+      "https://developers.deepgram.com/changelog/2026/12/17",
+      "https://developers.deepgram.com/docs/flux/language-prompting",
+      "https://developers.deepgram.com/reference/speech-to-text/listen-flux",
+      "https://developers.deepgram.com/docs/flux/close-stream"
+    ]
   }
 ]

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { legacyDuplexPreference, resolveDuplexPreference } from '../src/features/live/duplexPreference.ts';
+import { legacyDuplexPreference, resolveDuplexPreference, sessionDelegationHandler } from '../src/features/live/duplexPreference.ts';
 
 const openai = {
   id: 'openai', model: 'text', nativeProtocols: ['openAiRealtime'],
@@ -15,6 +15,8 @@ const explicit = { ...primary, model: 'audio-2' };
 const secondary = { connectionId: 'google', protocol: 'geminiLive', model: 'gemini-audio' };
 
 test('voice routing honors the saved model, detects missing choices, and requires an unambiguous compatible default', async () => {
+  assert.equal(sessionDelegationHandler(openai, 'openAiRealtime', 'gpt-live-1.2'), 'client');
+  assert.equal(sessionDelegationHandler({ ...openai, sessionDelegationModels: [] }, 'openAiRealtime', 'gpt-live-1.2'), undefined);
   const resolve = (saved, connections, requested) => resolveDuplexPreference({ duplexPreference: async () => saved }, connections, requested);
   assert.deepEqual(await resolve(explicit, [openai, gemini], secondary), explicit);
   assert.equal(await resolve(explicit, [gemini]), null);

@@ -558,6 +558,12 @@ fn runway_cost_estimate(
 ) -> Result<CostEstimate, NormalizedProviderError> {
     let pricing = model_pricing(PROVIDER_ID, &request.model_id)?;
     let mut estimate = output_cost(pricing, request);
+    if request.model_id == "kling_4_5" {
+        estimate.amount_micros = estimate
+            .amount_micros
+            .map(|micros| micros.div_ceil(10_000) * 10_000);
+        return Ok(estimate);
+    }
     let Some(input_per_second) = pricing
         .input_video_tiers
         .iter()
@@ -572,7 +578,8 @@ fn runway_cost_estimate(
         return Ok(estimate);
     };
     let kling_flash = request.model_id == "kling_4_flash";
-    let round_to_credit = kling_flash || request.model_id == "gemini_omni_flash_1.2";
+    let pixverse = request.model_id == "pixverse_v7";
+    let round_to_credit = kling_flash || pixverse || request.model_id == "gemini_omni_flash_1.2";
     let output_seconds = u64::from(request.duration_seconds);
     let mut missing_duration = false;
     let mut input_ms = 0_u64;
@@ -592,6 +599,9 @@ fn runway_cost_estimate(
             }
             None => missing_duration = true,
         }
+    }
+    if pixverse {
+        input_ms = input_ms.div_ceil(1000) * 1000;
     }
     if kling_flash && request.operation == MediaOperation::VideoToVideo {
         input_ms = input_ms.min(20_000).max(output_seconds * 1000);

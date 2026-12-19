@@ -29,10 +29,10 @@ test('Alibaba Prime remains explicit Beijing-only selection with base capabiliti
   for (const p of presets.filter(p => p.id !== 'alibaba-model-studio')) assert.ok(!p.models.some(m => m.id === prime.id));
 });
 
-test('the revised GLM 4.7 expiration stays scoped to the exact OpenRouter chat route', () => {
+test('OpenRouter withdrew the GLM 4.7 expiration without changing direct routes', () => {
   const glm = models('openrouter').find(m => m.id === 'z-ai/glm-4.7');
-  assert.equal(glm.status, 'deprecated');
-  assert.equal(glm.deprecationDate, '2026-12-31');
+  assert.equal(glm.status, 'active');
+  assert.equal(glm.deprecationDate, undefined);
   for (const endpoint of ['zhipu', 'zhipu-intl']) {
     assert.equal(models(endpoint).find(m => m.id === 'glm-4.7').deprecationDate, undefined);
   }

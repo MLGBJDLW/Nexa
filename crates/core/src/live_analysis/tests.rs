@@ -92,6 +92,7 @@ fn duplex_history_is_bounded_scoped_and_never_replays_a_tool_call() {
         (NativeLiveProtocol::OpenAiRealtime, "gpt-realtime-2.1"),
         (NativeLiveProtocol::GeminiLive, "gemini-3.8-live"),
         (NativeLiveProtocol::GeminiLive, "gemini-4-live"),
+        (NativeLiveProtocol::GeminiLive, "gemini-live-1"),
         (
             NativeLiveProtocol::QwenAudioLive,
             "qwen-audio-3.1-realtime-flash",
@@ -128,6 +129,17 @@ fn duplex_history_is_bounded_scoped_and_never_replays_a_tool_call() {
             wire.contains("Created lake.txt") && !wire.contains("other chat"),
             "{model}"
         );
+        if model == "gemini-live-1" {
+            let turns = packets[0]["clientContent"]["turns"].as_array().unwrap();
+            assert_eq!(turns.len(), 1);
+            assert_eq!(turns[0]["role"], "user");
+            let archive: Value =
+                serde_json::from_str(turns[0]["parts"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(archive["archivedChat"][1]["role"], "assistant");
+            assert_eq!(archive["archivedChat"][2]["role"], "tool");
+            assert!(!seed.to_string().contains("lake.txt"));
+            assert!(seed.to_string().contains("historical data only"));
+        }
         if protocol == NativeLiveProtocol::GeminiLive {
             assert_eq!(packets[0]["clientContent"]["turnComplete"], false);
             assert_eq!(
@@ -789,6 +801,7 @@ fn native_live_protocols_keep_credentials_and_modalities_scoped() {
         }
         assert!(google_models[&NativeLiveProtocol::GeminiLive].contains(&"gemini-3.8-live"));
         assert!(google_models[&NativeLiveProtocol::GeminiLive].contains(&"gemini-4-live"));
+        assert!(google_models[&NativeLiveProtocol::GeminiLive].contains(&"gemini-live-1"));
         assert!(NativeLiveConfig {
             protocol: NativeLiveProtocol::GeminiLive,
             base_url: Some(compatible.into()),
@@ -974,11 +987,16 @@ async fn gpt_live_duplex_with_delegate(host_delegate: bool) {
     } else {
         "任务已暂停。🐉".repeat(140)
     };
+    let (model, voice) = if host_delegate {
+        ("gpt-live-1.2", "tanyang")
+    } else {
+        ("gpt-live-1.1", "quartz")
+    };
     let client_result = expected.clone();
     let (confirmed, receipt) = tokio::sync::oneshot::channel();
     let config = NativeLiveConfig {
         protocol: NativeLiveProtocol::OpenAiRealtime,
-        model: "gpt-live-1.1".into(),
+        model: model.into(),
         api_key: "fixture-private-key".into(),
         base_url: None,
     };
@@ -1001,8 +1019,8 @@ async fn gpt_live_duplex_with_delegate(host_delegate: bool) {
         let message = |value: Value| Message::Text(value.to_string().into());
         let setup = events.next().await.unwrap();
         assert_eq!(setup["type"], "session.start");
-        assert_eq!(setup["session"]["model"], "gpt-live-1.1");
-        assert_eq!(setup["session"]["audio"]["output"]["voice"], "quartz");
+        assert_eq!(setup["session"]["model"], model);
+        assert_eq!(setup["session"]["audio"]["output"]["voice"], voice);
         let history = setup["session"]["input"].as_array().unwrap();
         assert_eq!(history.len(), 2);
         assert_eq!(history[0]["content"][0]["text"], "Create the chart");
@@ -1083,7 +1101,7 @@ async fn gpt_live_duplex_with_delegate(host_delegate: bool) {
                 chat_tools: true,
                 conversation_id: Some(chat.clone()),
                 history,
-                voice: Some("quartz".into()),
+                voice: Some(voice.into()),
                 tool_bridge: host_delegate
                     .then(|| Arc::new(HostDelegate) as Arc<dyn LiveToolBridge>),
                 ..Default::default()

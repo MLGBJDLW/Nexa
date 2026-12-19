@@ -278,6 +278,16 @@ mod tests {
         edit.api_key.clear();
         edit.base_url = "wss://api.eu.deepgram.com/v1/listen".into();
         assert!(edit.update(Some(&saved)).is_err());
+        edit.preset_id = "deepgram-flux".into();
+        edit.model = Some("flux-general-multi-v1.5".into());
+        edit.base_url = "wss://api.deepgram.com/v2/listen".into();
+        assert!(edit.update(Some(&saved)).is_err());
+        edit.api_key = "dedicated-flux".into();
+        edit.language = Some("zh-CN".into());
+        assert!(edit.config().is_ok());
+        edit.api_key.clear();
+        edit.language = None;
+        edit.model = None;
         saved.base_url = "wss://example.org/v1/listen".into();
         assert!(saved.config().is_err());
         edit.preset_id = "tencent-realtime".into();

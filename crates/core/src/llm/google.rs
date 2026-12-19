@@ -792,27 +792,7 @@ fn convert_tools(tools: &[ToolDefinition]) -> Vec<serde_json::Value> {
 /// Returns `true` if the model supports extended thinking (`thinking_config`).
 /// Gemini 2.5 uses token budgets; Gemini 3 and later use effort levels.
 fn supports_thinking(model: &str) -> bool {
-    // Normalise: "models/gemini-2.5-flash" → "gemini-2.5-flash"
-    let name = model
-        .strip_prefix("models/")
-        .unwrap_or(model)
-        .to_lowercase();
-
-    // Quick check: contains "2.5" (covers gemini-2.5-flash, gemini-2.5-pro, previews, etc.)
-    if name.contains("2.5") {
-        return true;
-    }
-
-    // Forward-compat: any gemini-<major>. where major >= 3
-    if let Some(rest) = name.strip_prefix("gemini-") {
-        if let Some(major_str) = rest.split(['.', '-']).next() {
-            if let Ok(major) = major_str.parse::<u32>() {
-                return major >= 3;
-            }
-        }
-    }
-
-    false
+    model.contains("2.5") || uses_thinking_levels(model)
 }
 
 fn uses_thinking_levels(model: &str) -> bool {
@@ -821,10 +801,12 @@ fn uses_thinking_levels(model: &str) -> bool {
         .unwrap_or(model)
         .to_ascii_lowercase();
 
-    name.strip_prefix("gemini-")
-        .and_then(|rest| rest.split(['.', '-']).next())
-        .and_then(|major| major.parse::<u32>().ok())
-        .is_some_and(|major| major >= 3)
+    name == "gemini-helium"
+        || name
+            .strip_prefix("gemini-")
+            .and_then(|rest| rest.split(['.', '-']).next())
+            .and_then(|major| major.parse::<u32>().ok())
+            .is_some_and(|major| major >= 3)
 }
 
 fn uses_latest_generation_contract(model: &str) -> bool {
@@ -833,7 +815,7 @@ fn uses_latest_generation_contract(model: &str) -> bool {
         .unwrap_or(model)
         .to_ascii_lowercase();
 
-    if name.starts_with("gemini-3.5-flash-lite") {
+    if name == "gemini-helium" || name.starts_with("gemini-3.5-flash-lite") {
         return true;
     }
 
@@ -872,7 +854,10 @@ fn normalize_thinking_level(model: &str, level: &ReasoningEffort) -> String {
         ReasoningEffort::Low => "low",
         ReasoningEffort::Medium => "medium",
         ReasoningEffort::XHigh | ReasoningEffort::Max | ReasoningEffort::Ultra
-            if matches!(normalized.as_str(), "gemini-4-hydrogen" | "gemini-4-neon") =>
+            if matches!(
+                normalized.as_str(),
+                "gemini-4-hydrogen" | "gemini-4-neon" | "gemini-helium"
+            ) =>
         {
             "xhigh"
         }
@@ -3438,6 +3423,32 @@ mod tests {
         assert_eq!(thinking.thinking_level.as_deref(), Some("xhigh"));
         assert_eq!(thinking.thinking_budget, None);
         assert_eq!(config.temperature, None);
+        request.model = "models/gemini-helium".into();
+        for (effort, expected) in [
+            (ReasoningEffort::Minimal, "minimal"),
+            (ReasoningEffort::Low, "low"),
+            (ReasoningEffort::Medium, "medium"),
+            (ReasoningEffort::High, "high"),
+            (ReasoningEffort::XHigh, "xhigh"),
+        ] {
+            request.reasoning_effort = Some(effort);
+            request.thinking_budget = Some(8192);
+            let config = build_request_body(&google_config(), &request, None, vec![])
+                .generation_config
+                .expect("Helium generation config");
+            let thinking = config.thinking_config.expect("Helium thinking config");
+            assert_eq!(thinking.thinking_level.as_deref(), Some(expected));
+            assert_eq!(thinking.thinking_budget, None);
+            assert_eq!(config.temperature, None);
+        }
+        request.reasoning_effort = None;
+        request.thinking_budget = None;
+        let config = build_request_body(&google_config(), &request, None, vec![])
+            .generation_config
+            .expect("Helium default generation config");
+        assert!(config.thinking_config.is_none());
+        assert_eq!(config.temperature, None);
+
         // Earlier Gemini 4 models do not accept Hydrogen's new level.
         assert_eq!(
             normalize_thinking_level("gemini-4-carbon", &ReasoningEffort::XHigh),

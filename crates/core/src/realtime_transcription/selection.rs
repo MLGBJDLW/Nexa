@@ -84,7 +84,10 @@ impl MeetingAsrCatalog {
             target.model.clone_from(&model.id);
             let is_default = saved.is_some_and(|m| m.id == model.id);
             if !is_default
-                && target.api_style == "deepgram_realtime_asr"
+                && matches!(
+                    target.api_style.as_str(),
+                    "deepgram_realtime_asr" | "deepgram_flux_realtime_asr"
+                )
                 && target.deepgram_language().is_none()
             {
                 target.language = None;

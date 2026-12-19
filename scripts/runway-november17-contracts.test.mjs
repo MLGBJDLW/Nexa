@@ -93,3 +93,29 @@ test('Seedance 2.5 Flash exposes documented ratios, duration, and input and outp
     { resolution: '720P', microsPerSecond: 100000 },
   ]);
 });
+
+test('Runway model controls match each published operation, including frame-specific aspect ratios', () => {
+  for (const id of ['seedance2_6', 'pixverse_v7', 'muse_video_2', 'kling_4_5']) {
+    const operations = provider.models.find(model => model.modelId === id).operationCapabilities;
+    const expected = snapshot.contracts.filter(contract => contract.model === id);
+    const pathFor = op => '/v1/' + (op.operation === 'first_last_frame' ? 'image_to_video' : op.operation);
+    assert.deepEqual(new Set(operations.map(pathFor)), new Set(expected.map(entry => entry.path)));
+    for (const op of operations) {
+      const { fields } = expected.find(entry => entry.path === pathFor(op));
+      const wire = op.wireContract;
+      const duration = fields.duration.anyOf?.find(s => s.type === 'integer') ?? fields.duration;
+      assert.equal(wire.promptMax, fields.promptText.maxLength);
+      assert.equal(op.supportsAudio, Boolean(fields.audio));
+      assert.equal(op.supportsSeed, Boolean(fields.seed));
+      if (fields.seed) assert.equal(wire.maxSeed ?? 0xffffffff, fields.seed.maximum);
+      for (const option of op.durationOptions) {
+        assert.deepEqual([option.minDurationSeconds, option.maxDurationSeconds], [duration.minimum, duration.maximum]);
+        if (fields.resolution) assert.ok(fields.resolution.enum.includes(option.resolution.toLowerCase()));
+        for (const ratio of op.aspectRatios) {
+          const value = wire.ratios[option.resolution][ratio];
+          assert.ok(fields.ratio ? fields.ratio.enum.includes(value) : value === 'adaptive');
+        }
+      }
+    }
+  }
+});

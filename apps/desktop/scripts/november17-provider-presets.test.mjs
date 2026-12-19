@@ -65,8 +65,8 @@ test('OpenRouter restores the Chimera route when Featherless resumes serving it'
   assert.equal(hosted.contextTokens, 131_072);
   assert.equal(hosted.maxOutputTokens, 32_768);
   assert.equal(hosted.supportsTools, false);
-  assert.equal(hosted.supportsStructuredOutput, false);
-  assert.ok(!hosted.supportedParameters.includes('structured_outputs'));
+  assert.equal(hosted.supportsStructuredOutput, true);
+  assert.ok(hosted.supportedParameters.includes('structured_outputs'));
   assert.equal(hosted.capabilities.reasoning.mode, 'always');
   assert.deepEqual(hosted.inputModalities, ['text']);
   assert.deepEqual(hosted.outputModalities, ['text']);

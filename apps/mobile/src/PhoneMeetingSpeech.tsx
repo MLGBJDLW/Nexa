@@ -35,6 +35,7 @@ export function PhoneMeetingSpeech() {
     ?? phoneMeetingPresets.find(item => item.id === (locale.startsWith('zh') ? 'tencent-realtime' : 'deepgram-realtime'))
     ?? phoneMeetingPresets[0];
   const nova = preset.apiStyle === 'deepgram_realtime_asr';
+  const deepgram = nova || preset.apiStyle === 'deepgram_flux_realtime_asr';
   const tencent = preset.apiStyle === 'tencent_realtime_asr';
   const models = preset.models.filter(model => model.descriptor.lifecycle !== 'removed');
   const model = selection ?? defaultSttItem(models)?.id ?? '';
@@ -65,7 +66,7 @@ export function PhoneMeetingSpeech() {
     setPending(action); setError(''); setNotice('');
     try {
       const input = action === 'clear' ? null : {
-        presetId: preset.id, model, baseUrl, language: nova ? selectedLanguage.trim() || 'multi' : null,
+        presetId: preset.id, model, baseUrl, language: deepgram ? selectedLanguage.trim() || 'multi' : null,
         apiKey: empty ? '' : credentials.map(value => value.trim()).join(':'),
       };
       if (action === 'test') {
@@ -112,12 +113,12 @@ export function PhoneMeetingSpeech() {
       {selectedModel && <p className="text-xs text-text-secondary">
         {t(selectedModel.nativeDiarization ? 'live.nativeDiarization' : 'live.localDiarization')}
       </p>}
-      {nova && <>
-        <label>{t('settings.modelMetaRegion')}
+      {deepgram && <>
+        {nova && <label>{t('settings.modelMetaRegion')}
           <select value={baseUrl} onChange={event => { setRegion(event.target.value); setCredentials([]); }}>
             {[preset.baseUrl, europeanNova].map(url => <option key={url} value={url}>{new URL(url).hostname}</option>)}
           </select>
-        </label>
+        </label>}
         <label>{t('remote.mobileSpeechLanguage')}
           {selectedModel?.languageOptions?.length ?
             <select value={selectedLanguage} onChange={event => setLanguage(event.target.value)}>
