@@ -7,6 +7,16 @@
 
 * **agent:** preserve ACP follow-ups, close workspace sessions and recover failed chats ([#688](https://github.com/MLGBJDLW/Nexa/issues/688)) ([90b9a5c](https://github.com/MLGBJDLW/Nexa/commit/90b9a5cc62bd86e84c8391edf513d5ec8786dfab))
 
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 90b9a5cc62bd86e84c8391edf513d5ec8786dfab -->
+
+### What's Changed
+* fix(agent): preserve ACP follow-ups, close workspace sessions and recover failed chats by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/688
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.21...nexa-monorepo-v0.22.22
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.21](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.20...nexa-monorepo-v0.22.21) (2026-12-19)
 
 ### Highlights
