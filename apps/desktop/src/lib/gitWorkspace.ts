@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { useForegroundRead } from './useForegroundRead';
 
 export interface GitWorkspaceStatus {
   sourceId: string;
@@ -23,69 +24,44 @@ const EMPTY_SNAPSHOT: GitWorkspaceSnapshot = { repos: [], issues: [], checkedSou
 
 export function useGitWorkspace(conversationId: string | null | undefined, active: boolean, revision: string) {
   const [state, setState] = useState<{ id: string; snapshot: GitWorkspaceSnapshot; error: string | null } | null>(null);
-  const pendingRef = useRef<Promise<unknown> | null>(null);
-  const requestRef = useRef<() => void>(() => {});
   const [diffRevision, setDiffRevision] = useState(0);
+  const read = useCallback(async () => {
+    const snapshot = await invoke<GitWorkspaceSnapshot | GitWorkspaceStatus[]>('conversation_git_status_cmd', { conversationId });
+    return Array.isArray(snapshot) ? { ...EMPTY_SNAPSHOT, repos: snapshot, checkedSources: snapshot.length } : snapshot ?? EMPTY_SNAPSHOT;
+  }, [conversationId]);
+  const request = useForegroundRead(conversationId ? read : null, next => {
+    if (!conversationId) return;
+    setState(previous => {
+      // Keep repository identities stable so an unchanged scan cannot spawn
+      // another Git process for each open diff.
+      if (previous?.id === conversationId && JSON.stringify(previous.snapshot.repos) === JSON.stringify(next.repos)) {
+        if (!previous.error && previous.snapshot.checkedSources === next.checkedSources
+          && JSON.stringify(previous.snapshot.issues) === JSON.stringify(next.issues)) return previous;
+        return { id: conversationId, snapshot: { ...next, repos: previous.snapshot.repos }, error: null };
+      }
+      return { id: conversationId, snapshot: next, error: null };
+    });
+  }, {
+    revision: JSON.stringify([active, revision]), settleMs: 150,
+    pollMs: current => current?.checkedSources === 0 && !current.issues.length ? 60_000 : active ? 5000 : 15000,
+    onError: error => {
+      if (conversationId) setState(previous => ({
+        id: conversationId,
+        snapshot: previous?.id === conversationId ? previous.snapshot : EMPTY_SNAPSHOT,
+        error: String(error),
+      }));
+    },
+  });
   const refresh = useCallback(() => {
     setDiffRevision(value => value + 1);
-    requestRef.current();
-  }, []);
+    request();
+  }, [request]);
   useEffect(() => {
     if (!conversationId) return;
-    let disposed = false;
-    let pending = false;
-    let dirty = false;
-    let queued: ReturnType<typeof setTimeout> | null = null;
-    const schedule = () => {
-      dirty = true;
-      if (disposed || pending || queued !== null || document.hidden) return;
-      // Coalesce tool completions, focus, and source changes in the same burst.
-      queued = setTimeout(() => { queued = null; void load(); }, 150);
-    };
-    const load = async () => {
-      if (disposed || pending || document.hidden) return;
-      pending = true;
-      dirty = false;
-      try {
-        await pendingRef.current?.catch(() => {});
-        if (disposed) return;
-        const request = invoke<GitWorkspaceSnapshot | GitWorkspaceStatus[]>('conversation_git_status_cmd', { conversationId });
-        pendingRef.current = request;
-        const snapshot = await request;
-        if (!disposed) setState(previous => {
-          const next = Array.isArray(snapshot) ? { ...EMPTY_SNAPSHOT, repos: snapshot, checkedSources: snapshot.length } : snapshot ?? EMPTY_SNAPSHOT;
-          // Preserve repo identities on an unchanged poll: open diff previews
-          // must not refetch (and spawn more Git processes) every five seconds.
-          const sameRepos = previous?.id === conversationId && JSON.stringify(previous.snapshot.repos) === JSON.stringify(next.repos);
-          const stable = sameRepos ? { ...next, repos: previous.snapshot.repos } : next;
-          return previous?.id === conversationId && !previous.error && JSON.stringify(previous.snapshot) === JSON.stringify(stable)
-            ? previous : { id: conversationId, snapshot: stable, error: null };
-        });
-      } catch (error) {
-        if (!disposed) setState(previous => ({ id: conversationId, snapshot: previous?.id === conversationId ? previous.snapshot : EMPTY_SNAPSHOT, error: String(error) }));
-      } finally {
-        pending = false;
-        if (dirty && !disposed) schedule();
-      }
-    };
-    requestRef.current = schedule;
-    schedule();
-    const timer = window.setInterval(schedule, active ? 5000 : 15000);
-    const onFocus = () => { if (!document.hidden) schedule(); };
-    window.addEventListener('focus', onFocus);
     window.addEventListener('nexa:workspace-changed', refresh);
-    document.addEventListener('visibilitychange', onFocus);
-    return () => {
-      disposed = true;
-      requestRef.current = () => {};
-      if (queued !== null) clearTimeout(queued);
-      window.clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
-      window.removeEventListener('nexa:workspace-changed', refresh);
-      document.removeEventListener('visibilitychange', onFocus);
-    };
-  }, [conversationId, active, refresh]);
-  useEffect(refresh, [revision, refresh]);
+    return () => window.removeEventListener('nexa:workspace-changed', refresh);
+  }, [conversationId, refresh]);
+  useEffect(() => setDiffRevision(value => value + 1), [revision]);
   const current = state?.id === conversationId ? state : null;
   return { ...(current?.snapshot ?? EMPTY_SNAPSHOT), error: current?.error ?? null, loaded: current !== null, diffRevision, refresh };
 }

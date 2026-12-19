@@ -592,7 +592,9 @@ export function ChatPage() {
     draftRouteKey: location.key,
     activePersonaId,
   });
-  const schedules = useConversationSchedules(`${chat.activeId}:${chat.messages.length}:${chat.toolCalls.filter(call => call.toolName === 'automation' && call.status !== 'running').map(call => call.callId).join(',')}`);
+  const schedules = useConversationSchedules(chat.toolCalls
+    .filter(call => call.toolName === 'automation' && (call.status === 'done' || call.status === 'error'))
+    .map(call => call.callId).join(','));
   useEffect(() => {
     if (chat.activeConversation) setProject(chat.activeConversation.projectId ?? null);
     else if (!chat.activeId && requestedProjectId !== undefined) setProject(initialProjectId);

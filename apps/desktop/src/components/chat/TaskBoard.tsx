@@ -16,6 +16,7 @@ import { PlanPanel, PlanProgressPanel, SubtaskRow } from './TaskPanels';
 import { SubagentDock } from './SubagentDock';
 import { ChatWorkspaceDock } from '../../features/fleet/ChatWorkspaceDock';
 import { useGitWorkspace } from '../../lib/gitWorkspace';
+import { useWorkspaceToolActivity } from '../../lib/useConversationFileChanges';
 import { ChatFleet, type ChatFleetContext } from '../../features/fleet/ChatFleet';
 import { GitWorkspaceDetails } from './GitWorkspaceDetails';
 import { ConversationSchedules } from './ConversationSchedules';
@@ -55,7 +56,8 @@ export const TaskBoard = memo(function TaskBoard({
   subagentStatuses,
 }: TaskBoardProps) {
   const { t } = useTranslation();
-  const git = useGitWorkspace(conversationId, isStreaming, `${sourceRevision}:${messages.length}:${toolCalls.filter(call => call.status !== 'running').length}`);
+  const fileTools = useWorkspaceToolActivity(toolCalls);
+  const git = useGitWorkspace(conversationId, isStreaming, `${sourceRevision}:${fileTools.revision}`);
   const taskMessages = useMemo(() => {
     const start = taskRun?.userMessageId ? messages.findIndex(message => message.id === taskRun.userMessageId) : -1;
     return start > 0 ? messages.slice(start) : messages;
@@ -88,11 +90,12 @@ export const TaskBoard = memo(function TaskBoard({
     </div>
   ) : null;
   if (!fleet || !conversationId) return renderCapsule();
+  const liveWorkers = workers.filter(worker => worker.runtimeState === 'live' && ['running', 'queued', 'cancelling'].includes(worker.status))
+    .map(worker => worker.rowId || worker.lifecycleId || worker.id);
   return <><ChatFleet context={fleet} conversationId={conversationId} renderCapsule={renderCapsule}
     isolated={workers.some(worker => worker.runtimeState === 'live' && ['git_worktree', 'artifact_staging'].includes(worker.isolation ?? ''))}
-    revision={[taskRun?.updatedAt, messages.length, toolCalls.filter(call => call.status !== 'running').length].join(':')}
-    streaming={isStreaming} liveWorkers={workers.filter(worker => worker.runtimeState === 'live' && ['running', 'queued', 'cancelling'].includes(worker.status))
-      .map(worker => worker.rowId || worker.lifecycleId || worker.id)}>
+    revision={JSON.stringify([taskRun?.id, taskRun?.status, isStreaming, liveWorkers])}
+    streaming={isStreaming} liveWorkers={liveWorkers}>
     {workers.length > 0 && <section className="space-y-2"><h2 className="text-sm font-semibold">{t('chat.subtasksLabel')}</h2>
       <ul className="space-y-3">{workers.map(worker => <SubtaskRow key={worker.id} subtask={worker} onOpen={onOpenSubagent}/>)}</ul></section>}
     {goal && <p className="break-words text-sm font-semibold">{goal.objective}</p>}

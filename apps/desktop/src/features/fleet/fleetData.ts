@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { listAgentTaskRunSummaries, type StructuredPreview } from '../../lib/api';
+import { useForegroundRead } from '../../lib/useForegroundRead';
 import type { AgentTaskRunListItem, AgentTaskRunPageCursor } from '../../types/conversation';
 
 export interface WorkerCandidate {
@@ -70,41 +71,13 @@ export async function loadFleetRuns(status: 'active' | 'attention', projectId?: 
 
 // The host owns the records. Refresh after workspace mutations, completed tools and
 // refocusing the window, with a foreground poll for changes made by a paired client.
-export function useFleetRead<T>(read: () => Promise<T>, revision?: string, retainOnError = true) {
+export function useFleetRead<T>(read: (() => Promise<T>) | null, revision?: string, retainOnError = true, pollMs = 10_000) {
   const [snapshot, setSnapshot] = useState<{ read: typeof read; value?: T; error?: string }>();
-  const pendingRefresh = useRef<() => void>(() => {});
-  const refresh = useCallback(() => { pendingRefresh.current(); }, []);
-  useEffect(() => {
-    let active = true;
-    let busy = false;
-    let dirty = false;
-    const run = async () => {
-      if (!active || document.hidden) return;
-      if (busy) { dirty = true; return; }
-      busy = true;
-      try {
-        const value = await read();
-        if (active) setSnapshot({ read, value });
-      } catch (cause) {
-        if (active) setSnapshot(previous => ({ read, value: retainOnError && previous?.read === read ? previous.value : undefined, error: String(cause) }));
-      } finally {
-        busy = false;
-        if (active && dirty) { dirty = false; void run(); }
-      }
-    };
-    pendingRefresh.current = run;
-    const interval = window.setInterval(run, 10000);
-    window.addEventListener('focus', run);
-    window.addEventListener('nexa:workspace-changed', run);
-    document.addEventListener('visibilitychange', run);
-    return () => {
-      active = false;
-      window.clearInterval(interval);
-      window.removeEventListener('focus', run);
-      window.removeEventListener('nexa:workspace-changed', run);
-      document.removeEventListener('visibilitychange', run);
-    };
-  }, [read, retainOnError]);
-  useEffect(refresh, [read, refresh, revision]);
+  const refresh = useForegroundRead(read, value => setSnapshot({ read, value }), {
+    event: 'nexa:workspace-changed', revision, pollMs,
+    onError: cause => setSnapshot(previous => ({
+      read, value: retainOnError && previous?.read === read ? previous.value : undefined, error: String(cause),
+    })),
+  });
   return { value: snapshot?.read === read ? snapshot.value : undefined, error: snapshot?.read === read ? snapshot.error : undefined, refresh };
 }
