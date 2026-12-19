@@ -93,6 +93,7 @@ export function useSessionAgentStream(watchConversationId?: string | null) {
       if (handle && agentTurnStateSuspendsStream(handle.state)) {
         streamStore.markResumableSuspension(conversationId);
       }
+      return handle;
     } catch (err) {
       streamStore.sendError(conversationId, String(err));
       if (options.propagateErrors) throw err;
