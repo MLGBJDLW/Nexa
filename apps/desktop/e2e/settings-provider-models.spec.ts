@@ -998,16 +998,17 @@ test.beforeEach(async ({ page }) => {
           };
           if (state === "pending") return { ...base, loginPending: true };
           if (state === "signed-out") return base;
+          const catalogAvailable = state !== "quota-only" && localStorage.getItem("nexa-e2e-subscription-models-fail") !== "1";
           return {
             ...base,
             authenticated: true,
-            entitlementVerified: state !== "quota-only",
+            entitlementVerified: catalogAvailable,
             authType: "user",
             login: "octocat",
-            models: [
+            models: catalogAvailable ? [
               { id: "claude-sonnet-4.6", name: "Claude Sonnet 4.6", reasoningEfforts: [] },
               { id: "gpt-5.4", name: "GPT-5.4", reasoningEfforts: ["low", "medium", "high"] },
-            ],
+            ] : [],
             quotas: [{
               id: "premium_interactions",
               remainingPercent: 64,
