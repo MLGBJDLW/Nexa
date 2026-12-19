@@ -451,48 +451,69 @@ pub(crate) fn describe_http_error(error: &reqwest::Error) -> String {
     crate::sensitive_data::sanitize_diagnostic(&scrubbed, None)
 }
 
-/// Read diagnostics only from unsuccessful responses. A proxy can send a
-/// whole request dump, a large HTML page or an endless error stream instead
-/// of a provider error. Never display a partial or unrecognized JSON body.
-pub(super) async fn provider_error_message(
+/// Never hand partial diagnostics to a parser. A truncated error may look like
+/// plain text even when the original document was a structured request dump.
+pub(crate) async fn read_provider_error_body(
     mut response: reqwest::Response,
-    credential: Option<&str>,
-) -> String {
-    const MAX_ERROR_BYTES: usize = 64 * 1024;
-    let status = response.status();
-    let detail = tokio::time::timeout(Duration::from_secs(5), async {
-        if response
+    limit: usize,
+) -> Option<Vec<u8>> {
+    if response.status().is_success()
+        || response
             .content_length()
-            .is_some_and(|len| len > MAX_ERROR_BYTES as u64)
-        {
-            return None;
-        }
+            .is_some_and(|len| len > limit as u64)
+    {
+        return None;
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.ok()? {
-            if chunk.len() > MAX_ERROR_BYTES - body.len() {
+            if chunk.len() > limit - body.len() {
                 return None;
             }
             body.extend_from_slice(&chunk);
         }
-        let text = std::str::from_utf8(&body).ok()?.trim();
-        let scrub = |message: &str| crate::sensitive_data::sanitize_diagnostic(message, credential);
-        match serde_json::from_str::<serde_json::Value>(text) {
-            Ok(value) => ["/error/message", "/error", "/message", "/detail"]
-                .iter()
-                .filter_map(|path| value.pointer(path)?.as_str())
-                .find(|message| !message.trim().is_empty())
-                .map(scrub),
-            Err(_) if !text.is_empty() && !text.starts_with(['{', '[', '<']) => {
-                Some(format!("HTTP {status}: {}", scrub(text)))
-            }
-            Err(_) => None,
-        }
+        Some(body)
     })
-    .await;
-    detail
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| format!("HTTP {status}"))
+    .await
+    .ok()
+    .flatten()
+}
+
+pub(crate) fn sanitized_error_field(
+    value: &serde_json::Value,
+    paths: &[&str],
+    credential: Option<&str>,
+) -> Option<String> {
+    paths
+        .iter()
+        .filter_map(|path| value.pointer(path)?.as_str())
+        .find(|message| !message.trim().is_empty())
+        .map(|message| crate::sensitive_data::sanitize_diagnostic(message, credential))
+}
+
+pub(super) async fn provider_error_message(
+    response: reqwest::Response,
+    credential: Option<&str>,
+) -> String {
+    let status = response.status();
+    let detail = read_provider_error_body(response, 64 * 1024)
+        .await
+        .and_then(|body| {
+            let text = std::str::from_utf8(&body).ok()?.trim();
+            match serde_json::from_str::<serde_json::Value>(text) {
+                Ok(value) => sanitized_error_field(
+                    &value,
+                    &["/error/message", "/error", "/message", "/detail"],
+                    credential,
+                ),
+                Err(_) if !text.is_empty() && !text.starts_with(['{', '[', '<']) => {
+                    let detail = crate::sensitive_data::sanitize_diagnostic(text, credential);
+                    Some(format!("HTTP {status}: {detail}"))
+                }
+                Err(_) => None,
+            }
+        });
+    detail.unwrap_or_else(|| format!("HTTP {status}"))
 }
 
 pub(super) async fn check_chat_response(

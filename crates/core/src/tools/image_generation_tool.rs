@@ -691,16 +691,10 @@ async fn generate_openai_image(
         .json(&body)
         .send()
         .await
-        .map_err(|e| CoreError::TransientLlm(format!("{provider_label} request failed: {e}")))?;
+        .map_err(|error| image_request_error(provider_label, error))?;
 
-    let (status, content_type, bytes) = read_provider_body(response, provider_label).await?;
-    if !status.is_success() {
-        return Err(CoreError::Llm(provider_error_from_body(
-            provider_label,
-            status,
-            &bytes,
-        )));
-    }
+    let (content_type, bytes) =
+        read_provider_body(response, provider_label, config.api_key.trim()).await?;
 
     if let Some(media_type) = image_media_type_from_content_type(&content_type) {
         return Ok(GeneratedImage {
@@ -1264,8 +1258,9 @@ async fn generate_google_image(
         .json(&body)
         .send()
         .await
-        .map_err(|e| CoreError::TransientLlm(format!("Google image request failed: {e}")))?;
-    let value = read_provider_json(response, "Google Gemini image API").await?;
+        .map_err(|error| image_request_error("Google image", error))?;
+    let value =
+        read_provider_json(response, "Google Gemini image API", config.api_key.trim()).await?;
 
     let parts = value
         .get("candidates")
@@ -1322,8 +1317,8 @@ async fn generate_qwen_image(
         .json(&body)
         .send()
         .await
-        .map_err(|e| CoreError::TransientLlm(format!("Qwen image request failed: {e}")))?;
-    let value = read_provider_json(response, "Qwen image API").await?;
+        .map_err(|error| image_request_error("Qwen image", error))?;
+    let value = read_provider_json(response, "Qwen image API", config.api_key.trim()).await?;
 
     let image_url = value
         .get("output")
@@ -1475,96 +1470,79 @@ fn decode_base64_image(b64: &str, provider: &str) -> Result<Vec<u8>, CoreError> 
     Ok(bytes)
 }
 
+fn image_request_error(provider: &str, error: reqwest::Error) -> CoreError {
+    CoreError::TransientLlm(format!(
+        "{provider} request failed: {}",
+        error.without_url()
+    ))
+}
+
 async fn read_provider_body(
     response: reqwest::Response,
     provider_name: &str,
-) -> Result<(reqwest::StatusCode, String, Vec<u8>), CoreError> {
+    credential: &str,
+) -> Result<(String, Vec<u8>), CoreError> {
     let status = response.status();
+    if !status.is_success() {
+        // A gateway may include the prompt, headers and input assets in its
+        // response. Only a complete, recognized diagnostic can enter tool output.
+        let detail = crate::llm::transport::read_provider_error_body(response, 16 * 1024)
+            .await
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|value| {
+                crate::llm::transport::sanitized_error_field(
+                    &value,
+                    &[
+                        "/error/message",
+                        "/error/code",
+                        "/message",
+                        "/Message",
+                        "/msg",
+                        "/error",
+                        "/code",
+                    ],
+                    Some(credential),
+                )
+            });
+        let mut message = format!("{provider_name} returned HTTP {status}");
+        if let Some(detail) = detail {
+            message.push_str(": ");
+            message.push_str(&detail);
+        }
+        return Err(CoreError::Llm(message));
+    }
     let content_type = response
         .headers()
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let bytes = if !status.is_success() {
-        // Diagnostics need only a short prefix, even for an upstream HTML error.
-        super::fetch_url_tool::read_limited_body(response, 16 * 1024)
-            .await
-            .map(|(bytes, _)| bytes)
-            .unwrap_or_default()
+    let limit = if image_media_type_from_content_type(&content_type).is_some() {
+        GENERATED_IMAGE_MAX_BYTES
     } else {
-        let limit = if image_media_type_from_content_type(&content_type).is_some() {
-            GENERATED_IMAGE_MAX_BYTES
-        } else {
-            MAX_IMAGE_JSON_BYTES
-        };
-        image_response_bytes(response, provider_name, limit).await?
+        MAX_IMAGE_JSON_BYTES
     };
-    Ok((status, content_type, bytes))
+    let bytes = image_response_bytes(response, provider_name, limit).await?;
+    Ok((content_type, bytes))
 }
 
 async fn read_provider_json(
     response: reqwest::Response,
     provider_name: &str,
+    credential: &str,
 ) -> Result<Value, CoreError> {
-    let (status, _content_type, bytes) = read_provider_body(response, provider_name).await?;
-    if !status.is_success() {
-        return Err(CoreError::Llm(provider_error_from_body(
-            provider_name,
-            status,
-            &bytes,
-        )));
-    }
+    let (_, bytes) = read_provider_body(response, provider_name, credential).await?;
     parse_json_body(provider_name, &bytes)
 }
 
 fn parse_json_body(provider_name: &str, bytes: &[u8]) -> Result<Value, CoreError> {
     serde_json::from_slice(bytes).map_err(|e| {
         CoreError::Llm(format!(
-            "{provider_name} returned a non-JSON response: {e}. Body preview: {}",
-            response_body_preview(bytes)
+            "{provider_name} returned invalid JSON at line {}, column {}.",
+            e.line(),
+            e.column()
         ))
     })
-}
-
-fn provider_error_from_body(name: &str, status: reqwest::StatusCode, bytes: &[u8]) -> String {
-    match serde_json::from_slice::<Value>(bytes) {
-        Ok(value) => provider_error(name, status, &value),
-        Err(_) => format!(
-            "{name} returned HTTP {status} with a non-JSON body: {}",
-            response_body_preview(bytes)
-        ),
-    }
-}
-
-fn provider_error(name: &str, status: reqwest::StatusCode, value: &Value) -> String {
-    let message = [
-        value.pointer("/error/message"),
-        value.pointer("/error/code"),
-        value.get("message"),
-        value.get("Message"),
-        value.get("msg"),
-        value.get("error"),
-        value.get("code"),
-    ]
-    .into_iter()
-    .flatten()
-    .find_map(Value::as_str)
-    .unwrap_or("no error message returned");
-    format!("{name} returned HTTP {status}: {message}")
-}
-
-fn response_body_preview(bytes: &[u8]) -> String {
-    if bytes.is_empty() {
-        return "<empty>".to_string();
-    }
-    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut preview: String = collapsed.chars().take(500).collect();
-    if bytes.len() > 4096 || collapsed.chars().count() > 500 {
-        preview.push_str("...");
-    }
-    preview
 }
 
 fn image_media_type_from_content_type(content_type: &str) -> Option<String> {
@@ -2346,17 +2324,74 @@ mod tests {
         assert_eq!(parsed.usage.as_ref().unwrap()["total_tokens"], 7);
     }
 
-    #[test]
-    fn provider_error_preserves_non_json_body_preview() {
-        let message = provider_error_from_body(
-            "OpenAI image API",
-            reqwest::StatusCode::BAD_GATEWAY,
-            b"<html><body>upstream unavailable</body></html>",
-        );
+    #[tokio::test]
+    async fn image_provider_errors_only_show_complete_redacted_diagnostics() {
+        use tokio_tungstenite::tungstenite::http::Response;
 
-        assert!(message.contains("HTTP 502 Bad Gateway"));
-        assert!(message.contains("non-JSON body"));
-        assert!(message.contains("upstream unavailable"));
+        let failure = async |body: reqwest::Body| {
+            let response = Response::builder().status(502).body(body).unwrap();
+            let result = read_provider_json(response.into(), "image API", "fixture-key").await;
+            let Err(CoreError::Llm(message)) = result else {
+                panic!("expected the original image HTTP error classification")
+            };
+            message
+        };
+        let message = failure(reqwest::Body::from(
+            r#"{"request":"private input","error":{"message":"Bad format. fixture-key https://example.test/image?signature=signed-secret"}}"#,
+        )).await;
+        assert!(message.contains("HTTP 502 Bad Gateway: Bad format."));
+        for private in ["fixture-key", "signed-secret", "private input"] {
+            assert!(!message.contains(private));
+        }
+        let status_only = "image API returned HTTP 502 Bad Gateway";
+        for unknown in [
+            "<html>private input</html>",
+            "private input",
+            r#"{"request":"private input"}"#,
+            r#"{"error":{"message":"private input"}"#,
+        ] {
+            assert_eq!(failure(reqwest::Body::from(unknown)).await, status_only);
+        }
+        // Losing the end of a valid JSON object must not expose its request prefix.
+        let chunks = futures::stream::iter([
+            Ok::<_, std::io::Error>(bytes::Bytes::from_static(
+                br#"{"request":"private input","padding":""#,
+            )),
+            Ok(bytes::Bytes::from(vec![b'x'; 16 * 1024])),
+            Ok(bytes::Bytes::from_static(
+                br#"","error":{"message":"Bad format."}}"#,
+            )),
+        ]);
+        assert_eq!(
+            failure(reqwest::Body::wrap_stream(chunks)).await,
+            status_only
+        );
+        let malformed = parse_json_body("image API", b"<html>private input</html>").unwrap_err();
+        assert!(!malformed.to_string().contains("private input"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_image_errors_stop_without_echoing_the_request_url() {
+        use reqwest::ResponseBuilderExt;
+        use tokio_tungstenite::tungstenite::http::Response;
+        let stream = futures::stream::pending::<Result<bytes::Bytes, std::io::Error>>();
+        let response: reqwest::Response = Response::builder()
+            .url("https://example.test/v1?signature=private".parse().unwrap())
+            .status(429)
+            .body(reqwest::Body::wrap_stream(stream))
+            .unwrap()
+            .into();
+        let error = image_request_error("image API", response.error_for_status_ref().unwrap_err());
+        assert!(matches!(error, CoreError::TransientLlm(_)));
+        assert!(!error.to_string().contains("private"));
+        let error = tokio::time::timeout(
+            Duration::from_secs(6),
+            read_provider_json(response, "image API", "fixture-key"),
+        )
+        .await
+        .expect("the error body must have its own deadline")
+        .unwrap_err();
+        assert!(matches!(error, CoreError::Llm(message) if message.contains("HTTP 429")));
     }
 
     #[test]
