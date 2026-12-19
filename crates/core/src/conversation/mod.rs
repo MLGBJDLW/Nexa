@@ -767,6 +767,8 @@ pub struct ConversationStats {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationSearchResult {
+    pub message_id: String,
+    pub project_id: Option<String>,
     pub conversation_id: String,
     pub conversation_title: Option<String>,
     pub message_preview: String,
@@ -2176,104 +2178,6 @@ impl Database {
             oldest_conversation,
             db_size_bytes,
         })
-    }
-
-    /// Search across all conversations for messages matching a query.
-    /// Uses FTS5 on message content with BM25 ranking.
-    pub fn search_conversations(
-        &self,
-        query: &str,
-        limit: usize,
-    ) -> Result<Vec<ConversationSearchResult>, CoreError> {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let conn = self.conn();
-
-        // Check if FTS table exists
-        let fts_exists: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='fts_messages')",
-            [],
-            |r| r.get(0),
-        )?;
-
-        if fts_exists {
-            // Tokenize: wrap each word in double-quotes for exact prefix matching
-            let fts_query: String = trimmed
-                .split_whitespace()
-                .map(|w| format!("\"{}\"", crate::lexical::chat_terms(w).replace('"', "")))
-                .collect::<Vec<_>>()
-                .join(" ");
-
-            if fts_query.is_empty() {
-                return Ok(Vec::new());
-            }
-
-            let mut stmt = conn.prepare(
-                "SELECT f.conversation_id, c.title, m.content, f.role,
-                        m.created_at, bm25(fts_messages) AS rank
-                 FROM fts_messages f
-                 JOIN conversations c ON c.id = f.conversation_id
-                 JOIN messages m ON m.id = f.message_id
-                 WHERE fts_messages MATCH ?1
-                   AND c.archived_at IS NULL AND c.parent_conversation_id IS NULL
-                 ORDER BY rank
-                 LIMIT ?2",
-            )?;
-
-            let rows = stmt.query_map(rusqlite::params![&fts_query, limit as i64], |row| {
-                let content: String = row.get(2)?;
-                let title: Option<String> = row.get(1)?;
-                Ok(ConversationSearchResult {
-                    conversation_id: row.get(0)?,
-                    conversation_title: title.filter(|t| !t.is_empty()),
-                    message_preview: truncate_preview(&content, 200),
-                    message_role: row.get(3)?,
-                    timestamp: row.get(4)?,
-                    relevance_score: row.get::<_, f64>(5)?.abs(),
-                })
-            })?;
-
-            let mut results = Vec::new();
-            for row in rows {
-                results.push(row?);
-            }
-            Ok(results)
-        } else {
-            // Fallback: LIKE search
-            let pattern = format!("%{}%", trimmed.replace('%', "\\%").replace('_', "\\_"));
-            let mut stmt = conn.prepare(
-                "SELECT m.conversation_id, c.title, m.content, m.role, m.created_at
-                 FROM messages m
-                 JOIN conversations c ON c.id = m.conversation_id
-                 WHERE m.role IN ('user', 'assistant')
-                   AND c.archived_at IS NULL AND c.parent_conversation_id IS NULL
-                   AND m.content LIKE ?1 ESCAPE '\\'
-                 ORDER BY m.created_at DESC
-                 LIMIT ?2",
-            )?;
-
-            let rows = stmt.query_map(rusqlite::params![&pattern, limit as i64], |row| {
-                let content: String = row.get(2)?;
-                let title: Option<String> = row.get(1)?;
-                Ok(ConversationSearchResult {
-                    conversation_id: row.get(0)?,
-                    conversation_title: title.filter(|t| !t.is_empty()),
-                    message_preview: truncate_preview(&content, 200),
-                    message_role: row.get(3)?,
-                    timestamp: row.get(4)?,
-                    relevance_score: 1.0,
-                })
-            })?;
-
-            let mut results = Vec::new();
-            for row in rows {
-                results.push(row?);
-            }
-            Ok(results)
-        }
     }
 }
 
