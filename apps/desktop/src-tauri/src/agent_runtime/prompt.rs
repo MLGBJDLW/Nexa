@@ -37,20 +37,33 @@ pub(super) fn append_context(
     let can_activate = tools_enabled && dependencies.tools.contains("manage_skill");
     let mut catalog = Vec::new();
     let mut seen = HashSet::new();
+    let mut unavailable = false;
     for skill in dependencies.auto_loaded_skills {
         if !skill.enabled || !seen.insert(skill.id.clone()) {
             continue;
         }
-        let section =
-            policy.redact_text(&format!("\n\n## Skill: {}\n{}", skill.name, skill.content));
-        if can_activate && section.len() > remaining.saturating_sub(reserved_history) {
-            // Keep the complete workflow retrievable. Never pass a partial
-            // procedure to an agent as if it were the whole skill.
+        let room = remaining.saturating_sub(reserved_history);
+        if skill.content.len() <= room || (!acp && !can_activate) {
+            let section =
+                policy.redact_text(&format!("\n\n## Skill: {}\n{}", skill.name, skill.content));
+            if section.len() <= room || (!acp && !can_activate) {
+                instructions.push_str(&section);
+                remaining = remaining.saturating_sub(section.len());
+                continue;
+            }
+        }
+        // Never silently send half a procedure as binding instructions. A
+        // tool-free ACP route cannot retrieve the rest of an oversized skill.
+        if can_activate {
             catalog.push(skill);
         } else {
-            instructions.push_str(&section);
-            remaining = remaining.saturating_sub(section.len());
+            unavailable = true;
         }
+    }
+    if unavailable {
+        let notice = "\n\nSome skill instructions exceeded the available context and cannot be fetched in this session. Disclose that limitation if the requested work depends on them.";
+        instructions.push_str(notice);
+        remaining = remaining.saturating_sub(notice.len());
     }
     if can_activate {
         catalog.extend(

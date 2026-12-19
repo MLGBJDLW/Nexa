@@ -858,7 +858,7 @@ async fn native_services_create_missing_files_render_released_terminals_and_surv
 #[tokio::test]
 async fn queued_commands_keep_the_following_input_and_first_project_context() {
     let directory = tempfile::tempdir().unwrap();
-    let (mut request, mut rx, _, _) = super::super::tests::fixture(
+    let (mut request, _events, _, _) = super::super::tests::fixture(
         super::super::AgentRuntimeKind::Acp("github_copilot_acp".into()),
         "native",
     );
@@ -872,14 +872,27 @@ async fn queued_commands_keep_the_following_input_and_first_project_context() {
             "/mcp:server:command",
         ))
         .unwrap();
-    sender
-        .send(nexa_core::agent::AgentSteeringMessage::text(
-            "Continue with the requested work",
-        ))
-        .unwrap();
-    drop(sender);
     request.steering = receiver;
-    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    // Backpressure holds the command-completed event after the peer's final
+    // response. A send accepted here still belongs to this live session.
+    let (events, mut rx) = tokio::sync::mpsc::channel(1);
+    request.events = events;
+    let drain = tokio::spawn(async move {
+        let mut sent = false;
+        while let Some(event) = rx.recv().await {
+            if !sent
+                && matches!(event, AgentEvent::UsageUpdate { usage_total, .. } if usage_total.total_tokens == 442)
+            {
+                sender
+                    .send(AgentSteeringMessage::text(
+                        "Continue with the requested work",
+                    ))
+                    .unwrap();
+                sent = true;
+            }
+        }
+        assert!(sent);
+    });
     let answer = run_connected(
         "github_copilot_acp",
         request,
@@ -1210,6 +1223,22 @@ async fn cold_prompt_keeps_current_input_ahead_of_history_and_skill_catalogs() {
     loaded.id = "active".into();
     loaded.name = "active".into();
     loaded.content = "ACTIVE_INSTRUCTIONS".into();
+    let (mut no_tools, _other, _, _) = super::super::tests::fixture(
+        super::super::AgentRuntimeKind::Acp(provider.into()),
+        "vendor/模型",
+    );
+    let long_request = format!("{}\n{current}", "输入".repeat(45_000));
+    no_tools.config.max_iterations = 0;
+    no_tools.user_parts = vec![ContentPart::Text {
+        text: long_request.clone(),
+    }];
+    no_tools.dependencies.auto_loaded_skills = vec![available.clone()];
+    let prepared = no_tools.prepare(false).unwrap();
+    assert_eq!(prepared.prompt, long_request);
+    assert!(!prepared.system_prompt.contains("UNLOADED_BODY"));
+    assert!(prepared
+        .system_prompt
+        .contains("exceeded the available context"));
     request.dependencies.selected_skills = vec![available, loaded.clone()];
     request.dependencies.auto_loaded_skills = vec![loaded];
     request.dependencies.tools.register(Box::new(

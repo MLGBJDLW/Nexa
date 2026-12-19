@@ -434,6 +434,7 @@ async fn run_configured_with_tools(
         cause = tools.wait_for_user_input_request() => Err(cause),
         result = drive(provider, &mut turn, &mut connection.wire, &mut connection.session, &mut output, &mut reports, &mut steering) => result,
     };
+    turn.steering.close();
     tools.cancel_tools();
     // If protocol completion and the durable question raced on different
     // executor threads, the checkpoint still owns the turn outcome.
@@ -453,9 +454,7 @@ async fn run_configured_with_tools(
                 .close_pending(&turn.events, turn.cancellation.is_cancelled())
                 .await;
             output.persist_partial(&turn, &cause).await?;
-            for message in steering {
-                turn.transcript.persist_steering(&message).await?;
-            }
+            turn.preserve_pending_steering(steering).await?;
             Err(cause)
         }
     }
@@ -759,16 +758,12 @@ async fn drive(
                 },
                 incoming = turn.steering.recv(), if !steering_closed => {
                     match incoming {
-                        Some(item) if item.recovery_control.is_none() => {
-                            let images = item.parts.iter().any(|part| matches!(part, nexa_core::llm::ContentPart::Image { .. }));
-                            if images && (!session.images || native_command(&item.content, &session.commands).is_some()) {
-                                turn.transcript.persist_steering(&item).await?;
-                                turn.events.send(AgentEvent::ControllerStatus { code:"external_agent_warning".into(), content:"The current agent or slash command cannot receive these images. They were saved in the chat; send them with an image-capable model.".into(), tone:None }).await.map_err(error)?;
-                                continue;
+                        Some(item) => {
+                            let allow_images = session.images && native_command(&item.content, &session.commands).is_none();
+                            if turn.can_deliver_steering(&item, allow_images).await? {
+                                steering.push_back(item);
                             }
-                            steering.push_back(item);
-                        },
-                        Some(_) => return Err(error("ACP does not support Nexa recovery controls")),
+                        }
                         None => steering_closed = true,
                     }
                     continue;
@@ -1122,16 +1117,21 @@ async fn drive(
                 .await
                 .map_err(error)?;
         }
-        if steering.is_empty() {
-            output.completed_command = command.is_some();
-            return Ok(context_delivered);
-        }
-        output.persist_completed_answer(turn).await?;
         // Native slash commands consume one prompt. Keep subsequent steering
         // queued so it cannot be silently swallowed by a command handler.
-        let item = steering
-            .pop_front()
-            .expect("checked nonempty steering queue");
+        let Some(item) = turn
+            .next_before_completion(steering, |item| {
+                session.images && native_command(&item.content, &session.commands).is_none()
+            })
+            .await?
+        else {
+            output.completed_command = command.is_some();
+            return Ok(context_delivered);
+        };
+        if let Err(error) = output.persist_completed_answer(turn).await {
+            steering.push_front(item);
+            return Err(error);
+        }
         turn.transcript.persist_steering(&item).await?;
         command = native_command(&item.content, &session.commands).map(str::to_owned);
         let mut text = super::redact_user_text(&item.content, &turn.privacy);

@@ -102,6 +102,84 @@ struct PreparedTurn {
     usage_accounting: Arc<std::sync::Mutex<usage_accounting::RuntimeUsageAccounting>>,
 }
 
+impl PreparedTurn {
+    async fn can_deliver_steering(
+        &self,
+        message: &AgentSteeringMessage,
+        allow_images: bool,
+    ) -> Result<bool, CoreError> {
+        if message.recovery_control.is_some() || message.context_fork.is_some() {
+            return Err(protocol_error("This external agent manages its own recovery. Start a new turn to change its reasoning mode."));
+        }
+        if !allow_images
+            && message
+                .parts
+                .iter()
+                .any(|part| matches!(part, ContentPart::Image { .. }))
+        {
+            self.transcript.persist_steering(message).await?;
+            self.events.send(AgentEvent::ControllerStatus {
+                code: "external_agent_warning".into(),
+                content: "The current agent or slash command cannot receive these images. They were saved in the chat. Send them with an image-capable model.".into(),
+                tone: None,
+            }).await.map_err(protocol_error)?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// The peer can finish while usage, tool receipts or command events are
+    /// waiting for the UI. Take any input accepted in that interval first.
+    /// Closing before the final receive seals the send/check race: later
+    /// callers see a closed channel instead of a false delivery receipt.
+    async fn next_before_completion(
+        &mut self,
+        queue: &mut std::collections::VecDeque<AgentSteeringMessage>,
+        allow_images: impl Fn(&AgentSteeringMessage) -> bool,
+    ) -> Result<Option<AgentSteeringMessage>, CoreError> {
+        if let Some(message) = queue.pop_front() {
+            return Ok(Some(message));
+        }
+        loop {
+            let message = match self.steering.try_recv() {
+                Ok(message) => message,
+                Err(_) => {
+                    self.steering.close();
+                    let Some(message) = self.steering.recv().await else {
+                        return Ok(None);
+                    };
+                    message
+                }
+            };
+            if self
+                .can_deliver_steering(&message, allow_images(&message))
+                .await?
+            {
+                return Ok(Some(message));
+            }
+        }
+    }
+
+    async fn preserve_pending_steering(
+        &mut self,
+        mut pending: std::collections::VecDeque<AgentSteeringMessage>,
+    ) -> Result<(), CoreError> {
+        self.steering.close();
+        loop {
+            let message = match pending.pop_front() {
+                Some(message) => message,
+                None => match self.steering.recv().await {
+                    Some(message) => message,
+                    None => return Ok(()),
+                },
+            };
+            if message.recovery_control.is_none() && message.context_fork.is_none() {
+                self.transcript.persist_steering(&message).await?;
+            }
+        }
+    }
+}
+
 /// Count only attempts without new host evidence, not useful repair turns.
 #[derive(Default)]
 struct CompletionRepairState {

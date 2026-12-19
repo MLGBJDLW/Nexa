@@ -326,7 +326,7 @@ impl Wire {
         let mut bytes = serde_json::to_vec(&message).map_err(error)?;
         drop(message);
         if bytes.len() > MAX_FRAME {
-            return Err(error("ACP request too large"));
+            return Err(error("The encoded ACP request exceeds 8 MiB. Use a workspace file for long input or send fewer images at once."));
         }
         bytes.push(b'\n');
         super::super::write_runtime_message(&mut self.stdin, &bytes, RPC_TIMEOUT, "ACP").await
