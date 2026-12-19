@@ -729,7 +729,16 @@ async fn lan_tls_validates_with_the_public_certificate_and_reuses_the_same_ca() 
             .status(),
         200
     );
-    assert!(server.listen(([0, 0, 0, 0], 0).into(), None).await.is_err());
+    // The policy error must take precedence even when the port is in use.
+    for address in [
+        ([0, 0, 0, 0], listener.address.port()).into(),
+        ([0_u16; 8], listener.address.port()).into(),
+    ] {
+        assert_eq!(
+            server.listen(address, None).await.err().as_deref(),
+            Some("Plain HTTP remote access is restricted to loopback")
+        );
+    }
     server.stop().await;
 }
 

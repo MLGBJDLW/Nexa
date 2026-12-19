@@ -311,6 +311,11 @@ impl RemoteServer {
         address: SocketAddr,
         tls: Option<axum_server::tls_rustls::RustlsConfig>,
     ) -> Result<RunningListener, String> {
+        // Binding already opens a listening socket and can prompt for Windows
+        // firewall access. Reject a disallowed address before touching the OS.
+        if tls.is_none() && !address.ip().is_loopback() {
+            return Err("Plain HTTP remote access is restricted to loopback".into());
+        }
         let socket = std::net::TcpListener::bind(address)
             .map_err(|e| format!("Unable to listen on {address}: {e}"))?;
         socket
@@ -319,9 +324,6 @@ impl RemoteServer {
         let address = socket
             .local_addr()
             .map_err(|_| "Unable to read listener address")?;
-        if tls.is_none() && !address.ip().is_loopback() {
-            return Err("Plain HTTP remote access is restricted to loopback".into());
-        }
         let endpoint = Endpoint {
             url: format!(
                 "{}://{address}",
