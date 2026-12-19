@@ -116,7 +116,7 @@ export function NexaCombobox({
         </button>
       </NexaPopoverTrigger>
       <NexaPopoverContent className="nexa-combobox-content min-w-[var(--radix-popover-trigger-width)] p-1">
-        <Command loop label={ariaLabel} shouldFilter={false}>
+        <Command loop label={`${ariaLabel} · ${searchPlaceholder}`} shouldFilter={false}>
           <SearchInput list={list} placeholder={searchPlaceholder} />
           <Command.List ref={list} className="nexa-combobox-list p-1">
             <Command.Empty className="px-2 py-6 text-center text-xs text-text-tertiary">{emptyLabel}</Command.Empty>

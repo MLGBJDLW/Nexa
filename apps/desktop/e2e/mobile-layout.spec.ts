@@ -406,7 +406,7 @@ test('phone model defaults skip gated models and preserve saved selections', asy
   const ink = await gateway.evaluate(node => getComputedStyle(node).backgroundColor);
   await page.emulateMedia({colorScheme:'dark'});
   await expect.poll(() => gateway.evaluate(node => getComputedStyle(node).backgroundColor)).not.toBe(ink);
-  const providerSearch = page.getByRole('combobox', {name:'Provider', exact:true});
+  const providerSearch = page.getByRole('combobox', {name:/^Provider · /});
   await providerSearch.fill('custom');
   await providerSearch.press('ControlOrMeta+a');
   await providerSearch.pressSequentially('ollama');
