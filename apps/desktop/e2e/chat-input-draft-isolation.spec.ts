@@ -1,4 +1,4 @@
-import { expectDraft } from './draft-editor';
+import { delayDraftEditor, expectDraft } from './draft-editor';
 import { draftFileBytes } from './draft-attachment-files';
 import { expect, type Locator, test } from './timeline-test';
 
@@ -316,6 +316,10 @@ test('drops multiple files into the textarea and keeps attachments in their conv
     data.items.add(new File(['%PDF-1.4'], 'résumé.pdf', { type: 'application/pdf' }));
     data.items.add(new File(['image'], '画像.png', { type: 'image/png' }));
     data.items.add(new File(['ignored'], 'unsupported.exe'));
+    // File managers also advertise text and URI representations. These must
+    // never be inserted into the user's draft alongside the attachments.
+    data.setData('text/plain', 'C:\\work\\报告.md\n/Users/test/résumé.pdf\n/home/test/画像.png');
+    data.setData('text/uri-list', 'file:///C:/work/notes.md');
     return data;
   });
   await input.dispatchEvent('dragenter', { dataTransfer: transfer });
@@ -337,21 +341,31 @@ test('drops multiple files into the textarea and keeps attachments in their conv
 });
 
 test('file drops outside the composer cannot navigate and a text drop inserts editable text', async ({ page }) => {
+  const release = await delayDraftEditor(page);
   await page.goto('/chat/conv-draft-a');
-  await expect(page.getByTestId('chat-input-textarea')).toBeVisible();
+  const editor = page.getByTestId('chat-input-textarea');
+  await expect(editor).toBeVisible();
   const result = await page.evaluate(() => {
     const files = new DataTransfer();
     files.items.add(new File(['notes'], 'notes.txt', { type: 'text/plain' }));
     const fileDrop = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: files });
     document.body.dispatchEvent(fileDrop);
-    const text = new DataTransfer();
-    text.setData('text/plain', 'dragged text');
-    const textDrop = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: text });
-    document.querySelector('[data-testid="chat-input-textarea"]')!.dispatchEvent(textDrop);
+    // A synthetic drop cannot perform a native textarea's default edit.
+    const source = document.createElement('span');
+    source.id = 'draft-drag-source';
+    source.textContent = 'dragged text';
+    source.draggable = true;
+    source.style.cssText = 'position:fixed;top:120px;left:300px;z-index:1000;padding:12px';
+    source.addEventListener('dragstart', event => event.dataTransfer?.setData('text/plain', 'dragged text'));
+    document.body.appendChild(source);
     return fileDrop.defaultPrevented;
   });
   expect(result).toBe(true);
-  await expectDraft(page.getByTestId('chat-input-textarea'), 'dragged text');
+  await page.locator('#draft-drag-source').dragTo(editor);
+  await expectDraft(editor, 'dragged text');
+  await release();
+  await expect(page.locator('.cm-content[data-testid="chat-input-textarea"]')).toBeVisible();
+  await expectDraft(editor, 'dragged text');
 });
 
 test('a dropped file stays encrypted and belongs to its original draft across switches and tabs', async ({ page, context }) => {
