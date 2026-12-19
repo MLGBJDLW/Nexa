@@ -486,6 +486,8 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
   const contextAuthority = capacity?.key === contextKey ? capacity.authority : 'provider_managed';
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
+  const activeAnchorRef = useRef(externalAnchorMessageId);
+  activeAnchorRef.current = externalAnchorMessageId;
   const navigationGenerationRef = useRef(0);
   const lastObservedNavigationRef = useRef({ activeId, projectId: initialProjectId, draftRouteKey });
   const previousNavigation = lastObservedNavigationRef.current;
@@ -537,26 +539,6 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
   const timelineSnapshot = useSyncExternalStore(timeline.subscribe, readTimeline, readTimeline);
   const { messages, turns, taskRuns } = timelineSnapshot;
   const hasPersistedStreamResult = hasPersistedResultAfterLatestUserMessage(messages);
-
-  useEffect(() => {
-    const connection = connectEventSubscriptions([
-      isActive => listen('privacy:revoked', () => {
-        if (!isActive()) return;
-        // Abandon both cached details and in-flight reads before loading the
-        // redacted rows. Keep composer drafts and authored user messages intact.
-        conversationHydrationGenerationRef.current += 1;
-        completionHydrationGenerationRef.current += 1;
-        timeline.clearAll();
-        modelWrites.current.clear();
-        suppressedLiveUsageRef.current.clear();
-        systemPromptCacheRef.current.clear();
-        lastUserMessageRef.current = null;
-        const conversationId = activeIdRef.current;
-        if (conversationId) void timeline.openTail(conversationId).catch(() => {});
-      }),
-    ], () => {});
-    return connection.stop;
-  }, [timeline]);
 
   const setMessagesForConversation = useCallback((
     conversationId: string,
@@ -695,6 +677,43 @@ export function useChatSession(options: UseChatSessionOptions = {}): UseChatSess
     if (conv.systemPrompt) systemPromptCacheRef.current.set(conv.id, conv.systemPrompt);
     else systemPromptCacheRef.current.delete(conv.id);
   }, []);
+
+  useEffect(() => {
+    const connection = connectEventSubscriptions([
+      isActive => listen('privacy:revoked', () => {
+        if (!isActive()) return;
+        // Abandon both cached details and in-flight reads before loading the
+        // redacted rows. Keep composer drafts and authored user messages intact.
+        const generation = ++conversationHydrationGenerationRef.current;
+        completionHydrationGenerationRef.current += 1;
+        completionOnOpen.current = null;
+        knownStreamConversationsRef.current.clear();
+        timeline.clearAll();
+        modelWrites.current.clear();
+        suppressedLiveUsageRef.current.clear();
+        systemPromptCacheRef.current.clear();
+        lastUserMessageRef.current = null;
+        setChatError(null);
+        setUsageSnapshot(null);
+        const conversationId = activeIdRef.current;
+        if (!conversationId) return;
+        // The abandoned opening read cannot clear its loading flag. Give
+        // that responsibility to the replacement page, including failures.
+        setLoadingMsgs(true);
+        const revision = modelWriteRevision.current;
+        const current = () => isActive() && generation === conversationHydrationGenerationRef.current
+          && activeIdRef.current === conversationId;
+        void timeline.openTail(conversationId, activeAnchorRef.current).then(page => {
+          // Restore metadata too, including read-only status for an archived
+          // deep link absent from the active conversation list.
+          if (page && current()) applyConversationRead(withLatestModel(page.conversation, revision), null);
+        }).catch(() => {}).finally(() => {
+          if (current()) setLoadingMsgs(false);
+        });
+      }),
+    ], () => {});
+    return connection.stop;
+  }, [timeline, applyConversationRead, withLatestModel]);
 
   /* ── Load messages when conversation changes ────────────────────── */
   useEffect(() => {

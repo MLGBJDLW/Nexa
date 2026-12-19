@@ -65,8 +65,55 @@ test.beforeEach(async ({ page }) => {
     };
     let pendingTail: Promise<void> | undefined, releaseTail: (()=>void) | undefined;
     const holdTail = () => { pendingTail = new Promise<void>(resolve => { releaseTail = resolve; }); };
-    Object.assign(window,{__TIMELINE_TEST__:{requests,detailRequests,legacyReads,browserOpens,holdTail,releaseTail:()=>releaseTail?.()},__TAURI_INTERNALS__:{invoke,metadata:{currentWindow:{label:'main'}},convertFileSrc:(path:string)=>path,transformCallback:(callback:(event:unknown)=>void)=>{const id=++sequence;callbacks.set(id,callback);return id;},unregisterCallback:(id:number)=>callbacks.delete(id)},__TAURI_EVENT_PLUGIN_INTERNALS__:{unregisterListener:(_event:string,id:number)=>listeners.delete(id)}});
+    const revokePrivacy = () => {
+      for (const [id, listener] of listeners) {
+        if (listener.event === 'privacy:revoked') callbacks.get(listener.handler)?.({ id, event: listener.event, payload: {} });
+      }
+    };
+    Object.assign(window,{__TIMELINE_TEST__:{requests,detailRequests,legacyReads,browserOpens,holdTail,revokePrivacy,releaseTail:()=>releaseTail?.()},__TAURI_INTERNALS__:{invoke,metadata:{currentWindow:{label:'main'}},convertFileSrc:(path:string)=>path,transformCallback:(callback:(event:unknown)=>void)=>{const id=++sequence;callbacks.set(id,callback);return id;},unregisterCallback:(id:number)=>callbacks.delete(id)},__TAURI_EVENT_PLUGIN_INTERNALS__:{unregisterListener:(_event:string,id:number)=>listeners.delete(id)}});
   });
+});
+
+test('privacy revocation during history loading releases the composer and rejects the old page', async ({ page }) => {
+  await page.goto('/chat');
+  await page.getByTestId('conversation-select-history').waitFor();
+  await page.evaluate(() => {
+    const host = (window as any).__TAURI_INTERNALS__;
+    const original = host.invoke;
+    let first = true;
+    host.invoke = async (command: string, args: unknown) => {
+      const value = await original(command, args);
+      if (command === 'get_conversation_timeline_page_cmd' && first) {
+        first = false;
+        value.messages.at(-1).content = 'Old private answer';
+        await new Promise<void>(resolve => { (window as any).releaseOldPage = resolve; });
+      }
+      return value;
+    };
+  });
+  await page.getByTestId('conversation-select-history').click();
+  await page.waitForFunction(() => typeof (window as any).releaseOldPage === 'function');
+  await page.evaluate(() => (window as any).__TIMELINE_TEST__.revokePrivacy());
+  const reply = page.locator('[data-chat-message-id="a10000"]');
+  await expect(reply).toContainText('Answer 10000', { timeout: 5000 });
+  await page.getByTestId('chat-input-textarea').fill('A new draft');
+  await page.evaluate(async () => {
+    (window as any).releaseOldPage();
+    await new Promise(requestAnimationFrame);
+  });
+  await expect(reply).toContainText('Answer 10000');
+  await expect(page.getByText('Old private answer')).toHaveCount(0);
+  await expect(page.getByTestId('chat-send')).toBeEnabled();
+});
+
+test('privacy refresh reopens the selected search result instead of the latest messages', async ({ page }) => {
+  await page.goto('/chat/history?message=a50');
+  const match = page.locator('[data-chat-message-id="a50"]');
+  await expect(match).toContainText('Answer 50');
+  await page.evaluate(() => (window as any).__TIMELINE_TEST__.revokePrivacy());
+  await expect.poll(() => page.evaluate(() => (window as any).__TIMELINE_TEST__.requests.length)).toBe(2);
+  await expect(match).toContainText('Answer 50', { timeout: 2500 });
+  await expect(page.getByTestId('chat-load-latest')).toBeVisible();
 });
 
 test('10k history opens a bounded tail and prepending retains the visible turn',async({page})=>{
