@@ -14,7 +14,29 @@ pub fn resolve_desktop_summarization_provider_config(
     };
 
     let requested_type = provider_type_for_parts(provider_name, None);
-    if requested_type == provider_type_for_config(db_config) {
+    // A transport adapter alone is not an identity. Unknown keys must
+    // never match a different custom or subscription connection.
+    let matches_provider = |candidate: &DbAgentConfig| {
+        if crate::agent_runtime::AgentRuntimeKind::from_provider(&candidate.provider).is_some()
+            || provider_type_for_config(candidate) != requested_type
+        {
+            return false;
+        }
+        let same_name = candidate.provider.eq_ignore_ascii_case(provider_name);
+        if requested_type == ProviderType::Custom {
+            return same_name;
+        }
+        if requested_type == ProviderType::OpenAi {
+            let xai = candidate.provider.eq_ignore_ascii_case("xai")
+                || nexa_core::provider_catalog::display_preset_id(
+                    &candidate.provider,
+                    candidate.base_url.as_deref(),
+                ) == Some("xai");
+            return provider_name.eq_ignore_ascii_case("xai") == xai;
+        }
+        true
+    };
+    if matches_provider(db_config) {
         return Ok(Some((
             desktop_provider_config(db_config),
             db_config.name.clone(),
@@ -29,7 +51,7 @@ pub fn resolve_desktop_summarization_provider_config(
         .list_agent_configs()
         .map_err(|error| error.to_string())?
         .into_iter()
-        .filter(|candidate| provider_type_for_config(candidate) == requested_type)
+        .filter(matches_provider)
         .collect::<Vec<_>>();
     if candidates.is_empty() {
         return Err(format!(
@@ -75,17 +97,6 @@ pub fn desktop_memory_extraction_model(db_config: &DbAgentConfig) -> &str {
         .unwrap_or(&db_config.model)
 }
 
-pub fn desktop_memory_extraction_provider_config(db_config: &DbAgentConfig) -> ProviderConfig {
-    ProviderConfig {
-        provider_type: provider_type_for_config(db_config),
-        api_key: Some(db_config.api_key.clone()),
-        base_url: db_config.base_url.clone(),
-        org_id: None,
-        timeout_secs: None,
-        streaming: db_config.provider_streaming,
-    }
-}
-
 /// Retry one failed example per successful turn. Keep synchronous ONNX and
 /// HTTP work off the async executor and prevent a burst of upvotes starting
 /// an unbounded queue of model loads.
@@ -126,7 +137,7 @@ pub async fn run_desktop_agent_post_success_learning(
         {
             Ok(Some((config, _, model))) => Some((config, model)),
             Ok(None) => Some((
-                desktop_memory_extraction_provider_config(&db_config),
+                desktop_provider_config(&db_config),
                 desktop_memory_extraction_model(&db_config).to_string(),
             )),
             Err(error) => {

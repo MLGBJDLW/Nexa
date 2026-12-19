@@ -162,6 +162,8 @@ async fn privacy_sanitizes_tool_artifacts_before_completion_events_and_live_mode
         tools,
         AgentConfig {
             model: Some("mock-model".into()),
+            system_prompt: "Private preference privateCODE".into(),
+            volatile_system_sections: vec!["Personal note privateCODE".into()],
             ..Default::default()
         },
     );
@@ -171,7 +173,7 @@ async fn privacy_sanitizes_tool_artifacts_before_completion_events_and_live_mode
         .run(
             history,
             vec![ContentPart::Text {
-                text: "Read the requested source".into(),
+                text: "Read the requested source privateCODE".into(),
             }],
             &db,
             None,
@@ -183,6 +185,10 @@ async fn privacy_sanitizes_tool_artifacts_before_completion_events_and_live_mode
         .unwrap();
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
+    let first = serde_json::to_string(&requests[0].messages).unwrap();
+    assert!(first.contains("Private preference [PRIVATE]"));
+    assert!(first.contains("Personal note [PRIVATE]"));
+    assert!(first.contains("requested source [PRIVATE]"));
     assert!(requests
         .iter()
         .all(|request| !serde_json::to_string(&request.messages)

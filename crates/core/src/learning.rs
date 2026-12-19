@@ -1193,12 +1193,18 @@ mod tests {
         db.conn()
             .execute(
                 "UPDATE messages SET content=?2 WHERE id=?1",
-                params![a, "z".repeat(700)],
+                params![a, format!("private@example.org {}", "z".repeat(700))],
             )
             .unwrap();
         db.set_message_feedback(&a, &c, 1, None).unwrap();
         let capture = db.begin_feedback_capture(&a).unwrap().unwrap();
-        let provider = MockDistillProvider::ok("short answer");
+        let mut provider = MockDistillProvider::ok("short answer");
+        provider.before_reply = Some(Box::new(|request| {
+            let payload = request.messages[1].text_content();
+            assert!(payload.contains("[EMAIL]"));
+            assert!(!payload.contains("private@example.org"));
+            assert!(!payload.contains("How do I sort a Rust vector?"));
+        }));
         capture
             .summarize(&db, &provider, "model", ProviderType::OpenAi)
             .await

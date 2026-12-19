@@ -1213,6 +1213,11 @@ fn desktop_summarization_provider_config_rejects_cross_provider_credential_reuse
     assert_eq!(model, "summary-b");
     assert_eq!(route.api_key.as_deref(), Some("summary-b"));
     assert_eq!(route.base_url.as_deref(), Some("http://127.0.0.1:48302/v1"));
+    db_config.summarization_provider = Some("xai".into());
+    assert!(resolve_desktop_summarization_provider_config(&db, &db_config).is_err());
+    db_config.provider = "custom".into();
+    db_config.summarization_provider = Some("unknown".into());
+    assert!(resolve_desktop_summarization_provider_config(&db, &db_config).is_err());
 }
 
 #[test]
@@ -1222,18 +1227,18 @@ fn desktop_memory_extraction_provider_config_uses_summary_overrides() {
     db_config.model = "llama3".to_string();
     db_config.summarization_model = Some("gpt-summary".to_string());
 
-    let fallback = desktop_memory_extraction_provider_config(&db_config);
+    let fallback = desktop_provider_config(&db_config);
     assert_eq!(desktop_memory_extraction_model(&db_config), "gpt-summary");
     assert_eq!(fallback.provider_type, ProviderType::Ollama);
 
     db_config.summarization_provider = Some("open_ai".to_string());
-    let override_config = desktop_memory_extraction_provider_config(&db_config);
+    let override_config = desktop_provider_config(&db_config);
 
     assert_eq!(override_config.provider_type, ProviderType::Ollama);
     assert_eq!(override_config.api_key.as_deref(), Some("test-key"));
 
     db_config.base_url = Some("https://api.deepseek.com/v1".to_string());
-    let sniffed_config = desktop_memory_extraction_provider_config(&db_config);
+    let sniffed_config = desktop_provider_config(&db_config);
 
     assert_eq!(sniffed_config.provider_type, ProviderType::DeepSeek);
 }
