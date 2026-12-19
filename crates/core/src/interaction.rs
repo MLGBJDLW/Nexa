@@ -1589,6 +1589,63 @@ impl Database {
         self.get_interaction_request(interaction_id)
     }
 
+    /// A phone can lose the acknowledgement after the launch committed.
+    /// Return its existing handle without re-opening credentials or dispatching
+    /// a new turn. A suspended run still goes through the recovery transaction.
+    pub fn phone_answer_receipt(
+        &self,
+        input: &SubmitInteractionResponse,
+    ) -> Result<Option<AgentTurnLaunchRecord>, CoreError> {
+        let conn = self.conn();
+        let previous = conn
+            .query_row(
+                "SELECT i.conversation_id,i.turn_id,i.run_id,r.status,m.id,m.sort_order,
+                    i.resume_token,a.answers_json
+             FROM interaction_requests i JOIN interaction_responses a ON a.interaction_id=i.id
+             JOIN messages m ON m.id=a.response_message_id AND m.conversation_id=i.conversation_id
+             JOIN agent_task_runs r ON r.id=i.run_id AND r.conversation_id=i.conversation_id
+             JOIN conversations c ON c.id=i.conversation_id
+             WHERE i.id=?1 AND a.launch_idempotency_key=i.id AND r.status<>'awaiting_user_input'
+               AND c.parent_conversation_id IS NULL AND c.archived_at IS NULL",
+                [&input.interaction_id],
+                |r| {
+                    Ok((
+                        AgentTurnLaunchRecord {
+                            conversation_id: r.get(0)?,
+                            turn_id: r.get(1)?,
+                            run_id: r.get(2)?,
+                            status: r.get(3)?,
+                            user_message_id: r.get(4)?,
+                            user_message_sort_order: r.get(5)?,
+                            reused: true,
+                        },
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((receipt, token, stored)) = previous else {
+            return Ok(None);
+        };
+        if !bool::from(token.as_bytes().ct_eq(input.resume_token.as_bytes())) {
+            return Err(CoreError::InvalidInput(
+                "Interaction resume token is invalid or stale".into(),
+            ));
+        }
+        let request = conn.query_row(
+            &format!("SELECT {REQUEST_COLUMNS} FROM interaction_requests WHERE id=?1"),
+            [&input.interaction_id],
+            request_from_row,
+        )?;
+        if serde_json::to_string(&validate_answers(&request, &input.answers)?)? != stored {
+            return Err(CoreError::InvalidInput(
+                "The question has already been answered with different input.".into(),
+            ));
+        }
+        Ok(Some(receipt))
+    }
+
     /// Prepare the same continuation as the desktop question tray. The answer is
     /// consumed only by the transaction that also resumes its original turn.
     pub fn prepare_phone_answer(
@@ -1603,8 +1660,10 @@ impl Database {
                 .resume_token
                 .as_bytes()
                 .ct_eq(input.resume_token.as_bytes()),
-        ) || request.kind != InteractionKind::UserInput
-            || self.get_conversation(id)?.archived_at.is_some()
+        ) || !matches!(
+            request.kind,
+            InteractionKind::UserInput | InteractionKind::HighRiskConfirmation
+        ) || self.get_conversation(id)?.archived_at.is_some()
         {
             return Err(CoreError::InvalidInput(
                 "This question is unavailable or stale.".into(),
@@ -2250,6 +2309,30 @@ mod tests {
     }
 
     #[test]
+    fn phone_confirmations_need_an_explicit_answer() {
+        let fixture = fixture();
+        let mut create = request_input(&fixture, "phone-confirm");
+        create.kind = InteractionKind::HighRiskConfirmation;
+        let request = fixture
+            .db
+            .create_interaction_request(&create)
+            .unwrap()
+            .request;
+        fixture
+            .db
+            .suspend_agent_turn_for_interaction(&request.interaction_id)
+            .unwrap();
+        let mut input = SubmitInteractionResponse {
+            interaction_id: request.interaction_id,
+            resume_token: request.resume_token,
+            answers: InteractionAnswers::from([("scope".into(), vec![])]),
+        };
+        assert!(fixture.db.prepare_phone_answer(&input).is_err());
+        input.answers.insert("scope".into(), vec!["Repo".into()]);
+        assert!(fixture.db.prepare_phone_answer(&input).is_ok());
+    }
+
+    #[test]
     fn suspended_interaction_resumes_the_original_turn_exactly_once() {
         let fixture = fixture();
         let original_run = fixture
@@ -2313,13 +2396,21 @@ mod tests {
                 &response_message,
                 Some("openai"),
                 Some("gpt-5"),
-                "resume-launch-1",
+                &input.interaction_id,
                 &input,
             )
             .unwrap();
         assert_eq!(launch.turn_id, fixture.turn_id);
         assert_eq!(launch.run_id, original_run.id);
         assert_eq!(launch.user_message_id, response_message.id);
+        let received = fixture.db.phone_answer_receipt(&input).unwrap().unwrap();
+        assert!(received.reused);
+        assert_eq!(received.run_id, launch.run_id);
+        let mut changed = input.clone();
+        changed
+            .answers
+            .insert("scope".into(), vec!["Another answer".into()]);
+        assert!(fixture.db.phone_answer_receipt(&changed).is_err());
         assert_eq!(launch.status, "queued");
         assert!(!launch.reused);
         assert_eq!(
@@ -2337,7 +2428,7 @@ mod tests {
                 &response_message,
                 Some("openai"),
                 Some("gpt-5"),
-                "resume-launch-1",
+                &input.interaction_id,
                 &input,
             )
             .unwrap();
