@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.22.21](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.20...nexa-monorepo-v0.22.21) (2026-12-19)
+
+### Highlights
+
+- During Windows Computer Use, you can share the visible desktop alongside the active window. The Stop panel moves out of the way. Clicks target the verified window using the selected screenshot, including a zoomed detail or a display to the left of the primary monitor.
+- Answer a question from a paired phone to continue the same task. Retrying after a lost connection returns the existing result when the answer already went through.
+- The chat checklist appears when the agent creates a plan. File links, web sources and evidence references now share a quieter style with visible keyboard focus.
+- History search returns nearby excerpts and message IDs from the current project. Skip personal notes for a single turn, review memory sources, search older procedures and correct expired or disputed project notes. Removing a positive rating withdraws its learned example.
+- Review suggestion counts by type and compare recent results with or without a saved skill. Restore previously approved skill instructions as an editable draft.
+- Reopen long conversations without repeatedly summarizing the same history. The archive menu distinguishes recoverable branches from read-only model summaries.
+- Choose additional models for chat, media and real-time audio, including Gemini Helium, GPT-Live 1.2 audio and Deepgram Flux. Provider and regional access requirements still apply.
+
+### Features
+
+* **agent:** improve screen control, mobile answers and memory reliability ([#686](https://github.com/MLGBJDLW/Nexa/issues/686)) ([747789a](https://github.com/MLGBJDLW/Nexa/commit/747789a102b09b517c27102367432616684e615d))
+* **catalog:** update provider models, real-time audio, video and ACP support ([#684](https://github.com/MLGBJDLW/Nexa/issues/684)) ([fc56434](https://github.com/MLGBJDLW/Nexa/commit/fc564342893ef6d893158bc317c672c24cb11114))
+
+
+### Bug Fixes
+
+* **catalog:** refresh provider routes and authorize Vercel tool continuations ([#683](https://github.com/MLGBJDLW/Nexa/issues/683)) ([1889ab0](https://github.com/MLGBJDLW/Nexa/commit/1889ab05cc12197ffc0f9b7ade2e2631a50ea44c))
+
+<!-- nexa:merged-prs:start -->
+<!-- Release notes generated using configuration in .github/release.yml at 747789a102b09b517c27102367432616684e615d -->
+
+### What's Changed
+* chore(catalog): verify OpenRouter lifecycle and ACP registry changes by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/683
+* feat(catalog): verify provider routes, reasoning, media and ACP distributions by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/684
+* feat(agent): improve screen control, mobile answers and memory reliability by @MLGBJDLW in https://github.com/MLGBJDLW/Nexa/pull/686
+
+
+**Full Changelog**: https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.20...nexa-monorepo-v0.22.21
+<!-- nexa:merged-prs:end -->
+
 ## [0.22.20](https://github.com/MLGBJDLW/Nexa/compare/nexa-monorepo-v0.22.19...nexa-monorepo-v0.22.20) (2026-12-14)
 
 ### Highlights
