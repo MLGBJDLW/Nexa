@@ -534,11 +534,16 @@ async fn computer_wait_continues_after_a_transient_until_the_returned_frame_chan
         Duration::from_millis(1),
         CaptureOptions {
             include_elements: true,
+            text_context: Some(TextRangeKind::Selection),
             ..CaptureOptions::pixels_only()
         },
         |_, options, baseline| {
             let (enriched, level) = frames.next().expect("unexpected extra capture");
             assert_eq!(options.include_elements, enriched);
+            assert_eq!(
+                options.text_context,
+                enriched.then_some(TextRangeKind::Selection)
+            );
             assert_eq!(baseline.is_none(), enriched);
             async move { Ok(Some(wait_capture_fixture(level))) }
         },
