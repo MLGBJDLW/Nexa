@@ -331,6 +331,56 @@
         ]
       },
       {
+        "id": "jina-embeddings-v5.1-omni-small",
+        "name": "Jina Embeddings v5.1 Omni Small",
+        "dimensions": 1024,
+        "supportsDimensionOverride": true,
+        "minDimensions": 32,
+        "maxDimensions": 1024,
+        "contextTokens": 32768,
+        "documentationRef": "https://jina.ai/embeddings/",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-19",
+        "availableToCredential": null,
+        "recommended": false,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "embedding"
+        ],
+        "aliases": [
+          "jina-ai/jina-embeddings-v5.1-omni-small"
+        ]
+      },
+      {
+        "id": "jina-embeddings-v5.1-omni-nano",
+        "name": "Jina Embeddings v5.1 Omni Nano",
+        "dimensions": 768,
+        "supportsDimensionOverride": true,
+        "minDimensions": 32,
+        "maxDimensions": 768,
+        "contextTokens": 8192,
+        "documentationRef": "https://jina.ai/embeddings/",
+        "source": "official",
+        "status": "active",
+        "productReadiness": "known",
+        "lastVerifiedAt": "2026-12-19",
+        "availableToCredential": null,
+        "recommended": false,
+        "inputModalities": [
+          "text"
+        ],
+        "outputModalities": [
+          "embedding"
+        ],
+        "aliases": [
+          "jina-ai/jina-embeddings-v5.1-omni-nano"
+        ]
+      },
+      {
         "id": "jina-embeddings-v5-text-small",
         "name": "Jina Embeddings v5 Text Small",
         "dimensions": 1024,

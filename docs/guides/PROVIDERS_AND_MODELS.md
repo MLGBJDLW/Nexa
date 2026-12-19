@@ -89,14 +89,13 @@ has closed, and historical Yi connections remain identifiable.
 [NVIDIA free route](https://openrouter.ai/api/v1/models/nvidia/nemotron-3.5-content-safety:free/endpoints)
 and [Yi service announcement](https://platform.lingyiwanwu.com/assets/).
 
-Jina's embedding picker covers 15 dense-vector models for text indexing,
-including v4, CLIP, code embeddings and the v2 regional and code variants.
-Code retrieval sends distinct natural-language query and code-passage tasks.
-CLIP v2 sets a task only for queries. Fixed-size models use the provider's
-native dimensions. The catalog audit validates seven preset files and checks six
-public catalogs. Paid inference and account-specific catalogs require credentials.
-[Jina model inventory](https://api.jina.ai/v1/models) and
-[embedding request schemas](https://api.jina.ai/docs).
+For text indexing, Jina offers [Omni v5.1 Small and Nano](https://jina.ai/embeddings/)
+alongside the earlier Omni, text, CLIP and code models. Small supports 32 to
+1,024 dimensions and Nano supports 32 to 768. Changing models or dimensions
+requires rebuilding the index. Nexa keeps the selected model ID in settings and
+uses the bare ID required by the [Jina API](https://api.jina.ai/openapi.json).
+Code retrieval sends distinct query and passage tasks. CLIP v2 sets a task
+only for queries. Fixed-size models use the provider's native dimensions.
 
 The November 7 audit validates 92 endpoints and 1,307 model projections and
 checks six public catalogs. OpenRouter's paid and free LFM3-1.7B routes use the

@@ -185,13 +185,18 @@ test('Titan embeddings expose only supported text dimensions and canonical decis
 test('new embedding routes preserve exact dimensions and text adapter boundaries', () => {
   const embeddings = read('embedding-provider-presets');
   const lookup = (provider, id) => embeddings.find(item => item.id === provider).models.find(item => item.id === id);
-  for (const [id, dimensions, context] of [['small', 1024, 32768], ['nano', 768, 8192]]) {
-    const row = lookup('jina', `jina-embeddings-v5-omni-${id}`);
-    assert.equal(row.dimensions, dimensions);
-    assert.equal(row.contextTokens, context);
-    assert.deepEqual(row.inputModalities, ['text']);
-    assert.equal(row.minDimensions, 32);
-    assert.equal(row.maxDimensions, dimensions);
+  for (const version of ['v5', 'v5.1']) {
+    for (const [size, dimensions, context] of [['small', 1024, 32768], ['nano', 768, 8192]]) {
+      const id = `jina-embeddings-${version}-omni-${size}`;
+      const row = lookup('jina', id);
+      assert.equal(row?.dimensions, dimensions, id);
+      assert.equal(row.contextTokens, context);
+      assert.deepEqual(row.inputModalities, ['text']);
+      assert.deepEqual(row.aliases, [`jina-ai/${id}`]);
+      assert.equal(row.minDimensions, 32);
+      assert.equal(row.maxDimensions, dimensions);
+      assert.equal(row.recommended, false);
+    }
   }
   for (const [id, dimensions] of [['mongodb/voyage-4', 1024], ['mongodb/voyage-4-large', 1024], ['mongodb/voyage-4-lite', 1024], ['mongodb/voyage-code-4', 1024], ['qwen/qwen3-embedding-4b', 2560], ['mistralai/mistral-embed-2312', 1024], ['mistralai/codestral-embed-2505', 1536]]) {
     const row = lookup('openrouter', id);

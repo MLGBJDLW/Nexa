@@ -40,6 +40,12 @@ fn shared_http_client() -> Result<reqwest::blocking::Client, CoreError> {
     Ok(client)
 }
 
+// Jina's public inventory includes the publisher namespace. The request
+// schema uses bare IDs, while saved settings retain their original identity.
+fn jina_request_model(model: &str) -> &str {
+    model.strip_prefix("jina-ai/").unwrap_or(model)
+}
+
 fn retrieval_task_profile(base_url: &str, model: &str) -> &'static str {
     if base_url.trim_end_matches('/') == "http://localhost:11434/v1"
         && matches!(model, "embeddinggemma" | "embeddinggemma:latest")
@@ -47,7 +53,7 @@ fn retrieval_task_profile(base_url: &str, model: &str) -> &'static str {
         return "embeddinggemma-retrieval-v1";
     }
     if base_url.trim_end_matches('/') == "https://api.jina.ai/v1" {
-        return match model {
+        return match jina_request_model(model) {
             "jina-code-embeddings-0.5b" | "jina-code-embeddings-1.5b" => "jina-nl2code-v1",
             "jina-clip-v2" => "jina-query-only-v1",
             "jina-clip-v1"
@@ -299,6 +305,7 @@ impl ApiEmbedder {
                 body["input_type"] = json!(if query { "query" } else { "document" });
             }
             EmbeddingApiStyle::Jina => {
+                body["model"] = json!(jina_request_model(&self.model));
                 let task = match (retrieval_task_profile(&self.base_url, &self.model), query) {
                     ("jina-no-task-v1", _) | ("jina-query-only-v1", false) => None,
                     ("jina-nl2code-v1", true) => Some("nl2code.query"),
@@ -781,18 +788,26 @@ mod tests {
         let base = "https://api.jina.ai/v1";
         for (model, dims, query, passage) in [
             (
-                "jina-code-embeddings-1.5b",
+                "jina-ai/jina-embeddings-v5.1-omni-small",
+                512,
+                Some("retrieval.query"),
+                Some("retrieval.passage"),
+            ),
+            (
+                "jina-ai/jina-code-embeddings-1.5b",
                 512,
                 Some("nl2code.query"),
                 Some("nl2code.passage"),
             ),
             ("jina-clip-v2", 512, Some("retrieval.query"), None),
-            ("jina-clip-v1", 768, None, None),
+            ("jina-ai/jina-clip-v1", 768, None, None),
             ("jina-embeddings-v2-base-zh", 768, None, None),
         ] {
             let client = client(base, model, dims);
+            assert_eq!(client.model_name(), model);
             for (is_query, task) in [(true, query), (false, passage)] {
                 let body = client.request(&["text"], is_query).1;
+                assert_eq!(body["model"], model.trim_start_matches("jina-ai/"));
                 assert_eq!(body.get("task").and_then(Value::as_str), task);
                 assert_eq!(
                     body.get("dimensions").and_then(Value::as_u64),
